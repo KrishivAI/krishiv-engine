@@ -444,11 +444,13 @@ fn the_policy_is_asked_once_per_table_and_fails_closed() {
         ErrorClass::KrishivInsufficientPermissions
     );
     assert!(!e.to_string().contains("Canary"));
-    // Row filters and column masks are rejected until they can be applied.
+    // Row filters and column masks are applied: an empty policy reads through a barrier.
     let (ctx, _) = with_policy(Ok(AccessDecision::AllowWith(RowColumnPolicy::default())));
-    assert_eq!(
-        class(&run(QUERIES[0](), &ctx)),
-        "KRISHIV_UNSUPPORTED_FEATURE"
+    let analyzed = run(QUERIES[0](), &ctx).unwrap();
+    assert!(
+        format!("{:?}", analyzed.plan).contains("SecurityBarrier"),
+        "{:?}",
+        analyzed.plan
     );
 }
 

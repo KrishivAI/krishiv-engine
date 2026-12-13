@@ -496,6 +496,8 @@ mod restrict;
 mod result_cache_order;
 #[path = "roles_matrix.rs"]
 mod roles_matrix;
+#[path = "row_policies.rs"]
+mod row_policies;
 #[path = "runtime.rs"]
 mod runtime;
 #[path = "runtime_cancel.rs"]

@@ -2237,16 +2237,15 @@ fn browse_on_a_view_shows_its_schema_not_its_text_or_rows() {
     }
 }
 
-/// E14 (design `P3-E14-security-barrier.md` §7.5): `AllowWith` stays refused (ADR 0036:
-/// `KRISHIV_UNSUPPORTED_FEATURE`), and no barrier
-/// reaches a production plan; the planner's barrier exists only for P5-T045 to place.
+/// E14 (design `0.3.3-E14-row-filters-masks.md`): an `AllowWith` read is applied under a
+/// `SecurityBarrier` (tests `row_policies.rs`); with no policy, no plan holds a barrier.
 #[test]
-fn a_row_column_policy_is_still_refused_and_no_plan_holds_a_barrier() {
+fn a_row_column_policy_is_applied_and_only_then_a_plan_holds_a_barrier() {
     let s = session(Policy::new(filtered_reads));
-    assert_eq!(
-        class(block_on(s.sql("SELECT * FROM t")).and_then(|df| block_on(df.collect()))),
-        "KRISHIV_UNSUPPORTED_FEATURE"
-    );
+    let rows = block_on(s.sql("SELECT * FROM t"))
+        .and_then(|df| block_on(df.collect()))
+        .unwrap();
+    assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 3);
     let s = session(Policy::new(allow));
     let explained = block_on(async {
         let df = s

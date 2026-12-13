@@ -1161,6 +1161,18 @@ impl LogicalPlan {
         })
     }
 
+    /// Whether the plan reads anything through a policy barrier, the plans inside its subquery
+    /// expressions included: the query sees a table only filtered or masked.
+    pub fn reads_through_barrier(&self) -> bool {
+        crate::walk::visit_distinct(crate::walk::Node::Plan(self), |n| match n {
+            crate::walk::Node::Plan(p) if matches!(p.node, PlanNode::SecurityBarrier { .. }) => {
+                std::ops::ControlFlow::Break(())
+            }
+            _ => std::ops::ControlFlow::Continue(()),
+        })
+        .is_break()
+    }
+
     /// Calls `f` on each child relation, in order: CTE definitions before
     /// the main query. Plans inside subquery expressions are not children.
     pub fn for_each_child<'a>(&'a self, f: &mut impl FnMut(&'a Arc<Self>)) {

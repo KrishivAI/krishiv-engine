@@ -617,6 +617,22 @@ impl Session {
                     continue;
                 }
                 let r = match class {
+                    // The table is then read by name through the analyzer, which places the
+                    // barrier (E14): what is cached is what this principal may see.
+                    Some(_)
+                        if target.privilege == Privilege::Select
+                            && matches!(statement, Statement::Cache(_)) =>
+                    {
+                        krishiv_plan::analyzer::authorize_read(
+                            &*self.state.policy,
+                            &self.state.principal,
+                            &securable,
+                            Privilege::Select,
+                            Privilege::Select,
+                        )
+                        .await
+                        .map(drop)
+                    }
                     Some(_) => {
                         authorize(
                             &*self.state.policy,
@@ -1538,6 +1554,32 @@ pub(crate) fn canonical_parts(local: &Path) -> Option<Vec<String>> {
             _ => None,
         })
         .collect()
+}
+
+/// QOD-R1 (b), E14: a query that reads any table through a row filter or column mask (a scan
+/// under a security barrier) writes nothing, wherever it would write: rows a principal sees only
+/// filtered or masked never land in a table or a directory others read whole. Audited as a
+/// `Modify` refusal on `system`.`filtered_read`.
+///
+/// `analyzed` is the query as analyzed, before a cached subplan is replaced by its snapshot and
+/// before a `MERGE` copies its source: the plan that runs may read the rows without the barrier.
+pub(crate) fn refuse_guarded_write(
+    session: &Session,
+    analyzed: &krishiv_plan::analyzer::AnalyzedPlan,
+) -> Result<(), KrishivError> {
+    if !analyzed.plan.root().reads_through_barrier() {
+        return Ok(());
+    }
+    let securable = Securable::System("filtered_read".to_owned());
+    session
+        .state
+        .policy
+        .denied(&session.state.principal, &securable, Privilege::Modify);
+    Err(insufficient_permissions(
+        &session.state.principal,
+        &securable,
+        Privilege::Modify,
+    ))
 }
 
 /// Fails closed (`KRISHIV_INSUFFICIENT_PERMISSIONS`, naming `checked.shown`) when `checked.at`, a path

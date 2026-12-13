@@ -3666,6 +3666,7 @@ dependencies = [
  "krishiv-plan",
  "krishiv-server",
  "krishiv-session",
+ "krishiv-sql",
  "krishiv-ui-assets",
  "prost",
  "prost-reflect",

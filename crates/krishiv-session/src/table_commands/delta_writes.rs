@@ -176,6 +176,7 @@ impl Session {
             Some(a) => a,
             None => df.action_analysis().await?,
         };
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let mut request = WriteRequest::new(mode, quoted, Arc::clone(physical.schema()));
         request.options = super::row_level::with_conf_user_metadata(options, &analysis.env.config);
@@ -204,6 +205,7 @@ impl Session {
         replacing: Option<Replacing>,
     ) -> Result<(Scan, DataFrame, Option<Arc<crate::dataframe::Analysis>>), KrishivError> {
         let a = df.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &a.analyzed)?;
         let columns: Vec<TableColumn> = a
             .analyzed
             .output

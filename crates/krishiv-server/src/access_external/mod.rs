@@ -317,7 +317,7 @@ impl ExternalAccess {
         &self,
         principal: &Principal,
         items: &[(Securable, Privilege)],
-    ) -> (Vec<bool>, Option<u64>, bool) {
+    ) -> (Vec<AccessDecision>, Option<u64>, bool) {
         let mut out = Vec::with_capacity(items.len());
         let mut version: Option<u64> = None;
         let mut one_version = true;
@@ -380,24 +380,26 @@ impl ExternalAccess {
                 one_version &= version.is_none_or(|seen| seen == v);
                 version = Some(v);
             }
-            out.extend(self.read_answer(seq, answer, chunk.len()));
+            out.extend(self.read_answer(seq, answer, chunk));
         }
         (out, version, one_version)
     }
 
-    /// The decisions of one response for `n` items: all denials unless it holds exactly `n`
-    /// decisions; each `true` only for `DECISION_ALLOW`.
+    /// The decisions of one response for the items `chunk`: all denials unless it holds exactly
+    /// one decision per item; an allow only for `DECISION_ALLOW`, or `DECISION_ALLOW_WITH` on a
+    /// table's `Select` with exactly one policy that parses (`convert::row_column_policy`).
     fn read_answer(
         &self,
         seq: u64,
         answer: Result<pb::CheckResponse, CallFailure>,
-        n: usize,
-    ) -> Vec<bool> {
+        chunk: &[(Securable, Privilege)],
+    ) -> Vec<AccessDecision> {
+        let n = chunk.len();
         let answer = match answer {
             Ok(answer) => answer,
             Err(cause) => {
                 self.note(seq, Err(cause), true);
-                return vec![false; n];
+                return vec![decision(false); n];
             }
         };
         if answer.decisions.len() != n {
@@ -410,13 +412,43 @@ impl ExternalAccess {
                 decisions = answer.decisions.len(),
                 "the policy service answered the wrong number of decisions; denying"
             );
-            return vec![false; n];
+            return vec![decision(false); n];
         }
         self.note(seq, Ok(answer.policy_version), true);
         answer
             .decisions
             .iter()
-            .map(|d| *d == i32::from(pb::Decision::Allow))
+            .zip(chunk)
+            .enumerate()
+            .map(|(i, (d, (securable, privilege)))| {
+                if *d == i32::from(pb::Decision::Allow) {
+                    return AccessDecision::Allow;
+                }
+                if *d != i32::from(pb::Decision::AllowWith)
+                    || *privilege != Privilege::Select
+                    || !matches!(securable, Securable::Table(_))
+                {
+                    return decision(false);
+                }
+                let mut mine = answer
+                    .policies
+                    .iter()
+                    .filter(|p| usize::try_from(p.item).is_ok_and(|item| item == i));
+                match (mine.next(), mine.next()) {
+                    (Some(p), None) => match convert::row_column_policy(p) {
+                        Some(policy) => AccessDecision::AllowWith(policy),
+                        None => {
+                            tracing::warn!(
+                                target: "krishiv::access",
+                                provider = "external",
+                                "the policy service answered a row filter or column mask that does not parse; denying"
+                            );
+                            decision(false)
+                        }
+                    },
+                    _ => decision(false),
+                }
+            })
             .collect()
     }
 
@@ -577,7 +609,7 @@ pub struct ExternalPolicy {
 #[derive(Debug, Default)]
 struct Stage {
     /// Prefetched decisions, each answering one `check` within [`PREFETCH_LIFETIME`].
-    memo: HashMap<MemoKey, (bool, Instant)>,
+    memo: HashMap<MemoKey, (AccessDecision, Instant)>,
     /// The latest prefetch's number: a prefetch stores its answers only if no later one of the
     /// same analysis started while it waited for the service.
     prefetches: u64,
@@ -696,9 +728,9 @@ impl ExternalPolicy {
     }
 
     /// The prefetched decision of `analysis` for a pair, taken (it answers once), if still fresh.
-    fn take(&self, analysis: Option<&AnalysisStage>, key: &MemoKey) -> Option<bool> {
-        let (allow, at) = self.stages().of(analysis).memo.remove(key)?;
-        (at.elapsed() < PREFETCH_LIFETIME).then_some(allow)
+    fn take(&self, analysis: Option<&AnalysisStage>, key: &MemoKey) -> Option<AccessDecision> {
+        let (answer, at) = self.stages().of(analysis).memo.remove(key)?;
+        (at.elapsed() < PREFETCH_LIFETIME).then_some(answer)
     }
 }
 
@@ -752,15 +784,18 @@ impl AccessPolicy for ExternalPolicy {
             }
             let analysis = AnalysisStage::current();
             let key = memo_key(&principal_key(principal), securable, privilege);
-            if let Some(allow) = self.take(analysis.as_ref(), &key) {
-                return Ok(decision(allow));
+            if let Some(answer) = self.take(analysis.as_ref(), &key) {
+                return Ok(answer);
             }
             let item = [(securable.clone(), privilege)];
             let (answers, version, _) = self.access.decide_versioned(principal, &item).await;
             if let Some(v) = version {
                 self.observe(analysis.as_ref(), v);
             }
-            Ok(decision(answers.first().copied().unwrap_or(false)))
+            Ok(answers
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| decision(false)))
         })
     }
 
@@ -848,10 +883,11 @@ impl AccessPolicy for ExternalPolicy {
                 return;
             }
             let stage = stages.of(analysis.as_ref());
-            for ((securable, privilege), allow) in asked.into_iter().zip(answers).take(MEMO_LIMIT) {
+            for ((securable, privilege), answer) in asked.into_iter().zip(answers).take(MEMO_LIMIT)
+            {
                 stage
                     .memo
-                    .insert(memo_key(&id, &securable, privilege), (allow, now));
+                    .insert(memo_key(&id, &securable, privilege), (answer, now));
             }
         })
     }
