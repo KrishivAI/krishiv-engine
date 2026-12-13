@@ -36,6 +36,7 @@
 //!   `WriteSerializable` (stricter, never looser).
 
 pub mod conflict;
+pub(crate) mod replace;
 mod run;
 pub mod winner;
 
@@ -47,7 +48,9 @@ use delta_kernel::actions::deletion_vector::DeletionVectorDescriptor;
 use delta_kernel::expressions::PredicateRef;
 
 pub use self::run::commit;
-pub(crate) use self::run::{map_row, write_id_row, write_id_schema};
+pub(crate) use self::run::{
+    commit_info, commit_info_schema, map_row, replace_lost, write_id_row, write_id_schema,
+};
 use self::winner::FileAction;
 
 /// The commitInfo tag holding a write's id.

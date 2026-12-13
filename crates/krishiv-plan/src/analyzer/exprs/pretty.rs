@@ -420,7 +420,12 @@ pub(super) fn pretty_node(
                 // session UDF of that name keeps the lower-case call name.
                 format!("{}({})", f.id.name().to_lowercase(), kids.join(", "))
             } else {
-                call(f.id.name(), op, f.distinct, kids, None, Some(&f.data_type))
+                // `random` prints as `rand`; a session UDF keeps its own name.
+                let name = match f.id.name() {
+                    "random" if !matches!(f.id, FunctionId::Udf { .. }) => "rand",
+                    name => name,
+                };
+                call(name, op, f.distinct, kids, None, Some(&f.data_type))
             };
             // The filter child follows the arguments, when the call has
             // one; any `WITHIN GROUP` ordering keys follow it.

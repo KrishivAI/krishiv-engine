@@ -132,6 +132,11 @@ impl Resolver<'_> {
             for b in &mut bounds {
                 an.check_late_call(&b.expr)?;
                 b.expr = self.resolve_grouping(&b.expr, an, env)?;
+                // Spark binds an `ORDER BY` aggregate over grouping sets to
+                // the keys' copies (`HAVING` reads the input columns).
+                if op == "Sort" {
+                    b.expr = an.over_copies(&b.expr)?;
+                }
             }
         }
         let mut st = Grouped {
@@ -328,6 +333,10 @@ impl Resolver<'_> {
             input,
             grouping: Grouping::GroupBy(info.grouping.clone()),
             aggregates: info.aggregates.clone(),
+            unsorted_map_keys_from: info.unsorted_map_keys_from.or_else(|| {
+                self.distinct_keeps_map_order(&info.grouping, &info.aggregates)
+                    .then_some(info.grouping.len())
+            }),
         };
         let mut r = match &info.top {
             None => self.make(origin, node, info.out.clone(), &[&info.input]),
@@ -536,12 +545,14 @@ impl Resolver<'_> {
             if slot.is_none() {
                 let mut cx = Self::cx(&c.out, &rels, env, "Aggregate");
                 cx.aliases = &aliases;
+                // Windows bind, so `check_grouping` refuses them in Spark's order.
+                cx.windows = WindowUse::GroupKey;
                 cx.stars = super::super::exprs::StarUse::Operator("Aggregate");
                 *slot = Some(self.bind(k, &cx)?);
             }
         }
         let group: Vec<Bound> = group.into_iter().flatten().collect();
-        self.check_grouping(&group, items)?;
+        self.check_grouping(&group, items, c)?;
         Ok(group)
     }
 
@@ -556,6 +567,7 @@ impl Resolver<'_> {
         &self,
         group: &[Bound],
         items: &[Bound],
+        c: &Rel,
     ) -> Result<(), AnalysisError> {
         let mut memo = HashMap::new();
         let mut lateral: Vec<u128> = Vec::new();
@@ -568,7 +580,11 @@ impl Resolver<'_> {
             if has_aggregate(&b.expr) {
                 return Err(AnalysisError::new(
                     GroupByAggregate {
-                        sql_expr: pretty(&b.expr, self.ctx.conf.session_zone),
+                        sql_expr: pretty_with(
+                            &qualified(&b.expr, &c.out),
+                            self.ctx.conf.session_zone,
+                            self.ctx.profile.name_rule(),
+                        ),
                     },
                     b.expr.origin,
                 ));
@@ -579,6 +595,25 @@ impl Resolver<'_> {
                     Origin::UNKNOWN,
                 ));
             }
+        }
+        // A window without an aggregate: Spark reports an ungrouped column
+        // of the select list before the window in the grouping.
+        if let Some(w) = group.iter().find(|b| has_window(&b.expr)) {
+            if let Some(name) = ungrouped_column(items, group) {
+                return Err(AnalysisError::new(
+                    MissingAggregation {
+                        expression: format!("\"{name}\""),
+                        expression_any_value: format!("\"any_value({name})\""),
+                    },
+                    Origin::UNKNOWN,
+                ));
+            }
+            return Err(super::super::windows::misplaced(
+                WindowUse::Other,
+                w,
+                "Aggregate",
+                w.expr.origin,
+            ));
         }
         Ok(())
     }
@@ -604,22 +639,15 @@ impl Resolver<'_> {
             ));
         };
         let item = &items[i - 1];
-        if item.win.is_some() {
-            return Err(super::super::windows::misplaced(
-                WindowUse::Other,
-                item,
-                origin,
-            ));
-        }
         if !item.lateral.is_empty() {
             return Err(AnalysisError::new(
                 UnsupportedFeatureLateralColumnAliasInGroupBy {},
                 Origin::UNKNOWN,
             ));
         }
-        // `named` aliases every item with an aggregate.
-        if let (Some(_), ExprNode::Resolved(ResolvedExpr::Alias { expr, output })) =
-            (item.agg, &item.expr.node)
+        // `named` aliases every item with an aggregate, a window's included.
+        if has_aggregate(&item.expr)
+            && let ExprNode::Resolved(ResolvedExpr::Alias { expr, output }) = &item.expr.node
         {
             let rule = self.ctx.profile.name_rule();
             let text = pretty_with(&qualified(expr, &c.out), self.ctx.conf.session_zone, rule);
@@ -672,7 +700,8 @@ impl Resolver<'_> {
         // rewrite: in items computed above the aggregate (windows, lateral
         // aliases), and before the DISTINCT rewrite can replace a body by a
         // grouping column.
-        let rewrites = analytics.is_none() && Self::needs_distinct_rewrite(items);
+        let rewrites = analytics.is_none()
+            && (Self::needs_distinct_rewrite(items) || self.mixed_key_map_distinct(&group, items));
         self.check_call_inputs(items, &group, rewrites, origin, global)?;
         if analytics.is_some() {
             if Self::needs_distinct_rewrite(items) {
@@ -684,6 +713,18 @@ impl Resolver<'_> {
         } else if let Some(r) = self.rewrite_distinct(origin, c, &group, items, global, env)? {
             return Ok(r);
         }
+        // A `DISTINCT` call over a grouping map column and another map the expansion did not take
+        // (a lateral alias, a window or a collated call beside it): its key-equal arguments go
+        // first and stay inside the boundary.
+        let reordered = if analytics.is_none() {
+            self.key_args_first(&group, items, origin)?
+        } else {
+            None
+        };
+        let (items, boundary) = match &reordered {
+            Some((v, on_key)) => (v.as_slice(), Some(group.len() + on_key)),
+            None => (items, None),
+        };
         // Physical keys: lifting matches what the aggregate computes, so an
         // inlined call is keyed by its body here (never by `call_keys`).
         let mut memo = HashMap::new();
@@ -741,6 +782,7 @@ impl Resolver<'_> {
             having: None,
             distinct_rewritten: false,
             metric: None,
+            unsorted_map_keys_from: boundary,
         };
         if base.len() == items.len() {
             return self.aggregate_rel(origin, info, &[]);
@@ -765,4 +807,65 @@ impl Resolver<'_> {
         info.top = Some(top.into());
         self.aggregate_rel(origin, info, &[])
     }
+}
+
+/// The first column the select list reads outside an aggregate call and
+/// outside every subexpression that is a grouping key (semantically equal, so
+/// `a + 1` under `GROUP BY a + 1` reads no ungrouped column). A window's
+/// function is not an aggregate call here: its arguments are read per row.
+/// A key holding a window covers nothing: Spark takes windows out of the
+/// select list before this check.
+fn ungrouped_column(items: &[Bound], group: &[Bound]) -> Option<String> {
+    let mut memo = HashMap::new();
+    let grouped: HashSet<u128> = group
+        .iter()
+        .filter(|b| !has_window(&b.expr))
+        .map(|b| semantic_key(&b.expr, &mut memo))
+        .collect();
+    let mut stack: Vec<(Arc<Expr>, bool)> = items
+        .iter()
+        .rev()
+        .map(|b| (Arc::clone(&b.expr), false))
+        .collect();
+    let mut seen = HashSet::new();
+    while let Some((e, window_function)) = stack.pop() {
+        if !seen.insert((super::super::bind::addr(&*e), window_function)) {
+            continue;
+        }
+        if grouped.contains(&semantic_key(&e, &mut memo)) {
+            continue;
+        }
+        match &e.node {
+            ExprNode::Resolved(ResolvedExpr::Column(c)) => {
+                return Some(c.name.clone());
+            }
+            ExprNode::Resolved(ResolvedExpr::Function(f))
+                if f.kind == FunctionKind::Aggregate && !window_function => {}
+            node => {
+                let function = match node {
+                    ExprNode::Window(w) => Some(super::super::bind::addr(&*w.function)),
+                    _ => None,
+                };
+                let mut kids = Vec::new();
+                e.for_each_child(&mut |k| {
+                    let own = function == Some(super::super::bind::addr(&**k));
+                    kids.push((Arc::clone(k), own));
+                });
+                stack.extend(kids.into_iter().rev());
+            }
+        }
+    }
+    None
+}
+
+/// Whether `e` holds a window expression. Expressions are DAGs, so a shared
+/// one is visited once.
+fn has_window(e: &Arc<Expr>) -> bool {
+    crate::walk::visit_distinct(crate::walk::Node::Expr(e), |n| match n {
+        crate::walk::Node::Expr(x) if matches!(x.node, ExprNode::Window(_)) => {
+            std::ops::ControlFlow::Break(())
+        }
+        _ => std::ops::ControlFlow::Continue(()),
+    })
+    .is_break()
 }

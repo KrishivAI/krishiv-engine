@@ -140,7 +140,7 @@ impl Resolver<'_> {
         let Some(BoundTable::Found { meta, securable }) = self.b.tables.get(name) else {
             return Err(AnalysisError::new(
                 TableOrViewNotFound {
-                    relation_name: quoted(name),
+                    relation_name: quoted(crate::written_parts(name)),
                     search_path: self.b.search_path.clone(),
                 },
                 p.origin,
@@ -410,6 +410,7 @@ impl Resolver<'_> {
             input: Arc::clone(input),
             grouping: global.clone(),
             aggregates: exprs.to_vec(),
+            unsorted_map_keys_from: None,
         })
         .with_origin(p.origin);
         self.aggregate_node(&agg, input, &global, exprs, env)
@@ -840,7 +841,8 @@ impl Resolver<'_> {
                 cx.grouping = extra.is_some();
                 cx.windows = WindowUse::Allowed;
                 cx.stars = super::exprs::StarUse::SelectItem;
-                self.bind(e, &cx)?
+                self.bind(e, &cx)
+                    .map_err(|err| self.nesting_before_typing(e, err))?
             };
             let written_identifier = matches!(&e.node, ExprNode::Column(c) if c.by_identifier);
             let b = Self::without_internal_identity_cast(self.named(b, !written_identifier)?, e);
@@ -1736,7 +1738,7 @@ mod asof;
 
 mod na;
 
-mod distinct;
+pub(in crate::analyzer) mod distinct;
 
 mod aggregate;
 

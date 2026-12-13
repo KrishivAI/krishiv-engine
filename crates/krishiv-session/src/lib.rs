@@ -99,6 +99,7 @@ mod partitions;
 mod plan_round_trip;
 mod profile;
 mod profile_history;
+mod undrop;
 pub use profile_history::{StoredProfile, read_history as read_profile_history};
 mod information_schema;
 mod python_udfs;
@@ -113,6 +114,8 @@ mod session;
 mod sessions;
 pub mod spark_catalog;
 mod sql_functions;
+#[cfg(feature = "unstable-ir")]
+mod sql_over;
 mod sql_path;
 mod store;
 mod store_catalog;
@@ -185,6 +188,7 @@ pub use runtime::{EngineRuntime, EngineRuntimeBuilder};
 pub use session::{RecordBatchStream, Session, SessionBuilder};
 #[cfg(feature = "unstable-ir")]
 pub use session::{SqlOutcome, SqlQuery};
+pub use table_commands::ingest::{IfTableExists, IfTableMissing, IngestTarget};
 /// Native Rust scalar UDFs: the [`ScalarUdf`] trait and its boundary types,
 /// for [`Session::register_udf`].
 pub use udfs::SessionFunctions;

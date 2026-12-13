@@ -115,7 +115,7 @@ Paths are relative to this crate.
   `src/execute/fault_tests.rs`;
   `src/execute/catalog_call.rs` (PR-46) the `Catalog` relation: the `CatalogCall` the translator recorded runs on `Session::catalog()` while the plan is prepared (`build_local_relation`), its rows (Spark's `Database`, `Table`, `Column`, `Function`, `CatalogMetadata`, `TablePartition`, a `value` string or boolean, or the empty relation of a call that returns nothing; names and nullability as Spark's encoders) held as a local relation; `cache_table`, `uncache_table` and `clear_cache` need the operator floor (`Check::SideEffect`); `tests/catalog.rs`;
   `src/execute/arrow.rs` Spark's Arrow shapes, batch limits, IPC streams, codecs and chunks;
-  `src/execute/statistics.rs` (`describe`, `summary`, `crosstab`: the aggregates run while the plan is prepared and answer a local relation, as `pivot_values.rs` collects a pivot's values; a `crosstab` is capped in cells and columns); `sql_command` binds `args` into the text it runs (`Session::bind_sql_args`), answers a query's relation with its arguments (each later analysis binds them again), and analyzes a `WithRelations` input (`spark.sql(.., t=df)`) before answering it;
+  `src/execute/statistics.rs` (`describe`, `summary`, `crosstab`: the aggregates run while the plan is prepared and answer a local relation, as `pivot_values.rs` collects a pivot's values; `AnalyzePlan` `schema` and `tree_string` (`request_schema_plan`) leave `describe` and `summary` empty, as Spark builds them lazily (not inside a pivot without explicit values: its value collection clears `schema_only` before it translates its input, so a `describe()` under one is computed); a `crosstab` is eager there too and is capped in cells and columns); `sql_command` binds `args` into the text it runs (`Session::bind_sql_args`), answers a query's relation with its arguments (each later analysis binds them again), and analyzes a `WithRelations` input (`spark.sql(.., t=df)`) before answering a query's; a command's arguments are temporary views while it runs (`execute/sql_command.rs` `with_references`, as Spark 4.2.0);
   `src/execute/schema.rs` the `schema` response (`DataTypeProtoConverter.toConnectProtoType`)
 - `src/udf.rs` (P3-T014, PR-26d part 1) Python UDFs: `UdfHost` (the server's one pool, `krishiv_udf_pool::Pool` on
   Linux, set with `SessionManager::with_udf_host`; `krishiv server` builds it from its config) and `SessionPython`, each
@@ -196,7 +196,12 @@ Paths are relative to this crate.
   `SUCCEEDED`, the removed operation `FAILED`; needs a pool refusal on the last response).
 - **Decode only through `wire`** (`#![deny(clippy::disallowed_methods)]`): the codec is the one decode path.
 - Shutdown: draining flag (new work `KRISHIV_SERVER_DRAINING`, `/readyz` 503), stop accepting, queries get
-  `krishiv.server.shutdownTimeout`, then every session is closed (queries cancelled). The engine runtime is dropped
+  `krishiv.server.shutdownTimeout`, then every session is closed (queries cancelled); the connections then get the rest of
+  that grace period (at least `CLOSE_WAIT`) to flush a slow reader's buffered responses (`server.rs` `close_by`; `tests/server.rs`
+  `a_slow_reader_gets_its_whole_result_after_the_drain`). Every connection closes lingeringly (`CappedStream`'s `Drop`:
+  shut down for writing, then read and discard until the client closes, at most `LINGER`, keeping its permit), so a
+  client still sending `WINDOW_UPDATE`s for the last frames gets a FIN, not a reset that would drop the trailers it had
+  received (`src/server/linger_tests.rs`); `serve` waits for those closes within the same deadline. The engine runtime is dropped
   by the caller after `serve` returns, which removes the spill directory.
 - tonic refuses a message over `spark.connect.grpc.maxInboundMessageSize` with `OUT_OF_RANGE` from its length
   prefix (grpc-java answers `RESOURCE_EXHAUSTED`): a recorded difference.

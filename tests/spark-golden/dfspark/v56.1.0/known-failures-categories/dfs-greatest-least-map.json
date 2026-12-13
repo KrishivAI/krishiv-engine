@@ -1,0 +1,14 @@
+{
+  "category": "dfs-greatest-least-map",
+  "format_version": 1,
+  "kind": "bug",
+  "owner": "DFS-4 triage",
+  "rules": [
+    {
+      "detail": "KRISHIV_UNSUPPORTED_FEATURE",
+      "file": "(greatest|least)$",
+      "order": 9040
+    }
+  ],
+  "summary": "greatest/least over MAP arguments: Spark raises its analysis error class, Krishiv an unsupported-feature error."
+}

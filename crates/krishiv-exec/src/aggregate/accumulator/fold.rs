@@ -1093,12 +1093,19 @@ impl Accumulator {
                             .to_owned(),
                     ));
                 }
+                let hashed = hll::column_hashes(a)?;
+                // A `NullArray` has no validity buffer, so ask for the logical one.
+                let nulls = a.logical_nulls();
                 for (i, &g) in groups.iter().enumerate() {
                     // A row the `FILTER` mask drops is skipped like a NULL.
-                    if valid(i)
-                        && let Some(x) = hll::hash_of(a, i)?
-                    {
-                        h.add(g as usize, x);
+                    if valid(i) && nulls.as_ref().is_none_or(|n| n.is_valid(i)) {
+                        let x = match &hashed {
+                            Some(hashes) => Some(hashes.value(i).cast_unsigned()),
+                            None => hll::hash_of(a, i)?,
+                        };
+                        if let Some(x) = x {
+                            h.add(g as usize, x);
+                        }
                     }
                     if let Some(r) = run {
                         let to = r.snapshots[i];

@@ -215,6 +215,7 @@ fn slice_ops() -> Vec<(&'static str, LogicalPlan)> {
             input: Arc::new(df(1)),
             grouping,
             aggregates: vec![Arc::new(c("a"))],
+            unsorted_map_keys_from: None,
         })
     };
     vec![
