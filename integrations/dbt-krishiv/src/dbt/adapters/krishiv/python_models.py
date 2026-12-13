@@ -1,0 +1,145 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Python models: the model's code runs in dbt's process, its DataFrames run on the server over Spark Connect."""
+
+import os
+import sys
+import threading
+import traceback
+from collections.abc import Callable, Sequence
+from typing import Any
+from urllib.parse import quote
+
+from dbt.adapters.base import PythonJobHelper
+from dbt.adapters.events.logging import AdapterLogger
+from dbt_common.exceptions import DbtRuntimeError
+
+from dbt.adapters.krishiv.connections import KrishivCredentials
+
+logger = AdapterLogger("Krishiv")
+
+# After a timeout the model may start its next statement: interrupt again until its code ends.
+INTERRUPT_EVERY_SECONDS = 1.0
+
+_running: set[Any] = set()
+_lock = threading.Lock()
+
+
+def connect_url(credentials: KrishivCredentials) -> str:
+    """The Spark Connect address: the same host and port as Flight SQL."""
+    url = f"sc://{credentials.host}:{credentials.port}/;use_ssl={str(credentials.tls).lower()}"
+    if credentials.token:
+        # PySpark's own `token` parameter forces TLS; any other one is sent as a header.
+        url += f";authorization={quote(f'Bearer {credentials.token}', safe='')}"
+    return url
+
+
+def open_session(credentials: KrishivCredentials) -> Any:
+    """A new Spark Connect session, for one model."""
+    try:
+        from pyspark.sql.connect.session import SparkSession
+    except ImportError as e:
+        raise DbtRuntimeError(f"krishiv: Python models need `pip install 'dbt-krishiv[python]'`: {e}") from e
+    # With the full `pyspark` package, `pyspark.sql.functions` builds Connect expressions only if this is set.
+    os.environ.setdefault("SPARK_CONNECT_MODE_ENABLED", "1")
+    return SparkSession.builder.remote(connect_url(credentials)).create()
+
+
+def cancel_all() -> None:
+    """Interrupts the statements of every running Python model."""
+    with _lock:
+        sessions = list(_running)
+    for spark in sessions:
+        _interrupt(spark)
+
+
+def _interrupt(spark: Any) -> None:
+    try:
+        spark.interruptAll()
+    except Exception as e:
+        logger.debug(f"krishiv: the interrupt of a Python model failed: {e}")
+
+
+def write_table(spark: Any, df: Any, table: str, file_format: str, partition_by: Sequence[str] | str | None) -> None:
+    """Writes what a model returned as ``table``, replacing it."""
+    import pandas as pd
+    from pyspark.sql import DataFrame
+
+    if isinstance(df, pd.DataFrame):
+        df = spark.createDataFrame(df)
+    elif not isinstance(df, DataFrame) and hasattr(df, "to_spark"):  # pandas-on-Spark
+        df = df.to_spark()
+    if not isinstance(df, DataFrame):
+        raise TypeError(f"a Python model returns a Spark or pandas DataFrame, not {type(df).__name__}")
+    columns = [partition_by] if isinstance(partition_by, str) else list(partition_by or [])
+    if file_format.lower() == "delta":
+        # dbt-spark overwrites with `overwriteSchema`, which the server refuses; this is the replace of SQL models.
+        writer = df.writeTo(table).using(file_format)
+        if columns:
+            writer = writer.partitionedBy(*columns)
+        writer.createOrReplace()
+    else:
+        writer = df.write.mode("overwrite").format(file_format)
+        if columns:
+            writer = writer.partitionBy(*columns)
+        writer.saveAsTable(table)
+
+
+class ConnectJobHelper(PythonJobHelper):
+    """Runs one compiled Python model in its own session."""
+
+    def __init__(
+        self,
+        parsed_model: dict[str, Any],
+        credential: KrishivCredentials,
+        open_session: Callable[[KrishivCredentials], Any] = open_session,
+    ) -> None:
+        self.name = parsed_model["alias"]
+        self.credentials = credential
+        self.open_session = open_session
+        timeout = parsed_model["config"].get("timeout", credential.query_timeout)
+        if timeout is not None and timeout <= 0:
+            raise DbtRuntimeError("krishiv: a model's `timeout` is a number of seconds above 0")
+        self.timeout: float | None = timeout
+
+    def submit(self, compiled_code: str) -> None:
+        file = f"<Python model {self.name}>"
+        spark = self.open_session(self.credentials)
+        finished, timed_out = threading.Event(), threading.Event()
+
+        def watch() -> None:
+            if finished.wait(self.timeout):
+                return
+            timed_out.set()
+            while not finished.is_set():
+                _interrupt(spark)
+                finished.wait(INTERRUPT_EVERY_SECONDS)
+
+        watcher = threading.Thread(target=watch, daemon=True) if self.timeout else None
+        with _lock:
+            _running.add(spark)
+        try:
+            if watcher:
+                watcher.start()
+            namespace = {"__name__": "__dbt_model__", "spark": spark, "_krishiv_write_table": write_table}
+            exec(compile(compiled_code, file, "exec"), namespace)
+        except Exception as e:
+            if timed_out.is_set():
+                raise DbtRuntimeError(f"Python model {self.name} exceeded timeout of {self.timeout} seconds") from e
+            raise DbtRuntimeError(f"Python model {self.name} failed{_line(file)}: {type(e).__name__}: {e}") from e
+        finally:
+            finished.set()
+            with _lock:
+                _running.discard(spark)
+            if watcher:
+                watcher.join()
+            try:
+                spark.stop()
+            except Exception as e:
+                logger.debug(f"krishiv: the session of a Python model did not close: {e}")
+
+
+def _line(file: str) -> str:
+    """Where in the compiled model the current exception happened."""
+    frames = traceback.extract_tb(sys.exc_info()[2])
+    lines = [f.lineno for f in frames if f.filename == file]
+    return f" at line {lines[-1]} of its compiled code" if lines else ""

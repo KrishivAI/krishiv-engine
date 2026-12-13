@@ -24,6 +24,22 @@ shop:
 `token` and `query_timeout` (seconds) can be left out. With a `token`, set `tls: true` unless the server is on this machine:
 without it the token is sent in the clear.
 
+## Python models
+
+```sh
+pip install 'dbt-krishiv[python]'
+```
+
+The model's code runs in dbt's own process; its DataFrames run on the server, over Spark Connect on the same host and port.
+
+- A model returns a Spark, pandas or pandas-on-Spark DataFrame. It is written as `file_format` (`delta` if not set) with
+  `partition_by`; a Delta table is replaced in place.
+- Packages in `dbt.config(packages=[...])` are not installed: install them where dbt runs.
+- `query_timeout`, or the model's own `timeout`, is for the whole model. It stops the model's statements on the server, as
+  Ctrl-C does; it cannot stop plain Python code.
+
+## Tests
+
 ```sh
 uv run pytest
 ```

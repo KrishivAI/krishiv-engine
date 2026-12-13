@@ -9,11 +9,16 @@ license = "Apache-2.0"
 requires-python = ">=3.11,<3.14"
 dependencies = ["adbc-driver-flightsql>=1.13", "dbt-core>=1.12,<1.13", "dbt-spark>=1.11,<1.12", "pyarrow>=17"]
 
+[project.optional-dependencies]
+# Python models. The Connect client alone: no Java, no Spark.
+# PySpark does not support pandas 3 yet.
+python = ["pandas>=2.2,<3", "pyspark-client>=4.0,<4.3"]
+
 [project.urls]
 Repository = "https://github.com/KrishivAI/krishiv-engine"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff==0.17.1", "ty==0.0.89"]
+dev = ["dbt-krishiv[python]", "pytest>=8", "ruff==0.17.1", "ty==0.0.89"]
 
 [build-system]
 requires = ["setuptools>=77"]
