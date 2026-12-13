@@ -749,7 +749,8 @@ fn show_tables_in_system_lists_the_tables() {
             "partition_advice",
             "queries",
             "resource_groups",
-            "sessions"
+            "sessions",
+            "streams"
         ]
     );
     assert_eq!(
@@ -1004,7 +1005,8 @@ fn use_system_shows_no_default_database() {
             "partition_advice",
             "queries",
             "resource_groups",
-            "sessions"
+            "sessions",
+            "streams"
         ]
     );
 }

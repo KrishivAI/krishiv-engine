@@ -1049,6 +1049,7 @@ impl ScanPushdown for IcebergScan {
                 projection,
                 mem,
                 gate,
+                reads,
             } = take;
             if let Some(c) = projection.iter().find(|c| !self.takes(c.root())) {
                 return Err(unsupported(format!(
@@ -1065,7 +1066,7 @@ impl ScanPushdown for IcebergScan {
             );
             let stream = krishiv_io::take(
                 &ParquetFormat,
-                &self.parts.io,
+                &self.parts.io.charging(reads.as_ref()),
                 request,
                 &self.parts.format_options,
                 mem,

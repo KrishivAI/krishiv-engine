@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use arrow_schema::{Schema, SchemaRef};
 
-pub(crate) use self::datetime::{Datetimes, Parsed};
+pub(crate) use self::datetime::{Datetimes, Parsed, cast_invalid_input, sql_text};
 
 /// The session's `TIME` gate, carried to the CSV and JSON readers as an
 /// option named as the conf (`OptionSchema::with_conf_fallbacks`): schema

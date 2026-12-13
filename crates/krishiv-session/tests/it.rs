@@ -472,6 +472,8 @@ mod python_relations;
 mod python_udf;
 #[path = "python_udtf.rs"]
 mod python_udtf;
+#[path = "query_scan_limit.rs"]
+mod query_scan_limit;
 #[path = "query_start.rs"]
 mod query_start;
 #[path = "quiet_trials.rs"]
@@ -632,6 +634,8 @@ mod subscripts;
 mod substring_in;
 #[path = "system_sessions.rs"]
 mod system_sessions;
+#[path = "system_streams.rs"]
+mod system_streams;
 #[path = "system_tables.rs"]
 mod system_tables;
 #[path = "table_commands.rs"]

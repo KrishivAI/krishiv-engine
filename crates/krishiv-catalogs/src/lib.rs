@@ -5,12 +5,16 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(any(feature = "iceberg-rest", feature = "unity"))]
+mod auth;
 #[cfg(feature = "session")]
 pub mod declared;
 #[cfg(feature = "glue")]
 pub mod glue;
 #[cfg(feature = "hive")]
 pub mod hive;
+#[cfg(any(feature = "iceberg-rest", feature = "unity"))]
+mod http;
 #[cfg(test)]
 #[cfg(any(feature = "iceberg-rest", feature = "unity", feature = "glue"))]
 mod http_test_server;
@@ -22,6 +26,13 @@ pub mod location;
 #[expect(
     clippy::unwrap_used,
     reason = "a test server: a poisoned lock or a failed bind ends the test"
+)]
+#[cfg_attr(
+    not(feature = "testing"),
+    expect(
+        unreachable_pub,
+        reason = "`pub` for the `testing` re-export; without that feature only this crate's tests use it"
+    )
 )]
 mod s3_test_server;
 

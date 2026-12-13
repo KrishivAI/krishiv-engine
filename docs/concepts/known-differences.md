@@ -140,6 +140,11 @@ reads on from that point as Spark does when the record is an object read as a st
 - A map value Spark's moved parser reads with no member name (inside an array): Krishiv fails the map, where Spark
   keeps a null key when a struct between two maps turns the inner failure into a partial result.
 
+## The cause of a malformed `TIMESTAMP_NTZ` in CSV and JSON files
+
+Under `mode=FAILFAST`, Spark names an `INTERNAL_ERROR` as the cause of a text that is not a `TIMESTAMP_NTZ`. Krishiv
+fails with the same `MALFORMED_RECORD_IN_PARSING` error without a cause.
+
 ## JSON values in a string column
 
 A string column over a JSON object, array or number takes its text as written without an `encoding`, and Jackson's
@@ -1019,8 +1024,8 @@ Krishiv writes Delta tables through `delta_kernel` and its own writer (`krishiv-
 - **Checkpoints.** A checkpoint after a commit is written without the `.crc` file, and a V2
   checkpoint without sidecars; it runs after the statement returns, and a failure is logged,
   never raised.
-- **Refused.** `replaceWhere` on data columns, schema evolution (`mergeSchema`), `overwriteSchema`
-  on an existing table and every replace (RTAS, `REPLACE TABLE`, `createOrReplace`) are refused by
+- **Refused.** `replaceWhere` on data columns, schema evolution (`mergeSchema`) and `overwriteSchema`
+  on an existing table are refused by
   name. A `replaceWhere` or `INSERT OVERWRITE` filter must name partition columns by one-part names:
   a qualified name (`t.p`) and a struct field (`s.p`, a data column for delta-spark) are refused, and
   so is a string compared with a `TIMESTAMP` partition column, which delta-spark casts in

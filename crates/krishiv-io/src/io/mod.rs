@@ -39,6 +39,7 @@ pub mod local_listing;
 mod pace;
 pub mod pins;
 mod query_memory;
+mod read_budget;
 pub mod staging;
 pub mod stores;
 pub mod upload;
@@ -86,6 +87,7 @@ use self::pace::{Direction, Pacer};
 pub use self::pins::MetadataPins;
 use self::query_memory::MemorySlot;
 pub use self::query_memory::QueryIoMemory;
+pub use self::read_budget::{OnExceeded, ReadBudget};
 pub use self::staging::{StagingDoomed, StagingSweep};
 pub use self::stores::{
     AZURE_ACCOUNT_KEY, AZURE_ACCOUNT_NAME, AZURE_ENDPOINT, AZURE_SAS, GCS_ENDPOINT, GCS_KEY,
@@ -641,6 +643,7 @@ impl IoScheduler {
             secrets: Arc::new(CachedSecrets::new(Arc::new(NoSecrets))),
             principal: Arc::new(Principal::unset()),
             memory: Arc::default(),
+            read_budget: None,
         }
     }
 
@@ -873,6 +876,9 @@ pub struct IoContext {
     /// The consumer for metadata reads ([`Held`] bytes), shared by the clones of the
     /// context: the session's while a statement is planned, the query's while it runs.
     memory: Arc<MemorySlot>,
+    /// The read budget (`krishiv.query.maxScanBytes`) of the one query execution this context is a
+    /// fork for ([`IoContext::charging`]); `None` on a shared context, which charges nobody.
+    read_budget: Option<Arc<ReadBudget>>,
 }
 
 /// Secrets resolved once per query: a later request for the same reference
@@ -1019,6 +1025,19 @@ impl IoContext {
     /// can abort a running query of the same session.
     pub fn bind_query_memory(&self, pool: Arc<dyn MemoryPool>) -> QueryIoMemory {
         self.memory.bind(pool)
+    }
+
+    /// A clone of this context whose reads from storage charge `budget` (one running query
+    /// execution's `krishiv.query.maxScanBytes`) and no other: an operator of that execution reads
+    /// through it, so two executions of one analyzed frame running at once are charged each for
+    /// its own reads. Everything else (counters, caches, memory, secrets) is shared with this
+    /// context. `None` gives a clone that charges nobody.
+    #[must_use]
+    pub fn charging(&self, budget: Option<&Arc<ReadBudget>>) -> IoContext {
+        IoContext {
+            read_budget: budget.cloned(),
+            ..self.clone()
+        }
     }
 
     /// The pool this context reserves metadata reads from now, when it has one
@@ -1318,6 +1337,9 @@ impl IoContext {
                         return Err(read_failed(&file.display_path(), "short read"));
                     }
                     self.count(|c| &c.bytes_read, bytes.len() as u64);
+                    if let Some(budget) = &self.read_budget {
+                        budget.charge(bytes.len() as u64);
+                    }
                     return Ok(bytes);
                 }
                 Ok(Err(e)) => match classify(&e, file) {
