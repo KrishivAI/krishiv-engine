@@ -57,8 +57,8 @@ tables, copy-on-write and merge-on-read, format versions 2 and 3; plus what Spar
 tag and a partition-spec change). `SPARK_IMAGE` and `ICEBERG_RT` choose the oracle; the default is the current 4.1 pair,
 and the bump to Spark 4.2 needs the 4.2 runtime artifact checked first. The recorded files are in `tests/spark-golden/iceberg-oracle/` (see its README); no Krishiv test consumes them yet.
 The runner pins the layout (`local[4]`, one partition per source and shuffle) so file counts do not depend on the host.
-The W1 generators (`GEN=gen_iceberg_w1{a,b,c}_goldens.py`) share `iceberg_golden_common.py` and write `w1a-insert.json`,
-`w1b-rowlevel.json` and `w1c-dfwriter.json`.
+The W1 generators (`GEN=gen_iceberg_w1{a,b,c,d,e,f}_goldens.py`) share `iceberg_golden_common.py` and write `w1a-insert.json`,
+`w1b-rowlevel.json`, `w1c-dfwriter.json`, `w1d-ddl.json`, `w1e-commit-errors.json` and `w1f-zero-row.json`.
 
 ## `delta_roundtrip.sh` (Spark first, Spark last)
 
