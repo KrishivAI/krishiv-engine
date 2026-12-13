@@ -47,12 +47,14 @@ fn split(
     parts: &[String],
     kind: DroppedKind,
     env: &QueryEnv,
+    statement: &str,
+    listing: bool,
 ) -> Result<(String, Vec<String>), KrishivError> {
     let catalogs = &*env.analysis.catalogs;
     match kind {
         DroppedKind::Table => {
             let ident = table_ident(catalogs, parts).ok_or_else(empty_name)?;
-            reserved(&ident.namespace, parts)?;
+            reserved(&ident.namespace, parts, statement, false)?;
             let mut below = ident.namespace;
             below.push(ident.name);
             Ok((ident.catalog, below))
@@ -61,7 +63,7 @@ fn split(
             let mut full = namespace_parts(catalogs, parts).into_iter();
             let catalog = full.next().ok_or_else(empty_name)?;
             let below: Vec<String> = full.collect();
-            reserved(&below, parts)?;
+            reserved(&below, parts, statement, listing)?;
             Ok((catalog, below))
         }
         DroppedKind::Catalog => Ok((catalogs.current_catalog().to_owned(), parts.to_vec())),
@@ -71,11 +73,19 @@ fn split(
 /// `global_temp` and `system` are not the catalog this name resolves to: the access check reads
 /// `global_temp` as the session catalog's registry and `system` as the system catalog, which
 /// hold no dropped objects. Refused here, so the check and the listing cannot name different places.
-fn reserved(namespace: &[String], written: &[String]) -> Result<(), KrishivError> {
+/// The `system` rule is the access check of `SHOW TABLES DROPPED IN` alone (`listing`): `UNDROP`'s
+/// checks read a last part `system` as a plain name.
+fn reserved(
+    namespace: &[String],
+    written: &[String],
+    statement: &str,
+    listing: bool,
+) -> Result<(), KrishivError> {
     let global_temp = namespace
         .first()
         .is_some_and(|n| n.eq_ignore_ascii_case(crate::access::GLOBAL_TEMP));
-    let system = written.last().is_some_and(|n| crate::system::is_system(n))
+    let system = listing
+        && written.last().is_some_and(|n| crate::system::is_system(n))
         && (written.len() == 1
             || (written.len() == 2 && written[0].eq_ignore_ascii_case(crate::catalog::CATALOG)));
     if global_temp || system {
@@ -84,7 +94,7 @@ fn reserved(namespace: &[String], written: &[String]) -> Result<(), KrishivError
         } else {
             crate::system::SYSTEM
         };
-        return Err(refusal("UNDROP".to_owned(), name.to_owned()));
+        return Err(refusal(statement.to_owned(), name.to_owned()));
     }
     Ok(())
 }
@@ -177,7 +187,7 @@ impl Session {
                 Vec::new(),
             )
         } else {
-            split(&parts, u.kind, env)?
+            split(&parts, u.kind, env, &statement, false)?
         };
         let found = soft_delete(env, &catalog, &statement)?;
         if let Some(sd) = found.as_soft_delete() {
@@ -243,7 +253,7 @@ impl Session {
             // `IN schema`: resolved as a namespace name; without it the current schema.
             (Some(scope), DroppedKind::Table) => {
                 let parts = crate::access::ddl_parts(scope, env)?;
-                split(&parts, DroppedKind::Schema, env)?
+                split(&parts, DroppedKind::Schema, env, &statement, true)?
             }
             (None, DroppedKind::Table) => (
                 env.analysis.catalogs.current_catalog().to_owned(),

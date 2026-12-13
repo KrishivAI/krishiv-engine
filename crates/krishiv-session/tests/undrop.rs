@@ -563,5 +563,15 @@ fn global_temp_and_system_are_refused_not_resolved_to_the_current_catalog() {
         );
         assert!(e.to_string().contains(catalog), "{sql}: {e}");
     }
+    // The refusal names its own statement.
+    let e = refusal(&s, "SHOW TABLES DROPPED IN global_temp");
+    assert!(e.to_string().contains("SHOW TABLES DROPPED"), "{e}");
     assert!(bin.undropped.lock().unwrap().is_empty());
+
+    // `system` is the system catalog only for the listing's check: `UNDROP`'s checks read it as a
+    // plain table or schema name of the current catalog.
+    block_on(s.sql("UNDROP TABLE system")).unwrap();
+    assert!(kept(&bin, DroppedKind::Table, &["default", "system"], None));
+    block_on(s.sql("UNDROP SCHEMA system")).unwrap();
+    assert!(kept(&bin, DroppedKind::Schema, &["system"], None));
 }

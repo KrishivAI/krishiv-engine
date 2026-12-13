@@ -143,18 +143,32 @@ fn malformed_forms_are_syntax_errors() {
 
 #[test]
 fn spark_statements_are_unchanged() {
-    for sql in [
-        "SELECT 1 AS undrop, 2 AS dropped",
-        "SELECT * FROM dropped",
-        "SHOW TABLES",
-        "SHOW SCHEMAS LIKE 'x'",
-        "SHOW CATALOGS",
-    ] {
+    for sql in ["SELECT 1 AS undrop, 2 AS dropped", "SELECT * FROM dropped"] {
         let s = parse(sql);
-        assert!(
-            !matches!(s, Statement::Undrop(_) | Statement::ShowDropped(_)),
-            "{sql}: {s:?}"
-        );
+        assert!(matches!(s, Statement::Query(_)), "{sql}: {s:?}");
+    }
+    for (sql, expect) in [
+        ("SHOW TABLES", "tables"),
+        ("SHOW SCHEMAS LIKE 'x'", "namespaces"),
+        ("SHOW CATALOGS", "catalogs"),
+    ] {
+        let Statement::Show(show) = parse(sql) else {
+            panic!("{sql}: not a SHOW");
+        };
+        match (&show.kind, expect) {
+            (
+                ShowKind::Tables {
+                    namespace: None,
+                    pattern: None,
+                    as_json: false,
+                    ..
+                },
+                "tables",
+            )
+            | (ShowKind::Namespaces { .. }, "namespaces")
+            | (ShowKind::Catalogs { pattern: None, .. }, "catalogs") => {}
+            _ => panic!("{sql}: {show:?}"),
+        }
     }
     // A namespace called `dropped` stays a namespace.
     let Statement::Show(show) = parse("SHOW TABLES IN dropped") else {
