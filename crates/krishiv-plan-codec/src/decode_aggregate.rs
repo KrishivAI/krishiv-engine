@@ -104,6 +104,21 @@ pub(crate) fn histogram_function(a: &pb::AggregateExpr) -> Result<AggregateFunct
     })
 }
 
+/// An aggregate's map-order boundary (`unsorted_map_keys_from`): a position in
+/// its grouping columns, so never past them.
+pub(crate) fn map_order_boundary(a: &pb::AggregateNode) -> Result<Option<usize>> {
+    let from = a
+        .unsorted_map_keys_from
+        .map(crate::decode::usize_of)
+        .transpose()?;
+    if from.is_some_and(|k| k > a.group_by.len()) {
+        return Err(corrupt(
+            "an aggregate whose map-order boundary is past its keys",
+        ));
+    }
+    Ok(from)
+}
+
 /// The call of an aggregate UDF from its wire form.
 pub(crate) fn udaf_call(u: Option<&pb::UdafCall>) -> Result<UdafCall> {
     let u = u.ok_or_else(|| corrupt("an aggregate UDF without its call"))?;

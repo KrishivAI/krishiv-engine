@@ -124,6 +124,7 @@ fn a_projection_read_for_its_rows_alone_keeps_its_origin() {
         input: placeholder,
         grouping: Grouping::GroupBy(Vec::new()),
         aggregates: Vec::new(),
+        unsorted_map_keys_from: None,
     });
     let out = prune(&root, None);
     let PlanNode::Aggregate { input, .. } = &out.node else {

@@ -11,7 +11,7 @@ import duckdb
 import pytest
 
 from krishiv_bench import ledger
-from krishiv_bench.adapters.base import Query
+from krishiv_bench.adapters.base import CpuReading, Query
 from krishiv_bench.adapters.duckdb_engine import DuckDBEngine
 from krishiv_bench.adapters.krishiv import KrishivEngine
 
@@ -235,6 +235,27 @@ def test_render_markdown_tables_and_deltas():
     assert "| q | failed |" in ledger.render_markdown(empty)
 
 
+def test_render_markdown_lists_cpu_time_when_it_was_measured():
+    assert "CPU time per query" not in ledger.render_markdown(_record(QUERIES))  # an older record has none
+    cpu = {
+        "q1": {"krishiv_cpu_mean_s": 3.0, "duckdb_cpu_mean_s": 1.5, "cpu_ratio": 2.0},
+        "q2": {"krishiv_cpu_mean_s": 0.02, "duckdb_cpu_mean_s": 0.01, "cpu_ratio": None},
+        "q3": {},
+    }
+    md = ledger.render_markdown(_record({q: e | cpu[q] for q, e in QUERIES.items()}))
+    assert "| q1 | 3000 | 1500 | 2.00 |" in md
+    assert "| q2 | 20 | 10 | - |" in md  # too little CPU for a ratio
+    assert "CPU time Krishiv / DuckDB, geomean over 1 queries: **2.00x**" in md
+
+
+def test_one_query_keeps_the_cpu_time_of_both_engines(monkeypatch: pytest.MonkeyPatch):
+    side = {"seconds": 1.0, "runs": [1.0], "rows": 1, "buckets": {"other": 1.0}}
+    monkeypatch.setattr(ledger, "measure_duckdb", lambda duck, query, t: {**side, "cpu": [1.0, 1.0, 1.0]})
+    q = Query("q", "select 1", "t")
+    e = ledger._one_query(q, None, None, None, 1, "1g", 5, None, lambda *a: {**side, "cpu": [2.0, 4.0]})
+    assert (e["krishiv_cpu_mean_s"], e["duckdb_cpu_mean_s"], e["cpu_ratio"]) == (3.0, 1.0, 3.0)
+
+
 def test_previous_ledger_picks_the_newest_earlier_one(tmp_path: Path):
     for stamp in ("20261001T000000Z", "20261020T000000Z", "20261030T000000Z"):
         (tmp_path / f"{stamp}_ledger_tpch_sf10.json").write_text("{}")
@@ -406,7 +427,8 @@ def test_measure_duckdb_times_and_splits():
     duck.con.execute("create table t as select range i from range(1000)")
     out = ledger.measure_duckdb(duck, Query("q", "select sum(i) from t", "t"), 5)
     assert out["seconds"] > 0
-    assert len(out["runs"]) == 3
+    assert len(out["runs"]) == len(out["cpu"]) == 3
+    assert all(c >= 0 for c in out["cpu"])
     assert out["rows"] == 1
     assert math.isclose(sum(out["buckets"].values()), out["seconds"])
 
@@ -467,7 +489,12 @@ def test_measure_krishiv_takes_the_second_plain_run_and_splits_the_perf_run(monk
     runs = iter([0.9, 0.8, 0.7])
     events: list[str] = []
 
+    cpu = iter([0.0, 5.0, 5.0, 6.0, 6.0, 7.5])
+
     class Plain:
+        def cpu_seconds_total(self):
+            return CpuReading(next(cpu), 1)
+
         def profile(self, query):
             return {"seconds": next(runs), "rows": 7}
 
@@ -494,6 +521,7 @@ def test_measure_krishiv_takes_the_second_plain_run_and_splits_the_perf_run(monk
     out = ledger.measure_krishiv(None, None, Query("q", "select 1", "t"), 2, "1g", 0, Plain())  # ty: ignore[invalid-argument-type]
     assert out["seconds"] == 0.8
     assert out["runs"] == [0.9, 0.8, 0.7]
+    assert out["cpu"] == [1.0, 1.5]  # the two warm runs; the first run's 5 s is not counted
     assert out["rows"] == 7
     assert events == ["setup", "profile", "profile", "teardown", "cancel"]
     assert math.isclose(sum(out["buckets"].values()), 0.8)
@@ -548,6 +576,9 @@ def test_measure_krishiv_cleans_up_when_the_engine_cannot_be_built(monkeypatch: 
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))  # a private temp directory: nothing else writes here
 
     class Plain:
+        def cpu_seconds_total(self):
+            return None
+
         def profile(self, query):
             return {"seconds": 1.0}
 

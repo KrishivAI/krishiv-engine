@@ -27,6 +27,9 @@ extend-exclude = [
     "python/krishiv/_udf/pandas_utils.py",
     "python/krishiv/_udf/typehints.py",
     "python/krishiv/_udf/loose_version.py",
+    # the pool worker's symlink to `python/krishiv/_udf` (the same files by a second path)
+    "crates/krishiv-udf-pool/worker/krishiv/_udf",
+    "crates/krishiv-udf-pool/worker/krishiv/_udf/**",
     # the same vendored modules, copied into the sandboxed UDF worker
     "crates/krishiv-udf-pool/worker/krishiv/_udf/conversion.py",
     "crates/krishiv-udf-pool/worker/krishiv/_udf/pandas_types.py",

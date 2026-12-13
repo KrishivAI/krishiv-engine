@@ -7,7 +7,8 @@
 //! in the file). It executes nothing: a statement that parses fails to
 //! execute without an error class, and one that does not parse fails with
 //! the parser's error class, so the negative number counts syntax errors
-//! matched.
+//! matched. The grammar is that of the Spark release the files come from
+//! ([`ParseOnlyEngine::with_tag`]), [`DEFAULT_TAG`](super::DEFAULT_TAG)'s by default.
 //!
 //! [`in_dql_scope`] selects the query statements the DQL parser covers.
 //! Excluded are statements that are not queries (DDL, DML, commands) and
@@ -15,6 +16,7 @@
 
 use std::collections::HashMap;
 
+use krishiv_plan::analyzer::SparkProfile;
 use krishiv_sql::lexer::{Sym, Token, TokenKind, tokenize};
 use krishiv_sql::{ParserOptions, parse_query};
 
@@ -26,16 +28,30 @@ use super::setup::SessionSetup;
 pub struct ParseOnlyEngine {
     session: Vec<(String, String)>,
     conf: HashMap<String, String>,
+    /// Whether the files come from Spark 4.3 or later.
+    spark_4_3: bool,
 }
 
 impl ParseOnlyEngine {
+    /// The same engine with the grammar of the Spark release `tag` (`v4.3.0`) names.
+    #[must_use]
+    pub fn with_tag(mut self, tag: &str) -> Self {
+        let mut parts = tag.trim_start_matches('v').split('.');
+        if let (Some(major), Some(minor)) = (parts.next(), parts.next()) {
+            self.spark_4_3 = SparkProfile::from_line(&format!("{major}.{minor}"))
+                .is_some_and(|p| p >= SparkProfile::V4_3);
+        }
+        self
+    }
+
     /// The parser options of the current session.
     #[must_use]
     pub fn options(&self) -> ParserOptions {
-        let mut options = ParserOptions::from_conf(|k| self.conf.get(k).map(String::as_str));
-        // The corpus is the Spark 4.2.0 goldens (`DEFAULT_TAG`): parse as 4.2 does, not as the 4.3 default.
-        options.spark_4_3 = false;
-        options
+        ParserOptions {
+            spark_4_3: self.spark_4_3,
+            spark_4_3_grammar: self.spark_4_3,
+            ..ParserOptions::from_conf(|k| self.conf.get(k).map(String::as_str))
+        }
     }
 
     /// Applies a `SET key = value` or `RESET` statement; whether it was one.
@@ -202,6 +218,17 @@ mod tests {
         assert!(e.execute("RESET").is_err());
         assert!(e.parse("SELECT 1 AS select").is_ok());
         assert_eq!(e.name(), "krishiv-sql parse-only (DQL subset)");
+    }
+
+    #[test]
+    fn the_grammar_follows_the_tag() {
+        let default = ParseOnlyEngine::default().options();
+        assert!(!default.spark_4_3 && !default.spark_4_3_grammar);
+        for (tag, spark_4_3) in [("v4.2.0", false), ("v4.3.0", true)] {
+            let options = ParseOnlyEngine::default().with_tag(tag).options();
+            assert_eq!(options.spark_4_3, spark_4_3, "{tag}");
+            assert_eq!(options.spark_4_3_grammar, spark_4_3, "{tag}");
+        }
     }
 
     #[test]

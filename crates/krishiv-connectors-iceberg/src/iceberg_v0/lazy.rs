@@ -30,7 +30,8 @@ use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeatu
 use krishiv_exec::{FileSelections, GlobalState, LocalState, Source, TaskContext};
 use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::{
-    FieldMapping, FileRef, FilterId, FormatOptions, IoContext, RowSelection, WithoutFieldIds,
+    FieldMapping, FileRef, FilterId, FormatOptions, IoContext, MetadataPins, RowSelection,
+    WithoutFieldIds,
 };
 use krishiv_memory::{ConsumerHandle, Reservation};
 use krishiv_types::batch::Batch;
@@ -99,6 +100,8 @@ pub(super) struct Loaded {
     pub(super) equality: EqualityDeletes,
     /// Pays for `selections` (the key sets hold their own).
     _charges: Vec<Reservation>,
+    /// The footers the mixed-spec check read: the scan reads them again.
+    _footers: MetadataPins,
 }
 
 /// The deletes of the files one built scan reads, loaded once, on the
@@ -187,7 +190,7 @@ impl DeleteState {
         let mem = ConsumerHandle::register(Arc::clone(pool), "iceberg deletes", None);
         // The delete files' reads charge the query's own read budget.
         let io = env.io.charging(self.reads.get().and_then(Option::as_ref));
-        refuse_missing_mixed_identity(env, &io, &self.tasks).await?;
+        let footers = refuse_missing_mixed_identity(env, &io, &self.tasks).await?;
         let locate = &*env.locate;
         let positions: Vec<_> = self
             .tasks
@@ -222,6 +225,7 @@ impl DeleteState {
             selections,
             equality,
             _charges: charges,
+            _footers: footers,
         })
     }
 }
@@ -359,7 +363,8 @@ impl Source for DeleteSource {
 /// partitions by it also stores it (conforming writers do); a file that lacks it
 /// would read NULL where Java reads the manifest's value, so reading such a file
 /// is refused instead. Reads the footers of the scan's files whose spec makes a
-/// mixed column an identity partition, and only those.
+/// mixed column an identity partition, and only those; returns them pinned for
+/// the scan.
 ///
 /// # Errors
 /// `KRISHIV_UNSUPPORTED_FEATURE` naming the column and the file; the error of
@@ -368,9 +373,10 @@ async fn refuse_missing_mixed_identity(
     env: &DeleteEnv,
     io: &IoContext,
     tasks: &[ScanTask],
-) -> Result<(), KrishivError> {
+) -> Result<MetadataPins, KrishivError> {
+    let mut pins = env.io.metadata_pins();
     if env.mixed.is_empty() {
-        return Ok(());
+        return Ok(pins);
     }
     // One footer read per such file, one after another: only tables whose
     // specs disagree on a column pay it (rare; spec evolution after an
@@ -393,6 +399,7 @@ async fn refuse_missing_mixed_identity(
                 &env.format_options,
             )
             .await?;
+        pins.pin(&meta);
         let mut schema = meta.schema();
         // Any id at any depth counts, as `SchemaMapper` decides (FC S4); a
         // file without ids takes the name mapping's, as the read does.
@@ -425,7 +432,7 @@ async fn refuse_missing_mixed_identity(
             }
         }
     }
-    Ok(())
+    Ok(pins)
 }
 
 /// The mixed columns of a snapshot whose data files are `entries`: top-level,
