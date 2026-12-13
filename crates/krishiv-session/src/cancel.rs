@@ -2,8 +2,9 @@
 //! Why a query was cancelled, and the statement timeout (design P2-E1 §4):
 //! [`CancelReason`], the error each reason ends the query's stream with,
 //! [`Deadlines`], one timer task per engine runtime that cancels
-//! queries past `krishiv.query.maxExecutionTime`, and [`watch_scan_bytes`],
-//! the read budget that cancels a query past `krishiv.query.maxScanBytes`.
+//! queries past `krishiv.query.maxExecutionTime`, [`watch_scan_bytes`],
+//! the read budget that cancels a query past `krishiv.query.maxScanBytes`, and [`cap_result`],
+//! which cancels a query that returns more than its resource group's result caps.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -14,12 +15,14 @@ use std::time::{Duration, Instant};
 
 use krishiv_common::config::{Config, ConfigValue, QUERY_MAX_SCAN_BYTES};
 use krishiv_common::error::{
-    KrishivError, KrishivQueryKilled, KrishivQueryScanLimit, KrishivQueryTimeout, OperationCanceled,
+    KrishivError, KrishivQueryKilled, KrishivQueryResultLimit, KrishivQueryScanLimit,
+    KrishivQueryTimeout, OperationCanceled,
 };
 use krishiv_exec::{Executor, QueryContext, TaskHandle, TokioClock, WorkloadClass};
 use krishiv_memory::Clock as _;
 use tokio::sync::Notify;
 
+use crate::admission::QueryLimits;
 use crate::history::QueryHistory;
 
 /// Why a query was cancelled (`system.queries.cancel_reason`). The first
@@ -49,6 +52,11 @@ pub enum CancelReason {
     /// query that has not read past a scan limit, it ends the query with `KRISHIV_QUERY_KILLED`
     /// ("it was stopped for its scan limit"): there is no excess to report.
     ScanLimit,
+    /// The query returned more rows or bytes than its resource group allows
+    /// (`perQueryResultRowsLimit`, `perQueryResultBytesLimit`): `KRISHIV_QUERY_RESULT_LIMIT`
+    /// with the limit passed. Given to a cancel API, it ends the query with
+    /// `KRISHIV_QUERY_KILLED` ("it was stopped for its result limit").
+    ResultLimit,
 }
 
 impl CancelReason {
@@ -63,6 +71,7 @@ impl CancelReason {
             Self::Drain => "drain",
             Self::ClientGone => "client_gone",
             Self::ScanLimit => "scan_limit",
+            Self::ResultLimit => "result_limit",
         }
     }
 
@@ -89,6 +98,8 @@ impl CancelReason {
             // The scan-limit class needs the bytes read past the limit, which only an exceeded
             // budget knows ([`apply`], [`watch_scan_bytes`]): without one there is none to report.
             Self::ScanLimit => killed("it was stopped for its scan limit"),
+            // As for the scan limit: only [`cap_result`] knows which cap was passed.
+            Self::ResultLimit => killed("it was stopped for its result limit"),
         }
     }
 }
@@ -149,6 +160,62 @@ fn apply_error(
     true
 }
 
+/// Ends `stream`, the result of `query` (row `id` of session `session`), once what it returned
+/// passes one of `limits`' result caps: the batch that passes it is not returned, the query is
+/// cancelled with [`CancelReason::ResultLimit`] and the stream ends with
+/// `KRISHIV_QUERY_RESULT_LIMIT` naming the cap. Rows are counted as they reach the caller, after
+/// every operator and UDF of the plan; bytes by the Arrow size of each batch
+/// (`RecordBatch::get_array_memory_size`).
+pub(crate) fn cap_result(
+    stream: crate::RecordBatchStream,
+    query: Arc<QueryContext>,
+    limits: QueryLimits,
+    history: Arc<QueryHistory>,
+    session: &str,
+    id: &str,
+) -> crate::RecordBatchStream {
+    use futures::StreamExt as _;
+    let (session, id): (Arc<str>, Arc<str>) = (session.into(), id.into());
+    // (rows, bytes, ended)
+    Box::pin(stream.scan((0_u64, 0_u64, false), move |seen, item| {
+        let (rows, bytes, ended) = seen;
+        if *ended {
+            return std::future::ready(None);
+        }
+        let out = item.and_then(|batch| {
+            *rows = rows.saturating_add(u64::try_from(batch.num_rows()).unwrap_or(u64::MAX));
+            *bytes = bytes
+                .saturating_add(u64::try_from(batch.get_array_memory_size()).unwrap_or(u64::MAX));
+            let passed = match (limits.max_result_rows, limits.max_result_bytes) {
+                (Some(cap), _) if *rows > cap => Some((cap, "rows", "perQueryResultRowsLimit")),
+                (_, Some(cap)) if *bytes > cap => Some((cap, "bytes", "perQueryResultBytesLimit")),
+                _ => None,
+            };
+            let Some((cap, unit, setting)) = passed else {
+                return Ok(batch);
+            };
+            *ended = true;
+            let error: KrishivError = KrishivQueryResultLimit {
+                query_id: id.to_string(),
+                limit: cap.to_string(),
+                unit: unit.to_owned(),
+                setting: setting.to_owned(),
+            }
+            .into();
+            apply_error(
+                &query,
+                CancelReason::ResultLimit,
+                error.clone(),
+                &history,
+                &session,
+                &id,
+            );
+            Err(error)
+        });
+        std::future::ready(Some(out))
+    }))
+}
+
 /// `krishiv.query.maxScanBytes` of `config`: `None` when unset or zero (no limit).
 fn scan_limit(config: &Config) -> Option<u64> {
     config
@@ -166,16 +233,19 @@ fn scan_limit(config: &Config) -> Option<u64> {
 /// is charged to it and no other execution's (one analyzed frame collected twice at once is two
 /// budgets), its remote tasks' bytes too as each task ends, and the first charge past the limit
 /// cancels the query with
-/// [`CancelReason::ScanLimit`] (`KRISHIV_QUERY_SCAN_LIMIT`). Holds the query and the history
-/// weakly: the budget lives in the query.
+/// [`CancelReason::ScanLimit`] (`KRISHIV_QUERY_SCAN_LIMIT`). `fixed` is the limit its admission
+/// fixed (a resource group's `perQueryScanLimit`): the smaller of the two holds, so the session
+/// can lower it but not raise it. Holds the query and the history weakly: the budget lives in
+/// the query.
 pub(crate) fn watch_scan_bytes(
     query: &Arc<QueryContext>,
     config: &Config,
+    fixed: Option<u64>,
     history: &Arc<QueryHistory>,
     session: &str,
     id: &str,
 ) {
-    let Some(limit) = scan_limit(config) else {
+    let Some(limit) = [scan_limit(config), fixed].into_iter().flatten().min() else {
         return;
     };
     let (weak_query, weak_history) = (Arc::downgrade(query), Arc::downgrade(history));

@@ -887,6 +887,9 @@ impl Session {
             },
             estimate: env.catalog.estimate(),
         };
+        // Only a read returns rows to its caller; a write's or a command's own query (an
+        // `INSERT`'s write, a `MERGE`'s find query) is never stopped by a result cap.
+        let returns_rows = request.statement_class == Some(krishiv_sql::StatementClass::Read);
         let controller = Arc::clone(&self.state.admission);
         let mut admit = std::pin::pin!(controller.admit(&request));
         let mut queued = QueuedRow {
@@ -917,7 +920,11 @@ impl Session {
                 self.state
                     .queries
                     .mark_started(log_id, permit.group(), queued_ns);
-                Ok(permit)
+                Ok(if returns_rows {
+                    permit
+                } else {
+                    permit.without_result_caps()
+                })
             }
             Err(error) => {
                 self.state.queries.record_failed_row(log_id, &error);

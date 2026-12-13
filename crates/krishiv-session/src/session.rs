@@ -1806,6 +1806,8 @@ impl Session {
                 .await?
                 .into_parts(),
         };
+        // The limits the admission fixed (a resource group's), which the session cannot raise.
+        let limits = permit.limits();
         // The plan is made: what the statement spent planning, the queue excluded (MODES-2).
         self.state
             .queries
@@ -1871,11 +1873,12 @@ impl Session {
         );
         // Closed after `check_open`: the pending fold cancels the query
         // and records it as it drops.
-        self.attach(&query, &row_id, &env.config)?;
+        self.attach(&query, &row_id, &env.config, limits.max_execution_time)?;
         // Before any task reads: every byte from here on counts toward `maxScanBytes`.
         crate::cancel::watch_scan_bytes(
             &query,
             &env.config,
+            limits.max_scan_bytes,
             &self.state.runtime.history,
             self.state.queries.session_id(),
             &row_id,
@@ -1944,6 +1947,18 @@ impl Session {
                     Arc::clone(&query),
                     &env.observers,
                 );
+                let stream = if limits.caps_result() {
+                    crate::cancel::cap_result(
+                        stream,
+                        Arc::clone(&query),
+                        limits,
+                        Arc::clone(&self.state.runtime.history),
+                        self.state.queries.session_id(),
+                        &row_id,
+                    )
+                } else {
+                    stream
+                };
                 Ok((stream, query, row_id))
             }
         }
