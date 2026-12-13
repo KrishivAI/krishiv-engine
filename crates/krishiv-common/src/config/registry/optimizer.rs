@@ -240,7 +240,7 @@ pub static PAYLOAD_ABOVE_AGGREGATE: ConfigEntry = ConfigEntry {
 pub static METADATA_ANSWERS: ConfigEntry = ConfigEntry {
     key: "krishiv.optimizer.metadataAnswers",
     value_type: ValueType::Enum(&["off", "spark", "all"]),
-    default: Some(ConfigValue::String(Cow::Borrowed("off"))),
+    default: Some(ConfigValue::String(Cow::Borrowed("spark"))),
     doc: "Whether a query such as `SELECT count(*) FROM t`, without GROUP BY, is answered from the \
           table's metadata instead of a scan. `off`: always scan. `spark`: answer what Spark \
           with the same table format answers too. `all`: also other shapes the metadata can \
