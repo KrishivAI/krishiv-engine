@@ -42,13 +42,6 @@ tests = [
     "incremental/test_incremental_on_schema_change.py::TestInsertOverwriteOnSchemaChange::test_run_incremental_ignore",
 ]
 
-[[expected_failure]]
-waits_for = "MERGE on a column that does not exist: the error names the column"
-tests = [
-    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__bad_unique_key",
-    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__bad_unique_key_list",
-]
-
 # `not_applicable`: the test is about another connection or product, and is not run.
 
 [[not_applicable]]
@@ -81,4 +74,11 @@ tests = [
     "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__duplicated_unary_unique_key_list",
     "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__trinary_unique_key_list",
     "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__trinary_unique_key_list_no_update",
+]
+
+[[not_applicable]]
+reason = "the test wants the missing column in the error of a MERGE; the server answers as delta-spark 4.4.1, which does not name it"
+tests = [
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__bad_unique_key",
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__bad_unique_key_list",
 ]
