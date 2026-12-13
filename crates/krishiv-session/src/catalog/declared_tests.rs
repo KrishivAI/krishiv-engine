@@ -39,6 +39,9 @@ struct Lake {
     written: Written,
     /// The name of every table `load_declared` was asked for, in order.
     loaded: Mutex<Vec<String>>,
+    /// The columns `db.w` has from its second load on (a schema change between a write's
+    /// match and its reload); `None` keeps `x INT`.
+    w_changes_to: Mutex<Option<Vec<TableColumn>>>,
 }
 
 /// The writes `db.w` committed: each write's mode and rows.
@@ -96,10 +99,14 @@ impl CallerCatalog for Lake {
         _form: NameForm,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
         Box::pin(async move {
-            self.loaded
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(id.name.clone());
+            let w_loads = {
+                let mut loaded = self
+                    .loaded
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                loaded.push(id.name.clone());
+                loaded.iter().filter(|n| *n == "w").count()
+            };
             if id.namespace != ["db"] || (id.name != "t" && id.name != "w") {
                 return Ok(None);
             }
@@ -109,7 +116,13 @@ impl CallerCatalog for Lake {
                     namespace: vec!["db".to_owned()],
                     name: id.name.clone(),
                 },
-                columns: vec![TableColumn::new("x", DataType::Integer, true)],
+                columns: self
+                    .w_changes_to
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+                    .filter(|_| id.name == "w" && w_loads > 1)
+                    .unwrap_or_else(|| vec![TableColumn::new("x", DataType::Integer, true)]),
                 version: Some(TableVersion(7)),
                 kind: TableKind::Table,
                 file_metadata: Default::default(),

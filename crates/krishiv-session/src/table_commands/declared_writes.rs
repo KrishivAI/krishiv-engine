@@ -31,6 +31,7 @@ use krishiv_exec::planner::{WriteMode, WriteRequest};
 use krishiv_plan::analyzer::{NameForm, TableColumn, TableIdent, TableMeta};
 use krishiv_plan::{BoundColumn, ReadSource, Scan};
 use krishiv_sql::ast::DdlName;
+use krishiv_types::{DataType, StructField};
 
 use super::{TableName, unsupported};
 use crate::catalog::CATALOG;
@@ -112,36 +113,184 @@ fn ident(parts: &[String]) -> Option<TableIdent> {
 }
 
 /// `INCOMPATIBLE_TABLE_CHANGE_AFTER_ANALYSIS.COLUMNS_MISMATCH` when the table's columns now
-/// (`current`) differ in name, order or type from the ones the rows were matched to
-/// (`matched`), as Spark refuses a table changed after its DataFrame was analyzed.
+/// (`current`) are not the ones the rows were matched to (`matched`): Spark 4.3.0's
+/// `V2Reference.validateNoChanges` (`SchemaUtils.validateSchemaCompatibility` with
+/// `PROHIBIT_CHANGES`), one line per change. Columns match by name (`case_sensitive` as the
+/// session's resolver): type and nested nullability changes, then removed, then added columns.
+/// Divergence: the rows go to the table by position, so a reorder of the same columns, which
+/// Spark accepts, is refused here with a further line naming both orders.
 fn refuse_changed_columns(
     quoted: &str,
     matched: &[TableColumn],
     current: &[TableColumn],
+    case_sensitive: bool,
 ) -> Result<(), KrishivError> {
-    let same = matched.len() == current.len()
-        && matched
-            .iter()
-            .zip(current)
-            .all(|(m, c)| m.name == c.name && m.data_type == c.data_type);
-    if same {
+    let fields = |cs: &[TableColumn]| {
+        cs.iter()
+            .map(|c| StructField::new(c.name.clone(), c.data_type.clone(), c.nullable))
+            .collect::<Vec<_>>()
+    };
+    let (before, after) = (fields(matched), fields(current));
+    let mut errors = Vec::new();
+    compare_fields(&before, &after, &[], case_sensitive, &mut errors);
+    if errors.is_empty() {
+        let key = |f: &StructField| fold(f.name(), case_sensitive);
+        if before.iter().map(key).ne(after.iter().map(key)) {
+            let names = |fs: &[StructField]| {
+                fs.iter()
+                    .map(|f| quoted_path(&[], f.name()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            errors.push(format!(
+                "column order has changed from ({}) to ({})",
+                names(&before),
+                names(&after)
+            ));
+        }
+    }
+    if errors.is_empty() {
         return Ok(());
     }
-    let names = |cs: &[TableColumn]| {
-        cs.iter()
-            .map(|c| krishiv_common::names::quote_parts(std::slice::from_ref(&c.name)))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
     Err(IncompatibleTableChangeAfterAnalysisColumnsMismatch {
         table_name: quoted.to_owned(),
-        errors: format!(
-            "\n- columns changed from ({}) to ({})",
-            names(matched),
-            names(current)
-        ),
+        errors: format!("- {}", errors.join("\n- ")),
     }
     .into())
+}
+
+/// A column name as the resolver compares it (`SchemaUtils.index`).
+fn fold(name: &str, case_sensitive: bool) -> String {
+    if case_sensitive {
+        name.to_owned()
+    } else {
+        name.to_lowercase()
+    }
+}
+
+/// `path :+ name` as Spark's `fullyQuoted`: every part quoted.
+fn quoted_path(path: &[String], name: &str) -> String {
+    path.iter()
+        .map(String::as_str)
+        .chain(std::iter::once(name))
+        .map(|p| format!("`{}`", p.replace('`', "``")))
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// `SchemaUtils.formatField`: the quoted path, the SQL type and `NOT NULL` when not nullable.
+fn format_field(path: &[String], field: &StructField) -> String {
+    let name = quoted_path(path, field.name());
+    let sql = field.data_type().sql();
+    if field.nullable() {
+        format!("{name} {sql}")
+    } else {
+        format!("{name} {sql} NOT NULL")
+    }
+}
+
+/// The struct arm of `SchemaUtils.validateTypeCompatibility`: each field of `before` in order
+/// (changed or removed), then each field only `after` has (added).
+fn compare_fields(
+    before: &[StructField],
+    after: &[StructField],
+    path: &[String],
+    case_sensitive: bool,
+    errors: &mut Vec<String>,
+) {
+    let find = |fs: &[StructField], name: &str| {
+        let key = fold(name, case_sensitive);
+        fs.iter()
+            .find(|f| fold(f.name(), case_sensitive) == key)
+            .cloned()
+    };
+    for field in before {
+        match find(after, field.name()) {
+            Some(other) => {
+                let mut nested = path.to_vec();
+                nested.push(field.name().to_owned());
+                compare_types(
+                    field.data_type(),
+                    other.data_type(),
+                    (field.nullable(), other.nullable()),
+                    &nested,
+                    case_sensitive,
+                    errors,
+                );
+            }
+            None => errors.push(format!("{} has been removed", format_field(path, field))),
+        }
+    }
+    for other in after {
+        if find(before, other.name()).is_none() {
+            errors.push(format!("{} has been added", format_field(path, other)));
+        }
+    }
+}
+
+/// `SchemaUtils.validateTypeCompatibility` for one value at `path`: its nullability, then its
+/// type, into structs, array elements and map keys and values.
+fn compare_types(
+    before: &DataType,
+    after: &DataType,
+    (nullable, other_nullable): (bool, bool),
+    path: &[String],
+    case_sensitive: bool,
+    errors: &mut Vec<String>,
+) {
+    let shown = || {
+        path.split_last()
+            .map(|(last, parent)| quoted_path(parent, last))
+            .unwrap_or_default()
+    };
+    if nullable && !other_nullable {
+        errors.push(format!("{} is no longer nullable", shown()));
+    } else if !nullable && other_nullable {
+        errors.push(format!("{} is nullable now", shown()));
+    }
+    let child = |part: &str| {
+        let mut p = path.to_vec();
+        p.push(part.to_owned());
+        p
+    };
+    match (before, after) {
+        (DataType::Struct(a), DataType::Struct(b)) => {
+            compare_fields(a.fields(), b.fields(), path, case_sensitive, errors);
+        }
+        (DataType::Array(a), DataType::Array(b)) => compare_types(
+            a.element_type(),
+            b.element_type(),
+            (a.contains_null(), b.contains_null()),
+            &child("element"),
+            case_sensitive,
+            errors,
+        ),
+        (DataType::Map(a), DataType::Map(b)) => {
+            compare_types(
+                a.key_type(),
+                b.key_type(),
+                (false, false),
+                &child("key"),
+                case_sensitive,
+                errors,
+            );
+            compare_types(
+                a.value_type(),
+                b.value_type(),
+                (a.value_contains_null(), b.value_contains_null()),
+                &child("value"),
+                case_sensitive,
+                errors,
+            );
+        }
+        _ if before != after => errors.push(format!(
+            "{} type has changed from {} to {}",
+            shown(),
+            before.sql(),
+            after.sql()
+        )),
+        _ => {}
+    }
 }
 
 /// The bound columns of a scan reading `columns`.
@@ -184,6 +333,11 @@ impl Session {
                             .chain(parts[1..].iter().cloned())
                             .collect(),
                     );
+                }
+                // `system.session.v` and any other name a catalog of its own heads is no table of
+                // the current declared catalog (CodeRabbit #1267).
+                if self.is_catalog_name(first) {
+                    return None;
                 }
             }
             [first, _, ..]
@@ -334,7 +488,12 @@ impl Session {
             .await?;
         // The rows follow the columns of `target`; a table whose columns changed since then
         // (a concurrent schema change) would take them in another order.
-        refuse_changed_columns(&quoted, &target.meta.columns, &loaded.meta.columns)?;
+        refuse_changed_columns(
+            &quoted,
+            &target.meta.columns,
+            &loaded.meta.columns,
+            analysis.env.analysis.conf.case_sensitive,
+        )?;
         let name = loaded.meta.ident.parts();
         let version = loaded.meta.version;
         let catalog = &analysis.env.catalog;
@@ -353,7 +512,7 @@ impl Session {
                 catalog = %target.meta.ident.catalog,
                 "the declared catalog's table {quoted} cannot be written: set \
                  krishiv.catalog.{}.option.write = true to write its tables (error class \
-                 UNSUPPORTED_FEATURE.TABLE_OPERATION, docs/reference/errors/u.md#unsupported_featuretable_operation)",
+                 UNSUPPORTED_FEATURE.TABLE_OPERATION)",
                 target.meta.ident.catalog
             );
             return Err(e);
@@ -465,5 +624,85 @@ impl Session {
         } else {
             Err(self.declared_not_found(parts))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use krishiv_common::error::ErrorClass;
+    use krishiv_plan::analyzer::TableColumn;
+    use krishiv_types::{ArrayType, DataType, StructField, StructType};
+
+    use super::refuse_changed_columns;
+
+    fn errors(matched: &[TableColumn], current: &[TableColumn], case_sensitive: bool) -> String {
+        match refuse_changed_columns("`c`.`n`.`t`", matched, current, case_sensitive) {
+            Ok(()) => String::new(),
+            Err(e) => {
+                assert_eq!(
+                    e.error_class(),
+                    ErrorClass::IncompatibleTableChangeAfterAnalysisColumnsMismatch,
+                    "{e}"
+                );
+                let text = e.message().to_owned();
+                let at = text
+                    .find("Data columns have changed:\n")
+                    .map_or(0, |i| i + 27);
+                text[at..].to_owned()
+            }
+        }
+    }
+
+    #[test]
+    fn changes_are_sparks_lines_in_sparks_order() {
+        let col = TableColumn::new;
+        let matched = [
+            col("id", DataType::Long, true),
+            col("v", DataType::String, true),
+        ];
+        assert_eq!(errors(&matched, &matched, false), "");
+        // Names match as the resolver does.
+        let upper = [
+            col("ID", DataType::Long, true),
+            col("V", DataType::String, true),
+        ];
+        assert_eq!(errors(&matched, &upper, false), "");
+        assert!(errors(&matched, &upper, true).contains("- `id` BIGINT has been removed"));
+        // Changed, then removed (in the matched order), then added.
+        let current = [
+            col("id", DataType::Integer, false),
+            col("w", DataType::String, true),
+        ];
+        assert_eq!(
+            errors(&matched, &current, false),
+            "- `id` is no longer nullable\n- `id` type has changed from BIGINT to INT\n\
+             - `v` STRING has been removed\n- `w` STRING has been added"
+        );
+        // Nested fields, array elements: their paths and nullability.
+        let nested = |inner: DataType, contains_null: bool| {
+            DataType::Struct(StructType::new([StructField::new(
+                "a",
+                DataType::Array(std::sync::Arc::new(ArrayType::new(inner, contains_null))),
+                true,
+            )]))
+        };
+        assert_eq!(
+            errors(
+                &[col("s", nested(DataType::Integer, true), true)],
+                &[col("s", nested(DataType::Long, false), true)],
+                false
+            ),
+            "- `s`.`a`.`element` is no longer nullable\n\
+             - `s`.`a`.`element` type has changed from INT to BIGINT"
+        );
+        // Divergence: the same columns in another order (Spark accepts it).
+        let reordered = [
+            col("v", DataType::String, true),
+            col("id", DataType::Long, true),
+        ];
+        assert_eq!(
+            errors(&matched, &reordered, false),
+            "- column order has changed from (`id`, `v`) to (`v`, `id`)"
+        );
     }
 }

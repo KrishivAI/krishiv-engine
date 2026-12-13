@@ -158,6 +158,84 @@ fn insert_reaches_a_declared_tables_writer() {
     assert_eq!(log(&lake)[2..], [("append", vec![7]), ("append", vec![8])]);
     // The read side is unchanged.
     assert_eq!(xs(&s, "SELECT x FROM t"), [1, 2, 3]);
+    // A name another catalog heads is not prefixed with the current one (CodeRabbit #1267):
+    // `system.session.v` stays the temporary view's name.
+    let env = s.query_env();
+    let parts = |p: &[&str]| p.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        s.declared_parts(parts(&["system", "session", "v"]), &env),
+        None
+    );
+    assert_eq!(
+        s.declared_parts(parts(&["spark_catalog", "default", "v"]), &env),
+        None
+    );
+    assert_eq!(
+        s.declared_parts(parts(&["LAKE", "db", "w"]), &env),
+        Some(parts(&["lake", "db", "w"]))
+    );
+    assert_eq!(
+        s.declared_parts(parts(&["ns", "sub", "w"]), &env),
+        Some(parts(&["lake", "ns", "sub", "w"]))
+    );
+}
+
+/// A table whose columns changed between the write's match and its reload is refused with
+/// Spark 4.3.0's `INCOMPATIBLE_TABLE_CHANGE_AFTER_ANALYSIS.COLUMNS_MISMATCH`, one line per
+/// change (`SchemaUtils.validateSchemaCompatibility`), and nothing is written (review of
+/// #1267 at 8d7acf60e, findings 2 and 4).
+#[test]
+fn a_declared_table_changed_after_the_match_is_refused_with_sparks_lines() {
+    use krishiv_plan::analyzer::TableColumn;
+    use krishiv_types::DataType;
+    let cases: [(Vec<TableColumn>, &str); 4] = [
+        (
+            vec![TableColumn::new("y", DataType::Integer, true)],
+            "- `x` INT has been removed\n- `y` INT has been added",
+        ),
+        (
+            vec![TableColumn::new("x", DataType::Long, true)],
+            "- `x` type has changed from INT to BIGINT",
+        ),
+        (
+            vec![TableColumn::new("x", DataType::Integer, false)],
+            "- `x` is no longer nullable",
+        ),
+        (
+            vec![
+                TableColumn::new("x", DataType::Integer, true),
+                TableColumn::new("z", DataType::String, false),
+            ],
+            "- `z` STRING NOT NULL has been added",
+        ),
+    ];
+    for (columns, lines) in cases {
+        let lake = Arc::new(Lake::default());
+        *lake
+            .w_changes_to
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(columns);
+        let s = session(&lake);
+        let e = block_on(async {
+            s.sql("INSERT INTO lake.db.w VALUES (4)")
+                .await?
+                .collect()
+                .await
+        })
+        .unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "INCOMPATIBLE_TABLE_CHANGE_AFTER_ANALYSIS.COLUMNS_MISMATCH",
+            "{e}"
+        );
+        let text = e.to_string();
+        assert!(text.contains("table `lake`.`db`.`w` after"), "{text}");
+        assert!(
+            text.contains(&format!("Data columns have changed:\n{lines}")),
+            "{text}"
+        );
+        assert!(log(&lake).is_empty(), "{lines}");
+    }
 }
 
 /// A table that declares no write mode refuses the insert before anything runs
