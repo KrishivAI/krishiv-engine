@@ -54,6 +54,7 @@ pub fn read_json(
         today: today_in(query_start_micros, zone),
         malformed: AtomicBool::new(false),
         moved: AtomicBool::new(false),
+        raises: opts.exception_check.is_some() && dated(target),
         probing: AtomicBool::new(false),
     };
     let mut rewrites = HashMap::new();
@@ -86,6 +87,16 @@ pub fn read_json(
         message: "from_json: the reads of moved records did not settle".to_owned(),
     }
     .into())
+}
+
+/// Whether a date or timestamp is read somewhere in `t`.
+fn dated(t: &ArrowType) -> bool {
+    match t {
+        ArrowType::Date32 | ArrowType::Timestamp(..) => true,
+        ArrowType::Struct(fields) => fields.iter().any(|f| dated(f.data_type())),
+        ArrowType::List(f) | ArrowType::LargeList(f) | ArrowType::Map(f, _) => dated(f.data_type()),
+        _ => false,
+    }
 }
 
 /// The bad record a `FAILFAST` error names: the row `PERMISSIVE` reads from
@@ -174,7 +185,7 @@ fn read_rows(
         // document order over Spark's one parser, reach an error that fails
         // the query first: a value before a syntax error (in any mode), or,
         // in `FAILFAST`, one after the value read in place in schema order.
-        if (fail_fast || opts.exception_check.is_some())
+        if (fail_fast || ctx.raises)
             && rewritten.is_none()
             && matches!(got, Err(Fault::Poison | Fault::Sealed))
         {

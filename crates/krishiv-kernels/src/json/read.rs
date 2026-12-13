@@ -148,6 +148,8 @@ struct Ctx<'a> {
     /// Whether a map of the current record caught the upgrade error from
     /// inside a struct or list value (see [`rows`]).
     moved: AtomicBool,
+    /// Whether a value of the target can raise `timeParserPolicy=EXCEPTION`'s upgrade error.
+    raises: bool,
     /// Whether the value being read is thrown away: only whether it reads matters
     /// ([`last_readable`]).
     probing: AtomicBool,
@@ -1805,13 +1807,23 @@ impl Builder {
         }
     }
 
-    /// The rows begun: a struct whose value stopped part way has children a row ahead of it.
+    /// The rows begun: a struct whose value stopped part way has children a row ahead of it, and a list or map has
+    /// elements past its last offset.
     fn begun(&self) -> Result<i32, Fault> {
         match self {
             Self::Struct { children, .. } => children
                 .iter()
                 .try_fold(self.len_total()?, |n, c| Ok(n.max(c.begun()?))),
-            _ => self.len_total(),
+            Self::List {
+                offsets, values, ..
+            }
+            | Self::Map {
+                offsets, values, ..
+            } => {
+                let open = offsets.last().copied() < Some(values.begun()?);
+                Ok(self.len_total()?.saturating_add(i32::from(open)))
+            }
+            Self::Null { .. } | Self::Scalar(_) => self.len_total(),
         }
     }
 
