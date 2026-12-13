@@ -33,6 +33,7 @@ pub(crate) mod overwrite;
 pub(crate) mod provider;
 pub(crate) mod puffin_stats;
 pub(crate) mod rest_commit;
+pub(crate) mod rewrite_batch;
 pub(crate) mod rolling;
 pub(crate) mod row_delta;
 pub(crate) mod row_level;

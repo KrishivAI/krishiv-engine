@@ -212,6 +212,10 @@ pub(crate) struct Validation {
     /// The data files this write replaces, as planned (CoW's rewritten
     /// files), for [`Checks::new_deletes_for_replaced`].
     pub(crate) replaced: Vec<DataFileEntry>,
+    /// [`Checks::new_deletes_for_replaced`] looks at position deletes and
+    /// DVs only (Java's `ignoreEqualityDeletes`): the replacing files keep
+    /// S0's data sequence number, so a newer equality delete still applies.
+    pub(crate) ignore_equality_deletes: bool,
     /// `krishiv.iceberg.commit.maxIntervening`.
     pub(crate) max_intervening: usize,
     /// Where validation starts, overriding the write's base (S0) and run
@@ -267,6 +271,7 @@ impl Validation {
             references_skip_deletes: false,
             dvs_for: BTreeSet::new(),
             replaced: Vec::new(),
+            ignore_equality_deletes: false,
             max_intervening: DEFAULT_MAX_INTERVENING,
             start: None,
             partitions: None,
@@ -712,7 +717,9 @@ fn fired(
 /// `:604-640`); a replaced data file that any of them applies to, judged as
 /// written at S0's sequence number (`forDataFile(startingSequenceNumber,
 /// dataFile)`), is a conflict: "Cannot commit, found new delete for replaced
-/// data file: %s". Java prints the `DataFile`; Krishiv its path. A delete
+/// data file: %s". Under [`Validation::ignore_equality_deletes`] only position
+/// deletes and DVs count (`containsPositionDeletes`, text "found new position
+/// delete"). Java prints the `DataFile`; Krishiv its path. A delete
 /// index that cannot be built or assigned counts as a conflict too
 /// (conservative).
 fn new_deletes_for_replaced(
@@ -734,6 +741,7 @@ fn new_deletes_for_replaced(
         for e in &c.entries {
             let LiveEntry::Delete(d) = e else { continue };
             if d.entry.status == EntryStatus::Deleted
+                || (v.ignore_equality_deletes && d.kind == DeleteKind::EqualityDelete)
                 || d.entry
                     .data_sequence_number
                     .is_some_and(|s| s <= history.start_sequence)
@@ -747,10 +755,15 @@ fn new_deletes_for_replaced(
             }
         }
     }
+    let what = if v.ignore_equality_deletes {
+        "position delete"
+    } else {
+        "delete"
+    };
     let fire = |id: i64, path: &str| Fired {
         check: CHECK_NEW_DELETES,
         snapshot_id: Some(id),
-        message: format!("Cannot commit, found new delete for replaced data file: {path}"),
+        message: format!("Cannot commit, found new {what} for replaced data file: {path}"),
     };
     // One index per snapshot, built once for every replaced file (an index
     // that cannot be built matches every file).

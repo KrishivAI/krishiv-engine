@@ -6,9 +6,8 @@
 //! The unknown-option text, the texts of values that do not parse, every range check and the
 //! order they run in are Java's, pinned by a Spark 4.1.0 + Iceberg 1.12.0 run
 //! (`tests/scripts/gen_iceberg_rewrite_option_goldens.py`, fixture
-//! `tests/fixtures/iceberg-1.12.0/rewrite_options.json`). One check is Krishiv's own: a negative
-//! `partial-progress.max-failed-commits` with partial progress is refused before any commit
-//! (Java commits, then fails the call).
+//! `tests/fixtures/iceberg-1.12.0/rewrite_options.json`). A negative
+//! `partial-progress.max-failed-commits` parses, as in Java: the call commits, then fails.
 
 use std::collections::BTreeMap;
 
@@ -78,7 +77,7 @@ pub(crate) struct RewriteOptions {
     pub job_order: JobOrder,
     pub partial_progress: bool,
     pub max_commits: usize,
-    pub max_failed_commits: usize,
+    pub max_failed_commits: i64,
     pub max_concurrent_groups: usize,
     pub use_starting_sequence_number: bool,
     pub remove_dangling_deletes: bool,
@@ -291,12 +290,6 @@ impl RewriteOptions {
                 "Cannot set partial-progress.max-commits to {commits}, the value must be positive when partial-progress.enabled is true"
             )));
         }
-        if let Some(n) = failed
-            && partial_progress
-        {
-            // Java accepts it and fails the call after its commits; refused before any here.
-            require(n >= 0, "partial-progress.max-failed-commits", n, ">= 0")?;
-        }
         Ok(Self {
             target_file_size: sizes.target,
             min_file_size: sizes.min,
@@ -311,7 +304,7 @@ impl RewriteOptions {
             job_order,
             partial_progress,
             max_commits: saturating(commits.into()),
-            max_failed_commits: saturating(failed.unwrap_or(commits).into()),
+            max_failed_commits: failed.unwrap_or(commits).into(),
             max_concurrent_groups: saturating(concurrent.into()),
             use_starting_sequence_number: r.flag("use-starting-sequence-number").unwrap_or(true),
             remove_dangling_deletes: r.flag("remove-dangling-deletes").unwrap_or(false),
@@ -500,16 +493,12 @@ mod tests {
     }
 
     #[test]
-    fn a_negative_failed_commit_limit_is_refused_with_partial_progress() {
-        let e = opts(&[
+    fn a_negative_failed_commit_limit_is_kept() {
+        let o = opts(&[
             ("partial-progress.enabled", "true"),
             ("partial-progress.max-failed-commits", "-1"),
         ])
-        .unwrap_err()
-        .to_string();
-        assert!(
-            e.contains("'partial-progress.max-failed-commits' is set to -1 but must be >= 0"),
-            "{e}"
-        );
+        .unwrap();
+        assert_eq!(o.max_failed_commits, -1);
     }
 }

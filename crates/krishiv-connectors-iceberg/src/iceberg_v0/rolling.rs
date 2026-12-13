@@ -59,7 +59,7 @@ use bytes::Bytes;
 use iceberg::io::FileIO;
 use iceberg::spec::{
     DataFile, FormatVersion, ManifestContentType, ManifestFile, ManifestWriter,
-    ManifestWriterBuilder, PartitionSpec, SchemaRef, UNASSIGNED_SEQUENCE_NUMBER,
+    ManifestWriterBuilder, PartitionSpec, SchemaRef,
 };
 use krishiv_common::error::KrishivError;
 
@@ -123,6 +123,9 @@ pub(crate) struct SpecManifests<'a> {
     /// Data or delete manifests (a row delta's delete files, PR-36c, rolled
     /// as Java's `writeDeleteManifests` rolls them).
     pub(crate) content: ManifestContentType,
+    /// The data sequence number every entry carries (Java's `dataSequenceNumber`, a
+    /// compaction's); `UNASSIGNED_SEQUENCE_NUMBER`: inherited from the snapshot.
+    pub(crate) data_sequence_number: i64,
 }
 
 /// The names of a write's manifests and the paths written so far.
@@ -268,7 +271,7 @@ impl SpecManifests<'_> {
         let mut writer = self.writer(scratch.new_output(PROBE).map_err(from_iceberg)?);
         for f in files {
             writer
-                .add_file(f.clone(), UNASSIGNED_SEQUENCE_NUMBER)
+                .add_file(f.clone(), self.data_sequence_number)
                 .map_err(from_iceberg)?;
         }
         let written = writer.write_manifest_file().await.map_err(from_iceberg);
@@ -310,7 +313,7 @@ impl SpecManifests<'_> {
         let mut writer = self.writer(self.io.new_output(path).map_err(from_iceberg)?);
         for f in files {
             writer
-                .add_file(f, UNASSIGNED_SEQUENCE_NUMBER)
+                .add_file(f, self.data_sequence_number)
                 .map_err(from_iceberg)?;
         }
         writer.write_manifest_file().await.map_err(from_iceberg)

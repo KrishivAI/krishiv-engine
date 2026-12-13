@@ -19,10 +19,14 @@ use std::sync::Arc;
 use arrow_array::RecordBatch;
 use arrow_schema::{Field, Schema, SchemaRef};
 use futures::future::BoxFuture;
-use krishiv_exec::planner::{RewriteTransform, RowLevelOperation, RowLevelTable, TableProvider};
+use krishiv_common::error::KrishivError;
+use krishiv_exec::planner::{
+    RewriteBatch, RewriteTransform, RowLevelCapabilities, RowLevelOperation, RowLevelProblem,
+    RowLevelTable, RowLevelWrite, TableProvider,
+};
 use krishiv_exec::{
-    FilterPushdown, GlobalState, LocalState, PushedFilter, ScanPushdown, ScanPushdowns, Source,
-    TaskContext,
+    FilterPushdown, GlobalState, LocalState, PushedFilter, ScanPushdown, ScanPushdowns, Sink,
+    Source, TaskContext,
 };
 use krishiv_io::{ColumnPath, FilterId};
 use krishiv_types::batch::Batch;
@@ -50,6 +54,40 @@ pub(super) struct GroupTarget {
     pub(super) tasks: usize,
     /// The computed columns, after the table's and the row id's.
     pub(super) keys: Vec<KeyColumn>,
+}
+
+/// The table of one group of a rewrite: `table`, but its group writer stages into `batch`.
+#[derive(Debug)]
+pub(super) struct GroupTable {
+    pub(super) table: Arc<dyn RowLevelTable>,
+    pub(super) batch: Arc<dyn RewriteBatch>,
+    pub(super) group: usize,
+}
+
+impl RowLevelTable for GroupTable {
+    fn capabilities(&self) -> RowLevelCapabilities {
+        self.table.capabilities()
+    }
+
+    fn scan(&self) -> Result<Arc<dyn ScanPushdown>, KrishivError> {
+        self.table.scan()
+    }
+
+    fn scan_files(&self, files: &[Vec<u8>]) -> Result<Arc<dyn ScanPushdown>, KrishivError> {
+        self.table.scan_files(files)
+    }
+
+    fn rewriter(&self, request: &RowLevelWrite) -> Result<Arc<dyn Sink>, KrishivError> {
+        self.table.rewriter(request)
+    }
+
+    fn group_rewriter(&self, request: &RowLevelWrite) -> Result<Arc<dyn Sink>, KrishivError> {
+        self.batch.group_sink(self.group, request)
+    }
+
+    fn error(&self, op: RowLevelOperation, problem: &RowLevelProblem<'_>) -> Option<KrishivError> {
+        self.table.error(op, problem)
+    }
 }
 
 impl TableProvider for GroupTarget {

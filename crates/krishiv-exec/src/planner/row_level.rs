@@ -359,6 +359,10 @@ pub fn exact_pushdown(filter: &Expr) -> Option<krishiv_io::PushdownExpr> {
     super::pushdown::translate_exact(filter, &columns)
 }
 
+/// The `RowLevelWrite` option carrying the text of the call's `use-starting-sequence-number`
+/// option, when it gives one.
+pub const REWRITE_STARTING_SEQUENCE_OPTION: &str = "__krishiv_rewrite_use_starting_sequence_number";
+
 /// One file group of a `rewrite_data_files` plan.
 #[derive(Debug, Clone)]
 pub struct RewriteGroup {
@@ -455,6 +459,23 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
         filter: Option<&krishiv_io::PushdownExpr>,
     ) -> Result<Vec<RewriteGroup>> {
         let _ = (options, order, filter);
+        Err(krishiv_common::error::KrishivUnsupportedFeature {
+            feature: "rewriting data files of this table".to_owned(),
+        }
+        .into())
+    }
+
+    /// The batch a `rewrite_data_files` call with `options` stages and commits its planned groups
+    /// through, over the snapshot [`plan_rewrite`](Self::plan_rewrite) planned.
+    ///
+    /// # Errors
+    /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for a bad option; `UNSUPPORTED_FEATURE` unless the
+    /// table overrides it.
+    fn rewrite_batch(
+        &self,
+        options: &BTreeMap<String, String>,
+    ) -> Result<Arc<dyn super::RewriteBatch>> {
+        let _ = options;
         Err(krishiv_common::error::KrishivUnsupportedFeature {
             feature: "rewriting data files of this table".to_owned(),
         }

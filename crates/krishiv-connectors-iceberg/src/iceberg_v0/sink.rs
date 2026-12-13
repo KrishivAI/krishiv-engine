@@ -21,7 +21,7 @@
 //!   waits for every task to finish its files and then tells each to keep
 //!   them or, if any failed, to delete them; a task whose `finalize` never
 //!   comes deletes them too.
-//! - **`finalize`** then writes the manifests ([`write_new_manifests`]) and
+//! - **`finalize`** then writes the manifests ([`write_manifests_at`]) and
 //!   commits ([`commit_append`]) against the table as the provider pinned it
 //!   when it was opened (design note §7.1, S0), with the request's `write_id`
 //!   as `krishiv.write-id` (a fresh UUID when the request has none) and the
@@ -97,7 +97,7 @@ use krishiv_exec::{GlobalState, LocalState, Sink, SinkStatus, TaskContext};
 use krishiv_types::batch::Batch;
 use tokio::sync::{mpsc, oneshot};
 
-use super::append::{WriteIds, write_new_manifests};
+use super::append::{WriteIds, write_manifests_at};
 use super::commit::{CommitClock, CommitContext, CommitTable, commit_append, commit_validated};
 use super::data_file::{WrittenDataFile, data_file};
 use super::filter::{Removals, partition_key};
@@ -175,6 +175,9 @@ pub(crate) struct IcebergWriteSink {
     target_file_bytes: Option<u64>,
     /// The table sort order the rows come sorted by, recorded on every file.
     sort_order_id: Option<i32>,
+    /// Where `commit` leaves the files instead of committing them: a file
+    /// group of a rewrite, committed by its batch (`rewrite_batch.rs`).
+    stage: Option<StageSlot>,
 }
 
 impl std::fmt::Debug for IcebergWriteSink {
@@ -313,6 +316,13 @@ impl IcebergWriteSink {
         self
     }
 
+    /// Keeps the written files in `slot` for a later commit instead of committing them.
+    #[must_use]
+    pub(crate) fn with_stage(mut self, slot: StageSlot) -> Self {
+        self.stage = Some(slot);
+        self
+    }
+
     /// This sink's files recorded as sorted by the table's sort order `id`.
     #[must_use]
     pub(crate) fn with_sort_order_id(mut self, id: i32) -> Self {
@@ -393,6 +403,7 @@ impl IcebergWriteSink {
             overwrite,
             target_file_bytes: None,
             sort_order_id: None,
+            stage: None,
         })
     }
 
@@ -461,6 +472,14 @@ impl IcebergWriteSink {
                 return Err(e);
             }
         };
+        if let Some(slot) = &self.stage {
+            *lock(slot) = Some(StagedFiles {
+                written,
+                entries,
+                query_id: ctx.query().id().0.to_string(),
+            });
+            return Ok(());
+        }
         let mut overwrite = self.overwrite.clone();
         // Spark's `deleteWhere` skips an always-false delete (`SparkTable.java:266-269`): the
         // converted filter, whose `and`/`or`/`not` fold constants, is `alwaysFalse()`.
@@ -497,10 +516,13 @@ impl IcebergWriteSink {
         }
         let snapshot_id = snapshot_id(&t.base);
         let commit_uuid = random_uuid();
-        let mut new = match write_new_manifests(
+        let mut new = match write_manifests_at(
             &t.file_io,
             &t.base,
             entries,
+            overwrite
+                .as_ref()
+                .and_then(|o| o.removals.data_sequence_number()),
             snapshot_id,
             &commit_uuid,
             // Each manifest's path is in the list before its file exists, so
@@ -1127,6 +1149,59 @@ fn folded_constant(e: &krishiv_io::PushdownExpr) -> Option<bool> {
         }
         _ => None,
     }
+}
+
+/// The files of a finished group query, waiting for its batch's commit (`rewrite_batch.rs`).
+pub(crate) struct StagedFiles {
+    pub(crate) written: Written,
+    pub(crate) entries: Vec<(i32, iceberg::spec::DataFile)>,
+    pub(crate) query_id: String,
+}
+
+/// Where a group's sink leaves its files; empty until the group's query has finished.
+pub(crate) type StageSlot = Arc<Mutex<Option<StagedFiles>>>;
+
+/// Commits staged files as one snapshot. The manifests are written against `t.base`, the metadata
+/// the files were planned with; the commit starts from `base`, which may be newer.
+pub(crate) async fn commit_overwrite(
+    t: &WriteTarget,
+    clock: &dyn CommitClock,
+    base: &TableMetadata,
+    entries: Vec<(i32, iceberg::spec::DataFile)>,
+    mut written: Written,
+    o: &Overwrite,
+    ids: WriteIds<'_>,
+) -> Result<(), KrishivError> {
+    let snapshot_id = snapshot_id(base);
+    let commit_uuid = random_uuid();
+    let manifests = write_manifests_at(
+        &t.file_io,
+        &t.base,
+        entries,
+        o.removals.data_sequence_number(),
+        snapshot_id,
+        &commit_uuid,
+        &mut written.manifests,
+    )
+    .await;
+    let mut new = match manifests {
+        Ok(new) => new,
+        Err(e) => {
+            written.delete().await;
+            return Err(e);
+        }
+    };
+    // From here the commit loop deletes the files of a known failure and keeps an unknown one's.
+    written.armed = false;
+    new.removals = Some(o.removals.clone());
+    let cx = CommitContext {
+        io: &t.file_io,
+        clock,
+        max_metadata_bytes: t.max_metadata_bytes,
+    };
+    commit_validated(t.committer.as_ref(), cx, base, &mut new, ids, &o.validation)
+        .await
+        .map(drop)
 }
 
 #[cfg(test)]
