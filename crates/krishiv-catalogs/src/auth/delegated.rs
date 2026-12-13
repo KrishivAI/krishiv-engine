@@ -38,11 +38,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use krishiv_common::secret::{SecretString, wipe_bytes};
 use url::Url;
 
-use super::auth::{MAX_TOKEN_LIFETIME, Tokens, refresh_at};
-use super::encode::form_body;
-use super::error::RestError;
-use super::transport::{Request, Transport};
-use super::types;
+use super::oauth;
+use super::tokens::{MAX_TOKEN_LIFETIME, Tokens, refresh_at};
+use crate::http::body::{form_body, parse_limited};
+use crate::http::error::HttpError;
+use crate::http::transport::{Request, Transport};
 
 /// A user token as the token source sees it (built from the session's inbound credential).
 #[derive(Clone)]
@@ -171,6 +171,22 @@ const GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 const JWT: &str = "urn:ietf:params:oauth:token-type:jwt";
 const ACCESS_TOKEN: &str = "urn:ietf:params:oauth:token-type:access_token";
 
+/// The form of an exchange request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ExchangeForm {
+    /// RFC 8693 as an IdP takes it: the subject as a JWT, `audience`, `scope`, an optional actor.
+    #[default]
+    Rfc8693,
+    /// Unity Catalog's own exchange (`AuthService.grantToken`, v0.7.0): `requested_token_type` must be an access
+    /// token, the subject an `id_token` or `access_token` (Krishiv's caller holds an access token), no actor and
+    /// no field outside `OAuthTokenExchangeForm` (so no `audience`).
+    #[cfg_attr(
+        not(feature = "unity"),
+        expect(dead_code, reason = "only a Unity catalog sets it")
+    )]
+    UnityControl,
+}
+
 struct Exchanged {
     token: SecretString,
     refresh_at: Instant,
@@ -192,7 +208,7 @@ struct State {
     /// The last refusal of the actor token (400/401/403), and when: repeated for 30 s without
     /// asking the IdP again, so user calls cannot drive the server's client grant (§3.3). A
     /// timeout or a 5xx is not kept: one blip must not refuse everyone.
-    actor_failed: Option<(Instant, RestError)>,
+    actor_failed: Option<(Instant, HttpError)>,
 }
 
 impl State {
@@ -228,6 +244,7 @@ pub(crate) struct Delegated {
     actor: Option<Tokens>,
     max_depth: usize,
     limits: DelegationLimits,
+    form: ExchangeForm,
     /// The deadline of one actor-token fetch, its own (not what is left of a caller's call).
     actor_timeout: Duration,
     state: Mutex<State>,
@@ -274,9 +291,16 @@ impl Delegated {
             actor,
             max_depth,
             limits,
+            form: ExchangeForm::default(),
             actor_timeout: Duration::from_secs(30),
             state: Mutex::new(State::default()),
         }
+    }
+
+    /// The form exchange requests take.
+    #[cfg(feature = "unity")]
+    pub(crate) fn set_form(&mut self, form: ExchangeForm) {
+        self.form = form;
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -303,25 +327,25 @@ impl Delegated {
         caller: &RestCaller,
         http: &Transport,
         deadline: Instant,
-    ) -> Result<SecretString, RestError> {
+    ) -> Result<SecretString, HttpError> {
         let (Some(identity), Some(principal), Some(subject)) =
             (&caller.identity, &caller.principal, &caller.subject)
         else {
-            return Err(RestError::Delegation(format!(
+            return Err(HttpError::Delegation(format!(
                 "this session authenticated with `{}`",
                 caller.authenticated_with
             )));
         };
         if self.forward {
             if subject.assertion {
-                return Err(RestError::Delegation(format!(
+                return Err(HttpError::Delegation(format!(
                     "this session authenticated with a signed assertion; catalog `{}` uses \
                      forwarding",
                     self.catalog
                 )));
             }
             if !subject.audiences.contains(&self.audience) {
-                return Err(RestError::Delegation(
+                return Err(HttpError::Delegation(
                     "the session's token is not issued for this catalog's audience, and a token \
                      is forwarded only to an audience it names"
                         .to_owned(),
@@ -371,7 +395,7 @@ impl Delegated {
                     Ok(t) => t,
                     Err(e) => {
                         audit("failed");
-                        if matches!(e, RestError::TokenRefused { .. }) {
+                        if matches!(e, HttpError::TokenRefused { .. }) {
                             self.state().actor_failed = Some((Instant::now(), e.clone()));
                         }
                         return Err(e);
@@ -384,14 +408,14 @@ impl Delegated {
         let outcome = self.exchange(subject, actor.as_ref(), http, deadline);
         // The IdP refused the server's own client: drop the cached actor token, so the next
         // exchange fetches a new one (still under the back-off).
-        if let (Err(RestError::TokenRefused { .. }), Some(a), Some(token)) =
+        if let (Err(HttpError::TokenRefused { .. }), Some(a), Some(token)) =
             (&outcome, &self.actor, &actor)
         {
             a.invalidate(token);
         }
         audit(match &outcome {
             Ok(_) => "exchanged",
-            Err(RestError::Delegation(_)) => "refused",
+            Err(HttpError::Delegation(_)) => "refused",
             Err(_) => "failed",
         });
         let mut state = self.state();
@@ -421,7 +445,7 @@ impl Delegated {
                 Ok(token.access_token)
             }
             Err(e) => {
-                if matches!(e, RestError::Delegation(_)) {
+                if matches!(e, HttpError::Delegation(_)) {
                     state.refused.insert(whole, Instant::now());
                 }
                 Err(e)
@@ -430,7 +454,7 @@ impl Delegated {
     }
 
     /// Refuses a subject token the IdP refused in the last 30 seconds.
-    fn check_refused(&self, whole: [u8; 16], now: Instant) -> Result<(), RestError> {
+    fn check_refused(&self, whole: [u8; 16], now: Instant) -> Result<(), HttpError> {
         let mut state = self.state();
         state.prune(now);
         if state
@@ -438,7 +462,7 @@ impl Delegated {
             .get(&whole)
             .is_some_and(|at| now.saturating_duration_since(*at) < REFUSED_FOR)
         {
-            return Err(RestError::Delegation(
+            return Err(HttpError::Delegation(
                 "the identity provider refused this token in the last 30 seconds; reconnect with \
                  a fresh token"
                     .to_owned(),
@@ -448,7 +472,7 @@ impl Delegated {
     }
 
     /// Counts one exchange request for `principal` with `claims`, or refuses it at a limit.
-    fn admit(&self, principal: &str, claims: [u8; 16], now: Instant) -> Result<(), RestError> {
+    fn admit(&self, principal: &str, claims: [u8; 16], now: Instant) -> Result<(), HttpError> {
         let mut state = self.state();
         let fresh = |at: &Instant| now.saturating_duration_since(*at) < WINDOW;
         let sets = state.distinct.entry(principal.to_owned()).or_default();
@@ -456,7 +480,7 @@ impl Delegated {
         if !sets.contains_key(&claims)
             && sets.len() >= self.limits.max_distinct_exchanges_per_minute
         {
-            return Err(RestError::DelegationLimit {
+            return Err(HttpError::DelegationLimit {
                 what: "distinct claim sets exchanged in a minute",
                 value: self.limits.max_distinct_exchanges_per_minute,
                 config: "krishiv.catalog.delegation.maxDistinctExchangesPerMinute",
@@ -470,7 +494,7 @@ impl Delegated {
             times.pop_front();
         }
         if times.len() >= self.limits.max_exchanges_per_minute {
-            return Err(RestError::DelegationLimit {
+            return Err(HttpError::DelegationLimit {
                 what: "token exchanges in a minute",
                 value: self.limits.max_exchanges_per_minute,
                 config: "krishiv.catalog.delegation.maxExchangesPerMinute",
@@ -492,22 +516,30 @@ impl Delegated {
         actor: Option<&SecretString>,
         http: &Transport,
         deadline: Instant,
-    ) -> Result<types::TokenResponse, RestError> {
+    ) -> Result<oauth::TokenResponse, HttpError> {
         let Some(endpoint) = &self.endpoint else {
-            return Err(RestError::Protocol(
+            return Err(HttpError::Protocol(
                 "an exchange without a token endpoint".to_owned(),
             ));
         };
-        let mut pairs: Vec<(&str, &str)> = vec![
-            ("grant_type", GRANT),
-            ("subject_token", subject.token.expose_secret()),
-            ("subject_token_type", JWT),
-        ];
-        if let Some(a) = actor {
-            pairs.push(("actor_token", a.expose_secret()));
-            pairs.push(("actor_token_type", ACCESS_TOKEN));
+        let mut pairs: Vec<(&str, &str)> = vec![("grant_type", GRANT)];
+        match self.form {
+            ExchangeForm::Rfc8693 => {
+                pairs.push(("subject_token", subject.token.expose_secret()));
+                pairs.push(("subject_token_type", JWT));
+                if let Some(a) = actor {
+                    pairs.push(("actor_token", a.expose_secret()));
+                    pairs.push(("actor_token_type", ACCESS_TOKEN));
+                }
+                pairs.push(("audience", &self.audience));
+            }
+            // The declaration refuses an actor for this form (`UnityConfig::validate`).
+            ExchangeForm::UnityControl => {
+                pairs.push(("requested_token_type", ACCESS_TOKEN));
+                pairs.push(("subject_token", subject.token.expose_secret()));
+                pairs.push(("subject_token_type", ACCESS_TOKEN));
+            }
         }
-        pairs.push(("audience", &self.audience));
         if let Some(s) = &self.scope {
             pairs.push(("scope", s));
         }
@@ -521,38 +553,32 @@ impl Delegated {
         };
         let mut response = http.call(request, deadline)?;
         let result = match response.status {
-            200 => {
-                types::parse_limited(&response.body, self.max_depth).and_then(types::token_response)
-            }
+            200 => parse_limited(&response.body, self.max_depth).and_then(oauth::token_response),
             400 | 401 | 403 => {
-                let code = types::oauth_error(&response.body);
+                let code = oauth::oauth_error(&response.body);
                 match code.as_deref() {
                     // The server's own client was refused: the catalog's fault, not the user's.
                     Some("invalid_client" | "unauthorized_client") => {
-                        Err(RestError::TokenRefused {
+                        Err(HttpError::TokenRefused {
                             status: response.status,
                             error: code,
                         })
                     }
-                    _ => Err(RestError::Delegation(format!(
+                    _ => Err(HttpError::Delegation(format!(
                         "the identity provider refused the token exchange ({})",
                         code.as_deref().unwrap_or("no error code")
                     ))),
                 }
             }
-            status => Err(RestError::Status {
-                status,
-                kind: None,
-                message: None,
-            }),
+            status => Err(HttpError::Status(status)),
         };
         wipe_bytes(&mut response.body);
         result
     }
 }
 
-fn expired(subject: &SubjectToken) -> RestError {
-    RestError::Delegation(format!(
+fn expired(subject: &SubjectToken) -> HttpError {
+    HttpError::Delegation(format!(
         "the session's token expired at {} (seconds since 1970); reconnect with a fresh token",
         shown(subject.expires_at)
     ))
