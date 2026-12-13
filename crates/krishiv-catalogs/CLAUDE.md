@@ -66,6 +66,14 @@ input, not a trusted party (design `P3-lakehouse.md` §5.6): everything it retur
   `auth/tokens.rs` `RestAuth` and `Tokens`, the token source per request (static, or client-credentials reused until a tenth of its
   lifetime is left, the lifetime capped at a day, a 401 dropping only the token it refused; the default endpoint and scope come from the
   catalog), `auth/delegated.rs` (described under `iceberg_rest`), `auth/oauth.rs` the token response and the OAuth `error` code.
+- `src/iceberg_sql/` (feature `sqlite`; IF-2a PR 1; no new dependency, the `rusqlite` of `sqlite`) Iceberg's JDBC ("SQL") catalog on a SQLite file, the one
+  PyIceberg's `SqlCatalog` and Java's `JdbcCatalog` read: `mod.rs` `IcebergSqlCatalog` (`open` / `open_read_only` / `open_in_memory`; namespaces as levels
+  joined with `.`, a level with `.` refused, existence by a property row or a table at or below it, matched in Rust and never with `LIKE`; the reserved
+  `exists` property written on create and hidden; tables create / register / load / list / drop / rename; `commit` the compare-and-swap `UPDATE` of
+  `metadata_location`, zero rows a `KRISHIV_ICEBERG_COMMIT_CONFLICT`; one `BEGIN IMMEDIATE` transaction per change, reads in one transaction, journal
+  mode left as the file has it), `schema.rs` the two tables (made as Java's V0 when missing, checked otherwise, never altered; a V1 file's `iceberg_type`
+  skips views and is written `TABLE`; both sources cited), `uri.rs` `sqlite_path` (SQLAlchemy's `sqlite:///path`; memory, drivers, query, fragment and
+  `%` refused), `tests.rs` (a PyIceberg-made file, two writers and eight racing threads, odd names, missing and read-only files).
 - `src/sqlite/` (feature `sqlite`; PB-07, ADR 0014 item 6, ADR 0037 `per_query`; `rusqlite` with the bundled C amalgamation, default features off) the embedded catalog:
   `mod.rs` `SqliteCatalog` (`Catalog` + `CatalogWrite`, `open` / `open_in_memory`, `table_details`, `list_namespaces`, `list_tables`; one connection behind a
   mutex, WAL, `synchronous=FULL`, a 10 s busy timeout; one `BEGIN IMMEDIATE` transaction per change, which bumps the epoch only when it changes
