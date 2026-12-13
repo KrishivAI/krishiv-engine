@@ -1697,6 +1697,12 @@ impl JsonDecoder {
         } else {
             None
         };
+        // The values read in place may not be what Spark's one parser reads,
+        // so the walk below decides: the read met the upgrade error (the
+        // parser may have moved before it reaches that value: a map earlier in
+        // the document caught one from inside its value), or a dated column
+        // repeats (Spark converts each value, the read in place the last).
+        let mut walk = false;
         for (n, (name, v)) in fields.iter().enumerate() {
             let slot = self.index.get(name).copied();
             if let Some(r) = &replay {
@@ -1712,14 +1718,11 @@ impl JsonDecoder {
                 }
             }
             if let Some(i) = slot {
-                slots[i] = Some(v);
+                let repeats = slots[i].replace(v).is_some();
+                walk |= repeats && self.o.replays && shape_of(slot).is_some_and(Shape::dated);
             }
         }
         let mut vals: Vec<NVal> = Vec::with_capacity(self.outs.len());
-        // The read in place met the upgrade error: Spark's parser may have
-        // moved before it reaches that value (a map earlier in the document
-        // caught one from inside its value), so the walk below decides.
-        let mut upgrade = false;
         for out in &self.outs {
             vals.push(match out {
                 // The corrupt text and the row index are set later.
@@ -1744,7 +1747,7 @@ impl JsonDecoder {
                         // later column's other fatal error returns first,
                         // not in Spark's document order; both fail the query.
                         Err(Fail::Fatal(e)) if replay.is_none() && is_parse_by_new_parser(&e) => {
-                            upgrade = true;
+                            walk = true;
                             NVal::Null
                         }
                         // A conversion that cannot be done at all (an
@@ -1763,7 +1766,7 @@ impl JsonDecoder {
         // also needed a replay (an undecodable string) keeps the replay's
         // read: the replay already reads the record token by token as
         // Spark's parser does, so the moved re-read is not run over it.
-        if replay.is_none() && (conv.moved.get() || upgrade) {
+        if replay.is_none() && (conv.moved.get() || walk) {
             let column = |name: &str| {
                 let slot = self.index.get(name).copied()?;
                 Some((slot, shape_of(Some(slot))?))

@@ -33,6 +33,16 @@ use krishiv_kernels::json::LONE_SURROGATE;
 /// numbers and names copied out of the text with their lone-surrogate
 /// metadata.
 pub(crate) fn tree_size(syntax: Syntax, charset: Charset, bytes: &[u8], text_len: usize) -> usize {
+    tree_and_values(syntax, charset, bytes, text_len).0
+}
+
+/// [`tree_size`], and the most values the tree holds.
+fn tree_and_values(
+    syntax: Syntax,
+    charset: Charset,
+    bytes: &[u8],
+    text_len: usize,
+) -> (usize, usize) {
     let ascii_based = matches!(charset, Charset::Utf8 | Charset::Latin1 | Charset::Ascii);
     let valid_utf8 = charset == Charset::Utf8 && std::str::from_utf8(bytes).is_ok();
     let (commas, opens) = counts(syntax, valid_utf8, bytes);
@@ -71,11 +81,12 @@ pub(crate) fn tree_size(syntax: Syntax, charset: Charset, bytes: &[u8], text_len
             .saturating_mul(2)
             .saturating_add(lones.saturating_mul(per_lone))
     };
-    slots
+    let size = slots
         .saturating_mul(node)
         .saturating_add(stack)
         .saturating_add(strings)
-        .saturating_add(lone)
+        .saturating_add(lone);
+    (size, values)
 }
 
 /// [`tree_size`] of a record read with `o`, and what reading it a second time holds beside the tree.
@@ -85,13 +96,10 @@ pub(crate) fn record_size(
     bytes: &[u8],
     text_len: usize,
 ) -> usize {
-    let tree = tree_size(o.syntax, charset, bytes, text_len);
+    let (tree, values) = tree_and_values(o.syntax, charset, bytes, text_len);
     if !o.replays {
         return tree;
     }
-    let valid_utf8 = charset == Charset::Utf8 && std::str::from_utf8(bytes).is_ok();
-    let (commas, opens) = counts(o.syntax, valid_utf8, bytes);
-    let values = commas.saturating_add(opens).saturating_add(1);
     tree.saturating_add(super::moved::size(values, text_len))
 }
 
