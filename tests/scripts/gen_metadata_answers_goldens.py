@@ -3,8 +3,8 @@
 
 For each table and query it records the result over the whole table (column names, types, rows), then
 wrecks every data file and asks again: a query that still gives the same rows read no data page
-(``answered``), one that fails read a data file (``cause``: the class of the innermost exception). Delta data
-files are removed. In a plain Parquet file every byte before the footer is overwritten, since Spark
+(``answered``), one that fails read a data file (``cause``: the class of the innermost exception). Delta and
+Iceberg data files are removed. In a plain Parquet file every byte before the footer is overwritten, since Spark
 itself reads footers.
 
 Run it once per format inside the Spark image (delta-spark comes from Maven Central):
@@ -18,11 +18,24 @@ Run it once per format inside the Spark image (delta-spark comes from Maven Cent
 then copy the file to ``tests/fixtures/spark-<version>/`` (Parquet: 4.2.0 and 4.3.0; Delta: 4.2.0 with
 delta-spark 4.4.1). The consumer is ``crates/krishiv-session/tests/metadata_answers_goldens.rs``, which
 builds the same tables from ``columns``, ``source``, ``deletes`` and ``empty_partition``.
+
+Iceberg (Spark 4.1.0, the newest its runtime has a build for) keeps its tables at ``/wh``:
+
+    mkdir "$OUT/wh" && chmod 777 "$OUT" "$OUT/wh"
+    docker run --rm -e HOME=/tmp -e TZ=UTC -v "$OUT:/out" -v "$OUT/wh:/wh" \
+        -v "$PWD/tests/scripts:/scripts:ro" --entrypoint /opt/spark/bin/spark-submit apache/spark:4.1.0 \
+        --packages org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.12.0 --conf spark.jars.ivy=/tmp/ivy \
+        /scripts/gen_metadata_answers_goldens.py iceberg /out/answers.json
+
+then replace ``tests/fixtures/iceberg-1.12.0/metadata-answers/`` with ``$OUT``: ``wh`` holds the metadata of
+Spark's own tables without their data files, so what Krishiv answers over it, it answers from metadata. The
+consumer is ``crates/krishiv-connectors-iceberg/src/iceberg_v0/metadata_answer_tests.rs``.
 """
 
 import glob
 import json
 import os
+import shutil
 import sys
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -30,6 +43,7 @@ from typing import Any
 from pyspark.sql import DataFrame, SparkSession
 
 FORMAT_VERSION = 1
+WAREHOUSE = "/wh"
 
 # The data columns every table has: name, type, expression over `id`.
 COLUMNS = [
@@ -140,6 +154,8 @@ def forms(c: str) -> list[str]:
     ]
 
 
+MERGE_ON_READ = "alter table {t} set tblproperties ('write.delete.mode' = 'merge-on-read')"
+
 SMALL = select("count(*)", "count(i)", "min(i), max(i)", "min(p), max(p)", "count(p)")
 
 
@@ -159,6 +175,8 @@ def tables(kind: str) -> list[dict[str, Any]]:
         },
     ]
     for t, (expression, largest) in PARTITIONS.items():
+        if kind == "iceberg" and t in ("smallint", "tinyint"):
+            continue  # Iceberg has neither.
         out.append(
             {
                 "name": f"partition {t}",
@@ -175,6 +193,47 @@ def tables(kind: str) -> list[dict[str, Any]]:
                 "queries": SMALL,
             }
         )
+    elif kind == "iceberg":
+        whole = {"partition": ("int", INT_PARTITION), "queries": SMALL}
+        added = select("count(*)", "count(a)", "min(a), max(a)")
+        out += [
+            {"name": "no file", "where": "false", **whole},
+            {"name": "position deletes", "then": [MERGE_ON_READ, "delete from {t} where i in (0, 19)"], **whole},
+            {
+                "name": "deletion vectors",
+                "then": [
+                    "alter table {t} set tblproperties ('format-version' = '3')",
+                    MERGE_ON_READ,
+                    "delete from {t} where i in (0, 19)",
+                ],
+                **whole,
+            },
+            {"name": "partition deleted", "then": ["delete from {t} where p = 1"], **whole},
+            {
+                "name": "no longer partitioned",
+                "then": ["alter table {t} drop partition field p", "insert into {t} select * from {t}"],
+                **whole,
+            },
+            {
+                "name": "int widened to bigint",
+                "then": ["alter table {t} alter column i type bigint", "insert into {t} select * from {t}"],
+                **whole,
+            },
+            {
+                "name": "column added",
+                "then": ["alter table {t} add column a int", "insert into {t} select * except (a), i from {t}"],
+                **whole,
+                "queries": added,
+            },
+            {
+                "name": "counts only",
+                "then": [
+                    "alter table {t} set tblproperties ('write.metadata.metrics.default' = 'counts')",
+                    "insert overwrite {t} select * from {t}",
+                ],
+                **whole,
+            },
+        ]
     else:
         whole = {"partition": ("int", INT_PARTITION), "queries": SMALL}
         out += [
@@ -237,10 +296,10 @@ def data_files(root: str) -> list[str]:
 
 
 def wreck(kind: str, root: str) -> int:
-    """Removes the data files of a Delta table, or overwrites the pages of Parquet files."""
+    """Removes the data files of a Delta or Iceberg table, or overwrites the pages of Parquet files."""
     files = data_files(root)
     for path in files:
-        if kind == "delta":
+        if kind != "parquet":
             os.remove(path)
             continue
         with open(path, "rb") as f:
@@ -255,19 +314,41 @@ def wreck(kind: str, root: str) -> int:
     return len(files)
 
 
+def keep_current(root: str) -> str:
+    """Removes what is left of an Iceberg table's data and its old metadata files; the current one's path."""
+    shutil.rmtree(f"{root}/data", ignore_errors=True)
+    versions = glob.glob(f"{root}/metadata/v*.metadata.json")
+    versions.sort(key=lambda p: int(os.path.basename(p)[1:].split(".")[0]))
+    for path in versions[:-1]:
+        os.remove(path)
+    for path in glob.glob(f"{root}/metadata/.*.crc") + glob.glob(f"{root}/metadata/version-hint.text"):
+        os.remove(path)
+    return f"file:{versions[-1]}"
+
+
 def record(spark: SparkSession, kind: str, number: int, table: dict[str, Any]) -> dict[str, Any]:
     """Creates ``table``, runs its queries over it whole, then over its wrecked files."""
     root = f"/tmp/metadata-answers-{number}"
     name = f"{kind}.`{root}`"
+    if kind == "iceberg":
+        root = f"{WAREHOUSE}/db/t{number}"
+        name = f"o.db.t{number}"
     partition_type, partition = table["partition"]
     expressions = [f"{e} as {c}" for c, _, e in COLUMNS] + [f"{partition} as p"]
     where = table.get("where", "true")
     source = f"select {', '.join(expressions)} from range(0, 20, 1, 1) where {where}"
     columns = ", ".join(f"{c} {t}" for c, t, _ in COLUMNS) + f", p {partition_type}"
+    if kind == "iceberg":
+        columns = columns.replace("smallint", "int").replace("tinyint", "int")
     if kind == "delta":
         spark.sql(
             f"create table {name} ({columns}) using delta partitioned by (p) "
             "tblproperties ('delta.enableDeletionVectors' = 'true')"
+        )
+        spark.sql(f"insert into {name} {source}")
+    elif kind == "iceberg":
+        spark.sql(
+            f"create table {name} ({columns}) using iceberg partitioned by (p) tblproperties ('format-version' = '2')"
         )
         spark.sql(f"insert into {name} {source}")
     else:
@@ -278,6 +359,8 @@ def record(spark: SparkSession, kind: str, number: int, table: dict[str, Any]) -
     deletes = table.get("deletes", [])
     for condition in deletes:
         spark.sql(f"delete from {name} where {condition}")
+    for statement in table.get("then", []):
+        spark.sql(statement.format(t=name))
     queries = table["queries"]
     whole = [result(spark.sql(q.format(t=name))) for q in queries]
     files = wreck(kind, root)
@@ -294,19 +377,29 @@ def record(spark: SparkSession, kind: str, number: int, table: dict[str, Any]) -
             case["answered"] = True
         cases.append(case)
     out = {"name": table["name"], "columns": columns, "source": source, "files": files}
-    for key in ("deletes", "empty_partition"):
+    for key in ("deletes", "empty_partition", "then"):
         if key in table:
             out[key] = table[key]
+    if kind == "iceberg":
+        out["metadata"] = keep_current(root)
     return out | {"cases": cases}
 
 
 def main() -> None:
-    """``parquet|delta <output file>``."""
+    """``parquet|delta|iceberg <output file>``."""
     kind, output = sys.argv[1:]
     builder = SparkSession.builder.master("local[2]").config("spark.sql.session.timeZone", "UTC")
     if kind == "delta":
         builder = builder.config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension").config(
             "spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog"
+        )
+    if kind == "iceberg":
+        extensions = "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions"
+        builder = (
+            builder.config("spark.sql.extensions", extensions)
+            .config("spark.sql.catalog.o", "org.apache.iceberg.spark.SparkCatalog")
+            .config("spark.sql.catalog.o.type", "hadoop")
+            .config("spark.sql.catalog.o.warehouse", WAREHOUSE)
         )
     spark = builder.getOrCreate()
     spark.sparkContext.setLogLevel("OFF")
