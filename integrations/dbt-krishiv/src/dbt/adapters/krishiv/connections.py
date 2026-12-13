@@ -2,6 +2,7 @@
 """The connection: Arrow Flight SQL through ADBC, with query timeout and cancel."""
 
 import datetime as dt
+import ipaddress
 import threading
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -23,6 +24,21 @@ logger = AdapterLogger("Krishiv")
 ANSI_MODE = "spark.sql.ansi.enabled"
 
 
+def check_seconds(value: Any, name: str) -> None:
+    """Refuses a timeout that is no number above 0; None is no timeout."""
+    number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if value is not None and not (number and value > 0):
+        raise DbtRuntimeError(f"krishiv: {name} is a number of seconds above 0, not {value!r}")
+
+
+def _address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """``host`` as an IP address, in URL brackets or not; None for a name."""
+    try:
+        return ipaddress.ip_address(host.removeprefix("[").removesuffix("]"))
+    except ValueError:
+        return None
+
+
 @dataclass
 class KrishivCredentials(Credentials):
     """One output of type ``krishiv`` in ``profiles.yml``."""
@@ -42,9 +58,25 @@ class KrishivCredentials(Credentials):
         # dbt-spark has one namespace level: the schema. dbt's `database` is unset or the same.
         if self.database is not None and self.database != self.schema:
             raise DbtRuntimeError("krishiv: set `schema` only; `database` must be unset or equal to it")
-        if self.query_timeout is not None and self.query_timeout <= 0:
-            raise DbtRuntimeError("krishiv: `query_timeout` is a number of seconds above 0")
+        check_seconds(self.query_timeout, "`query_timeout`")
+        # Flight SQL and Spark Connect (`connect_url`) both send the token over this connection.
+        if self.token and not self.tls and not self._on_this_machine():
+            raise DbtRuntimeError(
+                f"krishiv: the `token` would be sent to {self.host} in the clear; set `tls: true` in the profile "
+                "(only `localhost` and loopback addresses are allowed without it)"
+            )
         self.database = None
+
+    def _on_this_machine(self) -> bool:
+        address = _address(self.host)
+        return address.is_loopback if address else self.host.lower() == "localhost"
+
+    @property
+    def endpoint(self) -> str:
+        """``host:port`` for a URL: an IPv6 address stands in brackets."""
+        address = _address(self.host)
+        host = f"[{address}]" if address and address.version == 6 else self.host
+        return f"{host}:{self.port}"
 
     @property
     def type(self) -> str:
@@ -76,6 +108,7 @@ _SPARK_TYPES = {
     pa.float32(): "float",
     pa.float64(): "double",
     pa.date32(): "date",
+    pa.duration("us"): "interval day to second",
 }
 
 
@@ -83,6 +116,7 @@ def spark_type(t: pa.DataType) -> str:
     """Spark's name of a result column's type, as a model contract writes it.
 
     A decimal has no precision here: dbt compares these names, and a contract may say `decimal` alone.
+    TIME and the other intervals keep the Arrow name: no contract is expected to use them.
     """
     if pa.types.is_decimal(t):
         return "decimal"
@@ -94,7 +128,7 @@ def spark_type(t: pa.DataType) -> str:
         return "binary"
     if pa.types.is_map(t):
         return f"map<{spark_type(t.key_type)},{spark_type(t.item_type)}>"
-    if pa.types.is_list(t) or pa.types.is_large_list(t):
+    if pa.types.is_list(t) or pa.types.is_large_list(t) or pa.types.is_fixed_size_list(t):
         return f"array<{spark_type(t.value_type)}>"
     if pa.types.is_struct(t):
         return f"struct<{','.join(f'{f.name}:{spark_type(f.type)}' for f in t)}>"
@@ -203,7 +237,7 @@ class KrishivConnectionManager(SparkConnectionManager):
         if credentials.token:
             options[DatabaseOptions.AUTHORIZATION_HEADER.value] = f"Bearer {credentials.token}"
         scheme = "grpc+tls" if credentials.tls else "grpc"
-        uri = f"{scheme}://{credentials.host}:{credentials.port}"
+        uri = f"{scheme}://{credentials.endpoint}"
         handle = None
         try:
             handle = Handle(flight.connect(uri, db_kwargs=options, autocommit=True), credentials.query_timeout)

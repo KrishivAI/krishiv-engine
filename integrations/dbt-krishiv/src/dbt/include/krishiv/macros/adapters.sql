@@ -24,7 +24,8 @@ _krishiv_write_table(
 )
 {%- endmacro %}
 
-{# The server takes 1 MB of text in a statement (`krishiv.flightSql.maxStatementBytes`); dbt's 10,000 rows pass it. #}
+{# The server takes 1 MB of text in a statement (`krishiv.flightSql.maxStatementBytes`): 1,000 rows of up to about
+   1,000 bytes each. dbt's own batch of 10,000 rows would leave about 100 bytes a row. #}
 {% macro krishiv__get_batch_size() %}
   {{ return(1000) }}
 {% endmacro %}

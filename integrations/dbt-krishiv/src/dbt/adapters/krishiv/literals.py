@@ -6,6 +6,9 @@ import decimal
 import math
 from typing import Any
 
+# The precision of Spark's widest DECIMAL.
+MAX_DECIMAL_DIGITS = 38
+
 
 def literal(value: Any) -> str:
     """``value`` as a literal that Spark's parser reads back unchanged."""
@@ -25,7 +28,11 @@ def literal(value: Any) -> str:
         if not value.is_finite():
             raise ValueError(f"DECIMAL has no {value}")
         # `1E+3` would be a DOUBLE in Spark.
-        return f"{value:f}"
+        plain = f"{value:f}"
+        whole, _, fraction = plain.lstrip("-").partition(".")
+        digits = max(len((whole + fraction).lstrip("0")), len(fraction))
+        # Spark refuses such a literal. A seed casts each value, and the cast reads the text.
+        return plain if digits <= MAX_DECIMAL_DIGITS else _quoted(str(value))
     if isinstance(value, (bytes, bytearray)):
         return f"X'{value.hex()}'"
     if isinstance(value, dt.datetime):

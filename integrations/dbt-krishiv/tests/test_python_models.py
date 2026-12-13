@@ -88,13 +88,13 @@ def submit(code, config=None, query_timeout=None):
     return spark
 
 
-@pytest.mark.parametrize(("tls", "secure"), [(False, False), (True, True)])
-def test_the_token_is_a_header_and_tls_follows_the_profile(tls, secure):
+@pytest.mark.parametrize(("tls", "host"), [(False, "localhost"), (False, "[::1]"), (True, "h")])
+def test_the_token_is_a_header_and_tls_follows_the_profile(tls, host):
     token = "a;b=c/d e+%"
-    channel = DefaultChannelBuilder(connect_url(KrishivCredentials(host="h", schema="s", token=token, tls=tls)))
+    channel = DefaultChannelBuilder(connect_url(KrishivCredentials(host=host, schema="s", token=token, tls=tls)))
     assert dict(channel.metadata()) == {"authorization": f"Bearer {token}"}
-    assert channel.secure is secure
-    assert channel.endpoint == "h:15002"
+    assert channel.secure is tls
+    assert channel.endpoint == f"{host}:15002"
 
 
 def test_without_a_token_no_header_is_sent():
@@ -123,6 +123,36 @@ def test_a_session_is_new_and_has_ansi_mode_off(monkeypatch):
     monkeypatch.setattr("pyspark.sql.connect.session.SparkSession", Session)
     assert python_models.open_session(KrishivCredentials(schema="s")) is Session
     assert calls == ["sc://localhost:15002/;use_ssl=false", ("spark.sql.ansi.enabled", "false")]
+
+
+def test_a_session_that_cannot_be_set_up_is_stopped(monkeypatch):
+    spark = FakeSession()
+
+    class conf:
+        @staticmethod
+        def set(_key, _value):
+            raise RuntimeError("UNAUTHENTICATED")
+
+    class builder:
+        @staticmethod
+        def remote(_url):
+            return builder
+
+        @staticmethod
+        def create():
+            return spark
+
+    monkeypatch.setattr(spark, "conf", conf, raising=False)
+    monkeypatch.setattr("pyspark.sql.connect.session.SparkSession", type("Session", (), {"builder": builder}))
+    with pytest.raises(RuntimeError, match="UNAUTHENTICATED"):
+        python_models.open_session(KrishivCredentials(schema="s"))
+    assert spark.stopped
+
+
+@pytest.mark.parametrize("seconds", [0, "60"])
+def test_a_models_timeout_is_a_number_above_zero(seconds):
+    with pytest.raises(DbtRuntimeError, match="a model's `timeout` is a number of seconds above 0"):
+        submit("", {"timeout": seconds})
 
 
 @pytest.mark.parametrize(

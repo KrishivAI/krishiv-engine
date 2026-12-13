@@ -21,8 +21,8 @@ shop:
       threads: 4
 ```
 
-`token` and `query_timeout` (seconds) can be left out. With a `token`, set `tls: true` unless the server is on this machine:
-without it the token is sent in the clear.
+`token` and `query_timeout` (seconds) can be left out. With a `token`, set `tls: true`:
+without it the profile is refused, unless `host` is `localhost` or a loopback address.
 
 ANSI mode is off in every session, as dbt-spark sets it. What the server must be set to, and what does not work yet:
 [Use dbt with Krishiv](https://github.com/KrishivAI/krishiv-engine/blob/main/docs/guides/dbt.md).

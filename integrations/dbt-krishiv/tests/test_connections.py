@@ -97,8 +97,37 @@ def test_credentials_take_one_namespace_and_never_show_the_token():
         KrishivCredentials(schema="shop", query_timeout=0)
 
 
-@pytest.mark.parametrize(("tls", "scheme"), [(False, "grpc"), (True, "grpc+tls")])
-def test_open_sends_the_token_as_a_header(monkeypatch, tls, scheme):
+@pytest.mark.parametrize("seconds", [0, -1, "60", True])
+def test_a_timeout_is_a_number_above_zero(seconds):
+    with pytest.raises(DbtRuntimeError, match="`query_timeout` is a number of seconds above 0"):
+        KrishivCredentials(schema="shop", query_timeout=seconds)
+
+
+@pytest.mark.parametrize("host", ["krishiv.example.com", "10.0.0.7", "0.0.0.0", "::", "localhost.example.com"])
+def test_a_token_is_not_sent_to_another_machine_in_the_clear(host):
+    with pytest.raises(DbtRuntimeError, match="`tls: true`") as refused:
+        KrishivCredentials(host=host, schema="shop", token="s3cret")
+    assert "s3cret" not in str(refused.value)
+    assert KrishivCredentials(host=host, schema="shop", token="s3cret", tls=True).tls
+    assert not KrishivCredentials(host=host, schema="shop").tls
+
+
+@pytest.mark.parametrize(
+    ("host", "endpoint"),
+    [
+        ("localhost", "localhost:15002"),
+        ("LOCALHOST", "LOCALHOST:15002"),
+        ("127.0.0.2", "127.0.0.2:15002"),
+        ("::1", "[::1]:15002"),
+        ("[::1]", "[::1]:15002"),
+    ],
+)
+def test_a_token_goes_to_this_machine_without_tls(host, endpoint):
+    assert KrishivCredentials(host=host, schema="shop", token="s3cret").endpoint == endpoint
+
+
+@pytest.mark.parametrize(("tls", "host", "scheme"), [(False, "localhost", "grpc"), (True, "h", "grpc+tls")])
+def test_open_sends_the_token_as_a_header(monkeypatch, tls, host, scheme):
     seen = {}
 
     def connect(uri, db_kwargs, autocommit):
@@ -106,10 +135,10 @@ def test_open_sends_the_token_as_a_header(monkeypatch, tls, scheme):
         return FakeCursor()
 
     monkeypatch.setattr("dbt.adapters.krishiv.connections.flight.connect", connect)
-    credentials = KrishivCredentials(host="h", schema="shop", token="s3cret", tls=tls)
+    credentials = KrishivCredentials(host=host, schema="shop", token="s3cret", tls=tls)
     connection = Connection(type=Identifier("krishiv"), name="x", credentials=credentials, state=ConnectionState.INIT)
     assert KrishivConnectionManager.open(connection).state == ConnectionState.OPEN
-    assert seen["uri"] == f"{scheme}://h:15002"
+    assert seen["uri"] == f"{scheme}://{host}:15002"
     assert seen["adbc.flight.sql.authorization_header"] == "Bearer s3cret"
 
 
@@ -163,7 +192,9 @@ def test_the_plugin_loads_with_a_version_dbt_reads():
         (pa.list_(pa.decimal128(4, 2)), "array<decimal>"),
         (pa.map_(pa.string(), pa.int64()), "map<string,bigint>"),
         (pa.struct([("a", pa.int16()), ("b", pa.list_(pa.string()))]), "struct<a:smallint,b:array<string>>"),
-        (pa.duration("us"), "duration[us]"),
+        (pa.list_(pa.float32(), 3), "array<float>"),
+        (pa.duration("us"), "interval day to second"),
+        (pa.time64("us"), "time64[us]"),
     ],
 )
 def test_a_contract_compares_the_names_spark_gives_its_types(arrow, spark):

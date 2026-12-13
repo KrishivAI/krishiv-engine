@@ -62,7 +62,7 @@ shop:
 | `host`, `port` | `localhost`, `15002` | the server's Spark Connect and Flight SQL port |
 | `schema` | required | where the models go; leave `database` out |
 | `token` | none | sent as a bearer token; write `"{{ env_var('KRISHIV_TOKEN') }}"`, never the token itself |
-| `tls` | `false` | set it to `true` with a token, unless the server is on this machine: otherwise the token is sent in the clear. The server's certificate must be one this machine trusts |
+| `tls` | `false` | with a token it must be `true`: the profile is refused otherwise, so that the token is never sent in the clear. Only `localhost` and loopback addresses (`127.0.0.0/8`, `::1`) need no TLS. The server's certificate must be one this machine trusts |
 | `query_timeout` | none | seconds; a statement that takes longer is cancelled on the server |
 
 `dbt debug` tests the connection.

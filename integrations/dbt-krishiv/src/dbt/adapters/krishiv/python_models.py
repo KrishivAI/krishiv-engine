@@ -13,7 +13,7 @@ from dbt.adapters.base import PythonJobHelper
 from dbt.adapters.events.logging import AdapterLogger
 from dbt_common.exceptions import DbtRuntimeError
 
-from dbt.adapters.krishiv.connections import ANSI_MODE, KrishivCredentials
+from dbt.adapters.krishiv.connections import ANSI_MODE, KrishivCredentials, check_seconds
 
 logger = AdapterLogger("Krishiv")
 
@@ -26,9 +26,10 @@ _lock = threading.Lock()
 
 def connect_url(credentials: KrishivCredentials) -> str:
     """The Spark Connect address: the same host and port as Flight SQL."""
-    url = f"sc://{credentials.host}:{credentials.port}/;use_ssl={str(credentials.tls).lower()}"
+    url = f"sc://{credentials.endpoint}/;use_ssl={str(credentials.tls).lower()}"
     if credentials.token:
-        # PySpark's own `token` parameter forces TLS; any other one is sent as a header.
+        # PySpark's own `token` parameter forces TLS, also on this machine; any other one is sent as a header.
+        # KrishivCredentials refuses a token without TLS to another machine.
         url += f";authorization={quote(f'Bearer {credentials.token}', safe='')}"
     return url
 
@@ -42,8 +43,19 @@ def open_session(credentials: KrishivCredentials) -> Any:
     # With the full `pyspark` package, `pyspark.sql.functions` builds Connect expressions only if this is set.
     os.environ.setdefault("SPARK_CONNECT_MODE_ENABLED", "1")
     spark = SparkSession.builder.remote(connect_url(credentials)).create()
-    spark.conf.set(ANSI_MODE, "false")  # as on the connection of SQL models
+    try:
+        spark.conf.set(ANSI_MODE, "false")  # as on the connection of SQL models
+    except Exception:
+        _stop(spark)
+        raise
     return spark
+
+
+def _stop(spark: Any) -> None:
+    try:
+        spark.stop()
+    except Exception as e:
+        logger.debug(f"krishiv: the session of a Python model did not close: {e}")
 
 
 def cancel_all() -> None:
@@ -99,8 +111,7 @@ class ConnectJobHelper(PythonJobHelper):
         self.credentials = credential
         self.open_session = open_session
         timeout = parsed_model["config"].get("timeout", credential.query_timeout)
-        if timeout is not None and timeout <= 0:
-            raise DbtRuntimeError("krishiv: a model's `timeout` is a number of seconds above 0")
+        check_seconds(timeout, "a model's `timeout`")
         self.timeout: float | None = timeout
 
     def submit(self, compiled_code: str) -> None:
@@ -134,10 +145,7 @@ class ConnectJobHelper(PythonJobHelper):
                 _running.discard(spark)
             if watcher:
                 watcher.join()
-            try:
-                spark.stop()
-            except Exception as e:
-                logger.debug(f"krishiv: the session of a Python model did not close: {e}")
+            _stop(spark)
 
 
 def _line(file: str) -> str:
