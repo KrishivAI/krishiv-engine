@@ -140,6 +140,11 @@ reads on from that point as Spark does when the record is an object read as a st
 - A map value Spark's moved parser reads with no member name (inside an array): Krishiv fails the map, where Spark
   keeps a null key when a struct between two maps turns the inner failure into a partial result.
 
+## The cause of a malformed `TIMESTAMP_NTZ` in CSV and JSON files
+
+Under `mode=FAILFAST`, Spark names an `INTERNAL_ERROR` as the cause of a text that is not a `TIMESTAMP_NTZ`. Krishiv
+fails with the same `MALFORMED_RECORD_IN_PARSING` error without a cause.
+
 ## JSON values in a string column
 
 A string column over a JSON object, array or number takes its text as written without an `encoding`, and Jackson's
