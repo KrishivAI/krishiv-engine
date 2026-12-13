@@ -439,14 +439,6 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ),
     ("krishiv.optimizer.semiAntiJoinOrder", &SEMI_ANTI_JOIN_ORDER),
     (
-        "krishiv.statement.streamIdleTimeout",
-        &STATEMENT_STREAM_IDLE_TIMEOUT,
-    ),
-    (
-        "krishiv.statement.maxActivePerCaller",
-        &STATEMENT_MAX_ACTIVE_PER_CALLER,
-    ),
-    (
         "krishiv.python.worker.maxPerSession",
         &PYTHON_WORKER_MAX_PER_SESSION,
     ),
@@ -469,6 +461,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.unionOutputPartitioning",
         &UNION_OUTPUT_PARTITIONING,
+    ),
+    (
+        "krishiv.statement.streamIdleTimeout",
+        &STATEMENT_STREAM_IDLE_TIMEOUT,
     ),
     (
         "spark.sql.pyspark.plotting.max_rows",
@@ -521,6 +517,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.legacy.codingErrorAction",
         &LEGACY_CODING_ERROR_ACTION,
+    ),
+    (
+        "krishiv.statement.maxActivePerCaller",
+        &STATEMENT_MAX_ACTIVE_PER_CALLER,
     ),
     (
         "krishiv.workload.resourceGroups.file",
