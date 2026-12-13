@@ -4169,7 +4169,7 @@ Fields:
 
 | Name | Type | Documentation |
 |------|------|---------------|
-| `reason` | `Option<String>` | Why: `user`, `timeout`, `admin`, `quota`, `drain` or `client_gone`; `None` when unknown. |
+| `reason` | `Option<String>` | Why: `user`, `timeout`, `admin`, `quota`, `drain`, `client_gone` or `scan_limit`; `None`<br>when unknown. |
 | `usage` | `UsageRecord` | What it used before it ended. |
 
 ##### Implementations
