@@ -137,6 +137,12 @@ impl EngineRuntime {
             .collect()
     }
 
+    /// The registry the streaming runtime reports its queries to (`system.streams`).
+    #[must_use]
+    pub fn streams(&self) -> &std::sync::Arc<crate::streams::StreamRegistry> {
+        &self.streams
+    }
+
     /// Every query in the runtime's history (running and queued ones included), oldest first,
     /// whoever owns it.
     #[must_use]

@@ -374,6 +374,8 @@ pub(crate) struct SessionView {
     pub(crate) registry: Arc<crate::sessions::SessionRegistry>,
     /// The running queries per session number, counted in one pass.
     pub(crate) running: Box<dyn Fn() -> HashMap<u64, i64> + Send + Sync>,
+    /// The runtime's streaming queries, for `system.streams`.
+    pub(crate) streams: Arc<crate::streams::StreamRegistry>,
 }
 
 impl Default for SessionView {
@@ -381,6 +383,7 @@ impl Default for SessionView {
         Self {
             registry: Arc::default(),
             running: Box::new(HashMap::new),
+            streams: Arc::default(),
         }
     }
 }

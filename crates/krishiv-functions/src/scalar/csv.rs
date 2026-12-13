@@ -512,6 +512,12 @@ fn bind_from_csv(args: &[BindArg], opts: &BindOptions) -> Result<Binding, Krishi
         parsed.apply(&pairs, "from_csv")?;
     }
     let exception_check = opts.exception_time_parser.then(|| exception_check(&pairs));
+    // `UnivocityParser`: a timestamp nothing read is read again without `GMT`
+    // unless the option says otherwise, under LEGACY or without a
+    // `timestampFormat` option (decided before LEGACY names its default).
+    let timestamp_fallback = parsed
+        .fallback_option
+        .unwrap_or(opts.legacy_time_parser || parsed.timestamp_pattern.is_none());
     if opts.legacy_time_parser {
         // `CSVOptions` under LEGACY: Spark's default patterns are explicit.
         parsed
@@ -562,6 +568,7 @@ fn bind_from_csv(args: &[BindArg], opts: &BindOptions) -> Result<Binding, Krishi
         ntz_pattern,
         fallback: parsed.fallback,
         date_fallback,
+        timestamp_fallback,
         exception_check,
         time_micros_only: opts.kernel.spark_version() < krishiv_kernels::SparkVersion::V4_3,
     };
