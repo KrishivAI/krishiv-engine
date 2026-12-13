@@ -373,6 +373,305 @@
      "file_format": "PARQUET"
     }
    ]
+  },
+  "five_groups_max_commits_4_max_failed_0": {
+   "sql": "CALL c.system.rewrite_data_files(table => 'db.pp5_f0', options => map('partial-progress.enabled', 'true', 'partial-progress.max-commits', '4', 'min-input-files', '2', 'partial-progress.max-failed-commits', '0'))",
+   "error": {
+    "class": "java.lang.RuntimeException",
+    "message": "partial-progress.enabled is true but 1 rewrite commits failed. This is more than the maximum allowed failures of 0. Check the logs to determine why the individual commits failed. If this is persistent it may help to increase partial-progress.max-commits which will split the rewrite operation into smaller commits."
+   },
+   "snapshots_added": [
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "2",
+      "added-records": "4",
+      "changed-partition-count": "2",
+      "deleted-data-files": "4",
+      "deleted-records": "4",
+      "manifests-created": "3",
+      "manifests-kept": "0",
+      "manifests-replaced": "2",
+      "total-data-files": "8",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "10"
+     }
+    },
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "2",
+      "added-records": "4",
+      "changed-partition-count": "2",
+      "deleted-data-files": "4",
+      "deleted-records": "4",
+      "manifests-created": "3",
+      "manifests-kept": "1",
+      "manifests-replaced": "4",
+      "total-data-files": "6",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "10"
+     }
+    },
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "2",
+      "changed-partition-count": "1",
+      "deleted-data-files": "2",
+      "deleted-records": "2",
+      "manifests-created": "3",
+      "manifests-kept": "2",
+      "manifests-replaced": "2",
+      "total-data-files": "5",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "10"
+     }
+    }
+   ],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 2
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 3
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 4
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    }
+   ],
+   "rows": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     3,
+     3
+    ],
+    [
+     4,
+     4
+    ],
+    [
+     10,
+     0
+    ],
+    [
+     11,
+     1
+    ],
+    [
+     12,
+     2
+    ],
+    [
+     13,
+     3
+    ],
+    [
+     14,
+     4
+    ]
+   ]
+  },
+  "five_groups_max_commits_4": {
+   "sql": "CALL c.system.rewrite_data_files(table => 'db.pp5_default', options => map('partial-progress.enabled', 'true', 'partial-progress.max-commits', '4', 'min-input-files', '2'))",
+   "row": [
+    {
+     "rewritten_data_files_count": 10,
+     "added_data_files_count": 5,
+     "rewritten_bytes_count": 6060,
+     "failed_data_files_count": 0,
+     "removed_delete_files_count": 0
+    }
+   ],
+   "snapshots_added": [
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "2",
+      "added-records": "4",
+      "changed-partition-count": "2",
+      "deleted-data-files": "4",
+      "deleted-records": "4",
+      "manifests-created": "3",
+      "manifests-kept": "0",
+      "manifests-replaced": "2",
+      "total-data-files": "8",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "10"
+     }
+    },
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "2",
+      "added-records": "4",
+      "changed-partition-count": "2",
+      "deleted-data-files": "4",
+      "deleted-records": "4",
+      "manifests-created": "3",
+      "manifests-kept": "1",
+      "manifests-replaced": "4",
+      "total-data-files": "6",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "10"
+     }
+    },
+    {
+     "operation": "replace",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "2",
+      "changed-partition-count": "1",
+      "deleted-data-files": "2",
+      "deleted-records": "2",
+      "manifests-created": "3",
+      "manifests-kept": "2",
+      "manifests-replaced": "2",
+      "total-data-files": "5",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "10"
+     }
+    }
+   ],
+   "live_files": [
+    {
+     "content": 0,
+     "partition": {
+      "p": 0
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 1
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 2
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 3
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    },
+    {
+     "content": 0,
+     "partition": {
+      "p": 4
+     },
+     "record_count": 2,
+     "file_format": "PARQUET"
+    }
+   ],
+   "rows": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     3,
+     3
+    ],
+    [
+     4,
+     4
+    ],
+    [
+     10,
+     0
+    ],
+    [
+     11,
+     1
+    ],
+    [
+     12,
+     2
+    ],
+    [
+     13,
+     3
+    ],
+    [
+     14,
+     4
+    ]
+   ]
   }
  },
  "rewrite_position_delete_files": {
@@ -705,8 +1004,8 @@
     {
      "rewritten_delete_files_count": 1,
      "added_delete_files_count": 1,
-     "rewritten_bytes_count": 1632,
-     "added_bytes_count": 1632
+     "rewritten_bytes_count": 1631,
+     "added_bytes_count": 1631
     }
    ],
    "snapshots_added": [
@@ -936,8 +1235,8 @@
     {
      "rewritten_delete_files_count": 2,
      "added_delete_files_count": 1,
-     "rewritten_bytes_count": 3172,
-     "added_bytes_count": 1586
+     "rewritten_bytes_count": 3167,
+     "added_bytes_count": 1582
     }
    ],
    "snapshots_added": [
@@ -1111,7 +1410,7 @@
     {
      "rewritten_delete_files_count": 2,
      "added_delete_files_count": 2,
-     "rewritten_bytes_count": 3221,
+     "rewritten_bytes_count": 3219,
      "added_bytes_count": 86
     }
    ],
@@ -1314,7 +1613,7 @@
     {
      "rewritten_delete_files_count": 2,
      "added_delete_files_count": 2,
-     "rewritten_bytes_count": 1636,
+     "rewritten_bytes_count": 1635,
      "added_bytes_count": 88
     }
    ],
