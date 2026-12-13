@@ -37,7 +37,7 @@ table = df.toArrow()  # a pyarrow.Table; also pa.table(df), polars.DataFrame(df)
 - **Read-only sessions.** A Spark Connect or Flight SQL request with the header `x-krishiv-read-only: true` gets a session that only reads; every statement that changes state is refused, and each response says the header was applied.
 - **Flight SQL bulk ingestion.** ADBC `adbc_ingest` (`CommandStatementIngest`) creates, appends to and replaces permanent or temporary tables, in bounded memory.
 - **Krishiv Platform catalogs.** A declared Iceberg REST catalog can name `file://` locations under `krishiv.io.local.allowedRoots`, re-reads a token file for every request and can pass the statement's user with `option.actAsUser = true`.
-- **Sorted-run aggregation on by default.** An aggregation grouped on the columns a Parquet file is sorted by runs without a hash table (`krishiv.exec.agg.sortedRuns`; TPC-H q18 at SF10 takes about 35% fewer cycles).
+- **Sorted-run aggregation on by default.** An aggregation grouped on the columns a Parquet file is sorted by runs without a hash table (`krishiv.exec.agg.sortedRuns`).
 - **More Spark 4.3.** Spark 4.3.0's error wording under the default profile, and more of Spark 4.3's own test files pass.
 - **Steadier under memory pressure.** Faster spilling of many small batches; a hash join under a tight budget spills in smaller slices instead of failing; a window read back from disk stays within its memory share.
 - **Packaging.** The Python wheel carries the `LICENSE` and `NOTICE` files, and the npm package is `@krishivai/krishiv`.

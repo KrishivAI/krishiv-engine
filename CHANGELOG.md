@@ -34,7 +34,7 @@ Nothing yet.
 ### Performance
 
 - `krishiv.exec.agg.sortedRuns` is now on by default: an aggregation grouped on the columns a Parquet file is sorted by (#1159)
-  aggregates each row group's sorted runs without a hash table (TPC-H q18 at SF10 takes about 35% fewer cycles). A driver
+  aggregates each row group's sorted runs without a hash table. A driver
   whose first morsel (one or more row groups) gives it no run goes back to the hash path and joins its small input batches
   again (a file range-partitioned on the key but not sorted inside its row groups, under a selective filter). The output
   rows of such an aggregation come in a different order; `false` restores the hash path and its row order.
