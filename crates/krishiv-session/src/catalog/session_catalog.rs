@@ -261,7 +261,7 @@ impl SessionCatalog {
         let p = self.position.read().unwrap_or_else(PoisonError::into_inner);
         let catalog = if p.0.is_empty() { CATALOG } else { &p.0 };
         let namespace = if p.1.is_empty() { NAMESPACE } else { &p.1 };
-        let declared = if catalog.eq_ignore_ascii_case(CATALOG) || crate::system::is_system(&p.0) {
+        let declared = if catalog == CATALOG || crate::system::is_system(&p.0) {
             Vec::new()
         } else {
             p.2.clone()

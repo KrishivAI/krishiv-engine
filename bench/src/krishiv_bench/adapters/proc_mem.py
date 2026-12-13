@@ -166,10 +166,18 @@ def tree_parents(root: int) -> dict[int, int]:
     return out
 
 
-def tree_cpu_seconds(root: int) -> float:
-    """User + system CPU seconds consumed so far by ``root`` and its live descendants (an exited one is not counted)."""
-    total = 0.0
+def tree_cpu_seconds(root: int) -> float | None:
+    """User + system CPU seconds consumed so far by ``root`` and its live descendants (an exited one is not counted).
+
+    ``None`` when ``root`` itself has exited: a process that is gone has no reading, which is not 0 seconds.
+    """
+    try:
+        total = LocalProc(str(root)).read()[2]
+    except (OSError, RuntimeError, ValueError):
+        return None
     for pid in descendants(root):
+        if pid == root:
+            continue
         with contextlib.suppress(OSError, RuntimeError, ValueError):
             total += LocalProc(str(pid)).read()[2]
     return total
