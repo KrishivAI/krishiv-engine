@@ -76,12 +76,12 @@ cur.adbc_ingest("scratch", arrow_table, temporary=True)  # a table of this sessi
 
 | What a client does | What happens | Use instead |
 |---|---|---|
-| JDBC `executeUpdate` or ADBC `execute_update` of an `INSERT` into a Delta table | the rows are written, but the update count is `0` | count the rows of the source query (a separate read) |
+| JDBC `executeUpdate` or ADBC `execute_update` of an `INSERT` into a Delta or Iceberg table | the rows are written, but the update count is `0` | count the rows of the source query (a separate read) |
 | Reading a year-month interval result with pyarrow | pyarrow raises `KeyError: 21`: it has no type for it | cast the column to `STRING` in the query |
 | Any other Flight SQL command or action, such as transactions or Substrait plans | refused with `UNIMPLEMENTED` | send SQL text |
 
 The update count (JDBC `executeUpdate`, ADBC `execute_update`) is a statement's `num_affected_rows` result where it
-has one (`UPDATE`, `DELETE`, `MERGE` on a Delta table), else the rows it wrote to the files of a file-format table (an
+has one (`UPDATE`, `DELETE`, `MERGE` on a Delta table), else the rows it wrote to the files of a file-format table (not Delta or Iceberg: an
 `INSERT`, a `CREATE TABLE AS SELECT`; a multi-table `INSERT` sums its clauses), else `0` (DDL, `SET`). A prepared update sums the counts of its
 bound rows. The rows written are read from the `system.queries` history: a
 multi-table `INSERT` with more clauses than `krishiv.system.queries.capacity` counts too few, because the history has
