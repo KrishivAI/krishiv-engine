@@ -7,6 +7,8 @@
     reason = "test-only runtime plumbing; never runs on a compute worker"
 )]
 
+use arrow_array::StringViewArray;
+
 use super::*;
 use crate::operators::SortMetrics;
 
@@ -342,4 +344,70 @@ async fn a_refused_batch_is_not_counted_as_pruned() {
         );
     }
     assert_eq!(sort.metrics().rows_pruned, 0);
+}
+
+/// The few rows kept of a batch do not hold the string buffers the batch
+/// shares with the rest of the sort's output; most rows kept are passed on
+/// without a copy.
+#[tokio::test]
+async fn few_kept_rows_leave_the_shared_buffers() {
+    const ROWS: i64 = 1_000;
+    let s: SchemaRef = Arc::new(Schema::new(vec![
+        Field::new("p", DataType::Int64, true),
+        Field::new("o", DataType::Int64, true),
+        Field::new("text", DataType::Utf8View, true),
+    ]));
+    let text = |i: i64| format!("a string too long to be inlined, number {i}");
+    let root = pool(1 << 30);
+    let q = QueryContext::new(
+        QueryId(1),
+        WorkloadClass::Batch,
+        ExecConfig::default(),
+        root.child("q", None),
+    );
+    let ctx = TaskContext::new(
+        q,
+        TokioExecutor::deterministic(1).unwrap(),
+        SpillOwner::new(),
+        OperatorId(0),
+        "WindowGroupLimit",
+    );
+    for (per_key, copied) in [(500, true), (1, false)] {
+        let batch = Batch::new(
+            RecordBatch::try_new(
+                Arc::clone(&s),
+                vec![
+                    Arc::new(Int64Array::from_iter_values(
+                        // One row past the limit where every key has one row.
+                        (0..ROWS).map(|i| i.min(ROWS - 2) / per_key),
+                    )),
+                    Arc::new(Int64Array::from_iter_values(0..ROWS)),
+                    Arc::new(StringViewArray::from_iter_values((0..ROWS).map(text))),
+                ],
+            )
+            .unwrap(),
+        );
+        let op = WindowGroupLimit::new(Arc::clone(&s), group_limit(RankLike::RowNumber, 1, true))
+            .unwrap();
+        let mut local = op.local_state(&ctx).unwrap();
+        let OperatorOutput::NeedMoreInput(Some(out)) = op.execute(&batch, &mut local).unwrap()
+        else {
+            panic!("rows are kept");
+        };
+        let kept: Vec<i64> = if copied {
+            vec![0, 500]
+        } else {
+            (0..ROWS - 1).collect()
+        };
+        let views = out.data().column(2).as_string_view();
+        let got: Vec<&str> = views.iter().flatten().collect();
+        assert_eq!(got, kept.iter().map(|&i| text(i)).collect::<Vec<_>>());
+        let shared: usize = views
+            .data_buffers()
+            .iter()
+            .map(arrow_buffer::Buffer::len)
+            .sum();
+        let used: usize = got.iter().map(|s| s.len()).sum();
+        assert_eq!(shared == used, copied, "{shared} bytes held, {used} used");
+    }
 }

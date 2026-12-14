@@ -32,7 +32,7 @@ use krishiv_types::batch::Batch;
 use crate::context::TaskContext;
 use crate::error::{Result, internal};
 use crate::operator::{LocalState, Operator, OperatorOutput};
-use crate::operators::{KeyEncoder, SortKey};
+use crate::operators::{KeyEncoder, SortKey, owned_rows};
 
 /// A rank-like window function a group limit applies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,7 +278,11 @@ impl Operator for WindowGroupLimit {
         } else if kept == 0 {
             None
         } else {
-            Some(input.filter(&BooleanArray::from(keep))?)
+            let out = input.filter(&BooleanArray::from(keep))?;
+            // The sort's batches share the string buffers of everything it
+            // merged: a few kept rows would hold them all, and the window
+            // would be charged for them with every batch.
+            Some(if kept <= n / 2 { owned_rows(out)? } else { out })
         };
         Ok(OperatorOutput::NeedMoreInput(out))
     }
