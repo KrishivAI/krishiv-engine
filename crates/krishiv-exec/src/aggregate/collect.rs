@@ -33,6 +33,7 @@
 //! over-reserve, never leak: a failed fold drops its temporaries with the
 //! call.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
@@ -403,6 +404,23 @@ impl CollectAcc {
     /// the list offsets that cut them into groups.
     pub(crate) fn gathered(&self, ids: &[u32]) -> Result<(Vec<i32>, ArrayRef)> {
         self.rows.gather(ids, &self.elem)
+    }
+
+    /// Calls `f` with every run of group `g` in fold order: the values of
+    /// its batch and its rows there. Stops at the first error.
+    pub(crate) fn each_run(
+        &self,
+        g: u32,
+        mut f: impl FnMut(&ArrayRef, Range<usize>) -> Result<()>,
+    ) -> Result<()> {
+        let mut done = Ok(());
+        self.rows.each_run(g, |batch, row, len| {
+            if done.is_ok() {
+                let rows = row as usize..row as usize + len as usize;
+                done = self.rows.values(batch).and_then(|values| f(values, rows));
+            }
+        })?;
+        done
     }
 
     /// The state column of groups `ids`: one list of the collected values

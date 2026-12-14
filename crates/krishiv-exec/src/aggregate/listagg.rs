@@ -252,22 +252,41 @@ impl ListAggAcc {
 
     /// The final values of groups `ids` (NULL for no value).
     pub(super) fn evaluate(&self, ids: &[u32]) -> Result<ArrayRef> {
+        if self.orders.is_empty() {
+            // Fold order is the chain's: nothing to gather.
+            return self.output(ids.len(), |i, out| match ids.get(i) {
+                Some(&g) => self.join_chain(g, out),
+                None => Ok(false),
+            });
+        }
         let (offsets, rows) = self.rows.gathered(ids)?;
         let (value, keys) = rows
             .as_struct()
             .columns()
             .split_first()
             .ok_or_else(|| internal("a listagg state without values".to_owned()))?;
-        // One group's joined values at a time, in one buffer.
+        let at = |i: usize| {
+            let o = offsets.get(i).and_then(|&o| usize::try_from(o).ok());
+            o.unwrap_or(0)
+        };
+        self.output(ids.len(), |i, out| {
+            self.join_sorted(value, keys, at(i)..at(i + 1), out)
+        })
+    }
+
+    /// A column of `n` values, each written by `join` into an empty buffer
+    /// (NULL where it returns false): one value at a time, in one buffer.
+    fn output(
+        &self,
+        n: usize,
+        mut join: impl FnMut(usize, &mut Vec<u8>) -> Result<bool>,
+    ) -> Result<ArrayRef> {
         let mut joined = Vec::new();
-        let groups = offsets.windows(2).map(|w| {
-            let at = |i: usize| w.get(i).and_then(|&o| usize::try_from(o).ok()).unwrap_or(0);
-            at(0)..at(1)
-        });
         if self.binary {
-            let mut out = BinaryViewBuilder::with_capacity(ids.len());
-            for rows in groups {
-                if self.join(value, keys, rows, &mut joined)? {
+            let mut out = BinaryViewBuilder::with_capacity(n);
+            for i in 0..n {
+                joined.clear();
+                if join(i, &mut joined)? {
                     out.append_value(&joined);
                 } else {
                     out.append_null();
@@ -275,9 +294,10 @@ impl ListAggAcc {
             }
             Ok(Arc::new(out.finish()))
         } else {
-            let mut out = StringViewBuilder::with_capacity(ids.len());
-            for rows in groups {
-                if self.join(value, keys, rows, &mut joined)? {
+            let mut out = StringViewBuilder::with_capacity(n);
+            for i in 0..n {
+                joined.clear();
+                if join(i, &mut joined)? {
                     let text = std::str::from_utf8(&joined).map_err(|e| internal(e.to_string()))?;
                     out.append_value(text);
                 } else {
@@ -288,37 +308,45 @@ impl ListAggAcc {
         }
     }
 
-    /// Writes the values at `rows`, joined in output order, to `out`; false
+    /// Writes the values of group `g`, joined in fold order, to `out`; false
     /// for no value.
-    fn join(
+    fn join_chain(&self, g: u32, out: &mut Vec<u8>) -> Result<bool> {
+        let mut any = false;
+        self.rows.each_run(g, |values, rows| {
+            let value = values
+                .as_struct_opt()
+                .and_then(|s| s.columns().first())
+                .ok_or_else(|| internal("a listagg state without values".to_owned()))?;
+            for row in rows {
+                if any {
+                    out.extend_from_slice(&self.delimiter);
+                }
+                any = true;
+                out.extend_from_slice(value_bytes(value, row)?);
+            }
+            Ok(())
+        })?;
+        Ok(any)
+    }
+
+    /// Writes the values at `rows`, joined in the order of their `keys`, to
+    /// `out`; false for no value.
+    fn join_sorted(
         &self,
         value: &ArrayRef,
         keys: &[ArrayRef],
         rows: Range<usize>,
         out: &mut Vec<u8>,
     ) -> Result<bool> {
-        out.clear();
-        if rows.is_empty() {
-            return Ok(false);
-        }
-        let mut put = |i: usize, row: usize| -> Result<()> {
+        let mut rows: Vec<usize> = rows.collect();
+        rows.sort_by(|&a, &b| self.row_cmp(keys, a, b));
+        for (i, &row) in rows.iter().enumerate() {
             if i > 0 {
                 out.extend_from_slice(&self.delimiter);
             }
             out.extend_from_slice(value_bytes(value, row)?);
-            Ok(())
-        };
-        if self.orders.is_empty() {
-            // Fold order.
-            rows.enumerate().try_for_each(|(i, row)| put(i, row))?;
-        } else {
-            let mut rows: Vec<usize> = rows.collect();
-            rows.sort_by(|&a, &b| self.row_cmp(keys, a, b));
-            rows.into_iter()
-                .enumerate()
-                .try_for_each(|(i, row)| put(i, row))?;
         }
-        Ok(true)
+        Ok(!rows.is_empty())
     }
 
     /// Spark's ordering of rows `a` and `b` by the ordering keys.
@@ -556,6 +584,38 @@ mod tests {
         assert!(out.is_null(0));
         assert!(out.is_null(1));
         assert_eq!(out.value(2), "a,b,c");
+    }
+
+    /// An unordered group joins its values in fold order across batches, with
+    /// other groups' rows between them, as text and as binary.
+    #[test]
+    fn unordered_groups_join_in_fold_order() {
+        let one = |t: DataType, batches: [ArrayRef; 2]| {
+            let mut a = ListAggAcc::new(b"; ".to_vec(), Vec::new(), t, Vec::new()).unwrap();
+            a.resize(3);
+            // Group 0 has runs of two rows and of one, and a row left out.
+            a.fold(&[0, 0, 1, 0], &[&batches[0]], &|_| true, None)
+                .unwrap();
+            a.fold(&[1, 0, 0, 0], &[&batches[1]], &|i| i != 2, None)
+                .unwrap();
+            a.evaluate(&[1, 2, 0]).unwrap()
+        };
+        let texts = [
+            strs(vec!["a", "", "b", "c"]),
+            strs(vec!["d", "e", "x", "f"]),
+        ];
+        let out = one(DataType::Utf8View, texts);
+        let got: Vec<Option<&str>> = out.as_string_view().iter().collect();
+        assert_eq!(got, [Some("b; d"), None, Some("a; ; c; e; f")]);
+        let bytes = |v: Vec<&[u8]>| Arc::new(arrow_array::BinaryArray::from(v)) as ArrayRef;
+        let batches = [
+            bytes(vec![b"\xff", b"", b"b", b"c"]),
+            bytes(vec![b"d", b"e", b"x", b"f"]),
+        ];
+        let out = one(DataType::BinaryView, batches);
+        let got: Vec<Option<&[u8]>> = out.as_binary_view().iter().collect();
+        let long: &[u8] = b"\xff; ; c; e; f";
+        assert_eq!(got, [Some(b"b; d".as_slice()), None, Some(long)]);
     }
 
     /// A projection covers the value and every ordering key, raw and merged.

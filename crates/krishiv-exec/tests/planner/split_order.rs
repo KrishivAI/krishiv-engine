@@ -128,7 +128,7 @@ fn the_order_holds_under_deterministic_order() {
 
 /// `plan` run under a `limit`-byte pool with a spill directory: its rows
 /// (one string per row, in output order) and the spill files written.
-fn run_spilling(plan: Runnable, limit: usize) -> (Vec<String>, u64) {
+pub(super) fn run_spilling(plan: Runnable, limit: usize) -> (Vec<String>, u64) {
     let dir = tempfile::tempdir().unwrap();
     let scope = SpillManager::open(&SpillConfig {
         dir: dir.path().join("spill"),
