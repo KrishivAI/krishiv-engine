@@ -7,9 +7,9 @@ version = "0.0.0"
 description = "PyIceberg writes, Krishiv reads (tests only, never published)"
 requires-python = ">=3.11"
 dependencies = [
-  "pyiceberg[pyarrow]==0.12.0",
-  "pyarrow>=21",
-  "pytest>=9",
+    "pyiceberg[pyarrow]==0.12.0",
+    "pyarrow>=21",
+    "pytest>=9",
 ]
 
 [tool.uv]

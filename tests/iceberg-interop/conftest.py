@@ -51,6 +51,13 @@ def rest_fixture(tmp_path_factory: pytest.TempPathFactory):
     name = f"krishiv-pyi-interop-{os.getpid()}"
     image = os.environ.get("ICEBERG_REST_IMAGE", DEFAULT_IMAGE)
     warehouse = f"file://{warehouse_dir}"
+    # The server runs as the caller's uid so the files it writes are ours, but Hadoop's login fails ("invalid null
+    # input: name", then a 500 on create_table) for a uid the image's /etc/passwd does not list, as the CI runner's
+    # is. Mount a passwd and group file that name it.
+    uid, gid = os.getuid(), os.getgid()
+    ids = tmp_path_factory.mktemp("ids")
+    (ids / "passwd").write_text(f"root:x:0:0:root:/root:/bin/sh\nkrishiv:x:{uid}:{gid}:krishiv:/tmp:/bin/sh\n")
+    (ids / "group").write_text(f"root:x:0:\nkrishiv:x:{gid}:\n")
     subprocess.run(
         [
             "docker",
