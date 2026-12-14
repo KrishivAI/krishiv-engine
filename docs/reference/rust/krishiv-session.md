@@ -3105,7 +3105,20 @@ pub struct ServerIdentity(pub std::sync::Arc<dyn Catalog>);
     ```
 
   - ```rust
+    fn as_soft_delete(self: &Self) -> Option<&dyn CallerSoftDelete> { /* ... */ }
+    ```
+
+  - ```rust
     fn load_table<'a>(self: &'a Self, _caller: &'a CatalogCaller, id: &'a TableIdent, version: Option<TableVersion>, form: NameForm) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> { /* ... */ }
+    ```
+
+- **CallerSoftDelete**
+  - ```rust
+    fn list_dropped<'a>(self: &'a Self, _caller: &'a CatalogCaller, kind: DroppedKind, scope: &'a [String]) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>> { /* ... */ }
+    ```
+
+  - ```rust
+    fn undrop<'a>(self: &'a Self, _caller: &'a CatalogCaller, kind: DroppedKind, name: &'a [String], id: Option<&'a str>) -> BoxFuture<'a, Result<(), KrishivError>> { /* ... */ }
     ```
 
 - **CastableFrom**
@@ -3511,6 +3524,30 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
 
 - `open`: The table's provider, read with `inputs`.
 
+#### Trait `CallerSoftDelete`
+
+The soft-delete half of a declared catalog (`UNDROP`, `SHOW .. DROPPED`), with the caller of
+each call: [`CatalogSoftDelete`] for a catalog whose answers depend on who asks.
+
+```rust
+pub trait CallerSoftDelete: Send + Sync {
+    /* Associated items */
+}
+```
+
+##### Required Items
+
+###### Required Methods
+
+- `list_dropped`: As [`CatalogSoftDelete::list_dropped`], for `caller`.
+- `undrop`: As [`CatalogSoftDelete::undrop`], for `caller`.
+
+##### Implementations
+
+This trait is implemented for the following types:
+
+- `ServerIdentity`
+
 #### Trait `CallerCatalog`
 
 A built declared catalog: the analyzer's `Catalog` with the caller of each call (§3.2).
@@ -3528,6 +3565,11 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
 - `load_table`: As `Catalog::load_table`, for `caller`.
 
 ##### Provided Methods
+
+- ```rust
+  fn as_soft_delete(self: &Self) -> Option<&dyn CallerSoftDelete> { /* ... */ }
+  ```
+  The soft-delete half, when the catalog keeps dropped objects. The default keeps none.
 
 - ```rust
   fn epoch(self: &Self) -> u64 { /* ... */ }
@@ -4132,7 +4174,7 @@ Fields:
 
 | Name | Type | Documentation |
 |------|------|---------------|
-| `reason` | `Option<String>` | Why: `user`, `timeout`, `admin`, `quota`, `drain` or `client_gone`; `None` when unknown. |
+| `reason` | `Option<String>` | Why: `user`, `timeout`, `admin`, `quota`, `drain`, `client_gone` or `scan_limit`; `None`<br>when unknown. |
 | `usage` | `UsageRecord` | What it used before it ended. |
 
 ##### Implementations
@@ -5707,6 +5749,32 @@ let c = coalesce([col("a"), lit(0)]);
 pub fn coalesce(cols: impl IntoIterator<Item = crate::Column>) -> crate::Column { /* ... */ }
 ```
 
+### Re-exports
+
+#### Re-export `BoolOrColumn`
+
+```rust
+pub use args::BoolOrColumn;
+```
+
+#### Re-export `IntOrColumn`
+
+```rust
+pub use args::IntOrColumn;
+```
+
+#### Re-export `NumberOrColumn`
+
+```rust
+pub use args::NumberOrColumn;
+```
+
+#### Re-export `generated::*`
+
+```rust
+pub use generated::*;
+```
+
 ## Module `grants`
 
 The `grants` access-policy provider.
@@ -7099,8 +7167,9 @@ pub struct Catalog<'a> {
 - ```rust
   pub fn qualified(database: &str, name: &str) -> String { /* ... */ }
   ```
-  `database.name` as one name for the one-name calls: the database is read as a (possibly
-  dotted) namespace and the name as a single part, as Spark's two-argument overloads do.
+  `database.name` as one name for the one-name calls: the database and the name are each
+  read as a single part, dots included, as Spark's two-argument overloads do
+  (`tableExists("t", "spark_catalog.default")` is `false`; Spark 4.0.0 and 4.2.0 runs).
 
 - ```rust
   pub fn list_catalogs_matching(self: &Self, pattern: Option<&str>) -> Vec<String> { /* ... */ }
@@ -8443,6 +8512,30 @@ pub use config_defaults::ConfigSource;
 
 ```rust
 pub use sessions::Transport;
+```
+
+### Re-export `DeliveryGuarantee`
+
+```rust
+pub use streams::DeliveryGuarantee;
+```
+
+### Re-export `StreamInfo`
+
+```rust
+pub use streams::StreamInfo;
+```
+
+### Re-export `StreamRegistry`
+
+```rust
+pub use streams::StreamRegistry;
+```
+
+### Re-export `StreamState`
+
+```rust
+pub use streams::StreamState;
 ```
 
 ### Re-export `capabilities`

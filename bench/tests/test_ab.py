@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from krishiv_bench import ab, cli
-from krishiv_bench.adapters.base import Dataset, Query
+from krishiv_bench.adapters.base import CpuReading, Dataset, Query
 from krishiv_bench.adapters.krishiv import KrishivEngine, runner_binary
 
 # A runner that records its argv, supports --build-info only when asked to, and returns a result that embeds the
@@ -66,15 +66,44 @@ def q(sql: str = "select 1") -> Query:
 class Scripted:
     """An engine double: fixed rows, and a shared log of the timed runs in call order."""
 
-    def __init__(self, side: str, rows: list[tuple], log: list[str], secs: float = 1.0):
-        self.side, self.rows, self.log, self.secs = side, rows, log, secs
+    def __init__(self, side: str, rows: list[tuple], log: list[str], secs: float = 1.0, cpu: float | None = None):
+        self.side, self.rows, self.log, self.secs, self.cpu = side, rows, log, secs, cpu
+        self.used = 0.0
+
+    def cpu_seconds_total(self):
+        return None if self.cpu is None else CpuReading(self.used, 1)
 
     def run(self, query):
         return self.rows
 
     def timed_run(self, query):
         self.log.append(self.side)
+        self.used += self.cpu or 0.0
         return len(self.rows), self.secs
+
+
+def test_cpu_time_is_recorded_per_run_with_its_own_ratio():
+    a, b = Scripted("a", [(1,)], [], 1.0, cpu=4.0), Scripted("b", [(1,)], [], 2.0, cpu=1.0)
+    entry = ab.one_query(q(), a, b, reps=2)
+    assert entry["a_cpu_s"] == [4.0] * 4  # the untimed correctness run is not in it
+    assert (entry["a_cpu_mean_s"], entry["b_cpu_mean_s"], entry["cpu_ratio"]) == (4.0, 1.0, 0.25)
+    assert entry["ratio"] == 2.0  # slower on the clock with a quarter of the CPU
+    rec = {"load_at_start": 1.0, "queries": {"q01": entry}}
+    rec["summary"] = ab.summarize_ab(rec)
+    text = ab.markdown(rec)
+    assert "| 4000 | 1000 | 0.25 |" in text
+    assert "CPU time B/A, geomean over 1 queries: **0.25x**" in text
+
+
+def test_an_engine_without_a_cpu_reading_has_no_cpu_ratio():
+    entry = ab.one_query(q(), Scripted("a", [(1,)], []), Scripted("b", [(1,)], [], cpu=1.0), reps=1)
+    assert entry["a_cpu_mean_s"] is None
+    assert entry["b_cpu_mean_s"] == 1.0
+    assert entry["cpu_ratio"] is None
+    rec = {"load_at_start": 1.0, "queries": {"q01": entry}}
+    rec["summary"] = ab.summarize_ab(rec)
+    assert "cpu_geomean" not in rec["summary"]
+    assert "CPU time" not in ab.markdown(rec)
 
 
 def test_abba_order_is_interleaved_per_block():

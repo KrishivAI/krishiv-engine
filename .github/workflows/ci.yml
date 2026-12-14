@@ -395,6 +395,15 @@ jobs:
           uv run --frozen --no-sync ruff check
           uv run --frozen --no-sync ruff format --check
           uv run --frozen --no-sync ty check
+      # Installed, unlike the others: dbt finds the adapter as a package, and its unit tests need no server.
+      - name: integrations/dbt-krishiv/ (ruff, ty, unit tests)
+        working-directory: integrations/dbt-krishiv
+        run: |
+          uv sync --frozen
+          uv run --frozen --no-sync ruff check
+          uv run --frozen --no-sync ruff format --check
+          uv run --frozen --no-sync ty check
+          uv run --frozen --no-sync pytest -q
       # The generator scripts are not a package; they use the python/ tool environment
       # and their own tests/scripts/pyproject.toml configuration.
       - name: tests/scripts/ (ruff, ty)
@@ -674,7 +683,7 @@ jobs:
           # The external catalog clients (Hive metastore, Iceberg REST) are feature-gated; their hostile-catalog tests
           # run here, not only nightly. The Docker acceptance against Apache's REST fixture is env-gated (skipped).
           if in_scope krishiv-catalogs; then
-            cargo nextest run -p krishiv-catalogs --features hive,iceberg-rest,unity --locked
+            cargo nextest run -p krishiv-catalogs --features hive,iceberg-rest,unity-session --locked
           fi
       - name: Disk left
         if: always() && needs.changes.outputs.full == 'true'

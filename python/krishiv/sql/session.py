@@ -917,9 +917,15 @@ def _session_zone(session: SparkSession) -> str:
     return session.conf.get("spark.sql.session.timeZone", "UTC") or "UTC"
 
 
-def _qualified(name: str, db: str | None) -> str:
-    """``db.name`` when a database is given, as PySpark joins ``dbName`` and ``tableName``."""
-    return name if db is None else f"{db}.{name}"
+def _qualified(name: str, db: str | None, *, global_temp_bare: bool = False) -> str:
+    """``name``, or ``db`` and ``name`` each quoted as one part: Spark reads neither argument of the
+    two-argument forms as a dotted name. An explicit ``db`` is a database of ``spark_catalog`` (as Spark 4.2
+    prefixes it), so ``builtin`` and ``session`` name no function or view namespace here; ``tableExists``
+    alone keeps ``global_temp`` unprefixed (``global_temp_bare``)."""
+    if db is None:
+        return name
+    parts = (db, name) if global_temp_bare and db.lower() == "global_temp" else ("spark_catalog", db, name)
+    return ".".join("`" + part.replace("`", "``") + "`" for part in parts)
 
 
 class Catalog:
@@ -1017,7 +1023,7 @@ class Catalog:
             raise not_expected_type("dbName", "str", dbName)
         if _is_hidden_table(tableName):
             return False
-        return bool(self._n.catalog_table_exists(_qualified(tableName, dbName)))
+        return bool(self._n.catalog_table_exists(_qualified(tableName, dbName, global_temp_bare=True)))
 
     def listColumns(self, tableName: str, dbName: str | None = None) -> list[Column]:
         """The columns of ``tableName`` (in ``dbName`` when given)."""
@@ -1029,18 +1035,13 @@ class Catalog:
         return [Column(*row) for row in self._n.catalog_list_columns(_qualified(tableName, dbName))]
 
     def listFunctions(self, dbName: str | None = None, pattern: str | None = None) -> list[Function]:
-        """The functions, filtered by ``pattern``.
-
-        .. note:: Functions live in no database here; a ``dbName`` must name an existing database and
-            does not narrow the list.
-        """
-        if dbName is not None:
-            if not isinstance(dbName, str):
-                raise not_expected_type("dbName", "str", dbName)
-            self._n.catalog_get_database(dbName)
+        """The built-in and temporary functions and the stored ones of ``dbName`` (the current
+        database when omitted), filtered by ``pattern``."""
+        if dbName is not None and not isinstance(dbName, str):
+            raise not_expected_type("dbName", "str", dbName)
         if pattern is not None and not isinstance(pattern, str):
             raise not_expected_type("pattern", "str", pattern)
-        return [Function(*row) for row in self._n.catalog_list_functions(pattern)]
+        return [Function(*row) for row in self._n.catalog_list_functions(pattern, dbName)]
 
     def getFunction(self, functionName: str) -> Function:
         """The function ``functionName``; ``UNRESOLVED_ROUTINE`` when there is none."""

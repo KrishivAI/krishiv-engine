@@ -879,7 +879,7 @@ impl Session {
 
     /// Attaches the query reserved for row `id` to the runtime's registry,
     /// with its time limit: the shorter of `krishiv.query.maxExecutionTime`
-    /// and the statement's [`crate::QueryOptions::deadline`]. A cancellation
+    /// (zero is none) and the statement's [`crate::QueryOptions::deadline`]. A cancellation
     /// that arrived before the query's context existed is applied now.
     ///
     /// # Errors
@@ -892,7 +892,9 @@ impl Session {
     ) -> Result<(), KrishivError> {
         let configured = config
             .get(&krishiv_common::config::QUERY_MAX_EXECUTION_TIME)
-            .and_then(krishiv_common::config::ConfigValue::as_duration);
+            .and_then(krishiv_common::config::ConfigValue::as_duration)
+            // Zero is no limit, as unset is.
+            .filter(|d| !d.is_zero());
         let limit = match (configured, self.deadline) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
