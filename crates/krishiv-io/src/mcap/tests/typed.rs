@@ -333,5 +333,7 @@ fn a_json_channel_without_a_schema_needs_message_schema() {
             .as_primitive::<arrow_array::types::TimestampMicrosecondType>()
             .value(0)
     };
-    assert_eq!(at("UTC") - at("+05:00"), 5 * 3_600 * 1_000_000);
+    // 2026-01-01 00:00:00 in each zone, in microseconds since the epoch.
+    assert_eq!(at("UTC"), 1_767_225_600_000_000);
+    assert_eq!(at("+05:00"), 1_767_225_600_000_000 - 5 * 3_600 * 1_000_000);
 }

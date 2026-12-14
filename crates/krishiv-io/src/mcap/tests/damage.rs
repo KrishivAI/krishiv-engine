@@ -156,20 +156,105 @@ fn a_chunk_claiming_a_huge_size_is_refused_before_it_is_allocated() {
             );
         }
         // The chunk record itself, in a file whose chunk index has the
-        // right size: the index decides what is reserved and inflated, so
-        // the read either refuses the record or reads the messages.
+        // right size: the index decides what is reserved and inflated, and
+        // the record must agree with it.
+        assert_eq!(messages(&env, w.bytes.clone(), &[]).unwrap(), 40, "{codec}");
         let mut b = w.bytes.clone();
         set_u64(&mut b, record_field, 1 << 40);
-        match messages(&env, b, &[]) {
-            Ok(n) => assert_eq!(n, 40, "{codec} record in an indexed file"),
-            Err(e) => assert!(
-                matches!(
-                    e.error_class(),
-                    ErrorClass::KrishivCompressedChunkTooLarge | ErrorClass::FailedReadFileNoHint
-                ),
-                "{codec} record in an indexed file: {e}"
-            ),
+        let e = messages(&env, b, &[]).expect_err(&format!("{codec} record in an indexed file"));
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::FailedReadFileNoHint,
+            "{codec} record in an indexed file: {e}"
+        );
+    }
+}
+
+#[test]
+fn a_chunk_record_must_agree_with_its_chunk_index() {
+    let env = Env::new();
+    for codec in ["zstd", "lz4", ""] {
+        let w = robot(Layout::indexed(codec, 10));
+        let (chunk, _) = w.chunks[1];
+        // The records' length, after the compression string; the record's
+        // own length; and its opcode. Each read with its CRC field cleared
+        // and the data and index left as they are.
+        let records_len = chunk + 9 + 28 + 4 + codec.len();
+        let crc = w.chunk_size_fields[1].0 + 8;
+        let mut cases: Vec<(&str, Vec<u8>)> = Vec::new();
+        let mut b = w.bytes.clone();
+        let n = u64::from_le_bytes(b[records_len..records_len + 8].try_into().unwrap());
+        set_u64(&mut b, records_len, n - 1);
+        cases.push(("records length", b));
+        let mut b = w.bytes.clone();
+        let n = u64::from_le_bytes(b[chunk + 1..chunk + 9].try_into().unwrap());
+        set_u64(&mut b, chunk + 1, n + 1);
+        cases.push(("record length", b));
+        let mut b = w.bytes.clone();
+        b[chunk] = 0x80;
+        cases.push(("opcode", b));
+        for (what, mut b) in cases {
+            b[crc..crc + 4].fill(0);
+            let e = messages(&env, b, &[]).expect_err(&format!("{codec} {what}"));
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::FailedReadFileNoHint,
+                "{codec} {what}: {e}"
+            );
         }
+    }
+}
+
+#[test]
+fn a_record_of_the_reserved_opcode_in_a_chunk_fails_the_read() {
+    let env = Env::new();
+    for layout in [Layout::indexed("", 10), Layout::bare("", 10)] {
+        let w = robot(layout);
+        let (chunk, _) = w.chunks[0];
+        // The chunk's first message, behind its 49-byte header, with the
+        // chunk's CRC cleared.
+        let mut b = w.bytes.clone();
+        assert_eq!(b[chunk + 49], 0x05);
+        b[chunk + 49] = 0x00;
+        let crc = w.chunk_size_fields[0].0 + 8;
+        b[crc..crc + 4].fill(0);
+        let e = messages(&env, b, &[]).expect_err(&format!("{layout:?}"));
+        assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+    }
+}
+
+#[test]
+fn a_record_running_past_its_compressed_chunk_fails_before_it_is_buffered() {
+    let env = Env::new();
+    let mut records = Vec::new();
+    for m in &super::build::robot_messages()[..3] {
+        super::build::message_record(&mut records, m);
+    }
+    let good = records.clone();
+    // A message header claiming 32 MiB, where 22 bytes are left.
+    records.push(0x05);
+    records.extend_from_slice(&(32_u64 << 20).to_le_bytes());
+    records.extend_from_slice(&[0; 22]);
+    for codec in ["zstd", "lz4", ""] {
+        let file = env.put("ok.mcap", super::build::bare_with_chunk(codec, &good));
+        let o = env.options(&[]);
+        let req = ScanRequest::all(env.schema(&o));
+        let whole = ByteRange::whole(file.size);
+        assert_eq!(
+            rows(&env.scan_in(&file, &req, &o, whole, Some(4 << 20)).unwrap()),
+            3
+        );
+        // In a pool far smaller than the claim: a damaged file, not a
+        // refused reservation, so nothing was reserved for the claim.
+        let file = env.put("bad.mcap", super::build::bare_with_chunk(codec, &records));
+        let e = env
+            .scan_in(&file, &req, &o, ByteRange::whole(file.size), Some(4 << 20))
+            .expect_err(codec);
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::FailedReadFileNoHint,
+            "{codec}: {e}"
+        );
     }
 }
 
@@ -383,4 +468,23 @@ fn large_records_outside_chunks_are_fed_in_pieces_and_reserved() {
         })
         .collect();
     assert_eq!(sizes, [2, 2, 6 << 20, 6 << 20, 6 << 20]);
+    // Each large schema's bytes, by id.
+    for b in &batches {
+        let ids = b
+            .column_by_name("id")
+            .and_then(|c| c.as_any().downcast_ref::<arrow_array::Int32Array>())
+            .unwrap();
+        let data = b
+            .column_by_name("data")
+            .and_then(|c| c.as_any().downcast_ref::<BinaryArray>())
+            .unwrap();
+        for i in 0..b.num_rows() {
+            let want = schemas
+                .iter()
+                .find(|s| i32::from(s.0) == ids.value(i))
+                .map(|s| s.3)
+                .unwrap();
+            assert_eq!(data.value(i), want, "schema {}", ids.value(i));
+        }
+    }
 }

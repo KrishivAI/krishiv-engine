@@ -196,8 +196,19 @@ fn maps(b: &RecordBatch, col: &str) -> Vec<Map> {
                 let e = a.value(i);
                 let k = e.column(0).as_string::<i32>();
                 let v = e.column(1).as_string::<i32>();
-                let mut m: Map = (0..k.len())
-                    .map(|j| (k.value(j).to_owned(), v.value(j).to_owned()))
+                // Keys and values are never null: a string the fixture has
+                // must not read as null.
+                assert_eq!(k.null_count(), 0, "{col}: a null map key");
+                assert_eq!(v.null_count(), 0, "{col}: a null map value");
+                let mut m: Map = k
+                    .iter()
+                    .zip(v.iter())
+                    .map(|(k, v)| {
+                        (
+                            k.unwrap_or_default().to_owned(),
+                            v.unwrap_or_default().to_owned(),
+                        )
+                    })
                     .collect();
                 m.sort();
                 m
@@ -342,7 +353,7 @@ fn check(env: &Env, name: &str, file: &crate::io::FileRef, e: &Expected) {
 fn every_upstream_conformance_file_matches_its_records() {
     let dir = std::env::var("MCAP_CONFORMANCE_DIR").expect("MCAP_CONFORMANCE_DIR");
     let mut files = Vec::new();
-    let mut dirs = vec![std::path::PathBuf::from(dir)];
+    let mut dirs = vec![std::path::PathBuf::from(&dir)];
     while let Some(d) = dirs.pop() {
         for entry in std::fs::read_dir(d).unwrap() {
             let p = entry.unwrap().path();
@@ -354,6 +365,7 @@ fn every_upstream_conformance_file_matches_its_records() {
         }
     }
     files.sort();
+    assert!(!files.is_empty(), "no .mcap files under {dir}");
     let env = Env::new();
     let mut failed = Vec::new();
     for path in &files {

@@ -1,24 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The chunk decompressors the MCAP readers use, plugged in through
+//! The chunk decompressors of the MCAP readers, implementing
 //! [`mcap::sans_io::Decompressor`]: Zstandard through the engine's `zstd`
-//! (one streaming context, reused across chunks) and LZ4 through the
-//! engine's `lz4_flex` block decoder, with the LZ4 frame format parsed here
-//! (`lz4_flex`'s own frame decoder needs its `frame` feature and `twox-hash`,
-//! which this build leaves out). Frame and block checksums are skipped, not
-//! verified: an MCAP chunk carries its own CRC of the uncompressed bytes.
+//! and LZ4 through the engine's `lz4_flex` block decoder, with the LZ4 frame
+//! format parsed here (`lz4_flex`'s own frame decoder needs its `frame`
+//! feature and `twox-hash`, which this build leaves out). Frame and block
+//! checksums are skipped, not verified: an MCAP chunk carries its own CRC of
+//! the uncompressed bytes.
+//!
+//! Both readers inflate each chunk whole, in one call ([`inflate`]), into a
+//! buffer of exactly its declared uncompressed size, and check its CRC
+//! ([`crc32`]) and its records before `mcap` reads it as an uncompressed
+//! chunk. A Zstandard chunk is inflated straight into that buffer, so it
+//! needs no window, whatever window its frames declare; an LZ4 chunk goes
+//! through the streaming decoder below, which keeps one block and 64 KiB of
+//! history.
 //!
 //! Both are fed untrusted bytes: every size is checked before anything is
 //! allocated (an LZ4 block inflates to at most its frame's declared block
 //! size, at most 4 MiB, and at most 255 times its compressed length), and
 //! malformed input is an error, never a panic. Scratch buffers are released
 //! between chunks.
-//!
-//! The indexed reader inflates chunks here ([`inflate`]) and checks their
-//! CRC ([`crc32`]) before `mcap` reads them, since `mcap`'s indexed reader
-//! does not.
-
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use mcap::McapError;
 use mcap::sans_io::decompressor::{DecompressResult, Decompressor};
@@ -32,44 +33,20 @@ fn failed(reason: impl Into<String>) -> McapError {
     McapError::DecompressionError(reason.into())
 }
 
-/// The smallest cap on a streamed zstd frame's window: 8 MiB, what
-/// Zstandard's levels up to 19 declare when the input size is not known.
-const ZSTD_WINDOW_LOG_MIN: u32 = 23;
-/// The largest: zstd's own default limit, 128 MiB.
-const ZSTD_WINDOW_LOG_MAX: u32 = 27;
-/// A zstd block (128 KiB) and the decoder's own tables, rounded up.
+/// The decoder's own tables, and a block when streaming, rounded up.
 const ZSTD_OVERHEAD: usize = 512 << 10;
-
-/// The window log a streamed zstd chunk of `uncompressed` bytes may
-/// declare: enough for the chunk itself (a frame needs no window past its
-/// content), and never less than [`ZSTD_WINDOW_LOG_MIN`], since an encoder
-/// that does not know the size declares its level's window.
-pub(crate) fn zstd_window_log(uncompressed: u64) -> u32 {
-    let ceil_log2 = 64 - uncompressed.saturating_sub(1).leading_zeros();
-    ceil_log2.clamp(ZSTD_WINDOW_LOG_MIN, ZSTD_WINDOW_LOG_MAX)
-}
 
 /// Zstandard chunks (`compression = "zstd"`).
 #[derive(Default)]
 pub(crate) struct ZstdChunk {
-    /// Made at the first chunk.
+    /// Made at the first chunk; dropped by a reset, since a streamed frame
+    /// leaves its window allocated in it.
     ctx: Option<zstd::zstd_safe::DCtx<'static>>,
     /// zstd's hint of the input it wants next (0 before the first call).
     hint: usize,
-    /// The window log the chunk being streamed may declare, set by the
-    /// reader as it reserves the chunk ([`zstd_window_log`]); 0 for zstd's
-    /// default limit.
-    window_log: Arc<AtomicU32>,
-    /// Whether `window_log` is applied to the chunk being streamed.
-    capped: bool,
 }
 
 impl ZstdChunk {
-    /// Where the reader sets the window log of the next streamed chunk.
-    pub(crate) fn window_log(&self) -> Arc<AtomicU32> {
-        Arc::clone(&self.window_log)
-    }
-
     fn ctx(&mut self) -> mcap::McapResult<&mut zstd::zstd_safe::DCtx<'static>> {
         match &mut self.ctx {
             Some(ctx) => Ok(ctx),
@@ -81,7 +58,8 @@ impl ZstdChunk {
     }
 
     /// Inflates the whole frame (or frames) `src` to exactly `size` bytes in
-    /// one call: straight into the output, with no window of its own.
+    /// one call: straight into the output, with no window of its own, so a
+    /// frame may declare any window.
     fn inflate_all(&mut self, src: &[u8], size: usize) -> mcap::McapResult<Vec<u8>> {
         use zstd::zstd_safe::get_error_name;
         let mut out = Vec::new();
@@ -115,30 +93,13 @@ impl Decompressor for ZstdChunk {
     }
 
     fn decompress(&mut self, src: &[u8], dst: &mut [u8]) -> mcap::McapResult<DecompressResult> {
-        use zstd::zstd_safe::{DParameter, InBuffer, OutBuffer, get_error_name};
-        let log = self.window_log.load(Ordering::Relaxed);
-        let capped = std::mem::replace(&mut self.capped, true);
-        let ctx = self.ctx()?;
-        if !capped {
-            // A reset keeps the last chunk's cap: set it for every chunk.
-            let max = if log == 0 { ZSTD_WINDOW_LOG_MAX } else { log };
-            ctx.set_parameter(DParameter::WindowLogMax(max))
-                .map_err(|code| failed(format!("zstd: {}", get_error_name(code))))?;
-        }
+        use zstd::zstd_safe::{InBuffer, OutBuffer, get_error_name};
         let mut source = InBuffer::around(src);
         let mut sink = OutBuffer::around(dst);
-        self.hint = ctx
+        self.hint = self
+            .ctx()?
             .decompress_stream(&mut sink, &mut source)
-            .map_err(|code| {
-                let mut reason = format!("zstd: {}", get_error_name(code));
-                if log != 0 {
-                    reason.push_str(&format!(
-                        " (a frame of this chunk may use a window of at most {} MiB)",
-                        (1_u64 << log) >> 20
-                    ));
-                }
-                failed(reason)
-            })?;
+            .map_err(|code| failed(format!("zstd: {}", get_error_name(code))))?;
         Ok(DecompressResult {
             consumed: source.pos(),
             wrote: sink.pos(),
@@ -146,13 +107,10 @@ impl Decompressor for ZstdChunk {
     }
 
     fn reset(&mut self) -> mcap::McapResult<()> {
-        use zstd::zstd_safe::{ResetDirective, get_error_name};
         self.hint = 0;
-        self.capped = false;
-        if let Some(ctx) = &mut self.ctx {
-            ctx.reset(ResetDirective::SessionOnly)
-                .map_err(|code| failed(format!("zstd: {}", get_error_name(code))))?;
-        }
+        // Released, not kept: the window a streamed frame declared stays
+        // allocated in the context, and the next chunk may be far smaller.
+        self.ctx = None;
         Ok(())
     }
 
@@ -176,7 +134,7 @@ const LZ4_RATIO: usize = 255;
 
 /// The scratch memory inflating a chunk of `compressed` bytes with `codec`
 /// in one call ([`inflate`]) takes besides its output: an LZ4 block buffer
-/// and its history, or zstd's decoder.
+/// and its history, or zstd's decoder tables.
 pub(crate) fn scratch_bytes(codec: &str, compressed: u64) -> usize {
     match codec {
         "lz4" => {
@@ -185,18 +143,6 @@ pub(crate) fn scratch_bytes(codec: &str, compressed: u64) -> usize {
         }
         "zstd" => ZSTD_OVERHEAD,
         _ => 0,
-    }
-}
-
-/// The scratch memory streaming a chunk of `compressed` bytes that
-/// inflates to `uncompressed` takes besides its output: as
-/// [`scratch_bytes`], and for zstd the window its frames may declare
-/// ([`zstd_window_log`]).
-pub(crate) fn stream_scratch_bytes(codec: &str, compressed: u64, uncompressed: u64) -> usize {
-    if codec == "zstd" {
-        (1_usize << zstd_window_log(uncompressed)).saturating_add(ZSTD_OVERHEAD)
-    } else {
-        scratch_bytes(codec, compressed)
     }
 }
 
@@ -269,6 +215,69 @@ fn u32_le(b: &[u8]) -> mcap::McapResult<u32> {
 }
 
 impl Lz4Chunk {
+    /// Keeps the last [`LZ4_WINDOW`] bytes of the history and the block
+    /// just decoded (`pending`), never holding more than that: the old
+    /// history is cut first, and only the block's tail is copied.
+    fn remember(&mut self) -> mcap::McapResult<()> {
+        let new = &self.pending[self.pending.len().saturating_sub(LZ4_WINDOW)..];
+        let keep = LZ4_WINDOW - new.len();
+        let cut = self.history.len().saturating_sub(keep);
+        self.history.drain(..cut);
+        if self.history.capacity() < LZ4_WINDOW {
+            self.history
+                .try_reserve_exact(LZ4_WINDOW - self.history.len())
+                .map_err(|_| failed("no memory for lz4 history"))?;
+        }
+        self.history.extend_from_slice(new);
+        Ok(())
+    }
+
+    /// Inflates the whole LZ4 data `src` to exactly `size` bytes: every
+    /// frame must be complete, and nothing may decode past `size`.
+    fn inflate_all(&mut self, src: &[u8], size: usize) -> mcap::McapResult<Vec<u8>> {
+        let mut out = Vec::new();
+        out.try_reserve_exact(size)
+            .map_err(|_| failed("no memory for an inflated lz4 chunk"))?;
+        out.resize(size, 0);
+        let (mut read, mut wrote) = (0, 0);
+        while wrote < size {
+            let input = src.get(read..).unwrap_or_default();
+            let output = out.get_mut(wrote..).unwrap_or_default();
+            let (room, left) = (output.len(), input.len());
+            let r = self.decompress(input, output)?;
+            if r.consumed > left || r.wrote > room {
+                return Err(failed("lz4: a decoder that overran its buffers"));
+            }
+            if r.consumed == 0 && r.wrote == 0 {
+                return Err(failed(
+                    "lz4: the chunk data ends before its uncompressed size",
+                ));
+            }
+            read += r.consumed;
+            wrote += r.wrote;
+        }
+        // The rest of the data: end marks, checksums and skippable frames,
+        // which decode to nothing.
+        loop {
+            if self.pending_pos < self.pending.len() {
+                return Err(failed(
+                    "lz4: the chunk data inflates past its uncompressed size",
+                ));
+            }
+            let input = src.get(read..).unwrap_or_default();
+            if input.len() < self.need() {
+                break;
+            }
+            read += self.consume(input)?;
+        }
+        if read != src.len() || self.state != Lz4State::Magic {
+            return Err(failed(
+                "lz4: the chunk data ends inside a frame, or has bytes after its last frame",
+            ));
+        }
+        Ok(out)
+    }
+
     /// Bytes the current element needs before it can be consumed.
     fn need(&self) -> usize {
         match self.state {
@@ -381,9 +390,7 @@ impl Lz4Chunk {
                     self.pending.truncate(wrote);
                 }
                 if !self.frame.independent {
-                    self.history.extend_from_slice(&self.pending);
-                    let excess = self.history.len().saturating_sub(LZ4_WINDOW);
-                    self.history.drain(..excess);
+                    self.remember()?;
                 }
                 self.state = if self.frame.block_checksum {
                     Lz4State::BlockChecksum
@@ -481,35 +488,17 @@ pub(crate) fn inflate(
     src: &[u8],
     size: usize,
 ) -> mcap::McapResult<Vec<u8>> {
-    let d: &mut dyn Decompressor = match codec {
-        "zstd" => return codecs.0.inflate_all(src, size),
-        "lz4" => &mut codecs.1,
-        other => return Err(McapError::UnsupportedCompression(other.to_owned())),
-    };
-    let mut out = vec![0; size];
-    let (mut read, mut wrote) = (0, 0);
-    let result = (|| {
-        while wrote < size {
-            let input = src.get(read..).unwrap_or_default();
-            let output = out.get_mut(wrote..).unwrap_or_default();
-            let (room, left) = (output.len(), input.len());
-            let r = d.decompress(input, output)?;
-            if r.consumed > left || r.wrote > room {
-                return Err(failed("a decompressor that overran its buffers"));
-            }
-            if r.consumed == 0 && r.wrote == 0 {
-                return Err(failed(format!(
-                    "{codec}: the chunk data ends before its uncompressed size"
-                )));
-            }
-            read += r.consumed;
-            wrote += r.wrote;
+    match codec {
+        "zstd" => codecs.0.inflate_all(src, size),
+        "lz4" => {
+            let result = codecs.1.inflate_all(src, size);
+            let reset = codecs.1.reset();
+            let out = result?;
+            reset?;
+            Ok(out)
         }
-        Ok(())
-    })();
-    let reset = d.reset();
-    result.and(reset)?;
-    Ok(out)
+        other => Err(McapError::UnsupportedCompression(other.to_owned())),
+    }
 }
 
 /// The CRC-32 (IEEE, as zlib computes it) of `data`: what an MCAP chunk
@@ -701,18 +690,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn zstd_windows_are_capped_by_the_chunk_size() {
-        assert_eq!(zstd_window_log(0), ZSTD_WINDOW_LOG_MIN);
-        assert_eq!(zstd_window_log(1 << 23), 23);
-        assert_eq!(zstd_window_log((1 << 23) + 1), 24);
-        assert_eq!(zstd_window_log(u64::MAX), ZSTD_WINDOW_LOG_MAX);
-        assert!(stream_scratch_bytes("zstd", 10, 10) >= 8 << 20);
-        assert_eq!(
-            stream_scratch_bytes("lz4", 10, 10),
-            scratch_bytes("lz4", 10)
-        );
-        // A frame declaring a 64 MiB window, with no content size: refused
-        // under a 8 MiB cap, read under the default.
+    fn zstd_chunks_need_no_window() {
+        // A frame declaring a 64 MiB window, with no content size: inflated
+        // straight into its 1,000-byte output.
         let data = vec![7_u8; 1000];
         let mut c = zstd::bulk::Compressor::new(19).unwrap();
         c.set_parameter(zstd::zstd_safe::CParameter::WindowLog(26))
@@ -725,15 +705,70 @@ pub(crate) mod tests {
             std::io::Write::write_all(&mut e, &data).unwrap();
             e.finish().unwrap();
         }
+        let mut codecs = decompressors();
+        assert_eq!(inflate(&mut codecs, "zstd", &frame, 1000).unwrap(), data);
+        assert!(inflate(&mut codecs, "zstd", &frame, 999).is_err());
+        // A reset releases the streaming context and its window.
         let mut d = ZstdChunk::default();
-        d.window_log()
-            .store(zstd_window_log(1000), Ordering::Relaxed);
-        let mut out = vec![0; 1000];
-        let err = d.decompress(&frame, &mut out).unwrap_err().to_string();
-        assert!(err.contains("at most 8 MiB"), "{err}");
-        d.reset().unwrap();
-        d.window_log().store(0, Ordering::Relaxed);
         assert_eq!(run(&mut d, &frame, 1000, 1 << 20, 1 << 20), data);
+        assert!(d.ctx.is_some());
+        d.reset().unwrap();
+        assert!(d.ctx.is_none());
+        assert_eq!(run(&mut d, &frame, 1000, 1 << 20, 1 << 20), data);
+    }
+
+    #[test]
+    fn lz4_inflates_whole_frames_only() {
+        let data: Vec<u8> = (0..70_000_u32).map(|i| (i % 7) as u8).collect();
+        let l = lz4_frame(&data, 64 << 10, false);
+        let mut codecs = decompressors();
+        // Decoding past the size (the rest of a block), a frame without its
+        // end mark, and bytes after the last frame.
+        assert!(inflate(&mut codecs, "lz4", &l, data.len() - 1).is_err());
+        assert!(inflate(&mut codecs, "lz4", &l[..l.len() - 4], data.len()).is_err());
+        let mut extra = l.clone();
+        extra.extend_from_slice(b"xy");
+        assert!(inflate(&mut codecs, "lz4", &extra, data.len()).is_err());
+        // A skippable frame after the last frame decodes to nothing.
+        let mut skip = l.clone();
+        skip.extend_from_slice(&0x184D_2A50_u32.to_le_bytes());
+        skip.extend_from_slice(&2_u32.to_le_bytes());
+        skip.extend_from_slice(b"ok");
+        assert_eq!(
+            inflate(&mut codecs, "lz4", &skip, data.len()).unwrap(),
+            data
+        );
+    }
+
+    #[test]
+    fn lz4_history_stays_within_its_window() {
+        // A linked frame of 4 MiB blocks (each compressed alone, which a
+        // linked frame allows).
+        let data: Vec<u8> = (0..(9_u32 << 20)).map(|i| (i % 251) as u8).collect();
+        let mut frame = LZ4_MAGIC.to_le_bytes().to_vec();
+        frame.extend_from_slice(&[0x40, 0x70, 0x00]);
+        for piece in data.chunks(LZ4_BLOCK_MAX) {
+            let c = lz4_flex::block::compress(piece);
+            frame.extend_from_slice(&u32::try_from(c.len()).unwrap().to_le_bytes());
+            frame.extend_from_slice(&c);
+        }
+        frame.extend_from_slice(&[0; 4]);
+        let mut d = Lz4Chunk::default();
+        let mut out = vec![0; data.len()];
+        let (mut read, mut wrote) = (0, 0);
+        while wrote < data.len() {
+            let r = d.decompress(&frame[read..], &mut out[wrote..]).unwrap();
+            assert!(
+                d.history.capacity() <= LZ4_WINDOW,
+                "{}",
+                d.history.capacity()
+            );
+            assert!(d.history.len() <= LZ4_WINDOW);
+            read += r.consumed;
+            wrote += r.wrote;
+        }
+        assert_eq!(out, data);
+        assert_eq!(d.history[..], data[data.len() - LZ4_WINDOW..]);
     }
 
     #[test]

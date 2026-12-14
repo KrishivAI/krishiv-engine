@@ -73,8 +73,9 @@ file once to find its channels before it reads the messages.
 - `count(*)` without a time filter is answered from the file's statistics, without reading a chunk.
 - A file with a chunk index is split by chunk, so one large file is read in parallel.
 
-A file without a summary section is read from start to end, in windows of a few MiB, so memory stays bounded. Every
-chunk's CRC is checked when the chunk records one, on both paths.
+A file without a summary section is read from start to end, in windows of a few MiB, so memory stays bounded. On both
+paths each chunk is read and decompressed whole, and its CRC (when the chunk records one) and its records are checked
+before any message is read from it, so memory follows the chunk's declared size.
 
 ## Errors
 

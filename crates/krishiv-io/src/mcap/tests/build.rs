@@ -120,7 +120,7 @@ fn channel_record(out: &mut Vec<u8>, (id, schema, topic, encoding, meta): &Chan)
     record(out, 0x04, &b);
 }
 
-fn message_record(out: &mut Vec<u8>, m: &Msg) {
+pub(super) fn message_record(out: &mut Vec<u8>, m: &Msg) {
     let mut b = m.channel.to_le_bytes().to_vec();
     b.extend_from_slice(&m.sequence.to_le_bytes());
     b.extend_from_slice(&m.log_time.to_le_bytes());
@@ -172,6 +172,39 @@ fn compress(codec: &str, data: &[u8]) -> Vec<u8> {
         "lz4" => lz4_frame(data, 64, true),
         other => panic!("no codec {other}"),
     }
+}
+
+/// A file with no summary whose one chunk, compressed with `codec`, holds
+/// the raw `records` (which may be damaged), after the robot's schemas and
+/// channels.
+pub(super) fn bare_with_chunk(codec: &str, records: &[u8]) -> Vec<u8> {
+    let mut out = MAGIC.to_vec();
+    let mut header = Vec::new();
+    s(&mut header, "");
+    s(&mut header, "krishiv-tests");
+    record(&mut out, 0x01, &header);
+    for sc in ROBOT_SCHEMAS {
+        schema_record(&mut out, sc);
+    }
+    for c in ROBOT_CHANNELS {
+        channel_record(&mut out, c);
+    }
+    let compressed = compress(codec, records);
+    let mut b = 1000_u64.to_le_bytes().to_vec();
+    b.extend_from_slice(&2000_u64.to_le_bytes());
+    b.extend_from_slice(&(records.len() as u64).to_le_bytes());
+    b.extend_from_slice(&crc32(records).to_le_bytes());
+    s(&mut b, codec);
+    b.extend_from_slice(&(compressed.len() as u64).to_le_bytes());
+    b.extend_from_slice(&compressed);
+    record(&mut out, 0x06, &b);
+    record(&mut out, 0x0F, &0u32.to_le_bytes());
+    let mut footer = 0u64.to_le_bytes().to_vec();
+    footer.extend_from_slice(&0u64.to_le_bytes());
+    footer.extend_from_slice(&0u32.to_le_bytes());
+    record(&mut out, 0x02, &footer);
+    out.extend_from_slice(MAGIC);
+    out
 }
 
 /// A file of `messages` on `channels` and `schemas`, laid out as `layout`.
