@@ -119,13 +119,15 @@ fn wide_aggs(s: &SchemaRef) -> Vec<AggregateExpr> {
 }
 
 /// What one run by hand returned.
-struct DiskRun {
+pub(super) struct DiskRun {
     /// Rows as `a|b|c`, sorted by row; each `collect_list` keeps its order.
     rows: Vec<String>,
     /// The output source's parallelism once finalized.
     parallel: usize,
     /// Rows in output order.
     ordered: Vec<String>,
+    /// The output itself (a row as text shows only the ends of a long list).
+    pub(super) batches: Vec<Batch>,
 }
 
 /// Runs `agg` by hand under a pool of `limit` bytes: `drivers` drivers sink
@@ -133,7 +135,7 @@ struct DiskRun {
 /// in memory is spilled (so the whole result goes through the disk phase),
 /// then the aggregate finalizes on `executor` and one reader reads it.
 /// Checks that nothing leaks.
-async fn disk_by_hand(
+pub(super) async fn disk_by_hand(
     agg: &Arc<HashAggregate>,
     s: &SchemaRef,
     b: &[Vec<ArrayRef>],
@@ -219,6 +221,7 @@ async fn disk_by_hand_in(
         rows: rows(&out),
         parallel,
         ordered: ordered_rows(&out),
+        batches: out,
     }
 }
 
