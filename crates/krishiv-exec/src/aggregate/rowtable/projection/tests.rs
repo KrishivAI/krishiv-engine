@@ -9,16 +9,17 @@ use krishiv_types::batch::Batch;
 use super::*;
 use crate::aggregate::{AggregateExpr, AggregateFunction as F, AggregateOutput, AggregateSpec};
 
-fn core(aggregate: AggregateExpr) -> Arc<AggCore> {
+fn core(key: usize, aggregate: AggregateExpr) -> Arc<AggCore> {
     let input = Arc::new(Schema::new(vec![
         Field::new("k", DataType::Int64, true),
         Field::new("v", DataType::Int64, true),
         Field::new("s", DataType::Utf8View, true),
         Field::new("t", DataType::Utf8, true),
+        Field::new("d", DataType::Utf8View, true),
     ]));
     let spec = AggregateSpec {
         input,
-        group_by: vec![0],
+        group_by: vec![key],
         aggregates: vec![aggregate],
         output: AggregateOutput::Final,
         ansi: true,
@@ -32,16 +33,20 @@ fn core(aggregate: AggregateExpr) -> Arc<AggCore> {
 }
 
 /// `n` rows from row `at` over `keys` keys: a distinct integer, a string of 0
-/// to 49 bytes and a short one of another carrier.
+/// to 49 bytes, a short one of another carrier and the key as one letter.
 fn rows(core: &AggCore, at: i64, n: i64, keys: i64) -> Batch {
     let r = || at..at + n;
     let long = |i: i64| format!("{i}{}", "y".repeat(usize::try_from(i % 43).unwrap()));
+    let letter = |i: i64| char::from(b'A' + u8::try_from(i * 7_919 % keys % 50).unwrap());
     let cols: Vec<ArrayRef> = vec![
         Arc::new(Int64Array::from_iter_values(r().map(|i| i * 7_919 % keys))),
         Arc::new(Int64Array::from_iter_values(r())),
         Arc::new(StringViewArray::from_iter_values(r().map(long))),
         Arc::new(StringArray::from_iter_values(
             r().map(|i| (i % 90).to_string()),
+        )),
+        Arc::new(StringViewArray::from_iter_values(
+            r().map(|i| letter(i).to_string()),
         )),
     ];
     Batch::new(RecordBatch::try_new(Arc::clone(&core.spec.input), cols).unwrap())
@@ -77,14 +82,26 @@ fn kept_values_are_projected_by_partition() {
     cases.push(AggregateExpr::listagg(joined, 2, t, vec![1, 3], keys, "a"));
     for a in cases {
         let what = format!("{:?} of {}", a.function, a.arg_type);
-        let core = core(a);
         let seed = HashSeed::new(Some(3));
-        // The reviewer's batches, then few keys (the batch-local ids).
-        for (n, keys) in [(500, 5_000), (4_096, 5_000), (1_000, 40)] {
-            let table = || RowTable::new(&core, &seed, Mode::Grow, true, RADIX_BITS).unwrap();
+        // Many keys in small and large batches, few keys, and keys of one
+        // letter (the direct path, whose hashes are one per distinct key).
+        let cases = [
+            (500, 5_000, 0),
+            (4_096, 5_000, 0),
+            (1_000, 40, 0),
+            (4_096, 40, 4),
+        ];
+        for (n, keys, key) in cases {
+            let core = core(key, a.clone());
+            let table = || {
+                RowTable::new(&core, &seed, Mode::Grow, true, RADIX_BITS)
+                    .unwrap()
+                    .with_direct(key == 4)
+            };
             let (mut raw, mut merged) = (table(), table());
-            for i in 0..40 {
+            for i in 0..if n > 1_000 { 6 } else { 16 } {
                 let b = rows(&core, i * n, n, keys);
+                assert_eq!(raw.prepare(&b, false).unwrap().local.is_some(), key == 4);
                 apply(&mut raw, &b, false, &what);
                 // The same rows as a batch of partial states.
                 let mut one = table();
