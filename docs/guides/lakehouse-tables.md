@@ -57,8 +57,9 @@ see [the known difference](../concepts/known-differences.md#a-declared-schema-on
 
 An Iceberg table is read through a [declared catalog](#declare-a-catalog) (`SELECT * FROM lake.sales.orders`).
 Iceberg is in the Docker image and, from 0.3.1, in the Python wheel (the 0.3.0 wheel does not have it; the release binary does), and 0.3 reads only a table of a
-declared REST catalog: there is no `read.format("iceberg").load(path)` on a metadata file, so there is no local-file
-example. To try it, point a declared catalog at an Iceberg REST catalog you run. Reads cover position deletes, deletion vectors and equality deletes.
+declared REST or `sql` catalog: there is no `read.format("iceberg").load(path)` on a metadata file. To try it, point a
+declared catalog at an Iceberg REST catalog you run, or at [a SQLite catalog file PyIceberg
+wrote](#share-a-sqlite-catalog-with-pyiceberg). Reads cover position deletes, deletion vectors and equality deletes.
 
 Writing Iceberg tables needs a declared catalog with `krishiv.catalog.<name>.option.write = true`; without it every
 table of the catalog is read-only and `INSERT INTO lake.ns.t` is refused with Spark's
@@ -86,9 +87,10 @@ krishiv.catalog.lake.tokenEndpoint = https://idp.example.com/oauth2/token
 krishiv.catalog.default            = lake
 ```
 
-The only catalog type `krishiv server` serves in 0.3 is `iceberg-rest`, in a binary built with the
-`catalog-iceberg-rest` feature. The other values (`hive`, `unity`, `glue`, `sqlite`, `memory`) are recognised in a
-declaration but a server refuses to start with one. Catalog storage must be `allowed-prefixes`: `vended` credentials
+The catalog types Krishiv serves are `iceberg-rest` and `sql` ([an Iceberg SQL catalog on a SQLite
+file](#share-a-sqlite-catalog-with-pyiceberg)), in every wheel, release binary and container image (a binary built
+with the `catalog-iceberg-rest` feature has both). The other values (`hive`, `unity`, `glue`, `memory`) are recognised
+in a declaration but a server refuses to start with one. Catalog storage must be `allowed-prefixes`: `vended` credentials
 are not supported yet, and a table of a catalog that is left on the default `vended` fails with
 `KRISHIV_UNSUPPORTED_FEATURE`.
 
@@ -106,6 +108,47 @@ With `auth = delegated` every request to the catalog carries the calling user's 
 that user may see. Declaring a catalog never connects: a catalog that is down does not stop the server. The names
 `delegation` and `vended` are reserved for engine settings. `krishiv.catalog.requestTimeout`, `maxMetadataBytes` and
 `maxColumns` bound one request, one piece of metadata and one schema.
+
+### Share a SQLite catalog with PyIceberg
+
+A catalog of type `sql` is Iceberg's JDBC catalog in one SQLite file, the file PyIceberg's `SqlCatalog` and Spark's
+`JdbcCatalog` use. Krishiv, PyIceberg and Spark on one machine share their Iceberg tables through it, with no catalog
+server:
+
+```text
+krishiv.catalog.lake.type = sql
+krishiv.catalog.lake.uri  = sqlite:////data/lake/catalog.db
+```
+
+The `uri` is the one PyIceberg takes (`sqlite:///` and the path, so an absolute path has four slashes); Java's form
+`jdbc:sqlite:/data/lake/catalog.db` is accepted too, and Spark's `spark.sql.catalog.lake.type = jdbc` declares the same
+catalog. A PyIceberg catalog opened as `SqlCatalog("lake", uri="sqlite:////data/lake/catalog.db", warehouse=...)` sees
+the same namespaces and tables:
+
+```python
+from krishiv.sql import SparkSession
+
+spark = (
+    SparkSession.builder.config("krishiv.catalog.lake.type", "sql")
+    .config("krishiv.catalog.lake.uri", "sqlite:////data/lake/catalog.db")
+    .create()
+)
+spark.sql("SELECT * FROM lake.db.events").show()
+```
+
+- **Rows of one catalog.** The file can hold several catalogs; Krishiv reads the rows whose `catalog_name` is the
+  declared name. `option.catalogName` reads another one (the name PyIceberg or Spark gave theirs).
+- **The file.** A file without the catalog tables gets them (`iceberg_tables` and `iceberg_namespace_properties`, as
+  PyIceberg makes them); a file PyIceberg or Spark made is used as it is, its schema never changed. A server opens
+  the file only at an absolute path under `krishiv.io.local.allowedRoots`.
+- **Every query reads the file afresh**, so a table PyIceberg or Spark commits is seen by the next query.
+- **Reads** cover every table of the file whose metadata file is on the local disk and uncompressed; a table whose
+  metadata is on an object store, or is compressed with gzip (`write.metadata.compression-codec = gzip`, files named
+  `*.gz.metadata.json`), is refused with `KRISHIV_UNSUPPORTED_FEATURE`. Writes through a `sql` catalog, and `VERSION AS OF`
+  on its tables, are not available yet: write with PyIceberg or Spark.
+- **Keep the file on a local disk.** Commits are compare-and-swap on the table's row, which relies on SQLite's file
+  locking. Do not put the `.db` file on a network file system (NFS, SMB) or an object store path, where that locking
+  does not hold and two writers can both believe they committed.
 
 ## Make a retried write safe
 
