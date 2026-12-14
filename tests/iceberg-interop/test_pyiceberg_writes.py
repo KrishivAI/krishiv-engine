@@ -256,22 +256,22 @@ def test_temp_view_with_declared_default_catalog(pyiceberg_catalog, rest_fixture
     uri, warehouse = rest_fixture
     t = make_table(pyiceberg_catalog, ns, "dflt")
     t.append(batch(0, 3))
-    spark = (
-        SparkSession.builder
-        .config("krishiv.catalog.lake.type", "iceberg-rest")
-        .config("krishiv.catalog.lake.uri", uri)
-        .config("krishiv.catalog.lake.warehouse", warehouse)
-        .config("krishiv.catalog.lake.storage", "allowed-prefixes")
-        .config("krishiv.catalog.default", "lake")
-        .create()
-    )  # fmt: skip
     path = parquet_dir / "v.parquet"
     pq.write_table(pa.table({"region": ["eu"]}), path)
-    spark.read.parquet(str(path)).createOrReplaceTempView("v")
     try:
+        spark = (
+            SparkSession.builder
+            .config("krishiv.catalog.lake.type", "iceberg-rest")
+            .config("krishiv.catalog.lake.uri", uri)
+            .config("krishiv.catalog.lake.warehouse", warehouse)
+            .config("krishiv.catalog.lake.storage", "allowed-prefixes")
+            .config("krishiv.catalog.default", "lake")
+            .create()
+        )  # fmt: skip
+        spark.read.parquet(str(path)).createOrReplaceTempView("v")
         got = spark.sql("SELECT count(*) FROM v").collect()[0][0]
     except PySparkException as e:
-        # The expected failure is the view not being found; any other error class fails the test.
+        # The expected failure is the view not being found, wherever it is raised; any other class fails the test.
         if not (e.getCondition() or "").startswith("TABLE_OR_VIEW_NOT_FOUND"):
             pytest.fail(f"expected TABLE_OR_VIEW_NOT_FOUND, got {e.getCondition()}: {e}")
         raise
