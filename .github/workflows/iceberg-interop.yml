@@ -112,7 +112,9 @@ jobs:
         if: always()
         run: |
           for c in $(docker ps -aq --filter name=krishiv-pyi-interop-); do
-            echo "--- $(docker inspect -f '{{.Name}}' "$c") (last 150 lines) ---"
+            echo "--- $(docker inspect -f '{{.Name}} user={{.Config.User}}' "$c"); runner is $(id) ---"
+            docker exec "$c" sh -c 'id; grep -n "$(id -u)" /etc/passwd' 2>&1 || true
+            echo "--- last 150 lines ---"
             docker logs --tail 150 "$c" 2>&1 || true
             docker rm -f "$c" >/dev/null 2>&1 || true
           done

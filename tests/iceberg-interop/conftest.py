@@ -14,7 +14,9 @@ Environment:
 
 from __future__ import annotations
 
+import grp
 import os
+import pwd
 import subprocess
 import sys
 import time
@@ -54,11 +56,17 @@ def rest_fixture(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPa
     warehouse = f"file://{warehouse_dir}"
     # The server runs as the caller's uid so the files it writes are ours, but Hadoop's login fails ("invalid null
     # input: name", then a 500 on create_table) for a uid the image's /etc/passwd does not list, as the CI runner's
-    # is. Mount a passwd and group file that name it.
+    # is. Mount the host's passwd and group, or generated ones when the host does not list the uid either.
     uid, gid = os.getuid(), os.getgid()
-    ids = tmp_path_factory.mktemp("ids")
-    (ids / "passwd").write_text(f"root:x:0:0:root:/root:/bin/sh\nkrishiv:x:{uid}:{gid}:krishiv:/tmp:/bin/sh\n")
-    (ids / "group").write_text(f"root:x:0:\nkrishiv:x:{gid}:\n")
+    try:
+        pwd.getpwuid(uid)
+        grp.getgrgid(gid)
+        passwd, group = Path("/etc/passwd"), Path("/etc/group")
+    except KeyError:
+        ids = tmp_path_factory.mktemp("ids")
+        passwd, group = ids / "passwd", ids / "group"
+        passwd.write_text(f"root:x:0:0:root:/root:/bin/sh\nkrishiv:x:{uid}:{gid}:krishiv:/tmp:/bin/sh\n")
+        group.write_text(f"root:x:0:\nkrishiv:x:{gid}:\n")
     subprocess.run(
         [
             "docker",
@@ -68,7 +76,11 @@ def rest_fixture(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPa
             "--name",
             name,
             "--user",
-            f"{os.getuid()}:{os.getgid()}",
+            f"{uid}:{gid}",
+            "-v",
+            f"{passwd}:/etc/passwd:ro",
+            "-v",
+            f"{group}:/etc/group:ro",
             "-p",
             "127.0.0.1::8181",
             "-v",
