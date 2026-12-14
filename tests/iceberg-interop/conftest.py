@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import time
 import urllib.request
 import uuid
@@ -39,7 +40,7 @@ def _wait_ready(url: str) -> None:
 
 
 @pytest.fixture(scope="session")
-def rest_fixture(tmp_path_factory: pytest.TempPathFactory):
+def rest_fixture(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory):
     """`(uri, warehouse_url)` of a REST fixture; a container this run started is removed at the end."""
     if url := os.environ.get("KRISHIV_ICEBERG_REST_URL"):
         warehouse = os.environ["KRISHIV_ICEBERG_WAREHOUSE"]
@@ -87,6 +88,12 @@ def rest_fixture(tmp_path_factory: pytest.TempPathFactory):
         _wait_ready(url)
         yield url, warehouse
     finally:
+        if request.session.testsfailed:
+            # The tests only see the server's HTTP 500; its own log says why.
+            logs = subprocess.run(
+                ["docker", "logs", "--tail", "120", name], check=False, capture_output=True, text=True
+            )
+            print(f"--- {name} log (last 120 lines) ---\n{logs.stdout}{logs.stderr}", file=sys.__stderr__)
         # Only the container this fixture named is ever removed.
         subprocess.run(["docker", "rm", "-f", name], check=False, capture_output=True)
 
