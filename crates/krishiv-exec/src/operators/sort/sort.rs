@@ -114,8 +114,6 @@ struct Counters {
     buckets: AtomicU64,
     readers: AtomicU64,
     pruned: AtomicU64,
-    tree_rows: AtomicU64,
-    tree_dropped: AtomicU64,
     merge_waits: AtomicU64,
 }
 
@@ -283,10 +281,6 @@ impl Sort {
             limit: limit.limit,
         });
         self.run_limit = RunLimit::new(&self.schema, limit).map(Arc::new);
-        // STEP 0 ONLY: the arm of the A/B runs; goes before the PR.
-        if std::env::var_os("KRISHIV_STEP0_NO_RUN_LIMIT").is_some() {
-            self.run_limit = None;
-        }
         Ok(self)
     }
 
@@ -828,7 +822,7 @@ impl Sort {
                     let scratch = h.reservation().releasing_to_credit().for_spill_scratch();
                     match write_run(&mut merger, &scope, scratch, rows, &query)? {
                         Ok(run) => {
-                            limited.push((merger.limited(), merger.by_tree()));
+                            limited.push(merger.limited());
                             runs.push(Some(run));
                         }
                         // Refused: the runs written go (their files with
@@ -838,14 +832,8 @@ impl Sort {
                 }
                 // Only now: a refused write drops nothing, the buffer stays.
                 if let Some(limit) = &limit {
-                    for &((rows, dropped), tree) in &limited {
+                    for &(rows, dropped) in &limited {
                         limit.count(rows, dropped);
-                        // STEP 0 ONLY: the rows of the sort's fallbacks.
-                        if tree {
-                            let (rows, dropped) = (rows as u64, dropped as u64);
-                            counters.tree_rows.fetch_add(rows, Ordering::Relaxed);
-                            counters.tree_dropped.fetch_add(dropped, Ordering::Relaxed);
-                        }
                         counters.pruned.fetch_add(dropped as u64, Ordering::Relaxed);
                     }
                 }
@@ -1270,13 +1258,7 @@ impl Sink for Sort {
         )];
         if self.prune.is_some() {
             let pruned = self.counters.pruned.load(Ordering::Relaxed);
-            let tree = self.counters.tree_rows.load(Ordering::Relaxed);
-            let tree_dropped = self.counters.tree_dropped.load(Ordering::Relaxed);
-            metrics.extend(crate::metrics::counts([
-                ("rows_pruned", pruned),
-                ("step0_tree_rows", tree),
-                ("step0_tree_dropped", tree_dropped),
-            ]));
+            metrics.extend(crate::metrics::counts([("rows_pruned", pruned)]));
         }
         metrics
     }

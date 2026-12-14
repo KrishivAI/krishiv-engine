@@ -923,11 +923,6 @@ impl Merger {
         self.limited
     }
 
-    /// STEP 0 ONLY: whether the loser tree applied a limit.
-    pub(crate) fn by_tree(&self) -> bool {
-        self.row_limit.is_some()
-    }
-
     /// Whether this merge sorts its rows instead of running the loser tree.
     #[cfg(test)]
     pub(super) fn sorts_rows(&self) -> bool {

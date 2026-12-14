@@ -22,7 +22,7 @@ use krishiv_memory::{
 use krishiv_types::batch::{Batch, Weights};
 
 use super::super::keys::{KeyEncoder, SortKey};
-use super::super::merge::{Merger, Slice, SortedBatch, interleave_batches, sort_slices};
+use super::super::merge::{Merger, Slice, SortedBatch, interleave_batches, sort_slices, write_run};
 use super::super::sort::Sort;
 use super::*;
 use crate::context::{ExecConfig, OperatorId, QueryContext, QueryId, TaskContext};
@@ -378,4 +378,61 @@ async fn each_spilled_buffer_keeps_its_own_first_rows() {
         drop(manager);
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+/// A write the pool refuses leaves no run and changes nothing: the next try
+/// from the same batches writes every row within the limit.
+#[tokio::test(start_paused = true)]
+async fn a_refused_write_loses_no_rows() {
+    let plan = &plans(&[0], &[SortKey::desc(1)])[0];
+    let columns = vec![ints(0, 40), ints(1, 9)];
+    let schema = schema_of(&columns);
+    let data = RecordBatch::try_new(Arc::clone(&schema), columns).unwrap();
+    let mut keys = plan.partition_keys();
+    keys.extend(plan.order_by.iter().copied());
+    let encoder = KeyEncoder::new(&schema, &keys).unwrap();
+    let batches: Vec<_> = (0..ROWS)
+        .step_by(500)
+        .map(|at| Batch::new(data.slice(at, 500)))
+        .map(|b| Arc::new(SortedBatch::new(b, &encoder, None).unwrap()))
+        .collect();
+    let limit = RunLimit::new(&schema, plan).unwrap();
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(format!("sort-unit-limit-refused-{}", std::process::id()));
+    let manager = SpillManager::open(&SpillConfig {
+        dir: dir.clone(),
+        ..SpillConfig::default()
+    })
+    .unwrap();
+    let scope = manager.scope().unwrap();
+    let root = TreePool::new(&MemoryConfig::default());
+    let query = QueryContext::new(
+        QueryId(1),
+        WorkloadClass::Batch,
+        ExecConfig::default(),
+        root.child("q", None),
+    );
+    let tight = TreePool::new(&MemoryConfig {
+        limit: Some(1024),
+        spill_scratch_reserve: 0,
+        ..MemoryConfig::default()
+    });
+    let write = |pool: &Arc<TreePool>| {
+        let handle = ConsumerHandle::register(pool.child("w", None), "sort", None);
+        let (schema, encoder) = (Arc::clone(&schema), Arc::clone(&encoder));
+        let mut merger =
+            Merger::bucket(schema, encoder, &batches, 0, Some(&limit), &handle).unwrap();
+        let written = write_run(&mut merger, &scope, handle.reservation(), 8, &query).unwrap();
+        (written, merger.limited())
+    };
+    let (refused, _) = write(&tight);
+    assert!(refused.is_err());
+    assert_eq!(manager.used_bytes(), 0);
+    let (written, (rows, dropped)) = write(&root);
+    assert!(written.is_ok());
+    // 40 keys, NULL one of them.
+    assert_eq!((rows, rows - dropped), (ROWS, 40));
+    drop((written, query, scope, manager));
+    let _ = std::fs::remove_dir_all(dir);
 }
