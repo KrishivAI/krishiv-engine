@@ -964,7 +964,7 @@ impl Converter<'_> {
                 };
                 match parsed {
                     Some(d) => Val::I64(i64::from(d)),
-                    None if self.date_fallback && self.date.is_some() => {
+                    None if self.date_fallback => {
                         match crate::text::spark_string_to_date(&s.replace("GMT", "")) {
                             Some(d) => Val::I64(i64::from(d)),
                             None => return Err(self.unread_date(s)),
@@ -1339,6 +1339,10 @@ pub struct FromCsvOptions {
     pub fallback: bool,
     /// Fall back to the lenient grammar when the date pattern fails.
     pub date_fallback: bool,
+    /// Read a timestamp nothing read again without `GMT` (Spark's
+    /// `cleanLegacyTimestampStr`): on under LEGACY or without a
+    /// `timestampFormat`, unless `enableDateTimeParsingFallback` says otherwise.
+    pub timestamp_fallback: bool,
     /// `timeParserPolicy=EXCEPTION`: the legacy formatters a datetime text nothing read is
     /// checked against ([`ExceptionCheck`]).
     pub exception_check: Option<ExceptionCheck>,
@@ -1491,7 +1495,7 @@ pub fn from_csv(
                         };
                         match parsed {
                             Some(m) => Val::I64(m),
-                            None if o.fallback && o.timestamp_pattern.is_some() => {
+                            None if o.timestamp_fallback => {
                                 match parse_timestamp(&s.replace("GMT", ""))? {
                                     Some(m) => Val::I64(m),
                                     None => {

@@ -6,7 +6,9 @@ Transformations and analysis build and check plans; actions (``collect``, ``show
 
 from __future__ import annotations
 
+import contextlib
 import importlib
+import json
 import random
 import re
 import sys
@@ -36,7 +38,16 @@ from krishiv.sql.observation import Observation, _pyspark_error
 from krishiv.sql.profile_view import ProfileView
 from krishiv.sql.row import Row
 from krishiv.sql.stat import DataFrameStatFunctions
-from krishiv.sql.types import StructField, StructType, _parse_datatype_json_string
+from krishiv.sql.types import (
+    ArrayType,
+    DataType,
+    MapType,
+    StringType,
+    StructField,
+    StructType,
+    _parse_datatype_json_string,
+    _parse_datatype_json_value,
+)
 from krishiv.storagelevel import StorageLevel
 
 if TYPE_CHECKING:
@@ -154,6 +165,29 @@ def _eager_max_rows(session: SparkSession) -> int:
     return min(max(rows, 0), _SHOW_MAX)
 
 
+def _tolerant_type(value: Any) -> DataType:
+    """The type of a JSON type value, where a leaf the schema parser lacks (``time(6)``) is a string and
+    its siblings keep their types: a geometry nested beside it stays a geometry."""
+    if isinstance(value, dict):
+        kind = value.get("type")
+        if kind == "array":
+            return ArrayType(_tolerant_type(value["elementType"]), value.get("containsNull", True))
+        if kind == "map":
+            return MapType(
+                _tolerant_type(value["keyType"]),
+                _tolerant_type(value["valueType"]),
+                value.get("valueContainsNull", True),
+            )
+        if kind == "struct":
+            return StructType(
+                [StructField(f["name"], _tolerant_type(f["type"]), f.get("nullable", True)) for f in value["fields"]]
+            )
+    try:
+        return _parse_datatype_json_value(value)
+    except Exception:
+        return StringType()
+
+
 class DataFrame:
     """A query over a session's data. Transformations return a new DataFrame."""
 
@@ -173,6 +207,19 @@ class DataFrame:
         return StructType(
             [StructField(n, _parse_datatype_json_string(t), nullable) for n, t, nullable in self._df.schema_json()]
         )
+
+    def _spatial_schema(self) -> StructType:
+        """The schema for reading geometry and geography values out of a result: only a field whose type text
+        names one is parsed, so a column of another type the schema parser lacks (``time(6)``) cannot fail a
+        ``collect()`` that holds no spatial value there."""
+        fields = []
+        for n, t, nullable in self._df.schema_json():
+            kind: DataType = StringType()
+            if "geometry" in t.lower() or "geography" in t.lower():
+                with contextlib.suppress(Exception):
+                    kind = _tolerant_type(json.loads(t))
+            fields.append(StructField(n, kind, nullable))
+        return StructType(fields)
 
     @property
     def columns(self) -> list[str]:
@@ -245,8 +292,8 @@ class DataFrame:
         except ImportError:
             return None
         rows = _eager_max_rows(self._session)
-        table = self.limit(rows)._shown()._arrow("_repr_html_")
-        cells = _convert.table_cells(table, self._session_zone())
+        shown = self.limit(rows)._shown()
+        cells = _convert.table_cells(shown._arrow("_repr_html_"), self._session_zone(), shown._spatial_schema)
         columns = [(name, type_) for name, type_ in self.dtypes]
         return _convert.repr_html_string(columns, cells)
 
@@ -2074,7 +2121,7 @@ class DataFrame:
             importlib.import_module("pandas")  # pandas itself is optional: only checked here
         except ImportError as e:
             raise ImportError("toPandas needs pandas; install it with `pip install krishiv[pandas]`") from e
-        return _convert.session_local(table, self._session_zone()).to_pandas()
+        return _convert.to_pandas(_convert.session_local(table, self._session_zone()), self._spatial_schema)
 
     def collect(self) -> list[Row]:
         """All result rows (needs pyarrow). As PySpark's Connect client, it refuses a year-month or calendar interval
@@ -2086,7 +2133,7 @@ class DataFrame:
                     errorClass="UNSUPPORTED_DATA_TYPE_FOR_ARROW_CONVERSION",
                     messageParameters={"data_type": name},
                 )
-        return _convert.rows_of(table)
+        return _convert.rows_of(table, self._spatial_schema)
 
     def take(self, num: int) -> list[Row]:
         """The first ``num`` rows as a list."""
@@ -2114,10 +2161,9 @@ class DataFrame:
         if not isinstance(truncate, bool | int):
             raise not_expected_type("truncate", "bool or int", truncate)
         rows = min(max(n, 0), _SHOW_MAX)  # Spark's bounds: MAX_ROUNDED_ARRAY_LENGTH - 1
-        cells = _convert.table_cells(self.limit(rows + 1)._shown()._arrow("show"), self._session_zone())
-        print(
-            _convert.show_string(self.columns, cells, rows, truncate, vertical)
-        )  # the text ends in "\n": one empty line, as PySpark
+        shown = self.limit(rows + 1)._shown()
+        cells = _convert.table_cells(shown._arrow("show"), self._session_zone(), shown._spatial_schema)
+        print(_convert.show_string(self.columns, cells, rows, truncate, vertical))
 
     def _shown(self) -> DataFrame:
         """This frame with its interval columns as text, cast by the engine, which knows their fields."""

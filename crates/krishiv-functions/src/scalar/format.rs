@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `format_string` and `printf`: Java's `java.util.Formatter` over string,
-//! boolean, integral, floating-point and decimal arguments.
+//! boolean, integral, floating-point and decimal arguments. A date, timestamp,
+//! time or ANSI interval is the integer Spark holds it as (days, microseconds,
+//! nanoseconds of a `TIME`, months), as Spark hands it to the formatter.
 //!
 //! The conversions are `b B s S c C d o x X e E f g G n %`, with argument
 //! indexes (`%2$s`, `%<s`), the flags `- # + space 0 , (`, a width and a
@@ -13,9 +15,13 @@
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
-use arrow_array::types::{Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type};
+use arrow_array::types::{
+    Date32Type, DurationMicrosecondType, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type,
+    Int64Type, IntervalYearMonthType, Time64MicrosecondType, Time64NanosecondType,
+    TimestampMicrosecondType,
+};
 use arrow_array::{Array, ArrayRef};
-use arrow_schema::DataType;
+use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 use krishiv_common::error::{
     InvalidParameterValueZeroIndex, KrishivError, KrishivInvalidFormatString, UnableToAcquireMemory,
 };
@@ -721,6 +727,11 @@ fn supported(t: &DataType) -> bool {
                 | DataType::Float32
                 | DataType::Float64
                 | DataType::Decimal128(..)
+                | DataType::Date32
+                | DataType::Timestamp(TimeUnit::Microsecond, _)
+                | DataType::Time64(_)
+                | DataType::Interval(IntervalUnit::YearMonth)
+                | DataType::Duration(TimeUnit::Microsecond)
         )
 }
 
@@ -741,6 +752,27 @@ fn value_at(col: &ArrayRef, i: usize) -> Val {
             col.as_primitive::<arrow_array::types::Decimal128Type>()
                 .value(i),
             *s,
+        ),
+        DataType::Date32 => Val::Int(i64::from(col.as_primitive::<Date32Type>().value(i)), 32),
+        DataType::Interval(IntervalUnit::YearMonth) => Val::Int(
+            i64::from(col.as_primitive::<IntervalYearMonthType>().value(i)),
+            32,
+        ),
+        DataType::Timestamp(TimeUnit::Microsecond, _) => {
+            Val::Int(col.as_primitive::<TimestampMicrosecondType>().value(i), 64)
+        }
+        DataType::Duration(TimeUnit::Microsecond) => {
+            Val::Int(col.as_primitive::<DurationMicrosecondType>().value(i), 64)
+        }
+        // Spark holds a `TIME` as nanoseconds of the day.
+        DataType::Time64(TimeUnit::Nanosecond) => {
+            Val::Int(col.as_primitive::<Time64NanosecondType>().value(i), 64)
+        }
+        DataType::Time64(_) => Val::Int(
+            col.as_primitive::<Time64MicrosecondType>()
+                .value(i)
+                .saturating_mul(1_000),
+            64,
         ),
         _ => Val::Null,
     }
@@ -792,6 +824,11 @@ pub(super) fn bind(name: &str, args: &[BindArg], _opts: &BindOptions) -> FamilyR
 
 #[cfg(test)]
 mod tests {
+    use arrow_array::{
+        Date32Array, DurationMicrosecondArray, IntervalYearMonthArray, Time64MicrosecondArray,
+        Time64NanosecondArray, TimestampMicrosecondArray,
+    };
+
     use super::*;
 
     fn f(fmt: &str, args: &[Val]) -> String {
@@ -909,5 +946,33 @@ mod tests {
         // Many wide fields stay under the row cap.
         let wide = "%16777216s".repeat(20);
         assert!(format(&wide, &[s("x")]).is_err());
+    }
+
+    /// Spark hands the formatter the integer behind a date, timestamp, time or
+    /// interval (Spark 4.3.0 run).
+    #[test]
+    fn datetime_values_format_as_their_integers() {
+        let columns: [(ArrayRef, &str); 6] = [
+            (Arc::new(Date32Array::from(vec![18_262])), "18,262 18262"),
+            (Arc::new(TimestampMicrosecondArray::from(vec![-1])), "-1 -1"),
+            (Arc::new(IntervalYearMonthArray::from(vec![1])), "1 1"),
+            (
+                Arc::new(DurationMicrosecondArray::from(vec![1_000_000])),
+                "1,000,000 1000000",
+            ),
+            (
+                Arc::new(Time64NanosecondArray::from(vec![36_000_000_000_000])),
+                "36,000,000,000,000 36000000000000",
+            ),
+            (
+                Arc::new(Time64MicrosecondArray::from(vec![36_000_000_000])),
+                "36,000,000,000,000 36000000000000",
+            ),
+        ];
+        for (column, expected) in columns {
+            assert!(supported(column.data_type()));
+            let value = value_at(&column, 0);
+            assert_eq!(f("%,d %1$s", &[value]), expected);
+        }
     }
 }

@@ -28,6 +28,7 @@ use krishiv_types::{DataType, parse_data_type};
 use super::client::{UcColumn, UcTable, UnityClient};
 use super::config::UnityConfig;
 use super::error::{quoted, shortened};
+use crate::auth::delegated::RestCaller;
 use crate::location::{LocationPolicy, check_location};
 
 /// The longest `char(n)`/`varchar(n)` or column type string Krishiv parses.
@@ -61,11 +62,22 @@ pub struct UnityTable {
     pub table_type: Option<String>,
     /// The table's string-valued properties.
     pub properties: BTreeMap<String, String>,
+    /// The `table_id` `temporary-table-credentials` takes; `None` when UC gave none usable (no vended credential).
+    pub table_id: Option<String>,
+}
+
+/// What UC says a table is, for a declared catalog that also reads UC's Iceberg REST endpoint.
+#[cfg(feature = "unity-session")]
+pub(crate) enum UnityRouted {
+    /// A table read through this client (Delta, Parquet or CSV).
+    Table(Box<UnityTable>),
+    /// A `MANAGED` or `EXTERNAL` Iceberg table: its metadata and files come from the Iceberg REST endpoint.
+    Iceberg,
 }
 
 struct Inner {
     name: String,
-    client: UnityClient,
+    client: Arc<UnityClient>,
     policy: Arc<dyn LocationPolicy + Send + Sync>,
 }
 
@@ -100,7 +112,7 @@ impl UnityCatalog {
         Ok(Self {
             inner: Arc::new(Inner {
                 name,
-                client,
+                client: Arc::new(client),
                 policy,
             }),
         })
@@ -112,6 +124,12 @@ impl UnityCatalog {
     /// `KRISHIV_CATALOG_FAILURE` or `KRISHIV_CATALOG_LIMIT_EXCEEDED`.
     pub fn list_schemas(&self) -> Result<Vec<String>, KrishivError> {
         self.inner.client.list_schemas()
+    }
+
+    /// The client, for the calls a declared catalog makes per caller.
+    #[cfg(feature = "unity-session")]
+    pub(crate) fn client(&self) -> &Arc<UnityClient> {
+        &self.inner.client
     }
 
     /// The tables of `schema` (blocking).
@@ -128,25 +146,70 @@ impl UnityCatalog {
     /// `KRISHIV_CATALOG_FAILURE`, `KRISHIV_CATALOG_LIMIT_EXCEEDED`, `KRISHIV_CATALOG_LOCATION_REFUSED`,
     /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` for a format other than Delta, Parquet and CSV.
     pub fn load(&self, schema: &str, table: &str) -> Result<Option<UnityTable>, KrishivError> {
-        let Some(raw) = self.inner.client.get_table(schema, table)? else {
+        self.load_as(&RestCaller::server(), schema, table)
+    }
+
+    /// [`Self::load`] as `caller` sees the table (blocking).
+    ///
+    /// # Errors
+    /// As [`Self::load`]; `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`.
+    pub fn load_as(
+        &self,
+        caller: &RestCaller,
+        schema: &str,
+        table: &str,
+    ) -> Result<Option<UnityTable>, KrishivError> {
+        let Some(raw) = self.inner.client.get_table_as(caller, schema, table)? else {
             return Ok(None);
         };
-        let relation = format!(
+        self.checked(schema, table, raw).map(Some)
+    }
+
+    /// [`Self::load_as`], but an Iceberg table is named instead of refused (blocking).
+    ///
+    /// # Errors
+    /// As [`Self::load_as`].
+    #[cfg(feature = "unity-session")]
+    pub(crate) fn route_as(
+        &self,
+        caller: &RestCaller,
+        schema: &str,
+        table: &str,
+    ) -> Result<Option<UnityRouted>, KrishivError> {
+        let Some(raw) = self.inner.client.get_table_as(caller, schema, table)? else {
+            return Ok(None);
+        };
+        let iceberg = raw
+            .data_source_format
+            .as_deref()
+            .is_some_and(|f| f.eq_ignore_ascii_case("ICEBERG"));
+        if iceberg {
+            check_table_type(&self.relation(schema, table), raw.table_type.as_deref())?;
+            return Ok(Some(UnityRouted::Iceberg));
+        }
+        self.checked(schema, table, raw)
+            .map(|t| Some(UnityRouted::Table(Box::new(t))))
+    }
+
+    fn relation(&self, schema: &str, table: &str) -> String {
+        format!(
             "{}.{}.{}",
             quoted(&self.inner.name),
             quoted(schema),
             quoted(table)
-        );
+        )
+    }
+
+    fn checked(&self, schema: &str, table: &str, raw: UcTable) -> Result<UnityTable, KrishivError> {
         convert(
             &self.inner.name,
-            &relation,
+            &self.relation(schema, table),
             schema,
             table,
             raw,
             self.inner.policy.as_ref(),
             self.inner.client.limits().max_columns,
         )
-        .map(Some)
     }
 }
 
@@ -182,12 +245,7 @@ impl Catalog for UnityCatalog {
             }
             _ => return Box::pin(async { Ok(None) }),
         };
-        let relation = format!(
-            "{}.{}.{}",
-            quoted(&self.inner.name),
-            quoted(&schema),
-            quoted(&table)
-        );
+        let relation = self.relation(&schema, &table);
         Box::pin(async move {
             let name = catalog.inner.name.clone();
             match tokio::task::spawn_blocking(move || {
@@ -259,8 +317,8 @@ fn format_of(relation: &str, declared: Option<&str>) -> Result<UnityFormat, Kris
         "PARQUET" => Ok(UnityFormat::Parquet),
         "CSV" => Ok(UnityFormat::Csv),
         "ICEBERG" => Err(refused(
-            "reading a Unity Catalog Iceberg table (Unity Catalog serves Iceberg tables through its own Iceberg REST \
-             endpoint, which Krishiv does not read yet)"
+            "reading a Unity Catalog Iceberg table through the Unity Catalog client (a declared `unity` catalog reads it \
+             through Unity Catalog's Iceberg REST endpoint)"
                 .to_owned(),
         )),
         other => {
@@ -420,5 +478,6 @@ fn convert(
         partition_columns,
         table_type: raw.table_type,
         properties: raw.properties,
+        table_id: raw.table_id,
     })
 }

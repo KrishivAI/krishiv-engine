@@ -281,17 +281,55 @@ impl RestClient {
         config: RestConfig,
         policy: Arc<dyn LocationPolicy + Send + Sync>,
     ) -> Result<Self, KrishivError> {
-        let name = name.into();
+        Self::with_default_scope(name.into(), config, policy, super::config::DEFAULT_SCOPE)
+    }
+
+    /// The client of Unity Catalog's Iceberg REST endpoint (design `0.4-unity.md` §0.2): a grant that names no
+    /// scope asks for Unity's. A token exchange takes Unity Catalog's own form only when `own_exchange` (the server's
+    /// own control-plane route, `UnityConfig::own_exchange`); a declared `tokenEndpoint` keeps RFC 8693's form
+    /// (design §2 v3, review 58e797d8d F3).
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    #[cfg(feature = "unity-session")]
+    pub(crate) fn for_unity(
+        name: String,
+        config: RestConfig,
+        policy: Arc<dyn LocationPolicy + Send + Sync>,
+        own_exchange: bool,
+    ) -> Result<Self, KrishivError> {
+        let mut client =
+            Self::with_default_scope(name, config, policy, crate::unity::config::DEFAULT_SCOPE)?;
+        if own_exchange {
+            client
+                .tokens
+                .set_exchange_form(crate::auth::delegated::ExchangeForm::UnityControl);
+        }
+        Ok(client)
+    }
+
+    fn with_default_scope(
+        name: String,
+        config: RestConfig,
+        policy: Arc<dyn LocationPolicy + Send + Sync>,
+        default_scope: &str,
+    ) -> Result<Self, KrishivError> {
         config.validate()?;
         let start = || -> Result<(Transport, Tokens), RestError> {
             let http = Transport::start(
+                "krishiv-iceberg-rest",
                 &config.connector(),
                 config.allow_http,
                 config.limits.request_timeout,
                 config.limits.max_response_bytes,
             )?;
-            let mut tokens =
-                Tokens::new(&name, &config.auth, &config.uri, config.limits.max_depth)?;
+            let mut tokens = Tokens::new(
+                &name,
+                &config.auth,
+                &|| join(&config.uri, &["v1", "oauth", "tokens"]),
+                default_scope,
+                config.limits.max_depth,
+            )?;
             tokens.set_actor_timeout(config.limits.request_timeout);
             Ok((http, tokens))
         };
@@ -689,6 +727,7 @@ impl RestClient {
 
     /// [`load_table_as`](Self::load_table_as), sent with the catalog-supplied `table_token` of this table when given
     /// (design P3-T067 §4.1; a 401 or 419 for it falls back to the caller's token and sets `table_token` to `None`).
+    #[cfg(feature = "session")]
     pub(crate) fn load_table_for(
         &self,
         caller: &RestCaller,
@@ -839,7 +878,7 @@ impl RestClient {
             let bearer = self
                 .tokens
                 .token(caller, &self.http, deadline)
-                .map_err(|e| unsent(format!("no token: {}", e.detail())))?;
+                .map_err(|e| unsent(format!("no token: {}", RestError::from(e).detail())))?;
             let mut request = Request::get(url.clone());
             request.post = true;
             request.json = Some(body.to_vec());
@@ -848,17 +887,18 @@ impl RestClient {
             let response = match self.http.call_tracked(request, deadline) {
                 Ok(r) => r,
                 Err(f) => {
+                    let detail = RestError::from(f.error).detail();
                     tracing::warn!(
                         target: "krishiv::catalog",
                         catalog = self.name.as_str(),
                         table = what.as_str(),
                         sent = f.sent,
-                        detail = f.error.detail().as_str(),
+                        detail = detail.as_str(),
                         "an Iceberg REST commit request got no answer"
                     );
                     return Err(CommitFailure {
                         sent: f.sent,
-                        reason: f.error.detail(),
+                        reason: detail,
                     });
                 }
             };
