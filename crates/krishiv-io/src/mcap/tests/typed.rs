@@ -18,6 +18,21 @@ fn sample(env: &Env, name: &str) -> crate::io::FileRef {
     env.local(name)
 }
 
+/// `bytes`, an MCAP file, with its summary section cut: the data section,
+/// a DataEnd record, an empty footer and the magic. It is read linearly.
+fn without_summary(bytes: &[u8]) -> Vec<u8> {
+    let summary_start = {
+        let f = &bytes[bytes.len() - 37..];
+        usize::try_from(u64::from_le_bytes(f[9..17].try_into().unwrap())).unwrap()
+    };
+    let mut bare = bytes[..summary_start].to_vec();
+    bare.push(0x02);
+    bare.extend_from_slice(&20u64.to_le_bytes());
+    bare.extend_from_slice(&[0; 20]);
+    bare.extend_from_slice(build::MAGIC);
+    bare
+}
+
 /// The `message` column as JSON text, one string per row.
 fn messages(batch: &RecordBatch) -> Vec<Option<String>> {
     let col: &ArrayRef = batch.column_by_name("message").unwrap();
@@ -55,11 +70,19 @@ fn protobuf_messages_decode_into_a_struct() {
         .unwrap()
         .as_primitive::<arrow_array::types::Int64Type>();
     assert_eq!(log.value(59), T0 + 590_000_000);
-    // The same rows through a linear read (a time range keeps every chunk).
-    let o = env.options(&[("decode", "typed"), ("topics", "/pose"), ("startTime", "0")]);
-    let b = env.read(&file, &o).unwrap();
-    assert_eq!(b.num_rows(), 50);
-    assert_eq!(messages(&b)[7], m[7]);
+    // The same messages, every one of them, through a linear read of the
+    // file with its summary cut.
+    let bytes = std::fs::read(format!("{FIXTURES}/sample-protobuf.mcap")).unwrap();
+    let bare = env.put("bare-protobuf.mcap", without_summary(&bytes));
+    let o = env.options(&[("decode", "typed"), ("topics", "/pose")]);
+    let linear = messages(&env.read(&bare, &o).unwrap());
+    let pose: Vec<Option<String>> = (0..b.num_rows())
+        .filter(|i| topics.value(*i) == "/pose")
+        .map(|i| m[i].clone())
+        .collect();
+    assert_eq!(pose.len(), 50);
+    assert_eq!(linear, pose);
+    assert_eq!(linear[7], m[7]);
 }
 
 #[test]
@@ -165,18 +188,7 @@ fn typed_reads_need_one_schema_and_a_known_encoding() {
 fn a_typed_read_of_a_file_without_a_summary_lists_its_channels_first() {
     let env = Env::new();
     let bytes = std::fs::read(format!("{FIXTURES}/sample-json.mcap")).unwrap();
-    // Cut the summary: the data section, a DataEnd record, an empty footer
-    // and the magic.
-    let summary_start = {
-        let f = &bytes[bytes.len() - 37..];
-        usize::try_from(u64::from_le_bytes(f[9..17].try_into().unwrap())).unwrap()
-    };
-    let mut bare = bytes[..summary_start].to_vec();
-    bare.push(0x02);
-    bare.extend_from_slice(&20u64.to_le_bytes());
-    bare.extend_from_slice(&[0; 20]);
-    bare.extend_from_slice(build::MAGIC);
-    let file = env.put("bare.mcap", bare);
+    let file = env.put("bare.mcap", without_summary(&bytes));
     let o = env.options(&[("decode", "typed")]);
     let b = env.read(&file, &o).unwrap();
     assert_eq!(b.num_rows(), 40);
@@ -221,6 +233,82 @@ fn a_malformed_payload_fails_the_read() {
     // The same file read as envelopes is fine: payloads are not parsed.
     let b = env.read(&file, &env.options(&[])).unwrap();
     assert_eq!(b.num_rows(), 3);
+}
+
+/// A file of JSON messages, one per payload, on one channel whose JSON
+/// Schema is `schema`.
+fn json_file(payloads: &[&[u8]], schema: &'static [u8]) -> Vec<u8> {
+    let rows: Vec<build::Msg> = payloads
+        .iter()
+        .zip(0u32..)
+        .map(|(p, i)| build::Msg {
+            channel: 1,
+            sequence: i,
+            log_time: 10 + u64::from(i),
+            publish_time: 10 + u64::from(i),
+            data: p.to_vec(),
+        })
+        .collect();
+    let schemas: &[build::Sch] = &[(1, "A", "jsonschema", schema)];
+    let channels: &[build::Chan] = &[(1, 1, "/a", "json", &[])];
+    build::write(Layout::indexed("", 10), schemas, channels, &rows).bytes
+}
+
+#[test]
+fn text_after_a_json_document_fails_the_read() {
+    let env = Env::new();
+    let schema: &[u8] = br#"{"type":"object","properties":{"a":{"type":"integer"}}}"#;
+    let o = env.options(&[("decode", "typed")]);
+    // Whitespace after the document, and brackets or quotes inside its
+    // strings, are fine.
+    let good = json_file(
+        &[
+            b"{\"a\":1}\n",
+            br#" {"b":"}]'","a":2} "#,
+            br#"{'c':"\"}",'a':3}"#,
+        ],
+        schema,
+    );
+    let file = env.put("good.mcap", good);
+    assert_eq!(
+        messages(&env.read(&file, &o).unwrap()),
+        vec![
+            Some(r#"{"a":1}"#.to_owned()),
+            Some(r#"{"a":2}"#.to_owned()),
+            Some(r#"{"a":3}"#.to_owned()),
+        ]
+    );
+    for (n, tail) in [
+        &b"{\"a\":1} trailing"[..],
+        b"{\"a\":1}{\"a\":2}",
+        b"{\"a\":1}]",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bytes = json_file(&[br#"{"a":0}"#, tail], schema);
+        let file = env.put(&format!("tail-{n}.mcap"), bytes);
+        let e = env.read(&file, &o).unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+    }
+}
+
+#[test]
+fn a_message_field_named_corrupt_record_reads_its_value() {
+    let env = Env::new();
+    let bytes = json_file(
+        &[br#"{"_corrupt_record":"sensor","a":1}"#],
+        br#"{"type":"object","properties":{"a":{"type":"integer"}}}"#,
+    );
+    let file = env.put("corrupt-name.mcap", bytes);
+    let o = env.options(&[
+        ("decode", "typed"),
+        ("messageSchema", "_corrupt_record STRING, a BIGINT"),
+    ]);
+    assert_eq!(
+        messages(&env.read(&file, &o).unwrap()),
+        vec![Some(r#"{"_corrupt_record":"sensor","a":1}"#.to_owned())]
+    );
 }
 
 /// A protobuf field: its tag, then a varint value or length-delimited bytes.
@@ -289,6 +377,19 @@ fn a_protobuf_schema_may_name_a_nested_message() {
         messages(&b),
         vec![Some(r#"{"x":5}"#.to_owned()), Some(r#"{"x":6}"#.to_owned())]
     );
+    // A schema names its message by its full name: a short name matches
+    // nothing, nested or not.
+    for short in ["Inner", "Outer.Inner"] {
+        let schemas: &[build::Sch] = &[(1, short, "protobuf", set)];
+        let file = env.put(
+            &format!("{short}.mcap"),
+            build::write(Layout::indexed("zstd", 10), schemas, channels, &rows).bytes,
+        );
+        let e = env
+            .read(&file, &env.options(&[("decode", "typed")]))
+            .unwrap_err();
+        assert_eq!(e.error_class().name(), "PROTOBUF_MESSAGE_NOT_FOUND", "{e}");
+    }
 }
 
 #[test]

@@ -11,7 +11,9 @@ use arrow_array::{
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{ArrowError, DataType as ArrowType, Fields, TimeUnit};
-use krishiv_common::error::{KrishivError, MalformedProtobufMessage, ParseModeUnsupported};
+use krishiv_common::error::{
+    KrishivError, MalformedProtobufMessage, ParseModeUnsupported, ProtobufMessageNotFound,
+};
 use krishiv_types::DataType;
 
 use super::DescriptorSet;
@@ -95,21 +97,23 @@ impl Decoder {
         Self::of(set, &msg, options)
     }
 
-    /// A decoder of the message whose full name is `name`, nested messages
-    /// included (an MCAP schema names its message so), else of the top-level
-    /// message [`Self::new`] finds for `name`.
+    /// A decoder of the message whose full name is exactly `name`, nested
+    /// messages included (an MCAP schema names its message so). A short name
+    /// does not match: it could pick another message of that name.
     ///
     /// # Errors
-    /// As [`Self::new`].
+    /// `PROTOBUF_MESSAGE_NOT_FOUND` when no message has that full name, else as
+    /// [`Self::new`].
     pub(crate) fn for_full_name<'a>(
         set: &DescriptorSet,
         name: &str,
         options: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Result<Self, KrishivError> {
-        let msg = match set.message_by_full_name(name) {
-            Some(msg) => msg,
-            None => set.message(name)?,
-        };
+        let msg = set.message_by_full_name(name).ok_or_else(|| {
+            KrishivError::from(ProtobufMessageNotFound {
+                message_name: name.to_owned(),
+            })
+        })?;
         Self::of(set, &msg, options)
     }
 

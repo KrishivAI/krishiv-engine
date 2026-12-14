@@ -161,6 +161,12 @@ fn plan_units(meta: &McapMetadata, split: &ByteRange, req: &ScanRequest) -> Unit
 }
 
 /// The MCAP format (see the module docs).
+///
+/// Not yet run through `krishiv_testkit::file_format_conformance!`: the
+/// suite writes each file it reads, and this format has no writer. A
+/// read-only mode of the suite, which reads fixtures instead, is the
+/// follow-up listed in PR #1319; until then the conformance files of
+/// foxglove/mcap (`tests/conformance.rs`) stand in for it.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct McapFormat;
 

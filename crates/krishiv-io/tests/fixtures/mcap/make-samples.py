@@ -2,9 +2,12 @@
 """Writes the protobuf and JSON MCAP samples beside this script.
 
 Uses the MCAP project's own Python writer (`mcap` 1.2.2) and protobuf's own
-encoder (`protobuf` 5.29), so the samples do not come from the reader's code:
+encoder (`protobuf` 5.29.5), so the samples do not come from the reader's code.
+These exact versions, with `lz4` 4.4.5 and `zstandard` 0.26.0 for the chunk
+compression, write the committed samples byte for byte:
 
-    python -m venv venv && venv/bin/pip install mcap==1.2.2 'protobuf>=5,<6'
+    python -m venv venv && venv/bin/pip install mcap==1.2.2 protobuf==5.29.5 \
+        lz4==4.4.5 zstandard==0.26.0
     venv/bin/python make-samples.py
 """
 

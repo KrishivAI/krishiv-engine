@@ -7,7 +7,7 @@ use std::sync::Arc;
 use krishiv_common::error::ErrorClass;
 
 use super::build::{self, Layout, robot, robot_messages};
-use super::conformance::message_rows;
+use super::conformance::{Expected, bins, check, message_rows, strs};
 use super::{Env, rows};
 use crate::io::ByteRange;
 use crate::request::{CmpOp, ColumnPath, PushdownExpr, ScalarValue, ScanRequest};
@@ -218,7 +218,7 @@ fn predicates_prune_chunks_on_the_chunk_index() {
                 CmpOp::GtEq,
                 ScalarValue::Int64(1350),
             ),
-            1,
+            vec![3],
         ),
         (
             PushdownExpr::cmp(
@@ -226,11 +226,11 @@ fn predicates_prune_chunks_on_the_chunk_index() {
                 CmpOp::Lt,
                 ScalarValue::Int64(1000),
             ),
-            0,
+            vec![],
         ),
         (
             PushdownExpr::eq(ColumnPath::new("channel_id"), ScalarValue::Int32(3)),
-            2,
+            vec![2, 3],
         ),
         // Chunk 0 and 1 hold "/gps" and "/imu", 2 and 3 "/cam" and "/imu":
         // only a topic outside every chunk's range prunes.
@@ -239,25 +239,33 @@ fn predicates_prune_chunks_on_the_chunk_index() {
                 ColumnPath::new("topic"),
                 ScalarValue::Utf8("/gps".to_owned()),
             ),
-            4,
+            vec![0, 1, 2, 3],
         ),
         (
             PushdownExpr::eq(
                 ColumnPath::new("topic"),
                 ScalarValue::Utf8("/zed".to_owned()),
             ),
-            0,
+            vec![],
         ),
     ];
-    for (pred, units) in cases {
+    for (pred, kept) in cases {
         let mut req = ScanRequest::all(env.schema(&o));
         req.predicate = Some(pred.clone());
         let plan = env.units(&file, &req, &o);
+        let units: usize = kept.len();
         assert_eq!(plan.units.len(), units, "{pred:?}");
         assert_eq!(plan.pruned_by_statistics, 4 - units, "{pred:?}");
-        // Pruning keeps every row the predicate can match.
-        let got = rows(&env.scan(&file, &req, &o).unwrap());
-        assert_eq!(got, units * 10, "{pred:?}");
+        // Pruning keeps whole chunks: exactly the rows of the kept ones, so
+        // every row the predicate can match (chunk `c` holds sequences
+        // `10c..10c + 10`).
+        let got: Vec<Row> = env
+            .scan(&file, &req, &o)
+            .unwrap()
+            .iter()
+            .flat_map(message_rows)
+            .collect();
+        assert_eq!(got, want(|m| kept.contains(&(m.sequence / 10))), "{pred:?}");
     }
 }
 
@@ -311,7 +319,16 @@ fn projections_read_only_the_named_columns() {
         .map(|f| f.name().clone())
         .collect();
     assert_eq!(names, ["payload", "topic"]);
-    assert_eq!(rows(&batches), 40);
+    // `bins` fails on a NULL payload; a NULL topic reads as `None`.
+    let got: Vec<(Vec<u8>, Option<String>)> = batches
+        .iter()
+        .flat_map(|b| bins(b, "payload").into_iter().zip(strs(b, "topic")))
+        .collect();
+    let expected: Vec<(Vec<u8>, Option<String>)> = want(|_| true)
+        .into_iter()
+        .map(|r| (r.6, Some(r.0)))
+        .collect();
+    assert_eq!(got, expected);
 }
 
 #[test]
@@ -328,22 +345,124 @@ fn the_side_tables_read_from_the_summary_or_the_data_section() {
         },
     );
     let file = env.put("side.mcap", w.bytes);
-    let c = env
-        .read(&file, &env.options(&[("table", "channels")]))
-        .unwrap();
-    assert_eq!(c.num_rows(), 3);
-    let s = env
-        .read(&file, &env.options(&[("table", "schemas")]))
-        .unwrap();
-    assert_eq!(s.num_rows(), 2);
-    let a = env
-        .read(&file, &env.options(&[("table", "attachments")]))
-        .unwrap();
-    assert_eq!(a.num_rows(), 1);
-    let m = env
-        .read(&file, &env.options(&[("table", "metadata")]))
-        .unwrap();
-    assert_eq!(m.num_rows(), 1);
+    // Every table holds exactly what was written, each value in its place.
+    let e = Expected {
+        channels: build::ROBOT_CHANNELS
+            .iter()
+            .map(|(id, schema, topic, encoding, meta)| {
+                let mut meta: Vec<(String, String)> = meta
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect();
+                meta.sort();
+                (
+                    i32::from(*id),
+                    (
+                        (*topic).to_owned(),
+                        (*encoding).to_owned(),
+                        i32::from(*schema),
+                        meta,
+                    ),
+                )
+            })
+            .collect(),
+        schemas: build::ROBOT_SCHEMAS
+            .iter()
+            .map(|(id, name, encoding, data)| {
+                (
+                    i32::from(*id),
+                    ((*name).to_owned(), (*encoding).to_owned(), data.to_vec()),
+                )
+            })
+            .collect(),
+        messages: want(|_| true),
+        attachments: vec![(
+            "calib.yaml".to_owned(),
+            "text/yaml".to_owned(),
+            5,
+            6,
+            b"k: v".to_vec(),
+        )],
+        metadata: vec![(
+            "robot".to_owned(),
+            vec![
+                ("name".to_owned(), "rover".to_owned()),
+                ("site".to_owned(), "lab".to_owned()),
+            ],
+        )],
+    };
+    check(&env, "side.mcap", &file, &e);
+}
+
+/// The robot file with two attachments and two metadata records in its
+/// data section, and summary indexes for them: the attachment indexes point
+/// at records `att` (0 or 1) and the metadata indexes at records `md`.
+fn indexed_side(att: [usize; 2], md: [usize; 2]) -> Vec<u8> {
+    use std::cell::RefCell;
+    let at: RefCell<Vec<(u64, u64)>> = RefCell::new(Vec::new());
+    let w = build::write_side(
+        Layout::indexed("", 10),
+        build::ROBOT_SCHEMAS,
+        build::ROBOT_CHANNELS,
+        &robot_messages(),
+        |out| {
+            let mut at = at.borrow_mut();
+            for name in ["a.txt", "b.txt"] {
+                let start = out.len();
+                build::attachment_record(out, name, "text/plain", 5, b"same");
+                at.push((start as u64, (out.len() - start) as u64));
+            }
+            for name in ["one", "two"] {
+                let start = out.len();
+                build::metadata_record(out, name, &[("k", name)]);
+                at.push((start as u64, (out.len() - start) as u64));
+            }
+        },
+        (2, 2),
+        |out| {
+            let at = at.borrow();
+            for (i, name) in att.iter().zip(["a.txt", "b.txt"]) {
+                build::attachment_index(out, at[*i], name, 4);
+            }
+            for (i, name) in md.iter().zip(["one", "two"]) {
+                build::metadata_index(out, at[2 + *i], name);
+            }
+        },
+    );
+    w.bytes
+}
+
+#[test]
+fn side_tables_read_through_their_summary_indexes_refuse_repeated_records() {
+    let env = Env::new();
+    let names = |file: &crate::io::FileRef, table: &str| {
+        let b = env.read(file, &env.options(&[("table", table)])).unwrap();
+        strs(&b, "name")
+    };
+    let file = env.put("side-ok.mcap", indexed_side([0, 1], [0, 1]));
+    assert_eq!(
+        names(&file, "attachments"),
+        [Some("a.txt".to_owned()), Some("b.txt".to_owned())]
+    );
+    assert_eq!(
+        names(&file, "metadata"),
+        [Some("one".to_owned()), Some("two".to_owned())]
+    );
+    // Two indexes for one record: the other record would be lost without
+    // an error, so the summary is refused.
+    for (n, (att, md)) in [([0, 0], [0, 1]), ([0, 1], [1, 1])].into_iter().enumerate() {
+        let file = env.put(&format!("side-repeat-{n}.mcap"), indexed_side(att, md));
+        for table in ["attachments", "metadata", "messages"] {
+            let e = env
+                .read(&file, &env.options(&[("table", table)]))
+                .unwrap_err();
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::FailedReadFileCannotReadFileFooter,
+                "{table}: {e}"
+            );
+        }
+    }
 }
 
 #[test]

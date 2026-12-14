@@ -179,15 +179,81 @@ impl Typed {
             }
             Self::Json { target, .. } => {
                 let text = utf8(payloads)?;
+                for (i, doc) in text.iter().enumerate() {
+                    if doc.is_some_and(|d| !one_document(d)) {
+                        return Err(FormatError::Corrupt(format!(
+                            "a JSON message payload with text after its document (row {i} of a batch)"
+                        )));
+                    }
+                }
                 let zone: ZoneRef = resolve_zone(zone).map_err(FormatError::Other)?;
                 let opts = JsonOptions {
                     mode: ParseMode::FailFast,
+                    // The kernel keeps a column of this name for the text of
+                    // a malformed record; a malformed message fails the read
+                    // instead, so name one the message does not have, and a
+                    // field called `_corrupt_record` reads its value.
+                    corrupt_column: Some(unused_field_name(target)),
                     ..JsonOptions::new()
                 };
                 read_json(&text, target, &opts, &zone, 0).map_err(FormatError::Failed)
             }
         }
     }
+}
+
+/// A top-level field name of `target` (a struct) does not have:
+/// `_corrupt_record`, with underscores added until it is free.
+fn unused_field_name(target: &ArrowType) -> String {
+    let mut name = "_corrupt_record".to_owned();
+    if let ArrowType::Struct(fields) = target {
+        while fields.iter().any(|f| *f.name() == name) {
+            name.push('_');
+        }
+    }
+    name
+}
+
+/// Whether `doc` holds at most one object and only JSON whitespace after
+/// it. The kernel reads the first value and ignores the rest; any other
+/// first token, or a malformed object, is left for it to refuse. Strings in
+/// double or single quotes (the kernel reads both) may hold brackets.
+fn one_document(doc: &str) -> bool {
+    const WS: &[char] = &[' ', '\t', '\n', '\r'];
+    let rest = doc.trim_start_matches(WS);
+    if !rest.starts_with('{') {
+        return true;
+    }
+    let mut depth = 0_usize;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    for (i, b) in rest.bytes().enumerate() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            }
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return rest
+                        .get(i + 1..)
+                        .is_none_or(|tail| tail.trim_start_matches(WS).is_empty());
+                }
+            }
+            _ => {}
+        }
+    }
+    // An object that never closes: malformed, which the kernel refuses.
+    true
 }
 
 /// The payloads as text, or a corrupt-data error naming the first that is
@@ -304,6 +370,46 @@ pub(crate) fn message_column(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_document_allows_only_whitespace_after_the_object() {
+        for ok in [
+            "",
+            "  ",
+            "{}",
+            " {\"a\":1}\r\n\t ",
+            r#"{"s":"}]{"}"#,
+            r#"{'s':"'}"}"#,
+            r#"{"s":"\"}"}"#,
+            r#"{"l":[{"m":[]}]}"#,
+            // Left for the kernel to refuse.
+            "[1] 2",
+            "{\"a\":",
+        ] {
+            assert!(one_document(ok), "{ok:?}");
+        }
+        for bad in ["{} x", "{}{}", "{}]", "{} \u{a0}", r#"{"s":"\\"} x"#] {
+            assert!(!one_document(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_corrupt_record_column_takes_a_name_the_message_lacks() {
+        use arrow_schema::{Field, Fields};
+        let s = |names: &[&str]| {
+            ArrowType::Struct(Fields::from(
+                names
+                    .iter()
+                    .map(|n| Field::new(*n, ArrowType::Utf8, true))
+                    .collect::<Vec<_>>(),
+            ))
+        };
+        assert_eq!(unused_field_name(&s(&["a"])), "_corrupt_record");
+        assert_eq!(
+            unused_field_name(&s(&["_corrupt_record", "_corrupt_record_"])),
+            "_corrupt_record__"
+        );
+    }
 
     #[test]
     fn json_schemas_map_to_spark_types() {

@@ -34,23 +34,23 @@ const FILES: &[&str] = &[
     "TenMessages-ch-mx-rch-rsh-st-sum",
 ];
 
-type Map = Vec<(String, String)>;
+pub(super) type Map = Vec<(String, String)>;
 
 /// A message row: topic, channel, sequence, log time, publish time, schema
 /// name, payload.
-type MessageRow = (String, i32, i64, i64, i64, Option<String>, Vec<u8>);
+pub(super) type MessageRow = (String, i32, i64, i64, i64, Option<String>, Vec<u8>);
 
 /// What the JSON beside a file lists.
 #[derive(Debug, Default)]
-struct Expected {
+pub(super) struct Expected {
     /// id -> (topic, message encoding, schema id, metadata)
-    channels: BTreeMap<i32, (String, String, i32, Map)>,
+    pub(super) channels: BTreeMap<i32, (String, String, i32, Map)>,
     /// id -> (name, encoding, data)
-    schemas: BTreeMap<i32, (String, String, Vec<u8>)>,
-    messages: Vec<MessageRow>,
+    pub(super) schemas: BTreeMap<i32, (String, String, Vec<u8>)>,
+    pub(super) messages: Vec<MessageRow>,
     /// (name, media type, log time, create time, data)
-    attachments: Vec<(String, String, i64, i64, Vec<u8>)>,
-    metadata: Vec<(String, Map)>,
+    pub(super) attachments: Vec<(String, String, i64, i64, Vec<u8>)>,
+    pub(super) metadata: Vec<(String, Map)>,
 }
 
 fn field<'a>(fields: &'a [Value], name: &str) -> &'a Value {
@@ -158,7 +158,7 @@ fn expected_at(path: &str) -> Expected {
     e
 }
 
-fn strs(b: &RecordBatch, col: &str) -> Vec<Option<String>> {
+pub(super) fn strs(b: &RecordBatch, col: &str) -> Vec<Option<String>> {
     let a = b.column_by_name(col).unwrap().as_string::<i32>();
     (0..a.len())
         .map(|i| a.is_valid(i).then(|| a.value(i).to_owned()))
@@ -183,7 +183,7 @@ fn i64s(b: &RecordBatch, col: &str) -> Vec<i64> {
     valid(col, a.iter().collect())
 }
 
-fn bins(b: &RecordBatch, col: &str) -> Vec<Vec<u8>> {
+pub(super) fn bins(b: &RecordBatch, col: &str) -> Vec<Vec<u8>> {
     let a = b.column_by_name(col).unwrap().as_binary::<i32>();
     valid(col, a.iter().map(|v| v.map(<[u8]>::to_vec)).collect())
 }
@@ -253,7 +253,7 @@ fn every_table_of_every_conformance_file_matches_its_records() {
 
 /// Every table of `file` holds exactly what `e` lists, and a topic filter
 /// returns exactly that topic's messages.
-fn check(env: &Env, name: &str, file: &crate::io::FileRef, e: &Expected) {
+pub(super) fn check(env: &Env, name: &str, file: &crate::io::FileRef, e: &Expected) {
     let file = file.clone();
     let table = |t: &str| {
         env.read(&file, &env.options(&[("table", t)]))

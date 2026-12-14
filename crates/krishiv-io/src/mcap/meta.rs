@@ -729,6 +729,13 @@ pub(crate) async fn read_meta(
             "an attachment index past the end of the file",
         ));
     }
+    if let Some(a) = &attachments
+        && overlap(a.iter().map(|i| (i.offset, i.length)))
+    {
+        return Err(corrupt_footer(
+            "attachment indexes that repeat or overlap a record",
+        ));
+    }
     let metadata = summary.as_ref().and_then(|s| {
         stats
             .filter(|st| st.metadata_count as usize == s.metadata_indexes.len())
@@ -739,6 +746,13 @@ pub(crate) async fn read_meta(
             .any(|i| within(i.offset, i.length, file.size).is_none())
     {
         return Err(corrupt_footer("a metadata index past the end of the file"));
+    }
+    if let Some(m) = &metadata
+        && overlap(m.iter().map(|i| (i.offset, i.length)))
+    {
+        return Err(corrupt_footer(
+            "metadata indexes that repeat or overlap a record",
+        ));
     }
     let count = count_of(opts, stats, &catalog, catalog_complete, &chunks);
     let typed = match opts.decode {
@@ -816,6 +830,16 @@ async fn scan_catalog(io: &IoContext, file: &FileRef, opts: &McapOptions) -> For
     }
     d.scanned()
         .ok_or_else(|| corrupt_footer("an MCAP file whose channels could not be listed"))
+}
+
+/// Whether any two of the records at `(offset, length)` share a byte: two
+/// index entries for one record, or for records that cannot both be there.
+/// The ranges are within the file (checked before), so they do not overflow.
+fn overlap(ranges: impl Iterator<Item = (u64, u64)>) -> bool {
+    let mut r: Vec<(u64, u64)> = ranges.collect();
+    r.sort_unstable();
+    r.windows(2)
+        .any(|w| w[0].0 == w[1].0 || w[0].0.saturating_add(w[0].1) > w[1].0)
 }
 
 /// The messages a read returns, from the statistics, when they say.

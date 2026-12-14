@@ -503,17 +503,16 @@ pub(crate) fn inflate(
     src: &[u8],
     size: usize,
 ) -> mcap::McapResult<Vec<u8>> {
-    match codec {
-        "zstd" => codecs.0.inflate_all(src, size),
-        "lz4" => {
-            let result = codecs.1.inflate_all(src, size);
-            let reset = codecs.1.reset();
-            let out = result?;
-            reset?;
-            Ok(out)
-        }
-        other => Err(McapError::UnsupportedCompression(other.to_owned())),
-    }
+    // Reset after every chunk, failed ones too, so no decoder state or
+    // scratch memory outlives the reservation that covered this chunk.
+    let (result, reset) = match codec {
+        "zstd" => (codecs.0.inflate_all(src, size), codecs.0.reset()),
+        "lz4" => (codecs.1.inflate_all(src, size), codecs.1.reset()),
+        other => return Err(McapError::UnsupportedCompression(other.to_owned())),
+    };
+    let out = result?;
+    reset?;
+    Ok(out)
 }
 
 /// The CRC-32 (IEEE, as zlib computes it) of `data`: what an MCAP chunk
@@ -575,18 +574,23 @@ pub(crate) mod tests {
     }
 
     /// Decodes `src` fed `step` bytes at a time into a `dst` of `out` bytes.
+    /// A call that takes and gives nothing gets a larger piece next, and
+    /// fails the test once the piece already reaches the end of `src`.
     fn run(d: &mut dyn Decompressor, src: &[u8], total: usize, step: usize, out: usize) -> Vec<u8> {
         let mut result = Vec::new();
         let mut pos = 0;
+        let mut extra = 0;
         let mut buf = vec![0; out];
         while result.len() < total {
-            let end = (pos + step.max(d.next_read_size())).min(src.len());
+            let end = (pos + step.max(d.next_read_size()) + extra).min(src.len());
             let room = out.min(total - result.len());
             let r = d.decompress(&src[pos..end], &mut buf[..room]).unwrap();
-            assert!(
-                r.consumed > 0 || r.wrote > 0 || end < src.len(),
-                "no progress"
-            );
+            if r.consumed == 0 && r.wrote == 0 {
+                assert!(end < src.len(), "no progress with the rest of the data");
+                extra = (extra * 2).max(1);
+            } else {
+                extra = 0;
+            }
             pos += r.consumed;
             result.extend_from_slice(&buf[..r.wrote]);
         }

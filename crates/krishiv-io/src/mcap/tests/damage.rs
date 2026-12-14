@@ -364,6 +364,93 @@ fn the_chunk_limit_option_and_the_memory_pool_bound_a_chunk() {
 }
 
 #[test]
+fn the_indexed_readers_message_index_is_reserved() {
+    let env = Env::new();
+    // One uncompressed chunk of 30,000 empty messages: about 0.9 MiB of
+    // records, which the indexed reader indexes at 24 bytes a message.
+    let msgs: Vec<_> = (0..30_000u32)
+        .map(|i| super::build::Msg {
+            channel: 1,
+            sequence: i,
+            log_time: 1_000 + u64::from(i),
+            publish_time: 1_000 + u64::from(i),
+            data: Vec::new(),
+        })
+        .collect();
+    for message_index in [true, false] {
+        let layout = Layout {
+            message_index,
+            ..Layout::indexed("", 30_000)
+        };
+        let w = super::build::write(
+            layout,
+            super::build::ROBOT_SCHEMAS,
+            super::build::ROBOT_CHANNELS,
+            &msgs,
+        );
+        let file = env.put(&format!("tiny-{message_index}.mcap"), w.bytes);
+        let o = env.options(&[]);
+        let req = ScanRequest::all(env.schema(&o));
+        let scan =
+            |limit: usize| env.scan_in(&file, &req, &o, ByteRange::whole(file.size), Some(limit));
+        // The chunk, its fetch and the rows fit in about 2.1 MiB; with the
+        // index (twice 30,000 entries of 24 bytes) they need about 3.6 MiB.
+        let e = scan(3 << 20).expect_err("the index is reserved");
+        assert!(out_of_memory(&e), "{message_index}: {e}");
+        assert_eq!(rows(&scan(4 << 20).unwrap()), 30_000, "{message_index}");
+    }
+}
+
+#[test]
+fn the_chunk_limit_holds_the_compressed_records_of_a_linear_read() {
+    let env = Env::new();
+    // Three messages that do not compress: the LZ4 frame is larger than
+    // the records it holds.
+    let mut records = Vec::new();
+    let mut x: u32 = 0x9E37_79B9;
+    for m in &super::build::robot_messages()[..3] {
+        let mut m = m.clone();
+        m.data = (0..2000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                x.to_le_bytes()[0]
+            })
+            .collect();
+        super::build::message_record(&mut records, &m);
+    }
+    let compressed = super::build::compress("lz4", &records).len();
+    assert!(compressed > records.len());
+    let file = env.put(
+        "incompressible.mcap",
+        super::build::bare_with_chunk("lz4", &records),
+    );
+    // A limit the records meet but their compressed field does not.
+    let limit = records.len().to_string();
+    let e = env
+        .read(
+            &file,
+            &env.options(&[("krishiv.mcap.maxChunkBytes", &limit)]),
+        )
+        .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCompressedChunkTooLarge,
+        "{e}"
+    );
+    // A limit the compressed field meets exactly reads.
+    let limit = compressed.to_string();
+    let b = env
+        .read(
+            &file,
+            &env.options(&[("krishiv.mcap.maxChunkBytes", &limit)]),
+        )
+        .unwrap();
+    assert_eq!(b.num_rows(), 3);
+}
+
+#[test]
 fn a_chunk_whose_crc_does_not_match_fails_the_read() {
     let env = Env::new();
     for codec in ["", "zstd", "lz4"] {

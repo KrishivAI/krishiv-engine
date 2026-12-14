@@ -15,7 +15,8 @@ the files there are Git LFS objects, so fetch them first.
 
 `sample-protobuf.mcap` (protobuf `krishiv.sample.Pose` messages on `/pose` and `/pose_backup`, and JSON messages on
 `/diag`) and `sample-json.mcap` (JSON messages with a JSON Schema on `/status`) are written for this repository by
-`make-samples.py` beside them, with the MCAP project's Python writer (`mcap` 1.2.2, MIT) and `protobuf` 5.29. The script
+`make-samples.py` beside them, with the MCAP project's Python writer (`mcap` 1.2.2, MIT), `protobuf` 5.29.5, `lz4` 4.4.5 and
+`zstandard` 0.26.0, the exact versions that reproduce them byte for byte. The script
 says what each message holds; `crates/krishiv-io/src/mcap/tests/typed.rs` reads them.
 
 ## LZ4 linked blocks

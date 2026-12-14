@@ -511,6 +511,9 @@ pub(crate) struct McapDecoder {
     /// indexed reader's chunk slot ([`grown`]), or the linear reader's input
     /// buffer ([`linear_buffer`]).
     retained: usize,
+    /// An upper bound on the capacity, in bytes, of the indexed reader's
+    /// per-message index ([`index_bytes`]), which it keeps between chunks.
+    index_cap: usize,
     metrics: ScanUnitMetrics,
     /// The time zone typed JSON messages read in.
     zone: String,
@@ -651,6 +654,7 @@ impl McapDecoder {
             asked: None,
             granted: None,
             retained: 0,
+            index_cap: 0,
             metrics: ScanUnitMetrics {
                 units: units.units.len() as u64,
                 ..ScanUnitMetrics::default()
@@ -865,14 +869,25 @@ impl McapDecoder {
                     let data_length = unit.data.end - unit.data.start;
                     let header = usize::try_from(unit.data.start - unit.bytes.start)
                         .map_err(|_| corrupt("a chunk header too large"))?;
-                    // An inflated copy is made before the reader takes its own.
+                    // The messages the reader will index: as the chunk's
+                    // message indexes count them, else as many as fit.
+                    let most_messages = unit
+                        .rows
+                        .and_then(|r| usize::try_from(r).ok())
+                        .unwrap_or_else(|| {
+                            usize::try_from(size).unwrap_or(usize::MAX) / MIN_MESSAGE_RECORD
+                        });
+                    let index = index_bytes(self.index_cap, most_messages);
+                    // An inflated copy is made before the reader takes its
+                    // own, and the reader indexes the chunk's messages.
                     let extra = if codec.is_empty() {
                         0
                     } else {
                         usize::try_from(size)
                             .unwrap_or(usize::MAX)
                             .saturating_add(scratch_bytes(&codec, unit.index.compressed_size))
-                    };
+                    }
+                    .saturating_add(index);
                     if !self.holds(&range) {
                         return Ok(Step::NeedData(vec![range]));
                     }
@@ -913,16 +928,22 @@ impl McapDecoder {
                     if crc != 0 && crc32(&plain) != crc {
                         return Err(corrupt("a chunk whose CRC does not match its data"));
                     }
-                    check_records(&plain).map_err(corrupt)?;
+                    let (_, messages) = check_records(&plain).map_err(corrupt)?;
+                    if messages > most_messages {
+                        return Err(corrupt(
+                            "a chunk with more messages than its message indexes list",
+                        ));
+                    }
                     reader
                         .insert_chunk_record_data(offset, &plain)
                         .map_err(|e| read_error(e, self.meta.opts.max_chunk))?;
                     *next += 1;
                     // The inflated copy and the fetched bytes are dropped
                     // here; the reader keeps its slot, grown to hold this
-                    // chunk.
+                    // chunk, and its message index.
                     self.retained = grown(self.retained, plain.len());
-                    self.chunk_bytes = self.retained;
+                    self.index_cap = index;
+                    self.chunk_bytes = self.retained.saturating_add(self.index_cap);
                 }
             }
         }
@@ -1063,6 +1084,21 @@ impl McapDecoder {
                                         };
                                         let head =
                                             chunk_head(&b[record.clone()]).map_err(corrupt)?;
+                                        // The records field itself, compressed
+                                        // or not, is held to the limit, as the
+                                        // indexed path holds `compressed_size`;
+                                        // the record's own fields are allowed
+                                        // on top only for the fetch above.
+                                        if head.records.len() > max {
+                                            return Err(FormatError::ChunkTooLarge {
+                                                codec: if codec.is_empty() {
+                                                    "MCAP".to_owned()
+                                                } else {
+                                                    format!("MCAP {codec}")
+                                                },
+                                                limit: max,
+                                            });
+                                        }
                                         if codec.is_empty() {
                                             // The reader trusts the size and
                                             // only checks the CRC once it has
@@ -1077,7 +1113,7 @@ impl McapDecoder {
                                                     "a chunk whose CRC does not match its data",
                                                 ));
                                             }
-                                            let most =
+                                            let (most, _) =
                                                 check_records(head.records).map_err(corrupt)?;
                                             lin.plain_checked = Some(at);
                                             // The reader's buffer grows with
@@ -1108,7 +1144,8 @@ impl McapDecoder {
                                                     "a chunk whose CRC does not match its data",
                                                 ));
                                             }
-                                            let most = check_records(&records).map_err(corrupt)?;
+                                            let (most, _) =
+                                                check_records(&records).map_err(corrupt)?;
                                             let end = start + record.end as u64;
                                             let inflated = Inflated {
                                                 end,
@@ -1455,9 +1492,10 @@ fn chunk_head(record: &[u8]) -> Result<ChunkHead<'_>, String> {
 /// it ([`check::record`], which also refuses the reserved opcode `0x00`):
 /// the mcap crate trusts their lengths, and its indexed reader skips
 /// records that are not messages unread.
-fn check_records(records: &[u8]) -> Result<usize, String> {
+fn check_records(records: &[u8]) -> Result<(usize, usize), String> {
     let mut pos = 0usize;
     let mut most = 0;
+    let mut messages = 0;
     while pos < records.len() {
         let head = records
             .get(pos..pos + 9)
@@ -1470,10 +1508,36 @@ fn check_records(records: &[u8]) -> Result<usize, String> {
             .filter(|e| *e <= records.len())
             .ok_or("a record past the end of its chunk")?;
         check::record(head[0], &records[pos + 9..end])?;
+        if head[0] == 0x05 {
+            messages += 1;
+        }
         most = most.max(end - pos);
         pos = end;
     }
-    Ok(most)
+    Ok((most, messages))
+}
+
+/// The shortest message record: opcode, length, and a header of channel,
+/// sequence, log and publish time with an empty payload.
+const MIN_MESSAGE_RECORD: usize = 1 + 8 + 2 + 4 + 8 + 8;
+
+/// One entry of the indexed reader's per-message index: a chunk slot, a
+/// log time and an offset (mcap 0.26 `MessageIndex`).
+const INDEX_ENTRY: usize = 2 * std::mem::size_of::<usize>() + 8;
+
+/// An upper bound on the capacity, in bytes, of the indexed reader's
+/// per-message index of capacity `cap` once it holds `messages` entries.
+/// It is cleared before each chunk (the reader reads in file order, so the
+/// last chunk's entries were all read), keeps its capacity, and grows by
+/// pushes, which at most double what they need; it is not sorted in file
+/// order.
+fn index_bytes(cap: usize, messages: usize) -> usize {
+    let need = messages.saturating_mul(INDEX_ENTRY);
+    if need <= cap {
+        cap
+    } else {
+        need.saturating_mul(2).max(4 * INDEX_ENTRY)
+    }
 }
 
 /// The capacity a cleared `Vec` of capacity `cap` has once `need` bytes are

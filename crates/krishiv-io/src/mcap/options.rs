@@ -85,7 +85,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
             default: OptionDefault::Int(DEFAULT_MAX_CHUNK),
             conf_fallback: None,
             metadata_key: true,
-            doc: "The most bytes one chunk (uncompressed) or record may hold; a larger one fails with KRISHIV_COMPRESSED_CHUNK_TOO_LARGE before anything is allocated.",
+            doc: "The most bytes one chunk (its records, compressed and uncompressed) or record may hold; a larger one fails with KRISHIV_COMPRESSED_CHUNK_TOO_LARGE before it is inflated.",
         },
     ]
 });

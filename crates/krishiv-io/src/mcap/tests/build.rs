@@ -141,6 +141,26 @@ pub(super) fn attachment_record(out: &mut Vec<u8>, name: &str, media: &str, t: u
     record(out, 0x09, &b);
 }
 
+/// An attachment index: the record at `at` (offset, length) named `name`.
+pub(super) fn attachment_index(out: &mut Vec<u8>, at: (u64, u64), name: &str, data_len: u64) {
+    let mut b = at.0.to_le_bytes().to_vec();
+    b.extend_from_slice(&at.1.to_le_bytes());
+    b.extend_from_slice(&5u64.to_le_bytes());
+    b.extend_from_slice(&6u64.to_le_bytes());
+    b.extend_from_slice(&data_len.to_le_bytes());
+    s(&mut b, name);
+    s(&mut b, "text/plain");
+    record(out, 0x0A, &b);
+}
+
+/// A metadata index: the record at `at` (offset, length) named `name`.
+pub(super) fn metadata_index(out: &mut Vec<u8>, at: (u64, u64), name: &str) {
+    let mut b = at.0.to_le_bytes().to_vec();
+    b.extend_from_slice(&at.1.to_le_bytes());
+    s(&mut b, name);
+    record(out, 0x0D, &b);
+}
+
 /// A metadata record.
 pub(super) fn metadata_record(out: &mut Vec<u8>, name: &str, kv: &[(&str, &str)]) {
     let mut b = Vec::new();
@@ -165,7 +185,7 @@ pub(super) fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
-fn compress(codec: &str, data: &[u8]) -> Vec<u8> {
+pub(super) fn compress(codec: &str, data: &[u8]) -> Vec<u8> {
     match codec {
         "" => data.to_vec(),
         "zstd" => zstd::bulk::compress(data, 3).unwrap(),
@@ -225,6 +245,21 @@ pub(super) fn write_with(
     channels: &[Chan],
     messages: &[Msg],
     extra: impl FnOnce(&mut Vec<u8>),
+) -> Written {
+    write_side(layout, schemas, channels, messages, extra, (0, 0), |_| {})
+}
+
+/// [`write_with`], with `side` records (attachment and metadata indexes)
+/// appended to the summary after the chunk indexes, and the statistics
+/// counting `counts` (attachments, metadata).
+pub(super) fn write_side(
+    layout: Layout,
+    schemas: &[Sch],
+    channels: &[Chan],
+    messages: &[Msg],
+    extra: impl FnOnce(&mut Vec<u8>),
+    counts: (u32, u32),
+    side: impl FnOnce(&mut Vec<u8>),
 ) -> Written {
     let mut w = Written::default();
     let out = &mut w.bytes;
@@ -322,8 +357,8 @@ pub(super) fn write_with(
         let mut st = (messages.len() as u64).to_le_bytes().to_vec();
         st.extend_from_slice(&u16::try_from(schemas.len()).unwrap().to_le_bytes());
         st.extend_from_slice(&u32::try_from(channels.len()).unwrap().to_le_bytes());
-        st.extend_from_slice(&0u32.to_le_bytes());
-        st.extend_from_slice(&0u32.to_le_bytes());
+        st.extend_from_slice(&counts.0.to_le_bytes());
+        st.extend_from_slice(&counts.1.to_le_bytes());
         st.extend_from_slice(&u32::try_from(indexes.len()).unwrap().to_le_bytes());
         st.extend_from_slice(
             &messages
@@ -360,6 +395,7 @@ pub(super) fn write_with(
                 record(out, 0x08, ci);
             }
         }
+        side(out);
     }
     let mut footer = summary_start.to_le_bytes().to_vec();
     footer.extend_from_slice(&0u64.to_le_bytes());

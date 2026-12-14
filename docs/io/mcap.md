@@ -62,7 +62,7 @@ With `decode` set to `typed`, the `payload` column is replaced by `message`, a s
 - A protobuf schema may name a nested message by its full name, such as `pkg.Outer.Inner`.
 
 Every selected channel must share one schema, so a file that mixes message types is read one type at a time, with
-`topics`. A malformed message fails the read (`FAILFAST`); read it with `decode` left at `envelope` to see the bytes.
+`topics`. A malformed message, or one with text after its JSON document, fails the read (`FAILFAST`); read it with `decode` left at `envelope` to see the bytes.
 Other encodings, such as ROS 2 `cdr`, are not decoded yet, and neither is a recursive protobuf message (`from_protobuf`
 options cannot be given here). A typed read of a file without a summary section reads the file once to find its
 channels before it reads the messages.
@@ -75,13 +75,17 @@ way Spark's file sources read an evolved schema: a field the file lacks is NULL.
 
 - `topics` and `WHERE topic = ...` or `topic IN (...)` skip the chunks that hold none of those topics.
 - `startTime`, `endTime` and `WHERE log_time ...` skip the chunks whose time range, from the chunk index, lies outside.
-- `count(*)` without a time filter is answered from the file's statistics, without reading a chunk.
+- `count(*)` of the `messages` table without a time filter is answered from the file's statistics, without reading
+  a chunk, when the statistics are consistent: the per-channel counts add up to the total, and agree with the chunks'
+  message indexes where the summary has them. With `topics`, the summary must also list every channel and schema and
+  give each chunk's message counts by channel. Otherwise the messages are read and counted.
 - A file is split by chunk, so one large file is read in parallel, when its summary section has statistics, lists
   every channel and schema, and has a chunk index for every chunk. Any other file is read whole by one task.
 
 A file without a summary section is read from start to end, in windows of a few MiB, so memory stays bounded. On both
 paths each chunk is read and decompressed whole, and its CRC (when the chunk records one) and its records are checked
-before any message is read from it, so memory follows the chunk's declared size.
+before any message is read from it, so memory follows the chunk's declared size (and, read through the chunk
+index, an index of its messages, reserved too).
 
 ## Errors
 
@@ -107,7 +111,7 @@ warning that names the closest known one; with `krishiv.io.strictOptions=true` i
 |---|---|---|---|---|
 | `decode` | `envelope`, `typed` | `envelope` | — | How message payloads are returned: envelope (the default) keeps the raw bytes in `payload`; typed decodes protobuf and JSON channels into a `message` struct. |
 | `endTime` | string | unset | — | The `log_time` to stop before, exclusive: nanoseconds since the epoch, or a timestamp (UTC unless it names a zone). Chunks that start at or after it are skipped. |
-| `krishiv.mcap.maxChunkBytes` | integer 1 to 1073741824 | `268435456` | — | The most bytes one chunk (uncompressed) or record may hold; a larger one fails with KRISHIV_COMPRESSED_CHUNK_TOO_LARGE before anything is allocated. |
+| `krishiv.mcap.maxChunkBytes` | integer 1 to 1073741824 | `268435456` | — | The most bytes one chunk (its records, compressed and uncompressed) or record may hold; a larger one fails with KRISHIV_COMPRESSED_CHUNK_TOO_LARGE before it is inflated. |
 | `messageSchema` | string | unset | — | With decode=typed on JSON channels: the message struct as a DDL string (e.g. `x DOUBLE, label STRING`), instead of one derived from the channel's JSON Schema. |
 | `startTime` | string | unset | — | The earliest `log_time` to read, inclusive: nanoseconds since the epoch, or a timestamp (UTC unless it names a zone). Chunks that end before it are skipped. |
 | `table` | `messages`, `channels`, `schemas`, `attachments`, `metadata` | `messages` | — | What to read: messages (the default, one row per message), or the side tables channels, schemas, attachments or metadata. |
