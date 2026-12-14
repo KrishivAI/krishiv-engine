@@ -374,7 +374,11 @@ fn a_typed_read_of_several_files_takes_its_type_from_one_with_a_selected_channel
         let batches = env.scan(&diag, &req, &o).unwrap();
         assert_eq!(rows(&batches), 6);
         let m: Vec<_> = batches.iter().flat_map(messages).collect();
-        assert_eq!(m[5].as_deref(), Some(r#"{"level":5}"#));
+        // The sample's /diag messages are `{"level": n}` for n in 0..6.
+        let want: Vec<_> = (0..6)
+            .map(|n| Some(format!(r#"{{"level":{n}}}"#)))
+            .collect();
+        assert_eq!(m, want);
     }
     // With no file holding a selected channel, the message is an empty struct.
     let none = env.try_schema_of(std::slice::from_ref(&robot), &o).unwrap();
@@ -395,6 +399,5 @@ fn a_typed_read_of_several_files_takes_its_type_from_one_with_a_selected_channel
         .unwrap();
     let batches = env.scan(&diag, &ScanRequest::all(other), &o).unwrap();
     let m: Vec<_> = batches.iter().flat_map(messages).collect();
-    assert_eq!(m.len(), 6);
-    assert_eq!(m[5].as_deref(), Some("{}"));
+    assert_eq!(m, vec![Some("{}".to_owned()); 6]);
 }

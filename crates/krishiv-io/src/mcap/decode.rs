@@ -727,9 +727,11 @@ impl McapDecoder {
                 // A column the read does not build is NULL.
                 None => Ok(new_null_array(f.data_type(), rows)),
                 Some((_, a)) if a.data_type() == f.data_type() => Ok(Arc::clone(a)),
-                // A typed message of another type than the table's (one
-                // file's channels differ from the file that typed the
-                // table): an error, not NULLs.
+                // A column of another type than the request's: an error,
+                // not NULLs. A file whose messages have another type than
+                // the table's never gets here: the scan's schema mapping
+                // asks the decoder for the file's own type and fills the
+                // fields the file lacks with NULL afterwards.
                 Some((_, a)) => Err(FormatError::TypeMismatch {
                     column: format!("[{}]", f.name()),
                     expected: spark_name(f.data_type()),
