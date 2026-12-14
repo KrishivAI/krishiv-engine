@@ -99,3 +99,14 @@ fn nested_entities_do_not_expand_without_bound() {
         assert!(bytes < 64 << 20, "{bytes} bytes");
     }
 }
+
+#[test]
+fn a_read_without_a_row_tag_is_xml_row_tag_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("f.xml");
+    std::fs::write(&doc, "<r><row><a>x</a></row></r>").unwrap();
+    let s = Session::new().unwrap();
+    let df = s.read().format("xml").load([doc.to_str().unwrap()]);
+    let err = block_on(df.collect()).unwrap_err().to_string();
+    assert!(err.contains("XML_ROW_TAG_MISSING"), "{err}");
+}

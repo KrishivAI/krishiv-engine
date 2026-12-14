@@ -19,7 +19,6 @@ use krishiv_types::DataType;
 
 use super::Execution;
 use super::csv::{check_options_map, schema_of_text, struct_of_ddl};
-use super::defs::exact;
 use super::defs::{Spec, scalar};
 use crate::signature::{ArgType, CallTypes, Constant, FunctionKind, InputType, Inputs};
 use krishiv_types::ArrayType;
@@ -163,8 +162,12 @@ pub(super) fn specs() -> Vec<Spec> {
         from_xml,
     ));
     out.extend(scalar(&["to_xml"], &Inputs::Any, to_xml));
-    // `xpath*(xml, path)`: both arguments are strings (a non-string is cast), the result is always nullable.
-    let two = Inputs::Expects(vec![exact(DataType::String), exact(DataType::String)]);
+    // `xpath*(xml, path)`: both arguments are strings with no implicit cast (an int, a date or a
+    // decimal is `DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE`), the result is always nullable.
+    let two = Inputs::Expects(vec![
+        InputType::Strict(DataType::String),
+        InputType::Strict(DataType::String),
+    ]);
     out.extend(scalar(&["xpath"], &two, xpath_array));
     out.extend(scalar(&["xpath_boolean"], &two, xpath_boolean));
     out.extend(scalar(&["xpath_short"], &two, xpath_short));
