@@ -56,6 +56,20 @@ async fn finalize_keeps_unwritable_memory_rows_on_a_full_pool() {
 /// spill-scratch floor; finalizes. Returns the finalized build's in-memory
 /// batches and file rows, after checking the query pool ends empty.
 async fn finalize_on_full_pool(in_memory: u32, left: usize) -> (usize, u64) {
+    let (outcome, reserved) = finalize_scenario(in_memory, Some(left), false).await;
+    assert_eq!(reserved, 0, "the query pool is not empty");
+    outcome.unwrap_or_else(|e| panic!("finalize on a full pool: {e}"))
+}
+
+/// The scenario of [`finalize_on_full_pool`]: `left` is `None` for a pool
+/// with room (no holder), `wreck_dir` removes the spill directory before
+/// finalize. Returns finalize's outcome and the query pool's reserved bytes
+/// after everything is dropped.
+async fn finalize_scenario(
+    in_memory: u32,
+    left: Option<usize>,
+    wreck_dir: bool,
+) -> (crate::error::Result<(usize, u64)>, usize) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let manager = SpillManager::open(&SpillConfig {
         dir: dir.path().join("spill"),
@@ -129,20 +143,51 @@ async fn finalize_on_full_pool(in_memory: u32, left: usize) -> (usize, u64) {
     // scratch too (other writers' scratch), but `left`.
     let holder = ctx(9);
     let mut held = holder.consumer().reservation();
-    while held.try_grow(4 << 10).is_ok() {}
     let mut scratch = holder.consumer().reservation().for_spill_scratch();
-    while scratch.try_grow(4 << 10).is_ok() {}
-    scratch.shrink(left);
-    sink.finalize(&g, &finalizer)
-        .await
-        .unwrap_or_else(|e| panic!("finalize on a full pool: {e}"));
-    let ready = super::ready(&g).unwrap_or_else(|e| panic!("{e}"));
-    let memory = ready.memory.len();
-    let rows: u64 = ready.files.iter().map(|(f, _)| f.num_rows()).sum();
-    drop((
-        ready, g, scratch, held, holder, others, finalizer, sink, join,
-    ));
-    assert_eq!(query.pool().reserved(), 0, "the query pool is not empty");
+    if let Some(left) = left {
+        while held.try_grow(4 << 10).is_ok() {}
+        while scratch.try_grow(4 << 10).is_ok() {}
+        scratch.shrink(left);
+    }
+    if wreck_dir {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test setup: one tiny directory removal on the test's own runtime"
+        )]
+        let removed = std::fs::remove_dir_all(dir.path().join("spill"));
+        removed.unwrap_or_else(|e| panic!("{e}"));
+    }
+    let outcome = match sink.finalize(&g, &finalizer).await {
+        Ok(()) => {
+            let ready = super::ready(&g).unwrap_or_else(|e| panic!("{e}"));
+            let memory = ready.memory.len();
+            let rows: u64 = ready.files.iter().map(|(f, _)| f.num_rows()).sum();
+            drop(ready);
+            Ok((memory, rows))
+        }
+        Err(e) => Err(e),
+    };
+    drop((g, scratch, held, holder, others, finalizer, sink, join));
+    let reserved = query.pool().reserved();
     drop(manager);
-    (memory, rows)
+    (outcome, reserved)
+}
+
+/// A finalize whose write of the in-memory rows fails with a real I/O error
+/// (the spill directory is gone; the pool has room, so it is no refusal)
+/// returns that error, and the query pool is empty after the drop.
+#[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test-only runtime via #[tokio::test]; never runs on a compute worker"
+)]
+async fn finalize_returns_a_write_error_that_is_not_a_refusal() {
+    let (outcome, reserved) = finalize_scenario(1, None, true).await;
+    let err = outcome.expect_err("finalize wrote into a removed spill directory");
+    assert_ne!(
+        err.error_class(),
+        krishiv_common::error::ErrorClass::UnableToAcquireMemory,
+        "a write error is not a memory refusal: {err}"
+    );
+    assert_eq!(reserved, 0, "the query pool is not empty");
 }

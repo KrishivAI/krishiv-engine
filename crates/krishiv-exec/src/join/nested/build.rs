@@ -345,8 +345,9 @@ impl Sink for BuildSink {
                         segments.push(Segment::File(Arc::new(file)));
                     }
                     Err(e) if is_refusal(&e) => {
+                        let held = reservation.size();
                         tracing::debug!(
-                            held = reservation.size(),
+                            held,
                             error = %e,
                             "nested-loop build rows kept in memory at finalize"
                         );
