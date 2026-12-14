@@ -977,13 +977,13 @@ async fn level_0_runs_at_6_bits_are_64_wide_and_give_the_unspilled_rows() {
 /// `0.4-agg-disk-overpartition` §3).
 #[tokio::test]
 async fn a_64_wide_level_0_splits_a_partition_that_does_not_fit() {
-    let (s, b) = wide_input(160_000, 40_000);
+    let (s, b) = wide_input(320_000, 40_000);
     let canonical = |rows: &[String]| {
         let mut v: Vec<String> = rows.iter().map(|r| without_list(r).to_owned()).collect();
         v.sort();
         v
     };
-    let mut expected: Vec<String> = (0..40_000).map(|k| format!("{k}|4")).collect();
+    let mut expected: Vec<String> = (0..40_000).map(|k| format!("{k}|8")).collect();
     expected.sort();
     // Eight spill headrooms (1 MiB when a headroom was 128 KiB): the
     // phase runs a second task beside the first only while the pool is

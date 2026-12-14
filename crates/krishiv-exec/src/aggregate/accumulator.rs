@@ -1045,7 +1045,7 @@ impl Accumulator {
         // their variable-width growth themselves (see `collect`, `mode`
         // and `listagg`).
         if let Kind::Collect(c) = &self.kind {
-            return c.projected(new, arg);
+            return c.projected(new, arg, states);
         }
         if let Kind::Vector(v) = &self.kind {
             return v.projected(new, arg);

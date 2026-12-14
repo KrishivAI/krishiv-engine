@@ -65,6 +65,7 @@
 
 mod accumulator;
 mod bitmap;
+mod chained;
 mod chunks;
 mod collect;
 mod count_min;
