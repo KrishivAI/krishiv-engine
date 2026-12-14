@@ -1,0 +1,130 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Fixtures: the Iceberg REST fixture in Docker, a PyIceberg catalog on it, an embedded Krishiv session.
+
+The warehouse is a host folder mounted at the same path inside the container, so the `file://` locations the
+fixture hands out are valid for PyIceberg (writes) and Krishiv (reads) alike. Krishiv's server mode refuses a
+`file://` location from a remote catalog (`KRISHIV_CATALOG_LOCATION_REFUSED`), so the suite uses the embedded
+session, which accepts absolute `file:` locations.
+
+Environment:
+  ICEBERG_REST_IMAGE            image of the fixture (default: the digest nightly pins, 1.10.0)
+  KRISHIV_ICEBERG_REST_URL      use a running fixture instead of starting one (needs KRISHIV_ICEBERG_WAREHOUSE too)
+  KRISHIV_ICEBERG_WAREHOUSE     the fixture's warehouse as a `file://` URL
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import time
+import urllib.request
+import uuid
+from pathlib import Path
+
+import pytest
+
+DEFAULT_IMAGE = (
+    "apache/iceberg-rest-fixture@sha256:df2e9dd421928b7aab01557678ce8e2bb73064d0e253baebd72adad3439ffc2e"  # 1.10.0
+)
+
+
+def _wait_ready(url: str) -> None:
+    for _ in range(90):
+        try:
+            with urllib.request.urlopen(f"{url}/v1/config", timeout=2):
+                return
+        except OSError:
+            time.sleep(1)
+    pytest.fail(f"the Iceberg REST fixture at {url} did not start")
+
+
+@pytest.fixture(scope="session")
+def rest_fixture(tmp_path_factory: pytest.TempPathFactory):
+    """`(uri, warehouse_url)` of a REST fixture; a container this run started is removed at the end."""
+    if url := os.environ.get("KRISHIV_ICEBERG_REST_URL"):
+        warehouse = os.environ["KRISHIV_ICEBERG_WAREHOUSE"]
+        _wait_ready(url)
+        yield url, warehouse
+        return
+    warehouse_dir = tmp_path_factory.mktemp("warehouse")
+    warehouse_dir.chmod(0o777)
+    name = f"krishiv-pyi-interop-{os.getpid()}"
+    image = os.environ.get("ICEBERG_REST_IMAGE", DEFAULT_IMAGE)
+    warehouse = f"file://{warehouse_dir}"
+    subprocess.run(
+        [
+            "docker",
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            name,
+            "--user",
+            f"{os.getuid()}:{os.getgid()}",
+            "-p",
+            "127.0.0.1::8181",
+            "-v",
+            f"{warehouse_dir}:{warehouse_dir}",
+            "-e",
+            f"CATALOG_WAREHOUSE={warehouse}",
+            image,
+        ],
+        check=True,
+        capture_output=True,
+    )
+    try:
+        mapped = subprocess.run(
+            ["docker", "port", name, "8181/tcp"], check=True, capture_output=True, text=True
+        ).stdout.splitlines()[0]
+        url = f"http://127.0.0.1:{mapped.rsplit(':', 1)[1]}"
+        _wait_ready(url)
+        yield url, warehouse
+    finally:
+        # Only the container this fixture named is ever removed.
+        subprocess.run(["docker", "rm", "-f", name], check=False, capture_output=True)
+
+
+@pytest.fixture(scope="session")
+def pyiceberg_catalog(rest_fixture):
+    from pyiceberg.catalog import load_catalog
+
+    uri, warehouse = rest_fixture
+    return load_catalog("rest", uri=uri, warehouse=warehouse)
+
+
+@pytest.fixture
+def new_session(rest_fixture):
+    """Makes an embedded Krishiv session with the REST fixture as catalog `lake` (sessions cache table metadata)."""
+    from krishiv.sql import SparkSession
+
+    uri, warehouse = rest_fixture
+
+    def make():
+        return (
+            SparkSession.builder
+            .config("krishiv.catalog.lake.type", "iceberg-rest")
+            .config("krishiv.catalog.lake.uri", uri)
+            .config("krishiv.catalog.lake.warehouse", warehouse)
+            .config("krishiv.catalog.lake.storage", "allowed-prefixes")
+            .create()
+        )  # fmt: skip
+
+    return make
+
+
+@pytest.fixture
+def krishiv(new_session):
+    return new_session()
+
+
+@pytest.fixture
+def ns(pyiceberg_catalog) -> str:
+    """A namespace of its own for one test, so tests never see each other's tables."""
+    name = f"t_{uuid.uuid4().hex[:12]}"
+    pyiceberg_catalog.create_namespace(name)
+    return name
+
+
+@pytest.fixture
+def parquet_dir(tmp_path: Path) -> Path:
+    return tmp_path

@@ -1,0 +1,35 @@
+# Iceberg interop: PyIceberg writes, Krishiv reads
+
+F5-PYI step 1. PyIceberg creates tables and writes them to Apache's REST fixture (`apache/iceberg-rest-fixture`,
+the digest `nightly.yml` pins, a host folder as the warehouse). The embedded Krishiv Python session reads them,
+joins them with each other and with a Parquet table, aggregates, and the rows are compared with PyIceberg's own scan.
+No UDFs: data and metadata checks only.
+
+Covered: unpartitioned and partitioned tables, several snapshots, schema evolution (add and rename a column),
+deletes and an overwrite, iceberg-iceberg and iceberg-Parquet joins, aggregates.
+
+Known gaps, pinned by tests so a fix shows up as a failure to remove the marker:
+
+- Time travel (`VERSION AS OF`, `TIMESTAMP AS OF`) on an Iceberg table is refused in 0.3 (`docs/connectors/iceberg.md`);
+  `test_time_travel_is_refused_not_ignored` pins the refusal, a strict `xfail` the intended result.
+- A session temp view is not found when `krishiv.catalog.default` names a declared catalog, so the suite qualifies
+  names as `lake.<namespace>.<table>` and sets no default.
+
+Why embedded, not `krishiv server`: server mode refuses a `file://` location a remote catalog returns
+(`KRISHIV_CATALOG_LOCATION_REFUSED`). The suite needs a local warehouse, so it uses the embedded session.
+A session caches a table's metadata for 30 s and a declared catalog has no `REFRESH TABLE`: a commit made after the
+first read needs a new session.
+
+## Run
+
+```text
+cd tests/iceberg-interop
+# a Krishiv wheel or a dev build in the same interpreter (cd python && maturin develop), then:
+uv run pytest
+# a fixture that is already running instead of starting a container:
+KRISHIV_ICEBERG_REST_URL=http://127.0.0.1:8181 KRISHIV_ICEBERG_WAREHOUSE=file:///path/to/warehouse uv run pytest
+```
+
+`uv.lock` pins PyIceberg (the current release); CI also runs the previous minor and publishes the matrix in the job
+summary (`.github/workflows/iceberg-interop.yml`). The container the suite starts is named
+`krishiv-pyi-interop-<pid>` and is the only one it removes.

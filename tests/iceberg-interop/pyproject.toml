@@ -1,0 +1,34 @@
+# Interop suite: PyIceberg writes Iceberg tables, Krishiv reads them (F5-PYI step 1).
+# PyIceberg is pinned here (and in uv.lock) under the krishiv-dependency checklist; Renovate follows the version.
+# The Krishiv wheel is not a dependency: CI installs the wheel it just built, a developer sets PYTHONPATH.
+[project]
+name = "krishiv-iceberg-interop"
+version = "0.0.0"
+description = "PyIceberg writes, Krishiv reads (tests only, never published)"
+requires-python = ">=3.11"
+dependencies = [
+  "pyiceberg[pyarrow]==0.12.0",
+  "pyarrow>=21",
+  "pytest>=9",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["."]
+addopts = "-ra"
+markers = ["docker: needs the Iceberg REST fixture (Docker, or KRISHIV_ICEBERG_REST_URL)"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PT"]
+
+[tool.ty.environment]
+python-version = "3.11"
+
+[tool.ty.analysis]
+allowed-unresolved-imports = ["krishiv.**", "pyiceberg.**", "pyarrow.**"]
