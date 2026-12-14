@@ -31,6 +31,16 @@ enum PartitionEnd {
     Before(usize),
 }
 
+impl PartitionEnd {
+    /// The length of the partition's bytes in `key`.
+    fn of(self, key: &[u8]) -> usize {
+        match self {
+            Self::At(n) => n,
+            Self::Before(n) => key.len().saturating_sub(n),
+        }
+    }
+}
+
 /// The limit of one sort's merges, and what it dropped so far.
 #[derive(Debug)]
 pub(crate) struct RunLimit {
@@ -110,14 +120,57 @@ impl RunLimit {
                 }
             };
             if part {
-                end = match self.end {
-                    PartitionEnd::At(n) => n,
-                    PartitionEnd::Before(n) => key(k).data().len().saturating_sub(n),
-                };
+                end = self.end.of(key(k).data());
             }
             prev = Some(*k);
             ranker.keep(part, peer)
         });
+    }
+}
+
+/// A [`RunLimit`] over rows that come one by one in output order: the loser
+/// tree's side of it.
+#[derive(Debug)]
+pub(super) struct RowLimit {
+    ranker: Ranker,
+    end: PartitionEnd,
+    /// Where the current partition's bytes end in its keys.
+    at: usize,
+    /// The last row, as the merge names it.
+    prev: Option<(usize, usize)>,
+}
+
+impl RowLimit {
+    pub(super) fn new(limit: &RunLimit) -> Self {
+        Self {
+            ranker: Ranker::new(limit.function, limit.limit),
+            end: limit.end,
+            at: 0,
+            prev: None,
+        }
+    }
+
+    /// Whether the next row, `row` with key `key`, is within the limit;
+    /// `key_of` gives the key of an earlier row.
+    pub(super) fn keep<'a>(
+        &mut self,
+        row: (usize, usize),
+        key: &[u8],
+        key_of: impl Fn((usize, usize)) -> &'a [u8],
+    ) -> bool {
+        let (part, peer) = match self.prev {
+            None => (true, true),
+            Some(prev) => {
+                let prev = key_of(prev);
+                let part = prev.get(..self.at) != key.get(..self.at);
+                (part, self.ranker.needs_peers() && (part || prev != key))
+            }
+        };
+        if part {
+            self.at = self.end.of(key);
+        }
+        self.prev = Some(row);
+        self.ranker.keep(part, peer)
     }
 }
 

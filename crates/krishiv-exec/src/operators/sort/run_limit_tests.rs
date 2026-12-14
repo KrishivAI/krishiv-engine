@@ -1,20 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
 //! [`RunLimit`] against a direct ranking of the merged rows, over key types
 //! with fixed and variable widths.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "test-only runtime plumbing; never runs on a compute worker"
+)]
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use arrow_array::cast::AsArray as _;
+use arrow_array::types::Int64Type;
 use arrow_array::{
     ArrayRef, BooleanArray, Date32Array, Decimal128Array, FixedSizeBinaryArray, Float64Array,
     Int8Array, Int64Array, RecordBatch, StringArray, TimestampMicrosecondArray,
 };
 use arrow_schema::{Field, Schema, SchemaRef};
-use krishiv_types::batch::Batch;
+use krishiv_memory::{
+    ConsumerHandle, MemoryConfig, MemoryPool, SpillConfig, SpillManager, SpillOwner, TreePool,
+};
+use krishiv_types::batch::{Batch, Weights};
 
 use super::super::keys::{KeyEncoder, SortKey};
-use super::super::merge::{Slice, SortedBatch, sort_slices};
+use super::super::merge::{Merger, Slice, SortedBatch, interleave_batches, sort_slices};
+use super::super::sort::Sort;
 use super::*;
+use crate::context::{ExecConfig, OperatorId, QueryContext, QueryId, TaskContext};
+use crate::executor::{Executor, TokioExecutor, WorkloadClass};
+use crate::operator::{Sink, Source};
 
 const ROWS: usize = 3_000;
 
@@ -91,6 +104,32 @@ fn check(columns: Vec<ArrayRef>, plan: &GroupLimitPlan, split: usize) -> (usize,
         })
         .collect();
     assert_eq!(got, want, "{plan:?}");
+
+    // The loser tree, which merges these unbucketed batches, keeps the same.
+    let batches: Vec<_> = memory.iter().map(|(s, _)| Arc::clone(s)).collect();
+    let pool = TreePool::new(&MemoryConfig::default());
+    let handle = ConsumerHandle::register(pool.child("q", None), "sort", None);
+    let mut tree = Merger::bucket(
+        Arc::clone(&schema),
+        encoder,
+        &batches,
+        0,
+        Some(&limit),
+        &handle,
+    )
+    .unwrap();
+    assert!(!tree.sorts_rows());
+    let mut merged = Vec::new();
+    while let Some(b) = tree.next(37).unwrap() {
+        assert!(b.num_rows() <= 37);
+        merged.push(b.data().clone());
+    }
+    assert_eq!(tree.limited(), (all.len(), all.len() - got.len()));
+    let merged = arrow_select::concat::concat_batches(&schema, &merged).unwrap();
+    let sources: Vec<Batch> = memory.iter().map(|(s, _)| s.batch.clone()).collect();
+    let rows: Vec<_> = got.iter().map(|&(s, r)| (s as usize, r as usize)).collect();
+    let kept = interleave_batches(&schema, &sources, &rows).unwrap();
+    assert_eq!(&merged, kept.data(), "{plan:?}");
     (all.len(), got.len())
 }
 
@@ -236,4 +275,107 @@ fn stops_once_runs_lose_too_little() {
     let enough = limit();
     enough.count(probe, probe / 10);
     assert!(!enough.off());
+}
+
+/// Through the sort itself: two buffers spilled (one on request, one by
+/// finalize) keep one row a key each, by the loser tree (one driver, no
+/// buckets) and by the sort merge (hash buckets); weighted rows all stay.
+#[tokio::test(start_paused = true)]
+async fn each_spilled_buffer_keeps_its_own_first_rows() {
+    const KEYS: i64 = 400;
+    // Over 64 batches a buffer: the sort merge where there are buckets.
+    const BATCHES: i64 = 140;
+    let plan = &plans(&[0], &[SortKey::desc(1)])[0];
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("k", DataType::Int64, true),
+        Field::new("ts", DataType::Int64, true),
+    ]));
+    // Every key once a batch: only a limit over several batches drops rows.
+    let batch = |b: i64| {
+        let k: ArrayRef = Arc::new(Int64Array::from_iter_values(0..KEYS));
+        let ts: ArrayRef = Arc::new(Int64Array::from_iter_values(
+            (0..KEYS).map(|k| (b * 11 + k) % BATCHES),
+        ));
+        RecordBatch::try_new(Arc::clone(&schema), vec![k, ts]).unwrap()
+    };
+    for (drivers, weighted) in [(1, false), (4, false), (1, true), (4, true)] {
+        let executor: Arc<dyn Executor> = TokioExecutor::deterministic(drivers).unwrap();
+        let root = TreePool::new(&MemoryConfig::default());
+        let query = QueryContext::new(
+            QueryId(1),
+            WorkloadClass::Batch,
+            ExecConfig::default(),
+            root.child("q", None),
+        );
+        let ctx = |op| {
+            TaskContext::new(
+                Arc::clone(&query),
+                Arc::clone(&executor),
+                SpillOwner::new(),
+                OperatorId(op),
+                "Sort",
+            )
+        };
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!(
+                "sort-unit-limit-{drivers}-{weighted}-{}",
+                std::process::id()
+            ));
+        let manager = SpillManager::open(&SpillConfig {
+            dir: dir.clone(),
+            ..SpillConfig::default()
+        })
+        .unwrap();
+        let mut keys = plan.partition_keys();
+        keys.extend(plan.order_by.iter().copied());
+        let sort = Sort::new(Arc::clone(&schema), &keys, Some(manager.scope().unwrap()))
+            .unwrap()
+            .with_group_limit(&keys, plan)
+            .unwrap()
+            .with_hash_buckets(&plan.partition_by)
+            .unwrap();
+        let sink_ctx = ctx(0);
+        let global = Sink::global_state(&sort, &sink_ctx).unwrap();
+        let mut local = Sink::local_state(&sort, &sink_ctx, &global).unwrap();
+        for b in 0..BATCHES {
+            let mut input = Batch::new(batch(b));
+            if weighted {
+                input = Batch::with_weights(input.data().clone(), Weights::Const(2)).unwrap();
+            }
+            sort.sink(input, &mut local, &global).unwrap();
+            if b == BATCHES / 2 - 1 {
+                assert!(sort.spill(&mut local, 1, &sink_ctx).await.unwrap() > 0);
+            }
+        }
+        sort.combine(local, &global).unwrap();
+        sort.finalize(&global, &sink_ctx).await.unwrap();
+
+        let source_ctx = ctx(1).with_dependency(Arc::clone(&global));
+        let source_global = Source::global_state(&sort, &source_ctx).unwrap();
+        let mut local = Source::local_state(&sort, &source_ctx, &source_global).unwrap();
+        let (mut rows, mut newest) = (0, HashMap::new());
+        while let Some(b) = sort.get_data(&mut local, &source_global).await.unwrap() {
+            let column = |c: usize| b.data().column(c).as_primitive::<Int64Type>().clone();
+            for (k, ts) in column(0).values().iter().zip(column(1).values()) {
+                let best = newest.entry(*k).or_insert(*ts);
+                *best = (*best).max(*ts);
+            }
+            rows += b.num_rows();
+        }
+        let all = KEYS * BATCHES;
+        let want = if weighted { all } else { 2 * KEYS };
+        let case = format!("{drivers} drivers, weighted {weighted}");
+        assert_eq!(rows, usize::try_from(want).unwrap(), "{case}");
+        let m = sort.metrics();
+        assert_eq!(m.buckets > 1, drivers > 1, "{case}");
+        assert_eq!(m.rows_pruned, u64::try_from(all - want).unwrap(), "{case}");
+        // 11 and 140 share no factor: every key has every `ts` once.
+        assert_eq!(newest.len(), usize::try_from(KEYS).unwrap());
+        assert!(newest.values().all(|&ts| ts == BATCHES - 1), "{case}");
+        drop((local, source_global, source_ctx, global, sink_ctx, query));
+        assert_eq!(root.reserved(), 0, "{case}");
+        drop(manager);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

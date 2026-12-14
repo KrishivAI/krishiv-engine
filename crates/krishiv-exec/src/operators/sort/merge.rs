@@ -22,7 +22,7 @@ use krishiv_memory::{
 use krishiv_types::batch::{Batch, Weights};
 
 use super::keys::KeyEncoder;
-use super::run_limit::RunLimit;
+use super::run_limit::{RowLimit, RunLimit};
 use crate::context::QueryContext;
 use crate::error::{Result, internal};
 use crate::hash::HashSeed;
@@ -440,6 +440,8 @@ pub(crate) struct Merger {
     key_bytes: Option<usize>,
     /// See [`Merger::limited`].
     limited: (usize, usize),
+    /// The limit of a loser tree over in-memory slices.
+    row_limit: Option<RowLimit>,
 }
 
 /// The rows of a sorted merge, in output order, and the memory they hold.
@@ -817,8 +819,8 @@ impl Merger {
 
     /// A merge of bucket `bucket` of each of `memory`'s batches: with hash
     /// buckets and many slices a sort of the rows, else the loser tree of
-    /// [`Merger::new`]. The sort leaves out the rows past `limit`, if any
-    /// ([`Merger::limited`]); the tree keeps them.
+    /// [`Merger::new`]. Either leaves out the rows past `limit`, if any
+    /// ([`Merger::limited`]).
     pub(crate) fn bucket(
         schema: SchemaRef,
         encoder: Arc<KeyEncoder>,
@@ -832,6 +834,8 @@ impl Merger {
             .map(|s| (Arc::clone(s), s.bucket(bucket)))
             .filter(|(_, r)| !r.is_empty())
             .collect();
+        let limit =
+            limit.filter(|l| !l.off() && memory.iter().all(|(s, _)| s.batch.is_unweighted()));
         let bucketed = memory.iter().any(|(s, _)| s.bounds.len() > 2);
         if bucketed && memory.len() > SORT_MIN_SLICES {
             let rows: usize = memory.iter().map(|(_, r)| r.len()).sum();
@@ -842,8 +846,6 @@ impl Merger {
                 .try_grow(rows.saturating_mul(KEYED_ROW_BYTES + ORDER_ROW_BYTES))
                 .is_ok()
             {
-                let limit = limit
-                    .filter(|l| !l.off() && memory.iter().all(|(s, _)| s.batch.is_unweighted()));
                 let mut merger = Self::sorted(schema, encoder, &memory, limit, scratch)?;
                 if limit.is_some() {
                     let kept = merger.sorted.as_ref().map_or(rows, |s| s.order.len());
@@ -852,7 +854,9 @@ impl Merger {
                 return Ok(merger);
             }
         }
-        Self::slices(schema, encoder, memory, &[], handle)
+        let mut merger = Self::slices(schema, encoder, memory, &[], handle)?;
+        merger.row_limit = limit.map(RowLimit::new);
+        Ok(merger)
     }
 
     /// The merge of `memory`'s slices as one stable sort of their rows by
@@ -910,12 +914,18 @@ impl Merger {
             }),
             key_bytes: None,
             limited: (0, 0),
+            row_limit: None,
         }
     }
 
-    /// The rows a [`RunLimit`] looked at and those it dropped.
+    /// The rows a [`RunLimit`] looked at so far and those it dropped.
     pub(crate) fn limited(&self) -> (usize, usize) {
         self.limited
+    }
+
+    /// STEP 0 ONLY: whether the loser tree applied a limit.
+    pub(crate) fn by_tree(&self) -> bool {
+        self.row_limit.is_some()
     }
 
     /// Whether this merge sorts its rows instead of running the loser tree.
@@ -1017,6 +1027,7 @@ impl Merger {
             sorted: None,
             key_bytes: None,
             limited: (0, 0),
+            row_limit: None,
         };
         for i in 0..merger.cursors.len() {
             // Plays `i` up until it meets an empty node (initial build).
@@ -1122,6 +1133,23 @@ impl Merger {
             let cursor = &self.cursors[top];
             if cursor.pos >= cursor.len {
                 break;
+            }
+            if let Some(limit) = &mut self.row_limit {
+                // The slices stay in memory for the merge's life, so the last
+                // row's key can be read where it is.
+                let cursors = &self.cursors;
+                let key_of = |(c, r): (usize, usize)| match &cursors[c].input {
+                    Input::Memory(s) => s.rows.row(r).data(),
+                    Input::Spill(s) => s.rows.row(r).data(),
+                };
+                let keep = limit.keep((top, cursor.row_index()), cursor.key().data(), key_of);
+                self.limited.0 += 1;
+                if !keep {
+                    self.limited.1 += 1;
+                    self.advance(top)?;
+                    self.replay();
+                    continue;
+                }
             }
             out.push((cursor.source, cursor.row_index()));
             picked = picked.saturating_add(cursor.key().data().len());
