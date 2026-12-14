@@ -295,8 +295,9 @@ pub fn valid_set(
 
 /// As [`valid_set`], charging the set and the replay's keys to `budget` as they grow (one
 /// `try_grow` per [`GROW_EVERY`] new paths and keys, and one for the rest at the end). The set
-/// comes back with the reservation holding it (the keys' part given back), to be dropped with it. `None` when the budget refuses a grant: the set
-/// built so far is dropped and `budget` freed, and the caller compares in the spill mode instead.
+/// comes back with the reservation holding it (the keys' part given back), to be dropped with it.
+/// `None` when the budget refuses a grant: the set built so far is dropped and `budget` freed, and
+/// the caller compares in the spill mode instead.
 ///
 /// # Errors
 /// As [`valid_set`].

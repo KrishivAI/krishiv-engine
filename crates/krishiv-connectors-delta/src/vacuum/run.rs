@@ -34,8 +34,10 @@ use crate::write::sink::CancelOnDrop;
 /// The time `VACUUM END` `FAILED` may take: the statement already has its error, and may have been
 /// cancelled.
 const FAILED_END_BUDGET: Duration = Duration::from_secs(30);
-/// The time `VACUUM END` `COMPLETED`, and then `_last_vacuum_info`, may each take.
+/// The time `VACUUM END` `COMPLETED` may take.
 const END_BUDGET: Duration = Duration::from_secs(300);
+/// The time `_last_vacuum_info` may take: the run is complete and the user waits for it only.
+const LAST_INFO_BUDGET: Duration = Duration::from_secs(30);
 
 /// What a `VACUUM` statement asks for, with the session's settings.
 #[derive(Debug, Clone, Default)]
@@ -62,6 +64,9 @@ pub struct VacuumRequest {
     /// Runs before each removal; its error stops the run as a removal's would.
     #[cfg(test)]
     pub(crate) before_delete: Option<BeforeDelete>,
+    /// The write of `_last_vacuum_info` never ends, under a budget of a few milliseconds.
+    #[cfg(test)]
+    pub(crate) last_info_stalls: bool,
 }
 
 /// A test's step before each removal.
@@ -106,7 +111,8 @@ pub enum VacuumOutcome {
 /// ([`retention::table_ms`]); the valid set's and the listing's failures, the query's memory error
 /// when its pool cannot hold the listing; a commit's failure; what stopped the deletes (after
 /// `VACUUM END` `FAILED` when the run logs), `OPERATION_CANCELED` included. A single path that
-/// cannot be removed is logged and not counted.
+/// cannot be removed is logged and not counted, and so is a `_last_vacuum_info` that cannot be
+/// written.
 pub async fn vacuum(
     table: &DeltaTable,
     request: &VacuumRequest,
@@ -246,13 +252,31 @@ pub async fn vacuum(
         }
     }
     let deleted = deleted?;
-    detached(
+    #[cfg(test)]
+    let (budget, stalls) = if request.last_info_stalls {
+        (Duration::from_millis(5), true)
+    } else {
+        (LAST_INFO_BUDGET, false)
+    };
+    #[cfg(not(test))]
+    let budget = LAST_INFO_BUDGET;
+    let written = detached(
         engine,
         "_last_vacuum_info",
-        END_BUDGET,
-        move |engine| async move { super::write_last_info(&engine, recorded).await },
+        budget,
+        move |engine| async move {
+            #[cfg(test)]
+            if stalls {
+                std::future::pending::<()>().await;
+            }
+            super::write_last_info(&engine, recorded).await
+        },
     )
-    .await?;
+    .await;
+    // The files are gone and END is committed: the run is complete whatever becomes of this file.
+    if let Err(e) = written {
+        tracing::warn!(error = %e, table = name, "could not write _last_vacuum_info");
+    }
     Ok(VacuumOutcome::Done {
         path: base,
         files_to_delete: set.entries.len() as u64,

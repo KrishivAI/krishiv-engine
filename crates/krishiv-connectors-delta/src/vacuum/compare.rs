@@ -25,7 +25,8 @@
 //! return it whole (charged to the query's pool by [`super::vacuum`]; a pool that cannot hold it
 //! fails the statement with its memory error before anything is deleted), and the delete set,
 //! which the deletes, the DRY RUN rows and the metrics need whole and whose paths are a subset of
-//! the listing's and their parents.
+//! the listing's and their parents. The delete set is uncharged in both modes, and so is the copy
+//! of it the deletes group by kind and depth.
 
 use std::cmp::Ordering;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
@@ -106,9 +107,9 @@ impl Sorter {
     }
 
     /// `rx`'s batches of `schema` sorted by their first column (a path or an action's key; actions
-    /// then by their number), ascending, run as a query
-    /// of its own on the statement's pool and settings (one graph per `QueryContext`); the
-    /// statement's cancellation is checked by the readers of every sorted stream.
+    /// then by their number), ascending, run as a query of its own on the statement's pool and
+    /// settings (one graph per `QueryContext`); the statement's cancellation is checked by the
+    /// readers of every sorted stream.
     async fn sort(
         &self,
         schema: SchemaRef,
@@ -178,8 +179,8 @@ impl Stop {
 }
 
 /// The delete set of `listing` against the valid set fed by `feed_valid` (which sends the log's
-/// actions as [`action_batch`]es, in any order, to the sender it is given), sorted and merged as the module doc
-/// says. The answer equals [`super::delete_set`]'s for the same inputs.
+/// actions as [`action_batch`]es, in any order, to the sender it is given), sorted and merged as
+/// the module doc says. The answer equals [`super::delete_set`]'s for the same inputs.
 ///
 /// # Errors
 /// The sorts' errors (memory, spill I/O, cancellation); `feed_valid`'s; `INTERNAL_ERROR` for an

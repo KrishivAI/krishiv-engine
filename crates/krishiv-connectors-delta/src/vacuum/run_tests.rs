@@ -383,6 +383,24 @@ fn a_metadata_change_during_the_run_is_no_conflict() {
     assert!(f.dir.join("_delta_log/_last_vacuum_info").exists());
 }
 
+#[test]
+fn a_last_info_write_that_never_ends_does_not_fail_the_run() {
+    let f = table();
+    let stalled = VacuumRequest {
+        last_info_stalls: true,
+        ..request(false)
+    };
+    let outcome = run(&f, &stalled).unwrap();
+    assert!(
+        matches!(outcome, VacuumOutcome::Done { deleted: 3, .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(operations(&f), ["VACUUM START", "VACUUM END"]);
+    let end = &commit_infos(&f)[1];
+    assert_eq!(end["operationParameters"]["status"], "COMPLETED");
+    assert!(!f.dir.join("_delta_log/_last_vacuum_info").exists());
+}
+
 /// A run stopped in its deletes by `step`: its error, after checking START and END `FAILED`.
 fn stopped_run(
     f: &Fixture,
