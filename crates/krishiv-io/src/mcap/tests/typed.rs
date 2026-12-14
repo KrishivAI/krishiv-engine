@@ -216,7 +216,7 @@ fn a_malformed_payload_fails_the_read() {
             },
         })
         .collect();
-    let schemas: &[build::Sch] = &[(
+    let schemas: &[build::Sch<'_>] = &[(
         1,
         "A",
         "jsonschema",
@@ -249,7 +249,7 @@ fn json_file(payloads: &[&[u8]], schema: &'static [u8]) -> Vec<u8> {
             data: p.to_vec(),
         })
         .collect();
-    let schemas: &[build::Sch] = &[(1, "A", "jsonschema", schema)];
+    let schemas: &[build::Sch<'_>] = &[(1, "A", "jsonschema", schema)];
     let channels: &[build::Chan] = &[(1, 1, "/a", "json", &[])];
     build::write(Layout::indexed("", 10), schemas, channels, &rows).bytes
 }
@@ -291,6 +291,49 @@ fn text_after_a_json_document_fails_the_read() {
         let e = env.read(&file, &o).unwrap_err();
         assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
     }
+}
+
+#[test]
+fn an_empty_json_payload_fails_the_read() {
+    let env = Env::new();
+    let schema: &[u8] = br#"{"type":"object","properties":{"a":{"type":"integer"}}}"#;
+    let o = env.options(&[("decode", "typed")]);
+    // An empty object is a document; empty text or whitespace is none (the
+    // JSON kernel would read it as NULL), so it fails the read.
+    let file = env.put("empty-object.mcap", json_file(&[b"{}", b" {} "], schema));
+    assert_eq!(
+        messages(&env.read(&file, &o).unwrap()),
+        vec![Some(r#"{}"#.to_owned()), Some(r#"{}"#.to_owned())]
+    );
+    for (n, payload) in [&b""[..], b" ", b"\n\t "].into_iter().enumerate() {
+        let bytes = json_file(&[br#"{"a":0}"#, payload], schema);
+        let file = env.put(&format!("empty-{n}.mcap"), bytes);
+        let e = env.read(&file, &o).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::FailedReadFileNoHint,
+            "{n}: {e}"
+        );
+    }
+}
+
+#[test]
+fn a_wide_typed_message_makes_smaller_batches() {
+    let env = Env::new();
+    // 4096 BIGINT fields: each row of the message column takes about 36 KiB
+    // (a value and a validity byte per field) though its payload is two
+    // bytes, so a batch closes at 911 rows (32 MiB of output), not 8192.
+    let fields: Vec<String> = (0..4096).map(|i| format!("f{i} BIGINT")).collect();
+    let fields = fields.join(", ");
+    let o = env.options(&[("decode", "typed"), ("messageSchema", fields.as_str())]);
+    let payloads: Vec<&[u8]> = vec![b"{}"; 3000];
+    let file = env.put("wide.mcap", json_file(&payloads, b"{}"));
+    let schema = env.try_schema_of(std::slice::from_ref(&file), &o).unwrap();
+    let batches = env
+        .scan(&file, &crate::request::ScanRequest::all(schema), &o)
+        .unwrap();
+    let sizes: Vec<usize> = batches.iter().map(RecordBatch::num_rows).collect();
+    assert_eq!(sizes, [911, 911, 911, 267]);
 }
 
 #[test]
@@ -364,7 +407,7 @@ fn a_protobuf_schema_may_name_a_nested_message() {
             data: vec![0x08, 5 + i.to_le_bytes()[0]],
         })
         .collect();
-    let schemas: &[build::Sch] = &[(1, "t.Outer.Inner", "protobuf", set)];
+    let schemas: &[build::Sch<'_>] = &[(1, "t.Outer.Inner", "protobuf", set)];
     let channels: &[build::Chan] = &[(1, 1, "/inner", "protobuf", &[])];
     let file = env.put(
         "nested.mcap",
@@ -380,7 +423,7 @@ fn a_protobuf_schema_may_name_a_nested_message() {
     // A schema names its message by its full name: a short name matches
     // nothing, nested or not.
     for short in ["Inner", "Outer.Inner"] {
-        let schemas: &[build::Sch] = &[(1, short, "protobuf", set)];
+        let schemas: &[build::Sch<'_>] = &[(1, short, "protobuf", set)];
         let file = env.put(
             &format!("{short}.mcap"),
             build::write(Layout::indexed("zstd", 10), schemas, channels, &rows).bytes,

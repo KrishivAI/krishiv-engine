@@ -157,6 +157,13 @@ impl Typed {
         }
     }
 
+    /// Bytes the `message` column takes per row, roughly: each field's
+    /// value and validity, one element per list or map. Strings and binary
+    /// count their offsets only, as their text is bounded by the payload's.
+    pub(crate) fn row_bytes(&self) -> usize {
+        width(&self.arrow_type())
+    }
+
     /// Whether the type comes from a channel the read selects, rather than
     /// from a file without one.
     pub(crate) fn has_channel(&self) -> bool {
@@ -180,6 +187,13 @@ impl Typed {
             Self::Json { target, .. } => {
                 let text = utf8(payloads)?;
                 for (i, doc) in text.iter().enumerate() {
+                    // The kernel reads empty text as NULL; a payload that is
+                    // there but holds no document is malformed.
+                    if doc.is_some_and(|d| d.trim_ascii().is_empty()) {
+                        return Err(FormatError::Corrupt(format!(
+                            "an empty JSON message payload (row {i} of a batch)"
+                        )));
+                    }
                     if doc.is_some_and(|d| !one_document(d)) {
                         return Err(FormatError::Corrupt(format!(
                             "a JSON message payload with text after its document (row {i} of a batch)"
@@ -200,6 +214,30 @@ impl Typed {
             }
         }
     }
+}
+
+/// Bytes a value of `t` takes in a column, roughly (see
+/// [`Typed::row_bytes`]).
+fn width(t: &ArrowType) -> usize {
+    let child = match t {
+        ArrowType::Null => return 0,
+        ArrowType::Struct(fields) => {
+            return fields
+                .iter()
+                .map(|f| width(f.data_type()))
+                .fold(1, usize::saturating_add);
+        }
+        ArrowType::List(f) | ArrowType::LargeList(f) | ArrowType::Map(f, _) => width(f.data_type()),
+        ArrowType::FixedSizeList(f, n) => {
+            return width(f.data_type()).saturating_mul(usize::try_from(*n).unwrap_or(0));
+        }
+        _ => 0,
+    };
+    // An offset (or the value itself) and a validity byte, rounded up.
+    t.primitive_width()
+        .unwrap_or(8)
+        .saturating_add(1)
+        .saturating_add(child)
 }
 
 /// A top-level field name of `target` (a struct) does not have:

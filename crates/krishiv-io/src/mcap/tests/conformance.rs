@@ -286,6 +286,13 @@ pub(super) fn check(env: &Env, name: &str, file: &crate::io::FileRef, e: &Expect
         })
         .collect();
     assert_eq!(got, e.channels, "{name} channels");
+    // Each channel's schema by name, NULL for a channel without one.
+    let names = strs(&c, "schema_name");
+    for (i, id) in ids.iter().enumerate() {
+        let schema = e.channels[id].2;
+        let want = (schema != 0).then(|| e.schemas[&schema].0.clone());
+        assert_eq!(names[i], want, "{name} schema_name of channel {id}");
+    }
     let counts = i64s(&c, "message_count");
     for (i, id) in ids.iter().enumerate() {
         let n = e.messages.iter().filter(|r| r.1 == *id).count() as i64;
@@ -406,13 +413,16 @@ fn indexed_and_linear_reads_of_a_conformance_file_agree() {
     assert_eq!(message_rows(&plain), message_rows(&indexed));
     assert_eq!(plain.num_rows(), 10);
     // The fixture's message index records are padded, so their lengths do
-    // not count its messages: it is read in one pass, like the plain file.
+    // not count its messages, but their entries do: it is read through its
+    // chunk index, a unit per chunk. The plain file is read in one pass.
     let req = crate::request::ScanRequest::all(env.schema(&o));
-    for file in [indexed_file, env.local("TenMessages.mcap")] {
-        let units = env.units(&file, &req, &o).units;
-        assert_eq!(units.len(), 1);
-        assert_eq!(units[0].bytes, 0..file.size);
-    }
+    let units = env.units(&indexed_file, &req, &o).units;
+    let got: Vec<_> = units.iter().map(|u| (u.bytes.clone(), u.rows)).collect();
+    assert_eq!(got, vec![(28..498, 10)]);
+    let plain_file = env.local("TenMessages.mcap");
+    let units = env.units(&plain_file, &req, &o).units;
+    assert_eq!(units.len(), 1);
+    assert_eq!(units[0].bytes, 0..plain_file.size);
     // A file whose message indexes count every message plans one unit per
     // chunk, spanning exactly the chunk record.
     let w = super::build::robot(super::build::Layout::indexed("zstd", 10));

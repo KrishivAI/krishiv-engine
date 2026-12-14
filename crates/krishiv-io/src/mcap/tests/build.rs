@@ -26,7 +26,7 @@ pub(super) type Chan = (
 );
 
 /// One schema: (id, name, encoding, data).
-pub(super) type Sch = (u16, &'static str, &'static str, &'static [u8]);
+pub(super) type Sch<'a> = (u16, &'a str, &'a str, &'a [u8]);
 
 /// How a file is laid out.
 #[derive(Debug, Clone, Copy)]
@@ -41,6 +41,9 @@ pub(super) struct Layout {
     pub summary: bool,
     /// Chunk indexes in the summary.
     pub chunk_index: bool,
+    /// Bytes after the entries of the file's first message index record
+    /// (fields a later version of the format may add).
+    pub index_padding: usize,
 }
 
 impl Layout {
@@ -52,6 +55,7 @@ impl Layout {
             message_index: true,
             summary: true,
             chunk_index: true,
+            index_padding: 0,
         }
     }
 
@@ -63,6 +67,7 @@ impl Layout {
             message_index: false,
             summary: false,
             chunk_index: false,
+            index_padding: 0,
         }
     }
 }
@@ -102,7 +107,7 @@ fn record(out: &mut Vec<u8>, op: u8, body: &[u8]) {
     out.extend_from_slice(body);
 }
 
-fn schema_record(out: &mut Vec<u8>, (id, name, encoding, data): &Sch) {
+fn schema_record(out: &mut Vec<u8>, (id, name, encoding, data): &Sch<'_>) {
     let mut b = id.to_le_bytes().to_vec();
     s(&mut b, name);
     s(&mut b, encoding);
@@ -195,9 +200,22 @@ pub(super) fn compress(codec: &str, data: &[u8]) -> Vec<u8> {
 }
 
 /// A file with no summary whose one chunk, compressed with `codec`, holds
-/// the raw `records` (which may be damaged), after the robot's schemas and
-/// channels.
-pub(super) fn bare_with_chunk(codec: &str, records: &[u8]) -> Vec<u8> {
+/// the raw `records` (which may be damaged) logged over `times` (the
+/// chunk's earliest and latest message log times), after the robot's
+/// schemas and channels.
+pub(super) fn bare_with_chunk(codec: &str, records: &[u8], times: (u64, u64)) -> Vec<u8> {
+    bare_around_chunk(codec, records, times, &[], &[])
+}
+
+/// [`bare_with_chunk`], with the raw records `before` written ahead of the
+/// chunk and `after` written after it, outside chunks.
+pub(super) fn bare_around_chunk(
+    codec: &str,
+    records: &[u8],
+    times: (u64, u64),
+    before: &[u8],
+    after: &[u8],
+) -> Vec<u8> {
     let mut out = MAGIC.to_vec();
     let mut header = Vec::new();
     s(&mut header, "");
@@ -209,15 +227,17 @@ pub(super) fn bare_with_chunk(codec: &str, records: &[u8]) -> Vec<u8> {
     for c in ROBOT_CHANNELS {
         channel_record(&mut out, c);
     }
+    out.extend_from_slice(before);
     let compressed = compress(codec, records);
-    let mut b = 1000_u64.to_le_bytes().to_vec();
-    b.extend_from_slice(&2000_u64.to_le_bytes());
+    let mut b = times.0.to_le_bytes().to_vec();
+    b.extend_from_slice(&times.1.to_le_bytes());
     b.extend_from_slice(&(records.len() as u64).to_le_bytes());
     b.extend_from_slice(&crc32(records).to_le_bytes());
     s(&mut b, codec);
     b.extend_from_slice(&(compressed.len() as u64).to_le_bytes());
     b.extend_from_slice(&compressed);
     record(&mut out, 0x06, &b);
+    out.extend_from_slice(after);
     record(&mut out, 0x0F, &0u32.to_le_bytes());
     let mut footer = 0u64.to_le_bytes().to_vec();
     footer.extend_from_slice(&0u64.to_le_bytes());
@@ -230,7 +250,7 @@ pub(super) fn bare_with_chunk(codec: &str, records: &[u8]) -> Vec<u8> {
 /// A file of `messages` on `channels` and `schemas`, laid out as `layout`.
 pub(super) fn write(
     layout: Layout,
-    schemas: &[Sch],
+    schemas: &[Sch<'_>],
     channels: &[Chan],
     messages: &[Msg],
 ) -> Written {
@@ -241,7 +261,7 @@ pub(super) fn write(
 /// data section after the messages.
 pub(super) fn write_with(
     layout: Layout,
-    schemas: &[Sch],
+    schemas: &[Sch<'_>],
     channels: &[Chan],
     messages: &[Msg],
     extra: impl FnOnce(&mut Vec<u8>),
@@ -254,7 +274,7 @@ pub(super) fn write_with(
 /// counting `counts` (attachments, metadata).
 pub(super) fn write_side(
     layout: Layout,
-    schemas: &[Sch],
+    schemas: &[Sch<'_>],
     channels: &[Chan],
     messages: &[Msg],
     extra: impl FnOnce(&mut Vec<u8>),
@@ -316,6 +336,9 @@ pub(super) fn write_side(
                     for (t, o) in entries {
                         b.extend_from_slice(&t.to_le_bytes());
                         b.extend_from_slice(&o.to_le_bytes());
+                    }
+                    if w.chunks.len() == 1 && index_offsets.len() == 1 {
+                        b.resize(b.len() + layout.index_padding, 0);
                     }
                     record(out, 0x07, &b);
                 }
@@ -413,7 +436,7 @@ pub(super) fn robot(layout: Layout) -> Written {
     write(layout, ROBOT_SCHEMAS, ROBOT_CHANNELS, &robot_messages())
 }
 
-pub(super) const ROBOT_SCHEMAS: &[Sch] = &[
+pub(super) const ROBOT_SCHEMAS: &[Sch<'static>] = &[
     (1, "Imu", "jsonschema", b"{}"),
     (2, "Fix", "jsonschema", b"{}"),
 ];

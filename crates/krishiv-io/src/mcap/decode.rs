@@ -33,7 +33,7 @@ use super::check;
 use super::codec::{Lz4Chunk, ZstdChunk, crc32, decompressors, inflate, scratch_bytes};
 use super::meta::{Catalog, ChunkUnit, McapMetadata, per_channel_total};
 use super::options::Table;
-use super::typed::message_column;
+use super::typed::{Typed, message_column};
 use crate::error::{FormatError, FormatResult, internal, unsupported};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::request::{Projector, ScanRequest};
@@ -517,6 +517,10 @@ pub(crate) struct McapDecoder {
     metrics: ScanUnitMetrics,
     /// The time zone typed JSON messages read in.
     zone: String,
+    /// Bytes the typed `message` column takes per row (none for an
+    /// envelope read or one without the column): batches are closed and
+    /// reserved by it as well as by their payload bytes.
+    typed_row_bytes: usize,
     /// The channels and schemas a linear read of the channels table met.
     scanned: Option<Catalog>,
 }
@@ -678,6 +682,11 @@ impl McapDecoder {
                 ..ScanUnitMetrics::default()
             },
             zone: "UTC".to_owned(),
+            typed_row_bytes: meta
+                .typed
+                .as_ref()
+                .filter(|_| with_payload)
+                .map_or(0, Typed::row_bytes),
             scanned: None,
         })
     }
@@ -806,6 +815,7 @@ impl McapDecoder {
     fn full(&self) -> bool {
         self.messages.len() >= BATCH_ROWS
             || self.messages.bytes() >= BATCH_BYTES
+            || self.messages.len().saturating_mul(self.typed_row_bytes) >= BATCH_BYTES
             || self.records.len() >= BATCH_ROWS
             || self.records.bytes() >= BATCH_BYTES
     }
@@ -1049,8 +1059,14 @@ impl McapDecoder {
                                 Some(Walk::Blocked(at)) => {
                                     // At a header the window cuts: fetch again
                                     // from it, unless the window already
-                                    // starts there.
-                                    if start == at {
+                                    // starts there and cannot grow (it
+                                    // reaches the end of the file or is a
+                                    // whole window). A window copied out of
+                                    // an inflated chunk's record can be
+                                    // shorter than one header.
+                                    if start == at
+                                        && (until >= size || b.len() >= LINEAR_WINDOW_BYTES)
+                                    {
                                         return Err(if until >= size {
                                             corrupt(
                                                 "a record header cut off by the end of the file",
@@ -1690,9 +1706,13 @@ impl Decoder for McapDecoder {
     }
 
     fn working_bytes(&self) -> usize {
+        // The typed column is built from the payloads when the batch is
+        // emitted, so it is reserved beside them.
+        let typed = self.messages.len().saturating_mul(self.typed_row_bytes);
         self.messages
             .bytes()
             .saturating_add(self.messages.len() * 64)
+            .saturating_add(typed)
             .saturating_add(self.records.bytes())
             .saturating_add(self.records.len() * 64)
     }

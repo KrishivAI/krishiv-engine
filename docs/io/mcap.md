@@ -81,12 +81,15 @@ way Spark's file sources read an evolved schema: a field the file lacks is NULL.
 - `startTime`, `endTime` and `WHERE log_time ...` skip the chunks whose time range, from the chunk index, lies outside.
 - A file is read through its chunk indexes, and split by chunk so one large file is read in parallel, when its
   summary section has statistics, lists every channel and schema, and has a chunk index for every chunk, and the
-  chunks' message indexes count every message the statistics count (so no message sits outside a chunk; message
-  index records with padding do not give a count). Any other file is read whole by one task, from start to end.
+  entries of the chunks' message index records (read for their counts) add up to every message the statistics count
+  (so no message sits outside a chunk), and the chunk index fits in the read's memory. Any other file is read whole
+  by one task, from start to end.
 - `count(*)` of the `messages` table without a time filter is answered from the file's statistics, without reading
   a chunk, when the file is read through its chunk indexes and the per-channel counts add up to the total. With
-  `topics`, each chunk's message indexes must also give the same count for each selected channel. Otherwise the
-  messages are read and counted.
+  `topics`, each chunk's message indexes must also give the same count for each selected channel. A chunk larger
+  than `krishiv.mcap.maxChunkBytes` is read (and fails) rather than counted. Otherwise the messages are read and
+  counted. The count trusts the file's statistics and message indexes where they agree, as a Parquet count trusts
+  its footer: a file whose chunks hold fewer messages than both claim fails a read of its messages, not its count.
 
 A file without a summary section is read from start to end, in windows of a few MiB, so memory stays bounded. On both
 paths each chunk is read and decompressed whole, and its CRC (when the chunk records one) and its records are checked
@@ -123,6 +126,6 @@ warning that names the closest known one; with `krishiv.io.strictOptions=true` i
 | `startTime` | string | unset | — | The earliest `log_time` to read, inclusive: nanoseconds since the epoch, or a timestamp: RFC 3339 with `Z` or a numeric offset, or `yyyy-MM-dd[ HH:mm:ss[.fff]]` read as UTC (named time zones are not accepted). Chunks that end before it are skipped. |
 | `table` | `messages`, `channels`, `schemas`, `attachments`, `metadata` | `messages` | — | What to read: messages (the default, one row per message), or the side tables channels, schemas, attachments or metadata. |
 | `timeZone` | string | `UTC` | `spark.sql.session.timeZone` | With decode=typed on JSON channels: the time zone of timestamps without an offset, as the JSON reader's timeZone. |
-| `topics` | string | unset | — | A comma-separated list of topics to read, each the exact topic name (spaces are not trimmed: `/a,/b` names `/a` and `/b`, while `/a, /b` names `/a` and a topic that starts with a space); unset reads every topic. Chunks without a listed topic are skipped. |
+| `topics` | string | unset | — | A comma-separated list of topics to read, each the exact topic name (spaces are not trimmed: `/a,/b` names `/a` and `/b`, while `/a, /b` names `/a` and a topic that starts with a space); unset reads every topic. Chunks without a listed topic are skipped. A topic whose name holds a comma, or the empty topic name, cannot be listed here: select it with `WHERE topic = ...`, which also skips the chunks without it. |
 
 <!-- docs-io:options:end -->
