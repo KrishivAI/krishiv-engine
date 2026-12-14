@@ -6,15 +6,17 @@
 //! including an unknown path or method under the prefix. A request whose `x-krishiv-read-only`
 //! header was applied gets `x-krishiv-read-only: applied` on its answer, as on the other surfaces.
 
+use std::cmp::Reverse;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
+use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, Request, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{MethodRouter, any, get, post};
 use futures::StreamExt as _;
@@ -112,23 +114,42 @@ fn access_denied(id: &str) -> Response {
     )
 }
 
-async fn no_route() -> Response {
-    error_response(
-        StatusCode::NOT_FOUND,
-        &KrishivStatementInvalidRequest {
-            reason: "no such route".to_owned(),
-        }
-        .into(),
+/// An unknown route under the prefix: `404` with the envelope, to an authenticated caller only
+/// (anyone else gets the authentication refusal, as on every route).
+async fn no_route(State(inner): State<Arc<StatementInner>>, request: Request) -> Response {
+    let (parts, _) = request.into_parts();
+    let caller = match authenticate(&inner, &parts).await {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
+    confirmed(
+        &caller,
+        error_response(
+            StatusCode::NOT_FOUND,
+            &KrishivStatementInvalidRequest {
+                reason: "no such route".to_owned(),
+            }
+            .into(),
+        ),
     )
 }
 
-async fn wrong_method(method: Method) -> Response {
-    error_response(
-        StatusCode::METHOD_NOT_ALLOWED,
-        &KrishivStatementInvalidRequest {
-            reason: format!("the method {method} is not allowed here"),
-        }
-        .into(),
+/// A method a route does not take: `405` with the envelope, to an authenticated caller only.
+async fn wrong_method(State(inner): State<Arc<StatementInner>>, request: Request) -> Response {
+    let (parts, _) = request.into_parts();
+    let caller = match authenticate(&inner, &parts).await {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
+    confirmed(
+        &caller,
+        error_response(
+            StatusCode::METHOD_NOT_ALLOWED,
+            &KrishivStatementInvalidRequest {
+                reason: format!("the method {} is not allowed here", parts.method),
+            }
+            .into(),
+        ),
     )
 }
 
@@ -195,26 +216,76 @@ fn confirmed(caller: &Authenticated, mut response: Response) -> Response {
     response
 }
 
-/// What an `Accept` header asks for: the first media range the API can serve.
-fn accepted(headers: &HeaderMap) -> Option<Format> {
+/// The format to answer in among `can` (the formats the operation can serve, its default first),
+/// by the `Accept` header (RFC 9110 §12.5.1): each format takes the weight of the most specific
+/// range that names it (`application/json` before `application/*` before `*/*`), `q=0` excludes
+/// it, the highest weight wins and a tie goes to the range listed first, then to `can`'s order.
+/// No header is `can[0]`; `None` when nothing in `can` is acceptable.
+fn accepted(headers: &HeaderMap, can: &[Format]) -> Option<Format> {
     let Some(value) = headers.get(header::ACCEPT) else {
-        return Some(Format::ArrowStream);
+        return can.first().copied();
     };
     let text = value.to_str().ok()?;
-    for range in text.split(',') {
-        let media = range
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        match media.as_str() {
-            ARROW_STREAM | "*/*" | "application/*" => return Some(Format::ArrowStream),
-            "application/json" => return Some(Format::Json),
-            _ => {}
-        }
+    // (media type, weight in thousandths) per range, in header order.
+    let ranges: Vec<(String, u16)> = text
+        .split(',')
+        .filter_map(|range| {
+            let mut parts = range.split(';');
+            let media = parts.next()?.trim().to_ascii_lowercase();
+            if media.is_empty() {
+                return None;
+            }
+            let mut q = 1000;
+            for param in parts {
+                if let Some((k, v)) = param.split_once('=')
+                    && k.trim().eq_ignore_ascii_case("q")
+                {
+                    // A weight that does not parse is no range at all.
+                    q = weight(v.trim())?;
+                }
+            }
+            Some((media, q))
+        })
+        .collect();
+    can.iter()
+        .enumerate()
+        .filter_map(|(order, &format)| {
+            let media = match format {
+                Format::ArrowStream => ARROW_STREAM,
+                Format::Json => "application/json",
+            };
+            // The most specific range naming `media`, the first of equally specific ones.
+            let (_, Reverse(at), q) = ranges
+                .iter()
+                .enumerate()
+                .filter_map(|(at, (range, q))| {
+                    let specific = match range.as_str() {
+                        r if r == media => 3,
+                        "application/*" => 2,
+                        "*/*" => 1,
+                        _ => return None,
+                    };
+                    Some((specific, Reverse(at), *q))
+                })
+                .max()?;
+            (q > 0).then_some(((q, Reverse(at), Reverse(order)), format))
+        })
+        .max_by_key(|(key, _)| *key)
+        .map(|(_, format)| format)
+}
+
+/// An RFC 9110 weight (`0` to `1`, at most three decimals) in thousandths.
+fn weight(text: &str) -> Option<u16> {
+    let (whole, frac) = text.split_once('.').unwrap_or((text, ""));
+    if frac.len() > 3 || !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
     }
-    None
+    let thousandths = format!("{frac:0<3}").parse::<u16>().ok()?;
+    match whole {
+        "0" => Some(thousandths),
+        "1" if thousandths == 0 => Some(1000),
+        _ => None,
+    }
 }
 
 fn unsupported(format: &str, reason: &str) -> Response {
@@ -407,6 +478,14 @@ async fn submit_as(
         Ok(b) => b,
         Err(r) => return *r,
     };
+    // Again: draining may have begun while the body arrived (the registry refuses anything
+    // admitted after the shutdown closed it, see `Registry::close`).
+    if inner.draining.load(Ordering::Acquire) {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &KrishivServerDraining {}.into(),
+        );
+    }
     let request = match model::parse_submit(&bytes) {
         Ok(r) => r,
         Err(RequestError::Invalid(reason)) => return invalid(reason),
@@ -422,7 +501,7 @@ async fn submit_as(
         }
     };
     if request.disposition == Disposition::Stream
-        && accepted(&parts.headers) != Some(Format::ArrowStream)
+        && accepted(&parts.headers, &[Format::ArrowStream]).is_none()
     {
         return unsupported(
             "stream",
@@ -442,6 +521,10 @@ async fn submit_as(
         Ok(r) => r,
         Err(e) if e.error_class() == ErrorClass::KrishivStatementTooMany => {
             return too_many(&e);
+        }
+        // The shutdown began while the body arrived.
+        Err(e) if e.error_class() == ErrorClass::KrishivServerDraining => {
+            return error_response(StatusCode::SERVICE_UNAVAILABLE, &e);
         }
         Err(e) => return internal_error(&e),
     };
@@ -512,34 +595,69 @@ fn session_refusal(e: &KrishivError) -> Response {
     }
 }
 
-/// `?name=value` pairs of a query string (no percent-decoding needed for the API's values).
-fn query_value<'a>(parts: &'a Parts, name: &str) -> Option<&'a str> {
+/// The value of the query parameter `name`, key and value percent-decoded (`chunk=%30` is
+/// `chunk=0`; `+` is a space, as in a form). A value that does not decode to text is `""`,
+/// which no parameter takes, so it is refused as a bad value.
+fn query_value(parts: &Parts, name: &str) -> Option<String> {
     parts.uri.query()?.split('&').find_map(|pair| {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        (k == name).then_some(v)
+        (decode(k).as_deref() == Some(name)).then(|| decode(v).unwrap_or_default())
     })
 }
 
+/// `text` percent-decoded (`+` as a space); `None` for a bad escape or bytes that are not UTF-8.
+fn decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        match b {
+            b'%' => {
+                let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            _ => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// The caller's statement `id`: the request's parts, its caller and the record, or the answer.
+/// The caller is authenticated first, so an id that is not even text (a `%FF` in the path) is
+/// answered, in the envelope, only to an authenticated caller.
 async fn found(
     inner: &StatementInner,
     request: Request,
-    id: &str,
+    id: Result<Path<String>, PathRejection>,
 ) -> Result<(Parts, Authenticated, Arc<Record>), Box<Response>> {
     let (parts, _body) = request.into_parts();
     let caller = authenticate(inner, &parts).await?;
-    match inner.registry.get(id, &SessionOwner::of(&caller)) {
+    let Ok(Path(id)) = id else {
+        return Err(Box::new(confirmed(
+            &caller,
+            invalid("the statement id is not UTF-8 text"),
+        )));
+    };
+    match inner.registry.get(&id, &SessionOwner::of(&caller)) {
         Some(r) => Ok((parts, caller, r)),
-        None => Err(Box::new(confirmed(&caller, access_denied(id)))),
+        None => Err(Box::new(confirmed(&caller, access_denied(&id)))),
     }
 }
 
 async fn status(
     State(inner): State<Arc<StatementInner>>,
-    Path(id): Path<String>,
+    id: Result<Path<String>, PathRejection>,
     request: Request,
 ) -> Response {
-    let (parts, caller, record) = match found(&inner, request, &id).await {
+    let (parts, caller, record) = match found(&inner, request, id).await {
         Ok(f) => f,
         Err(r) => return *r,
     };
@@ -567,10 +685,10 @@ async fn status(
 
 async fn cancel(
     State(inner): State<Arc<StatementInner>>,
-    Path(id): Path<String>,
+    id: Result<Path<String>, PathRejection>,
     request: Request,
 ) -> Response {
-    let (_, caller, record) = match found(&inner, request, &id).await {
+    let (_, caller, record) = match found(&inner, request, id).await {
         Ok(f) => f,
         Err(r) => return *r,
     };
@@ -580,10 +698,10 @@ async fn cancel(
 
 async fn result(
     State(inner): State<Arc<StatementInner>>,
-    Path(id): Path<String>,
+    id: Result<Path<String>, PathRejection>,
     request: Request,
 ) -> Response {
-    let (parts, caller, record) = match found(&inner, request, &id).await {
+    let (parts, caller, record) = match found(&inner, request, id).await {
         Ok(f) => f,
         Err(r) => return *r,
     };
@@ -619,20 +737,14 @@ async fn result_of(inner: &Arc<StatementInner>, parts: &Parts, record: &Record) 
             }
         },
     };
-    match accepted(&parts.headers) {
+    // JSON only when the whole result fits it; a client that accepts nothing else is told why.
+    let can: &[Format] = if fits_json(&manifest) {
+        &[Format::ArrowStream, Format::Json]
+    } else {
+        &[Format::ArrowStream]
+    };
+    match accepted(&parts.headers, can) {
         Some(Format::Json) => {
-            if !fits_json(&manifest) {
-                return error_response(
-                    StatusCode::NOT_ACCEPTABLE,
-                    &KrishivStatementResultTooLargeForJson {
-                        rows: manifest.total_rows().to_string(),
-                        bytes: manifest.total_bytes().to_string(),
-                        max_rows: MAX_JSON_ROWS.to_string(),
-                        max_bytes: MAX_JSON_BYTES.to_string(),
-                    }
-                    .into(),
-                );
-            }
             if chunk != 0 {
                 return invalid("a JSON answer is the whole result: chunk must be 0");
             }
@@ -647,6 +759,16 @@ async fn result_of(inner: &Arc<StatementInner>, parts: &Parts, record: &Record) 
                 Err(ReadFailure::TooMany(e)) => too_many(&e),
             }
         }
+        None if accepted(&parts.headers, &[Format::Json]).is_some() => error_response(
+            StatusCode::NOT_ACCEPTABLE,
+            &KrishivStatementResultTooLargeForJson {
+                rows: manifest.total_rows().to_string(),
+                bytes: manifest.total_bytes().to_string(),
+                max_rows: MAX_JSON_ROWS.to_string(),
+                max_bytes: MAX_JSON_BYTES.to_string(),
+            }
+            .into(),
+        ),
         Some(Format::ArrowStream) => {
             let permit = match inner.reads.acquire(&record.owner) {
                 Ok(p) => p,
@@ -700,24 +822,43 @@ mod tests {
     }
 
     #[test]
-    fn accept_picks_the_first_range_the_api_serves() {
-        assert_eq!(accepted(&headers(None)), Some(Format::ArrowStream));
+    fn accept_picks_the_best_weighted_format_the_operation_serves() {
+        const BOTH: &[Format] = &[Format::ArrowStream, Format::Json];
+        const ARROW: &[Format] = &[Format::ArrowStream];
+        let pick = |accept: Option<&str>, can: &[Format]| accepted(&headers(accept), can);
+        assert_eq!(pick(None, BOTH), Some(Format::ArrowStream));
+        assert_eq!(pick(Some("application/json"), BOTH), Some(Format::Json));
         assert_eq!(
-            accepted(&headers(Some("application/json"))),
+            pick(Some("text/html, application/json;q=0.9, */*;q=0.1"), BOTH),
             Some(Format::Json)
         );
+        assert_eq!(pick(Some(ARROW_STREAM), BOTH), Some(Format::ArrowStream));
+        assert_eq!(pick(Some("*/*"), BOTH), Some(Format::ArrowStream));
+        assert_eq!(pick(Some("text/csv"), BOTH), None);
+        // Listed first wins a tie; a higher weight wins over the order.
+        let both = format!("application/json, {ARROW_STREAM}");
+        assert_eq!(pick(Some(&both), BOTH), Some(Format::Json));
+        let weighted = format!("application/json;q=0.5, {ARROW_STREAM}");
+        assert_eq!(pick(Some(&weighted), BOTH), Some(Format::ArrowStream));
+        // q=0 excludes a format, even when a wildcard would let it in.
+        let excluded = format!("{ARROW_STREAM};q=0, application/json");
+        assert_eq!(pick(Some(&excluded), BOTH), Some(Format::Json));
+        let wildcard = format!("{ARROW_STREAM};q=0, */*");
+        assert_eq!(pick(Some(&wildcard), BOTH), Some(Format::Json));
         assert_eq!(
-            accepted(&headers(Some(
-                "text/html, application/json;q=0.9, */*;q=0.1"
-            ))),
-            Some(Format::Json)
-        );
-        assert_eq!(
-            accepted(&headers(Some(ARROW_STREAM))),
+            pick(Some("application/json;q=0, */*"), BOTH),
             Some(Format::ArrowStream)
         );
-        assert_eq!(accepted(&headers(Some("*/*"))), Some(Format::ArrowStream));
-        assert_eq!(accepted(&headers(Some("text/csv"))), None);
+        assert_eq!(pick(Some(&wildcard), ARROW), None);
+        // Only what the operation serves is chosen among.
+        assert_eq!(pick(Some(&both), ARROW), Some(Format::ArrowStream));
+        assert_eq!(pick(Some("application/json"), ARROW), None);
+        // A weight that is not one is no range.
+        assert_eq!(pick(Some("application/json;q=2"), BOTH), None);
+        assert_eq!(weight("0.125"), Some(125));
+        assert_eq!(weight("1.000"), Some(1000));
+        assert_eq!(weight("0.1234"), None);
+        assert_eq!(weight("1.5"), None);
     }
 
     /// Credentials that cannot be checked now (an OIDC key that could not be fetched, a throttled
@@ -758,8 +899,16 @@ mod tests {
             .body(())
             .unwrap()
             .into_parts();
-        assert_eq!(query_value(&parts, "chunk"), Some("2"));
-        assert_eq!(query_value(&parts, "wait_timeout"), Some("5"));
+        assert_eq!(query_value(&parts, "chunk").as_deref(), Some("2"));
+        assert_eq!(query_value(&parts, "wait_timeout").as_deref(), Some("5"));
         assert_eq!(query_value(&parts, "nope"), None);
+        let (parts, ()) = HttpRequest::get("/x?%63hunk=%30&w=%E2%82%AC+x&bad=%FF&cut=%3")
+            .body(())
+            .unwrap()
+            .into_parts();
+        assert_eq!(query_value(&parts, "chunk").as_deref(), Some("0"));
+        assert_eq!(query_value(&parts, "w").as_deref(), Some("\u{20ac} x"));
+        assert_eq!(query_value(&parts, "bad").as_deref(), Some(""));
+        assert_eq!(query_value(&parts, "cut").as_deref(), Some(""));
     }
 }

@@ -12,8 +12,9 @@ pub static STATEMENT_RESULT_DIR: ConfigEntry = ConfigEntry {
     value_type: ValueType::String,
     default: None,
     doc: "Directory where the statement API keeps results (Arrow IPC files, one directory a \
-          statement). It is created private to the server's user and emptied at start-up: \
-          results do not survive a restart. Unset: a `statement-results` directory inside the \
+          statement). It is created private to the server's user (0700); an existing \
+          directory others may read, write or enter is refused at start. It is emptied at \
+          start-up: results do not survive a restart. Unset: a `statement-results` directory inside the \
           process's spill directory (`krishiv.spill.dir`). Prefer a local disk.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
