@@ -160,3 +160,6 @@ fn one_list(t: &DataType, values: ArrayRef) -> Result<ArrayRef> {
         .map(|l| Arc::new(l) as ArrayRef)
         .map_err(|e| internal(e.to_string()))
 }
+
+#[cfg(test)]
+mod tests;
