@@ -1,10 +1,12 @@
-# Interop suite: PyIceberg writes Iceberg tables, Krishiv reads them (F5-PYI step 1).
+# SPDX-License-Identifier: Apache-2.0
+# Two interop suites (IF-2a SqlCatalog on SQLite, split by the `docker` marker; F5-PYI step 1: PyIceberg writes to a
+# REST fixture, Krishiv reads). Tests only, never published.
 # PyIceberg is pinned here (and in uv.lock) under the krishiv-dependency checklist; Renovate follows the version.
 # The Krishiv wheel is not a dependency: CI installs the wheel it just built, a developer sets PYTHONPATH.
 [project]
 name = "krishiv-iceberg-interop"
 version = "0.0.0"
-description = "PyIceberg writes, Krishiv reads (tests only, never published)"
+description = "PyIceberg interop: SqlCatalog suite and REST-fixture suite (tests only, never published)"
 requires-python = ">=3.11"
 dependencies = [
     "pyiceberg[sql-sqlite,pyarrow]==0.12.0",

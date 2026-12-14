@@ -72,7 +72,6 @@ def rest_fixture(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPa
             "docker",
             "run",
             "-d",
-            "--rm",
             "--name",
             name,
             "--user",

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""PyIceberg writes tables; Krishiv reads, joins, aggregates and time-travels them.
+"""PyIceberg writes tables; Krishiv reads, joins and aggregates them (time travel is refused in 0.3; two tests pin that).
 
 Every expected value comes from PyIceberg's own scan (or pyarrow over it), never from Krishiv. Data and metadata
 checks only: no UDFs.
@@ -13,6 +13,7 @@ from collections import defaultdict
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from krishiv.errors import PySparkException
 from pyiceberg.partitioning import PartitionField, PartitionSpec
 from pyiceberg.schema import Schema
 from pyiceberg.transforms import IdentityTransform
@@ -91,7 +92,7 @@ def test_unpartitioned_several_snapshots(pyiceberg_catalog, krishiv, ns):
     assert krishiv.sql(f"SELECT count(*) FROM lake.{ns}.plain").collect()[0][0] == 90
 
 
-def test_partitioned_read_and_pruning(pyiceberg_catalog, krishiv, ns):
+def test_partitioned_read_with_filter_matches_pyiceberg(pyiceberg_catalog, krishiv, ns):
     t = make_table(pyiceberg_catalog, ns, "part", partitioned=True)
     t.append(batch(0, 60))
     t.append(batch(60, 60))
@@ -155,15 +156,23 @@ def test_time_travel_is_refused_not_ignored(pyiceberg_catalog, krishiv, ns):
 
 
 @pytest.mark.xfail(
-    strict=True, reason="Iceberg time travel is not supported in 0.3; strict so the day it works this fails"
+    strict=True,
+    raises=PySparkException,
+    reason="Iceberg time travel is not supported in 0.3; strict so the day it works this fails",
 )
 def test_time_travel_reads_each_snapshot(pyiceberg_catalog, krishiv, ns):
     t, snaps = _history(pyiceberg_catalog, ns)
     for snap in snaps:
         want = scan_rows(t, COLS, snapshot_id=snap.snapshot_id)
-        got = krishiv_rows(
-            krishiv, f"SELECT id, region, day, amount FROM lake.{ns}.tt VERSION AS OF {snap.snapshot_id}"
-        )
+        try:
+            got = krishiv_rows(
+                krishiv, f"SELECT id, region, day, amount FROM lake.{ns}.tt VERSION AS OF {snap.snapshot_id}"
+            )
+        except PySparkException as e:
+            # The expected failure is this one refusal only; any other error class fails the test.
+            if e.getCondition() != "UNSUPPORTED_FEATURE.TIME_TRAVEL":
+                pytest.fail(f"expected UNSUPPORTED_FEATURE.TIME_TRAVEL, got {e.getCondition()}: {e}")
+            raise
         assert got == want, f"snapshot {snap.snapshot_id}"
     second = snaps[1]
     ts = dt.datetime.fromtimestamp(second.timestamp_ms / 1000, dt.UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
@@ -237,7 +246,9 @@ def test_join_iceberg_with_parquet_and_aggregate(pyiceberg_catalog, krishiv, ns,
 
 
 @pytest.mark.xfail(
-    strict=True, reason="a session temp view is not found when krishiv.catalog.default names a declared catalog"
+    strict=True,
+    raises=PySparkException,
+    reason="a session temp view is not found when krishiv.catalog.default names a declared catalog",
 )
 def test_temp_view_with_declared_default_catalog(pyiceberg_catalog, rest_fixture, ns, parquet_dir):
     from krishiv.sql import SparkSession
@@ -257,4 +268,11 @@ def test_temp_view_with_declared_default_catalog(pyiceberg_catalog, rest_fixture
     path = parquet_dir / "v.parquet"
     pq.write_table(pa.table({"region": ["eu"]}), path)
     spark.read.parquet(str(path)).createOrReplaceTempView("v")
-    assert spark.sql("SELECT count(*) FROM v").collect()[0][0] == 1
+    try:
+        got = spark.sql("SELECT count(*) FROM v").collect()[0][0]
+    except PySparkException as e:
+        # The expected failure is the view not being found; any other error class fails the test.
+        if not (e.getCondition() or "").startswith("TABLE_OR_VIEW_NOT_FOUND"):
+            pytest.fail(f"expected TABLE_OR_VIEW_NOT_FOUND, got {e.getCondition()}: {e}")
+        raise
+    assert got == 1
