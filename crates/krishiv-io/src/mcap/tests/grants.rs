@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: Apache-2.0
+//! What a read asks to reserve before it holds memory: an attachment's copy
+//! into its batch, the bytes after a chunk's records, a grant the driver has
+//! not yet made, and the scratch that checks a chunk's Channel records. And
+//! the summary's own checks: its CRC and the footer's length.
+
+use std::cell::RefCell;
+
+use krishiv_common::error::ErrorClass;
+
+use super::build::{self, Chan, Layout, Msg, robot};
+use super::{Env, rows};
+use crate::request::ScanRequest;
+
+/// One message of `len` bytes on `/imu`.
+fn one_message(len: usize) -> Vec<Msg> {
+    vec![Msg {
+        channel: 1,
+        sequence: 0,
+        log_time: 1000,
+        publish_time: 1000,
+        data: (0..len).map(|i| (i % 251).to_le_bytes()[0]).collect(),
+    }]
+}
+
+#[test]
+fn an_attachment_is_reserved_before_it_is_copied_and_starts_a_batch() {
+    let env = Env::new();
+    // A small attachment, then one larger than a batch's byte budget: the
+    // large one is announced before it is copied, and goes in a batch of
+    // its own.
+    let big: Vec<u8> = (0..33_u32 << 20).map(|i| (i % 251) as u8).collect();
+    for summary in [false, true] {
+        let at = RefCell::new(Vec::new());
+        let layout = if summary {
+            Layout::indexed("", 10)
+        } else {
+            Layout::bare("", 10)
+        };
+        let w = build::write_side(
+            layout,
+            build::ROBOT_SCHEMAS,
+            build::ROBOT_CHANNELS,
+            &build::robot_messages(),
+            |out| {
+                let mut at = at.borrow_mut();
+                for (name, data) in [("small.bin", &b"tiny"[..]), ("big.bin", &big[..])] {
+                    let start = out.len();
+                    build::attachment_record(out, name, "application/octet-stream", 5, data);
+                    at.push((start as u64, (out.len() - start) as u64, data.len() as u64));
+                }
+            },
+            (2, 0),
+            |out| {
+                for ((offset, len, data), name) in at.borrow().iter().zip(["small.bin", "big.bin"])
+                {
+                    build::attachment_index(out, (*offset, *len), name, *data);
+                }
+            },
+        );
+        let file = env.put(&format!("big-attachment-{summary}.mcap"), w.bytes.clone());
+        let o = env.options(&[("table", "attachments")]);
+        let req = ScanRequest::all(env.schema(&o));
+        let (asks, batches) = env.asks(&file, &w.bytes, &req, &o, 0);
+        assert_eq!(batches, [1, 1], "{summary}");
+        let most = asks.iter().copied().max().unwrap_or(0);
+        assert!(most >= big.len(), "{summary}: {asks:?}");
+    }
+}
+
+#[test]
+fn the_bytes_after_a_plain_chunks_records_are_reserved() {
+    let env = Env::new();
+    // A plain chunk with 1 MiB after its records: the linear reader buffers
+    // them whole, in a buffer that grows to twice what it holds.
+    let pad = 1 << 20;
+    for layout in [Layout::bare("", 10), Layout::indexed("", 10)] {
+        let layout = Layout {
+            chunk_padding: pad,
+            ..layout
+        };
+        let w = robot(layout);
+        let file = env.put(&format!("padded-{}.mcap", layout.summary), w.bytes.clone());
+        let o = env.options(&[]);
+        let req = ScanRequest::all(env.schema(&o));
+        let (asks, batches) = env.asks(&file, &w.bytes, &req, &o, 0);
+        assert_eq!(batches.iter().sum::<usize>(), 40, "{layout:?}");
+        if !layout.summary {
+            let most = asks.iter().copied().max().unwrap_or(0);
+            assert!(most >= 2 * pad, "{asks:?}");
+        }
+    }
+}
+
+#[test]
+fn an_ask_the_driver_has_not_granted_is_made_again() {
+    let env = Env::new();
+    // One 1 MiB message outside chunks, with no summary. A driver that
+    // steps the decoder again without granting its ask is asked the same
+    // again: the reader's buffer is not grown on the strength of an ask.
+    let layout = Layout {
+        per_chunk: 0,
+        ..Layout::bare("", 0)
+    };
+    let w = build::write(
+        layout,
+        build::ROBOT_SCHEMAS,
+        build::ROBOT_CHANNELS,
+        &one_message(1 << 20),
+    );
+    let file = env.put("one-big-message.mcap", w.bytes.clone());
+    let o = env.options(&[]);
+    let req = ScanRequest::all(env.schema(&o));
+    let (granted, rows_granted) = env.asks(&file, &w.bytes, &req, &o, 0);
+    let (ignored, rows_ignored) = env.asks(&file, &w.bytes, &req, &o, 1);
+    assert_eq!(rows_granted, [1]);
+    assert_eq!(rows_ignored, [1]);
+    assert!(
+        granted.iter().copied().max().unwrap_or(0) >= 2 << 20,
+        "{granted:?}"
+    );
+    assert_eq!(ignored.len(), granted.len() + 1, "{ignored:?} {granted:?}");
+    assert_eq!(ignored[0], ignored[1], "{ignored:?}");
+    assert_eq!(ignored[1..], granted[..], "{ignored:?} {granted:?}");
+}
+
+/// Eighteen keys in descending order: distinct, but not sorted, so their
+/// check takes scratch memory.
+const UNSORTED: &[(&str, &str)] = &[
+    ("r", "v"),
+    ("q", "v"),
+    ("p", "v"),
+    ("o", "v"),
+    ("n", "v"),
+    ("m", "v"),
+    ("l", "v"),
+    ("k", "v"),
+    ("j", "v"),
+    ("i", "v"),
+    ("h", "v"),
+    ("g", "v"),
+    ("f", "v"),
+    ("e", "v"),
+    ("d", "v"),
+    ("c", "v"),
+    ("b", "v"),
+    ("a", "v"),
+];
+
+/// [`UNSORTED`] with its last key the same as its first.
+const REPEATED: &[(&str, &str)] = &[
+    ("r", "v"),
+    ("q", "v"),
+    ("p", "v"),
+    ("o", "v"),
+    ("n", "v"),
+    ("m", "v"),
+    ("l", "v"),
+    ("k", "v"),
+    ("j", "v"),
+    ("i", "v"),
+    ("h", "v"),
+    ("g", "v"),
+    ("f", "v"),
+    ("e", "v"),
+    ("d", "v"),
+    ("c", "v"),
+    ("b", "v"),
+    ("r", "v"),
+];
+
+const UNSORTED_CHANNEL: &[Chan] = &[(7, 0, "/extra", "raw", UNSORTED)];
+const REPEATED_CHANNEL: &[Chan] = &[(7, 0, "/extra", "raw", REPEATED)];
+const SMALL_REPEATED_CHANNEL: &[Chan] =
+    &[(7, 0, "/extra", "raw", &[("a", "1"), ("b", "2"), ("a", "3")])];
+
+#[test]
+fn a_chunks_channel_that_repeats_a_key_fails_every_reader() {
+    let env = Env::new();
+    for codec in ["", "zstd"] {
+        for base in [Layout::indexed(codec, 10), Layout::bare(codec, 10)] {
+            // A channel the summary does not list, in every chunk: the
+            // indexed reader skips it, so its keys are checked before.
+            let ok = robot(Layout {
+                chunk_channels: UNSORTED_CHANNEL,
+                ..base
+            });
+            let file = env.put("unsorted-keys.mcap", ok.bytes);
+            let o = env.options(&[]);
+            let read = env.scan(&file, &ScanRequest::all(env.schema(&o)), &o);
+            assert_eq!(rows(&read.unwrap()), 40, "{base:?}");
+            for channels in [REPEATED_CHANNEL, SMALL_REPEATED_CHANNEL] {
+                let bad = robot(Layout {
+                    chunk_channels: channels,
+                    ..base
+                });
+                let file = env.put("repeated-key.mcap", bad.bytes);
+                let e = env
+                    .scan(&file, &ScanRequest::all(env.schema(&o)), &o)
+                    .expect_err(&format!("{base:?}"));
+                assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_scratch_for_a_chunks_channel_keys_is_reserved_before_the_check() {
+    let env = Env::new();
+    // The chunk's channel takes scratch to check: the read asks for it
+    // after it first inflates the chunk, then reads the chunk again.
+    let sorted = robot(Layout::indexed("zstd", 40));
+    let unsorted = robot(Layout {
+        chunk_channels: UNSORTED_CHANNEL,
+        ..Layout::indexed("zstd", 40)
+    });
+    let o = env.options(&[]);
+    let req = ScanRequest::all(env.schema(&o));
+    let a = env.put("sorted.mcap", sorted.bytes.clone());
+    let b = env.put("unsorted.mcap", unsorted.bytes.clone());
+    let (plain, rows_plain) = env.asks(&a, &sorted.bytes, &req, &o, 0);
+    let (checked, rows_checked) = env.asks(&b, &unsorted.bytes, &req, &o, 0);
+    assert_eq!(rows_plain, [40]);
+    assert_eq!(rows_checked, [40]);
+    assert_eq!(checked.len(), plain.len() + 1, "{checked:?} {plain:?}");
+}
+
+/// The footer's offset in `bytes`.
+fn footer(bytes: &[u8]) -> usize {
+    bytes.len() - 8 - 29
+}
+
+#[test]
+fn a_summary_crc_is_checked_when_the_footer_records_one() {
+    let env = Env::new();
+    let w = robot(Layout::indexed("zstd", 10));
+    let start = w.summary_start.unwrap();
+    let at = footer(&w.bytes);
+    let crc = build::crc32(&w.bytes[start..at + 25]);
+    let read = |crc: u32| {
+        let mut b = w.bytes.clone();
+        b[at + 25..at + 29].copy_from_slice(&crc.to_le_bytes());
+        let file = env.put("summary-crc.mcap", b);
+        let o = env.options(&[]);
+        env.scan(&file, &ScanRequest::all(env.schema(&o)), &o)
+    };
+    assert_eq!(rows(&read(crc).unwrap()), 40);
+    let e = read(crc ^ 1).expect_err("a wrong summary CRC");
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::FailedReadFileCannotReadFileFooter,
+        "{e}"
+    );
+    // A damaged summary byte under a correct footer CRC.
+    let mut b = w.bytes.clone();
+    b[at + 25..at + 29].copy_from_slice(&crc.to_le_bytes());
+    let last = at - 1;
+    b[last] ^= 0x01;
+    let file = env.put("summary-crc-damaged.mcap", b);
+    let o = env.options(&[]);
+    let e = env
+        .scan(&file, &ScanRequest::all(env.schema(&o)), &o)
+        .expect_err("a damaged summary");
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::FailedReadFileCannotReadFileFooter,
+        "{e}"
+    );
+}
+
+#[test]
+fn a_footer_must_be_twenty_bytes_long() {
+    let env = Env::new();
+    for layout in [Layout::indexed("", 10), Layout::bare("", 10)] {
+        let mut b = robot(layout).bytes;
+        let at = footer(&b);
+        assert_eq!(b[at], 0x02);
+        b[at + 1..at + 9].copy_from_slice(&21_u64.to_le_bytes());
+        let file = env.put("long-footer.mcap", b);
+        let o = env.options(&[]);
+        let e = env
+            .scan(&file, &ScanRequest::all(env.schema(&o)), &o)
+            .expect_err(&format!("{layout:?}"));
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::FailedReadFileCannotReadFileFooter,
+            "{e}"
+        );
+    }
+}

@@ -580,3 +580,52 @@ fn typed_inference_skips_a_corrupt_file_under_ignore_corrupt_files() {
         "{e}"
     );
 }
+
+#[test]
+fn typed_inference_skips_a_missing_file_under_ignore_missing_files() {
+    use krishiv_common::error::ErrorClass;
+
+    let env = Env::new();
+    let json = sample(&env, "sample-json.mcap");
+    // A file listed, then deleted before inference reads it.
+    let gone = env.put("gone.mcap", vec![0; 4096]);
+    env.rt
+        .block_on(object_store::ObjectStoreExt::delete(
+            env.store.as_ref(),
+            &object_store::path::Path::from("gone.mcap"),
+        ))
+        .unwrap();
+    let files = [gone.clone(), json.clone()];
+    let o = env.options(&[("decode", "typed")]);
+    let e = env.try_schema_of(&files, &o).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::FailedReadFileFileNotExist,
+        "{e}"
+    );
+    // Corrupt files only: a missing one still fails.
+    let o = env.options(&[("decode", "typed"), ("ignoreCorruptFiles", "true")]);
+    let e = env.try_schema_of(&files, &o).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::FailedReadFileFileNotExist,
+        "{e}"
+    );
+    let o = env.options(&[("decode", "typed"), ("ignoreMissingFiles", "true")]);
+    let alone = env
+        .try_schema_of(
+            std::slice::from_ref(&json),
+            &env.options(&[("decode", "typed")]),
+        )
+        .unwrap();
+    assert_eq!(env.try_schema_of(&files, &o).unwrap(), alone);
+    // With no file left, the missing file's error stands.
+    let e = env
+        .try_schema_of(std::slice::from_ref(&gone), &o)
+        .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::FailedReadFileFileNotExist,
+        "{e}"
+    );
+}

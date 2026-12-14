@@ -145,6 +145,75 @@ fn splits_read_every_message_once() {
 }
 
 #[test]
+fn a_units_first_row_counts_every_chunk_before_it() {
+    let env = Env::new();
+    let w = robot(Layout::indexed("zstd", 10));
+    let file = env.put("first-rows.mcap", w.bytes);
+    // /cam is only in the last two chunks: the first two are pruned, but
+    // their rows still count.
+    let o = env.options(&[("topics", "/cam")]);
+    let req = ScanRequest::all(env.schema(&o));
+    let firsts: Vec<u64> = env
+        .units(&file, &req, &o)
+        .units
+        .iter()
+        .map(|u| u.first_row)
+        .collect();
+    assert_eq!(firsts, [20, 30]);
+    // A split that owns only the last chunk.
+    let (s, _) = w.chunks[3];
+    let split = ByteRange::new(s as u64, file.size);
+    let o = env.options(&[]);
+    let req = ScanRequest::all(env.schema(&o));
+    let plan = env.rt.block_on(async {
+        use crate::format::FileFormat;
+        let m = env
+            .io
+            .read_metadata(
+                &crate::McapFormat,
+                &file,
+                crate::MetadataNeeds::default(),
+                &o,
+            )
+            .await
+            .unwrap();
+        crate::McapFormat
+            .plan_units(m.as_ref(), &split, &req)
+            .unwrap()
+    });
+    let firsts: Vec<u64> = plan.units.iter().map(|u| u.first_row).collect();
+    assert_eq!(firsts, [30]);
+}
+
+#[test]
+fn a_chunk_belongs_to_the_split_that_holds_its_middle_byte() {
+    let env = Env::new();
+    let o = env.options(&[]);
+    let schema = env.schema(&o);
+    let w = robot(Layout::indexed("zstd", 10));
+    // The second chunk (sequences 10 to 19), and its middle byte, worked
+    // out here from its offsets.
+    let (s, e) = w.chunks[1];
+    let middle = (s + (e - s) / 2) as u64;
+    let file = env.put("middle.mcap", w.bytes);
+    let seqs = |start: u64, end: u64| {
+        let split = ByteRange::new(start, end);
+        let batches = env
+            .scan_split(&file, &ScanRequest::all(Arc::clone(&schema)), &o, split)
+            .unwrap();
+        let mut seqs: Vec<i64> = batches.iter().flat_map(message_rows).map(|r| r.2).collect();
+        seqs.sort_unstable();
+        seqs
+    };
+    // Splits that meet at the middle byte: the right one holds it.
+    assert_eq!(seqs(0, middle), (0..10).collect::<Vec<i64>>());
+    assert_eq!(seqs(middle, file.size), (10..40).collect::<Vec<i64>>());
+    // One byte later, the left one does.
+    assert_eq!(seqs(0, middle + 1), (0..20).collect::<Vec<i64>>());
+    assert_eq!(seqs(middle + 1, file.size), (20..40).collect::<Vec<i64>>());
+}
+
+#[test]
 fn a_topic_filter_prunes_chunks_and_rows() {
     let env = Env::new();
     for (name, layout) in layouts() {
@@ -323,9 +392,15 @@ fn count_star_comes_from_the_statistics_without_reading_a_chunk() {
     // Reading a column, or a time range, needs the chunks.
     let o = env.options(&[]);
     let one = ScanRequest::new(env.schema(&o), vec![ColumnPath::new("log_time")]);
-    assert!(env.scan(&file, &one, &o).is_err());
+    let e = env
+        .scan(&file, &one, &o)
+        .expect_err("a column of ruined chunks");
+    assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
     let o = env.options(&[("startTime", "1100")]);
-    assert!(env.scan(&file, &count, &o).is_err());
+    let e = env
+        .scan(&file, &count, &o)
+        .expect_err("a time range of ruined chunks");
+    assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
 
     // Without a summary the count is read; it agrees.
     let file = env.put("bare.mcap", robot(Layout::bare("zstd", 10)).bytes);
@@ -539,6 +614,32 @@ fn a_count_refuses_a_chunk_past_the_limit_as_a_read_does() {
 }
 
 #[test]
+fn message_index_heads_are_checked_in_batches_that_must_all_pass() {
+    let env = Env::new();
+    // Forty chunks of one message: their message index heads are checked
+    // in several batches (eight heads each under test).
+    let w = robot(Layout::indexed("", 1));
+    assert_eq!(w.chunks.len(), 40);
+    let mut bytes = w.bytes.clone();
+    for (start, end) in &w.chunks {
+        for b in &mut bytes[start + 60..*end] {
+            *b = 0xFF;
+        }
+    }
+    let o = env.options(&[]);
+    let count = ScanRequest::new(env.schema(&o), Vec::new());
+    let file = env.put("forty-chunks.mcap", bytes.clone());
+    assert_eq!(rows(&env.scan(&file, &count, &o).unwrap()), 40);
+    // A head of the last batch that is not a message index: no chunk's
+    // counts are kept, so the count is read, from the ruined chunks.
+    let (_, last) = w.chunks[39];
+    assert_eq!(bytes[last], 0x07);
+    bytes[last] = 0x08;
+    let file = env.put("forty-chunks-bad-head.mcap", bytes);
+    assert!(env.scan(&file, &count, &o).is_err());
+}
+
+#[test]
 fn side_tables_read_through_their_summary_indexes_refuse_repeated_records() {
     let env = Env::new();
     let names = |file: &crate::io::FileRef, table: &str| {
@@ -663,6 +764,30 @@ fn a_topic_count_answers_only_when_the_message_indexes_agree() {
     assert_eq!(
         channel_counts(&env, &file),
         [(1, Some(20)), (2, Some(10)), (3, Some(10))]
+    );
+}
+
+#[test]
+fn a_channel_count_the_message_indexes_contradict_is_null_in_a_linear_read() {
+    let env = Env::new();
+    // The statistics count one more /imu message than the chunks' message
+    // indexes do (and their total adds up): the file is read linearly, and
+    // the channels table gives no count for /imu.
+    let w = robot(Layout::indexed("zstd", 10));
+    let mut b = w.bytes.clone();
+    count_one_more(&mut b, &w, 1, 1000);
+    let file = env.put("one-more-claimed.mcap", b);
+    let o = env.options(&[]);
+    assert_eq!(
+        rows(
+            &env.scan(&file, &ScanRequest::all(env.schema(&o)), &o)
+                .unwrap()
+        ),
+        40
+    );
+    assert_eq!(
+        channel_counts(&env, &file),
+        [(1, None), (2, Some(10)), (3, Some(10))]
     );
 }
 

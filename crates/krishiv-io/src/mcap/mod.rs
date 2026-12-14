@@ -15,8 +15,11 @@
 //! unit, pruned by the `topics`, `startTime` and `endTime` options and by
 //! pushed predicates on `log_time`, `channel_id` and `topic`. A file without
 //! them (or a side table the summary does not list) is read in one linear
-//! pass. `count(*)` without a time filter is answered from the summary's
-//! statistics without reading a chunk.
+//! pass. `count(*)` without a time filter can be answered from the
+//! summary's statistics without reading a chunk, when the file is read
+//! through its chunk indexes and its statistics and message indexes agree
+//! (`docs/io/mcap.md` lists the conditions); otherwise it reads the
+//! messages.
 //!
 //! Writing MCAP and decoding ROS 2 CDR payloads are not supported.
 
@@ -124,13 +127,20 @@ fn plan_units(meta: &McapMetadata, split: &ByteRange, req: &ScanRequest) -> Unit
                     .map(|(id, _)| *id)
                     .collect()
             });
-            let mut first_row = 0;
+            // A chunk's first row counts every chunk before it in the
+            // file, owned or pruned or not.
+            let mut file_rows: u64 = 0;
             for (index, c) in meta.chunks.iter().enumerate() {
+                let i = &c.index;
+                let rows = c
+                    .rows
+                    .unwrap_or_else(|| estimated_rows(i.uncompressed_size));
+                let first_row = file_rows;
+                file_rows = file_rows.saturating_add(rows);
                 if !split.owns(&c.bytes) {
                     continue;
                 }
                 plan.owned += 1;
-                let i = &c.index;
                 let by_time = opts.start.is_some_and(|s| i.message_end_time < s)
                     || opts.end.is_some_and(|e| i.message_start_time >= e);
                 let by_topic = wanted.as_ref().is_some_and(|w| {
@@ -146,16 +156,12 @@ fn plan_units(meta: &McapMetadata, split: &ByteRange, req: &ScanRequest) -> Unit
                     plan.pruned_by_statistics += 1;
                     continue;
                 }
-                let rows = c
-                    .rows
-                    .unwrap_or_else(|| estimated_rows(i.uncompressed_size));
                 plan.units.push(ScanUnit {
                     index,
                     first_row,
                     rows,
                     bytes: c.bytes.clone(),
                 });
-                first_row = first_row.saturating_add(rows);
             }
         }
     }
@@ -213,9 +219,11 @@ impl FileFormat for McapFormat {
             // channel: a file without one has no type to give (an empty
             // struct, or messageSchema), so it decides only when no file
             // has a selected channel.
-            // Under `ignoreCorruptFiles` a file the scan would skip types
-            // nothing; its error stands when no file is left.
+            // Under `ignoreCorruptFiles` (or `ignoreMissingFiles`) a file
+            // the scan would skip types nothing; its error stands when no
+            // file is left.
             let skip = o.bool("ignoreCorruptFiles").unwrap_or(false);
+            let missing = o.bool("ignoreMissingFiles").unwrap_or(false);
             let mut first = None;
             let mut skipped = None;
             for file in files {
@@ -225,12 +233,14 @@ impl FileFormat for McapFormat {
                 {
                     Ok(m) => m,
                     Err(e)
-                        if skip
+                        if (skip
                             && matches!(
                                 e.error_class(),
                                 ErrorClass::FailedReadFileNoHint
                                     | ErrorClass::FailedReadFileCannotReadFileFooter
-                            ) =>
+                            ))
+                            || (missing
+                                && e.error_class() == ErrorClass::FailedReadFileFileNotExist) =>
                     {
                         skipped.get_or_insert(e);
                         continue;

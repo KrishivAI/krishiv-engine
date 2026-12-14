@@ -95,6 +95,124 @@ impl<'a> Body<'a> {
     }
 }
 
+/// Maps of at most this many entries are checked for a repeated key pair by
+/// pair, with no scratch memory.
+const SMALL_MAP: usize = 16;
+
+/// The metadata map of the Channel record `body`, whose fields [`record`]
+/// checked, with its number of entries; `Err` for a key named twice in a
+/// row. `true` when its keys ascend (as writers that keep the map sorted
+/// write it), which shows them distinct.
+fn channel_map(body: &[u8]) -> Result<(&[u8], usize, bool), String> {
+    let mut b = Body { b: body, at: 0 };
+    b.skip(4)?;
+    b.string()?;
+    b.string()?;
+    let n = b.u32()?;
+    let map = b.take(n)?;
+    let mut entries = 0usize;
+    let mut ascending = true;
+    let mut last: Option<&[u8]> = None;
+    let mut m = Body { b: map, at: 0 };
+    while m.left() > 0 {
+        let n = m.u32()?;
+        let key = m.take(n)?;
+        m.string()?;
+        match last {
+            Some(l) if l == key => return repeated(),
+            Some(l) if l > key => ascending = false,
+            _ => {}
+        }
+        last = Some(key);
+        entries += 1;
+    }
+    Ok((map, entries, ascending))
+}
+
+fn repeated<T>() -> Result<T, String> {
+    Err("a map that names a key more than once".to_owned())
+}
+
+/// The scratch memory [`distinct_keys`] takes for the Channel record
+/// `body`: none for a map whose keys ascend or that has at most
+/// [`SMALL_MAP`] entries, else four bytes an entry. Takes none itself.
+///
+/// # Errors
+/// A map entry past the end of its map, or a key named twice in a row.
+pub(crate) fn distinct_scratch(body: &[u8]) -> Result<usize, String> {
+    let (_, entries, ascending) = channel_map(body)?;
+    Ok(if ascending || entries <= SMALL_MAP {
+        0
+    } else {
+        entries.saturating_mul(std::mem::size_of::<u32>())
+    })
+}
+
+/// Checks that the Channel record `body`, whose fields [`record`] checked,
+/// names each key of its metadata map once, as the specification requires
+/// of a map. The `mcap` crate refuses a repeated key when it parses a
+/// Channel, but the indexed reader skips the Channel records of a chunk
+/// unparsed (it has them from the summary), so the chunk is checked here,
+/// so that it is refused whichever reader reads it. Takes
+/// [`distinct_scratch`] bytes of scratch memory, allocated fallibly.
+pub(crate) fn distinct_keys(body: &[u8]) -> Result<(), String> {
+    let (map, entries, ascending) = channel_map(body)?;
+    if ascending {
+        return Ok(());
+    }
+    // The offset of each key's length prefix in the map.
+    let key = |at: usize| -> Result<&[u8], String> {
+        let mut k = Body { b: map, at };
+        let n = k.u32()?;
+        k.take(n)
+    };
+    let mut offsets = Vec::new();
+    let mut small = [0usize; SMALL_MAP];
+    if entries > SMALL_MAP {
+        offsets
+            .try_reserve_exact(entries)
+            .map_err(|_| "no memory to check a map's keys".to_owned())?;
+    }
+    let mut m = Body { b: map, at: 0 };
+    let mut i = 0;
+    while m.left() > 0 {
+        let at = m.at;
+        m.string()?;
+        m.string()?;
+        if entries <= SMALL_MAP {
+            let k = key(at)?;
+            for earlier in &small[..i] {
+                if key(*earlier)? == k {
+                    return repeated();
+                }
+            }
+            small[i] = at;
+        } else {
+            offsets.push(u32::try_from(at).map_err(|_| "a map too large".to_owned())?);
+        }
+        i += 1;
+    }
+    if entries > SMALL_MAP {
+        let mut bad = false;
+        offsets.sort_unstable_by(|a, b| match (key(*a as usize), key(*b as usize)) {
+            (Ok(a), Ok(b)) => a.cmp(b),
+            _ => {
+                bad = true;
+                std::cmp::Ordering::Equal
+            }
+        });
+        if bad {
+            return Err("a map entry past the end of its map".to_owned());
+        }
+        for pair in offsets.windows(2) {
+            if key(pair[0] as usize)? == key(pair[1] as usize)? {
+                return repeated();
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Checks that every length field of the record `opcode` with `body` lies
 /// within the body. Opcode `0x00` is reserved as invalid and refused; other
 /// unknown opcodes (private and future records) pass: they are skipped,
@@ -221,5 +339,66 @@ mod tests {
         assert!(record(0x80, &[1, 2, 3]).is_ok());
         assert!(record(0x10, &[]).is_ok());
         assert!(record(0x00, &[]).is_err());
+    }
+
+    /// A Channel record (id 1, schema 1, topic `/a`, encoding `json`) with
+    /// the map entries `keys`, each with the value `v`.
+    fn channel(keys: &[String]) -> Vec<u8> {
+        let mut b = vec![1, 0, 1, 0];
+        for f in ["/a", "json"] {
+            b.extend_from_slice(&u32::try_from(f.len()).unwrap().to_le_bytes());
+            b.extend_from_slice(f.as_bytes());
+        }
+        let mut map = Vec::new();
+        for k in keys {
+            for f in [k.as_str(), "v"] {
+                map.extend_from_slice(&u32::try_from(f.len()).unwrap().to_le_bytes());
+                map.extend_from_slice(f.as_bytes());
+            }
+        }
+        b.extend_from_slice(&u32::try_from(map.len()).unwrap().to_le_bytes());
+        b.extend_from_slice(&map);
+        b
+    }
+
+    #[test]
+    fn a_channel_map_must_name_each_key_once() {
+        use super::{distinct_keys, distinct_scratch};
+
+        // Small maps (compared pair by pair) and large ones (sorted).
+        for n in [0, 1, 2, 16, 17, 1000] {
+            let mut keys: Vec<String> = (0..n).map(|i| format!("k{i}")).collect();
+            let ok = channel(&keys);
+            assert!(record(0x04, &ok).is_ok());
+            assert!(distinct_keys(&ok).is_ok(), "{n} keys");
+            if n >= 2 {
+                // The first key again, last; and a pair of empty keys.
+                keys.push("k0".to_owned());
+                let twice = channel(&keys);
+                assert!(record(0x04, &twice).is_ok());
+                assert!(distinct_keys(&twice).is_err(), "{n} keys and a repeat");
+                keys.pop();
+                keys[0] = String::new();
+                keys[n - 1] = String::new();
+                assert!(
+                    distinct_keys(&channel(&keys)).is_err(),
+                    "{n} keys, two empty"
+                );
+            }
+        }
+        // Ascending keys need no scratch; keys out of order past 16 do.
+        let sorted: Vec<String> = (0..1000).map(|i| format!("k{i:04}")).collect();
+        assert_eq!(distinct_scratch(&channel(&sorted)), Ok(0));
+        let mut shuffled = sorted;
+        shuffled.swap(3, 900);
+        assert_eq!(distinct_scratch(&channel(&shuffled)), Ok(4000));
+        assert!(distinct_keys(&channel(&shuffled)).is_ok());
+        shuffled[3] = shuffled[900].clone();
+        assert!(distinct_keys(&channel(&shuffled)).is_err());
+        assert_eq!(distinct_scratch(&channel(&shuffled[..16])), Ok(0));
+        // The keys `unit` and `units` differ; a key equal to another's value
+        // is no repeat.
+        let keys = ["unit".to_owned(), "units".to_owned(), "v".to_owned()];
+        assert!(distinct_keys(&channel(&keys)).is_ok());
     }
 }

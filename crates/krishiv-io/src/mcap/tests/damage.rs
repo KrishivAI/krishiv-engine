@@ -667,12 +667,21 @@ fn large_records_outside_chunks_are_fed_in_pieces_and_reserved() {
         .collect();
     assert_eq!(sizes, [2, 2, 6 << 20, 6 << 20, 6 << 20]);
     // Every schema once, with its own bytes: no id missing or repeated.
+    assert!(
+        schema_rows(&batches) == sorted_schemas(&schemas),
+        "the schemas read differ from those written"
+    );
+}
+
+/// The schemas table's (id, data) rows, sorted.
+fn schema_rows(batches: &[arrow_array::RecordBatch]) -> Vec<(i32, Vec<u8>)> {
+    use arrow_array::{Array, BinaryArray, Int32Array};
     let mut got: Vec<(i32, Vec<u8>)> = batches
         .iter()
         .flat_map(|b| {
             let ids = b
                 .column_by_name("id")
-                .and_then(|c| c.as_any().downcast_ref::<arrow_array::Int32Array>())
+                .and_then(|c| c.as_any().downcast_ref::<Int32Array>())
                 .unwrap();
             let data = b
                 .column_by_name("data")
@@ -687,12 +696,17 @@ fn large_records_outside_chunks_are_fed_in_pieces_and_reserved() {
         })
         .collect();
     got.sort();
+    got
+}
+
+/// The (id, data) of `schemas`, sorted.
+fn sorted_schemas(schemas: &[super::build::Sch<'_>]) -> Vec<(i32, Vec<u8>)> {
     let mut want: Vec<(i32, Vec<u8>)> = schemas
         .iter()
         .map(|s| (i32::from(s.0), s.3.to_vec()))
         .collect();
     want.sort();
-    assert!(got == want, "the schemas read differ from those written");
+    want
 }
 
 #[test]
@@ -718,10 +732,16 @@ fn a_record_outside_chunks_shorter_than_the_window_is_reserved() {
         let scan =
             |limit: usize| env.scan_in(&file, &req, &o, ByteRange::whole(file.size), Some(limit));
         // The window alone fits in about 4 MiB; with the reader's buffer it
-        // needs more than 9 MiB.
-        let e = scan(8 << 20).expect_err(table);
+        // needs more than 9 MiB, and an attachments read also copies the
+        // attachment into its batch: more than 12 MiB.
+        let (short, enough) = if table == "messages" {
+            (8 << 20, 12 << 20)
+        } else {
+            (12 << 20, 16 << 20)
+        };
+        let e = scan(short).expect_err(table);
         assert!(out_of_memory(&e), "{table}: {e}");
-        let batches = scan(12 << 20).unwrap_or_else(|e| panic!("{table}: {e}"));
+        let batches = scan(enough).unwrap_or_else(|e| panic!("{table}: {e}"));
         if table == "messages" {
             // Every message once, in order, with its payload.
             let mut got = Vec::new();
@@ -818,8 +838,8 @@ fn the_summarys_records_are_reserved_as_they_are_read() {
         super::build::ROBOT_CHANNELS,
         &super::build::robot_messages(),
     );
-    let file = env.put("big-summary.mcap", w.bytes);
-    let o = env.options(&[]);
+    let file = env.put("big-summary.mcap", w.bytes.clone());
+    let o = env.options(&[("table", "schemas")]);
     let meta = |limit: usize| {
         use crate::format::FileFormat;
         use crate::{McapFormat, MetadataNeeds};
@@ -831,14 +851,21 @@ fn the_summarys_records_are_reserved_as_they_are_read() {
         let io = env.io.clone().with_memory(pool.child("q", None));
         env.rt
             .block_on(McapFormat.read_metadata(&io, &file, MetadataNeeds::default(), &o))
-            .map(|_| ())
             .map_err(|e| e.into_error("big-summary.mcap"))
     };
     // A window and a record fit in a few MiB; 8 MiB of schemas, twice,
     // do not fit in 12 MiB.
     let e = meta(12 << 20).expect_err("the summary is reserved");
     assert!(out_of_memory(&e), "{e}");
-    assert!(meta(64 << 20).is_ok());
+    // In 64 MiB the metadata keeps every schema: the schemas table read
+    // through it has each one's id and bytes.
+    let m = meta(64 << 20).unwrap();
+    let req = ScanRequest::all(env.schema(&o));
+    let batches = env.read_through(m, &file, &w.bytes, &req, &o);
+    assert!(
+        schema_rows(&batches) == sorted_schemas(&schemas),
+        "the schemas kept differ from those written"
+    );
 }
 
 #[test]
@@ -877,6 +904,18 @@ fn a_compressed_chunk_ending_just_before_a_window_end_reads() {
             let got = env.scan(&file, &ScanRequest::all(env.schema(&o)), &o);
             let got = got.unwrap_or_else(|e| panic!("{codec}, {gap} bytes: {e}"));
             assert_eq!(rows(&got), 4, "{codec}, {gap} bytes");
+            // The three messages of the chunk and the one after it, each
+            // once, in order, with its own payload.
+            let mut seen = Vec::new();
+            for b in &got {
+                let seq = super::conformance::message_rows(b).into_iter().map(|r| r.2);
+                seen.extend(seq.zip(super::conformance::bins(b, "payload")));
+            }
+            let want: Vec<(i64, Vec<u8>)> = msgs[..4]
+                .iter()
+                .map(|m| (i64::from(m.sequence), m.data.clone()))
+                .collect();
+            assert!(seen == want, "{codec}, {gap} bytes: the messages differ");
         }
     }
 }
@@ -926,12 +965,12 @@ fn a_chunk_index_too_large_for_memory_is_read_linearly() {
 #[test]
 fn a_typed_read_lists_missing_channels_without_reading_the_summary_twice() {
     let env = Env::new();
-    // Eight 1 MiB schemas in the summary, whose statistics count one channel
-    // more than it lists: a typed read lists the channels with a linear
-    // read of the file, while the summary (16 MiB reserved: the records
-    // and the catalog copied from them) is held. That read keeps the
-    // schemas it meets and a window, but not the summary a second time, so
-    // 32 MiB is enough.
+    // Eight 1 MiB schemas in the summary, which leaves out the /imu channel
+    // its statistics count (the data section has it): a typed read of /imu
+    // lists the channels with a linear read of the file, while the summary
+    // (16 MiB reserved: the records and the catalog copied from them) is
+    // held. That read keeps the schemas it meets and a window, but not the
+    // summary a second time, so 32 MiB is enough.
     let big_schemas: Vec<Vec<u8>> = (0..8_u8).map(|_| vec![b' '; 1 << 20]).collect();
     let mut schemas = super::build::ROBOT_SCHEMAS.to_vec();
     for (k, data) in (0_u16..).zip(&big_schemas) {
@@ -944,16 +983,16 @@ fn a_typed_read_lists_missing_channels_without_reading_the_summary_twice() {
         &super::build::robot_messages(),
     );
     let mut b = w.bytes.clone();
+    // The summary's first channel record is /imu's (id 1): cut it out. The
+    // records after it in the summary move; nothing points into it.
     let mut at = w.summary_start.unwrap();
-    while b[at] != 0x0B {
+    while b[at] != 0x04 {
         let len = u64::from_le_bytes(b[at + 1..at + 9].try_into().unwrap());
         at += 9 + usize::try_from(len).unwrap();
     }
-    // The statistics' channel count follows the message count (8 bytes)
-    // and the schema count (2).
-    let cc = at + 9 + 8 + 2;
-    let n = u32::from_le_bytes(b[cc..cc + 4].try_into().unwrap());
-    b[cc..cc + 4].copy_from_slice(&(n + 1).to_le_bytes());
+    assert_eq!(u16::from_le_bytes([b[at + 9], b[at + 10]]), 1);
+    let len = usize::try_from(u64::from_le_bytes(b[at + 1..at + 9].try_into().unwrap())).unwrap();
+    b.drain(at..at + 9 + len);
     let file = env.put("incomplete-summary.mcap", b);
     let o = env.options(&[
         ("decode", "typed"),
@@ -977,5 +1016,12 @@ fn a_typed_read_lists_missing_channels_without_reading_the_summary_twice() {
     let e = meta(16 << 20).expect_err("the summary alone takes 16 MiB");
     assert!(out_of_memory(&e), "{e}");
     let schema = meta(32 << 20).unwrap();
-    assert!(schema.field_with_name("message").is_ok(), "{schema}");
+    // /imu's messages typed by the schema given for them.
+    let message = schema.field_with_name("message").unwrap();
+    let arrow_schema::DataType::Struct(fields) = message.data_type() else {
+        panic!("{schema}");
+    };
+    assert_eq!(fields.len(), 1, "{schema}");
+    assert_eq!(fields[0].name(), "i");
+    assert_eq!(fields[0].data_type(), &arrow_schema::DataType::Int64);
 }

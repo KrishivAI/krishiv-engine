@@ -342,7 +342,16 @@ pub(super) fn check(env: &Env, name: &str, file: &crate::io::FileRef, e: &Expect
         .collect();
     assert_eq!(got, e.metadata, "{name} metadata");
 
-    let topics: std::collections::BTreeSet<&String> = e.channels.values().map(|c| &c.0).collect();
+    // Each topic alone, through the `topics` option. A topic whose name
+    // holds a comma, or the empty name, cannot be listed there (the option
+    // splits on commas and names no empty topic): the read of every topic
+    // above covers its rows.
+    let topics: std::collections::BTreeSet<&String> = e
+        .channels
+        .values()
+        .map(|c| &c.0)
+        .filter(|t| !t.is_empty() && !t.contains(','))
+        .collect();
     for t in topics {
         let m = env
             .read(&file, &env.options(&[("topics", t)]))

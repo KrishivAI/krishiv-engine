@@ -4,7 +4,8 @@
 //! (preview): `topics`, `startTime`, `endTime`, `decode`, `table`,
 //! `messageSchema` and the internal `krishiv.mcap.maxChunkBytes`. `timeZone`
 //! is the JSON reader's, for typed JSON channels, and `ignoreCorruptFiles`
-//! Spark's file-source option, which typed inference honours too.
+//! and `ignoreMissingFiles` Spark's file-source options, which typed
+//! inference honours too.
 //!
 //! The options that change what a file's metadata says (its schema, its row
 //! count under the filters) join the metadata cache key.
@@ -39,7 +40,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
     vec![
         spec(
             "topics",
-            "A comma-separated list of topics to read, each the exact topic name (spaces are not trimmed: `/a,/b` names `/a` and `/b`, while `/a, /b` names `/a` and a topic that starts with a space); unset reads every topic. Chunks without a listed topic are skipped. A topic whose name holds a comma, or the empty topic name, cannot be listed here: select it with `WHERE topic = ...`, which also skips the chunks without it.",
+            "A comma-separated list of topics to read, each the exact topic name (spaces are not trimmed: `/a,/b` names `/a` and `/b`, while `/a, /b` names `/a` and a topic that starts with a space); unset reads every topic. Chunks without a listed topic are skipped. A topic whose name holds a comma, or the empty topic name, cannot be listed here: in an envelope read, select it with `WHERE topic = ...`, which also skips the chunks without it. A typed read infers its message type from the channels `topics` selects (every channel when unset), before any `WHERE`, so `WHERE topic` does not narrow that choice.",
         ),
         spec(
             "startTime",
@@ -80,6 +81,14 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
             conf_fallback: Some("spark.sql.files.ignoreCorruptFiles"),
             metadata_key: false,
             doc: "With decode=typed: inference skips a file whose footer or summary cannot be read, as the scan does (`spark.sql.files.ignoreCorruptFiles`).",
+        },
+        OptionSpec {
+            name: "ignoreMissingFiles",
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(false),
+            conf_fallback: Some("spark.sql.files.ignoreMissingFiles"),
+            metadata_key: false,
+            doc: "With decode=typed: inference skips a file deleted after it was listed, as the scan does (`spark.sql.files.ignoreMissingFiles`).",
         },
         spec(
             "messageSchema",

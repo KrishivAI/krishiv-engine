@@ -19,6 +19,7 @@ use mcap::records::{AttachmentIndex, ChunkIndex, MetadataIndex};
 use mcap::sans_io::{SummaryReadEvent, SummaryReader, SummaryReaderOptions};
 
 use super::check;
+use super::codec::crc32_extend;
 use super::decode::{McapDecoder, check_chunk};
 use super::options::{Decode, McapOptions, Table};
 use super::typed::Typed;
@@ -200,6 +201,11 @@ pub(crate) struct McapMetadata {
     pub indexed: bool,
     /// The chunks, in file order (empty unless `indexed`).
     pub chunks: Vec<ChunkUnit>,
+    /// Messages each listed channel has in the chunks, as every chunk's
+    /// message index records count them, when they all do: kept when the
+    /// file is read linearly too, so a count they contradict is not
+    /// reported.
+    pub index_counts: Option<BTreeMap<u16, u64>>,
     /// Messages under the topic filter, from the summary's statistics,
     /// when they say (no time filter).
     pub count: Option<u64>,
@@ -265,6 +271,7 @@ impl FileMetadata for McapMetadata {
         size_of::<Self>()
             + summary
             + self.catalog.heap_size() * 2
+            + self.index_counts.as_ref().map_or(0, |c| c.len() * 48)
             + self
                 .chunks
                 .iter()
@@ -513,9 +520,11 @@ async fn read_summary(
 }
 
 /// Walks the summary section record by record and checks each one's
-/// length fields ([`check::record`]) before the `mcap` crate parses them. A
-/// file whose footer cannot be read is left to the summary reader, which
-/// reports it.
+/// length fields ([`check::record`]) before the `mcap` crate parses them,
+/// and the summary's CRC when the footer records one (a zero CRC means
+/// none). A footer record must be 20 bytes long, whether or not the file
+/// has a summary. A file whose footer cannot be read is left to the
+/// summary reader, which reports it.
 async fn check_summary(
     io: &IoContext,
     file: &FileRef,
@@ -527,19 +536,31 @@ async fn check_summary(
     let Some(footer_at) = file.size.checked_sub(TAIL) else {
         return Ok(());
     };
-    let footer = window.read(io, file, footer_at, 17).await?;
-    if footer.len() < 17 || footer[0] != 0x02 {
+    // The footer up to its CRC: opcode, length, summary start, summary
+    // offset start; then the CRC.
+    const SIGNED: usize = 1 + 8 + 8 + 8;
+    let footer = window.read(io, file, footer_at, SIGNED + 4).await?;
+    if footer.len() < SIGNED + 4 || footer[0] != 0x02 {
         return Ok(());
     }
-    let mut start = [0; 8];
-    start.copy_from_slice(&footer[9..17]);
-    let mut pos = u64::from_le_bytes(start);
+    let field = |r: Range<usize>| -> [u8; 8] {
+        let mut b = [0; 8];
+        b[..r.len()].copy_from_slice(&footer[r]);
+        b
+    };
+    if u64::from_le_bytes(field(1..9)) != 20 {
+        return Err(corrupt_footer("a footer record that is not 20 bytes long"));
+    }
+    let mut pos = u64::from_le_bytes(field(9..17));
+    let crc = u64::from_le_bytes(field(SIGNED..SIGNED + 4));
+    let signed = footer[..SIGNED].to_vec();
     if pos == 0 {
         return Ok(());
     }
     if pos < MIN_FILE - TAIL || pos > footer_at {
         return Err(corrupt_footer("a summary start outside the file"));
     }
+    let mut sum = 0_u32;
     while pos < footer_at {
         let head = window.read(io, file, pos, 9).await?;
         if head.len() < 9 {
@@ -561,10 +582,15 @@ async fn check_summary(
                 codec: "MCAP".to_owned(),
                 limit,
             })?;
+        sum = crc32_extend(sum, &head[..9]);
         let data = window.read(io, file, body, n).await?;
+        sum = crc32_extend(sum, data);
         check::record(opcode, data)
             .map_err(|e| corrupt_footer(format!("a damaged summary record: {e}")))?;
         pos = end;
+    }
+    if crc != 0 && u64::from(crc32_extend(sum, &signed)) != crc {
+        return Err(corrupt_footer("a summary whose CRC does not match"));
     }
     Ok(())
 }
@@ -685,6 +711,14 @@ fn unit_heap(index: &ChunkIndex) -> usize {
     size_of::<ChunkUnit>() + 256 + index_heap(index) + index.message_index_offsets.len() * 48
 }
 
+/// Message index record heads fetched and checked together, at most (a
+/// chunk's own records are never split between batches). Tests use a few,
+/// so that small files take several batches.
+#[cfg(not(test))]
+const HEADS_PER_BATCH: usize = 4096;
+#[cfg(test)]
+const HEADS_PER_BATCH: usize = 8;
+
 /// Reads the head of every chunk's message index records (opcode, length,
 /// channel and the length of its entry array) and sets each chunk's row
 /// counts from the entries the records hold: a record may be longer than
@@ -692,7 +726,9 @@ fn unit_heap(index: &ChunkIndex) -> usize {
 /// length alone does not count them. `false`, with nothing set, when the
 /// records do not fill each chunk's index region one after another, a head
 /// disagrees with its chunk index, or the heads do not fit in memory: the
-/// file is then read linearly.
+/// file is then read linearly. The heads are fetched and checked in
+/// batches of about [`HEADS_PER_BATCH`], each reserved and released in
+/// turn; the counts are set only once every batch is checked.
 ///
 /// # Errors
 /// Store errors.
@@ -701,81 +737,126 @@ async fn count_entries(
     file: &FileRef,
     chunks: &mut [ChunkUnit],
 ) -> FormatResult<bool> {
-    // Each chunk's records, in file order, as (offset, channel).
-    let mut ranges = Vec::new();
-    let mut layout = Vec::with_capacity(chunks.len());
-    for c in chunks.iter() {
-        let mut at: Vec<(u64, u16)> = c
-            .index
-            .message_index_offsets
-            .iter()
-            .map(|(id, o)| (*o, *id))
-            .collect();
-        at.sort_unstable();
-        let Some(end) = c.bytes.end.checked_add(c.index.message_index_length) else {
-            return Ok(false);
-        };
-        if at.is_empty() || at.first().map(|(o, _)| *o) != Some(c.bytes.end) {
-            return Ok(false);
-        }
-        for (o, _) in &at {
-            match o.checked_add(MESSAGE_INDEX_HEAD) {
-                Some(e) if e <= end => ranges.push(*o..e),
-                _ => return Ok(false),
-            }
-        }
-        layout.push((at, end));
-    }
-    let mut mem = io.reservation();
-    let span = usize::try_from(io.request_bytes(file, &ranges)).unwrap_or(usize::MAX);
-    if let Some(r) = mem.as_mut()
-        && r.try_grow(span).is_err()
-    {
-        return Ok(false);
-    }
-    let heads = io
-        .get_ranges(file, &ranges)
-        .await
-        .map_err(FormatError::Other)?;
-    let mut heads = heads.iter();
     let mut counted = Vec::with_capacity(chunks.len());
-    for (at, end) in &layout {
-        let mut rows = BTreeMap::new();
-        let mut total = 0_u64;
-        for (i, (start, id)) in at.iter().enumerate() {
-            let Some(h) = heads.next() else {
+    let mut mem = io.reservation();
+    let mut first = 0;
+    while first < chunks.len() {
+        // The batch's records, chunk by chunk in file order, as (offset,
+        // channel), with the end of each chunk's index region.
+        let mut ranges = Vec::new();
+        let mut layout = Vec::new();
+        let mut last = first;
+        while let Some(c) = chunks.get(last) {
+            let k = c.index.message_index_offsets.len();
+            if last > first && ranges.len().saturating_add(k) > HEADS_PER_BATCH {
+                break;
+            }
+            let Some(at) = heads_of(c, &mut ranges) else {
                 return Ok(false);
             };
-            let field = |r: Range<usize>| h.get(r);
-            let (Some(op), Some(len), Some(channel), Some(array)) =
-                (field(0..1), field(1..9), field(9..11), field(11..15))
-            else {
-                return Ok(false);
-            };
-            let len = u64::from_le_bytes(len.try_into().unwrap_or_default());
-            let channel = u16::from_le_bytes(channel.try_into().unwrap_or_default());
-            let array = u64::from(u32::from_le_bytes(array.try_into().unwrap_or_default()));
-            let next = at.get(i + 1).map_or(*end, |(o, _)| *o);
-            let record_end = start.checked_add(9).and_then(|e| e.checked_add(len));
-            if op != [0x07]
-                || channel != *id
-                || array % 16 != 0
-                || len < 6 + array
-                || record_end != Some(next)
-            {
+            layout.push(at);
+            last += 1;
+        }
+        let span = usize::try_from(io.request_bytes(file, &ranges)).unwrap_or(usize::MAX);
+        if let Some(r) = mem.as_mut() {
+            r.shrink(r.size());
+            if r.try_grow(span).is_err() {
                 return Ok(false);
             }
-            rows.insert(*id, array / 16);
-            total = total.saturating_add(array / 16);
         }
-        counted.push((total, rows));
+        let heads = io
+            .get_ranges(file, &ranges)
+            .await
+            .map_err(FormatError::Other)?;
+        let mut heads = heads.iter();
+        for (at, end) in &layout {
+            let Some(rows) = count_heads(at, *end, &mut heads) else {
+                return Ok(false);
+            };
+            counted.push(rows);
+        }
+        first = last;
     }
+    drop(mem);
     for (c, (total, rows)) in chunks.iter_mut().zip(counted) {
         c.rows = Some(total);
         c.stats.rows = Precision::Exact(total);
         c.channel_rows = Some(rows);
     }
     Ok(true)
+}
+
+/// The message index records of chunk `c`, in file order, as (offset,
+/// channel), with the end of its index region; their head ranges are
+/// pushed to `ranges`. `None` when they do not start where the chunk ends
+/// or a head passes the region.
+fn heads_of(c: &ChunkUnit, ranges: &mut Vec<Range<u64>>) -> Option<(Vec<(u64, u16)>, u64)> {
+    let mut at: Vec<(u64, u16)> = c
+        .index
+        .message_index_offsets
+        .iter()
+        .map(|(id, o)| (*o, *id))
+        .collect();
+    at.sort_unstable();
+    let end = c.bytes.end.checked_add(c.index.message_index_length)?;
+    if at.first().map(|(o, _)| *o) != Some(c.bytes.end) {
+        return None;
+    }
+    for (o, _) in &at {
+        let e = o.checked_add(MESSAGE_INDEX_HEAD).filter(|e| *e <= end)?;
+        ranges.push(*o..e);
+    }
+    Some((at, end))
+}
+
+/// The rows of one chunk, in total and by channel, from the heads of its
+/// message index records `at` (ending at `end`), taken from `heads`.
+/// `None` when a head disagrees with its chunk index or the records do not
+/// follow one another.
+fn count_heads<'a>(
+    at: &[(u64, u16)],
+    end: u64,
+    heads: &mut impl Iterator<Item = &'a Bytes>,
+) -> Option<(u64, BTreeMap<u16, u64>)> {
+    let mut rows = BTreeMap::new();
+    let mut total = 0_u64;
+    for (i, (start, id)) in at.iter().enumerate() {
+        let h = heads.next()?;
+        let field = |r: Range<usize>| h.get(r);
+        let (op, len, channel, array) = (field(0..1)?, field(1..9)?, field(9..11)?, field(11..15)?);
+        let len = u64::from_le_bytes(len.try_into().ok()?);
+        let channel = u16::from_le_bytes(channel.try_into().ok()?);
+        let array = u64::from(u32::from_le_bytes(array.try_into().ok()?));
+        let next = at.get(i + 1).map_or(end, |(o, _)| *o);
+        let record_end = start.checked_add(9).and_then(|e| e.checked_add(len));
+        if op != [0x07]
+            || channel != *id
+            || array % 16 != 0
+            || len < 6 + array
+            || record_end != Some(next)
+        {
+            return None;
+        }
+        rows.insert(*id, array / 16);
+        total = total.saturating_add(array / 16);
+    }
+    Some((total, rows))
+}
+
+/// The messages of each channel of `catalog` in `chunks`, summed in one
+/// pass over the counts of their message index records; `None` when a
+/// chunk has none (or a sum overflows). A channel a chunk's records do not
+/// name has no messages there.
+fn channel_counts(chunks: &[ChunkUnit], catalog: &Catalog) -> Option<BTreeMap<u16, u64>> {
+    let mut counts: BTreeMap<u16, u64> = catalog.channels.keys().map(|id| (*id, 0)).collect();
+    for c in chunks {
+        for (id, n) in c.channel_rows.as_ref()? {
+            if let Some(sum) = counts.get_mut(id) {
+                *sum = sum.checked_add(*n)?;
+            }
+        }
+    }
+    Some(counts)
 }
 
 /// Heap bytes of a chunk index, roughly.
@@ -814,6 +895,7 @@ pub(crate) async fn read_meta(
     // messages.
     let mut indexed = false;
     let mut chunks = Vec::new();
+    let mut index_counts = None;
     // The units, reserved as they are built (with `try_grow`): an index
     // that does not fit is dropped and the file read linearly.
     let mut units_mem = io.reservation();
@@ -850,6 +932,7 @@ pub(crate) async fn read_meta(
                         .iter()
                         .try_fold(0_u64, |n, c| c.rows.and_then(|r| n.checked_add(r)));
                     indexed = rows == Some(st.message_count);
+                    index_counts = channel_counts(&chunks, &catalog);
                 }
             }
             if !indexed {
@@ -916,6 +999,7 @@ pub(crate) async fn read_meta(
         catalog_complete,
         indexed,
         chunks,
+        index_counts,
         count,
         attachments,
         metadata,
@@ -949,6 +1033,7 @@ async fn scan_catalog(io: &IoContext, file: &FileRef, opts: &McapOptions) -> For
         catalog_complete: false,
         indexed: false,
         chunks: Vec::new(),
+        index_counts: None,
         count: None,
         attachments: None,
         metadata: None,
@@ -957,6 +1042,7 @@ async fn scan_catalog(io: &IoContext, file: &FileRef, opts: &McapOptions) -> For
     let req = ScanRequest::all(Arc::clone(&meta.arrow));
     let units = super::plan_units(&meta, &ByteRange::whole(file.size), &req);
     let mut d = McapDecoder::new(&meta, &units, &req)?;
+    d.catalog_only();
     // What the decoder holds and builds, and what is fetched for it.
     let mut mem = io.reservation();
     loop {
@@ -1041,21 +1127,19 @@ fn count_of(
         return None;
     }
     // A per-channel count answers only when every chunk's message indexes
-    // give the same count for each selected channel.
-    let selected: Vec<u16> = catalog
+    // give the same count for each selected channel. They are summed in one
+    // pass over the entries the indexes hold: a channel a chunk's map does
+    // not name has none there, but a chunk with no map gives no count.
+    let indexed = channel_counts(chunks, catalog)?;
+    let selected = catalog
         .channels
         .iter()
-        .filter(|(_, c)| topics.iter().any(|t| **t == *c.topic))
-        .map(|(id, _)| *id)
-        .collect();
+        .filter(|(_, c)| topics.iter().any(|t| **t == *c.topic));
     let mut total = 0_u64;
-    for id in selected {
-        let claimed = stats.channel_message_counts.get(&id).copied().unwrap_or(0);
-        let indexed = chunks.iter().try_fold(0_u64, |n, c| {
-            let rows = c.channel_rows.as_ref()?;
-            n.checked_add(rows.get(&id).copied().unwrap_or(0))
-        })?;
-        if indexed != claimed {
+    for (id, _) in selected {
+        let n = indexed.get(id).copied().unwrap_or(0);
+        let claimed = stats.channel_message_counts.get(id).copied().unwrap_or(0);
+        if n != claimed {
             return None;
         }
         total = total.checked_add(claimed)?;

@@ -65,10 +65,10 @@ impl FormatRegistry {
         }
     }
 
-    /// The built-in formats (Parquet, CSV, Avro): exactly the formats the
-    /// session registered before the registry existed, plus Avro from the
-    /// Avro reader/writer, so no other format becomes user-visible by
-    /// accident.
+    /// The engine's default formats: Parquet, CSV, Avro, JSON and text,
+    /// Spark's file sources, and MCAP, a Krishiv extension that is
+    /// read-only and in preview. Only these become user-visible; no other
+    /// format is registered by accident.
     #[must_use]
     pub fn with_defaults() -> Self {
         let mut r = Self::new();

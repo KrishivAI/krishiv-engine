@@ -150,18 +150,33 @@ pub(crate) fn scratch_bytes(codec: &str, compressed: u64) -> usize {
     }
 }
 
-/// Empties `buf` and makes room in it for `need` bytes, allocating exactly
-/// that (and fallibly) when it has less, rather than letting it double: it
-/// then never holds more than the largest block met, which
-/// [`scratch_bytes`] counts.
-fn make_room(buf: &mut Vec<u8>, need: usize) -> mcap::McapResult<()> {
-    buf.clear();
-    if buf.capacity() < need {
-        *buf = Vec::new();
-        buf.try_reserve_exact(need)
-            .map_err(|_| failed("no memory for an lz4 block"))?;
+/// Makes the first `need` bytes of `buf` writable. Its bytes stay
+/// initialised from block to block (they are overwritten, never read before
+/// they are), so only bytes it never held before are zeroed: a run of small
+/// blocks in a frame of large ones zeroes the buffer once, not once per
+/// block. It grows (fallibly) by at least doubling, so a run of growing
+/// blocks zeroes and allocates a bounded multiple of the largest, but never
+/// past `limit` (at least `need`): the largest block the chunk's compressed
+/// length allows, which [`scratch_bytes`] counts. Returns the bytes zeroed.
+fn make_room(buf: &mut Vec<u8>, need: usize, limit: usize) -> mcap::McapResult<usize> {
+    let had = buf.len();
+    if had >= need {
+        return Ok(0);
     }
-    Ok(())
+    if buf.capacity() < need {
+        // The old bytes are not needed: the block about to be decoded
+        // overwrites them.
+        let cap = need
+            .max(buf.capacity().saturating_mul(2))
+            .min(limit.max(need));
+        *buf = Vec::new();
+        buf.try_reserve_exact(cap)
+            .map_err(|_| failed("no memory for an lz4 block"))?;
+        buf.resize(need, 0);
+        return Ok(need);
+    }
+    buf.resize(need, 0);
+    Ok(need - had)
 }
 
 /// The most a block of `len` compressed bytes inflates to.
@@ -205,16 +220,25 @@ struct Lz4Frame {
 pub(crate) struct Lz4Chunk {
     state: Lz4State,
     frame: Lz4Frame,
-    /// Decoded bytes not yet handed over (one block at most).
+    /// The block buffer: its first `pending_len` bytes are the decoded
+    /// bytes of one block; the rest is scratch kept initialised.
     pending: Vec<u8>,
-    /// How much of `pending` was handed over.
+    /// How many bytes of `pending` the last block decoded to.
+    pending_len: usize,
+    /// How much of those was handed over.
     pending_pos: usize,
+    /// The most the block buffer may grow to: the largest block the
+    /// chunk's compressed length allows (see [`make_room`]).
+    limit: usize,
     /// The frame's decoded bytes, for linked blocks: at most
     /// [`LZ4_HISTORY`], of which the last [`LZ4_WINDOW`] are the window.
     history: Vec<u8>,
     /// Bytes moved within `history` (tests check it stays amortised).
     #[cfg(test)]
     moved: usize,
+    /// Bytes of the block buffer zeroed (tests check it stays amortised).
+    #[cfg(test)]
+    zeroed: usize,
 }
 
 impl Default for Lz4Chunk {
@@ -223,10 +247,14 @@ impl Default for Lz4Chunk {
             state: Lz4State::Magic,
             frame: Lz4Frame::default(),
             pending: Vec::new(),
+            pending_len: 0,
             pending_pos: 0,
+            limit: LZ4_BLOCK_MAX,
             history: Vec::new(),
             #[cfg(test)]
             moved: 0,
+            #[cfg(test)]
+            zeroed: 0,
         }
     }
 }
@@ -251,7 +279,8 @@ impl Lz4Chunk {
     /// so a run of small blocks moves each byte about once rather than
     /// moving the whole window for every block.
     fn remember(&mut self) -> mcap::McapResult<()> {
-        let new = &self.pending[self.pending.len().saturating_sub(LZ4_WINDOW)..];
+        let block = &self.pending[..self.pending_len];
+        let new = &block[block.len().saturating_sub(LZ4_WINDOW)..];
         if self.history.len() + new.len() > LZ4_HISTORY {
             let keep = LZ4_WINDOW - new.len();
             let cut = self.history.len().saturating_sub(keep);
@@ -273,6 +302,8 @@ impl Lz4Chunk {
     /// Inflates the whole LZ4 data `src` to exactly `size` bytes: every
     /// frame must be complete, and nothing may decode past `size`.
     fn inflate_all(&mut self, src: &[u8], size: usize) -> mcap::McapResult<Vec<u8>> {
+        // No block of this chunk inflates past this.
+        self.limit = lz4_block_bound(src.len()).min(LZ4_BLOCK_MAX);
         let mut out = Vec::new();
         out.try_reserve_exact(size)
             .map_err(|_| failed("no memory for an inflated lz4 chunk"))?;
@@ -297,7 +328,7 @@ impl Lz4Chunk {
         // The rest of the data: end marks, checksums and skippable frames,
         // which decode to nothing.
         loop {
-            if self.pending_pos < self.pending.len() {
+            if self.pending_pos < self.pending_len {
                 return Err(failed(
                     "lz4: the chunk data inflates past its uncompressed size",
                 ));
@@ -408,26 +439,31 @@ impl Lz4Chunk {
             Lz4State::Block { len, raw } => {
                 let input = &src[..len];
                 self.pending_pos = 0;
-                if raw {
-                    make_room(&mut self.pending, len)?;
-                    self.pending.extend_from_slice(input);
+                self.pending_len = 0;
+                // Never more than the block could inflate to.
+                let most = if raw {
+                    len
                 } else {
-                    // Never more than the block could inflate to.
-                    let most = self.frame.block_max.min(lz4_block_bound(len));
-                    make_room(&mut self.pending, most)?;
-                    self.pending.resize(most, 0);
-                    let wrote = if self.frame.independent {
-                        lz4_flex::block::decompress_into(input, &mut self.pending)
-                    } else {
-                        lz4_flex::block::decompress_into_with_dict(
-                            input,
-                            &mut self.pending,
-                            window(&self.history),
-                        )
-                    }
-                    .map_err(|e| failed(format!("lz4: {e}")))?;
-                    self.pending.truncate(wrote);
+                    self.frame.block_max.min(lz4_block_bound(len))
+                };
+                let zeroed = make_room(&mut self.pending, most, self.limit)?;
+                #[cfg(test)]
+                {
+                    self.zeroed += zeroed;
                 }
+                #[cfg(not(test))]
+                let _ = zeroed;
+                let out = &mut self.pending[..most];
+                self.pending_len = if raw {
+                    out.copy_from_slice(input);
+                    len
+                } else if self.frame.independent {
+                    lz4_flex::block::decompress_into(input, out)
+                        .map_err(|e| failed(format!("lz4: {e}")))?
+                } else {
+                    lz4_flex::block::decompress_into_with_dict(input, out, window(&self.history))
+                        .map_err(|e| failed(format!("lz4: {e}")))?
+                };
                 if !self.frame.independent {
                     self.remember()?;
                 }
@@ -466,7 +502,7 @@ impl Lz4Chunk {
 
 impl Decompressor for Lz4Chunk {
     fn next_read_size(&self) -> usize {
-        if self.pending_pos < self.pending.len() {
+        if self.pending_pos < self.pending_len {
             0
         } else {
             self.need()
@@ -478,13 +514,13 @@ impl Decompressor for Lz4Chunk {
         let mut wrote = 0;
         loop {
             // Hand over what is decoded first.
-            if self.pending_pos < self.pending.len() {
-                let n = (self.pending.len() - self.pending_pos).min(dst.len() - wrote);
+            if self.pending_pos < self.pending_len {
+                let n = (self.pending_len - self.pending_pos).min(dst.len() - wrote);
                 dst[wrote..wrote + n]
                     .copy_from_slice(&self.pending[self.pending_pos..self.pending_pos + n]);
                 self.pending_pos += n;
                 wrote += n;
-                if self.pending_pos < self.pending.len() {
+                if self.pending_pos < self.pending_len {
                     break;
                 }
             }
@@ -506,7 +542,9 @@ impl Decompressor for Lz4Chunk {
         self.frame = Lz4Frame::default();
         // Released, not kept: the next chunk may be far smaller.
         self.pending = Vec::new();
+        self.pending_len = 0;
         self.pending_pos = 0;
+        self.limit = LZ4_BLOCK_MAX;
         self.history = Vec::new();
         Ok(())
     }
@@ -542,6 +580,13 @@ pub(crate) fn inflate(
 /// The CRC-32 (IEEE, as zlib computes it) of `data`: what an MCAP chunk
 /// records of its uncompressed bytes.
 pub(crate) fn crc32(data: &[u8]) -> u32 {
+    crc32_extend(0, data)
+}
+
+/// The CRC-32 of the bytes `crc` was computed over followed by `data`, so
+/// a checksum can be built a piece at a time: `crc32_extend(crc32(a), b)`
+/// is `crc32` of `a` then `b`.
+pub(crate) fn crc32_extend(crc: u32, data: &[u8]) -> u32 {
     const TABLE: [u32; 256] = {
         let mut t = [0_u32; 256];
         let mut i: u32 = 0;
@@ -561,7 +606,7 @@ pub(crate) fn crc32(data: &[u8]) -> u32 {
         }
         t
     };
-    !data.iter().fold(!0_u32, |c, b| {
+    !data.iter().fold(!crc, |c, b| {
         TABLE[usize::from(c.to_le_bytes()[0] ^ b)] ^ (c >> 8)
     })
 }
@@ -769,6 +814,8 @@ pub(crate) mod tests {
     fn crc32_matches_the_reference() {
         assert_eq!(crc32(b""), 0);
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        assert_eq!(crc32_extend(crc32(b"1234"), b"56789"), 0xCBF4_3926);
+        assert_eq!(crc32_extend(crc32(b""), b"123456789"), 0xCBF4_3926);
         assert_eq!(
             crc32(b"The quick brown fox jumps over the lazy dog"),
             0x414F_A339
@@ -895,6 +942,61 @@ pub(crate) mod tests {
             }
             assert_eq!(out, data);
         }
+    }
+
+    #[test]
+    fn small_blocks_in_a_frame_of_large_ones_zero_the_buffer_once() {
+        // 64 blocks of 32 KiB, each half noise, so each is stored in about
+        // 16 KiB and could (by its length alone) inflate to the frame's
+        // whole 4 MiB block size.
+        let mut x = 0x2545_F491_u32;
+        let mut data = Vec::new();
+        for _ in 0..64 {
+            for _ in 0..(16 << 10) {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                data.push(x.to_le_bytes()[0]);
+            }
+            data.extend_from_slice(&[0; 16 << 10]);
+        }
+        let mut frame = LZ4_MAGIC.to_le_bytes().to_vec();
+        frame.extend_from_slice(&[0x60, 0x70, 0x00]);
+        for piece in data.chunks(32 << 10) {
+            let c = lz4_flex::block::compress(piece);
+            assert!(c.len() > 16 << 10 && c.len() < piece.len(), "{}", c.len());
+            assert_eq!(lz4_block_bound(c.len()).min(LZ4_BLOCK_MAX), LZ4_BLOCK_MAX);
+            frame.extend_from_slice(&u32::try_from(c.len()).unwrap().to_le_bytes());
+            frame.extend_from_slice(&c);
+        }
+        frame.extend_from_slice(&[0; 4]);
+        let mut d = Lz4Chunk::default();
+        assert_eq!(d.inflate_all(&frame, data.len()).unwrap(), data);
+        // Zeroed once for the first block, not 64 times.
+        assert_eq!(d.zeroed, LZ4_BLOCK_MAX);
+        assert!(d.pending.capacity() <= LZ4_BLOCK_MAX);
+    }
+
+    #[test]
+    fn a_run_of_growing_blocks_zeroes_a_bounded_multiple_of_the_largest() {
+        // Raw blocks of 1, 2, ... 2048 bytes: each needs a little more room
+        // than the last.
+        let mut frame = LZ4_MAGIC.to_le_bytes().to_vec();
+        frame.extend_from_slice(&[0x60, 0x40, 0x00]);
+        let mut data = Vec::new();
+        for n in 1..=2048_usize {
+            let piece: Vec<u8> = (0..n).map(|i| (i % 251).to_le_bytes()[0]).collect();
+            let word = u32::try_from(n).unwrap() | 0x8000_0000;
+            frame.extend_from_slice(&word.to_le_bytes());
+            frame.extend_from_slice(&piece);
+            data.extend_from_slice(&piece);
+        }
+        frame.extend_from_slice(&[0; 4]);
+        let mut d = Lz4Chunk::default();
+        assert_eq!(d.inflate_all(&frame, data.len()).unwrap(), data);
+        // Doubling: at most about twice the largest block, not the sum of
+        // every block (about 2 MiB).
+        assert!(d.zeroed <= 4 * 2048, "{}", d.zeroed);
     }
 
     #[test]

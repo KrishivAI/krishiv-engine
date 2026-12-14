@@ -50,8 +50,8 @@ otherwise from a read of the whole file.
 | `metadata` | `name`, `metadata` (map) |
 
 `message_count` comes from the summary's statistics, or is counted when the whole file is read. A count from the
-statistics is NULL when their per-channel counts do not add up to their total, or when the chunks' message indexes
-count that channel differently.
+statistics is NULL when their per-channel counts do not add up to their total, or when every chunk has message
+indexes and they count that channel differently (also when the file is then read from start to end).
 
 ## Typed messages
 
@@ -66,7 +66,10 @@ With `decode` set to `typed`, the `payload` column is replaced by `message`, a s
 - A protobuf schema may name a nested message by its full name, such as `pkg.Outer.Inner`.
 
 Every selected channel must share one schema, so a file that mixes message types is read one type at a time, with
-`topics`. A malformed message, or one with text after its JSON document, fails the read (`FAILFAST`); read it with `decode` left at `envelope` to see the bytes.
+`topics`. A malformed message, or one with text after its JSON document, fails a read of the `message` column
+(`FAILFAST`); read it with `decode` left at `envelope` to see the bytes. Payloads are decoded only for that column, so a
+typed read that leaves `message` out, such as `count(*)` or a read of `topic` alone, does not check them, as a
+Spark file source checks only the columns it reads.
 Other encodings, such as ROS 2 `cdr`, are not decoded yet, and neither is a recursive protobuf message (`from_protobuf`
 options cannot be given here). A typed read of a file without a summary section reads the file once to find its
 channels before it reads the messages.
@@ -84,8 +87,8 @@ way Spark's file sources read an evolved schema: a field the file lacks is NULL.
   entries of the chunks' message index records (read for their counts) add up to every message the statistics count
   (so no message sits outside a chunk), and the chunk index fits in the read's memory. Any other file is read whole
   by one task, from start to end.
-- `count(*)` of the `messages` table without a time filter is answered from the file's statistics, without reading
-  a chunk, when the file is read through its chunk indexes and the per-channel counts add up to the total. With
+- `count(*)` of the `messages` table without a time filter can be answered from the file's statistics, without
+  reading a chunk, when the file is read through its chunk indexes and the per-channel counts add up to the total. With
   `topics`, each chunk's message indexes must also give the same count for each selected channel. A chunk larger
   than `krishiv.mcap.maxChunkBytes` is read (and fails) rather than counted. Otherwise the messages are read and
   counted. The count trusts the file's statistics and message indexes where they agree, as a Parquet count trusts
@@ -121,11 +124,12 @@ warning that names the closest known one; with `krishiv.io.strictOptions=true` i
 | `decode` | `envelope`, `typed` | `envelope` | — | How message payloads are returned: envelope (the default) keeps the raw bytes in `payload`; typed decodes protobuf and JSON channels into a `message` struct. |
 | `endTime` | string | unset | — | The `log_time` to stop before, exclusive: nanoseconds since the epoch, or a timestamp: RFC 3339 with `Z` or a numeric offset, or `yyyy-MM-dd[ HH:mm:ss[.fff]]` read as UTC (named time zones are not accepted). Chunks that start at or after it are skipped. |
 | `ignoreCorruptFiles` | boolean | `false` | `spark.sql.files.ignoreCorruptFiles` | With decode=typed: inference skips a file whose footer or summary cannot be read, as the scan does (`spark.sql.files.ignoreCorruptFiles`). |
+| `ignoreMissingFiles` | boolean | `false` | `spark.sql.files.ignoreMissingFiles` | With decode=typed: inference skips a file deleted after it was listed, as the scan does (`spark.sql.files.ignoreMissingFiles`). |
 | `krishiv.mcap.maxChunkBytes` | integer 1 to 1073741824 | `268435456` | — | The most bytes one chunk (its records, compressed and uncompressed) or record may hold; a larger one fails with KRISHIV_COMPRESSED_CHUNK_TOO_LARGE before it is inflated. |
 | `messageSchema` | string | unset | — | With decode=typed on JSON channels: the message struct as a DDL string (e.g. `x DOUBLE, label STRING`), instead of one derived from the channel's JSON Schema. |
 | `startTime` | string | unset | — | The earliest `log_time` to read, inclusive: nanoseconds since the epoch, or a timestamp: RFC 3339 with `Z` or a numeric offset, or `yyyy-MM-dd[ HH:mm:ss[.fff]]` read as UTC (named time zones are not accepted). Chunks that end before it are skipped. |
 | `table` | `messages`, `channels`, `schemas`, `attachments`, `metadata` | `messages` | — | What to read: messages (the default, one row per message), or the side tables channels, schemas, attachments or metadata. |
 | `timeZone` | string | `UTC` | `spark.sql.session.timeZone` | With decode=typed on JSON channels: the time zone of timestamps without an offset, as the JSON reader's timeZone. |
-| `topics` | string | unset | — | A comma-separated list of topics to read, each the exact topic name (spaces are not trimmed: `/a,/b` names `/a` and `/b`, while `/a, /b` names `/a` and a topic that starts with a space); unset reads every topic. Chunks without a listed topic are skipped. A topic whose name holds a comma, or the empty topic name, cannot be listed here: select it with `WHERE topic = ...`, which also skips the chunks without it. |
+| `topics` | string | unset | — | A comma-separated list of topics to read, each the exact topic name (spaces are not trimmed: `/a,/b` names `/a` and `/b`, while `/a, /b` names `/a` and a topic that starts with a space); unset reads every topic. Chunks without a listed topic are skipped. A topic whose name holds a comma, or the empty topic name, cannot be listed here: in an envelope read, select it with `WHERE topic = ...`, which also skips the chunks without it. A typed read infers its message type from the channels `topics` selects (every channel when unset), before any `WHERE`, so `WHERE topic` does not narrow that choice. |
 
 <!-- docs-io:options:end -->

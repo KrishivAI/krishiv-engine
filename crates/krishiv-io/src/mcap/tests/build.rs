@@ -44,6 +44,12 @@ pub(super) struct Layout {
     /// Bytes after the entries of the file's first message index record
     /// (fields a later version of the format may add).
     pub index_padding: usize,
+    /// Channel records written at the start of every chunk, before its
+    /// messages (the data section's channels are written outside chunks).
+    pub chunk_channels: &'static [Chan],
+    /// Zero bytes after every chunk's records, within the chunk record
+    /// (fields a later version of the format may add).
+    pub chunk_padding: usize,
 }
 
 impl Layout {
@@ -56,6 +62,8 @@ impl Layout {
             summary: true,
             chunk_index: true,
             index_padding: 0,
+            chunk_channels: &[],
+            chunk_padding: 0,
         }
     }
 
@@ -68,6 +76,8 @@ impl Layout {
             summary: false,
             chunk_index: false,
             index_padding: 0,
+            chunk_channels: &[],
+            chunk_padding: 0,
         }
     }
 }
@@ -304,6 +314,9 @@ pub(super) fn write_side(
     } else {
         for group in messages.chunks(layout.per_chunk) {
             let mut records = Vec::new();
+            for c in layout.chunk_channels {
+                channel_record(&mut records, c);
+            }
             let mut offsets: BTreeMap<u16, Vec<(u64, u64)>> = BTreeMap::new();
             for m in group {
                 offsets
@@ -324,6 +337,7 @@ pub(super) fn write_side(
             s(&mut b, layout.compression);
             b.extend_from_slice(&(compressed.len() as u64).to_le_bytes());
             b.extend_from_slice(&compressed);
+            b.resize(b.len() + layout.chunk_padding, 0);
             record(out, 0x06, &b);
             let chunk_end = out.len();
             w.chunks.push((chunk_start, chunk_end));

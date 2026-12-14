@@ -15,6 +15,7 @@
 mod build;
 mod conformance;
 mod damage;
+mod grants;
 mod pushdown;
 mod typed;
 
@@ -243,6 +244,104 @@ impl Env {
                 }
             };
             run.await.err()
+        })
+    }
+
+    /// Steps the decoder of a read of `req` over `bytes` (stored as
+    /// `file`), feeding whatever it asks for, and returns the bytes it
+    /// reported holding ([`Decoder::buffered_bytes`]) at each ask to
+    /// reserve (an empty [`Step::NeedData`]), with the rows of each batch.
+    /// The first `ignored` asks are not granted: the decoder is stepped
+    /// again without the push, as by a driver whose wait was cancelled.
+    ///
+    /// [`Decoder::buffered_bytes`]: crate::format::Decoder::buffered_bytes
+    /// [`Step::NeedData`]: crate::format::Step::NeedData
+    fn asks(
+        &self,
+        file: &FileRef,
+        bytes: &[u8],
+        req: &ScanRequest,
+        o: &FormatOptions,
+        mut ignored: usize,
+    ) -> (Vec<usize>, Vec<usize>) {
+        use crate::format::Step;
+
+        self.rt.block_on(async {
+            let m = self
+                .io
+                .read_metadata(&McapFormat, file, MetadataNeeds::default(), o)
+                .await
+                .unwrap();
+            let units = McapFormat
+                .plan_units(m.as_ref(), &ByteRange::whole(file.size), req)
+                .unwrap();
+            let mut d = McapFormat.open(&self.io, m, units, req, o).await.unwrap();
+            let (mut asks, mut batches) = (Vec::new(), Vec::new());
+            loop {
+                match d.step().unwrap() {
+                    Step::NeedData(ranges) if ranges.is_empty() => {
+                        asks.push(d.buffered_bytes());
+                        if ignored > 0 {
+                            ignored -= 1;
+                        } else {
+                            d.push(Vec::new()).unwrap();
+                        }
+                    }
+                    Step::NeedData(ranges) => {
+                        let data = ranges
+                            .into_iter()
+                            .map(|r| {
+                                let at = |o: u64| usize::try_from(o).unwrap();
+                                let b =
+                                    bytes::Bytes::copy_from_slice(&bytes[at(r.start)..at(r.end)]);
+                                (r, b)
+                            })
+                            .collect();
+                        d.push(data).unwrap();
+                    }
+                    Step::Batch(b) => batches.push(b.num_rows()),
+                    _ => return (asks, batches),
+                }
+            }
+        })
+    }
+
+    /// The batches of a read of `req` through the metadata `m` of `file`
+    /// (whose bytes are `bytes`), fed whatever the decoder asks for.
+    fn read_through(
+        &self,
+        m: Arc<dyn crate::format::FileMetadata>,
+        file: &FileRef,
+        bytes: &[u8],
+        req: &ScanRequest,
+        o: &FormatOptions,
+    ) -> Vec<RecordBatch> {
+        use crate::format::Step;
+
+        self.rt.block_on(async {
+            let units = McapFormat
+                .plan_units(m.as_ref(), &ByteRange::whole(file.size), req)
+                .unwrap();
+            let mut d = McapFormat.open(&self.io, m, units, req, o).await.unwrap();
+            let mut out = Vec::new();
+            loop {
+                match d.step().unwrap() {
+                    Step::NeedData(ranges) => {
+                        let data = ranges
+                            .into_iter()
+                            .map(|r| {
+                                let at = |o: u64| usize::try_from(o).unwrap();
+                                let b =
+                                    bytes::Bytes::copy_from_slice(&bytes[at(r.start)..at(r.end)]);
+                                (r, b)
+                            })
+                            .collect();
+                        d.push(data).unwrap();
+                    }
+                    Step::Batch(b) => out.push(b),
+                    _ => return out,
+                }
+            }
         })
     }
 
