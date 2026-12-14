@@ -1146,7 +1146,8 @@ Returns a new `DataFrame` partitioned by the given partitioning expressions.
 
 .. note:: Embedded Krishiv runs on one node: the rows never change and
     `spark_partition_id` is not available. One partition shapes a write (one output
-    file); other counts and the columns are accepted and ignored.
+    file); other counts and the columns are accepted and set nothing, but a later
+    `repartition` ends an earlier request for one partition.
 
 **Parameters**
 

@@ -389,6 +389,7 @@ impl Restrict<'_> {
                 input,
                 grouping: Grouping::GroupBy(groups),
                 aggregates,
+                unsorted_map_keys_from: _,
             } if !groups.is_empty() && repeatable(input) => (input, groups, aggregates),
             _ => return None,
         };

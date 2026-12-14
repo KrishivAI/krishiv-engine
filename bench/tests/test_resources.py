@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from krishiv_bench import ladder, resources
-from krishiv_bench.adapters import Measure
+from krishiv_bench.adapters import CpuReading, Measure, proc_mem
 from krishiv_bench.adapters.proc_mem import IoCounters, LocalProc, TreeProc, parse_io
 from krishiv_bench.report import render
 
@@ -121,6 +121,14 @@ def test_evict_page_cache_runs_for_real_and_skips_missing_roots(tmp_path: Path):
     assert resources.evict_page_cache(tmp_path / "missing") == {"files": 0, "bytes": 0}
 
 
+def test_evict_page_cache_takes_one_file_and_follows_a_link(tmp_path: Path):
+    (tmp_path / "hits.parquet").write_bytes(b"z" * 10)
+    (tmp_path / "other").write_bytes(b"z" * 7)
+    (tmp_path / "link").symlink_to(tmp_path / "hits.parquet")
+    assert resources.evict_page_cache(tmp_path / "hits.parquet") == {"files": 1, "bytes": 10}
+    assert resources.evict_page_cache(tmp_path / "link") == {"files": 1, "bytes": 10}
+
+
 def _result(engine: str, sf: float, p50: dict[str, float], cold: bool = False, started: str = "2026-11-05") -> dict:
     return {
         "suite": "tpch",
@@ -174,6 +182,38 @@ def test_ladder_render_warns_on_mixed_cold_and_warm():
     md = ladder.render_ladder(lad)
     assert "cold and warm results are mixed" in md
     assert "| q | 10 | 100 |" in md
+
+
+def _with_cpu(result: dict, cpu: dict[str, float]) -> dict:
+    for q, seconds in cpu.items():
+        result["queries"][q]["cpu_seconds_median"] = seconds
+    return result
+
+
+def test_ladder_gives_the_cpu_ratio_over_the_same_queries_at_every_scale():
+    lad = _ladder(
+        _with_cpu(_result("duckdb", 10, {"q1": 1.0, "q2": 1.0}), {"q1": 1.0, "q2": 0.1}),
+        _with_cpu(_result("krishiv", 10, {"q1": 1.0, "q2": 1.0}), {"q1": 2.0, "q2": 0.1}),
+        _with_cpu(_result("duckdb", 100, {"q1": 1.0, "q2": 1.0}), {"q1": 10.0, "q2": 1.0}),
+        _with_cpu(_result("krishiv", 100, {"q1": 3.0, "q2": 3.0}), {"q1": 30.0, "q2": 9.0}),
+    )
+    md = ladder.render_ladder(lad)
+    # q2 used too little CPU at SF 10, so it is out of the geomean at SF 100 too.
+    assert "geomean over the same 1 queries: SF 10 2.00x, SF 100 3.00x." in md
+    assert "| q1 | 10 | 100 | 1.00x | 3.00x | 3.00x | 2.00 | 3.00 |" in md
+    assert "| q2 | 10 | 100 | 1.00x | 3.00x | 3.00x | - | 9.00 |" in md
+
+
+def test_ladder_cpu_line_without_a_common_query_or_without_cpu_readings():
+    lad = _ladder(
+        _with_cpu(_result("duckdb", 10, {"q1": 1.0, "q2": 1.0}), {"q1": 1.0}),
+        _with_cpu(_result("krishiv", 10, {"q1": 1.0, "q2": 1.0}), {"q1": 1.0}),
+        _with_cpu(_result("duckdb", 100, {"q1": 1.0, "q2": 1.0}), {"q2": 1.0}),
+        _with_cpu(_result("krishiv", 100, {"q1": 1.0, "q2": 1.0}), {"q2": 1.0}),
+    )
+    assert "no query has a ratio at every scale factor" in ladder.render_ladder(lad)
+    assert ladder.cpu_section({10.0: lad[10]}, "krishiv") == []
+    assert ladder.cpu_ratios(lad[10], "absent") == {}
 
 
 def test_ladder_needs_two_scales():
@@ -517,3 +557,59 @@ def test_workers_spill_to_the_data_root_unless_told_otherwise(monkeypatch, tmp_p
     assert (tmp_path / "tmp" / "spill").is_dir()
     monkeypatch.setenv("POLARS_TEMP_DIR", "/elsewhere")
     assert worker_env()["POLARS_TEMP_DIR"] == "/elsewhere"
+
+
+def test_cpu_ratio_needs_enough_ticks_and_complete_samples():
+    few = resources.cpu_pair_fields("a", "b", {"a": [0.01, 0.02], "b": [1.0, 1.0]}, num="b", den="a")
+    assert few["a_cpu_mean_s"] == pytest.approx(0.015)
+    assert few["cpu_ratio"] is None  # three ticks on one side
+    hole = resources.cpu_pair_fields("a", "b", {"a": [1.0, None], "b": [1.0, 1.0]}, num="a", den="b")
+    assert hole["a_cpu_mean_s"] is None
+    assert hole["cpu_ratio"] is None
+    assert resources.cpu_spent(CpuReading(2.0, 1), CpuReading(5.0, 1)) == 3.0
+    assert resources.cpu_spent(None, CpuReading(5.0, 1)) is None
+    assert resources.cpu_spent(CpuReading(2.0, 1), None) is None
+    assert resources.cpu_spent(CpuReading(2.0, 1), CpuReading(5.0, 2)) is None  # another process: its whole life
+
+
+def test_a_process_that_is_gone_has_no_cpu_reading():
+    child = subprocess.Popen(["sleep", "60"])
+    try:
+        assert proc_mem.tree_cpu_seconds(child.pid) is not None
+    finally:
+        child.kill()
+    os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+    assert proc_mem.tree_cpu_seconds(child.pid) is None  # exited, not reaped yet
+    child.wait()
+    assert proc_mem.tree_cpu_seconds(child.pid) is None
+
+
+def test_duckdb_reports_the_cpu_its_runs_use(tmp_path: Path):
+    from krishiv_bench.adapters import Dataset, Query
+    from krishiv_bench.adapters.duckdb_engine import DuckDBEngine
+
+    duck = DuckDBEngine(threads=1, memory_limit="1GB")
+    duck.setup(Dataset("none", 1, tmp_path, []))
+    try:
+        before = duck.cpu_seconds_total()
+        duck.run(Query("q", "select sum(hash(i)) from range(100000000) t(i)", "x"))
+        spent = resources.cpu_spent(before, duck.cpu_seconds_total())
+    finally:
+        duck.teardown()
+    assert spent is not None
+    assert spent > 0.0
+
+
+def test_the_report_lists_cpu_time_per_query():
+    from krishiv_bench.report import cpu_table
+
+    def res(**cpu):
+        return {"queries": {q: {"cpu_seconds_median": c} for q, c in cpu.items()}}
+
+    both = {"duckdb": res(q01=2.0, q02=0.01), "krishiv": res(q01=1.0, q02=0.02)}
+    text = "\n".join(cpu_table(both, ["duckdb", "krishiv"], "duckdb", ["q01", "q02"]))
+    assert "| q01 | 2000 | 1000 | 0.50x |" in text
+    assert "| q02 | 10 | 20 | - |" in text
+    assert "**0.50x** (1)" in text
+    none = {"duckdb": res(q01=None), "krishiv": {"queries": {}}}
+    assert cpu_table(none, ["duckdb", "krishiv"], "duckdb", ["q01"]) == []

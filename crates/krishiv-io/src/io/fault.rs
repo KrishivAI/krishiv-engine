@@ -56,6 +56,8 @@ pub struct FaultStats {
     pub puts: u64,
     /// Recursive listings (`list`), failed ones included.
     pub lists: u64,
+    /// Listings of one directory level (`list_with_delimiter`).
+    pub level_lists: u64,
     /// Multipart uploads started, completed and aborted.
     pub uploads_started: u64,
     /// Multipart uploads completed.
@@ -80,6 +82,8 @@ struct FaultState {
     stats: FaultStats,
     get_threads: Vec<Option<String>>,
     get_log: Vec<GetRecord>,
+    markers: Vec<Path>,
+    empty_dirs: Vec<Path>,
 }
 
 /// One GET a [`FaultStore`] received ([`FaultStore::take_get_log`]).
@@ -182,6 +186,18 @@ impl FaultStore {
         std::mem::take(&mut lock(&self.state).get_log)
     }
 
+    /// The object `path` stands for a directory (`dir/` in a bucket): listings name it, and
+    /// asking for `path` itself finds nothing.
+    pub fn set_directory_marker(&self, path: Path) {
+        lock(&self.state).markers.push(path);
+    }
+
+    /// `path` is an empty directory of a store with real directories (Azure Data Lake Storage
+    /// Gen2): the listing of its parent names it, its own listing is empty.
+    pub fn set_empty_directory(&self, path: Path) {
+        lock(&self.state).empty_dirs.push(path);
+    }
+
     fn check_scheduled(&self, scheduled: bool) {
         if !scheduled {
             lock(&self.state).stats.unscheduled += 1;
@@ -247,6 +263,12 @@ impl ObjectStore for FaultStore {
             if st.fail_gets > 0 {
                 st.fail_gets -= 1;
                 return Err(transient(st.retry_after));
+            }
+            if st.markers.contains(location) {
+                return Err(object_store::Error::NotFound {
+                    path: location.to_string(),
+                    source: "a directory marker".into(),
+                });
             }
             st.latency
         };
@@ -325,7 +347,19 @@ impl ObjectStore for FaultStore {
     }
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> StoreResult<ListResult> {
-        self.inner.list_with_delimiter(prefix).await
+        let empty_dirs = {
+            let mut st = lock(&self.state);
+            st.stats.level_lists += 1;
+            st.empty_dirs.clone()
+        };
+        let mut listed = self.inner.list_with_delimiter(prefix).await?;
+        let parent = prefix.map_or("", |p| p.as_ref());
+        listed.common_prefixes.extend(
+            empty_dirs
+                .into_iter()
+                .filter(|d| d.as_ref().rsplit_once('/').map_or("", |(up, _)| up) == parent),
+        );
+        Ok(listed)
     }
 
     async fn copy_opts(&self, from: &Path, to: &Path, options: CopyOptions) -> StoreResult<()> {

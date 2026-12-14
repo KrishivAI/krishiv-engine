@@ -26,6 +26,13 @@ fn a_string_reaches_a_boolean_parameter_only_under_ansi() {
 /// 1)` casts its string to a date and `upper(dt)` its date to a string.
 #[test]
 fn implicit_casts_follow_ansi() {
+    // A bound of a temporal `sequence` takes the other bound's datetime type, `TIMESTAMP_NTZ` too.
+    let bound = InputType::DatetimeBound(T::Timestamp);
+    for from in [T::Date, T::Timestamp, T::TimestampNtz, T::String] {
+        assert_eq!(implicit(Some(&from), &bound), Some(Some(T::Timestamp)));
+    }
+    assert_eq!(implicit(Some(&T::Integer), &bound), None);
+    assert_eq!(bound.sql(), "\"TIMESTAMP\"");
     let exact = |t: T| InputType::Exact(t);
     let numeric = InputType::Numeric { intervals: false };
     assert_eq!(

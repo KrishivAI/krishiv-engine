@@ -32,7 +32,7 @@ use krishiv_types::batch::Batch;
 use crate::context::TaskContext;
 use crate::error::{Result, internal};
 use crate::operator::{LocalState, Operator, OperatorOutput};
-use crate::operators::{KeyEncoder, SortKey};
+use crate::operators::{KeyEncoder, SortKey, owned_rows};
 
 /// A rank-like window function a group limit applies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,13 +274,17 @@ impl Operator for WindowGroupLimit {
         self.rows_in.fetch_add(n as u64, Ordering::Relaxed);
         self.rows_out.fetch_add(kept as u64, Ordering::Relaxed);
         let out = if kept == n {
-            Some(input.clone())
+            input.clone()
         } else if kept == 0 {
-            None
+            return Ok(OperatorOutput::NeedMoreInput(None));
         } else {
-            Some(input.filter(&BooleanArray::from(keep))?)
+            input.filter(&BooleanArray::from(keep))?
         };
-        Ok(OperatorOutput::NeedMoreInput(out))
+        // The sort's batches share the string buffers of everything it
+        // merged: however many rows are kept, they would hold them all, and
+        // the window would be charged for them with every batch. Copied only
+        // when the buffers are over twice the rows.
+        Ok(OperatorOutput::NeedMoreInput(Some(owned_rows(out)?)))
     }
 
     fn extra_metrics(&self) -> crate::metrics::ExtraMetrics {

@@ -361,6 +361,9 @@ impl DeltaScanSource {
         let options: FormatOptions = format_options()?;
         // A refusal fails the query, so the growth is unguarded (krishiv-memory's rule).
         let mut dv_memory = local.memory.split(0).unguarded();
+        // Held until the file is open, which needs it again: a footer the metadata cache has no
+        // room for is served from its holders.
+        let mut footer = None;
         let mut request;
         let req = if unit.dv.has_vector() {
             'dv: {
@@ -410,6 +413,7 @@ impl DeltaScanSource {
                     .ok_or_else(|| {
                         unsupported("a Delta deletion vector on a file of unknown row count")
                     })?;
+                footer = Some(meta);
                 let selection = RowSelection::excluding(rows, deleted);
                 // What stays held while the file is read: the selection's range vector, whose
                 // capacity `RowSelection::excluding` sizes for one more range than deleted rows,
@@ -454,6 +458,7 @@ impl DeltaScanSource {
         )
         .await?
         .with_gate(Arc::clone(&local.gate));
+        drop(footer);
         local.current = Some(Current {
             stream,
             partitions,

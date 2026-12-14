@@ -205,6 +205,9 @@ impl Resolver<'_> {
         if self.session_ranges.contains(&from) {
             self.session_ranges.insert(to);
         }
+        if self.window_columns.contains(&from) {
+            self.window_columns.insert(to);
+        }
     }
 
     /// `rel`, a scan, read through `rpad(c, n, ' ')` for each of its `char(n)` columns; `rel` itself when it has
@@ -802,10 +805,18 @@ impl Resolver<'_> {
         let ExprNode::Resolved(ResolvedExpr::Alias { expr, output }) = &b.expr.node else {
             return;
         };
-        let made = written.is_some_and(|w| {
-            matches!(&w.node, ExprNode::Alias { expr, .. }
-                if matches!(&expr.node, ExprNode::Alias { name, .. }
-                    if name == super::time_window::SESSION_RANGE))
+        // As written, or already resolved: a stored analyzed plan (a DataFrame's temporary view) holds the
+        // marker as an alias under the item's own.
+        let made = written.is_some_and(|w| match &w.node {
+            ExprNode::Alias { expr, .. } => {
+                matches!(&expr.node, ExprNode::Alias { name, .. }
+                    if name == super::time_window::SESSION_RANGE)
+            }
+            ExprNode::Resolved(ResolvedExpr::Alias { expr, .. }) => {
+                matches!(&expr.node, ExprNode::Resolved(ResolvedExpr::Alias { output, .. })
+                    if output.name == super::time_window::SESSION_RANGE)
+            }
+            _ => false,
         });
         let mut under = expr;
         while let ExprNode::Resolved(ResolvedExpr::Alias { expr, .. }) = &under.node {
@@ -817,6 +828,28 @@ impl Resolver<'_> {
         {
             self.session_ranges.insert(output.id);
         }
+    }
+
+    /// Marks the item that renames a window column, for `window_time` over the new name.
+    fn carry_window_column(&mut self, b: &Bound) {
+        let ExprNode::Resolved(ResolvedExpr::Alias { expr, output }) = &b.expr.node else {
+            return;
+        };
+        let mut under = expr;
+        while let ExprNode::Resolved(ResolvedExpr::Alias { expr, .. }) = &under.node {
+            under = expr;
+        }
+        if matches!(&under.node, ExprNode::Resolved(ResolvedExpr::Column(c))
+            if self.is_window_attr(c))
+        {
+            self.window_columns.insert(output.id);
+        }
+    }
+
+    /// Whether `c` holds a window: one the window rules named, or a renamed one.
+    pub(super) fn is_window_attr(&self, c: &BoundColumn) -> bool {
+        krishiv_functions::registry::is_window_column_name(&c.name)
+            || self.window_columns.contains(&c.id)
     }
 
     /// Refuses a grouping (or `DISTINCT`) by a column that holds one session range per row: Spark merges the
@@ -848,6 +881,7 @@ impl Resolver<'_> {
     /// calls it as each item is bound, so a later item that reads the alias (a lateral column alias) sees it.
     pub(super) fn carry_declared_item(&mut self, b: &Bound, written: Option<&Expr>) {
         self.carry_session_range(b, written);
+        self.carry_window_column(b);
         let internal_cast = written.is_some_and(is_internal_cast_alias);
         // An item already resolved comes from a stored analyzed plan (a DataFrame's temporary view): its
         // read-side padding call stands for the padded column.

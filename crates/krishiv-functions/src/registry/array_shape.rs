@@ -165,7 +165,10 @@ fn temporal_sequence_type(c: &CallTypes<'_>) -> Option<DataType> {
 fn sequence_inputs(c: &CallTypes<'_>) -> Vec<InputType> {
     if let Some(t) = temporal_sequence_type(c) {
         // The bounds are cast to the common temporal type; the step keeps its own (checked in the result rule).
-        let mut v = vec![InputType::Exact(t.clone()), InputType::Exact(t)];
+        let mut v = vec![
+            InputType::DatetimeBound(t.clone()),
+            InputType::DatetimeBound(t),
+        ];
         if c.args().len() > 2 {
             v.push(InputType::Any);
         }
