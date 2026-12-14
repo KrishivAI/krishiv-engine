@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use arrow_array::builder::{
     ArrayBuilder, BinaryBuilder, Int32Builder, Int64Builder, MapBuilder, MapFieldNames,
@@ -26,7 +27,10 @@ use mcap::sans_io::{
 };
 
 use super::check;
-use super::codec::{Lz4Chunk, ZstdChunk, crc32, decompressors, inflate, scratch_bytes};
+use super::codec::{
+    Lz4Chunk, ZstdChunk, crc32, decompressors, inflate, scratch_bytes, stream_scratch_bytes,
+    zstd_window_log,
+};
 use super::meta::{Catalog, ChunkUnit, McapMetadata, per_channel_total};
 use super::options::Table;
 use super::typed::message_column;
@@ -296,26 +300,43 @@ impl RecordRows {
     }
 }
 
-/// The channels or schemas table of `catalog`.
+/// A batch of the channels or schemas table: its columns, its rows, and the
+/// id the next batch starts at.
+type CatalogBatch = (Vec<(&'static str, ArrayRef)>, usize, Option<u32>);
+
+/// Rows `from` (a channel or schema id) on of the channels or schemas table
+/// of `catalog`, up to [`BATCH_BYTES`] of values, and the id the next batch
+/// starts at, if any rows are left.
 fn catalog_columns(
     table: Table,
     catalog: &Catalog,
-    counts: &dyn Fn(u16) -> Option<u64>,
-) -> FormatResult<(Vec<(&'static str, ArrayRef)>, usize)> {
+    counts: &BTreeMap<u16, Option<u64>>,
+    from: u32,
+) -> FormatResult<CatalogBatch> {
+    let from = u16::try_from(from).ok();
     let mut id = Int32Builder::new();
+    let mut rows = 0_usize;
+    let mut bytes = 0_usize;
+    let mut next = None;
     if table == Table::Schemas {
         let (mut name, mut enc, mut data) = (
             StringBuilder::new(),
             StringBuilder::new(),
             BinaryBuilder::new(),
         );
-        for (k, s) in &catalog.schemas {
+        for (k, s) in from.into_iter().flat_map(|f| catalog.schemas.range(f..)) {
+            let size = s.name.len() + s.encoding.len() + s.data.len();
+            if rows > 0 && bytes.saturating_add(size) > BATCH_BYTES {
+                next = Some(u32::from(*k));
+                break;
+            }
             id.append_value(i32::from(*k));
             name.append_value(&s.name);
             enc.append_value(&s.encoding);
             data.append_value(&s.data);
+            rows += 1;
+            bytes = bytes.saturating_add(size);
         }
-        let n = catalog.schemas.len();
         return Ok((
             vec![
                 ("id", Arc::new(id.finish())),
@@ -323,7 +344,8 @@ fn catalog_columns(
                 ("encoding", Arc::new(enc.finish())),
                 ("data", Arc::new(data.finish())),
             ],
-            n,
+            rows,
+            next,
         ));
     }
     let (mut topic, mut enc, mut schema_id, mut schema_name, mut metadata, mut count) = (
@@ -334,16 +356,35 @@ fn catalog_columns(
         map_builder(),
         Int64Builder::new(),
     );
-    for (k, c) in &catalog.channels {
+    for (k, c) in from.into_iter().flat_map(|f| catalog.channels.range(f..)) {
+        let schema = catalog.schema_of(c).map(|s| &*s.name);
+        let size = c.topic.len()
+            + c.message_encoding.len()
+            + schema.map_or(0, str::len)
+            + c.metadata
+                .iter()
+                .map(|(k, v)| k.len() + v.len())
+                .sum::<usize>();
+        if rows > 0 && bytes.saturating_add(size) > BATCH_BYTES {
+            next = Some(u32::from(*k));
+            break;
+        }
         id.append_value(i32::from(*k));
         topic.append_value(&c.topic);
         enc.append_value(&c.message_encoding);
         schema_id.append_value(i32::from(c.schema_id));
-        schema_name.append_option(catalog.schema_of(c).map(|s| &*s.name));
+        schema_name.append_option(schema);
         append_map(&mut metadata, &c.metadata)?;
-        count.append_option(counts(*k).and_then(|n| i64::try_from(n).ok()));
+        count.append_option(
+            counts
+                .get(k)
+                .copied()
+                .flatten()
+                .and_then(|n| i64::try_from(n).ok()),
+        );
+        rows += 1;
+        bytes = bytes.saturating_add(size);
     }
-    let n = catalog.channels.len();
     Ok((
         vec![
             ("id", Arc::new(id.finish())),
@@ -354,7 +395,8 @@ fn catalog_columns(
             ("metadata", Arc::new(metadata.finish())),
             ("message_count", Arc::new(count.finish())),
         ],
-        n,
+        rows,
+        next,
     ))
 }
 
@@ -367,6 +409,11 @@ struct Linear {
     window: Option<(u64, Bytes)>,
     /// Channels and schemas met so far.
     catalog: Catalog,
+    /// Whether schemas keep their data (the schemas table needs it).
+    keep_schemas: bool,
+    /// The window log the reader's zstd decoder allows the chunk it is
+    /// about to stream.
+    zstd_window: Arc<AtomicU32>,
     /// Messages per channel (for the channels table).
     counts: BTreeMap<u16, u64>,
     /// The file is read through.
@@ -393,7 +440,13 @@ enum State {
         codecs: Box<(ZstdChunk, Lz4Chunk)>,
     },
     Linear(Box<Linear>),
-    Catalog,
+    /// The channels or schemas table, in batches: `next` is the id the next
+    /// batch starts at; `counts`, the messages per channel, when known.
+    Catalog {
+        catalog: Box<Catalog>,
+        counts: BTreeMap<u16, Option<u64>>,
+        next: u32,
+    },
     Records {
         units: Vec<Range<u64>>,
         next: usize,
@@ -449,7 +502,26 @@ impl McapDecoder {
                 if units.units.is_empty() {
                     State::Done
                 } else {
-                    State::Catalog
+                    // Per-channel counts from the statistics, when they add
+                    // up to their total.
+                    let stats = meta.summary.as_ref().and_then(|s| s.stats.as_ref());
+                    let counts = meta
+                        .catalog
+                        .channels
+                        .keys()
+                        .map(|id| {
+                            let n = stats.and_then(|s| {
+                                (per_channel_total(s) == Some(s.message_count))
+                                    .then(|| s.channel_message_counts.get(id).copied().unwrap_or(0))
+                            });
+                            (*id, n)
+                        })
+                        .collect();
+                    State::Catalog {
+                        catalog: Box::new(meta.catalog.clone()),
+                        counts,
+                        next: 0,
+                    }
                 }
             }
             Plan::Records => State::Records {
@@ -466,6 +538,7 @@ impl McapDecoder {
                             .with_record_length_limit(opts.max_chunk),
                     );
                     let (zstd, lz4) = decompressors();
+                    let zstd_window = zstd.window_log();
                     reader.add_decompressor(zstd).map_err(mcap_error)?;
                     reader.add_decompressor(lz4).map_err(mcap_error)?;
                     State::Linear(Box::new(Linear {
@@ -473,6 +546,8 @@ impl McapDecoder {
                         pos: 0,
                         window: None,
                         catalog: Catalog::default(),
+                        keep_schemas: opts.table == Table::Schemas,
+                        zstd_window,
                         counts: BTreeMap::new(),
                         finished: false,
                         next_record: Some(mcap::MAGIC.len() as u64),
@@ -669,6 +744,24 @@ impl McapDecoder {
         Ok(Step::Done)
     }
 
+    /// The next batch of the channels or schemas table.
+    fn step_catalog(&mut self) -> FormatResult<Step> {
+        let State::Catalog {
+            catalog,
+            counts,
+            next,
+        } = &mut self.state
+        else {
+            return Err(corrupt("a catalog read out of order"));
+        };
+        let (columns, rows, more) = catalog_columns(self.meta.opts.table, catalog, counts, *next)?;
+        match more {
+            Some(n) => *next = n,
+            None => self.state = State::Done,
+        }
+        self.emit(&columns, rows)
+    }
+
     fn step_chunks(&mut self) -> FormatResult<Step> {
         loop {
             if self.full() {
@@ -787,14 +880,19 @@ impl McapDecoder {
             };
             if lin.finished {
                 if matches!(table, Table::Channels | Table::Schemas) {
-                    let scanned = lin.catalog.clone();
-                    let counts = &lin.counts;
-                    let (columns, rows) = catalog_columns(table, &lin.catalog, &|id| {
-                        Some(counts.get(&id).copied().unwrap_or(0))
-                    })?;
-                    self.state = State::Done;
-                    self.scanned = Some(scanned);
-                    return self.emit(&columns, rows);
+                    let catalog = std::mem::take(&mut lin.catalog);
+                    let counts = catalog
+                        .channels
+                        .keys()
+                        .map(|id| (*id, Some(lin.counts.get(id).copied().unwrap_or(0))))
+                        .collect();
+                    self.scanned = Some(catalog.clone());
+                    self.state = State::Catalog {
+                        catalog: Box::new(catalog),
+                        counts,
+                        next: 0,
+                    };
+                    return self.step_catalog();
                 }
                 return self.finish();
             }
@@ -836,7 +934,10 @@ impl McapDecoder {
                                 Some(Walk::Chunk(at, chunk, codec, len))
                                     if lin.pos + n as u64 > at =>
                                 {
-                                    let extra = scratch_bytes(&codec, len);
+                                    let extra = stream_scratch_bytes(&codec, len, chunk);
+                                    // Set before the reader meets the chunk.
+                                    lin.zstd_window
+                                        .store(zstd_window_log(chunk), Ordering::Relaxed);
                                     if !self.reserved(at, chunk, &codec, extra)? {
                                         return Ok(Step::NeedData(Vec::new()));
                                     }
@@ -868,6 +969,14 @@ impl McapDecoder {
                                     // moves past it to the next chunk.
                                     until = until.min(at + 1);
                                 }
+                                Some(Walk::Record(at, len)) if lin.pos + n as u64 > at => {
+                                    // The reader holds the whole record, fed
+                                    // from windows of LINEAR_WINDOW: reserve it.
+                                    if !self.reserved(at, len, "", 0)? {
+                                        return Ok(Step::NeedData(Vec::new()));
+                                    }
+                                    until = until.min(at + 1);
+                                }
                                 _ => {}
                             }
                             let State::Linear(lin) = &mut self.state else {
@@ -887,10 +996,10 @@ impl McapDecoder {
                         }
                         None => {
                             lin.window = None;
-                            let end = lin
-                                .pos
-                                .saturating_add((n as u64).max(LINEAR_WINDOW))
-                                .min(size);
+                            // One window at a time, however much the reader
+                            // asks for: it takes a record in pieces, and a
+                            // long one is reserved as it is met.
+                            let end = lin.pos.saturating_add(LINEAR_WINDOW).min(size);
                             let range = lin.pos..end;
                             let Some(bytes) = self.take(&range) else {
                                 return Ok(Step::NeedData(vec![range]));
@@ -912,6 +1021,7 @@ impl McapDecoder {
                                 &header.name,
                                 &header.encoding,
                                 &data,
+                                lin.keep_schemas,
                             );
                         }
                         Record::Channel(ch) => lin.catalog.add_channel(ch),
@@ -1004,6 +1114,9 @@ enum Walk {
     /// The next chunk: its offset, inflated size, compression and record
     /// length.
     Chunk(u64, u64, String, u64),
+    /// A record outside a chunk longer than [`LINEAR_WINDOW`]: its offset
+    /// and length. The reader buffers it whole, so it is reserved first.
+    Record(u64, u64),
     /// The header of the record at this offset is not wholly in the window:
     /// the reader is fed up to it, then the window is fetched again from it.
     Blocked(u64),
@@ -1028,6 +1141,9 @@ fn next_chunk(lin: &mut Linear, start: u64, b: &Bytes) -> Option<Walk> {
         let opcode = head[0];
         let len = u64::from_le_bytes(head[1..9].try_into().ok()?);
         let next = at.checked_add(9)?.checked_add(len);
+        if opcode != 0x06 && len > LINEAR_WINDOW && lin.pos <= at {
+            return Some(Walk::Record(at, len));
+        }
         if opcode == 0x06 {
             // message_start_time, message_end_time, uncompressed_size,
             // uncompressed_crc, compression (u32 length + text).
@@ -1164,19 +1280,7 @@ impl Decoder for McapDecoder {
                 .map_err(|e| corrupt(format!("an invalid batch: {e}")))?;
                 Ok(Step::Batch(batch))
             }
-            State::Catalog => {
-                let stats = self.meta.summary.as_ref().and_then(|s| s.stats.as_ref());
-                let counts = |id: u16| {
-                    stats.and_then(|s| {
-                        (per_channel_total(s) == Some(s.message_count))
-                            .then(|| s.channel_message_counts.get(&id).copied().unwrap_or(0))
-                    })
-                };
-                let (columns, rows) =
-                    catalog_columns(self.meta.opts.table, &self.meta.catalog, &counts)?;
-                self.state = State::Done;
-                self.emit(&columns, rows)
-            }
+            State::Catalog { .. } => self.step_catalog(),
             State::Chunks { .. } => self.step_chunks(),
             State::Linear(_) => self.step_linear(),
             State::Records { .. } => self.step_records(),
@@ -1203,11 +1307,22 @@ impl Decoder for McapDecoder {
     }
 
     fn buffered_bytes(&self) -> usize {
-        let window = match &self.state {
-            State::Linear(lin) => lin.window.as_ref().map_or(0, |(_, b)| b.len()),
+        // The fetched window, and the channels and schemas a linear read has
+        // met so far, or the catalog a channels or schemas read emits: held
+        // across units, and counted at the next fetch (at most a window or
+        // a reserved chunk later).
+        let held = match &self.state {
+            State::Linear(lin) => lin
+                .window
+                .as_ref()
+                .map_or(0, |(_, b)| b.len())
+                .saturating_add(lin.catalog.heap_size()),
+            State::Catalog { catalog, .. } => catalog.heap_size(),
             _ => 0,
         };
-        self.pending_bytes + window + self.chunk_bytes
+        self.pending_bytes
+            .saturating_add(held)
+            .saturating_add(self.chunk_bytes)
     }
 
     fn working_bytes(&self) -> usize {
@@ -1252,6 +1367,8 @@ mod walk_tests {
             pos: 8,
             window: None,
             catalog: Catalog::default(),
+            keep_schemas: false,
+            zstd_window: Arc::default(),
             counts: BTreeMap::new(),
             finished: false,
             next_record: Some(8),
@@ -1301,7 +1418,7 @@ mod walk_tests {
                     assert_eq!((at, size, codec.as_str()), (chunk_at as u64, 100, "lz4"));
                     assert_eq!(len, (f.len() - chunk_at - 9) as u64);
                 }
-                None => panic!("the walk ended at {end}"),
+                Some(Walk::Record(..)) | None => panic!("the walk ended at {end}"),
             }
         }
         // A window that starts at the cut header reads it.
@@ -1312,6 +1429,30 @@ mod walk_tests {
         assert!(matches!(
             next_chunk(&mut lin, chunk_at as u64, &b),
             Some(Walk::Chunk(..))
+        ));
+    }
+
+    #[test]
+    fn the_walk_stops_at_a_record_longer_than_the_window() {
+        // Magic, a 4-byte header record, then an attachment whose length
+        // passes the window: the walk names it (only its header is needed).
+        let mut f = mcap::MAGIC.to_vec();
+        f.push(0x01);
+        f.extend_from_slice(&4u64.to_le_bytes());
+        f.extend_from_slice(&[0; 4]);
+        f.push(0x09);
+        f.extend_from_slice(&(LINEAR_WINDOW + 1).to_le_bytes());
+        let mut lin = linear();
+        let b = Bytes::copy_from_slice(&f);
+        assert!(matches!(
+            next_chunk(&mut lin, 0, &b),
+            Some(Walk::Record(21, n)) if n == LINEAR_WINDOW + 1
+        ));
+        // Once the reader is past its first byte, the walk moves past it.
+        lin.pos = 22;
+        assert!(matches!(
+            next_chunk(&mut lin, 0, &b),
+            Some(Walk::Blocked(at)) if at == 21 + 9 + LINEAR_WINDOW + 1
         ));
     }
 }

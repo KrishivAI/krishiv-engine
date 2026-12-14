@@ -310,3 +310,77 @@ fn a_record_over_the_chunk_limit_is_refused() {
         "{e}"
     );
 }
+
+/// Whether `e` or one of its causes is a refused memory reservation.
+fn out_of_memory(e: &KrishivError) -> bool {
+    std::iter::once(e)
+        .chain(e.causes())
+        .any(|c| c.error_class() == ErrorClass::UnableToAcquireMemory)
+}
+
+#[test]
+fn large_records_outside_chunks_are_fed_in_pieces_and_reserved() {
+    use arrow_array::{Array, BinaryArray};
+
+    let env = Env::new();
+    // Three 6 MiB schemas no channel uses and a 12 MiB attachment, outside
+    // chunks, with no summary: the reader holds each record whole while it
+    // reads it, and a schemas read keeps every schema.
+    let mut schemas = super::build::ROBOT_SCHEMAS.to_vec();
+    for k in 0..3_u8 {
+        let data: &'static [u8] = Vec::leak(vec![b'a' + k; 6 << 20]);
+        schemas.push((10 + u16::from(k), "Big", "jsonschema", data));
+    }
+    let big: Vec<u8> = (0..12_u32 << 20).map(|i| (i % 251) as u8).collect();
+    let w = super::build::write_with(
+        Layout::bare("zstd", 10),
+        &schemas,
+        super::build::ROBOT_CHANNELS,
+        &super::build::robot_messages(),
+        |out| {
+            super::build::attachment_record(out, "big.bin", "application/octet-stream", 5, &big);
+        },
+    );
+    let file = env.put("big-records.mcap", w.bytes);
+    let scan = |kv: &[(&str, &str)], limit: usize| {
+        let o = env.options(kv);
+        let req = ScanRequest::all(env.schema(&o));
+        env.scan_in(&file, &req, &o, ByteRange::whole(file.size), Some(limit))
+    };
+
+    // Messages: the schemas' data is dropped, and each large record is
+    // reserved while the reader holds it.
+    assert_eq!(rows(&scan(&[], 32 << 20).unwrap()), 40);
+    let e = scan(&[], 8 << 20).expect_err("an 8 MiB pool cannot hold the attachment");
+    assert!(out_of_memory(&e), "{e}");
+
+    // The attachment arrives whole, over several windows.
+    let batches = scan(&[("table", "attachments")], 64 << 20).unwrap();
+    assert_eq!(rows(&batches), 1);
+    let data = batches[0]
+        .column_by_name("data")
+        .and_then(|c| c.as_any().downcast_ref::<BinaryArray>())
+        .unwrap();
+    assert_eq!(data.value(0), &big[..]);
+
+    // The schemas table keeps all 18 MiB of schemas, and reserves them as
+    // it meets them: with the window and the record being read, more than
+    // 24 MiB.
+    let e = scan(&[("table", "schemas")], 24 << 20).expect_err("18 MiB of schemas");
+    assert!(out_of_memory(&e), "{e}");
+    let batches = scan(&[("table", "schemas")], 128 << 20).unwrap();
+    assert_eq!(rows(&batches), 5);
+    let sizes: Vec<usize> = batches
+        .iter()
+        .flat_map(|b| {
+            let data = b
+                .column_by_name("data")
+                .and_then(|c| c.as_any().downcast_ref::<BinaryArray>())
+                .unwrap();
+            (0..data.len())
+                .map(|i| data.value(i).len())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(sizes, [2, 2, 6 << 20, 6 << 20, 6 << 20]);
+}

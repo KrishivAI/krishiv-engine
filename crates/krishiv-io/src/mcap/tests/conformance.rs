@@ -20,6 +20,8 @@ const FILES: &[&str] = &[
     "OneAttachment-ax-pad-st-sum",
     "OneMessage",
     "OneMessage-ch-chx-mx-pad-rch-rsh-st-sum",
+    // A summary that repeats channels but not their schemas.
+    "OneMessage-ch-chx-mx-pad-rch-st",
     "OneMetadata",
     "OneMetadata-mdx-pad-st-sum",
     "OneSchemalessMessage",
@@ -27,6 +29,8 @@ const FILES: &[&str] = &[
     "TenMessages",
     "TenMessages-ch",
     "TenMessages-ch-chx-mx-pad-rch-rsh-st-sum",
+    // Chunk indexes and statistics, but no channels in the summary.
+    "TenMessages-ch-chx-mx-pad-st-sum",
     "TenMessages-ch-mx-rch-rsh-st-sum",
 ];
 
@@ -85,7 +89,12 @@ fn map(v: &Value) -> Map {
 }
 
 fn expected(name: &str) -> Expected {
-    let raw = std::fs::read_to_string(format!("{}/{name}.json", super::FIXTURES)).unwrap();
+    expected_at(&format!("{}/{name}.json", super::FIXTURES))
+}
+
+/// What the JSON at `path` lists.
+fn expected_at(path: &str) -> Expected {
+    let raw = std::fs::read_to_string(path).unwrap();
     let json: Value = serde_json::from_str(&raw).unwrap();
     let mut e = Expected::default();
     let mut raw_messages = Vec::new();
@@ -227,86 +236,152 @@ fn every_table_of_every_conformance_file_matches_its_records() {
     for name in FILES {
         let e = expected(name);
         let file = env.local(&format!("{name}.mcap"));
-        let table = |t: &str| {
-            env.read(&file, &env.options(&[("table", t)]))
-                .unwrap_or_else(|err| panic!("{name} {t}: {err}"))
-        };
-
-        let m = table("messages");
-        assert_eq!(message_rows(&m), e.messages, "{name} messages");
-        let encodings = strs(&m, "message_encoding");
-        for (i, row) in e.messages.iter().enumerate() {
-            assert_eq!(encodings[i].as_deref(), Some(e.channels[&row.1].1.as_str()));
-        }
-
-        let c = table("channels");
-        assert_eq!(c.num_rows(), e.channels.len(), "{name} channel rows");
-        let ids = i32s(&c, "id");
-        let got: BTreeMap<i32, (String, String, i32, Map)> = ids
-            .iter()
-            .enumerate()
-            .map(|(i, id)| {
-                (
-                    *id,
-                    (
-                        strs(&c, "topic")[i].clone().unwrap(),
-                        strs(&c, "message_encoding")[i].clone().unwrap(),
-                        i32s(&c, "schema_id")[i],
-                        maps(&c, "metadata")[i].clone(),
-                    ),
-                )
-            })
-            .collect();
-        assert_eq!(got, e.channels, "{name} channels");
-        let counts = i64s(&c, "message_count");
-        for (i, id) in ids.iter().enumerate() {
-            let n = e.messages.iter().filter(|r| r.1 == *id).count() as i64;
-            assert_eq!(counts[i], n, "{name} message_count of channel {id}");
-        }
-
-        let s = table("schemas");
-        assert_eq!(s.num_rows(), e.schemas.len(), "{name} schema rows");
-        let got: BTreeMap<i32, (String, String, Vec<u8>)> = i32s(&s, "id")
-            .iter()
-            .enumerate()
-            .map(|(i, id)| {
-                (
-                    *id,
-                    (
-                        strs(&s, "name")[i].clone().unwrap(),
-                        strs(&s, "encoding")[i].clone().unwrap(),
-                        bins(&s, "data")[i].clone(),
-                    ),
-                )
-            })
-            .collect();
-        assert_eq!(got, e.schemas, "{name} schemas");
-
-        let a = table("attachments");
-        let got: Vec<_> = (0..a.num_rows())
-            .map(|i| {
-                (
-                    strs(&a, "name")[i].clone().unwrap(),
-                    strs(&a, "media_type")[i].clone().unwrap(),
-                    i64s(&a, "log_time")[i],
-                    i64s(&a, "create_time")[i],
-                    bins(&a, "data")[i].clone(),
-                )
-            })
-            .collect();
-        assert_eq!(got, e.attachments, "{name} attachments");
-
-        let md = table("metadata");
-        let got: Vec<_> = (0..md.num_rows())
-            .map(|i| {
-                (
-                    strs(&md, "name")[i].clone().unwrap(),
-                    maps(&md, "metadata")[i].clone(),
-                )
-            })
-            .collect();
-        assert_eq!(got, e.metadata, "{name} metadata");
+        check(&env, name, &file, &e);
     }
+}
+
+/// Every table of `file` holds exactly what `e` lists, and a topic filter
+/// returns exactly that topic's messages.
+fn check(env: &Env, name: &str, file: &crate::io::FileRef, e: &Expected) {
+    let file = file.clone();
+    let table = |t: &str| {
+        env.read(&file, &env.options(&[("table", t)]))
+            .unwrap_or_else(|err| panic!("{name} {t}: {err}"))
+    };
+
+    let m = table("messages");
+    assert_eq!(message_rows(&m), e.messages, "{name} messages");
+    let encodings = strs(&m, "message_encoding");
+    for (i, row) in e.messages.iter().enumerate() {
+        assert_eq!(encodings[i].as_deref(), Some(e.channels[&row.1].1.as_str()));
+    }
+
+    let c = table("channels");
+    assert_eq!(c.num_rows(), e.channels.len(), "{name} channel rows");
+    let ids = i32s(&c, "id");
+    let got: BTreeMap<i32, (String, String, i32, Map)> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            (
+                *id,
+                (
+                    strs(&c, "topic")[i].clone().unwrap(),
+                    strs(&c, "message_encoding")[i].clone().unwrap(),
+                    i32s(&c, "schema_id")[i],
+                    maps(&c, "metadata")[i].clone(),
+                ),
+            )
+        })
+        .collect();
+    assert_eq!(got, e.channels, "{name} channels");
+    let counts = i64s(&c, "message_count");
+    for (i, id) in ids.iter().enumerate() {
+        let n = e.messages.iter().filter(|r| r.1 == *id).count() as i64;
+        assert_eq!(counts[i], n, "{name} message_count of channel {id}");
+    }
+
+    let s = table("schemas");
+    assert_eq!(s.num_rows(), e.schemas.len(), "{name} schema rows");
+    let got: BTreeMap<i32, (String, String, Vec<u8>)> = i32s(&s, "id")
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            (
+                *id,
+                (
+                    strs(&s, "name")[i].clone().unwrap(),
+                    strs(&s, "encoding")[i].clone().unwrap(),
+                    bins(&s, "data")[i].clone(),
+                ),
+            )
+        })
+        .collect();
+    assert_eq!(got, e.schemas, "{name} schemas");
+
+    let a = table("attachments");
+    let got: Vec<_> = (0..a.num_rows())
+        .map(|i| {
+            (
+                strs(&a, "name")[i].clone().unwrap(),
+                strs(&a, "media_type")[i].clone().unwrap(),
+                i64s(&a, "log_time")[i],
+                i64s(&a, "create_time")[i],
+                bins(&a, "data")[i].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(got, e.attachments, "{name} attachments");
+
+    let md = table("metadata");
+    let got: Vec<_> = (0..md.num_rows())
+        .map(|i| {
+            (
+                strs(&md, "name")[i].clone().unwrap(),
+                maps(&md, "metadata")[i].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(got, e.metadata, "{name} metadata");
+
+    let topics: std::collections::BTreeSet<&String> = e.channels.values().map(|c| &c.0).collect();
+    for t in topics {
+        let m = env
+            .read(&file, &env.options(&[("topics", t)]))
+            .unwrap_or_else(|err| panic!("{name} topics={t}: {err}"));
+        let want: Vec<MessageRow> = e.messages.iter().filter(|r| r.0 == *t).cloned().collect();
+        assert_eq!(message_rows(&m), want, "{name} topics={t}");
+    }
+}
+
+/// Every file of the upstream conformance suite, from a checkout of
+/// foxglove/mcap named by `MCAP_CONFORMANCE_DIR`
+/// (`tests/conformance/data`).
+#[test]
+#[ignore = "reads the upstream conformance suite from MCAP_CONFORMANCE_DIR"]
+fn every_upstream_conformance_file_matches_its_records() {
+    let dir = std::env::var("MCAP_CONFORMANCE_DIR").expect("MCAP_CONFORMANCE_DIR");
+    let mut files = Vec::new();
+    let mut dirs = vec![std::path::PathBuf::from(dir)];
+    while let Some(d) = dirs.pop() {
+        for entry in std::fs::read_dir(d).unwrap() {
+            let p = entry.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "mcap") {
+                files.push(p);
+            }
+        }
+    }
+    files.sort();
+    let env = Env::new();
+    let mut failed = Vec::new();
+    for path in &files {
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let e = expected_at(&path.with_extension("json").to_string_lossy());
+        let file = env.put(
+            &format!("upstream/{name}.mcap"),
+            std::fs::read(path).unwrap(),
+        );
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            check(&env, &name, &file, &e);
+        }));
+        if let Err(p) = run {
+            let why = p
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| p.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                .unwrap_or_default();
+            failed.push(format!("{name}: {}", why.lines().next().unwrap_or("")));
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} of {} files failed:\n{}",
+        failed.len(),
+        files.len(),
+        failed.join("\n")
+    );
 }
 
 #[test]

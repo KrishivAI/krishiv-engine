@@ -96,15 +96,28 @@ impl Catalog {
         c
     }
 
-    /// Adds a schema record read from the data section.
-    pub(crate) fn add_schema(&mut self, id: u16, name: &str, encoding: &str, data: &[u8]) {
+    /// Adds a schema record read from the data section; its `data` is kept
+    /// only when `keep_data` (the schemas table and schema discovery need
+    /// it, a messages or channels read does not).
+    pub(crate) fn add_schema(
+        &mut self,
+        id: u16,
+        name: &str,
+        encoding: &str,
+        data: &[u8],
+        keep_data: bool,
+    ) {
         if id == 0 {
             return;
         }
         self.schemas.entry(id).or_insert_with(|| SchemaInfo {
             name: name.into(),
             encoding: encoding.into(),
-            data: Bytes::copy_from_slice(data),
+            data: if keep_data {
+                Bytes::copy_from_slice(data)
+            } else {
+                Bytes::new()
+            },
         });
     }
 
@@ -126,7 +139,7 @@ impl Catalog {
     }
 
     /// Heap bytes, roughly.
-    fn heap_size(&self) -> usize {
+    pub(crate) fn heap_size(&self) -> usize {
         self.schemas
             .values()
             .map(|s| s.name.len() + s.encoding.len() + s.data.len() + 64)
@@ -454,7 +467,16 @@ async fn read_summary(
     check_summary(io, file, &mut window, limit).await?;
     let mut pos = 0_u64;
     while let Some(event) = reader.next_event() {
-        match event.map_err(|e| corrupt_footer(format!("an unreadable summary: {e}")))? {
+        let event = match event {
+            Ok(e) => e,
+            // A summary may repeat channels without their schemas, which
+            // the data section defines (the spec allows it). The `mcap`
+            // crate cannot list such a summary, so the file is read as if
+            // it had none: linearly, learning both from the data section.
+            Err(mcap::McapError::UnknownSchema(..)) => return Ok(None),
+            Err(e) => return Err(corrupt_footer(format!("an unreadable summary: {e}"))),
+        };
+        match event {
             SummaryReadEvent::ReadRequest(n) => {
                 let data = window.read(io, file, pos, n).await?;
                 let k = data.len();
@@ -676,7 +698,12 @@ pub(crate) async fn read_meta(
     let mut indexed = false;
     let mut chunks = Vec::new();
     if let Some(s) = &summary {
-        let all_indexed = !s.chunk_indexes.is_empty()
+        // The indexed reader learns channels and schemas from the summary
+        // alone, so it is used only when the statistics show the summary
+        // lists them all; a summary that leaves some to the data section is
+        // read linearly, where every channel is seen before its messages.
+        let all_indexed = catalog_complete
+            && !s.chunk_indexes.is_empty()
             && stats.is_none_or(|st| st.chunk_count as usize == s.chunk_indexes.len());
         if all_indexed {
             indexed = true;
@@ -742,9 +769,11 @@ pub(crate) async fn read_meta(
 /// The channels and schemas of a file whose summary does not list them all:
 /// a read of the whole file (one chunk at a time, as a linear scan).
 async fn scan_catalog(io: &IoContext, file: &FileRef, opts: &McapOptions) -> FormatResult<Catalog> {
+    // The schemas table: a linear read of it keeps the schemas' data,
+    // which the typed decoders are built from.
     let scan_opts = McapOptions {
         decode: Decode::Envelope,
-        table: Table::Channels,
+        table: Table::Schemas,
         topics: None,
         start: None,
         end: None,
