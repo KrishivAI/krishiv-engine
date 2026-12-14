@@ -47,10 +47,18 @@ pub(crate) fn parse_parameters(value: Option<&Value>) -> Result<SqlArgs, Request
                 return Err(too_many());
             }
             let mut named = BTreeMap::new();
+            let mut folded = std::collections::BTreeSet::new();
             for (name, v) in items {
                 if !is_name(name) {
                     return Err(invalid(format!(
                         "the parameter name {name:?} must be letters, digits and underscores, not starting with a digit"
+                    )));
+                }
+                // Spark matches names ignoring case by default: two that differ only in case would
+                // silently keep one.
+                if !folded.insert(name.to_ascii_lowercase()) {
+                    return Err(invalid(format!(
+                        "the parameter name {name:?} repeats another that differs only in case"
                     )));
                 }
                 named.insert(
@@ -246,6 +254,10 @@ fn decimal_type(ty: &str) -> Result<Option<DecimalType>, RequestError> {
         return Ok(None);
     };
     let rest = rest.trim();
+    if !rest.is_empty() && !rest.starts_with('(') {
+        // `DECADE` and the like: not a decimal at all.
+        return Ok(None);
+    }
     if rest.is_empty() {
         // Spark reads a bare DECIMAL as DECIMAL(10,0).
         return DecimalType::try_new(10, 0)
@@ -427,6 +439,14 @@ mod tests {
             assert_eq!((k, value.as_str()), (kind, "2026-12-13 09:00"));
         }
         assert!(refused(&json!([{"value": "", "type": "DATE"}])).contains("not a date"));
+    }
+
+    #[test]
+    fn names_differing_only_in_case_and_decade_are_refused() {
+        let e = parse_parameters(Some(&json!({"A": 1, "a": 2}))).unwrap_err();
+        assert!(format!("{e:?}").contains("differs only in case"), "{e:?}");
+        let e = parse_parameters(Some(&json!([{"value": "1", "type": "DECADE"}]))).unwrap_err();
+        assert!(format!("{e:?}").contains("not supported"), "{e:?}");
     }
 
     #[test]

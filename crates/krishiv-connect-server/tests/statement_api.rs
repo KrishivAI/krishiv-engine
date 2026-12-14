@@ -1831,3 +1831,48 @@ async fn a_timestamp_parameter_follows_the_session_time_zone_like_a_literal() {
     .json();
     assert_eq!(s["result"], json!({"rows": [[true]]}), "{s}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_holds_after_its_statement_is_forgotten_and_never_runs_it_again() {
+    let api = api();
+    let body = json!({"statement": "SELECT uuid() AS u", "format": "json"});
+    let first = submit_keyed(&api, OPERATOR, "key-old", body.clone()).await;
+    let first_id = first.json()["statement_id"].as_str().unwrap().to_owned();
+    // The caller's 1,000 newer finished statements push the first record out.
+    for _ in 0..1000 {
+        let s = submit(
+            &api,
+            OPERATOR,
+            json!({"statement": "SELECT 1", "format": "json"}),
+        )
+        .await;
+        assert_eq!(s.status, 200);
+    }
+    let gone = call(
+        &api,
+        "GET",
+        &format!("{BASE}/{first_id}"),
+        Some(OPERATOR),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        gone.status,
+        StatusCode::FORBIDDEN,
+        "the record is forgotten"
+    );
+    // The retry is not run a second time: it is told the statement expired.
+    let retry = submit_keyed(&api, OPERATOR, "key-old", body.clone()).await;
+    assert_eq!(retry.status, StatusCode::GONE);
+    assert_eq!(error_class(&retry), "KRISHIV_STATEMENT_EXPIRED");
+    // A different request under the key is still the 422.
+    let other = submit_keyed(
+        &api,
+        OPERATOR,
+        "key-old",
+        json!({"statement": "SELECT 2", "format": "json"}),
+    )
+    .await;
+    assert_eq!(other.status, StatusCode::UNPROCESSABLE_ENTITY);
+}

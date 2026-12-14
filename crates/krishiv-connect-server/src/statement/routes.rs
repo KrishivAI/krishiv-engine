@@ -512,35 +512,55 @@ async fn submit_as(
         Ok(k) => k,
         Err(reason) => return invalid(reason),
     };
-    // The session first: statements share the Connect session limits, and one that cannot get a
-    // session never ran, so it is refused here (`429`), not answered `failed`. A replay drops it.
-    let session = match run::open_session(inner, caller) {
-        Ok(s) => s,
-        Err(e) => return session_refusal(&e),
-    };
     let owner = SessionOwner::of(caller);
-    let admitted = match &key {
-        None => inner
+    let print = fingerprint(&bytes);
+    // A key that already decided needs no session: look it up before opening one, so a retry of a
+    // caller at its session limit is answered, not refused.
+    let peeked = key.as_deref().and_then(|k| {
+        inner
             .registry
-            .admit(owner, request.format)
-            .map(Admitted::New),
-        Some(key) => inner.registry.admit_keyed(
-            owner,
-            request.format,
-            key,
-            fingerprint(&bytes),
-            tokio::time::Instant::now(),
-        ),
+            .peek_keyed(&owner, k, print, tokio::time::Instant::now())
+    });
+    let mut session = None;
+    let admitted = match peeked {
+        Some(decided) => Ok(decided),
+        None => {
+            // The session first: statements share the Connect session limits, and one that cannot
+            // get a session never ran, so it is refused here (`429`), not answered `failed`.
+            match run::open_session(inner, caller) {
+                Ok(s) => session = Some(s),
+                Err(e) => return session_refusal(&e),
+            }
+            match &key {
+                None => inner
+                    .registry
+                    .admit(owner, request.format)
+                    .map(Admitted::New),
+                Some(key) => inner.registry.admit_keyed(
+                    owner,
+                    request.format,
+                    key,
+                    print,
+                    tokio::time::Instant::now(),
+                ),
+            }
+        }
     };
     let record = match admitted {
         Ok(Admitted::New(r)) => r,
+        Ok(Admitted::Expired(id)) => return gone(&id),
         Ok(Admitted::Replay(record)) => {
             // The key's first statement, as it is now: nothing runs a second time. The retry
             // carries the first request's wait and its on_wait_timeout: the first request's own
             // handler may be gone (a dropped connection), and with it the cancel.
             drop(session);
             let snapshot = record.wait_final(request.wait).await;
-            if !snapshot.state.is_final() && request.on_wait_timeout == OnWaitTimeout::Cancel {
+            // Only for a kept statement: the first request of a stream ignores the field, and a
+            // duplicate must not cancel a stream its first client still reads.
+            if request.disposition == Disposition::Kept
+                && !snapshot.state.is_final()
+                && request.on_wait_timeout == OnWaitTimeout::Cancel
+            {
                 run::cancel_now(inner, &record);
             }
             let mut response = statement_answer(inner, &record).await;
@@ -567,6 +587,15 @@ async fn submit_as(
             return error_response(StatusCode::SERVICE_UNAVAILABLE, &e);
         }
         Err(e) => return internal_error(&e),
+    };
+    // A new statement always has its session (opened above, before its admission).
+    let Some(session) = session else {
+        return internal_error(
+            &InternalError {
+                message: "a new statement has no session".to_owned(),
+            }
+            .into(),
+        );
     };
     match request.disposition {
         Disposition::Kept => {
@@ -645,7 +674,9 @@ fn idempotency_key(headers: &HeaderMap) -> Result<Option<String>, String> {
 }
 
 /// What identifies a request body for a key: its parsed value, so spacing and key order do not
-/// matter. In-process only (never stored or compared across restarts).
+/// matter. In-process only (never stored or compared across restarts). Not collision resistant
+/// (`DefaultHasher` has fixed keys): a caller could build two bodies with one fingerprint, but a
+/// key is the caller's own and so is the statement, so only its own retry is affected.
 fn fingerprint(body: &[u8]) -> u64 {
     use std::hash::{Hash, Hasher};
     let canonical = serde_json::from_slice::<Value>(body).map_or_else(
