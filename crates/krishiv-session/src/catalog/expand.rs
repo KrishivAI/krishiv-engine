@@ -523,7 +523,10 @@ impl Expander<'_> {
         }
         if let Some(catalog) = binding.declared_catalog() {
             let read = ReadSource::Table {
-                name: vec![catalog.to_owned(), binding.namespace.clone(), bare.clone()],
+                name: std::iter::once(catalog.to_owned())
+                    .chain(binding.declared_namespace.iter().cloned())
+                    .chain(std::iter::once(bare.clone()))
+                    .collect(),
                 options: options.clone(),
             };
             let read = Arc::new(LogicalPlan::new(PlanNode::Read(read)).with_origin(plan.origin));
