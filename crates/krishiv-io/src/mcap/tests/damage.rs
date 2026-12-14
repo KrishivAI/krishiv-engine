@@ -224,6 +224,48 @@ fn a_record_of_the_reserved_opcode_in_a_chunk_fails_the_read() {
 }
 
 #[test]
+fn an_uncompressed_chunk_whose_sizes_disagree_fails_the_read() {
+    let env = Env::new();
+    let w = robot(Layout::bare("", 10));
+    // The second chunk's uncompressed size, one byte off either way, with
+    // its CRC cleared: refused before the reader is handed its records.
+    let (size, _) = w.chunk_size_fields[1];
+    let n = u64::from_le_bytes(w.bytes[size..size + 8].try_into().unwrap());
+    for claim in [n - 1, n + 1] {
+        let mut b = w.bytes.clone();
+        set_u64(&mut b, size, claim);
+        b[size + 8..size + 12].fill(0);
+        assert!(says(&env, &b, "a chunk whose sizes disagree"), "{claim}");
+        let e = messages(&env, b, &[]).expect_err(&format!("size {claim}"));
+        assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+    }
+}
+
+#[test]
+fn a_large_message_in_a_compressed_chunk_reserves_the_readers_buffer() {
+    let env = Env::new();
+    // One 3 MiB message in a chunk that compresses to almost nothing, read
+    // linearly: the reader is fed the inflated chunk and keeps a buffer as
+    // large as the message (up to twice that) after the chunk.
+    let mut m = super::build::robot_messages()[0].clone();
+    m.data = vec![7; 3 << 20];
+    let mut records = Vec::new();
+    super::build::message_record(&mut records, &m);
+    for codec in ["zstd", "lz4"] {
+        let file = env.put("one.mcap", super::build::bare_with_chunk(codec, &records));
+        let o = env.options(&[]);
+        let req = ScanRequest::all(env.schema(&o));
+        let scan =
+            |limit: usize| env.scan_in(&file, &req, &o, ByteRange::whole(file.size), Some(limit));
+        // The inflated copy and the reader's buffer for the message: more
+        // than 8 MiB.
+        let e = scan(8 << 20).expect_err(codec);
+        assert!(out_of_memory(&e), "{codec}: {e}");
+        assert_eq!(rows(&scan(32 << 20).unwrap()), 1, "{codec}");
+    }
+}
+
+#[test]
 fn a_record_running_past_its_compressed_chunk_fails_before_it_is_buffered() {
     let env = Env::new();
     let mut records = Vec::new();
@@ -245,8 +287,15 @@ fn a_record_running_past_its_compressed_chunk_fails_before_it_is_buffered() {
             3
         );
         // In a pool far smaller than the claim: a damaged file, not a
-        // refused reservation, so nothing was reserved for the claim.
-        let file = env.put("bad.mcap", super::build::bare_with_chunk(codec, &records));
+        // refused reservation, so nothing was reserved for the claim. The
+        // chunk's records are checked before the reader is handed any of
+        // them: the check, not the reader, reports the damage.
+        let bad = super::build::bare_with_chunk(codec, &records);
+        assert!(
+            says(&env, &bad, "a record past the end of its chunk"),
+            "{codec}"
+        );
+        let file = env.put("bad.mcap", bad);
         let e = env
             .scan_in(&file, &req, &o, ByteRange::whole(file.size), Some(4 << 20))
             .expect_err(codec);
@@ -324,6 +373,12 @@ fn a_chunk_whose_crc_does_not_match_fails_the_read() {
             let crc = w.chunk_size_fields[2].0 + 8;
             let mut b = w.bytes.clone();
             b[crc] ^= 0x01;
+            // Checked before the reader is handed the chunk's records, in
+            // every layout.
+            assert!(
+                says(&env, &b, "a chunk whose CRC does not match its data"),
+                "{codec} {layout:?}"
+            );
             let e = messages(&env, b, &[]).expect_err(&format!("{codec} {layout:?}"));
             assert_eq!(
                 e.error_class(),
@@ -397,6 +452,13 @@ fn a_record_over_the_chunk_limit_is_refused() {
 }
 
 /// Whether `e` or one of its causes is a refused memory reservation.
+/// Whether the decoder's own error reading `bytes` says `text`.
+fn says(env: &Env, bytes: &[u8], text: &str) -> bool {
+    let file = env.put("why.mcap", bytes.to_vec());
+    env.decode_error(&file, bytes, &env.options(&[]))
+        .is_some_and(|e| e.contains(text))
+}
+
 fn out_of_memory(e: &KrishivError) -> bool {
     std::iter::once(e)
         .chain(e.causes())
@@ -468,23 +530,28 @@ fn large_records_outside_chunks_are_fed_in_pieces_and_reserved() {
         })
         .collect();
     assert_eq!(sizes, [2, 2, 6 << 20, 6 << 20, 6 << 20]);
-    // Each large schema's bytes, by id.
-    for b in &batches {
-        let ids = b
-            .column_by_name("id")
-            .and_then(|c| c.as_any().downcast_ref::<arrow_array::Int32Array>())
-            .unwrap();
-        let data = b
-            .column_by_name("data")
-            .and_then(|c| c.as_any().downcast_ref::<BinaryArray>())
-            .unwrap();
-        for i in 0..b.num_rows() {
-            let want = schemas
-                .iter()
-                .find(|s| i32::from(s.0) == ids.value(i))
-                .map(|s| s.3)
+    // Every schema once, with its own bytes: no id missing or repeated.
+    let mut got: Vec<(i32, Vec<u8>)> = batches
+        .iter()
+        .flat_map(|b| {
+            let ids = b
+                .column_by_name("id")
+                .and_then(|c| c.as_any().downcast_ref::<arrow_array::Int32Array>())
                 .unwrap();
-            assert_eq!(data.value(i), want, "schema {}", ids.value(i));
-        }
-    }
+            let data = b
+                .column_by_name("data")
+                .and_then(|c| c.as_any().downcast_ref::<BinaryArray>())
+                .unwrap();
+            (0..b.num_rows())
+                .map(|i| (ids.value(i), data.value(i).to_vec()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    got.sort();
+    let mut want: Vec<(i32, Vec<u8>)> = schemas
+        .iter()
+        .map(|s| (i32::from(s.0), s.3.to_vec()))
+        .collect();
+    want.sort();
+    assert!(got == want, "the schemas read differ from those written");
 }

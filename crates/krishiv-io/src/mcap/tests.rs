@@ -201,6 +201,51 @@ impl Env {
         Ok(arrow_select::concat::concat_batches(&out, &batches).unwrap())
     }
 
+    /// The decoder's own error reading every message of `bytes` (stored as
+    /// `file`), fed whatever it asks for: the reason a scan reports only in
+    /// its log. `None` if it reads through.
+    fn decode_error(&self, file: &FileRef, bytes: &[u8], o: &FormatOptions) -> Option<String> {
+        use crate::format::Step;
+
+        let req = ScanRequest::all(self.schema(o));
+        self.rt.block_on(async {
+            let run = async {
+                let m = self
+                    .io
+                    .read_metadata(&McapFormat, file, MetadataNeeds::default(), o)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let units = McapFormat
+                    .plan_units(m.as_ref(), &ByteRange::whole(file.size), &req)
+                    .map_err(|e| e.to_string())?;
+                let mut d = McapFormat
+                    .open(&self.io, m, units, &req, o)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                loop {
+                    match d.step().map_err(|e| e.to_string())? {
+                        Step::NeedData(ranges) => {
+                            let data = ranges
+                                .into_iter()
+                                .map(|r| {
+                                    let at = |o: u64| usize::try_from(o).unwrap_or(usize::MAX);
+                                    let b = bytes::Bytes::copy_from_slice(
+                                        &bytes[at(r.start)..at(r.end)],
+                                    );
+                                    (r, b)
+                                })
+                                .collect();
+                            d.push(data).map_err(|e| e.to_string())?;
+                        }
+                        Step::Batch(_) => {}
+                        _ => return Ok::<(), String>(()),
+                    }
+                }
+            };
+            run.await.err()
+        })
+    }
+
     /// The units a whole-file read of `file` plans.
     fn units(&self, file: &FileRef, req: &ScanRequest, o: &FormatOptions) -> UnitPlan {
         self.rt.block_on(async {

@@ -328,14 +328,18 @@ fn a_json_channel_without_a_schema_needs_message_schema() {
         ]);
         let b = env.read(&file, &o).unwrap();
         let m = b.column_by_name("message").unwrap().as_struct();
-        m.column_by_name("t")
+        let t = m
+            .column_by_name("t")
             .unwrap()
-            .as_primitive::<arrow_array::types::TimestampMicrosecondType>()
-            .value(0)
+            .as_primitive::<arrow_array::types::TimestampMicrosecondType>();
+        t.iter().collect::<Vec<_>>()
     };
-    // 2026-01-01 00:00:00 in each zone, in microseconds since the epoch.
-    assert_eq!(at("UTC"), 1_767_225_600_000_000);
-    assert_eq!(at("+05:00"), 1_767_225_600_000_000 - 5 * 3_600 * 1_000_000);
+    // 2026-01-01 00:00:00 in each zone, in microseconds since the epoch, in
+    // both rows.
+    let utc = 1_767_225_600_000_000;
+    assert_eq!(at("UTC"), [Some(utc), Some(utc)]);
+    let plus5 = utc - 5 * 3_600 * 1_000_000;
+    assert_eq!(at("+05:00"), [Some(plus5), Some(plus5)]);
 }
 
 #[test]

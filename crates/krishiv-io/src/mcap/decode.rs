@@ -446,6 +446,8 @@ struct Inflated {
     head: Vec<u8>,
     /// The inflated records, checked to fit in it.
     records: Vec<u8>,
+    /// The offset of the compressed chunk record it stands for.
+    at: u64,
     /// How much of `head` and then `records` the reader was fed.
     fed: usize,
 }
@@ -505,8 +507,9 @@ pub(crate) struct McapDecoder {
     /// the driver reserved it for.
     asked: Option<u64>,
     granted: Option<u64>,
-    /// The largest chunk the indexed reader has been handed: it keeps a
-    /// buffer that size after the chunk is read.
+    /// An upper bound on the buffer the reader keeps between chunks: the
+    /// indexed reader's chunk slot ([`grown`]), or the linear reader's input
+    /// buffer ([`linear_buffer`]).
     retained: usize,
     metrics: ScanUnitMetrics,
     /// The time zone typed JSON messages read in.
@@ -678,9 +681,15 @@ impl McapDecoder {
             return Ok(true);
         }
         self.asked = Some(at);
-        // The indexed reader still holds the buffer of the largest chunk it
-        // was handed.
-        self.chunk_bytes = size.max(self.retained).saturating_add(extra);
+        // The reader still holds its buffer: the indexed reader copies the
+        // chunk into its slot, which grows to [`grown`]; the linear reader's
+        // share for a chunk is its size until its records are known.
+        let reader = if matches!(self.state, State::Chunks { .. }) {
+            grown(self.retained, size)
+        } else {
+            size.max(self.retained)
+        };
+        self.chunk_bytes = reader.saturating_add(extra);
         Ok(false)
     }
 
@@ -908,8 +917,9 @@ impl McapDecoder {
                         .map_err(|e| read_error(e, self.meta.opts.max_chunk))?;
                     *next += 1;
                     // The inflated copy and the fetched bytes are dropped
-                    // here; the reader keeps its own copy's buffer.
-                    self.retained = self.retained.max(plain.len());
+                    // here; the reader keeps its slot, grown to hold this
+                    // chunk.
+                    self.retained = grown(self.retained, plain.len());
                     self.chunk_bytes = self.retained;
                 }
             }
@@ -952,7 +962,12 @@ impl McapDecoder {
                 Some(Err(e)) => return Err(read_error(e, self.meta.opts.max_chunk)),
                 Some(Ok(LinearReadEvent::ReadRequest(n))) => {
                     if let Some(inflated) = &mut lin.inflated {
-                        // The inflated chunk stands in for the chunk record.
+                        // The inflated chunk stands in for the chunk record,
+                        // once the reader's buffer for its records is
+                        // reserved (see below).
+                        if inflated.fed == 0 && self.granted != Some(inflated.at) {
+                            return Ok(Step::NeedData(Vec::new()));
+                        }
                         let rest = inflated.rest();
                         let k = n.min(rest.len());
                         lin.reader.insert(k).copy_from_slice(&rest[..k]);
@@ -962,9 +977,10 @@ impl McapDecoder {
                             lin.pos = inflated.end;
                             lin.next_record = Some(inflated.end);
                             lin.inflated = None;
-                            // Its buffers are released; the next chunk is
+                            // The inflated copy is released; the reader keeps
+                            // its input buffer, and the next chunk is
                             // reserved as it is met.
-                            self.chunk_bytes = 0;
+                            self.chunk_bytes = self.retained;
                         }
                         continue;
                     }
@@ -1046,8 +1062,35 @@ impl McapDecoder {
                                         let head =
                                             chunk_head(&b[record.clone()]).map_err(corrupt)?;
                                         if codec.is_empty() {
-                                            check_records(head.records).map_err(corrupt)?;
+                                            // The reader trusts the size and
+                                            // only checks the CRC once it has
+                                            // handed over the records.
+                                            if head.size != head.records.len() as u64 {
+                                                return Err(corrupt(
+                                                    "a chunk whose sizes disagree",
+                                                ));
+                                            }
+                                            if head.crc != 0 && crc32(head.records) != head.crc {
+                                                return Err(corrupt(
+                                                    "a chunk whose CRC does not match its data",
+                                                ));
+                                            }
+                                            let most =
+                                                check_records(head.records).map_err(corrupt)?;
                                             lin.plain_checked = Some(at);
+                                            // The reader's buffer grows with
+                                            // the largest record: announced
+                                            // again if that is more than its
+                                            // share.
+                                            let share = usize::try_from(chunk)
+                                                .unwrap_or(usize::MAX)
+                                                .max(self.retained);
+                                            let reader = linear_buffer(most);
+                                            self.retained = self.retained.max(reader);
+                                            if reader > share {
+                                                self.granted = None;
+                                                continue;
+                                            }
                                         } else {
                                             let records = usize::try_from(head.size)
                                                 .map_err(|_| corrupt("a chunk too large"))?;
@@ -1063,16 +1106,37 @@ impl McapDecoder {
                                                     "a chunk whose CRC does not match its data",
                                                 ));
                                             }
-                                            check_records(&records).map_err(corrupt)?;
+                                            let most = check_records(&records).map_err(corrupt)?;
                                             let end = start + record.end as u64;
-                                            lin.inflated = Some(Inflated {
+                                            let inflated = Inflated {
                                                 end,
                                                 head: plain_head(head.times, records.len()),
                                                 records,
+                                                at,
                                                 fed: 0,
-                                            });
-                                            // The compressed bytes are dropped.
-                                            lin.window = Some((end, b.slice(record.end..)));
+                                            };
+                                            // The compressed bytes are dropped:
+                                            // the rest of the window is copied
+                                            // out of them.
+                                            lin.window = Some((
+                                                end,
+                                                Bytes::copy_from_slice(&b[record.end..]),
+                                            ));
+                                            // The inflated copy and the reader's
+                                            // buffer, which grows with the
+                                            // largest record: announced again if
+                                            // that is more than was reserved
+                                            // (the scratch is released).
+                                            self.retained = self.retained.max(linear_buffer(most));
+                                            let need = self.retained.saturating_add(
+                                                inflated.head.len() + inflated.records.len(),
+                                            );
+                                            lin.inflated = Some(inflated);
+                                            if need > self.chunk_bytes {
+                                                self.chunk_bytes = need;
+                                                self.granted = None;
+                                                return Ok(Step::NeedData(Vec::new()));
+                                            }
                                             continue;
                                         }
                                     }
@@ -1082,7 +1146,12 @@ impl McapDecoder {
                                 }
                                 Some(Walk::Record(at, len)) if lin.pos + n as u64 > at => {
                                     // The reader holds the whole record, fed
-                                    // from windows of LINEAR_WINDOW: reserve it.
+                                    // from windows of LINEAR_WINDOW: reserve its
+                                    // buffer for it, which it then keeps.
+                                    let record = usize::try_from(len)
+                                        .unwrap_or(usize::MAX)
+                                        .saturating_add(9);
+                                    self.retained = self.retained.max(linear_buffer(record));
                                     if !self.reserved(at, len, "", 0)? {
                                         return Ok(Step::NeedData(Vec::new()));
                                     }
@@ -1384,8 +1453,9 @@ fn chunk_head(record: &[u8]) -> Result<ChunkHead<'_>, String> {
 /// it ([`check::record`], which also refuses the reserved opcode `0x00`):
 /// the mcap crate trusts their lengths, and its indexed reader skips
 /// records that are not messages unread.
-fn check_records(records: &[u8]) -> Result<(), String> {
+fn check_records(records: &[u8]) -> Result<usize, String> {
     let mut pos = 0usize;
+    let mut most = 0;
     while pos < records.len() {
         let head = records
             .get(pos..pos + 9)
@@ -1398,9 +1468,31 @@ fn check_records(records: &[u8]) -> Result<(), String> {
             .filter(|e| *e <= records.len())
             .ok_or("a record past the end of its chunk")?;
         check::record(head[0], &records[pos + 9..end])?;
+        most = most.max(end - pos);
         pos = end;
     }
-    Ok(())
+    Ok(most)
+}
+
+/// The capacity a cleared `Vec` of capacity `cap` has once `need` bytes are
+/// copied in: std grows a buffer to at least twice its capacity (the
+/// indexed reader reuses its chunk slot this way).
+fn grown(cap: usize, need: usize) -> usize {
+    if need <= cap {
+        cap
+    } else {
+        need.max(cap.saturating_mul(2))
+    }
+}
+
+/// An upper bound on the linear reader's input buffer once it was handed
+/// records of at most `record` bytes (header included). It is never fed
+/// more than it asks for, so it holds nothing unread when a record starts,
+/// and it then moves its unread bytes to the front once more than 4 KiB
+/// were read: it spans at most `4 KiB + record` bytes, and its capacity
+/// grows to at most twice the most it spanned.
+fn linear_buffer(record: usize) -> usize {
+    record.saturating_add(4096).saturating_mul(2)
 }
 
 /// The header of an uncompressed chunk record of `records` bytes of
@@ -1572,6 +1664,26 @@ mod walk_tests {
         b.extend_from_slice(&(chunk.len() as u64).to_le_bytes());
         b.extend_from_slice(&chunk);
         b
+    }
+
+    #[test]
+    fn grown_bounds_a_reused_buffer() {
+        assert_eq!(grown(0, 5), 5);
+        assert_eq!(grown(64, 40), 64);
+        // A 32-byte buffer given 40 bytes doubles.
+        assert_eq!(grown(32, 40), 64);
+        assert_eq!(grown(32, 100), 100);
+        // The model is at least what std does (past its 8-byte minimum).
+        for (cap, need) in [(32_usize, 40_usize), (32, 100), (1000, 1001), (0, 70)] {
+            let mut v: Vec<u8> = Vec::with_capacity(cap);
+            let start = v.capacity();
+            v.extend_from_slice(&vec![1; cap]);
+            v.clear();
+            v.extend_from_slice(&vec![2; need]);
+            assert!(v.capacity() <= grown(start, need), "{cap} {need}");
+        }
+        assert_eq!(linear_buffer(0), 8192);
+        assert_eq!(linear_buffer(1 << 20), ((1 << 20) + 4096) * 2);
     }
 
     #[test]
