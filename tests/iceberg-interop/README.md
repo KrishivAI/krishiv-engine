@@ -33,3 +33,21 @@ KRISHIV_ICEBERG_REST_URL=http://127.0.0.1:8181 KRISHIV_ICEBERG_WAREHOUSE=file://
 `uv.lock` pins PyIceberg (the current release); CI also runs the previous minor and publishes the matrix in the job
 summary (`.github/workflows/iceberg-interop.yml`). The container the suite starts is named
 `krishiv-pyi-interop-<pid>` and is the only one it removes.
+
+## SqlCatalog on one SQLite file (IF-2a)
+
+PyIceberg's `SqlCatalog` and Krishiv's declared `sql` catalog open the same `catalog.db` (IF-2a PR 1).
+
+- `test_a_*`: PyIceberg writes a partitioned table, Krishiv reads it (rows checked against PyIceberg's own scan), sees a
+  later PyIceberg commit, and time-travels to the first snapshot (expected to fail until the session accepts
+  `VERSION AS OF` on declared tables).
+- `test_b_*`: Krishiv writes, PyIceberg reads. Skipped until Krishiv writes through declared catalogs; the skip reason
+  names the PR it waits for.
+
+PyIceberg is pinned in `uv.lock`. CI runs the suite on the abi3 wheel leg of `ci.yml` (`wheels`); locally:
+
+```sh
+uv sync --frozen --project tests/iceberg-interop
+uv pip install --python tests/iceberg-interop/.venv/bin/python dist/krishiv-*.whl
+tests/iceberg-interop/.venv/bin/pytest tests/iceberg-interop
+```

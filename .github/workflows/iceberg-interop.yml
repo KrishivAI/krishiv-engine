@@ -100,12 +100,12 @@ jobs:
           uv export --frozen --no-hashes --no-emit-project -o "$RUNNER_TEMP/locked.txt" >/dev/null
           uv pip install --python "$py" -r "$RUNNER_TEMP/locked.txt"
           v="$("$py" -c 'import pyiceberg; print(pyiceberg.__version__)')"
-          if "$py" -m pytest -q -p no:cacheprovider; then r=pass; else r=FAIL; status=1; fi
+          if "$py" -m pytest -q -m docker -p no:cacheprovider; then r=pass; else r=FAIL; status=1; fi
           echo "| $v (locked) | $r |" >> "$GITHUB_STEP_SUMMARY"
           # 2. the previous minor
           uv pip install --python "$py" "pyiceberg[pyarrow]==0.11.*"
           v="$("$py" -c 'import pyiceberg; print(pyiceberg.__version__)')"
-          if "$py" -m pytest -q -p no:cacheprovider; then r=pass; else r=FAIL; status=1; fi
+          if "$py" -m pytest -q -m docker -p no:cacheprovider; then r=pass; else r=FAIL; status=1; fi
           echo "| $v (previous minor) | $r |" >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
       - name: REST fixture log, then remove the containers this run started
