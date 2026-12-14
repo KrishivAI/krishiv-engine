@@ -215,7 +215,9 @@ impl StatementApi {
     /// them to end, then removes every kept result from the store, so a stopped server leaves none
     /// on disk. What finished within `grace` then reads `closed` (succeeded ones) or its final
     /// state; a statement still running after it can no longer create or commit a result (the
-    /// store is closed) and ends `failed`, so nothing it writes outlives the shutdown.
+    /// store is closed) and ends `failed`, so nothing it writes outlives the shutdown. One that
+    /// committed its result just before the store closed may read `succeeded`; its result is gone
+    /// (`410`).
     pub async fn shutdown(&self, grace: Duration) {
         // First, so a submit whose body was still arriving is refused, never left running.
         self.inner.registry.close();
