@@ -26,8 +26,9 @@ def error_record(e: Exception) -> dict:
         java_class = None
         if e.getErrorClass() is None:  # PySpark converted a plain Java exception: keep its class
             origin = getattr(e, "_origin", None)
-            with contextlib.suppress(Exception):
-                java_class = origin.getClass().getName()
+            if origin is not None:
+                with contextlib.suppress(Exception):
+                    java_class = origin.getClass().getName()
             java_class = java_class or type(e).__name__
         return {
             "class": e.getErrorClass(),

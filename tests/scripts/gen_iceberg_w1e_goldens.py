@@ -5,7 +5,7 @@
 Writes ``<out>/w1e-commit-errors.json``: a list of cases ``{name, held, other, held_result, other_result, rows,
 snapshots_after_seed}``. Each race holds one statement open with a UDF that blocks until the other statement has
 returned (the overlap is established and the generator fails when it did not happen), so the loser's error is the one the
-JVM raises for a real conflict: serializable vs snapshot DELETE against an INSERT into the *same* partition, two UPDATEs of
+JVM raises for a real conflict: serializable vs snapshot DELETE against an INSERT into the *same* partition, two UPDATE statements of
 one row, a DELETE against ``rewrite_data_files``, a DELETE against ``expire_snapshots``. ``commit_retries_exhausted`` probes the
 exception surface of a commit that cannot win the metadata swap: ``commit.retry.num-retries=0`` and several appenders at once.
 Whether any appender loses depends on timing, so only the *set* of outcomes is recorded.
@@ -103,10 +103,10 @@ def retries_exhausted(spark) -> dict:
             with lock:
                 outcomes.append(r)
 
-    ths = [threading.Thread(target=work, args=(i,)) for i in range(4)]
-    for th in ths:
+    threads = [threading.Thread(target=work, args=(i,)) for i in range(4)]
+    for th in threads:
         th.start()
-    for th in ths:
+    for th in threads:
         th.join()
     # which version loses is timing: record the error shape, not the version number
     errors = sorted(
