@@ -422,6 +422,40 @@ fn an_iceberg_calls_exchange_at_a_declared_endpoint_takes_rfc8693_form() {
     }
 }
 
+/// Review fd96f71c9 F1: the delegated half of the same fix. An exchange at a declared `tokenEndpoint` with a query
+/// builds the Iceberg client (`RestConfig::validate`), keeps the query on the wire and still sends the exchange grant
+/// in the form body.
+#[test]
+fn a_delegated_exchange_endpoint_query_survives_the_build_and_the_exchange_request() {
+    let server = server_with_tokens();
+    let unity = delegated_unity(&server, Some("/idp/token?tenant=analytics"));
+    let policy: Arc<dyn LocationPolicy + Send + Sync> = Arc::new(EmbeddedLocations::default());
+    let catalog = super::unity_iceberg::catalog(
+        &decl(&server, &[PREFIXES]),
+        &unity,
+        policy,
+        Arc::new(VendedCache::default()),
+    )
+    .unwrap();
+    let caller = oidc_caller("alice", "alice-jwt");
+    assert!(
+        block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, FORM))
+            .unwrap()
+            .is_none()
+    );
+    let exchanges = sent(&server, "/idp/token");
+    assert!(!exchanges.is_empty(), "the IdP was asked");
+    for e in &exchanges {
+        assert_eq!(e.target, "/idp/token?tenant=analytics", "query kept");
+        assert!(
+            e.body
+                .contains("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange"),
+            "{e:?}"
+        );
+        assert!(e.body.contains("subject_token=alice-jwt"), "{e:?}");
+    }
+}
+
 /// Review f92eda963 F1: a token endpoint that carries a query passes the declaration, builds the Iceberg side too and
 /// the token request arrives at the path with its query kept and the grant in the form body; a base `uri` with a query
 /// is refused by the factory's validation.
