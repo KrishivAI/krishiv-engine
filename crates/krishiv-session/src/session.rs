@@ -1449,12 +1449,8 @@ impl Session {
             .check_store_options(&*env.analysis.policy, &env.config, std::iter::empty())
             .await;
         crate::access::audit_read(self, env, r)?;
-        // delta-spark's `table_changes` / `table_changes_by_path` become the `readChangeFeed`
-        // reads they stand for before anything binds, so they are authorized as reads (P4-T026).
         #[cfg(feature = "delta")]
-        let rewritten = crate::delta::rewrite_table_changes(plan, &env.parser)?;
-        #[cfg(feature = "delta")]
-        let plan = &rewritten;
+        let plan = &crate::delta::rewrite_table_changes(plan, &env.parser)?;
         // Temporary views over queries inline as subqueries, so the
         // analyzer sees one plan however the view was made.
         let next_source = || self.next_source_id();
