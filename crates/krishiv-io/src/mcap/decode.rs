@@ -330,8 +330,8 @@ impl RecordRows {
 type CatalogBatch = (Vec<(&'static str, ArrayRef)>, usize, Option<u32>);
 
 /// Rows `from` (a channel or schema id) on of the channels or schemas table
-/// of `catalog`, up to [`BATCH_BYTES`] of values, and the id the next batch
-/// starts at, if any rows are left.
+/// of `catalog`, up to [`BATCH_ROWS`] rows and [`BATCH_BYTES`] of values,
+/// and the id the next batch starts at, if any rows are left.
 fn catalog_columns(
     table: Table,
     catalog: &Catalog,
@@ -351,7 +351,7 @@ fn catalog_columns(
         );
         for (k, s) in from.into_iter().flat_map(|f| catalog.schemas.range(f..)) {
             let size = s.name.len() + s.encoding.len() + s.data.len();
-            if rows > 0 && bytes.saturating_add(size) > BATCH_BYTES {
+            if rows >= BATCH_ROWS || (rows > 0 && bytes.saturating_add(size) > BATCH_BYTES) {
                 next = Some(u32::from(*k));
                 break;
             }
@@ -390,7 +390,7 @@ fn catalog_columns(
                 .iter()
                 .map(|(k, v)| k.len() + v.len())
                 .sum::<usize>();
-        if rows > 0 && bytes.saturating_add(size) > BATCH_BYTES {
+        if rows >= BATCH_ROWS || (rows > 0 && bytes.saturating_add(size) > BATCH_BYTES) {
             next = Some(u32::from(*k));
             break;
         }
@@ -580,6 +580,9 @@ impl McapDecoder {
                     // chunk's message indexes count its messages by channel,
                     // agree with them (else that channel's count is NULL),
                     // whether or not the messages are read through them.
+                    // When the chunks are read linearly, messages outside
+                    // them make the two differ too; the count is then NULL
+                    // (unknown) rather than one nothing confirms.
                     let stats = meta
                         .summary
                         .as_ref()

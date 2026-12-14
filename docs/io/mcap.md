@@ -8,7 +8,7 @@ description: "Read MCAP robot logs (ROS 2, Foxglove): the message envelope, the 
 option below are a Krishiv extension, since Spark has no MCAP source, and they may change before the reader is stable.
 
 [MCAP](https://mcap.dev/spec) is the container format ROS 2 and Foxglove use for robot logs. A file holds schemas, channels
-(one per topic) and messages, usually in `zstd` or `lz4` compressed chunks, and an optional summary section at the end that
+(each with a topic; several channels may share one) and messages, usually in `zstd` or `lz4` compressed chunks, and an optional summary section at the end that
 indexes the chunks by time and channel. Krishiv reads files with or without a summary; uncompressed, `zstd` and `lz4` chunks.
 
 ```python
@@ -37,10 +37,13 @@ A read returns one row per message, with the payload as bytes:
 | `payload` | binary | the message bytes |
 
 Times stay nanoseconds in a `bigint`, because Spark's `timestamp` holds microseconds and robot logs use the finer precision.
-Convert with `timestamp_micros(log_time div 1000)` where microseconds are enough.
+Where the log's times count from the Unix epoch, convert with `timestamp_micros(log_time div 1000)` if microseconds are
+enough. Some producers count from another origin, such as the robot's boot; the reader keeps the number as stored, so
+convert those with the producer's own time reference.
 
-With `table`, a read returns one of the side tables instead. They come from the summary section when the file has one, and
-otherwise from a read of the whole file.
+With `table`, a read returns one of the side tables instead. They come from the summary section when it holds what the
+table needs (every channel and schema for `channels` and `schemas`, the attachment or metadata indexes for `attachments`
+and `metadata`), and otherwise from a read of the whole file.
 
 | `table` | Columns |
 |---|---|
@@ -51,7 +54,8 @@ otherwise from a read of the whole file.
 
 `message_count` comes from the summary's statistics, or is counted when the whole file is read. A count from the
 statistics is NULL when their per-channel counts do not add up to their total, or when every chunk has message
-indexes and they count that channel differently (also when the file is then read from start to end).
+indexes and they count that channel differently (also when the file is then read from start to end, and when the
+difference is a message outside the chunks: the file does not say which, so the count is left unknown).
 
 ## Typed messages
 
@@ -90,7 +94,8 @@ way Spark's file sources read an evolved schema: a field the file lacks is NULL.
 - `count(*)` of the `messages` table without a time filter can be answered from the file's statistics, without
   reading a chunk, when the file is read through its chunk indexes and the per-channel counts add up to the total. With
   `topics`, each chunk's message indexes must also give the same count for each selected channel. A chunk larger
-  than `krishiv.mcap.maxChunkBytes` is read (and fails) rather than counted. Otherwise the messages are read and
+  than `krishiv.mcap.maxChunkBytes` turns this off: the messages are then read, and the read fails only if it must
+  read that chunk (with `topics` or a filter that skips it, it does not). Otherwise the messages are read and
   counted. The count trusts the file's statistics and message indexes where they agree, as a Parquet count trusts
   its footer: a file whose chunks hold fewer messages than both claim fails a read of its messages, not its count.
 

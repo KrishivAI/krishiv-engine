@@ -174,8 +174,9 @@ pub(crate) struct ChunkUnit {
     /// Messages in the chunk, from its message indexes when it has them
     /// (in an indexed read, the entries their records hold).
     pub rows: Option<u64>,
-    /// Messages per channel in the chunk, from its message indexes, when
-    /// they tile the index region exactly.
+    /// Messages per channel in the chunk, from the entries its message
+    /// index records hold; set only once every chunk's records are checked
+    /// ([`count_entries`]).
     pub channel_rows: Option<BTreeMap<u16, u64>>,
     /// Per-chunk statistics: `log_time`, and `channel_id` and `topic` when
     /// the chunk's message indexes name its channels.
@@ -204,7 +205,8 @@ pub(crate) struct McapMetadata {
     /// Messages each listed channel has in the chunks, as every chunk's
     /// message index records count them, when they all do: kept when the
     /// file is read linearly too, so a count they contradict is not
-    /// reported.
+    /// reported (nor one that messages outside the chunks would explain:
+    /// the file does not say which).
     pub index_counts: Option<BTreeMap<u16, u64>>,
     /// Messages under the topic filter, from the summary's statistics,
     /// when they say (no time filter).
@@ -487,7 +489,11 @@ async fn read_summary(
             // the data section defines (the spec allows it). The `mcap`
             // crate cannot list such a summary, so the file is read as if
             // it had none: linearly, learning both from the data section.
-            Err(mcap::McapError::UnknownSchema(..)) => return Ok(None),
+            // What the summary held is released, as nothing of it is kept.
+            Err(mcap::McapError::UnknownSchema(..)) => {
+                *kept = None;
+                return Ok(None);
+            }
             Err(e) => return Err(corrupt_footer(format!("an unreadable summary: {e}"))),
         };
         match event {
@@ -629,8 +635,6 @@ fn chunk_unit(index: &ChunkIndex, size: u64, catalog: &Catalog) -> FormatResult<
         .flatten()
         .filter(|entries| entries % 16 == 0)
         .map(|entries| entries / 16);
-    let channel_rows = channel_rows(index, bytes.end)
-        .filter(|c| c.values().try_fold(0_u64, |n, r| n.checked_add(*r)) == rows);
     let mut stats = FileStatistics {
         rows: rows.map_or(Precision::Absent, Precision::Exact),
         bytes: Precision::Exact(bytes.end - bytes.start),
@@ -673,36 +677,9 @@ fn chunk_unit(index: &ChunkIndex, size: u64, catalog: &Catalog) -> FormatResult<
         bytes,
         data,
         rows,
-        channel_rows,
+        channel_rows: None,
         stats,
     })
-}
-
-/// The messages per channel of the chunk ending at `chunk_end`, from where
-/// its message index records start: they must follow the chunk back to back
-/// and fill `message_index_length` exactly, each `15 + 16 * n` bytes for its
-/// `n` messages.
-fn channel_rows(index: &ChunkIndex, chunk_end: u64) -> Option<BTreeMap<u16, u64>> {
-    let mut at: Vec<(u64, u16)> = index
-        .message_index_offsets
-        .iter()
-        .map(|(id, o)| (*o, *id))
-        .collect();
-    at.sort_unstable();
-    let end = chunk_end.checked_add(index.message_index_length)?;
-    if at.first().map(|(o, _)| *o) != Some(chunk_end) {
-        return None;
-    }
-    let mut rows = BTreeMap::new();
-    for (i, (start, id)) in at.iter().enumerate() {
-        let next = at.get(i + 1).map_or(end, |(o, _)| *o);
-        let len = next.checked_sub(*start)?.checked_sub(MESSAGE_INDEX_HEAD)?;
-        if len % 16 != 0 {
-            return None;
-        }
-        rows.insert(*id, len / 16);
-    }
-    Some(rows)
 }
 
 /// Heap bytes of the unit built from `index`, roughly (as
@@ -728,7 +705,9 @@ const HEADS_PER_BATCH: usize = 8;
 /// disagrees with its chunk index, or the heads do not fit in memory: the
 /// file is then read linearly. The heads are fetched and checked in
 /// batches of about [`HEADS_PER_BATCH`], each reserved and released in
-/// turn; the counts are set only once every batch is checked.
+/// turn; the counts are set only once every batch is checked, and are
+/// reserved while they wait (a file whose counts do not fit is read
+/// linearly too).
 ///
 /// # Errors
 /// Store errors.
@@ -738,6 +717,18 @@ async fn count_entries(
     chunks: &mut [ChunkUnit],
 ) -> FormatResult<bool> {
     let mut counted = Vec::with_capacity(chunks.len());
+    // The counts kept until every batch is checked.
+    let mut staged = io.reservation();
+    if let Some(r) = staged.as_mut()
+        && r.try_grow(
+            chunks
+                .len()
+                .saturating_mul(size_of::<(u64, BTreeMap<u16, u64>)>()),
+        )
+        .is_err()
+    {
+        return Ok(false);
+    }
     let mut mem = io.reservation();
     let mut first = 0;
     while first < chunks.len() {
@@ -773,11 +764,18 @@ async fn count_entries(
             let Some(rows) = count_heads(at, *end, &mut heads) else {
                 return Ok(false);
             };
+            if let Some(r) = staged.as_mut()
+                && r.try_grow(rows.1.len().saturating_mul(48)).is_err()
+            {
+                return Ok(false);
+            }
             counted.push(rows);
         }
         first = last;
     }
     drop(mem);
+    // The counts move into the units, which are reserved for them.
+    drop(staged);
     for (c, (total, rows)) in chunks.iter_mut().zip(counted) {
         c.rows = Some(total);
         c.stats.rows = Precision::Exact(total);

@@ -125,3 +125,44 @@ fn the_walk_stops_at_a_record_longer_than_the_window() {
         Some(Walk::Blocked(at)) if at == 21 + 9 + LINEAR_WINDOW + 1
     ));
 }
+
+#[test]
+fn catalog_batches_stop_at_the_row_limit() {
+    use super::super::meta::{ChannelInfo, SchemaInfo};
+
+    let mut catalog = Catalog::default();
+    let total = u16::try_from(BATCH_ROWS * 2 + 5).unwrap();
+    for id in 1..=total {
+        catalog.channels.insert(
+            id,
+            ChannelInfo {
+                topic: "/t".into(),
+                message_encoding: "json".into(),
+                schema_id: 0,
+                metadata: BTreeMap::new(),
+            },
+        );
+        catalog.schemas.insert(
+            id,
+            SchemaInfo {
+                name: "s".into(),
+                encoding: "jsonschema".into(),
+                data: Bytes::from_static(b"{}"),
+            },
+        );
+    }
+    for table in [Table::Channels, Table::Schemas] {
+        let (mut from, mut sizes, mut ids) = (Some(1_u32), Vec::new(), Vec::new());
+        while let Some(f) = from {
+            let (cols, rows, next) = catalog_columns(table, &catalog, &BTreeMap::new(), f).unwrap();
+            sizes.push(rows);
+            let id = arrow_array::cast::AsArray::as_primitive::<arrow_array::types::Int32Type>(
+                &cols[0].1,
+            );
+            ids.extend(id.values().iter().copied());
+            from = next;
+        }
+        assert_eq!(sizes, [BATCH_ROWS, BATCH_ROWS, 5], "{table:?}");
+        assert_eq!(ids, (1..=i32::from(total)).collect::<Vec<_>>(), "{table:?}");
+    }
+}

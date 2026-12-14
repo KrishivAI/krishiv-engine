@@ -218,6 +218,11 @@ fn a_record_of_the_reserved_opcode_in_a_chunk_fails_the_read() {
         b[chunk + 49] = 0x00;
         let crc = w.chunk_size_fields[0].0 + 8;
         b[crc..crc + 4].fill(0);
+        // The record check names the opcode (not a short message count).
+        assert!(
+            says(&env, &b, "a record of the reserved opcode 0x00"),
+            "{layout:?}"
+        );
         let e = messages(&env, b, &[]).expect_err(&format!("{layout:?}"));
         assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
     }
@@ -247,6 +252,11 @@ fn a_schema_name_that_is_not_utf8_in_a_chunk_fails_every_read() {
         b[at + 9..at + 9 + body].copy_from_slice(&schema);
         let crc = w.chunk_size_fields[0].0 + 8;
         b[crc..crc + 4].fill(0);
+        // The record check names the field (not a short message count).
+        assert!(
+            says(&env, &b, "a string field that is not UTF-8"),
+            "{layout:?}"
+        );
         let e = messages(&env, b, &[]).expect_err(&format!("{layout:?}"));
         assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
     }
@@ -1017,6 +1027,68 @@ fn a_typed_read_lists_missing_channels_without_reading_the_summary_twice() {
     assert!(out_of_memory(&e), "{e}");
     let schema = meta(32 << 20).unwrap();
     // /imu's messages typed by the schema given for them.
+    let message = schema.field_with_name("message").unwrap();
+    let arrow_schema::DataType::Struct(fields) = message.data_type() else {
+        panic!("{schema}");
+    };
+    assert_eq!(fields.len(), 1, "{schema}");
+    assert_eq!(fields[0].name(), "i");
+    assert_eq!(fields[0].data_type(), &arrow_schema::DataType::Int64);
+}
+
+#[test]
+fn a_summary_that_cannot_be_listed_releases_its_memory_before_the_channel_scan() {
+    let env = Env::new();
+    // Eight 1 MiB schemas, then a summary that leaves out the schema of
+    // /imu's channel: the `mcap` crate cannot list it, so the file is read
+    // as if it had no summary. The 16 MiB the summary took as it was read
+    // (its records and the catalog copied from them) are released before
+    // the typed read lists the channels with a linear read, which needs
+    // about 9 MiB.
+    let big_schemas: Vec<Vec<u8>> = (0..8_u8).map(|_| vec![b' '; 1 << 20]).collect();
+    let mut schemas = super::build::ROBOT_SCHEMAS.to_vec();
+    for (k, data) in (0_u16..).zip(&big_schemas) {
+        schemas.push((10 + k, "Big", "jsonschema", data));
+    }
+    let w = super::build::write(
+        Layout::indexed("zstd", 10),
+        &schemas,
+        super::build::ROBOT_CHANNELS,
+        &super::build::robot_messages(),
+    );
+    let mut b = w.bytes.clone();
+    // The summary's first schema record is /imu's (id 1): cut it out.
+    let mut at = w.summary_start.unwrap();
+    while b[at] != 0x03 {
+        let len = u64::from_le_bytes(b[at + 1..at + 9].try_into().unwrap());
+        at += 9 + usize::try_from(len).unwrap();
+    }
+    assert_eq!(u16::from_le_bytes([b[at + 9], b[at + 10]]), 1);
+    let len = usize::try_from(u64::from_le_bytes(b[at + 1..at + 9].try_into().unwrap())).unwrap();
+    b.drain(at..at + 9 + len);
+    let file = env.put("unlisted-summary.mcap", b);
+    let o = env.options(&[
+        ("decode", "typed"),
+        ("topics", "/imu"),
+        ("messageSchema", "i BIGINT"),
+    ]);
+    let meta = |limit: usize| {
+        use crate::format::FileFormat;
+        use crate::{McapFormat, MetadataNeeds};
+        use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+        let pool = TreePool::new(&MemoryConfig {
+            limit: Some(limit),
+            ..MemoryConfig::default()
+        });
+        let io = env.io.clone().with_memory(pool.child("q", None));
+        env.rt
+            .block_on(McapFormat.read_metadata(&io, &file, MetadataNeeds::default(), &o))
+            .map(|m| m.schema())
+            .map_err(|e| e.into_error("unlisted-summary.mcap"))
+    };
+    let e = meta(4 << 20).expect_err("the channel scan holds 8 MiB of schemas");
+    assert!(out_of_memory(&e), "{e}");
+    let schema = meta(20 << 20).unwrap();
     let message = schema.field_with_name("message").unwrap();
     let arrow_schema::DataType::Struct(fields) = message.data_type() else {
         panic!("{schema}");

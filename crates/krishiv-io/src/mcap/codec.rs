@@ -937,6 +937,7 @@ pub(crate) mod tests {
                     "{}",
                     d.pending.capacity()
                 );
+                assert!(r.consumed + r.wrote > 0, "the decoder made no progress");
                 read += r.consumed;
                 wrote += r.wrote;
             }
@@ -1023,6 +1024,7 @@ pub(crate) mod tests {
                 d.history.capacity()
             );
             assert!(d.history.len() <= LZ4_HISTORY);
+            assert!(r.consumed + r.wrote > 0, "the decoder made no progress");
             read += r.consumed;
             wrote += r.wrote;
         }

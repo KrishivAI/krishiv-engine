@@ -54,17 +54,30 @@ fn an_attachment_is_reserved_before_it_is_copied_and_starts_a_batch() {
             |out| {
                 for ((offset, len, data), name) in at.borrow().iter().zip(["small.bin", "big.bin"])
                 {
-                    build::attachment_index(out, (*offset, *len), name, *data);
+                    build::attachment_index(
+                        out,
+                        (*offset, *len),
+                        name,
+                        "application/octet-stream",
+                        *data,
+                    );
                 }
             },
         );
         let file = env.put(&format!("big-attachment-{summary}.mcap"), w.bytes.clone());
         let o = env.options(&[("table", "attachments")]);
         let req = ScanRequest::all(env.schema(&o));
-        let (asks, batches) = env.asks(&file, &w.bytes, &req, &o, 0);
+        let (asks, batches) = env.asks_held(&file, &w.bytes, &req, &o, 0);
         assert_eq!(batches, [1, 1], "{summary}");
-        let most = asks.iter().copied().max().unwrap_or(0);
+        let most = asks.iter().map(|(a, _)| *a).max().unwrap_or(0);
         assert!(most >= big.len(), "{summary}: {asks:?}");
+        // When the copy is asked for, it has not been made: the rows being
+        // built hold less than the attachment.
+        for (asked, held) in &asks {
+            if *asked >= big.len() {
+                assert!(*held < big.len(), "{summary}: {asks:?}");
+            }
+        }
     }
 }
 
@@ -169,7 +182,30 @@ const REPEATED: &[(&str, &str)] = &[
     ("r", "v"),
 ];
 
+/// [`UNSORTED`]'s keys in ascending order: their check takes no scratch.
+const SORTED: &[(&str, &str)] = &[
+    ("a", "v"),
+    ("b", "v"),
+    ("c", "v"),
+    ("d", "v"),
+    ("e", "v"),
+    ("f", "v"),
+    ("g", "v"),
+    ("h", "v"),
+    ("i", "v"),
+    ("j", "v"),
+    ("k", "v"),
+    ("l", "v"),
+    ("m", "v"),
+    ("n", "v"),
+    ("o", "v"),
+    ("p", "v"),
+    ("q", "v"),
+    ("r", "v"),
+];
+
 const UNSORTED_CHANNEL: &[Chan] = &[(7, 0, "/extra", "raw", UNSORTED)];
+const SORTED_CHANNEL: &[Chan] = &[(7, 0, "/extra", "raw", SORTED)];
 const REPEATED_CHANNEL: &[Chan] = &[(7, 0, "/extra", "raw", REPEATED)];
 const SMALL_REPEATED_CHANNEL: &[Chan] =
     &[(7, 0, "/extra", "raw", &[("a", "1"), ("b", "2"), ("a", "3")])];
@@ -179,8 +215,9 @@ fn a_chunks_channel_that_repeats_a_key_fails_every_reader() {
     let env = Env::new();
     for codec in ["", "zstd"] {
         for base in [Layout::indexed(codec, 10), Layout::bare(codec, 10)] {
-            // A channel the summary does not list, in every chunk: the
-            // indexed reader skips it, so its keys are checked before.
+            // A channel declared in every chunk (and listed in the
+            // summary): the indexed reader skips the chunks' copies, so
+            // their keys are checked before.
             let ok = robot(Layout {
                 chunk_channels: UNSORTED_CHANNEL,
                 ..base
@@ -190,8 +227,11 @@ fn a_chunks_channel_that_repeats_a_key_fails_every_reader() {
             let read = env.scan(&file, &ScanRequest::all(env.schema(&o)), &o);
             assert_eq!(rows(&read.unwrap()), 40, "{base:?}");
             for channels in [REPEATED_CHANNEL, SMALL_REPEATED_CHANNEL] {
+                // The summary lists the channel with keys that are fine;
+                // the chunks' copies repeat one.
                 let bad = robot(Layout {
                     chunk_channels: channels,
+                    summary_chunk_channels: Some(UNSORTED_CHANNEL),
                     ..base
                 });
                 let file = env.put("repeated-key.mcap", bad.bytes);
@@ -207,22 +247,36 @@ fn a_chunks_channel_that_repeats_a_key_fails_every_reader() {
 #[test]
 fn the_scratch_for_a_chunks_channel_keys_is_reserved_before_the_check() {
     let env = Env::new();
-    // The chunk's channel takes scratch to check: the read asks for it
-    // after it first inflates the chunk, then reads the chunk again.
-    let sorted = robot(Layout::indexed("zstd", 40));
+    // The chunk's channel takes scratch to check when its keys are out of
+    // order: the read asks for it after it first inflates the chunk, then
+    // reads the chunk again. The same channel with its keys in order, and
+    // no channel in the chunk, take no such ask.
+    let none = robot(Layout::indexed("zstd", 40));
+    let sorted = robot(Layout {
+        chunk_channels: SORTED_CHANNEL,
+        ..Layout::indexed("zstd", 40)
+    });
     let unsorted = robot(Layout {
         chunk_channels: UNSORTED_CHANNEL,
         ..Layout::indexed("zstd", 40)
     });
     let o = env.options(&[]);
     let req = ScanRequest::all(env.schema(&o));
-    let a = env.put("sorted.mcap", sorted.bytes.clone());
+    let a = env.put("none.mcap", none.bytes.clone());
+    let s = env.put("sorted.mcap", sorted.bytes.clone());
     let b = env.put("unsorted.mcap", unsorted.bytes.clone());
-    let (plain, rows_plain) = env.asks(&a, &sorted.bytes, &req, &o, 0);
+    let (plain, rows_plain) = env.asks(&a, &none.bytes, &req, &o, 0);
+    let (in_order, rows_in_order) = env.asks(&s, &sorted.bytes, &req, &o, 0);
     let (checked, rows_checked) = env.asks(&b, &unsorted.bytes, &req, &o, 0);
     assert_eq!(rows_plain, [40]);
+    assert_eq!(rows_in_order, [40]);
     assert_eq!(rows_checked, [40]);
-    assert_eq!(checked.len(), plain.len() + 1, "{checked:?} {plain:?}");
+    assert_eq!(in_order.len(), plain.len(), "{in_order:?} {plain:?}");
+    assert_eq!(
+        checked.len(),
+        in_order.len() + 1,
+        "{checked:?} {in_order:?}"
+    );
 }
 
 /// The footer's offset in `bytes`.

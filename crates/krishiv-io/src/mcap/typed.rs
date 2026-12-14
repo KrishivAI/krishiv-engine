@@ -42,6 +42,9 @@ pub(crate) enum Typed {
         /// Whether a selected channel set `target` (false: the file has no
         /// selected channel, and `target` is `messageSchema` or empty).
         from_channel: bool,
+        /// When the read started, in microseconds since the epoch: the
+        /// date a time without one takes, as Spark's current date.
+        start: i64,
     },
 }
 
@@ -52,6 +55,15 @@ impl fmt::Debug for Typed {
             Self::Json { target, .. } => write!(f, "Typed::Json({target:?})"),
         }
     }
+}
+
+/// Now, in microseconds since the epoch (0 if the clock is before it).
+fn read_start() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_micros()).ok())
+        .unwrap_or(0)
 }
 
 fn bad(reason: impl Into<String>) -> FormatError {
@@ -91,6 +103,7 @@ impl Typed {
             return Ok(Self::Json {
                 target: json_target(None, opts)?.to_arrow(),
                 from_channel: false,
+                start: read_start(),
             });
         };
         if let Some((_, other)) = each.next() {
@@ -141,6 +154,7 @@ impl Typed {
                 Ok(Self::Json {
                     target: json_target(mapped, opts)?.to_arrow(),
                     from_channel: true,
+                    start: read_start(),
                 })
             }
             other => Err(FormatError::Other(unsupported(format!(
@@ -184,7 +198,7 @@ impl Typed {
                 let rows: Vec<Option<&[u8]>> = payloads.iter().collect();
                 d.decode(&rows).map_err(FormatError::Failed)
             }
-            Self::Json { target, .. } => {
+            Self::Json { target, start, .. } => {
                 let text = utf8(payloads)?;
                 for (i, doc) in text.iter().enumerate() {
                     // The kernel reads empty text as NULL; a payload that is
@@ -210,7 +224,7 @@ impl Typed {
                     corrupt_column: Some(unused_field_name(target)),
                     ..JsonOptions::new()
                 };
-                read_json(&text, target, &opts, &zone, 0).map_err(FormatError::Failed)
+                read_json(&text, target, &opts, &zone, *start).map_err(FormatError::Failed)
             }
         }
     }

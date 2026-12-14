@@ -358,6 +358,14 @@ pub(super) fn check(env: &Env, name: &str, file: &crate::io::FileRef, e: &Expect
             .unwrap_or_else(|err| panic!("{name} topics={t}: {err}"));
         let want: Vec<MessageRow> = e.messages.iter().filter(|r| r.0 == *t).cloned().collect();
         assert_eq!(message_rows(&m), want, "{name} topics={t}");
+        let encodings = strs(&m, "message_encoding");
+        for (i, row) in want.iter().enumerate() {
+            assert_eq!(
+                encodings[i].as_deref(),
+                Some(e.channels[&row.1].1.as_str()),
+                "{name} topics={t} message_encoding of row {i}"
+            );
+        }
     }
 }
 

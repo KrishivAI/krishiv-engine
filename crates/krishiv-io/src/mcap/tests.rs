@@ -262,8 +262,24 @@ impl Env {
         bytes: &[u8],
         req: &ScanRequest,
         o: &FormatOptions,
-        mut ignored: usize,
+        ignored: usize,
     ) -> (Vec<usize>, Vec<usize>) {
+        let (asks, batches) = self.asks_held(file, bytes, req, o, ignored);
+        (asks.into_iter().map(|(a, _)| a).collect(), batches)
+    }
+
+    /// As [`Env::asks`], with what the unit being decoded held beyond the
+    /// buffer ([`Decoder::working_bytes`]) at each ask, before its grant.
+    ///
+    /// [`Decoder::working_bytes`]: crate::format::Decoder::working_bytes
+    fn asks_held(
+        &self,
+        file: &FileRef,
+        bytes: &[u8],
+        req: &ScanRequest,
+        o: &FormatOptions,
+        mut ignored: usize,
+    ) -> (Vec<(usize, usize)>, Vec<usize>) {
         use crate::format::Step;
 
         self.rt.block_on(async {
@@ -280,7 +296,7 @@ impl Env {
             loop {
                 match d.step().unwrap() {
                     Step::NeedData(ranges) if ranges.is_empty() => {
-                        asks.push(d.buffered_bytes());
+                        asks.push((d.buffered_bytes(), d.working_bytes()));
                         if ignored > 0 {
                             ignored -= 1;
                         } else {

@@ -46,7 +46,12 @@ pub(super) struct Layout {
     pub index_padding: usize,
     /// Channel records written at the start of every chunk, before its
     /// messages (the data section's channels are written outside chunks).
+    /// The summary lists them too, unless `summary_chunk_channels` names
+    /// other records for their ids.
     pub chunk_channels: &'static [Chan],
+    /// The summary's records for the channels of `chunk_channels`, when they
+    /// differ from the chunks' (a chunk's copy damaged).
+    pub summary_chunk_channels: Option<&'static [Chan]>,
     /// Zero bytes after every chunk's records, within the chunk record
     /// (fields a later version of the format may add).
     pub chunk_padding: usize,
@@ -63,6 +68,7 @@ impl Layout {
             chunk_index: true,
             index_padding: 0,
             chunk_channels: &[],
+            summary_chunk_channels: None,
             chunk_padding: 0,
         }
     }
@@ -77,6 +83,7 @@ impl Layout {
             chunk_index: false,
             index_padding: 0,
             chunk_channels: &[],
+            summary_chunk_channels: None,
             chunk_padding: 0,
         }
     }
@@ -156,15 +163,22 @@ pub(super) fn attachment_record(out: &mut Vec<u8>, name: &str, media: &str, t: u
     record(out, 0x09, &b);
 }
 
-/// An attachment index: the record at `at` (offset, length) named `name`.
-pub(super) fn attachment_index(out: &mut Vec<u8>, at: (u64, u64), name: &str, data_len: u64) {
+/// An attachment index: the record at `at` (offset, length) named `name`,
+/// of media type `media`.
+pub(super) fn attachment_index(
+    out: &mut Vec<u8>,
+    at: (u64, u64),
+    name: &str,
+    media: &str,
+    data_len: u64,
+) {
     let mut b = at.0.to_le_bytes().to_vec();
     b.extend_from_slice(&at.1.to_le_bytes());
     b.extend_from_slice(&5u64.to_le_bytes());
     b.extend_from_slice(&6u64.to_le_bytes());
     b.extend_from_slice(&data_len.to_le_bytes());
     s(&mut b, name);
-    s(&mut b, "text/plain");
+    s(&mut b, media);
     record(out, 0x0A, &b);
 }
 
@@ -388,12 +402,23 @@ pub(super) fn write_side(
         for sc in schemas {
             schema_record(out, sc);
         }
-        for c in channels {
+        // Every channel of the file, once by id: the data section's, then
+        // those only its chunks declare.
+        let mut listed: Vec<&Chan> = channels.iter().collect();
+        for c in layout
+            .summary_chunk_channels
+            .unwrap_or(layout.chunk_channels)
+        {
+            if !listed.iter().any(|l| l.0 == c.0) {
+                listed.push(c);
+            }
+        }
+        for c in &listed {
             channel_record(out, c);
         }
         let mut st = (messages.len() as u64).to_le_bytes().to_vec();
         st.extend_from_slice(&u16::try_from(schemas.len()).unwrap().to_le_bytes());
-        st.extend_from_slice(&u32::try_from(channels.len()).unwrap().to_le_bytes());
+        st.extend_from_slice(&u32::try_from(listed.len()).unwrap().to_le_bytes());
         st.extend_from_slice(&counts.0.to_le_bytes());
         st.extend_from_slice(&counts.1.to_le_bytes());
         st.extend_from_slice(&u32::try_from(indexes.len()).unwrap().to_le_bytes());

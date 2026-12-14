@@ -487,6 +487,56 @@ fn a_json_channel_without_a_schema_needs_message_schema() {
 }
 
 #[test]
+fn a_typed_json_time_without_a_date_takes_the_date_of_the_read() {
+    const DAY: i64 = 86_400_000_000;
+    let env = Env::new();
+    let rows = vec![build::Msg {
+        channel: 1,
+        sequence: 0,
+        log_time: 10,
+        publish_time: 10,
+        data: br#"{"t":"10:00:00"}"#.to_vec(),
+    }];
+    let channels: &[build::Chan] = &[(1, 0, "/clock", "json", &[])];
+    let file = env.put(
+        "clock.mcap",
+        build::write(Layout::indexed("", 10), &[], channels, &rows).bytes,
+    );
+    let o = env.options(&[
+        ("decode", "typed"),
+        ("messageSchema", "t TIMESTAMP"),
+        ("timeZone", "UTC"),
+    ]);
+    let now = || {
+        i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_micros(),
+        )
+        .unwrap()
+    };
+    let before = now().div_euclid(DAY);
+    let b = env.read(&file, &o).unwrap();
+    let after = now().div_euclid(DAY);
+    let t = b
+        .column_by_name("message")
+        .unwrap()
+        .as_struct()
+        .column_by_name("t")
+        .unwrap()
+        .as_primitive::<arrow_array::types::TimestampMicrosecondType>()
+        .value(0);
+    // 10:00 UTC on the day of the read (Spark's current date), not on
+    // 1970-01-01.
+    let ten = 10 * 3_600_000_000;
+    assert!(
+        t == before * DAY + ten || t == after * DAY + ten,
+        "{t} is not 10:00 on day {before} or {after}"
+    );
+}
+
+#[test]
 fn a_typed_read_of_several_files_takes_its_type_from_one_with_a_selected_channel() {
     use std::sync::Arc;
 

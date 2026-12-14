@@ -21,7 +21,7 @@ build checks that each registered format has a page here (`cargo xtask docs-io -
 | JSON Lines | yes | yes | yes, when uncompressed and not `multiLine` | none | [JSON](json.md) |
 | Avro | yes | yes | yes (blocks) | `snappy` | [Avro](avro.md) |
 | Text | yes | yes | yes, when uncompressed and not `wholetext` | none | [Text](text.md) |
-| MCAP (preview) | yes | no | yes (chunks), when the summary has statistics, lists every channel and schema, and indexes every chunk | none (read only) | [MCAP](mcap.md) |
+| MCAP (preview) | yes | no | yes (chunks), when the summary has statistics, lists every channel and schema, and has usable chunk and message indexes (conditions under [MCAP filters and splits](mcap.md#filters-and-splits)) | none (read only) | [MCAP](mcap.md) |
 
 **Not available.** The other Spark file sources (`orc`, `binaryfile`, `image`, `libsvm`) are recognised by name and refused with
 `KRISHIV_UNSUPPORTED_FEATURE` ("the orc file format"); any other name is `DATA_SOURCE_NOT_FOUND`. There is no Arrow IPC (Feather),

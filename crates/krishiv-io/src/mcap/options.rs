@@ -174,9 +174,13 @@ fn parse_time(option: &str, value: &str) -> Result<u64> {
         .map_err(|()| {
             bad("expected nanoseconds since the epoch or a timestamp such as 2026-01-31 12:00:00")
         })?;
-    ts.timestamp_nanos_opt()
-        .and_then(|n| u64::try_from(n).ok())
-        .ok_or_else(|| bad("the timestamp is before 1970 or after 2262"))
+    // Seconds and nanoseconds apart, so the whole unsigned range (to
+    // 2554) is reached, not only the signed one.
+    u64::try_from(ts.timestamp())
+        .ok()
+        .and_then(|secs| secs.checked_mul(1_000_000_000))
+        .and_then(|n| n.checked_add(u64::from(ts.timestamp_subsec_nanos())))
+        .ok_or_else(|| bad("the timestamp is before 1970 or after 2554-07-21 23:34:33.709551615"))
 }
 
 impl McapOptions {
@@ -293,7 +297,25 @@ mod tests {
             parse_time("startTime", "1970-01-02").unwrap(),
             86_400_000_000_000
         );
-        for bad in ["", "-1", "soon", "1960-01-01", "99999999999999999999"] {
+        // Past the signed range: the timestamp form reaches what the
+        // numeric one does.
+        assert_eq!(
+            parse_time("endTime", "2262-04-11T23:47:16.854775808Z").unwrap(),
+            9_223_372_036_854_775_808
+        );
+        assert_eq!(
+            parse_time("endTime", "2554-07-21T23:34:33.709551615Z").unwrap(),
+            u64::MAX
+        );
+        for bad in [
+            "",
+            "-1",
+            "soon",
+            "1960-01-01",
+            "1969-12-31T23:59:59.999999999Z",
+            "99999999999999999999",
+            "2554-07-21T23:34:33.709551616Z",
+        ] {
             let e = parse_time("startTime", bad).unwrap_err().to_string();
             assert!(
                 e.contains("KRISHIV_INVALID_FORMAT_OPTION_VALUE"),

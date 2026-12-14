@@ -550,7 +550,7 @@ fn indexed_side_at(
                 (offset, if empty == Some(k) { 0 } else { len })
             };
             for (k, (i, name)) in att.iter().zip(["a.txt", "b.txt"]).enumerate() {
-                build::attachment_index(out, place(k, at[*i]), name, 4);
+                build::attachment_index(out, place(k, at[*i]), name, "text/plain", 4);
             }
             for (k, (i, name)) in md.iter().zip(["one", "two"]).enumerate() {
                 build::metadata_index(out, place(2 + k, at[2 + *i]), name);
@@ -630,13 +630,23 @@ fn message_index_heads_are_checked_in_batches_that_must_all_pass() {
     let count = ScanRequest::new(env.schema(&o), Vec::new());
     let file = env.put("forty-chunks.mcap", bytes.clone());
     assert_eq!(rows(&env.scan(&file, &count, &o).unwrap()), 40);
-    // A head of the last batch that is not a message index: no chunk's
-    // counts are kept, so the count is read, from the ruined chunks.
+    // A head of the last batch that is not a message index (a private
+    // record, which readers skip): no chunk's counts are kept, so the count
+    // is read, from the ruined chunks.
     let (_, last) = w.chunks[39];
     assert_eq!(bytes[last], 0x07);
-    bytes[last] = 0x08;
-    let file = env.put("forty-chunks-bad-head.mcap", bytes);
-    assert!(env.scan(&file, &count, &o).is_err());
+    bytes[last] = 0x80;
+    let file = env.put("forty-chunks-bad-head.mcap", bytes.clone());
+    let e = env.scan(&file, &count, &o).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+    let why = env.decode_error(&file, &bytes, &o).unwrap();
+    assert!(why.contains("a chunk whose CRC does not match"), "{why}");
+    // The same head with the chunks intact: the messages are read and
+    // counted.
+    let mut control = w.bytes;
+    control[last] = 0x80;
+    let file = env.put("forty-chunks-bad-head-intact.mcap", control);
+    assert_eq!(rows(&env.scan(&file, &count, &o).unwrap()), 40);
 }
 
 #[test]
@@ -892,6 +902,15 @@ fn a_message_outside_the_indexed_chunks_is_read() {
         let o = env.options(&[("topics", "/imu")]);
         let count = ScanRequest::new(env.schema(&o), Vec::new());
         assert_eq!(rows(&env.scan(&file, &count, &o).unwrap()), 21, "{padding}");
+        // The chunks' message indexes count 20 for /imu, the statistics 21:
+        // nothing but a read of the file tells this file from one whose
+        // statistics count a message that is not there, so the channels
+        // table gives /imu no count (unknown), not the statistics' 21.
+        assert_eq!(
+            channel_counts(&env, &file),
+            [(1, None), (2, Some(10)), (3, Some(10))],
+            "{padding}"
+        );
     }
 }
 
