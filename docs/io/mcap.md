@@ -63,15 +63,21 @@ With `decode` set to `typed`, the `payload` column is replaced by `message`, a s
 
 Every selected channel must share one schema, so a file that mixes message types is read one type at a time, with
 `topics`. A malformed message fails the read (`FAILFAST`); read it with `decode` left at `envelope` to see the bytes.
-Other encodings, such as ROS 2 `cdr`, are not decoded yet. A typed read of a file without a summary section reads the
-file once to find its channels before it reads the messages.
+Other encodings, such as ROS 2 `cdr`, are not decoded yet, and neither is a recursive protobuf message (`from_protobuf`
+options cannot be given here). A typed read of a file without a summary section reads the file once to find its
+channels before it reads the messages.
+
+When a read covers several files, the type of `message` comes from the first file, in the order listed, that has a
+selected channel; a file with none adds no rows. A file whose messages have another type is read into that type the
+way Spark's file sources read an evolved schema: a field the file lacks is NULL.
 
 ## Filters and splits
 
 - `topics` and `WHERE topic = ...` or `topic IN (...)` skip the chunks that hold none of those topics.
 - `startTime`, `endTime` and `WHERE log_time ...` skip the chunks whose time range, from the chunk index, lies outside.
 - `count(*)` without a time filter is answered from the file's statistics, without reading a chunk.
-- A file with a chunk index is split by chunk, so one large file is read in parallel.
+- A file is split by chunk, so one large file is read in parallel, when its summary section has statistics, lists
+  every channel and schema, and has a chunk index for every chunk. Any other file is read whole by one task.
 
 A file without a summary section is read from start to end, in windows of a few MiB, so memory stays bounded. On both
 paths each chunk is read and decompressed whole, and its CRC (when the chunk records one) and its records are checked

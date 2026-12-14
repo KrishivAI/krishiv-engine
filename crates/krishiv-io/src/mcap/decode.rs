@@ -64,6 +64,14 @@ pub(crate) fn mcap_error(e: McapError) -> FormatError {
     }
 }
 
+/// The Spark name of an Arrow type, for an error message.
+fn spark_name(t: &arrow_schema::DataType) -> String {
+    krishiv_types::DataType::from_arrow(t).map_or_else(
+        |_| t.to_string().to_ascii_lowercase(),
+        |t| t.simple_string(),
+    )
+}
+
 /// An `mcap` error while reading records, where a record or chunk over
 /// `limit` bytes is the `maxChunkBytes` refusal.
 fn read_error(e: McapError, limit: usize) -> FormatError {
@@ -706,15 +714,20 @@ impl McapDecoder {
         let arrays = table
             .fields()
             .iter()
-            .map(|f| {
-                columns
-                    .iter()
-                    .find(|(n, _)| *n == f.name())
-                    .map(|(_, a)| Arc::clone(a))
-                    .filter(|a| a.data_type() == f.data_type())
-                    .unwrap_or_else(|| new_null_array(f.data_type(), rows))
+            .map(|f| match columns.iter().find(|(n, _)| *n == f.name()) {
+                // A column the read does not build is NULL.
+                None => Ok(new_null_array(f.data_type(), rows)),
+                Some((_, a)) if a.data_type() == f.data_type() => Ok(Arc::clone(a)),
+                // A typed message of another type than the table's (one
+                // file's channels differ from the file that typed the
+                // table): an error, not NULLs.
+                Some((_, a)) => Err(FormatError::TypeMismatch {
+                    column: format!("[{}]", f.name()),
+                    expected: spark_name(f.data_type()),
+                    actual: spark_name(a.data_type()),
+                }),
             })
-            .collect();
+            .collect::<FormatResult<Vec<_>>>()?;
         let full = RecordBatch::try_new_with_options(
             Arc::clone(table),
             arrays,

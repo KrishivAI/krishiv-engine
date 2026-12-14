@@ -337,3 +337,60 @@ fn a_json_channel_without_a_schema_needs_message_schema() {
     assert_eq!(at("UTC"), 1_767_225_600_000_000);
     assert_eq!(at("+05:00"), 1_767_225_600_000_000 - 5 * 3_600 * 1_000_000);
 }
+
+#[test]
+fn a_typed_read_of_several_files_takes_its_type_from_one_with_a_selected_channel() {
+    use std::sync::Arc;
+
+    use crate::request::ScanRequest;
+
+    let env = Env::new();
+    // The robot file has no /diag channel; the protobuf sample's /diag
+    // channel is JSON, `{"level": n}`.
+    let robot = env.put("robot.mcap", robot(Layout::indexed("zstd", 10)).bytes);
+    let diag = sample(&env, "sample-protobuf.mcap");
+    let o = env.options(&[("decode", "typed"), ("topics", "/diag")]);
+    let alone = env.try_schema_of(std::slice::from_ref(&diag), &o).unwrap();
+    let level = alone
+        .field_with_name("message")
+        .unwrap()
+        .data_type()
+        .clone();
+    assert_ne!(
+        level,
+        arrow_schema::DataType::Struct(Vec::<arrow_schema::Field>::new().into())
+    );
+    // Either order: the file without the channel does not type the table.
+    for files in [[robot.clone(), diag.clone()], [diag.clone(), robot.clone()]] {
+        let schema = env.try_schema_of(&files, &o).unwrap();
+        assert_eq!(schema, alone);
+        let req = ScanRequest::all(Arc::clone(&schema));
+        let rows = |b: &[RecordBatch]| b.iter().map(RecordBatch::num_rows).sum::<usize>();
+        assert_eq!(rows(&env.scan(&robot, &req, &o).unwrap()), 0);
+        let batches = env.scan(&diag, &req, &o).unwrap();
+        assert_eq!(rows(&batches), 6);
+        let m: Vec<_> = batches.iter().flat_map(messages).collect();
+        assert_eq!(m[5].as_deref(), Some(r#"{"level":5}"#));
+    }
+    // With no file holding a selected channel, the message is an empty struct.
+    let none = env.try_schema_of(std::slice::from_ref(&robot), &o).unwrap();
+    assert_eq!(
+        none.field_with_name("message").unwrap().data_type(),
+        &arrow_schema::DataType::Struct(Vec::<arrow_schema::Field>::new().into())
+    );
+    // A file whose messages have another type than the table's follows the
+    // engine's schema evolution, as Spark's file sources do: here no field
+    // of the table's struct is in the file's, so each message is a struct
+    // of NULLs.
+    let json = sample(&env, "sample-json.mcap");
+    let other = env
+        .try_schema_of(
+            std::slice::from_ref(&json),
+            &env.options(&[("decode", "typed")]),
+        )
+        .unwrap();
+    let batches = env.scan(&diag, &ScanRequest::all(other), &o).unwrap();
+    let m: Vec<_> = batches.iter().flat_map(messages).collect();
+    assert_eq!(m.len(), 6);
+    assert_eq!(m[5].as_deref(), Some("{}"));
+}

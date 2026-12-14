@@ -196,15 +196,32 @@ impl FileFormat for McapFormat {
                 // The envelope and side tables have one schema for every file.
                 return Ok(meta::table_schema(opts.table));
             }
-            let Some(first) = files.first() else {
+            if files.is_empty() {
                 return Err(FormatError::Other(crate::error::internal(
                     "schema inference without files",
                 )));
-            };
-            let m = io
-                .read_metadata(self, first, MetadataNeeds::default(), o)
-                .await?;
-            Ok(m.schema())
+            }
+            // The message type comes from the first file with a selected
+            // channel: a file without one has no type to give (an empty
+            // struct, or messageSchema), so it decides only when no file
+            // has a selected channel.
+            let mut first = None;
+            for file in files {
+                let m = io
+                    .read_metadata(self, file, MetadataNeeds::default(), o)
+                    .await?;
+                if mcap_meta(m.as_ref())?
+                    .typed
+                    .as_ref()
+                    .is_some_and(typed::Typed::has_channel)
+                {
+                    return Ok(m.schema());
+                }
+                first.get_or_insert_with(|| m.schema());
+            }
+            first.ok_or_else(|| {
+                FormatError::Other(crate::error::internal("schema inference without files"))
+            })
         })
     }
 

@@ -39,6 +39,9 @@ pub(crate) enum Typed {
     Json {
         /// The struct a document reads into.
         target: ArrowType,
+        /// Whether a selected channel set `target` (false: the file has no
+        /// selected channel, and `target` is `messageSchema` or empty).
+        from_channel: bool,
     },
 }
 
@@ -46,7 +49,7 @@ impl fmt::Debug for Typed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Protobuf(d) => write!(f, "Typed::Protobuf({:?})", d.arrow_type()),
-            Self::Json { target } => write!(f, "Typed::Json({target:?})"),
+            Self::Json { target, .. } => write!(f, "Typed::Json({target:?})"),
         }
     }
 }
@@ -87,6 +90,7 @@ impl Typed {
             // named or an empty one.
             return Ok(Self::Json {
                 target: json_target(None, opts)?.to_arrow(),
+                from_channel: false,
             });
         };
         if let Some((_, other)) = each.next() {
@@ -136,6 +140,7 @@ impl Typed {
                 };
                 Ok(Self::Json {
                     target: json_target(mapped, opts)?.to_arrow(),
+                    from_channel: true,
                 })
             }
             other => Err(FormatError::Other(unsupported(format!(
@@ -148,7 +153,16 @@ impl Typed {
     pub(crate) fn arrow_type(&self) -> ArrowType {
         match self {
             Self::Protobuf(d) => d.arrow_type().clone(),
-            Self::Json { target } => target.clone(),
+            Self::Json { target, .. } => target.clone(),
+        }
+    }
+
+    /// Whether the type comes from a channel the read selects, rather than
+    /// from a file without one.
+    pub(crate) fn has_channel(&self) -> bool {
+        match self {
+            Self::Protobuf(_) => true,
+            Self::Json { from_channel, .. } => *from_channel,
         }
     }
 
@@ -163,7 +177,7 @@ impl Typed {
                 let rows: Vec<Option<&[u8]>> = payloads.iter().collect();
                 d.decode(&rows).map_err(FormatError::Failed)
             }
-            Self::Json { target } => {
+            Self::Json { target, .. } => {
                 let text = utf8(payloads)?;
                 let zone: ZoneRef = resolve_zone(zone).map_err(FormatError::Other)?;
                 let opts = JsonOptions {
