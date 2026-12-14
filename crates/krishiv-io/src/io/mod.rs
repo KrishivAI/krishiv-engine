@@ -1058,6 +1058,12 @@ impl IoContext {
         }
     }
 
+    /// The read budget this context's reads charge, when it is one execution's
+    /// ([`Self::charging`]).
+    pub(crate) fn read_budget(&self) -> Option<&Arc<ReadBudget>> {
+        self.read_budget.as_ref()
+    }
+
     /// The pool this context reserves metadata reads from now, when it has one
     /// ([`Self::with_memory`], [`Self::bind_query_memory`]).
     #[must_use]
@@ -1430,6 +1436,14 @@ impl IoContext {
             .await
             .map_err(|e| e.into_error(&file.display_path()));
         if let Ok(meta) = &outcome {
+            // Before the cache shows the entry: another scan of this execution may take it at once.
+            if let Some(budget) = self
+                .read_budget
+                .as_ref()
+                .filter(|_| meta.whole_file().is_some())
+            {
+                budget.read_whole(file);
+            }
             cache.insert_read_in(generation, key, Arc::clone(meta));
         }
         let completion = slot.completed.fetch_add(1, Ordering::AcqRel) + 1;

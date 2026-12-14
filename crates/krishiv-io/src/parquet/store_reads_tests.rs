@@ -730,3 +730,144 @@ fn a_scan_takes_the_ranges_an_earlier_read_kept() {
         "{sampled:?} not read again: {again:?}"
     );
 }
+
+/// Reads `columns` of all of `file` through `io`, taking what `held` holds of it: the rows read.
+fn rows_read(
+    env: &Env,
+    io: &crate::IoContext,
+    file: &FileRef,
+    o: &FormatOptions,
+    columns: &[&str],
+    held: Option<&Arc<crate::HeldReads>>,
+) -> usize {
+    use crate::io::ByteRange;
+    use crate::{ScanOptions, ScanStream};
+    let pool: Arc<dyn krishiv_memory::MemoryPool> =
+        krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default());
+    let id = pool.register("scan", None);
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("s", DataType::Utf8, true),
+        Field::new("b", DataType::Utf8, true),
+    ]));
+    let req = ScanRequest::new(
+        schema,
+        columns.iter().map(|c| ColumnPath::new(*c)).collect(),
+    );
+    env.rt.block_on(async {
+        let mut s = ScanStream::open(
+            io,
+            &ParquetFormat,
+            file.clone(),
+            ByteRange::whole(file.size),
+            &req,
+            o,
+            krishiv_memory::Reservation::new(pool, id),
+            ScanOptions::default(),
+        )
+        .await
+        .unwrap();
+        if let Some(held) = held {
+            s = s.serving_from(Arc::clone(held));
+        }
+        let mut rows = 0;
+        while let Some(b) = s.next_batch().await.unwrap() {
+            rows += b.num_rows();
+        }
+        rows
+    })
+}
+
+/// The bytes of `reads`.
+fn total(reads: &[Range<u64>]) -> u64 {
+    reads.iter().map(|r| r.end - r.start).sum()
+}
+
+/// A query's read budget counts the data its scan takes from a whole file that an earlier read
+/// (its planning, another query) left in the metadata cache, and counts once the bytes of a file
+/// the query's own footer read fetched whole.
+#[test]
+fn a_whole_file_from_memory_counts_toward_the_read_budget_once() {
+    use crate::ReadBudget;
+    let env = Env::with_io_runtime();
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("s", DataType::Utf8, true),
+        Field::new("b", DataType::Utf8, true),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(StringArray::from_iter((0..200).map(|_| Some("x")))) as ArrayRef,
+            Arc::new(StringArray::from_iter(
+                (0..200).map(|i| Some(format!("body {i}"))),
+            )),
+        ],
+    )
+    .unwrap();
+    let f = env.put(
+        "small.parquet",
+        write(&[batch], WriterProperties::default()),
+    );
+    let o = env.options(&[]);
+    let budget = || ReadBudget::new(u64::MAX, Box::new(|_| ()));
+
+    // The execution reads the footer itself: the whole file, charged as it arrives, and nothing
+    // more for either of its two scans.
+    let own = budget();
+    let io = env.io.charging(Some(&own));
+    env.fault.take_get_log();
+    for _ in 0..2 {
+        assert_eq!(rows_read(&env, &io, &f, &o, &["s", "b"], None), 200);
+    }
+    assert_eq!(total(&data_reads(&env.fault.take_get_log())), f.size);
+    assert_eq!(own.used(), f.size);
+
+    // A later execution asks the store for nothing and is charged the columns it takes.
+    let (one, both) = (budget(), budget());
+    for (b, columns) in [(&one, &["s"][..]), (&both, &["s", "b"][..])] {
+        let io = env.io.charging(Some(b));
+        assert_eq!(rows_read(&env, &io, &f, &o, columns, None), 200);
+    }
+    assert!(data_reads(&env.fault.take_get_log()).is_empty());
+    assert!(
+        0 < one.used() && one.used() < both.used() && both.used() < f.size,
+        "{} {} of {}",
+        one.used(),
+        both.used(),
+        f.size
+    );
+    // The first one is charged nothing for the others' scans.
+    assert_eq!(own.used(), f.size);
+}
+
+/// The ranges a planning read kept count toward the budget of the query whose scan takes them,
+/// beside what the scan fetches.
+#[test]
+fn held_ranges_count_toward_the_read_budget() {
+    use crate::{HeldReads, ReadBudget};
+    let env = Env::with_io_runtime();
+    let (f, o) = file(&env, Shape::Spread);
+    let pool: Arc<dyn krishiv_memory::MemoryPool> =
+        krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default());
+    let id = pool.register("held", None);
+    let held = Arc::new(HeldReads::new(
+        16 << 20,
+        krishiv_memory::Reservation::new(Arc::clone(&pool), id),
+    ));
+    // Planning caches the footer and keeps the chunk of `s`.
+    assert_eq!(rows_read(&env, &env.io, &f, &o, &["s"], None), ROWS);
+    let chunks = data_reads(&env.fault.take_get_log());
+    let chunk = chunks.last().unwrap().clone();
+    let bytes = env
+        .rt
+        .block_on(env.io.get_ranges(&f, std::slice::from_ref(&chunk)))
+        .unwrap();
+    assert!(held.keep(&f, chunk.clone(), &bytes[0]));
+    env.fault.take_get_log();
+
+    let budget = ReadBudget::new(u64::MAX, Box::new(|_| ()));
+    let io = env.io.charging(Some(&budget));
+    assert_eq!(rows_read(&env, &io, &f, &o, &["s", "b"], Some(&held)), ROWS);
+    let fetched = total(&data_reads(&env.fault.take_get_log()));
+    assert!(fetched > 0, "b's chunk is fetched");
+    assert_eq!(budget.used(), fetched + (chunk.end - chunk.start));
+}

@@ -640,12 +640,18 @@ impl ScanStream {
         let no_ranges = ranges.is_empty();
         let mut out = Vec::with_capacity(ranges.len());
         let mut missing = Vec::new();
+        let mut local = 0;
         for r in ranges {
-            match self.ready.take(&r).or_else(|| self.local_range(&r)) {
-                Some(b) => out.push((r, b)),
-                None => missing.push(r),
+            if let Some(b) = self.ready.take(&r) {
+                out.push((r, b));
+            } else if let Some(b) = self.local_range(&r) {
+                local += b.len() as u64;
+                out.push((r, b));
+            } else {
+                missing.push(r);
             }
         }
+        self.charge_local(local);
         if no_ranges && self.gate.is_none() {
             // A step without ranges reserves what the decoder reports it
             // will build (`Decoder::buffered_bytes`), which a gate's share
@@ -706,6 +712,22 @@ impl ScanStream {
     fn local_range(&self, r: &Range<u64>) -> Option<Bytes> {
         self.whole_range(r)
             .or_else(|| self.held.as_ref()?.get(&self.file, r))
+    }
+
+    /// Charges the query's read budget `bytes` of file data taken from memory
+    /// instead of the store (an earlier read, this query's planning or another
+    /// query's, fetched them), as a fetch charges them: what a query may read
+    /// does not depend on what is cached. A file this query's own footer read
+    /// fetched whole was charged then.
+    fn charge_local(&self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        if let Some(budget) = self.io.read_budget()
+            && !(self.whole.is_some() && budget.has_read_whole(&self.file))
+        {
+            budget.charge(bytes);
+        }
     }
 
     /// The bytes of `r` from the whole file, when the metadata holds it.
