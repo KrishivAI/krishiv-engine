@@ -1373,6 +1373,1295 @@
      null
     ]
    ]
+  },
+  {
+   "name": "repeated member: last wins, PERMISSIVE",
+   "file": "eyJ4IjoxLCJ4IjoyfQo=",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "x int, _corrupt_record string",
+   "inferred": "struct<x:int,_corrupt_record:string>",
+   "rows": [
+    [
+     2,
+     null
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: last wins, FAILFAST",
+   "file": "eyJ4IjoxLCJ4IjoyfQo=",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "x int",
+   "inferred": "struct<x:int>",
+   "rows": [
+    [
+     2
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: last wins, DROPMALFORMED",
+   "file": "eyJ4IjoxLCJ4IjoyfQo=",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "x int",
+   "inferred": "struct<x:int>",
+   "rows": [
+    [
+     2
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: null wins, PERMISSIVE",
+   "file": "eyJ4IjoxLCJ4IjpudWxsfQo=",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "x int, _corrupt_record string",
+   "inferred": "struct<x:int,_corrupt_record:string>",
+   "rows": [
+    [
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: null wins, FAILFAST",
+   "file": "eyJ4IjoxLCJ4IjpudWxsfQo=",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "x int",
+   "inferred": "struct<x:int>",
+   "rows": [
+    [
+     null
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: null wins, DROPMALFORMED",
+   "file": "eyJ4IjoxLCJ4IjpudWxsfQo=",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "x int",
+   "inferred": "struct<x:int>",
+   "rows": [
+    [
+     null
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: last fails, PERMISSIVE",
+   "file": "eyJ4IjoxLCJ4IjpbMV19Cg==",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "x int, _corrupt_record string",
+   "inferred": "struct<x:int,_corrupt_record:string>",
+   "rows": [
+    [
+     1,
+     "{\"x\":1,\"x\":[1]}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: last fails, FAILFAST",
+   "file": "eyJ4IjoxLCJ4IjpbMV19Cg==",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "x int",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION",
+    "CANNOT_PARSE_JSON_FIELD"
+   ]
+  },
+  {
+   "name": "repeated member: last fails, DROPMALFORMED",
+   "file": "eyJ4IjoxLCJ4IjpbMV19Cg==",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "x int",
+   "inferred": "struct<x:int>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: first fails, PERMISSIVE",
+   "file": "eyJ4IjpbMV0sIngiOjF9Cg==",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "x int, _corrupt_record string",
+   "inferred": "struct<x:int,_corrupt_record:string>",
+   "rows": [
+    [
+     1,
+     "{\"x\":[1],\"x\":1}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: first fails, FAILFAST",
+   "file": "eyJ4IjpbMV0sIngiOjF9Cg==",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "x int",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION",
+    "CANNOT_PARSE_JSON_FIELD"
+   ]
+  },
+  {
+   "name": "repeated member: first fails, DROPMALFORMED",
+   "file": "eyJ4IjpbMV0sIngiOjF9Cg==",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "x int",
+   "inferred": "struct<x:int>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: first fails, then null, PERMISSIVE",
+   "file": "eyJ4IjpbMV0sIngiOm51bGx9Cg==",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "x int, _corrupt_record string",
+   "inferred": "struct<x:int,_corrupt_record:string>",
+   "rows": [
+    [
+     null,
+     "{\"x\":[1],\"x\":null}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: first fails, then null, FAILFAST",
+   "file": "eyJ4IjpbMV0sIngiOm51bGx9Cg==",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "x int",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION",
+    "CANNOT_PARSE_JSON_FIELD"
+   ]
+  },
+  {
+   "name": "repeated member: first fails, then null, DROPMALFORMED",
+   "file": "eyJ4IjpbMV0sIngiOm51bGx9Cg==",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "x int",
+   "inferred": "struct<x:int>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: both fail, PERMISSIVE",
+   "file": "eyJ4IjpbMV0sIngiOiJhIn0K",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "x int, _corrupt_record string",
+   "inferred": "struct<x:int,_corrupt_record:string>",
+   "rows": [
+    [
+     null,
+     "{\"x\":[1],\"x\":\"a\"}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: both fail, FAILFAST",
+   "file": "eyJ4IjpbMV0sIngiOiJhIn0K",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "x int",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION",
+    "CANNOT_PARSE_JSON_FIELD"
+   ]
+  },
+  {
+   "name": "repeated member: both fail, DROPMALFORMED",
+   "file": "eyJ4IjpbMV0sIngiOiJhIn0K",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "x int",
+   "inferred": "struct<x:int>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: middle fails, PERMISSIVE",
+   "file": "eyJ4IjoxLCJ4IjpbMV0sIngiOjN9Cg==",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "x int, _corrupt_record string",
+   "inferred": "struct<x:int,_corrupt_record:string>",
+   "rows": [
+    [
+     3,
+     "{\"x\":1,\"x\":[1],\"x\":3}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: middle fails, FAILFAST",
+   "file": "eyJ4IjoxLCJ4IjpbMV0sIngiOjN9Cg==",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "x int",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION",
+    "CANNOT_PARSE_JSON_FIELD"
+   ]
+  },
+  {
+   "name": "repeated member: middle fails, DROPMALFORMED",
+   "file": "eyJ4IjoxLCJ4IjpbMV0sIngiOjN9Cg==",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "x int",
+   "inferred": "struct<x:int>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: last two fail, PERMISSIVE",
+   "file": "eyJ4IjoxLCJ4IjpbMV0sIngiOiJhIn0K",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "x int, _corrupt_record string",
+   "inferred": "struct<x:int,_corrupt_record:string>",
+   "rows": [
+    [
+     1,
+     "{\"x\":1,\"x\":[1],\"x\":\"a\"}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: last two fail, FAILFAST",
+   "file": "eyJ4IjoxLCJ4IjpbMV0sIngiOiJhIn0K",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "x int",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION",
+    "CANNOT_PARSE_JSON_FIELD"
+   ]
+  },
+  {
+   "name": "repeated member: last two fail, DROPMALFORMED",
+   "file": "eyJ4IjoxLCJ4IjpbMV0sIngiOiJhIn0K",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "x int",
+   "inferred": "struct<x:int>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: null, then fails, PERMISSIVE",
+   "file": "eyJ4IjoxLCJ4IjpudWxsLCJ4IjpbMV19Cg==",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "x int, _corrupt_record string",
+   "inferred": "struct<x:int,_corrupt_record:string>",
+   "rows": [
+    [
+     null,
+     "{\"x\":1,\"x\":null,\"x\":[1]}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: null, then fails, FAILFAST",
+   "file": "eyJ4IjoxLCJ4IjpudWxsLCJ4IjpbMV19Cg==",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "x int",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION",
+    "CANNOT_PARSE_JSON_FIELD"
+   ]
+  },
+  {
+   "name": "repeated member: null, then fails, DROPMALFORMED",
+   "file": "eyJ4IjoxLCJ4IjpudWxsLCJ4IjpbMV19Cg==",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "x int",
+   "inferred": "struct<x:int>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: between another's, PERMISSIVE",
+   "file": "eyJ4IjoxLCJ5Ijo1LCJ4IjpbMV0sInkiOjZ9Cg==",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "x int, y int, _corrupt_record string",
+   "inferred": "struct<x:int,y:int,_corrupt_record:string>",
+   "rows": [
+    [
+     1,
+     6,
+     "{\"x\":1,\"y\":5,\"x\":[1],\"y\":6}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: between another's, FAILFAST",
+   "file": "eyJ4IjoxLCJ5Ijo1LCJ4IjpbMV0sInkiOjZ9Cg==",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "x int, y int",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION",
+    "CANNOT_PARSE_JSON_FIELD"
+   ]
+  },
+  {
+   "name": "repeated member: between another's, DROPMALFORMED",
+   "file": "eyJ4IjoxLCJ5Ijo1LCJ4IjpbMV0sInkiOjZ9Cg==",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "x int, y int",
+   "inferred": "struct<x:int,y:int>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: date, PERMISSIVE",
+   "file": "eyJkIjoiMjAyMC0wMi0wMSIsImQiOiJ6eiJ9Cg==",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "d date, _corrupt_record string",
+   "inferred": "struct<d:date,_corrupt_record:string>",
+   "rows": [
+    [
+     "2020-02-01",
+     "{\"d\":\"2020-02-01\",\"d\":\"zz\"}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: date, FAILFAST",
+   "file": "eyJkIjoiMjAyMC0wMi0wMSIsImQiOiJ6eiJ9Cg==",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "d date",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION",
+    "CAST_INVALID_INPUT"
+   ]
+  },
+  {
+   "name": "repeated member: date, DROPMALFORMED",
+   "file": "eyJkIjoiMjAyMC0wMi0wMSIsImQiOiJ6eiJ9Cg==",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "d date",
+   "inferred": "struct<d:date>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: in a struct, last fails, PERMISSIVE",
+   "file": "eyJzIjp7IngiOjEsIngiOlsxXX19Cg==",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "s struct<x: int>, _corrupt_record string",
+   "inferred": "struct<s:struct<x:int>,_corrupt_record:string>",
+   "rows": [
+    [
+     {
+      "x": 1
+     },
+     "{\"s\":{\"x\":1,\"x\":[1]}}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: in a struct, last fails, FAILFAST",
+   "file": "eyJzIjp7IngiOjEsIngiOlsxXX19Cg==",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "s struct<x: int>",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION",
+    "CANNOT_PARSE_JSON_FIELD"
+   ]
+  },
+  {
+   "name": "repeated member: in a struct, last fails, DROPMALFORMED",
+   "file": "eyJzIjp7IngiOjEsIngiOlsxXX19Cg==",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "s struct<x: int>",
+   "inferred": "struct<s:struct<x:int>>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: in a struct, first fails, PERMISSIVE",
+   "file": "eyJzIjp7IngiOlsxXSwieCI6MX19Cg==",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "s struct<x: int>, _corrupt_record string",
+   "inferred": "struct<s:struct<x:int>,_corrupt_record:string>",
+   "rows": [
+    [
+     {
+      "x": 1
+     },
+     "{\"s\":{\"x\":[1],\"x\":1}}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: in a struct, first fails, FAILFAST",
+   "file": "eyJzIjp7IngiOlsxXSwieCI6MX19Cg==",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "s struct<x: int>",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION",
+    "CANNOT_PARSE_JSON_FIELD"
+   ]
+  },
+  {
+   "name": "repeated member: in a struct, first fails, DROPMALFORMED",
+   "file": "eyJzIjp7IngiOlsxXSwieCI6MX19Cg==",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "s struct<x: int>",
+   "inferred": "struct<s:struct<x:int>>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: in a struct, null wins, PERMISSIVE",
+   "file": "eyJzIjp7IngiOjEsIngiOm51bGx9fQo=",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "s struct<x: int>, _corrupt_record string",
+   "inferred": "struct<s:struct<x:int>,_corrupt_record:string>",
+   "rows": [
+    [
+     {
+      "x": null
+     },
+     null
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: in a struct, null wins, FAILFAST",
+   "file": "eyJzIjp7IngiOjEsIngiOm51bGx9fQo=",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "s struct<x: int>",
+   "inferred": "struct<s:struct<x:int>>",
+   "rows": [
+    [
+     {
+      "x": null
+     }
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: in a struct, null wins, DROPMALFORMED",
+   "file": "eyJzIjp7IngiOjEsIngiOm51bGx9fQo=",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "s struct<x: int>",
+   "inferred": "struct<s:struct<x:int>>",
+   "rows": [
+    [
+     {
+      "x": null
+     }
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: struct, then a number, PERMISSIVE",
+   "file": "eyJzIjp7IngiOjF9LCJzIjo1fQo=",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "s struct<x: int>, _corrupt_record string",
+   "inferred": "struct<s:struct<x:int>,_corrupt_record:string>",
+   "rows": [
+    [
+     {
+      "x": 1
+     },
+     "{\"s\":{\"x\":1},\"s\":5}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: struct, then a number, FAILFAST",
+   "file": "eyJzIjp7IngiOjF9LCJzIjo1fQo=",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "s struct<x: int>",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION",
+    "CANNOT_PARSE_JSON_FIELD"
+   ]
+  },
+  {
+   "name": "repeated member: struct, then a number, DROPMALFORMED",
+   "file": "eyJzIjp7IngiOjF9LCJzIjo1fQo=",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "s struct<x: int>",
+   "inferred": "struct<s:struct<x:int>>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: struct, then a partial one, PERMISSIVE",
+   "file": "eyJzIjp7IngiOjEsInkiOjJ9LCJzIjp7IngiOlsxXSwieSI6M319Cg==",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "s struct<x: int, y: int>, _corrupt_record string",
+   "inferred": "struct<s:struct<x:int,y:int>,_corrupt_record:string>",
+   "rows": [
+    [
+     {
+      "x": null,
+      "y": 3
+     },
+     "{\"s\":{\"x\":1,\"y\":2},\"s\":{\"x\":[1],\"y\":3}}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: struct, then a partial one, FAILFAST",
+   "file": "eyJzIjp7IngiOjEsInkiOjJ9LCJzIjp7IngiOlsxXSwieSI6M319Cg==",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "s struct<x: int, y: int>",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION",
+    "CANNOT_PARSE_JSON_FIELD"
+   ]
+  },
+  {
+   "name": "repeated member: struct, then a partial one, DROPMALFORMED",
+   "file": "eyJzIjp7IngiOjEsInkiOjJ9LCJzIjp7IngiOlsxXSwieSI6M319Cg==",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "s struct<x: int, y: int>",
+   "inferred": "struct<s:struct<x:int,y:int>>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: structs do not merge, PERMISSIVE",
+   "file": "eyJzIjp7IngiOjF9LCJzIjp7InkiOjN9fQo=",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "s struct<x: int, y: int>, _corrupt_record string",
+   "inferred": "struct<s:struct<x:int,y:int>,_corrupt_record:string>",
+   "rows": [
+    [
+     {
+      "x": null,
+      "y": 3
+     },
+     null
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: structs do not merge, FAILFAST",
+   "file": "eyJzIjp7IngiOjF9LCJzIjp7InkiOjN9fQo=",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "s struct<x: int, y: int>",
+   "inferred": "struct<s:struct<x:int,y:int>>",
+   "rows": [
+    [
+     {
+      "x": null,
+      "y": 3
+     }
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: structs do not merge, DROPMALFORMED",
+   "file": "eyJzIjp7IngiOjF9LCJzIjp7InkiOjN9fQo=",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "s struct<x: int, y: int>",
+   "inferred": "struct<s:struct<x:int,y:int>>",
+   "rows": [
+    [
+     {
+      "x": null,
+      "y": 3
+     }
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: partial struct first, PERMISSIVE",
+   "file": "eyJzIjp7IngiOlsxXSwieSI6M30sInMiOnsieCI6MX19Cg==",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "s struct<x: int, y: int>, _corrupt_record string",
+   "inferred": "struct<s:struct<x:int,y:int>,_corrupt_record:string>",
+   "rows": [
+    [
+     {
+      "x": 1,
+      "y": null
+     },
+     "{\"s\":{\"x\":[1],\"y\":3},\"s\":{\"x\":1}}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: partial struct first, FAILFAST",
+   "file": "eyJzIjp7IngiOlsxXSwieSI6M30sInMiOnsieCI6MX19Cg==",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "s struct<x: int, y: int>",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION",
+    "CANNOT_PARSE_JSON_FIELD"
+   ]
+  },
+  {
+   "name": "repeated member: partial struct first, DROPMALFORMED",
+   "file": "eyJzIjp7IngiOlsxXSwieSI6M30sInMiOnsieCI6MX19Cg==",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "s struct<x: int, y: int>",
+   "inferred": "struct<s:struct<x:int,y:int>>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: list, last fails, PERMISSIVE",
+   "file": "eyJsIjpbMSwyXSwibCI6WzMsImEiXX0K",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "l array<int>, _corrupt_record string",
+   "inferred": "struct<l:array<int>,_corrupt_record:string>",
+   "rows": [
+    [
+     [
+      1,
+      2
+     ],
+     "{\"l\":[1,2],\"l\":[3,\"a\"]}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: list, last fails, FAILFAST",
+   "file": "eyJsIjpbMSwyXSwibCI6WzMsImEiXX0K",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "l array<int>",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION",
+    "CANNOT_PARSE_JSON_FIELD"
+   ]
+  },
+  {
+   "name": "repeated member: list, last fails, DROPMALFORMED",
+   "file": "eyJsIjpbMSwyXSwibCI6WzMsImEiXX0K",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "l array<int>",
+   "inferred": "struct<l:array<int>>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: list, first fails, PERMISSIVE",
+   "file": "eyJsIjpbMywiYSJdLCJsIjpbMSwyXX0K",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "l array<int>, _corrupt_record string",
+   "inferred": "struct<l:array<int>,_corrupt_record:string>",
+   "rows": [
+    [
+     [
+      1,
+      2
+     ],
+     "{\"l\":[3,\"a\"],\"l\":[1,2]}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: list, first fails, FAILFAST",
+   "file": "eyJsIjpbMywiYSJdLCJsIjpbMSwyXX0K",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "l array<int>",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION",
+    "CANNOT_PARSE_JSON_FIELD"
+   ]
+  },
+  {
+   "name": "repeated member: list, first fails, DROPMALFORMED",
+   "file": "eyJsIjpbMywiYSJdLCJsIjpbMSwyXX0K",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "l array<int>",
+   "inferred": "struct<l:array<int>>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: in a list's struct, PERMISSIVE",
+   "file": "eyJsIjpbeyJ4IjoxLCJ4IjoiYSJ9LHsieCI6Mn1dfQo=",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "l array<struct<x: int>>, _corrupt_record string",
+   "inferred": "struct<l:array<struct<x:int>>,_corrupt_record:string>",
+   "rows": [
+    [
+     [
+      {
+       "x": 1
+      },
+      {
+       "x": 2
+      }
+     ],
+     "{\"l\":[{\"x\":1,\"x\":\"a\"},{\"x\":2}]}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: in a list's struct, FAILFAST",
+   "file": "eyJsIjpbeyJ4IjoxLCJ4IjoiYSJ9LHsieCI6Mn1dfQo=",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "l array<struct<x: int>>",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION",
+    "CANNOT_PARSE_JSON_FIELD"
+   ]
+  },
+  {
+   "name": "repeated member: in a list's struct, DROPMALFORMED",
+   "file": "eyJsIjpbeyJ4IjoxLCJ4IjoiYSJ9LHsieCI6Mn1dfQo=",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "l array<struct<x: int>>",
+   "inferred": "struct<l:array<struct<x:int>>>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: map, last fails, PERMISSIVE",
+   "file": "eyJtIjp7ImEiOjF9LCJtIjp7ImIiOiJ6In19Cg==",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "m map<string,int>, _corrupt_record string",
+   "inferred": "struct<m:map<string,int>,_corrupt_record:string>",
+   "rows": [
+    [
+     {
+      "a": 1
+     },
+     "{\"m\":{\"a\":1},\"m\":{\"b\":\"z\"}}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: map, last fails, FAILFAST",
+   "file": "eyJtIjp7ImEiOjF9LCJtIjp7ImIiOiJ6In19Cg==",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "m map<string,int>",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION"
+   ]
+  },
+  {
+   "name": "repeated member: map, last fails, DROPMALFORMED",
+   "file": "eyJtIjp7ImEiOjF9LCJtIjp7ImIiOiJ6In19Cg==",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "m map<string,int>",
+   "inferred": "struct<m:map<string,int>>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: map, first fails, PERMISSIVE",
+   "file": "eyJtIjp7ImIiOiJ6In0sIm0iOnsiYSI6MX19Cg==",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "m map<string,int>, _corrupt_record string",
+   "inferred": "struct<m:map<string,int>,_corrupt_record:string>",
+   "rows": [
+    [
+     {
+      "a": 1
+     },
+     "{\"m\":{\"b\":\"z\"},\"m\":{\"a\":1}}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: map, first fails, FAILFAST",
+   "file": "eyJtIjp7ImIiOiJ6In0sIm0iOnsiYSI6MX19Cg==",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "m map<string,int>",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION"
+   ]
+  },
+  {
+   "name": "repeated member: map, first fails, DROPMALFORMED",
+   "file": "eyJtIjp7ImIiOiJ6In0sIm0iOnsiYSI6MX19Cg==",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "m map<string,int>",
+   "inferred": "struct<m:map<string,int>>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: in a map's struct, PERMISSIVE",
+   "file": "eyJtIjp7ImEiOnsieCI6MSwieCI6ImEifX19Cg==",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "m map<string,struct<x: int>>, _corrupt_record string",
+   "inferred": "struct<m:map<string,struct<x:int>>,_corrupt_record:string>",
+   "rows": [
+    [
+     {
+      "a": {
+       "x": 1
+      }
+     },
+     "{\"m\":{\"a\":{\"x\":1,\"x\":\"a\"}}}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: in a map's struct, FAILFAST",
+   "file": "eyJtIjp7ImEiOnsieCI6MSwieCI6ImEifX19Cg==",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "m map<string,struct<x: int>>",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION",
+    "CANNOT_PARSE_JSON_FIELD"
+   ]
+  },
+  {
+   "name": "repeated member: in a map's struct, DROPMALFORMED",
+   "file": "eyJtIjp7ImEiOnsieCI6MSwieCI6ImEifX19Cg==",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "m map<string,struct<x: int>>",
+   "inferred": "struct<m:map<string,struct<x:int>>>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: in a top-level array, last fails, PERMISSIVE",
+   "file": "W3sieCI6MSwieCI6WzFdfSx7IngiOjJ9XQo=",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "x int, _corrupt_record string",
+   "inferred": "struct<x:int,_corrupt_record:string>",
+   "rows": [
+    [
+     1,
+     "[{\"x\":1,\"x\":[1]},{\"x\":2}]"
+    ],
+    [
+     2,
+     "[{\"x\":1,\"x\":[1]},{\"x\":2}]"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: in a top-level array, last fails, FAILFAST",
+   "file": "W3sieCI6MSwieCI6WzFdfSx7IngiOjJ9XQo=",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "x int",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION"
+   ]
+  },
+  {
+   "name": "repeated member: in a top-level array, last fails, DROPMALFORMED",
+   "file": "W3sieCI6MSwieCI6WzFdfSx7IngiOjJ9XQo=",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "x int",
+   "inferred": "struct<x:int>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: in a top-level array, first fails, PERMISSIVE",
+   "file": "W3sieCI6WzFdLCJ4IjoxfSx7IngiOjJ9XQo=",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "x int, _corrupt_record string",
+   "inferred": "struct<x:int,_corrupt_record:string>",
+   "rows": [
+    [
+     1,
+     "[{\"x\":[1],\"x\":1},{\"x\":2}]"
+    ],
+    [
+     2,
+     "[{\"x\":[1],\"x\":1},{\"x\":2}]"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: in a top-level array, first fails, FAILFAST",
+   "file": "W3sieCI6WzFdLCJ4IjoxfSx7IngiOjJ9XQo=",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "x int",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION"
+   ]
+  },
+  {
+   "name": "repeated member: in a top-level array, first fails, DROPMALFORMED",
+   "file": "W3sieCI6WzFdLCJ4IjoxfSx7IngiOjJ9XQo=",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "x int",
+   "inferred": "struct<x:int>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: cut string last, PERMISSIVE",
+   "file": "eyJ0IjoiYSIsInQiOiJcdTEyIiwieCI6MX0K",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "t string, x int, _corrupt_record string",
+   "inferred": "struct<t:string,x:int,_corrupt_record:string>",
+   "rows": [
+    [
+     "a",
+     1,
+     "{\"t\":\"a\",\"t\":\"\\u12\",\"x\":1}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: cut string last, FAILFAST",
+   "file": "eyJ0IjoiYSIsInQiOiJcdTEyIiwieCI6MX0K",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "t string, x int",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION"
+   ]
+  },
+  {
+   "name": "repeated member: cut string last, DROPMALFORMED",
+   "file": "eyJ0IjoiYSIsInQiOiJcdTEyIiwieCI6MX0K",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "t string, x int",
+   "inferred": "struct<t:string,x:int>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: cut string first, PERMISSIVE",
+   "file": "eyJ0IjoiXHUxMiIsInQiOiJhIiwieCI6MX0K",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "t string, x int, _corrupt_record string",
+   "inferred": "struct<t:string,x:int,_corrupt_record:string>",
+   "rows": [
+    [
+     "a",
+     1,
+     "{\"t\":\"\\u12\",\"t\":\"a\",\"x\":1}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: cut string first, FAILFAST",
+   "file": "eyJ0IjoiXHUxMiIsInQiOiJhIiwieCI6MX0K",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "t string, x int",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION"
+   ]
+  },
+  {
+   "name": "repeated member: cut string first, DROPMALFORMED",
+   "file": "eyJ0IjoiXHUxMiIsInQiOiJhIiwieCI6MX0K",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "t string, x int",
+   "inferred": "struct<t:string,x:int>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: not a float, then a list, PERMISSIVE",
+   "file": "eyJmIjoiYWJjIiwiZiI6WzFdfQo=",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "f double, _corrupt_record string",
+   "inferred": "struct<f:double,_corrupt_record:string>",
+   "rows": [
+    [
+     null,
+     "{\"f\":\"abc\",\"f\":[1]}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: not a float, then a list, FAILFAST",
+   "file": "eyJmIjoiYWJjIiwiZiI6WzFdfQo=",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "f double",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.CANNOT_PARSE_STRING_AS_DATATYPE"
+   ]
+  },
+  {
+   "name": "repeated member: not a float, then a list, DROPMALFORMED",
+   "file": "eyJmIjoiYWJjIiwiZiI6WzFdfQo=",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "f double",
+   "inferred": "struct<f:double>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: a list, then not a float, PERMISSIVE",
+   "file": "eyJmIjpbMV0sImYiOiJhYmMifQo=",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "f double, _corrupt_record string",
+   "inferred": "struct<f:double,_corrupt_record:string>",
+   "rows": [
+    [
+     null,
+     "{\"f\":[1],\"f\":\"abc\"}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: a list, then not a float, FAILFAST",
+   "file": "eyJmIjpbMV0sImYiOiJhYmMifQo=",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "f double",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION",
+    "CANNOT_PARSE_JSON_FIELD"
+   ]
+  },
+  {
+   "name": "repeated member: a list, then not a float, DROPMALFORMED",
+   "file": "eyJmIjpbMV0sImYiOiJhYmMifQo=",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "f double",
+   "inferred": "struct<f:double>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: two columns, not a float first, PERMISSIVE",
+   "file": "eyJnIjoiYWJjIiwiZiI6WzFdfQo=",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "f double, g double, _corrupt_record string",
+   "inferred": "struct<f:double,g:double,_corrupt_record:string>",
+   "rows": [
+    [
+     null,
+     null,
+     "{\"g\":\"abc\",\"f\":[1]}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: two columns, not a float first, FAILFAST",
+   "file": "eyJnIjoiYWJjIiwiZiI6WzFdfQo=",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "f double, g double",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.CANNOT_PARSE_STRING_AS_DATATYPE"
+   ]
+  },
+  {
+   "name": "repeated member: two columns, not a float first, DROPMALFORMED",
+   "file": "eyJnIjoiYWJjIiwiZiI6WzFdfQo=",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "f double, g double",
+   "inferred": "struct<f:double,g:double>",
+   "rows": []
+  },
+  {
+   "name": "repeated member: two columns, a list first, PERMISSIVE",
+   "file": "eyJnIjpbMV0sImYiOiJhYmMifQo=",
+   "options": {
+    "mode": "PERMISSIVE"
+   },
+   "schema": "f double, g double, _corrupt_record string",
+   "inferred": "struct<f:double,g:double,_corrupt_record:string>",
+   "rows": [
+    [
+     null,
+     null,
+     "{\"g\":[1],\"f\":\"abc\"}"
+    ]
+   ]
+  },
+  {
+   "name": "repeated member: two columns, a list first, FAILFAST",
+   "file": "eyJnIjpbMV0sImYiOiJhYmMifQo=",
+   "options": {
+    "mode": "FAILFAST"
+   },
+   "schema": "f double, g double",
+   "error": [
+    "FAILED_READ_FILE.NO_HINT",
+    "MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION",
+    "CANNOT_PARSE_JSON_FIELD"
+   ]
+  },
+  {
+   "name": "repeated member: two columns, a list first, DROPMALFORMED",
+   "file": "eyJnIjpbMV0sImYiOiJhYmMifQo=",
+   "options": {
+    "mode": "DROPMALFORMED"
+   },
+   "schema": "f double, g double",
+   "inferred": "struct<f:double,g:double>",
+   "rows": []
   }
  ],
  "selects": [

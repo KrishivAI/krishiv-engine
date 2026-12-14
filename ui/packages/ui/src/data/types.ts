@@ -130,6 +130,32 @@ export interface Session {
   endable?: boolean | null;
 }
 
+/** One row of `system.streams`; times are microseconds since the epoch, a metric not measured yet is absent or null. */
+export interface Stream {
+  stream_id: string;
+  name?: string | null;
+  principal: string;
+  /** `starting`, `running`, `stopped` or `failed`. */
+  state: string;
+  started_at: number;
+  last_progress_at?: number | null;
+  /** `at_least_once` or `exactly_once`. */
+  delivery_guarantee: string;
+  source_lag?: number | null;
+  watermark_lag_ms?: number | null;
+  input_rows_per_sec?: number | null;
+  epoch_latency_ms?: number | null;
+  last_checkpoint_at?: number | null;
+  checkpoint_duration_ms?: number | null;
+  checkpoint_size_bytes?: number | null;
+  checkpoint_alignment_ms?: number | null;
+  /** The share of time the slowest operator was blocked on its output, 0 to 1. */
+  backpressure_ratio?: number | null;
+  state_size_bytes?: number | null;
+  late_rows_dropped: number;
+  error?: string | null;
+}
+
 /** One row of `system.resource_groups`; a group's counters include its subgroups'. */
 export interface ResourceGroup {
   group_id: string;

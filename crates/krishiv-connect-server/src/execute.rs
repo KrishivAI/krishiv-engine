@@ -46,7 +46,7 @@
 
 pub mod arrow;
 mod cache_command;
-mod catalog_call;
+pub(crate) mod catalog_call;
 #[cfg(test)]
 pub(crate) mod hooks;
 pub mod observed;
@@ -481,7 +481,13 @@ pub async fn execute_plan(
                 let df = requested.frame(session, query_options).await?;
                 return Ok(Prepared::Text(
                     shown.html,
-                    show_string::render(&df, &shown, limits.max_batch_size).await?,
+                    show_string::render(
+                        &df,
+                        &shown,
+                        limits.max_batch_size,
+                        session.spark_profile(),
+                    )
+                    .await?,
                 ));
             }
             // A root `spark.sql` relation: Spark runs a command in it once, as `session.sql`
@@ -1270,7 +1276,11 @@ async fn build_local_relation(
                         > + Send
                         + '_,
                 >,
-            > = Box::pin(catalog_call::run(entry.session(), call));
+            > = Box::pin(catalog_call::run(
+                entry.session(),
+                entry.created_tables(),
+                call,
+            ));
             return run.await;
         }
         LocalRequest::PivotValues { .. } | LocalRequest::Statistics { .. } => {

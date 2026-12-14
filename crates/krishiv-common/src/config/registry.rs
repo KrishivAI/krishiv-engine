@@ -223,6 +223,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SYSTEM_QUERY_TEXT_MAX_BYTES,
     &SYSTEM_QUERY_TEXT_LITERALS,
     &QUERY_MAX_EXECUTION_TIME,
+    &QUERY_MAX_SCAN_BYTES,
     &QUERY_MAX_QUEUED_TIME,
     &CACHE_MAX_BYTES,
     &CACHE_DEFAULT_STORAGE_LEVEL,
@@ -439,12 +440,13 @@ pub static AUTO_BROADCAST_JOIN_THRESHOLD: ConfigEntry = ConfigEntry {
     spark_alias: Some("spark.sql.autoBroadcastJoinThreshold"),
 };
 
-/// Target partition size, replacing a fixed shuffle partition count.
+/// Target partition size, to replace a fixed shuffle partition count; read by nothing yet.
 pub static TARGET_PARTITION_BYTES: ConfigEntry = ConfigEntry {
     key: "krishiv.exec.targetPartitionBytes",
     value_type: ValueType::Size,
     default: Some(ConfigValue::Size(128 * MIB)),
-    doc: "Target size of a partition for scans and exchanges.",
+    doc: "Target size of an exchange partition. Nothing reads it yet: the value is accepted \
+          and has no effect. File scans are split by `spark.sql.files.maxPartitionBytes`.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
     version_added: "0.1.0",
@@ -576,8 +578,8 @@ pub static SHUFFLE_PARTITIONS_HINT: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.shuffle.partitionsHint",
     value_type: ValueType::Int32 { min: 1 },
     default: None,
-    doc: "Shuffle partition count requested by the user. Treated as a hint: partitioning \
-          is driven by `krishiv.exec.targetPartitionBytes`.",
+    doc: "Shuffle partition count requested by the user. Nothing reads it yet: the value is \
+          accepted and has no effect.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.1.0",
@@ -903,9 +905,29 @@ pub static QUERY_MAX_EXECUTION_TIME: ConfigEntry = ConfigEntry {
     doc: "The longest a query may run from the start of its execution: past it the query is \
           cancelled and fails with `KRISHIV_QUERY_TIMEOUT`. The limit is read when the query \
           starts. For a SQL script, the whole script is the query: the limit counts from its start. \
-          When unset, queries run without a time limit.",
+          When unset or `0`, queries run without a time limit (a statement's own deadline, \
+          when it has one, still applies).",
     scope: Scope::Session,
     version_added: "0.2.0",
+    spark_alias: None,
+    settable_by: SettableBy::User,
+};
+
+/// The most bytes a query may read from storage before it is cancelled (AGN2).
+pub static QUERY_MAX_SCAN_BYTES: ConfigEntry = ConfigEntry {
+    key: "krishiv.query.maxScanBytes",
+    value_type: ValueType::Size,
+    default: Some(ConfigValue::Size(0)),
+    doc: "The most bytes a query may read from storage (files and object stores, and the rows a \
+          Python data source returns, counted by their Arrow size; not cached results, in-memory \
+          tables or the metadata read while planning): past it the query is cancelled and fails \
+          with `KRISHIV_QUERY_SCAN_LIMIT`. The limit is read when the query starts and holds for \
+          that one execution: one DataFrame collected twice at once is two queries with a limit \
+          each, and each statement of a SQL script has its own (unlike \
+          `krishiv.query.maxExecutionTime`, which times the whole script). Reads on this process \
+          count as they happen; a remote task's reads count when the task ends. `0` is no limit.",
+    scope: Scope::Session,
+    version_added: "0.4.0",
     spark_alias: None,
     settable_by: SettableBy::User,
 };
@@ -1700,13 +1722,19 @@ pub static BINARY_OUTPUT_STYLE: ConfigEntry = ConfigEntry {
 pub static LEGACY_TIME_PARSER_POLICY: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.legacy.timeParserPolicy",
     value_type: ValueType::Enum(&["EXCEPTION", "LEGACY", "CORRECTED"]),
-    default: Some(ConfigValue::String(Cow::Borrowed("EXCEPTION"))),
+    default: Some(ConfigValue::String(Cow::Borrowed("CORRECTED"))),
     doc: "How the datetime pattern functions (`date_format`, `to_date`, `to_timestamp`, \
           `unix_timestamp`, `from_unixtime`) and the JSON, CSV and XML functions read and print \
           patterns. `LEGACY` is the pre-3.0 behaviour: `SimpleDateFormat` for the datetime \
           functions, and a lenient commons-lang `FastDateFormat` for the `DATE` and `TIMESTAMP` \
           fields of the JSON, CSV and XML functions; `CORRECTED` and `EXCEPTION` use the \
-          `DateTimeFormatter` patterns.",
+          `DateTimeFormatter` patterns. Under `EXCEPTION` (the Spark 3.5 profile's default) JSON \
+          and CSV file reads and `from_json`, `from_csv` and `from_xml` fail with \
+          `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER` on a `DATE`, \
+          `TIMESTAMP` or (with `timestampNTZFormat` named) `TIMESTAMP_NTZ` text that the \
+          `DateTimeFormatter` pattern and the parsing fallback refuse and the legacy \
+          `FastDateFormat` one reads; a JSON map value is NULL instead and its record malformed. \
+          Nanosecond timestamps (`TIMESTAMP_LTZ(p)`, `TIMESTAMP_NTZ(p)`) are checked the same way.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.1.0",

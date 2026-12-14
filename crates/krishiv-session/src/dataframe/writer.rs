@@ -241,7 +241,7 @@ impl DataFrameWriter {
                     let _lease = fill.into_lease();
                     // `coalesce(1)` / `repartition(1)`: one task writes, so one file.
                     let physical = if a.analyzed.single_partition {
-                        physical.gathered()
+                        physical.map(krishiv_exec::planner::PhysicalPlan::gathered)
                     } else {
                         physical
                     };
@@ -533,11 +533,11 @@ impl DataFrameWriter {
 /// `CREATE TABLE ... AS SELECT` (`Session::exec_write_v2`),
 /// so `writeTo("t").create()` and `CREATE TABLE t AS SELECT ...` run one
 /// code path. The table's schema is the DataFrame's; a failed write leaves
-/// no table and no files behind. `append` is `INSERT INTO` by position;
-/// `replace` and `create_or_replace` fail as `REPLACE TABLE AS SELECT` does
-/// on file-source tables; `overwrite` and `overwrite_partitions` fail with
-/// `KRISHIV_UNSUPPORTED_FEATURE` naming `INSERT OVERWRITE`; `partitioned_by`
-/// and `cluster_by` fail at the write with `KRISHIV_UNSUPPORTED_FEATURE`.
+/// no table and no files behind. `append` is `INSERT INTO .. BY NAME`;
+/// `replace` and `create_or_replace` need `using("delta")` and replace a
+/// Delta table in place; `overwrite` and `overwrite_partitions` fail with
+/// `KRISHIV_UNSUPPORTED_FEATURE` naming `INSERT OVERWRITE`; `cluster_by`
+/// fails the same way at the write, except for `append`, which ignores it.
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct DataFrameWriterV2 {
@@ -699,15 +699,13 @@ impl DataFrameWriterV2 {
     /// # Errors
     /// Analysis and planning errors; `TABLE_OR_VIEW_ALREADY_EXISTS`;
     /// `SCHEMA_NOT_FOUND`; `DATA_SOURCE_NOT_FOUND`; write failures;
-    /// `KRISHIV_UNSUPPORTED_FEATURE` when partitioning or clustering was
-    /// requested.
+    /// `KRISHIV_UNSUPPORTED_FEATURE` when clustering was requested.
     pub async fn create(self) -> Result<(), KrishivError> {
         self.run(crate::table_commands::V2Mode::Create).await
     }
 
-    /// Replaces the table. File-source tables cannot be replaced, so this
-    /// fails as `REPLACE TABLE AS SELECT` does, with
-    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION`.
+    /// Replaces a Delta table in place, as `REPLACE TABLE ... USING delta AS
+    /// SELECT` does. Other providers' tables cannot be replaced:
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
@@ -719,21 +717,24 @@ impl DataFrameWriterV2 {
     /// ```
     ///
     /// # Errors
-    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION`.
+    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` without `using("delta")`;
+    /// `TABLE_OR_VIEW_NOT_FOUND`; `DELTA_NOT_A_DELTA_TABLE` over another
+    /// provider's table; `DELTA_CANNOT_WRITE_INTO_VIEW`; analysis,
+    /// planning and write errors.
     pub async fn replace(self) -> Result<(), KrishivError> {
         self.run(crate::table_commands::V2Mode::Replace).await
     }
 
-    /// Creates the table or replaces it: fails like [`Self::replace`].
+    /// Creates the Delta table, or replaces it as [`Self::replace`] does.
     ///
     /// # Errors
-    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION`.
+    /// Those of [`Self::replace`], but a missing table is created.
     pub async fn create_or_replace(self) -> Result<(), KrishivError> {
         self.run(crate::table_commands::V2Mode::CreateOrReplace)
             .await
     }
 
-    /// Appends the rows to the existing table (`INSERT INTO`, by position).
+    /// Appends the rows to the existing table (`INSERT INTO .. BY NAME`).
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;

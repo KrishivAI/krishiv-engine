@@ -20,7 +20,7 @@ Each engine runs in a fresh process (``remote_filter_child``), optionally inside
 memory), ``timeout`` or ``failed``, and a kill is a recorded result, never a crash of the harness. Each scope
 (uncapped, then each ``--memory-limit``) runs one validation pass and ``reps`` timed repetitions with the engine
 order rotated per repetition (ABBA-style), and the result JSON holds per-engine medians, a bootstrap CI of
-each engine's wall time against DuckDB's, peak RSS and pass/fail.
+each engine's wall time against DuckDB's, the CPU time of the timed span and its ratio, peak RSS and pass/fail.
 
 Timing hooks: the workload reports a single timed span (``query_s``). ``phase_buckets`` maps an optional
 per-operator profile onto ``scan``/``filter``/``write`` buckets for ledger writers; without one the buckets
@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from .paths import data_root, results_dir
+from .resources import MIN_CPU_RATIO_S
 from .sizes import parse_size
 
 SUITE = "remote-filter"
@@ -277,7 +278,7 @@ def phase_buckets(child: dict, profile: dict | None = None) -> dict:
 
 
 def ledger_entry(rec: dict) -> dict:
-    """The per-engine row a gap ledger would store: status, pass/fail, buckets, peak RSS."""
+    """The per-engine row a gap ledger would store: status, pass/fail, buckets, CPU time, peak RSS."""
     phases = rec.get("phases") or {}
     return {
         "engine": rec.get("engine"),
@@ -287,6 +288,7 @@ def ledger_entry(rec: dict) -> dict:
         "filter_s": phases.get("filter_s"),
         "write_s": phases.get("write_s"),
         "total_s": phases.get("total_s"),
+        "cpu_s": rec.get("cpu_s"),
         "peak_rss_bytes": rec.get("peak_rss_bytes"),
     }
 
@@ -370,6 +372,7 @@ def run_one(
                 "version",
                 "setup_s",
                 "query_s",
+                "cpu_s",
                 "rows_out",
                 "sum_tokens",
                 "ids_digest",
@@ -407,12 +410,14 @@ def summarize_runs(runs: list[dict]) -> dict:
     timed = [r for r in runs if r["phase"] == "timed"]
     done = [r for r in timed if r["status"] == "finished"]
     walls = [r["wall_s"] for r in done]
+    cpu = [r["cpu_s"] for r in done if r.get("cpu_s") is not None]
     rss = [r["peak_rss_bytes"] for r in done if r.get("peak_rss_bytes")]
     return {
         "n": len(timed),
         "finished": len(done),
         "killed": sum(r["status"] == "killed" for r in timed),
         "median_wall_s": statistics.median(walls) if walls else None,
+        "median_cpu_s": statistics.median(cpu) if cpu else None,
         "median_peak_rss_bytes": statistics.median(rss) if rss else None,
         "max_peak_rss_bytes": max((r.get("peak_rss_bytes") or 0 for r in timed), default=None),
     }
@@ -430,6 +435,14 @@ def wall_ratio_ci(runs: dict[str, list[dict]], engine: str, base: str = "duckdb"
         return None
     lo, hi = bootstrap_ci(a, b)
     return {"ratio": statistics.median(a) / statistics.median(b), "ci95": [lo, hi], "base": base}
+
+
+def cpu_ratio(runs: dict[str, list[dict]], engine: str, base: str = "duckdb") -> float | None:
+    """Median CPU seconds of ``engine`` over ``base``; None when either is below ``MIN_CPU_RATIO_S`` or unmeasured."""
+    if engine == base:
+        return None
+    a, b = (summarize_runs(runs.get(e, []))["median_cpu_s"] for e in (engine, base))
+    return a / b if a is not None and b is not None and min(a, b) >= MIN_CPU_RATIO_S else None
 
 
 def run_scope(
@@ -490,6 +503,7 @@ def run_scope(
                 "runs": runs[e],
                 "summary": summarize_runs(runs[e]),
                 "wall_vs_duckdb": wall_ratio_ci(runs, e),
+                "cpu_vs_duckdb": cpu_ratio(runs, e),
             }
             for e in names
         },

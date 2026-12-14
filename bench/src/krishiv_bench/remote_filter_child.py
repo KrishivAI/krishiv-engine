@@ -12,9 +12,11 @@ runner's native output directory with the runner's default Parquet codec (the DU
 per-write compression option).
 
 The timed span (``query_s``) covers reading the sources, filtering and writing the result; ``setup_s`` is the
-time from this module's import to the start of the timed span (imports and session start). Reports one line
-``RESULT {json}`` with the row count, the exact sum of ``token_count``, a digest of the sorted ``id`` values,
-the file codecs of what was written and the process's peak resident memory (itself and its children).
+time from this module's import to the start of the timed span (imports and session start); ``cpu_s`` is the
+engine's user + system CPU seconds over the timed span (the runner's processes for Krishiv, this process for the
+others). Reports one line ``RESULT {json}`` with the row count, the exact sum of ``token_count``, a digest of the
+sorted ``id`` values, the file codecs of what was written and the process's peak resident memory (itself
+and its children).
 """
 
 from __future__ import annotations
@@ -26,8 +28,13 @@ import resource
 import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .remote_filter import FILTER_SQL, TABLE
+from .resources import cpu_spent
+
+if TYPE_CHECKING:
+    from .adapters.krishiv import KrishivEngine
 
 T0 = time.perf_counter()
 THREADS = 8  # every engine gets the same worker count
@@ -109,6 +116,12 @@ def peak_rss_bytes() -> int:
     return max(own, kids) * 1024
 
 
+def own_cpu_seconds() -> float:
+    """User + system CPU seconds of this process, every thread included."""
+    usage = resource.getrusage(resource.RUSAGE_SELF)
+    return usage.ru_utime + usage.ru_stime
+
+
 def s3_settings() -> dict[str, str] | None:
     """The throw-away S3 server's endpoint and credentials from the environment, or None for other sources."""
     endpoint = os.environ.get("KRISHIV_BENCH_S3_ENDPOINT")
@@ -142,12 +155,13 @@ def run_duckdb(items: list[str], out: Path) -> dict:
         con.execute("SET s3_use_ssl = false")
     sources_sql = ", ".join(sql_literal(u) for u in items)
     target = sql_literal(str(out / "result.parquet"))
+    cpu0 = own_cpu_seconds()
     t1 = time.perf_counter()
     con.execute(
         f"COPY (SELECT * FROM read_parquet([{sources_sql}]) WHERE {FILTER_SQL})"
         f" TO {target} (FORMAT parquet, COMPRESSION zstd)"
     )
-    return {"version": duckdb.__version__, "t1": t1}
+    return {"version": duckdb.__version__, "t1": t1, "cpu_s": own_cpu_seconds() - cpu0}
 
 
 def run_polars(items: list[str], out: Path) -> dict:
@@ -167,13 +181,25 @@ def run_polars(items: list[str], out: Path) -> dict:
         }
     frame = pl.scan_parquet(items, storage_options=options)
     filt = (pl.col("int_score") >= 4) & (pl.col("token_count") >= 4000) & (pl.col("language_score") >= 0.95)
+    cpu0 = own_cpu_seconds()
     t1 = time.perf_counter()
     frame.filter(filt).sink_parquet(str(out / "result.parquet"), compression="zstd")
-    return {"version": pl.__version__, "t1": t1}
+    return {"version": pl.__version__, "t1": t1, "cpu_s": own_cpu_seconds() - cpu0}
+
+
+def timed_dump(eng: KrishivEngine, out: Path) -> dict:
+    """Run the filter on a set-up Krishiv engine and write its result under ``out``, timed."""
+    from .adapters.base import Query
+
+    cpu0 = eng.cpu_seconds_total()
+    t1 = time.perf_counter()
+    eng.dump(Query("q1", f"SELECT * FROM {TABLE} WHERE {FILTER_SQL}", "remote-filter"), out / "krishiv")
+    cpu_s = cpu_spent(cpu0, eng.cpu_seconds_total())
+    return {"version": eng.version(), "t1": t1, "cpu_s": cpu_s, "engine_memory_limit": eng.memory_limit}
 
 
 def run_krishiv(data: Path, out: Path, scratch: Path, memory_limit: str | None = None) -> dict:
-    from .adapters.base import Dataset, Query
+    from .adapters.base import Dataset
     from .adapters.krishiv import KrishivEngine
 
     if not data.is_dir() or (not (data / f"{TABLE}.parquet").is_file() and not (data / TABLE).is_dir()):
@@ -187,9 +213,7 @@ def run_krishiv(data: Path, out: Path, scratch: Path, memory_limit: str | None =
     eng = KrishivEngine(**kwargs)
     try:
         eng.setup(Dataset("remote-filter", 0, data, [TABLE]))
-        t1 = time.perf_counter()
-        eng.dump(Query("q1", f"SELECT * FROM {TABLE} WHERE {FILTER_SQL}", "remote-filter"), out / "krishiv")
-        return {"version": eng.version(), "t1": t1, "engine_memory_limit": eng.memory_limit}
+        return timed_dump(eng, out)
     finally:
         eng.teardown()
 
@@ -197,7 +221,7 @@ def run_krishiv(data: Path, out: Path, scratch: Path, memory_limit: str | None =
 def run_krishiv_urls(items: list[str], out: Path, scratch: Path, memory_limit: str | None = None) -> dict:
     """Krishiv reading the same URLs the other engines read (``s3://`` through the throw-away server's
     endpoint and keys, ``https://`` as is), registered as the ``--table`` view."""
-    from .adapters.base import Dataset, Query
+    from .adapters.base import Dataset
     from .adapters.krishiv import KrishivEngine
 
     conf: list[tuple[str, str]] = [("krishiv.spill.dir", str(scratch))]
@@ -218,9 +242,7 @@ def run_krishiv_urls(items: list[str], out: Path, scratch: Path, memory_limit: s
     eng = KrishivEngine(**kwargs)
     try:
         eng.setup(Dataset("remote-filter", 0, scratch, [TABLE]))
-        t1 = time.perf_counter()
-        eng.dump(Query("q1", f"SELECT * FROM {TABLE} WHERE {FILTER_SQL}", "remote-filter"), out / "krishiv")
-        return {"version": eng.version(), "t1": t1, "engine_memory_limit": eng.memory_limit}
+        return timed_dump(eng, out)
     finally:
         eng.teardown()
 
@@ -262,6 +284,7 @@ def main(argv: list[str]) -> int:
         "version": info["version"],
         "setup_s": round(info["t1"] - T0, 3),
         "query_s": round(t2 - info["t1"], 3),
+        "cpu_s": None if info["cpu_s"] is None else round(info["cpu_s"], 3),
         "rows_out": rows_out,
         "sum_tokens": sum_tokens,
         "ids_digest": ids_digest,
