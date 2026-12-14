@@ -64,6 +64,24 @@ pub(crate) fn reads_change_feed(
     Ok(on)
 }
 
+/// Refuses a change-feed range option whose value is a secret, by name (it would read as absent).
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE`.
+fn refuse_secret_range(
+    options: &std::collections::BTreeMap<String, krishiv_common::secret::OptionValue>,
+) -> Result<(), KrishivError> {
+    for (k, v) in options {
+        let key = k.to_ascii_lowercase();
+        if (key.starts_with("starting") || key.starts_with("ending")) && v.as_plain().is_none() {
+            return Err(unsupported(&format!(
+                "the Delta read option {k} from a secret"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// What `CREATE TABLE ... USING delta LOCATION` reads of the table at a location.
 #[derive(Debug)]
 pub(crate) struct DeltaShape {
@@ -362,6 +380,11 @@ impl DeltaReads {
         let ReadSource::Files { options, .. } = source else {
             return Err(internal("a Delta read that is not a read of files"));
         };
+        refuse_secret_range(options)?;
+        let has = |k: &str| options.keys().any(|o| o.eq_ignore_ascii_case(k));
+        if name.is_some() {
+            ChangeRange::check_single_bounds(has)?;
+        }
         let zone = self.session_zone()?;
         let today = krishiv_kernels::text::today_in(now_micros(), &zone);
         let range = ChangeRange::from_options(

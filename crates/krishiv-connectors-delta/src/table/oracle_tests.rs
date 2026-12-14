@@ -60,8 +60,13 @@ pub(crate) struct Env {
 impl Env {
     /// The oracle table `name`.
     pub(crate) fn fixture(name: &str) -> Self {
+        Self::fixture_in(&fixtures(), name)
+    }
+
+    /// The oracle table `name` of the fixture set `root` (another delta-spark release's).
+    pub(crate) fn fixture_in(root: &Path, name: &str) -> Self {
         let env = Self::empty();
-        copy_dir(&fixtures().join(name), &env.dir);
+        copy_dir(&root.join(name), &env.dir);
         env
     }
 

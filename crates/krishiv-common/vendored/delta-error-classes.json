@@ -254,6 +254,12 @@
     ],
     "sqlState" : "KD002"
   },
+  "DELTA_MULTIPLE_CDC_BOUNDARY" : {
+    "message" : [
+      "Multiple <startingOrEnding> arguments provided for CDC read. Please provide one of either <startingOrEnding>Timestamp or <startingOrEnding>Version."
+    ],
+    "sqlState" : "42614"
+  },
   "DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE" : {
     "message" : [
       "Cannot perform Merge as multiple source rows matched and attempted to modify the same",
@@ -340,6 +346,12 @@
       "The provided timestamp (<expr>) cannot be converted to a valid timestamp."
     ],
     "sqlState" : "42816"
+  },
+  "DELTA_UNSUPPORTED_EXPRESSION" : {
+    "message" : [
+      "Unsupported expression type(<expType>) for <causedBy>. The supported types are [<supportedTypes>]."
+    ],
+    "sqlState" : "0A000"
   },
   "DELTA_UNSUPPORTED_FEATURES_FOR_READ" : {
     "message" : [

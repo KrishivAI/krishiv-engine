@@ -20,8 +20,8 @@ use serde_json::{Map, Value, json};
 use super::{ChangeBound, ChangeFeed, ChangeRange};
 use crate::table::oracle_tests::{Env, fixtures};
 
-fn golden() -> Value {
-    serde_json::from_slice(&std::fs::read(fixtures().join("cdf/CDF.json")).unwrap()).unwrap()
+fn golden_in(root: &std::path::Path) -> Value {
+    serde_json::from_slice(&std::fs::read(root.join("cdf/CDF.json")).unwrap()).unwrap()
 }
 
 const UTC: ZoneRef = ZoneRef::Fixed(FixedOffset(0));
@@ -189,12 +189,18 @@ fn sorted(rows: &Value) -> Vec<Vec<Value>> {
     out
 }
 
-#[test]
-fn cdf_reads_match_delta_spark() {
-    let golden = golden();
+/// Runs the golden set under `root` (`checked` queries at the connector); the ids in
+/// `differing` must NOT match it: they are the cases where this release of delta-spark answers
+/// unlike the one Krishiv follows (an expected exception per profile, never a silent skip).
+fn run_golden(root: &std::path::Path, checked_count: usize, differing: &[&str], skip_table: &str) {
+    let golden = golden_in(root);
     let mut checked = 0;
+    let mut unmatched = Vec::new();
     for (id, q) in golden["queries"].as_object().unwrap() {
         let table_name = q["table"].as_str().unwrap();
+        if table_name == skip_table {
+            continue;
+        }
         let table = &golden["tables"][table_name];
         let range = match q["kind"].as_str().unwrap() {
             "sql" => {
@@ -215,14 +221,54 @@ fn cdf_reads_match_delta_spark() {
             }
             other => panic!("{id}: kind {other}"),
         };
-        let env = Env::fixture(&format!("cdf/{table_name}"));
+        let env = Env::fixture_in(root, &format!("cdf/{table_name}"));
         let got = range.and_then(|range| read(&env, range));
-        check(id, q, got, &env.dir.display().to_string());
+        let dir = env.dir.display().to_string();
+        let matched =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(id, q, got, &dir)))
+                .is_ok();
+        if differing.contains(&id.as_str()) {
+            assert!(
+                !matched,
+                "{id} now matches: drop it from the differing list"
+            );
+            unmatched.push(id.clone());
+        } else {
+            assert!(matched, "{id} does not match {}", root.display());
+        }
         checked += 1;
     }
-    // Every query but by-path, missing-table, no-args, null-start and projection (the
-    // session's): 18 `table_changes` and 13 `readChangeFeed`.
-    assert_eq!(checked, 31);
+    assert_eq!(unmatched.len(), differing.len(), "differing: {unmatched:?}");
+    assert_eq!(checked, checked_count);
+}
+
+/// Every query but by-path, missing-table, no-args, null-start and projection (the
+/// session's): 18 `table_changes` and 13 `readChangeFeed`.
+#[test]
+fn cdf_reads_match_delta_spark() {
+    run_golden(&fixtures(), 31, &[], "");
+}
+
+/// The Spark 3.5 profile's goldens (delta-spark 3.2.0): the cases below answer differently there
+/// (an error without a class, another class or other parameters) and Krishiv gives the 4.x
+/// answer under every profile (`docs/concepts/known-differences.md`); everything else matches.
+#[test]
+fn cdf_reads_match_delta_spark_3_2_0() {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/delta-3.2.0");
+    run_golden(
+        &root,
+        22,
+        &[
+            "read-latest",
+            "read-start-past-latest",
+            "start-past-latest",
+            "negative-start",
+        ],
+        // delta-spark 3.2.0 spells the in-commit timestamp key `...-preview`, which Krishiv does not
+        // read: the `ict` table's commit times are its files' times there.
+        "ict",
+    );
 }
 
 /// `got` against query `id`'s answer; `dir`, the table's directory, is `<path>` in the answer's

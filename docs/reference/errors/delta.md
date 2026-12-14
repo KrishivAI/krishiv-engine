@@ -333,6 +333,14 @@ Otherwise, to start recording change data, use `ALTER TABLE table_name SET TBLPR
 (<key>=true)`.
 ~~~
 
+## DELTA_MULTIPLE_CDC_BOUNDARY
+
+SQLSTATE `42614`.
+
+~~~text
+Multiple <startingOrEnding> arguments provided for CDC read. Please provide one of either <startingOrEnding>Timestamp or <startingOrEnding>Version.
+~~~
+
 ## DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE
 
 SQLSTATE `21506`.
@@ -444,6 +452,14 @@ SQLSTATE `42816`.
 
 ~~~text
 The provided timestamp (<expr>) cannot be converted to a valid timestamp.
+~~~
+
+## DELTA_UNSUPPORTED_EXPRESSION
+
+SQLSTATE `0A000`.
+
+~~~text
+Unsupported expression type(<expType>) for <causedBy>. The supported types are [<supportedTypes>].
 ~~~
 
 ## DELTA_UNSUPPORTED_FEATURES_FOR_READ

@@ -6,20 +6,23 @@
 //! of the table with the feed options (`Select` on the table; the session catalog gives such a
 //! read the feed's columns, [`FeedReads`]).
 //!
-//! Arguments are literals: an integral one is a version, a string or a typed datetime literal an
-//! instant (read later as delta-spark reads `startingTimestamp`), `NULL` is
-//! `DELTA_CDC_READ_NULL_RANGE_BOUNDARY`. Any other argument (an expression Spark folds) leaves the
-//! call as it is, refused by the analyzer as an unknown table function.
+//! Arguments are literals: an `INT` or `BIGINT` one is a version, a string an instant (read later
+//! as delta-spark reads `startingTimestamp`), a `TIMESTAMP` an instant cut to milliseconds as
+//! delta-spark formats it; `NULL` is `DELTA_CDC_READ_NULL_RANGE_BOUNDARY`, any other literal type
+//! `DELTA_UNSUPPORTED_EXPRESSION`. An argument that is no literal (Spark folds it) is refused by
+//! name.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, PoisonError};
 
 use krishiv_common::error::{
-    DeltaCdcReadNullRangeBoundary, InternalError, KrishivError, KrishivUnsupportedFeature,
+    DeltaCdcReadNullRangeBoundary, DeltaUnsupportedExpression, InternalError, KrishivError,
+    KrishivUnsupportedFeature,
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_connectors_delta::cdf::bounds::{
-    ENDING_TIMESTAMP, ENDING_VERSION, STARTING_TIMESTAMP, STARTING_VERSION,
+    ENDING_TIMESTAMP, ENDING_TIMESTAMP_MILLIS, ENDING_VERSION, STARTING_TIMESTAMP,
+    STARTING_TIMESTAMP_MILLIS, STARTING_VERSION,
 };
 use krishiv_plan::{
     Expr, ExprNode, Literal, LogicalPlan, PlanNode, ReadSource, TABLE_FUNCTION_NAME_SEP,
@@ -66,29 +69,122 @@ fn form_of(name: &str) -> Option<Form> {
 /// One range argument, as an option value.
 enum Bound {
     Version(String),
-    Timestamp(String),
+    /// An instant as text; `truncated` for a `TIMESTAMP` argument, which delta-spark formats as
+    /// `yyyy-MM-dd HH:mm:ss.SSS` before reading it (the microseconds are cut).
+    Timestamp {
+        text: String,
+        truncated: bool,
+    },
 }
 
-/// `e` as a range argument: `Ok(None)` when it is no literal this rewrite reads.
-fn bound(e: &Expr) -> Result<Option<Bound>, KrishivError> {
+/// The Scala `DataType` text delta-spark prints for the type of an argument it refuses.
+fn refused_type(e: &Expr) -> Option<String> {
+    Some(match &e.node {
+        ExprNode::Literal(Literal::Boolean(_)) => "BooleanType".to_owned(),
+        ExprNode::Literal(Literal::Byte(_)) => "ByteType".to_owned(),
+        ExprNode::Literal(Literal::Short(_)) => "ShortType".to_owned(),
+        ExprNode::Literal(Literal::Float(_)) => "FloatType".to_owned(),
+        ExprNode::Literal(Literal::Double(_)) => "DoubleType".to_owned(),
+        ExprNode::Literal(Literal::Decimal { data_type, .. }) => format!(
+            "DecimalType({},{})",
+            data_type.precision(),
+            data_type.scale()
+        ),
+        ExprNode::Literal(Literal::Binary(_)) => "BinaryType".to_owned(),
+        ExprNode::Literal(Literal::Date(_))
+        | ExprNode::TypedLiteral {
+            kind: TypedLiteralKind::Date,
+            ..
+        } => "DateType".to_owned(),
+        ExprNode::Literal(Literal::TimestampNtz(_))
+        | ExprNode::TypedLiteral {
+            kind: TypedLiteralKind::TimestampNtz,
+            ..
+        } => "TimestampNTZType".to_owned(),
+        ExprNode::Literal(Literal::Integer(_)) => "IntegerType".to_owned(),
+        ExprNode::Literal(Literal::Long(_)) => "LongType".to_owned(),
+        _ => return None,
+    })
+}
+
+fn unsupported_expression(expr_type: String, caused_by: &str, supported: &str) -> KrishivError {
+    DeltaUnsupportedExpression {
+        exp_type: expr_type,
+        caused_by: caused_by.to_owned(),
+        supported_types: supported.to_owned(),
+    }
+    .into()
+}
+
+/// `micros` since the epoch as `yyyy-MM-dd HH:mm:ss.ffffffZ` (UTC), for Spark's string cast.
+fn utc_text(micros: i64) -> String {
+    let secs = micros.div_euclid(1_000_000);
+    let frac = micros.rem_euclid(1_000_000);
+    let days = secs.div_euclid(86_400);
+    let tod = secs.rem_euclid(86_400);
+    // Civil date from days since 1970-01-01 (Hinnant).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}.{frac:06}Z",
+        tod / 3600,
+        tod % 3600 / 60,
+        tod % 60
+    )
+}
+
+/// `e` as the range argument `position` (`starting` / `ending`) is.
+///
+/// # Errors
+/// `DELTA_CDC_READ_NULL_RANGE_BOUNDARY` for `NULL`, `DELTA_UNSUPPORTED_EXPRESSION` for a type
+/// delta-spark refuses, `KRISHIV_UNSUPPORTED_FEATURE` for an argument that is no literal
+/// (Spark folds those; not read here).
+fn bound(e: &Expr, position: &str) -> Result<Bound, KrishivError> {
+    let caused_by = format!("{position} option");
     Ok(match &e.node {
         ExprNode::Literal(Literal::Null(_)) => {
             return Err(DeltaCdcReadNullRangeBoundary {}.into());
         }
-        ExprNode::Literal(Literal::Byte(v)) => Some(Bound::Version(v.to_string())),
-        ExprNode::Literal(Literal::Short(v)) => Some(Bound::Version(v.to_string())),
-        ExprNode::Literal(Literal::Integer(v)) => Some(Bound::Version(v.to_string())),
-        ExprNode::Literal(Literal::Long(v)) => Some(Bound::Version(v.to_string())),
-        ExprNode::Literal(Literal::String(s)) => Some(Bound::Timestamp(s.clone())),
+        ExprNode::Literal(Literal::Integer(v)) => Bound::Version(v.to_string()),
+        ExprNode::Literal(Literal::Long(v)) => Bound::Version(v.to_string()),
+        ExprNode::Literal(Literal::String(s)) => Bound::Timestamp {
+            text: s.clone(),
+            truncated: false,
+        },
+        ExprNode::Literal(Literal::Timestamp(micros)) => Bound::Timestamp {
+            text: utc_text(*micros),
+            truncated: true,
+        },
         ExprNode::TypedLiteral {
-            kind:
-                TypedLiteralKind::Timestamp
-                | TypedLiteralKind::TimestampNtz
-                | TypedLiteralKind::TimestampLtz
-                | TypedLiteralKind::Date,
+            kind: TypedLiteralKind::Timestamp | TypedLiteralKind::TimestampLtz,
             value,
-        } => Some(Bound::Timestamp(value.clone())),
-        _ => None,
+        } => Bound::Timestamp {
+            text: value.clone(),
+            truncated: true,
+        },
+        _ => {
+            return Err(match refused_type(e) {
+                Some(t) => unsupported_expression(
+                    t,
+                    &caused_by,
+                    "IntegerType,LongType,StringType,TimestampType",
+                ),
+                None => KrishivUnsupportedFeature {
+                    feature: format!(
+                        "a table_changes {position} argument that is not a literal of a type \
+                         the function reads"
+                    ),
+                }
+                .into(),
+            });
+        }
     })
 }
 
@@ -113,21 +209,47 @@ fn rewrite(
             }
             .into());
         }
-        _ => return Ok(None),
+        other => {
+            let what = match form {
+                Form::Name => "table name",
+                Form::Path => "table path",
+            };
+            let supported = "StringType literal";
+            let e = &args[0];
+            return Err(match refused_type(e) {
+                Some(t) => unsupported_expression(t, what, supported),
+                None => {
+                    let _ = other;
+                    KrishivUnsupportedFeature {
+                        feature: format!("a table_changes {what} that is not a string literal"),
+                    }
+                    .into()
+                }
+            });
+        }
     };
     let mut options = BTreeMap::new();
     options.insert(
         READ_CHANGE_FEED.to_owned(),
         OptionValue::from_user(READ_CHANGE_FEED, "true"),
     );
-    for (arg, (version, timestamp)) in args[1..].iter().zip([
-        (STARTING_VERSION, STARTING_TIMESTAMP),
-        (ENDING_VERSION, ENDING_TIMESTAMP),
+    for (arg, (version, timestamp, position)) in args[1..].iter().zip([
+        (STARTING_VERSION, STARTING_TIMESTAMP, "starting"),
+        (ENDING_VERSION, ENDING_TIMESTAMP, "ending"),
     ]) {
-        let (key, value) = match bound(arg)? {
-            Some(Bound::Version(v)) => (version, v),
-            Some(Bound::Timestamp(t)) => (timestamp, t),
-            None => return Ok(None),
+        let (key, value) = match bound(arg, position)? {
+            Bound::Version(v) => (version, v),
+            Bound::Timestamp { text, truncated } => {
+                if truncated {
+                    let marker = if position == "starting" {
+                        STARTING_TIMESTAMP_MILLIS
+                    } else {
+                        ENDING_TIMESTAMP_MILLIS
+                    };
+                    options.insert(marker.to_owned(), OptionValue::from_user(marker, "true"));
+                }
+                (timestamp, text)
+            }
         };
         options.insert(key.to_owned(), OptionValue::from_user(key, value));
     }
@@ -196,28 +318,47 @@ fn mentions_calls(plan: &Arc<LogicalPlan>) -> bool {
     found
 }
 
-/// The catalog tables a query reads as change feeds, by table name in lower case, with the
-/// read's options: [`crate::catalog::QueryCatalog`] gives such a table the feed's columns.
+/// The key of a table name read: its last two parts in lower case (`ns.table`), or the one part
+/// of a bare name. Two names with the same last part but only one of them bare may be one table
+/// (the bare one resolves in the current namespace), so such a pair is refused when a feed is
+/// involved.
+fn feed_name(parts: &[String]) -> Option<(String, bool, String)> {
+    let last = parts.last()?.to_lowercase();
+    match parts.len() {
+        0 => None,
+        1 => Some((last.clone(), true, last)),
+        n => Some((
+            format!("{}.{last}", parts[n - 2].to_lowercase()),
+            false,
+            last,
+        )),
+    }
+}
+
+/// The catalog tables a query reads as change feeds, by table name in lower case (qualified by
+/// its namespace when the query wrote one), with the read's options:
+/// [`crate::catalog::QueryCatalog`] gives such a table the feed's columns.
 #[derive(Debug, Default)]
 pub(crate) struct FeedReads(std::sync::Mutex<HashMap<String, BTreeMap<String, OptionValue>>>);
 
 impl FeedReads {
-    /// Records the change-feed table reads of `plan` (after view expansion). A table name read
-    /// both as a feed and as a table, or as two different feeds, in one query is refused by
-    /// name: the catalog binds one set of columns per table.
+    /// Records the change-feed table reads of `plan` (after view expansion). A table read both
+    /// as a feed and as a table, or as two different feeds, in one query is refused by name:
+    /// the catalog binds one set of columns per table.
     ///
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE` for those queries; a `readChangeFeed` value that is not a
     /// boolean.
     pub(crate) fn record(&self, plan: &Arc<LogicalPlan>) -> Result<(), KrishivError> {
         let mut feeds: HashMap<String, BTreeMap<String, OptionValue>> = HashMap::new();
-        let mut plain: Vec<String> = Vec::new();
+        // (key, bare, last part) of every table read that is no feed.
+        let mut plain: Vec<(String, bool, String)> = Vec::new();
+        let mut lasts: HashMap<String, (bool, String)> = HashMap::new();
         let mut failure = None;
         let _ = Arc::clone(plan).transform_down(&mut |p: Arc<LogicalPlan>| {
             if let PlanNode::Read(ReadSource::Table { name, options }) = &p.node
-                && let Some(last) = name.last()
+                && let Some((key, bare, last)) = feed_name(name)
             {
-                let key = last.to_lowercase();
                 match reads_change_feed(options) {
                     Ok(true) => {
                         if let Some(old) = feeds.insert(key.clone(), options.clone())
@@ -225,8 +366,9 @@ impl FeedReads {
                         {
                             failure.get_or_insert_with(|| twice(&key));
                         }
+                        lasts.insert(key, (bare, last));
                     }
-                    Ok(false) => plain.push(key),
+                    Ok(false) => plain.push((key, bare, last)),
                     Err(e) => {
                         failure.get_or_insert(e);
                     }
@@ -237,19 +379,38 @@ impl FeedReads {
         if let Some(e) = failure {
             return Err(e);
         }
-        if let Some(key) = plain.iter().find(|k| feeds.contains_key(*k)) {
-            return Err(twice(key));
+        // The same name, or the same last part when either is bare, may be one table.
+        let same = |a: &(String, bool, String), b: &(String, bool, String)| {
+            a.0 == b.0 || (a.2 == b.2 && (a.1 || b.1))
+        };
+        let feed_names: Vec<(String, bool, String)> = lasts
+            .iter()
+            .map(|(k, (bare, last))| (k.clone(), *bare, last.clone()))
+            .collect();
+        for f in &feed_names {
+            if let Some(p) = plain.iter().find(|p| same(f, p)) {
+                return Err(twice(&p.0));
+            }
+            if let Some(o) = feed_names.iter().find(|o| o.0 != f.0 && same(f, o)) {
+                return Err(twice(&o.0));
+            }
         }
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = feeds;
         Ok(())
     }
 
-    /// The feed options the query reads the table `name` with, if it reads it as a feed.
-    pub(crate) fn options(&self, name: &str) -> Option<BTreeMap<String, OptionValue>> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&name.to_lowercase())
+    /// The feed options the query reads the table `namespace`.`name` with, if it reads it as a
+    /// feed (written qualified, or bare).
+    pub(crate) fn options(
+        &self,
+        namespace: Option<&str>,
+        name: &str,
+    ) -> Option<BTreeMap<String, OptionValue>> {
+        let feeds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let name = name.to_lowercase();
+        namespace
+            .and_then(|ns| feeds.get(&format!("{}.{name}", ns.to_lowercase())))
+            .or_else(|| feeds.get(&name))
             .cloned()
     }
 }

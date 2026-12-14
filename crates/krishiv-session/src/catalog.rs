@@ -1017,7 +1017,10 @@ impl QueryCatalog {
     /// the table's columns, then `_change_type`, `_commit_version`, `_commit_timestamp`.
     #[cfg(feature = "delta")]
     async fn feed_meta(&self, mut meta: TableMeta) -> Result<TableMeta, KrishivError> {
-        let Some(options) = self.delta.feed_reads.options(&meta.ident.name) else {
+        let Some(options) = self.delta.feed_reads.options(
+            meta.ident.namespace.first().map(String::as_str),
+            &meta.ident.name,
+        ) else {
             return Ok(meta);
         };
         let key = format!(
@@ -1230,7 +1233,7 @@ impl Catalog for QueryCatalog {
                 return Ok(meta);
             };
             #[cfg(feature = "delta")]
-            if self.delta.feed_reads.options(&id.name).is_some() {
+            if self.delta.feed_reads.options(None, &id.name).is_some() {
                 return Err(unsupported(
                     "a change data feed read of a temporary table or view",
                 ));

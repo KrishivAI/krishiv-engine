@@ -20,7 +20,7 @@ df.write.format("delta").mode("append").save("s3://bucket/trips")
 | `INSERT`, CTAS, `df.write.format("delta").save`, `saveAsTable`, `insertInto`, `writeTo` | yes |
 | `DELETE`, `UPDATE`, `MERGE INTO` | yes, copy-on-write; see [Delta DML](../guides/delta-dml.md) |
 | Deletion vectors | read; not written (rows are rewritten) |
-| Change data feed | not yet |
+| Change data feed | read: `readChangeFeed` (`readChangeData`) with `startingVersion`/`startingTimestamp`/`endingVersion`/`endingTimestamp`, and `table_changes(name, start[, end])` / `table_changes_by_path(path, start[, end])`; see [Known differences](../concepts/known-differences.md#delta-change-data-feed-reads); not written by Krishiv's own DML |
 | Time travel (`versionAsOf`, `timestampAsOf`) | refused with `KRISHIV_UNSUPPORTED_FEATURE`, never ignored |
 | A schema on a read (`.schema(...)`) | refused; the columns come from the log |
 | Streaming read or write | no |

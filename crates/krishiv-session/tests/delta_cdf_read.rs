@@ -406,3 +406,57 @@ fn delta_cdf_catalog_table_reads() {
     .unwrap_err();
     assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
 }
+
+/// A session with the oracle table `basic` registered as `t`.
+fn session_with_table(t: &Table) -> Session {
+    let s = session();
+    block_on(async {
+        s.sql(&format!(
+            "CREATE TABLE t USING delta LOCATION '{}'",
+            t.path()
+        ))
+        .await?
+        .collect()
+        .await
+    })
+    .unwrap();
+    s
+}
+
+fn sql_error(s: &Session, text: &str) -> KrishivError {
+    block_on(async { s.sql(text).await?.collect().await }).unwrap_err()
+}
+
+/// delta-spark refuses both starting keys (or both ending keys) on a table read; a read by
+/// path lets the version win.
+#[test]
+fn delta_cdf_both_range_keys_on_a_table_read() {
+    let t = Table::copy("basic");
+    let s = session_with_table(&t);
+    for options in [
+        "'startingVersion' = '0', 'startingTimestamp' = '2020-01-01'",
+        "'startingVersion' = '0', 'endingVersion' = '1', 'endingTimestamp' = '2030-01-01'",
+    ] {
+        let e = sql_error(
+            &s,
+            &format!("SELECT * FROM t WITH ('readChangeFeed' = 'true', {options})"),
+        );
+        assert_eq!(e.error_class().name(), "DELTA_MULTIPLE_CDC_BOUNDARY", "{e}");
+    }
+}
+
+/// A `table_changes` bound of a type delta-spark does not take (`BOOLEAN`) is
+/// `DELTA_UNSUPPORTED_EXPRESSION`; a non-literal bound is refused by name.
+#[test]
+fn delta_cdf_refused_bound_types() {
+    let t = Table::copy("basic");
+    let s = session_with_table(&t);
+    let e = sql_error(&s, "SELECT * FROM table_changes('t', true)");
+    assert_eq!(
+        e.error_class().name(),
+        "DELTA_UNSUPPORTED_EXPRESSION",
+        "{e}"
+    );
+    let e = sql_error(&s, "SELECT * FROM table_changes('t', rand())");
+    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+}

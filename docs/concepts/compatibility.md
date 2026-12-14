@@ -25,7 +25,7 @@ Status per surface. Anything not listed here is unknown and not supported.
 | Surface | Status | Notes |
 | --- | --- | --- |
 | Delta Lake: read, `INSERT`, CTAS, `DELETE`, `UPDATE`, `MERGE INTO` | supported | Copy-on-write; a table feature Krishiv cannot read is refused with DELTA_UNSUPPORTED_FEATURES_FOR_READ. In the Python wheel and the Docker image. See [Iceberg and Delta tables](../guides/lakehouse-tables.md) and [Delta DML](../guides/delta-dml.md). |
-| Delta Lake: time travel, change data feed reads, deletion vectors on write | not yet | A `versionAsOf` or `timestampAsOf` read is refused. Tables with deletion vectors are read correctly but a change rewrites the whole file. |
+| Delta Lake: time travel, deletion vectors on write | not yet | A `versionAsOf` or `timestampAsOf` read is refused. Tables with deletion vectors are read correctly but a change rewrites the whole file. |
 | Apache Iceberg reads and REST catalogs | partial | Reads and REST catalogs work in a build with the `catalog-iceberg-rest` feature (the Python wheel from 0.3.1 has it); what is refused is listed in [Iceberg and Delta tables](../guides/lakehouse-tables.md). |
 
 ## Language APIs

@@ -21,7 +21,7 @@ use delta_kernel::history_manager::error::{LogHistoryError, NearestTimestamp};
 use delta_kernel::history_manager::{HistoryCommitType, first_version_after, latest_version_as_of};
 use delta_kernel::{KernelError, Snapshot};
 use krishiv_common::error::{
-    DeltaNoStartForCdcRead, DeltaTimestampEarlierThanCommitRetention,
+    DeltaMultipleCdcBoundary, DeltaNoStartForCdcRead, DeltaTimestampEarlierThanCommitRetention,
     DeltaTimestampGreaterThanCommit, DeltaTimestampInvalid, DeltaVersionInvalid, KrishivError,
 };
 use krishiv_kernels::datetime::{FixedOffset, TimeZoneRules, ZoneRef};
@@ -38,6 +38,13 @@ pub const STARTING_TIMESTAMP: &str = "startingTimestamp";
 pub const ENDING_VERSION: &str = "endingVersion";
 /// The option naming the last instant read.
 pub const ENDING_TIMESTAMP: &str = "endingTimestamp";
+
+/// Set (to `true`) by `table_changes` beside `startingTimestamp` when its argument is a
+/// `TIMESTAMP`: delta-spark formats it as `yyyy-MM-dd HH:mm:ss.SSS`, so it is read cut to
+/// milliseconds.
+pub const STARTING_TIMESTAMP_MILLIS: &str = "startingTimestampMillis";
+/// As [`STARTING_TIMESTAMP_MILLIS`], for `endingTimestamp`.
+pub const ENDING_TIMESTAMP_MILLIS: &str = "endingTimestampMillis";
 
 /// One end of a change-data-feed read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +110,27 @@ impl ChangeRange {
         }
     }
 
+    /// The check delta-spark makes of a catalog table read's options (`DeltaTableV2.withOptions`,
+    /// `checkCDCOptionsValidity`): both starting keys, or both ending keys, are
+    /// `DELTA_MULTIPLE_CDC_BOUNDARY` (a read by path takes the version key instead).
+    ///
+    /// # Errors
+    /// `DELTA_MULTIPLE_CDC_BOUNDARY`.
+    pub fn check_single_bounds(has: impl Fn(&str) -> bool) -> Result<(), KrishivError> {
+        for (version, timestamp, which) in [
+            (STARTING_VERSION, STARTING_TIMESTAMP, "starting"),
+            (ENDING_VERSION, ENDING_TIMESTAMP, "ending"),
+        ] {
+            if has(version) && has(timestamp) {
+                return Err(DeltaMultipleCdcBoundary {
+                    starting_or_ending: which.to_owned(),
+                }
+                .into());
+            }
+        }
+        Ok(())
+    }
+
     /// The range a `readChangeFeed` read's options name. `option` looks a key up without
     /// regard to case (Spark's `CaseInsensitiveStringMap`).
     ///
@@ -114,18 +142,33 @@ impl ChangeRange {
         zone: ZoneRef,
         today: i32,
     ) -> Result<Self, KrishivError> {
-        let bound = |version: &str, timestamp: &str| -> Result<Option<ChangeBound>, KrishivError> {
+        let bound = |version: &str,
+                     timestamp: &str,
+                     millis: &str|
+         -> Result<Option<ChangeBound>, KrishivError> {
             if let Some(v) = option(version) {
                 ChangeBound::parse_version(v).map(Some)
             } else if let Some(ts) = option(timestamp) {
-                ChangeBound::parse_timestamp(ts, &zone, today).map(Some)
+                let parsed = ChangeBound::parse_timestamp(ts, &zone, today)?;
+                Ok(Some(match parsed {
+                    ChangeBound::Timestamp(t)
+                        if option(millis).is_some_and(|v| v.eq_ignore_ascii_case("true")) =>
+                    {
+                        ChangeBound::Timestamp(t / 1000 * 1000)
+                    }
+                    other => other,
+                }))
             } else {
                 Ok(None)
             }
         };
-        let start = bound(STARTING_VERSION, STARTING_TIMESTAMP)?
-            .ok_or_else(|| KrishivError::from(DeltaNoStartForCdcRead {}))?;
-        let end = bound(ENDING_VERSION, ENDING_TIMESTAMP)?;
+        let start = bound(
+            STARTING_VERSION,
+            STARTING_TIMESTAMP,
+            STARTING_TIMESTAMP_MILLIS,
+        )?
+        .ok_or_else(|| KrishivError::from(DeltaNoStartForCdcRead {}))?;
+        let end = bound(ENDING_VERSION, ENDING_TIMESTAMP, ENDING_TIMESTAMP_MILLIS)?;
         Ok(Self { start, end, zone })
     }
 }
