@@ -5744,6 +5744,32 @@ let c = coalesce([col("a"), lit(0)]);
 pub fn coalesce(cols: impl IntoIterator<Item = crate::Column>) -> crate::Column { /* ... */ }
 ```
 
+### Re-exports
+
+#### Re-export `BoolOrColumn`
+
+```rust
+pub use args::BoolOrColumn;
+```
+
+#### Re-export `IntOrColumn`
+
+```rust
+pub use args::IntOrColumn;
+```
+
+#### Re-export `NumberOrColumn`
+
+```rust
+pub use args::NumberOrColumn;
+```
+
+#### Re-export `generated::*`
+
+```rust
+pub use generated::*;
+```
+
 ## Module `grants`
 
 The `grants` access-policy provider.
@@ -7136,8 +7162,9 @@ pub struct Catalog<'a> {
 - ```rust
   pub fn qualified(database: &str, name: &str) -> String { /* ... */ }
   ```
-  `database.name` as one name for the one-name calls: the database is read as a (possibly
-  dotted) namespace and the name as a single part, as Spark's two-argument overloads do.
+  `database.name` as one name for the one-name calls: the database and the name are each
+  read as a single part, dots included, as Spark's two-argument overloads do
+  (`tableExists("t", "spark_catalog.default")` is `false`; Spark 4.0.0 and 4.2.0 runs).
 
 - ```rust
   pub fn list_catalogs_matching(self: &Self, pattern: Option<&str>) -> Vec<String> { /* ... */ }
@@ -7213,7 +7240,8 @@ pub struct Catalog<'a> {
 - ```rust
   pub fn current_database(self: &Self) -> String { /* ... */ }
   ```
-  The current namespace.
+  The current namespace: under a declared catalog its own, parts joined as Spark's
+  `currentNamespace.quoted` (`db.inner`; empty after `USE <catalog>`).
 
 - ```rust
   pub async fn set_current_database(self: &Self, name: &str) -> Result<(), KrishivError> { /* ... */ }
