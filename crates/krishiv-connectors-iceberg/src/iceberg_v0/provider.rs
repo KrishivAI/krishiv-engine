@@ -472,6 +472,14 @@ impl TableProvider for IcebergTableProvider {
         Some(super::stats::scan_units(&self.scan.entries))
     }
 
+    /// Every data file is Parquet, whose row groups declare their rows. With
+    /// a delete file the scan keeps a column, as it does when a file needs the
+    /// mixed-spec check.
+    fn reads_rows_without_columns(&self) -> bool {
+        let s = &self.scan;
+        s.index.is_empty() && !s.entries.iter().any(|e| s.env.needs_mixed_check(e))
+    }
+
     /// From the manifests (`metadata_answer.rs`), unless the snapshot has a
     /// delete file or a scan may skip files.
     fn answer(&self, question: &MetadataQuestion) -> Option<MetadataAnswer> {

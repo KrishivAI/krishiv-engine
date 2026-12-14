@@ -8,6 +8,7 @@ use arrow_array::{ArrayRef, Date32Array, Float64Array, Int32Array, Int64Array, S
 use arrow_schema::DataType as A;
 use iceberg::spec::{Datum, Literal, PrimitiveType, Struct};
 use krishiv_common::config::Config;
+use krishiv_exec::planner::TableProvider;
 
 use super::delete_tests::{build_in, data, dv, positions};
 use super::evolution_tests::{File, evolved, evolved_at, opt, schema};
@@ -530,5 +531,43 @@ fn any_delete_file_scans() {
         ] {
             check(&open, sql, [answers; 2]);
         }
+    }
+}
+
+/// A count that is scanned reads no column, unless the snapshot has a delete file.
+#[test]
+fn a_scanned_count_reads_no_column() {
+    let two = || {
+        vec![
+            data("a.parquet", 1, 1, 0, 5),
+            data("b.parquet", 2, 1, 10, 5),
+        ]
+    };
+    let deletes = [
+        None,
+        Some(positions(
+            "d.parquet",
+            1,
+            2,
+            &[("a.parquet", 1)],
+            Some("a.parquet"),
+        )),
+        Some(dv("d.puffin", 1, 2, "a.parquet", &[1])),
+    ];
+    for delete in deletes {
+        let whole = delete.is_none();
+        let mut files = two();
+        files.extend(delete);
+        let t = build_in(env(), &files, true);
+        let p = t.env.provider(&t.table, &VersionSpec::Current).unwrap();
+        assert_eq!(p.reads_rows_without_columns(), whole);
+        let s = provider_session(p).answering("off");
+        let plan = s.explain("select count(*) from t");
+        assert_eq!(plan.contains("default.t [],"), whole, "{plan}");
+        assert_eq!(
+            s.rows("select count(*) from t"),
+            [if whole { "10" } else { "9" }]
+        );
+        assert_eq!(s.rows("select count(*) from t where p = 2"), ["5"]);
     }
 }
