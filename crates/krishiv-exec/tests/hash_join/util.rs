@@ -21,13 +21,18 @@ use krishiv_types::batch::{Batch, Weights};
 pub(crate) const MIB: usize = 1 << 20;
 
 pub(crate) fn root(limit: usize) -> Arc<TreePool> {
+    root_with_floor(limit, krishiv_memory::DEFAULT_SPILL_SCRATCH_RESERVE)
+}
+
+/// A root pool whose spill-scratch floor is `floor` bytes.
+pub(crate) fn root_with_floor(limit: usize, floor: usize) -> Arc<TreePool> {
     TreePool::with_clock(
         &MemoryConfig {
             limit: Some(limit),
             quantum: 16 << 10,
             spill_wait_timeout: Duration::from_secs(2),
             abort_release_timeout: Duration::from_secs(30),
-            spill_scratch_reserve: krishiv_memory::DEFAULT_SPILL_SCRATCH_RESERVE,
+            spill_scratch_reserve: floor,
             resident_guard: true,
         },
         Arc::new(TokioClock),

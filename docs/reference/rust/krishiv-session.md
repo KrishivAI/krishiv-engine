@@ -688,6 +688,7 @@ pub struct Authenticated {
     pub method: Method,
     pub token_id: Option<String>,
     pub credential: Option<InboundCredential>,
+    pub read_only: bool,
 }
 ```
 
@@ -700,6 +701,7 @@ pub struct Authenticated {
 | `method` | `Method` | How it authenticated. |
 | `token_id` | `Option<String>` | The credential's own id (an OIDC token's `jti`), for the audit record; never enforced. |
 | `credential` | `Option<InboundCredential>` | The user token itself, kept for delegated catalogs: an OIDC token or a<br>signed assertion; `None` for a static token, a certificate or plain act-as metadata. |
+| `read_only` | `bool` | Whether the caller asked for a session that only reads (ON-E1): its policy is then wrapped<br>in [`crate::access::ReadOnlyPolicy`] for the session's life. A caller may always ask for<br>less than its role allows. |
 
 ##### Implementations
 
@@ -709,6 +711,11 @@ pub struct Authenticated {
   pub fn new(principal: Principal, role: Option<Role>, method: Method) -> Self { /* ... */ }
   ```
   An authentication result.
+
+- ```rust
+  pub fn with_read_only(self: Self, read_only: bool) -> Self { /* ... */ }
+  ```
+  This result asking for a read-only session when `read_only` is true.
 
 - ```rust
   pub fn with_credential(self: Self, credential: Option<InboundCredential>) -> Self { /* ... */ }
@@ -1263,6 +1270,9 @@ krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
 krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest; default false: read-only)
+krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
+                                                                                 principal's name only: for a catalog that binds each session's user itself;
+                                                                                 with auth off or in the server's base session it is the local OS user's name, which nobody authenticated)
 krishiv.catalog.default                = <name>
 ```
 
@@ -2446,7 +2456,8 @@ pub mod catalog_registry { /* ... */ }
 
 - `NonExhaustive`
 
-Who a declared catalog answers: for a `delegated` catalog the catalog,
+Who a declared catalog answers: for a `delegated` catalog, and for an `auth = token` catalog with
+`option.actAsUser` (which gets the principal's key and name, never a user token), the catalog,
 the principal id ([`Principal::id`]: kind, tenant, name, groups), its tenant and the service
 acting for it; for every other mode the catalog alone (every caller is the server). No token,
 token hash or scope is part of it: a refreshed token of the same identity keeps its caches.
@@ -2458,6 +2469,7 @@ pub struct IdentityKey {
     pub tenant: Option<String>,
     pub delegated_by: Option<String>,
     pub limit_key: Option<String>,
+    pub name: Option<String>,
 }
 ```
 
@@ -2470,6 +2482,7 @@ pub struct IdentityKey {
 | `tenant` | `Option<String>` | The principal's tenant. |
 | `delegated_by` | `Option<String>` | `Principal::delegated_by`: the service acting for the principal. |
 | `limit_key` | `Option<String>` | The principal without its groups (kind, tenant, name, `delegated_by`): what per-principal<br>limits count by, so a caller cannot get a fresh budget by varying its groups. |
+| `name` | `Option<String>` | `Principal::name` (already part of `principal_id`): the end user a catalog with<br>`option.actAsUser` names; `None` for the server identity. |
 
 ##### Implementations
 
@@ -3087,7 +3100,20 @@ pub struct ServerIdentity(pub std::sync::Arc<dyn Catalog>);
     ```
 
   - ```rust
+    fn as_soft_delete(self: &Self) -> Option<&dyn CallerSoftDelete> { /* ... */ }
+    ```
+
+  - ```rust
     fn load_table<'a>(self: &'a Self, _caller: &'a CatalogCaller, id: &'a TableIdent, version: Option<TableVersion>, form: NameForm) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> { /* ... */ }
+    ```
+
+- **CallerSoftDelete**
+  - ```rust
+    fn list_dropped<'a>(self: &'a Self, _caller: &'a CatalogCaller, kind: DroppedKind, scope: &'a [String]) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>> { /* ... */ }
+    ```
+
+  - ```rust
+    fn undrop<'a>(self: &'a Self, _caller: &'a CatalogCaller, kind: DroppedKind, name: &'a [String], id: Option<&'a str>) -> BoxFuture<'a, Result<(), KrishivError>> { /* ... */ }
     ```
 
 - **CastableFrom**
@@ -3150,6 +3176,7 @@ pub struct CatalogDeps {
     pub max_response_bytes: u64,
     pub max_exchanges_per_minute: usize,
     pub max_distinct_exchanges_per_minute: usize,
+    pub local_roots: Vec<std::path::PathBuf>,
 }
 ```
 
@@ -3164,6 +3191,7 @@ pub struct CatalogDeps {
 | `max_response_bytes` | `u64` | The largest response a catalog call may read. |
 | `max_exchanges_per_minute` | `usize` | `krishiv.catalog.delegation.maxExchangesPerMinute`. |
 | `max_distinct_exchanges_per_minute` | `usize` | `krishiv.catalog.delegation.maxDistinctExchangesPerMinute`. |
+| `local_roots` | `Vec<std::path::PathBuf>` | In server mode, `krishiv.io.local.allowedRoots`, canonical: the local directories under<br>which a declared catalog with `storage = allowed-prefixes` may name `file://` locations.<br>Empty in embedded mode, when unset, or when a root is invalid (the runtime refuses that<br>at startup): a remote catalog's `file://` location is then refused. |
 
 ##### Implementations
 
@@ -3173,6 +3201,11 @@ pub struct CatalogDeps {
   pub fn new(mode: DeclMode, egress: Arc<EgressPolicy>) -> Self { /* ... */ }
   ```
   Dependencies with the default limits and no proxy.
+
+- ```rust
+  pub fn with_local_roots(self: Self, roots: Vec<std::path::PathBuf>) -> Self { /* ... */ }
+  ```
+  The same with `roots` as the server's canonical local roots ([`Self::local_roots`]).
 
 - ```rust
   pub fn with_proxy(self: Self, proxy: Option<String>) -> Self { /* ... */ }
@@ -3486,6 +3519,30 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
 
 - `open`: The table's provider, read with `inputs`.
 
+#### Trait `CallerSoftDelete`
+
+The soft-delete half of a declared catalog (`UNDROP`, `SHOW .. DROPPED`), with the caller of
+each call: [`CatalogSoftDelete`] for a catalog whose answers depend on who asks.
+
+```rust
+pub trait CallerSoftDelete: Send + Sync {
+    /* Associated items */
+}
+```
+
+##### Required Items
+
+###### Required Methods
+
+- `list_dropped`: As [`CatalogSoftDelete::list_dropped`], for `caller`.
+- `undrop`: As [`CatalogSoftDelete::undrop`], for `caller`.
+
+##### Implementations
+
+This trait is implemented for the following types:
+
+- `ServerIdentity`
+
 #### Trait `CallerCatalog`
 
 A built declared catalog: the analyzer's `Catalog` with the caller of each call (§3.2).
@@ -3503,6 +3560,11 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
 - `load_table`: As `Catalog::load_table`, for `caller`.
 
 ##### Provided Methods
+
+- ```rust
+  fn as_soft_delete(self: &Self) -> Option<&dyn CallerSoftDelete> { /* ... */ }
+  ```
+  The soft-delete half, when the catalog keeps dropped objects. The default keeps none.
 
 - ```rust
   fn epoch(self: &Self) -> u64 { /* ... */ }
@@ -4107,7 +4169,7 @@ Fields:
 
 | Name | Type | Documentation |
 |------|------|---------------|
-| `reason` | `Option<String>` | Why: `user`, `timeout`, `admin`, `quota`, `drain` or `client_gone`; `None` when unknown. |
+| `reason` | `Option<String>` | Why: `user`, `timeout`, `admin`, `quota`, `drain`, `client_gone` or `scan_limit`; `None`<br>when unknown. |
 | `usage` | `UsageRecord` | What it used before it ended. |
 
 ##### Implementations
@@ -5355,6 +5417,7 @@ This trait is implemented for the following types:
 - `f32`
 - `f64`
 - `String`
+- `krishiv_plan::Literal`
 - `&str`
 
 ### Functions
@@ -5679,6 +5742,32 @@ let c = coalesce([col("a"), lit(0)]);
 
 ```rust
 pub fn coalesce(cols: impl IntoIterator<Item = crate::Column>) -> crate::Column { /* ... */ }
+```
+
+### Re-exports
+
+#### Re-export `BoolOrColumn`
+
+```rust
+pub use args::BoolOrColumn;
+```
+
+#### Re-export `IntOrColumn`
+
+```rust
+pub use args::IntOrColumn;
+```
+
+#### Re-export `NumberOrColumn`
+
+```rust
+pub use args::NumberOrColumn;
+```
+
+#### Re-export `generated::*`
+
+```rust
+pub use generated::*;
 ```
 
 ## Module `grants`
@@ -7073,8 +7162,9 @@ pub struct Catalog<'a> {
 - ```rust
   pub fn qualified(database: &str, name: &str) -> String { /* ... */ }
   ```
-  `database.name` as one name for the one-name calls: the database is read as a (possibly
-  dotted) namespace and the name as a single part, as Spark's two-argument overloads do.
+  `database.name` as one name for the one-name calls: the database and the name are each
+  read as a single part, dots included, as Spark's two-argument overloads do
+  (`tableExists("t", "spark_catalog.default")` is `false`; Spark 4.0.0 and 4.2.0 runs).
 
 - ```rust
   pub fn list_catalogs_matching(self: &Self, pattern: Option<&str>) -> Vec<String> { /* ... */ }
@@ -7224,7 +7314,9 @@ pub struct Catalog<'a> {
 - ```rust
   pub fn drop_temp_view(self: &Self, name: &str) -> bool { /* ... */ }
   ```
-  Drops the local temporary view; whether it existed.
+  Drops the local temporary view; whether it existed. A read-only session (ON-E1) drops
+  nothing and answers `false` ([`Session::drop_temp_view`] audits the refusal): this call has no
+  error to refuse with, as the other drops do.
 
 - ```rust
   pub async fn drop_global_temp_view(self: &Self, name: &str) -> Result<bool, KrishivError> { /* ... */ }
@@ -7238,6 +7330,14 @@ pub struct Catalog<'a> {
   Checks that `name` can be cached (`CACHE TABLE name`): the access check of the statement, then the
   name is analysed, so a missing table is `TABLE_OR_VIEW_NOT_FOUND` here and not a failure that only a
   later query would meet. For a cache entry registered another way, such as at a storage level.
+
+- ```rust
+  pub async fn cache_table_at(self: &Self, name: &str, level: crate::StorageLevel) -> Result<crate::DataFrame, KrishivError> { /* ... */ }
+  ```
+  `spark.catalog.cacheTable(name, storageLevel)`: caches `name` at `level` under that name
+  (`EXPLAIN` prints `Scan In-memory table <name>`), after the checks of
+  `check_cache_target`. The returned frame reads the table;
+  nothing is filled until an action runs.
 
 - ```rust
   pub async fn cache_table(self: &Self, name: &str) -> Result<(), KrishivError> { /* ... */ }
@@ -8409,6 +8509,30 @@ pub use config_defaults::ConfigSource;
 pub use sessions::Transport;
 ```
 
+### Re-export `DeliveryGuarantee`
+
+```rust
+pub use streams::DeliveryGuarantee;
+```
+
+### Re-export `StreamInfo`
+
+```rust
+pub use streams::StreamInfo;
+```
+
+### Re-export `StreamRegistry`
+
+```rust
+pub use streams::StreamRegistry;
+```
+
+### Re-export `StreamState`
+
+```rust
+pub use streams::StreamState;
+```
+
 ### Re-export `capabilities`
 
 ```rust
@@ -8893,6 +9017,24 @@ pub use session::Session;
 
 ```rust
 pub use session::SessionBuilder;
+```
+
+### Re-export `IfTableExists`
+
+```rust
+pub use table_commands::ingest::IfTableExists;
+```
+
+### Re-export `IfTableMissing`
+
+```rust
+pub use table_commands::ingest::IfTableMissing;
+```
+
+### Re-export `IngestTarget`
+
+```rust
+pub use table_commands::ingest::IngestTarget;
 ```
 
 ### Re-export `SessionFunctions`

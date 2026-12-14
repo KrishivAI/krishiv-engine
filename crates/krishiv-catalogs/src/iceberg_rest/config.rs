@@ -18,51 +18,7 @@ pub const ONELAKE_URI: &str = "https://onelake.table.fabric.microsoft.com/iceber
 /// The OAuth2 scope the Java client asks for when none is configured (`OAuth2Properties.CATALOG_SCOPE`).
 pub const DEFAULT_SCOPE: &str = "catalog";
 
-/// How a request is authenticated. Secrets are [`SecretString`]s from the declaration on.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub enum RestAuth {
-    /// No `Authorization` header (a local test catalog).
-    None,
-    /// A static bearer token, sent as it is on every request (OneLake: an Entra ID token for
-    /// `https://storage.azure.com/`).
-    Token(SecretString),
-    /// A bearer token read again for every request (`token = file:/path`), so a token the file's owner rotates is
-    /// used from the next request on.
-    Reread(TokenSource),
-    /// The OAuth2 client-credentials grant: the client id and secret go in the form body, as the Java client sends
-    /// them (`OAuth2Util.clientCredentialsRequest`), to `token_endpoint`; the token is reused until shortly before
-    /// it expires, or until the catalog answers 401.
-    ClientCredentials {
-        /// The client id; `None` sends only the secret (the Java `credential` form without `id:`).
-        client_id: Option<String>,
-        /// The client secret.
-        client_secret: SecretString,
-        /// The token endpoint. `None` is the catalog's own `v1/oauth/tokens` (deprecated in the spec; set
-        /// `oauth2-server-uri` when the IdP is elsewhere).
-        token_endpoint: Option<Url>,
-        /// The scope; `None` is [`DEFAULT_SCOPE`].
-        scope: Option<String>,
-        /// Extra form fields the IdP needs (`audience`, `resource`).
-        extra: Vec<(String, String)>,
-    },
-    /// The end user's identity (T067 §3.3): the caller's own token (`forward`) or an RFC 8693 exchange of it at
-    /// `token_endpoint`, never the server's identity.
-    Delegated {
-        /// Send the caller's token unchanged (only when its audience names `audience`).
-        forward: bool,
-        /// The catalog's audience.
-        audience: String,
-        /// The token endpoint of the exchange (required unless `forward`).
-        token_endpoint: Option<Url>,
-        /// The `scope` of the exchange (and of the actor's client-credentials token).
-        scope: Option<String>,
-        /// The actor's client id and secret (`actorToken = client-credentials`); `None` sends no actor token.
-        actor: Option<(String, SecretString)>,
-        /// The exchange limits.
-        limits: super::delegated::DelegationLimits,
-    },
-}
+pub use crate::auth::tokens::{RestAuth, TokenSource};
 
 /// The limits of one client (design P3-lakehouse §5.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,28 +76,6 @@ impl Default for RestLimits {
             max_list_entries: 1_000_000,
             max_pages: 10_000,
         }
-    }
-}
-
-/// Where a [`RestAuth::Reread`] token comes from: called once per request. Its error is Krishiv's own text,
-/// never a token.
-#[derive(Clone)]
-pub struct TokenSource(std::sync::Arc<dyn Fn() -> Result<SecretString, String> + Send + Sync>);
-
-impl TokenSource {
-    /// A source that calls `read` for every request.
-    pub fn new(read: impl Fn() -> Result<SecretString, String> + Send + Sync + 'static) -> Self {
-        Self(std::sync::Arc::new(read))
-    }
-
-    pub(crate) fn read(&self) -> Result<SecretString, String> {
-        (self.0)()
-    }
-}
-
-impl std::fmt::Debug for TokenSource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("TokenSource(..)")
     }
 }
 

@@ -21,7 +21,7 @@ use krishiv_common::config::Config;
 use krishiv_common::error::ErrorClass;
 
 use super::provider_tests::{
-    Env, batch, data_file, env, id_field, int64s, ixn_schema, provider_session, strings,
+    Env, batch, data_file, env, env_on, id_field, int64s, ixn_schema, provider_session, strings,
     write_parquet,
 };
 use super::scan::read_manifest_list;
@@ -239,7 +239,14 @@ fn a_scan_reads_bounds_by_the_tables_metrics_mode() {
 #[test]
 fn a_mixed_spec_identity_column_a_file_lacks_is_refused() {
     for lacks in [true, false] {
-        let env = env();
+        // No room for a footer: the scan must use the one the check read.
+        let env = env_on(
+            Arc::new(object_store::local::LocalFileSystem::new()),
+            krishiv_io::IoConfig {
+                metadata_cache_bytes: 1,
+                ..krishiv_io::IoConfig::default()
+            },
+        );
         let schema = ixn_schema();
         // Spec 0 (the table's) is unpartitioned; spec 1, added by hand, is
         // identity(x).
@@ -411,10 +418,18 @@ fn a_mixed_spec_identity_column_a_file_lacks_is_refused() {
         } else {
             let p = opened.unwrap();
             assert!(p.constant_columns().is_empty());
+            let misses = || {
+                let totals = env._sched.totals();
+                totals
+                    .cache_misses
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            };
+            let before = misses();
             assert_eq!(
                 provider_session(p).rows("SELECT name, x FROM t ORDER BY name"),
                 ["p0|7", "p1|9"]
             );
+            assert_eq!(misses() - before, 2, "one footer read a file");
         }
     }
 }

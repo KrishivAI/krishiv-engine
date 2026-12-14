@@ -1087,6 +1087,7 @@ fn the_iceberg_scan_takes_rows_by_position() {
                 &(Arc::clone(&pool) as _),
                 1 << 30,
             )),
+            reads: None,
         };
         env.rt.block_on(async {
             let mut s = scan.take(rows).await?;
