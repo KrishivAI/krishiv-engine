@@ -81,6 +81,8 @@ pub enum SystemTable {
     ResourceGroups,
     /// `system.partition_advice`: the partition columns the query history suggests, per table.
     PartitionAdvice,
+    /// `system.streams`: the streaming queries of the runtime with their lag, checkpoint and state metrics.
+    Streams,
 }
 
 /// A source failed to read a table or act on a query. Carries the engine's Spark error class and SQLSTATE
@@ -390,6 +392,7 @@ pub fn router_with_ui_policy(
             post(crate::workload::close_session),
         )
         .route("/api/internal/groups", get(crate::workload::groups))
+        .route("/api/internal/streams", get(crate::streams::streams))
         .route("/api/internal/advice", get(crate::advice::advice))
         .route("/api/internal/events", get(events))
         .route("/api/internal/catalog/catalogs", get(pages::catalogs))

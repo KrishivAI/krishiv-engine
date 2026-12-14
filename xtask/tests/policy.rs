@@ -1254,14 +1254,26 @@ fn security_workflows_are_wired() {
         "typing-extensions",
         "wcwidth",
     ];
+    // A fifth: what every dbt adapter installs (the owner allowed these two by name, 2026-12-13).
+    // Also exact, and each must be in the adapter's lock file.
+    const DBT_PYPI: [&str; 2] = ["sqlparse", "text-unidecode"];
     let pypi: Vec<&str> = purls
         .iter()
         .filter_map(|p| p.strip_prefix("pkg:pypi/"))
         .collect();
+    let mut allowed = [&EXAMPLE_PYPI[..], &DBT_PYPI[..]].concat();
+    allowed.sort_unstable();
     assert_eq!(
-        pypi, EXAMPLE_PYPI,
-        "pkg:pypi purls must be the Jupyter example's"
+        pypi, allowed,
+        "pkg:pypi purls must be the Jupyter example's and dbt's"
     );
+    let dbt_lock = read("integrations/dbt-krishiv/uv.lock");
+    for name in DBT_PYPI {
+        assert!(
+            dbt_lock.contains(&format!("\nname = \"{name}\"\n")),
+            "{name} is a license exception but dbt-krishiv does not lock it"
+        );
+    }
     let requirements = read("examples/docker-compose/jupyter/requirements.txt");
     for name in EXAMPLE_PYPI {
         assert!(

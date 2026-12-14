@@ -56,6 +56,88 @@ fn flag(decl: &CatalogDecl, name: &str) -> Result<bool, KrishivError> {
     }
 }
 
+/// The REST authentication `decl` declares, the same for every REST catalog type; secrets are
+/// resolved only with `resolve`.
+fn rest_auth(
+    decl: &CatalogDecl,
+    deps: &CatalogDeps,
+    resolve: bool,
+) -> Result<RestAuth, KrishivError> {
+    let endpoint = |e: &str| -> Result<Url, KrishivError> {
+        Url::parse(e).map_err(|_| -> KrishivError {
+            KrishivInvalidConfigValue {
+                value: "(not shown)".to_owned(),
+                key: format!("\"{}\"", key_of(decl, "tokenEndpoint")),
+                reason: "it is not a URL".to_owned(),
+            }
+            .into()
+        })
+    };
+    let secret = |r: &krishiv_session::auth::SecretRef, field: &str| {
+        if resolve {
+            r.resolve(&key_of(decl, field))
+        } else {
+            Ok(krishiv_common::secret::SecretString::new(""))
+        }
+    };
+    Ok(match &decl.auth {
+        CatalogAuth::None => RestAuth::None,
+        // A token file is read again for every request, so a token its issuer rotates is used at
+        // once; it is read here too, so a missing or unreadable file still stops the start.
+        CatalogAuth::Token(r @ krishiv_session::auth::SecretRef::File(path)) => {
+            secret(r, "token")?;
+            let (r, key) = (r.clone(), key_of(decl, "token"));
+            // The reason goes to the log and, on a commit, into the user's error: the server's
+            // secret path is replaced, the reason (missing, not private, too long) kept.
+            let shown = format!("file:{}", path.display());
+            RestAuth::Reread(crate::iceberg_rest::TokenSource::new(move || {
+                r.resolve(&key)
+                    .map_err(|e| e.to_string().replace(&shown, "(the token file)"))
+            }))
+        }
+        CatalogAuth::Token(r) => RestAuth::Token(secret(r, "token")?),
+        CatalogAuth::ClientCredentials {
+            client_id,
+            client_secret,
+            token_endpoint,
+            scope,
+            audience,
+        } => RestAuth::ClientCredentials {
+            client_id: Some(client_id.clone()),
+            client_secret: secret(client_secret, "clientSecret")?,
+            token_endpoint: Some(endpoint(token_endpoint)?),
+            scope: scope.clone(),
+            extra: audience
+                .iter()
+                .map(|a| ("audience".to_owned(), a.clone()))
+                .collect(),
+        },
+        CatalogAuth::Delegated {
+            delegation,
+            audience,
+            token_endpoint,
+            scope,
+            actor,
+        } => RestAuth::Delegated {
+            forward: *delegation == Delegation::Forward,
+            audience: audience.clone(),
+            token_endpoint: token_endpoint.as_deref().map(endpoint).transpose()?,
+            scope: scope.clone(),
+            actor: match actor {
+                Some(a) => Some((
+                    a.client_id.clone(),
+                    secret(&a.client_secret, "clientSecret")?,
+                )),
+                None => None,
+            },
+            limits: DelegationLimits {
+                max_exchanges_per_minute: deps.max_exchanges_per_minute,
+                max_distinct_exchanges_per_minute: deps.max_distinct_exchanges_per_minute,
+            },
+        },
+    })
+}
+
 /// `option.write` of `decl` (default `false`: the catalog's tables are read-only; PR-36c part 2).
 fn writes(decl: &CatalogDecl) -> Result<bool, KrishivError> {
     flag(decl, "write")
@@ -113,80 +195,7 @@ impl IcebergRestFactory {
         })?;
         let mut config = RestConfig::new(uri)?;
         config.warehouse.clone_from(&decl.warehouse);
-        let endpoint = |e: &str| -> Result<Url, KrishivError> {
-            Url::parse(e).map_err(|_| -> KrishivError {
-                KrishivInvalidConfigValue {
-                    value: "(not shown)".to_owned(),
-                    key: format!("\"{}\"", key_of(decl, "tokenEndpoint")),
-                    reason: "it is not a URL".to_owned(),
-                }
-                .into()
-            })
-        };
-        let secret = |r: &krishiv_session::auth::SecretRef, field: &str| {
-            if resolve {
-                r.resolve(&key_of(decl, field))
-            } else {
-                Ok(krishiv_common::secret::SecretString::new(""))
-            }
-        };
-        config.auth = match &decl.auth {
-            CatalogAuth::None => RestAuth::None,
-            // A token file is read again for every request, so a token its issuer rotates is
-            // used at once; it is read here too, so a missing or
-            // unreadable file still stops the start.
-            CatalogAuth::Token(r @ krishiv_session::auth::SecretRef::File(path)) => {
-                secret(r, "token")?;
-                let (r, key) = (r.clone(), key_of(decl, "token"));
-                // The reason goes to the log and, on a commit, into the user's error: the
-                // server's secret path is replaced, the reason (missing, not private, too long) kept.
-                let shown = format!("file:{}", path.display());
-                RestAuth::Reread(crate::iceberg_rest::TokenSource::new(move || {
-                    r.resolve(&key)
-                        .map_err(|e| e.to_string().replace(&shown, "(the token file)"))
-                }))
-            }
-            CatalogAuth::Token(r) => RestAuth::Token(secret(r, "token")?),
-            CatalogAuth::ClientCredentials {
-                client_id,
-                client_secret,
-                token_endpoint,
-                scope,
-                audience,
-            } => RestAuth::ClientCredentials {
-                client_id: Some(client_id.clone()),
-                client_secret: secret(client_secret, "clientSecret")?,
-                token_endpoint: Some(endpoint(token_endpoint)?),
-                scope: scope.clone(),
-                extra: audience
-                    .iter()
-                    .map(|a| ("audience".to_owned(), a.clone()))
-                    .collect(),
-            },
-            CatalogAuth::Delegated {
-                delegation,
-                audience,
-                token_endpoint,
-                scope,
-                actor,
-            } => RestAuth::Delegated {
-                forward: *delegation == Delegation::Forward,
-                audience: audience.clone(),
-                token_endpoint: token_endpoint.as_deref().map(endpoint).transpose()?,
-                scope: scope.clone(),
-                actor: match actor {
-                    Some(a) => Some((
-                        a.client_id.clone(),
-                        secret(&a.client_secret, "clientSecret")?,
-                    )),
-                    None => None,
-                },
-                limits: DelegationLimits {
-                    max_exchanges_per_minute: deps.max_exchanges_per_minute,
-                    max_distinct_exchanges_per_minute: deps.max_distinct_exchanges_per_minute,
-                },
-            },
-        };
+        config.auth = rest_auth(decl, deps, resolve)?;
         config.vended_credentials = decl.storage == CatalogStorage::Vended;
         config.act_as_user = act_as_user;
         // The declarations allow `http://` only in embedded mode or with `allowInsecure`.
@@ -319,9 +328,19 @@ pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
 }
 
 mod table;
+#[cfg(feature = "unity-session")]
+mod unity;
+#[cfg(feature = "unity-session")]
+mod unity_iceberg;
+#[cfg(feature = "unity-session")]
+mod unity_scan;
+#[cfg(feature = "unity-session")]
+mod unity_vended;
 mod vended;
 
 pub(crate) use table::RestCatalog;
+#[cfg(feature = "unity-session")]
+pub use unity::UnityFactory;
 
 #[cfg(all(test, unix))]
 mod act_as_tests;
@@ -331,6 +350,16 @@ mod call_tests;
 mod read_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_iceberg_tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_read_tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_vended_read_tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_vended_tests;
 #[cfg(test)]
 mod vended_read_tests;
 #[cfg(test)]

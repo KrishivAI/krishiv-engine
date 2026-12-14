@@ -13,9 +13,10 @@ use krishiv_kernels::text::{
 };
 
 use super::decode::{JVal, Lone};
-use crate::csv::convert::{Conv, Kind, Val, interval_of_text};
+use super::nested::{Fail, Shape};
+use crate::csv::convert::{Kind, Val, interval_of_text};
 use crate::error::unsupported;
-use crate::text::{Datetimes, Parsed, spark_type_name};
+use crate::text::{Datetimes, Parsed, cast_invalid_input, spark_type_name, sql_text};
 use krishiv_common::error::{
     CannotParseJsonField, EmptyJsonFieldValue, MalformedRecordInParsingCannotParseStringAsDatatype,
 };
@@ -89,30 +90,30 @@ fn token_type(v: &JVal) -> &'static str {
 
 impl JsonConverter<'_> {
     /// `v` (absent when the field is missing) as a value of `kind` for the
-    /// field `name` of Spark type `target`, in a record whose text is
-    /// `record`. Spark's `JacksonParser.makeConverter`: each type reads only
+    /// field `name` (`None` in an array) of type `target` (Spark's SQL name), in a record whose
+    /// text is `record`. Spark's `JacksonParser.makeConverter`: each type reads only
     /// its own JSON tokens (a boolean only `true`/`false`, an integer only an
     /// integral number, a float a number or a non-numeric string, a date,
     /// timestamp, binary or interval only a string), and a string column
     /// reads any value, a non-string one as `NonString` says.
     ///
     /// # Errors
-    /// [`Conv::Malformed`] for a value of the right token that is not a value
-    /// of the type; [`Conv::Fatal`] with `CANNOT_PARSE_JSON_FIELD` for the
-    /// wrong token (the decoder makes the record malformed), or for a
+    /// [`Fail::Whole`] for a value that does not read as the type, with the
+    /// [`Cause`] when Spark's error has a class; [`Fail::Fatal`] for a
     /// conversion that cannot be done at all (a region time zone).
-    pub(crate) fn convert(
+    pub(crate) fn convert<'r>(
         &self,
         kind: &Kind,
-        name: &str,
-        target: &str,
-        v: Option<&JVal>,
+        name: Option<&'r str>,
+        target: &'r str,
+        v: Option<&'r JVal>,
         record: &str,
-    ) -> Result<Val, Conv> {
+    ) -> Result<Val, Fail<'r>> {
         let Some(v) = v else {
             return Ok(Val::Null);
         };
-        let bad = || Conv::Malformed;
+        let bad = || Fail::Whole(None);
+        let caused = |cause| Fail::Whole(Some(cause));
         Ok(match (kind, v) {
             (_, JVal::Null) | (Kind::Null, _) => Val::Null,
             (Kind::Str, JVal::Str(s, _)) => Val::Text(s.clone()),
@@ -142,7 +143,7 @@ impl JsonConverter<'_> {
             (Kind::F32, JVal::Str(s, _)) if !s.is_empty() => {
                 let v = self
                     .non_numeric_value(s)
-                    .ok_or_else(|| not_a_float(record, name, s, target))?;
+                    .ok_or_else(|| caused(Cause::NotAFloat(name, s, "FloatType")))?;
                 // NaN or an infinity: the same value as a float.
                 Val::F32(if v.is_nan() {
                     f32::NAN
@@ -154,7 +155,7 @@ impl JsonConverter<'_> {
             }
             (Kind::F64, JVal::Str(s, _)) if !s.is_empty() => Val::F64(
                 self.non_numeric_value(s)
-                    .ok_or_else(|| not_a_float(record, name, s, target))?,
+                    .ok_or_else(|| caused(Cause::NotAFloat(name, s, "DoubleType")))?,
             ),
             (Kind::Decimal(p, sc), JVal::Num(t, _)) => {
                 let sc = u8::try_from(*sc).map_err(|_| bad())?;
@@ -164,12 +165,16 @@ impl JsonConverter<'_> {
                 let sc = u8::try_from(*sc).map_err(|_| bad())?;
                 Val::I128(java_parse_decimal(s, *p, sc).ok_or_else(bad)?)
             }
-            (Kind::Date, JVal::Str(s, pat)) if !s.is_empty() => Val::I64(i64::from(
-                self.dt.parse_date(parsed(s, pat))?.ok_or_else(bad)?,
-            )),
-            (Kind::Timestamp, JVal::Str(s, pat)) if !s.is_empty() => {
-                Val::I64(self.dt.parse_timestamp(parsed(s, pat))?.ok_or_else(bad)?)
+            (Kind::Date, JVal::Str(s, pat)) if !s.is_empty() => {
+                Val::I64(i64::from(self.dt.parse_date(parsed(s, pat))?.ok_or_else(
+                    || not_a_datetime(self.dt.default_date(), s, target),
+                )?))
             }
+            (Kind::Timestamp, JVal::Str(s, pat)) if !s.is_empty() => Val::I64(
+                self.dt
+                    .parse_timestamp(parsed(s, pat))?
+                    .ok_or_else(|| not_a_datetime(self.dt.default_timestamp(), s, target))?,
+            ),
             // An integral number is seconds since the epoch (Spark's
             // `getLongValue * 1000000L` wraps on overflow).
             (Kind::Timestamp, JVal::Num(t, false)) => Val::I64(
@@ -198,24 +203,7 @@ impl JsonConverter<'_> {
             (Kind::YearMonth(..) | Kind::DayTime(..), JVal::Str(s, _)) => {
                 interval_of_text(kind, s)?
             }
-            // An empty string is not a value of a non-string type.
-            (_, JVal::Str(s, _)) if s.is_empty() => {
-                let e: KrishivError = EmptyJsonFieldValue {
-                    data_type: format!("\"{}\"", target.to_uppercase()),
-                }
-                .into();
-                return Err(Conv::Fatal(e));
-            }
-            _ => {
-                let e: KrishivError = CannotParseJsonField {
-                    field_name: name.to_owned(),
-                    field_value: scalar_text(v, record),
-                    json_type: token_type(v).to_owned(),
-                    data_type: target.to_owned(),
-                }
-                .into();
-                return Err(Conv::Fatal(e));
-            }
+            _ => return Err(caused(Cause::Token(name, target, v))),
         })
     }
 
@@ -233,20 +221,86 @@ impl JsonConverter<'_> {
     }
 }
 
-/// A string that is not a float for a float or double column (Spark's
-/// `StringAsDataTypeException`, raised as is in FAILFAST).
-fn not_a_float(record: &str, name: &str, s: &str, target: &str) -> Conv {
-    Conv::Fatal(
-        MalformedRecordInParsingCannotParseStringAsDatatype {
-            bad_record: record.to_owned(),
-            fail_fast_mode: "FAILFAST".to_owned(),
-            field_value: format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'")),
-            field_name: format!("`{}`", name.replace('`', "``")),
-            target_type: format!("\"{}\"", target.to_uppercase()),
-            input_type: "StringType".to_owned(),
+/// Why a value did not read, as a part of the record. A record may hold
+/// one failed value per few bytes, and only the first failure's error is
+/// shown (`mode=FAILFAST`): its texts are copied then ([`Cause::error`]), as
+/// Spark's `BadRecordException` takes the record's text when it is asked for.
+#[derive(Debug)]
+pub(crate) enum Cause<'r> {
+    /// The member (`None` in an array) has a JSON token the type (its SQL
+    /// name) does not read.
+    Token(Option<&'r str>, &'r str, &'r JVal),
+    /// The same for a struct, array or map.
+    Nested(Option<&'r str>, &'r Shape, &'r JVal),
+    /// The member's string is not a float of the type (Spark's
+    /// `StringAsDataTypeException`, raised as is in FAILFAST).
+    NotAFloat(Option<&'r str>, &'r str, &'static str),
+    /// A string the default grammar does not read as the type.
+    Cast(&'r str, &'r str),
+    /// Another conversion's error.
+    Raised(Box<KrishivError>),
+}
+
+impl Cause<'_> {
+    /// The error Spark raises, for a record whose text is `record`.
+    pub(crate) fn error(self, record: &str) -> KrishivError {
+        #[cfg(test)]
+        BUILT.with(|n| n.set(n.get() + 1));
+        match self {
+            Self::Token(name, target, v) => wrong_token(name, target, v),
+            Self::Nested(name, shape, v) => wrong_token(name, &shape.sql(), v),
+            Self::NotAFloat(name, s, target) => not_a_float(record, name, s, target),
+            Self::Cast(s, target) => cast_invalid_input(s, target),
+            Self::Raised(e) => *e,
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many errors [`Cause::error`] built on this thread.
+    pub(super) static BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The error of a value whose JSON token the type `target` (its SQL name)
+/// does not read: an empty string is not a value of a non-string type.
+fn wrong_token(name: Option<&str>, target: &str, v: &JVal) -> KrishivError {
+    let data_type = format!("\"{target}\"");
+    match v {
+        JVal::Str(s, _) if s.is_empty() => EmptyJsonFieldValue { data_type }.into(),
+        _ => CannotParseJsonField {
+            // An array's element has no name.
+            field_name: name.map_or_else(|| "NULL".to_owned(), sql_text),
+            field_value: scalar_text(v),
+            json_type: token_type(v).to_owned(),
+            data_type,
         }
         .into(),
-    )
+    }
+}
+
+/// A text that is not a date or timestamp: Spark's default grammar raises the
+/// cast's error, a pattern Java's `DateTimeParseException` (no class).
+fn not_a_datetime<'r>(default: bool, s: &'r str, target: &'r str) -> Fail<'r> {
+    Fail::Whole(default.then_some(Cause::Cast(s, target)))
+}
+
+/// A string that is not a float for a float or double column (Spark's
+/// `StringAsDataTypeException`, raised as is in FAILFAST).
+fn not_a_float(record: &str, name: Option<&str>, s: &str, target: &str) -> KrishivError {
+    MalformedRecordInParsingCannotParseStringAsDatatype {
+        bad_record: record.to_owned(),
+        fail_fast_mode: "FAILFAST".to_owned(),
+        field_value: sql_text(s),
+        // Spark fails with a null pointer for an array's element.
+        field_name: name.map_or_else(
+            || "NULL".to_owned(),
+            |n| format!("`{}`", n.replace('`', "``")),
+        ),
+        target_type: target.to_owned(),
+        input_type: "StringType".to_owned(),
+    }
+    .into()
 }
 
 /// A number token as Java's parsers read it: Jackson's `+INF` and `-INF` are
@@ -329,14 +383,16 @@ fn push_string(s: &str, lone: &[(usize, u32)], keyed_name: bool, out: &mut Strin
 }
 
 /// A value as text, for conversion errors.
-fn scalar_text(v: &JVal, record: &str) -> String {
+fn scalar_text(v: &JVal) -> String {
     match v {
         JVal::Null => "null".to_owned(),
         JVal::Broken(_) => String::new(),
         JVal::Bool(b) => b.to_string(),
         JVal::Num(t, _) => t.clone(),
         JVal::Str(s, _) => s.clone(),
-        JVal::Object(_, span) | JVal::Array(_, span) => span.text(record).to_owned(),
+        // Jackson stands on the opening bracket.
+        JVal::Object(..) => "{".to_owned(),
+        JVal::Array(..) => "[".to_owned(),
     }
 }
 
