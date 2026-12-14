@@ -181,9 +181,20 @@ fn functions(list: &[Function]) -> Result<RecordBatch, KrishivError> {
     )
 }
 
-/// The name of a call's table or function: `db.name` when the message names a database.
-fn named(db: Option<&str>, name: &str) -> String {
-    db.map_or_else(|| name.to_owned(), |d| Catalog::qualified(d, name))
+/// The name of a call's table or function: when the message names a database, that database of
+/// `spark_catalog` (Spark 4.2 prefixes it), so `builtin` and `session` name no function or view
+/// namespace. `global_temp_bare` leaves `global_temp` unprefixed: `tableExists` and `getTable` reach the
+/// global temporary views by it.
+fn named(db: Option<&str>, name: &str, global_temp_bare: bool) -> String {
+    let Some(d) = db else {
+        return name.to_owned();
+    };
+    let qualified = Catalog::qualified(d, name);
+    if global_temp_bare && d.eq_ignore_ascii_case("global_temp") {
+        qualified
+    } else {
+        format!("`spark_catalog`.{qualified}")
+    }
 }
 
 /// Runs `call` on the session and returns its result rows.
@@ -214,22 +225,23 @@ async fn rows(session: &Session, call: CatalogCall) -> Result<RecordBatch, Krish
             )
         }
         CatalogCall::ListColumns { db, table } => {
-            columns(&c.list_columns(&named(db.as_deref(), &table)).await?)
+            columns(&c.list_columns(&named(db.as_deref(), &table, false)).await?)
         }
         CatalogCall::GetDatabase(db) => databases(&[c.get_database(&db).await?]),
         CatalogCall::GetTable { db, table } => {
-            tables(&[c.get_table(&named(db.as_deref(), &table)).await?])
+            tables(&[c.get_table(&named(db.as_deref(), &table, true)).await?])
         }
-        CatalogCall::GetFunction { db, function } => {
-            functions(&[c.get_function(&named(db.as_deref(), &function)).await?])
-        }
+        CatalogCall::GetFunction { db, function } => functions(&[c
+            .get_function(&named(db.as_deref(), &function, false))
+            .await?]),
         CatalogCall::DatabaseExists(db) => one_bool(c.database_exists(&db).await?),
         CatalogCall::TableExists { db, table } => {
-            one_bool(c.table_exists(&named(db.as_deref(), &table)).await?)
+            one_bool(c.table_exists(&named(db.as_deref(), &table, true)).await?)
         }
-        CatalogCall::FunctionExists { db, function } => {
-            one_bool(c.function_exists(&named(db.as_deref(), &function)).await?)
-        }
+        CatalogCall::FunctionExists { db, function } => one_bool(
+            c.function_exists(&named(db.as_deref(), &function, false))
+                .await?,
+        ),
         // Handled by `run` (`create_table`), which answers the table's rows.
         CatalogCall::CreateTable(_) => Err(internal(
             "a catalog call",
