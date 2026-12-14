@@ -80,7 +80,7 @@ fn a_partition_is_bounded_by_its_own_rows() {
     for a in columns() {
         let a = a.slice(30, a.len() - 60);
         let of: Vec<u8> = (0..a.len()).map(|i| [0, 3, 3, 4][i % 4]).collect();
-        let parts = Kept::of_rows(&a, false, &of, PARTS);
+        let parts = Kept::of_rows(&a, false, true, &of, PARTS);
         let t = a.data_type();
         for (p, kept) in parts.iter().enumerate() {
             let rows = (0..a.len()).filter(|&i| usize::from(of[i]) == p);
@@ -94,7 +94,7 @@ fn a_partition_is_bounded_by_its_own_rows() {
             let want = kept_bytes(&own);
             assert!(kept.bytes >= want, "{t}, {p}: {} < {want}", kept.bytes);
         }
-        let whole = Kept::whole(&a, false);
+        let whole = Kept::whole(&a, false, true);
         assert_eq!(whole.values, a.len(), "{t}");
         assert!(whole.bytes >= kept_bytes(&a), "{t}");
         if !matches!(t, DataType::Dictionary(..)) {
@@ -104,15 +104,48 @@ fn a_partition_is_bounded_by_its_own_rows() {
     }
 }
 
+/// The pair bytes of a partition cover the encoding of its values with a
+/// group's number, and those of a nested type are not far above it.
+#[test]
+fn pairs_are_bounded_by_their_encoding() {
+    for a in columns() {
+        let a = a.slice(30, a.len() - 60);
+        let t = a.data_type();
+        let Ok(encoder) = crate::hash::KeyEncoder::new(&[DataType::UInt32, t.clone()]) else {
+            continue;
+        };
+        let groups: ArrayRef = Arc::new(UInt32Array::from(vec![7; a.len()]));
+        let rows = encoder.encode(&[groups, Arc::clone(&a)]).unwrap();
+        let of: Vec<u8> = (0..a.len()).map(|i| [0, 3, 3, 4][i % 4]).collect();
+        let mut want = [0; PARTS];
+        for (row, &p) in rows.iter().zip(&of) {
+            want[usize::from(p)] += row.data().len();
+        }
+        let parts = Kept::of_rows(&a, false, true, &of, PARTS);
+        for (p, (kept, want)) in parts.iter().zip(want).enumerate() {
+            let bound = kept.pair_bytes();
+            assert!(bound >= want, "{t}, {p}: {bound} < {want}");
+            if t.is_nested() {
+                let encoded = kept.encoded + 5 * kept.values;
+                assert!(encoded >= want && encoded <= want * 3 / 2, "{t}, {p}");
+            }
+        }
+        let whole = Kept::whole(&a, false, true);
+        let sum: usize = parts.iter().map(|k| k.encoded).sum();
+        assert_eq!(whole.encoded, sum, "{t}");
+        assert_eq!(Kept::whole(&a, false, false).encoded, 0, "{t}");
+    }
+}
+
 /// A state's values are its lists' elements, each of its row's partition.
 #[test]
 fn the_elements_of_states_are_counted() {
     let lists = [vec![1, 2, 3], vec![], vec![4], vec![5, 6]];
     let lists = lists.map(|l| Some(l.into_iter().map(Some).collect::<Vec<_>>()));
     let a: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(lists));
-    let parts = Kept::of_rows(&a, true, &[1, 0, 0, 1], 2);
+    let parts = Kept::of_rows(&a, true, true, &[1, 0, 0, 1], 2);
     assert_eq!(parts.iter().map(|k| k.values).collect::<Vec<_>>(), [1, 5]);
     assert!(parts[1].bytes >= 5 * 8 && parts[1].bytes < 5 * 8 + 16);
-    assert_eq!(Kept::whole(&a, true).values, 6);
-    assert_eq!(Kept::whole(&a.slice(1, 2), true).values, 1);
+    assert_eq!(Kept::whole(&a, true, true).values, 6);
+    assert_eq!(Kept::whole(&a.slice(1, 2), true, true).values, 1);
 }

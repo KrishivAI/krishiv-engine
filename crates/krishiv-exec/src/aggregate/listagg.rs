@@ -106,7 +106,7 @@ impl ListAggAcc {
         states: bool,
     ) -> usize {
         let cols = (0..self.fields.len()).filter_map(col);
-        let kept = cols.map(|c| Kept::whole(c, states));
+        let kept = cols.map(|c| Kept::whole(c, states, false));
         self.projected_kept(new, kept.reduce(Kept::beside).unwrap_or_default())
     }
 

@@ -737,7 +737,16 @@ pub(super) fn snapshot_width(plan: &WindowPlan, batch: &RecordBatch) -> usize {
         for &i in &a.args {
             if let Some(col) = batch.columns().get(i) {
                 let per = crate::aggregate::kept_bytes(col).div_ceil(rows);
-                width = width.max(if keyed { per.saturating_mul(2) } else { per });
+                // The encoded key: its value's size, but more for an array.
+                let key = |per: usize| {
+                    let whole = crate::aggregate::Kept::whole(col, false, true);
+                    per.max(whole.encoded.div_ceil(rows))
+                };
+                width = width.max(if keyed {
+                    per.saturating_add(key(per))
+                } else {
+                    per
+                });
             }
         }
     }
@@ -765,8 +774,10 @@ pub(super) fn mode_bytes(plan: &WindowPlan, rows: usize, width: usize) -> usize 
         .iter()
         .filter(running)
         .count()
-        .saturating_mul(rows)
-        .saturating_mul(crate::aggregate::running_row_bytes(width))
+        .saturating_mul(
+            rows.saturating_mul(crate::aggregate::running_row_bytes(width))
+                .saturating_add(crate::aggregate::RUNNING_BYTES),
+        )
 }
 
 /// Whether a running frame of `a` snapshots a state that grows with the

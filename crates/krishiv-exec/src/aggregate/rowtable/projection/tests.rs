@@ -2,12 +2,17 @@
 //! The projection of the aggregates that keep their values bounds the table
 //! after the batch, with the values spread over several partitions.
 
-use arrow_array::{Int64Array, RecordBatch, StringArray, StringViewArray};
+use arrow_array::types::{Int8Type, Int64Type};
+use arrow_array::{Int64Array, ListArray, RecordBatch, StringArray, StringViewArray};
 use arrow_schema::{DataType, Field, Schema};
 use krishiv_types::batch::Batch;
 
 use super::*;
 use crate::aggregate::{AggregateExpr, AggregateFunction as F, AggregateOutput, AggregateSpec};
+
+fn list(t: DataType) -> DataType {
+    DataType::List(Arc::new(Field::new_list_field(t, true)))
+}
 
 fn core(key: usize, aggregate: AggregateExpr) -> Arc<AggCore> {
     let input = Arc::new(Schema::new(vec![
@@ -16,6 +21,8 @@ fn core(key: usize, aggregate: AggregateExpr) -> Arc<AggCore> {
         Field::new("s", DataType::Utf8View, true),
         Field::new("t", DataType::Utf8, true),
         Field::new("d", DataType::Utf8View, true),
+        Field::new("b", list(DataType::Int8), true),
+        Field::new("l", list(DataType::Int64), true),
     ]));
     let spec = AggregateSpec {
         input,
@@ -33,7 +40,8 @@ fn core(key: usize, aggregate: AggregateExpr) -> Arc<AggCore> {
 }
 
 /// `n` rows from row `at` over `keys` keys: a distinct integer, a string of 0
-/// to 49 bytes, a short one of another carrier and the key as one letter.
+/// to 49 bytes, a short one of another carrier, the key as one letter and
+/// distinct arrays of 12 tiny and 12 big integers.
 fn rows(core: &AggCore, at: i64, n: i64, keys: i64) -> Batch {
     let r = || at..at + n;
     let long = |i: i64| format!("{i}{}", "y".repeat(usize::try_from(i % 43).unwrap()));
@@ -47,6 +55,12 @@ fn rows(core: &AggCore, at: i64, n: i64, keys: i64) -> Batch {
         )),
         Arc::new(StringViewArray::from_iter_values(
             r().map(|i| letter(i).to_string()),
+        )),
+        Arc::new(ListArray::from_iter_primitive::<Int8Type, _, _>(r().map(
+            |i| Some((0..12).map(move |d| Some((i >> d & 0x7F) as i8))),
+        ))),
+        Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(
+            r().map(|i| Some((0..12).map(move |d| Some(i + d)))),
         )),
     ];
     Batch::new(RecordBatch::try_new(Arc::clone(&core.spec.input), cols).unwrap())
@@ -66,6 +80,8 @@ fn kept_values_are_projected_by_partition() {
         (1, DataType::Int64),
         (2, DataType::Utf8View),
         (3, DataType::Utf8),
+        (5, list(DataType::Int8)),
+        (6, list(DataType::Int64)),
     ];
     let mut cases = Vec::new();
     for (col, t) in types {

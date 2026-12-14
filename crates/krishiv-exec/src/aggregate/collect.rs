@@ -219,6 +219,11 @@ impl CollectAcc {
         })
     }
 
+    /// Whether it keeps each value once.
+    pub(crate) fn is_set(&self) -> bool {
+        self.set.is_some()
+    }
+
     /// Every per-group vector as (length, capacity, element size).
     pub(crate) fn vecs(&self) -> Vec<(usize, usize, usize)> {
         self.rows.vecs()
@@ -234,7 +239,7 @@ impl CollectAcc {
     /// `states` (twice its kept bytes: the append plus the transient take
     /// and encode buffers).
     pub(crate) fn projected(&self, new: usize, arg: Option<&ArrayRef>, states: bool) -> usize {
-        let kept = arg.map(|a| Kept::whole(a, states));
+        let kept = arg.map(|a| Kept::whole(a, states, self.set.is_some()));
         self.projected_kept(new, kept.unwrap_or_default())
     }
 
@@ -242,9 +247,9 @@ impl CollectAcc {
     /// go to this accumulator.
     pub(crate) fn projected_kept(&self, new: usize, kept: Kept) -> usize {
         let (rows, bytes) = (kept.values, kept.bytes.saturating_mul(2));
-        // A pair's encoding is its value's with the group's 5 bytes.
         let seen = self.set.as_ref().map_or(0, |(_, seen)| {
-            seen.projected_size(rows, bytes.saturating_add(rows.saturating_mul(8)))
+            let table = seen.projected_size(rows, kept.pair_bytes());
+            table.saturating_add(kept.encoded)
         });
         self.rows.projected(new, rows, bytes).saturating_add(seen)
     }

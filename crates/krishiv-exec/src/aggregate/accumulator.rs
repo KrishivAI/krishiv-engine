@@ -1032,6 +1032,15 @@ impl Accumulator {
         }
     }
 
+    /// Whether it also keeps the encoding of its distinct values.
+    pub(crate) fn keeps_distinct(&self) -> bool {
+        match &self.kind {
+            Kind::Collect(c) => c.is_set(),
+            Kind::Mode(_) => true,
+            _ => false,
+        }
+    }
+
     /// [`projected`](Self::projected) for one partition that keeps the values `kept` of a batch and grows by at
     /// most `new` groups. `None` for an aggregate without [`kept_columns`](Self::kept_columns).
     pub(crate) fn projected_kept(&self, new: usize, kept: super::kept::Kept) -> Option<usize> {

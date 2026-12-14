@@ -17,24 +17,20 @@
 //! # Tie-breaking
 //! Where several values share the greatest count, Spark's `Mode` keeps
 //! the first in its hash map's slot order (`maxBy(_._2)` over an
-//! `OpenHashMap`): the slot is `murmur3_32_fixed` (Guava, seed 0) of the
-//! key's `hashCode`, in a table of capacity 64 grown past 70% full, with
-//! linear probing. The key `hashCode` is the value's for integers (a
+//! `OpenHashMap`, [`SparkTable`]), by the key's `hashCode`. The key `hashCode` is the value's for integers (a
 //! `Long` folds its halves), Spark's `Murmur3_x86_32` (seed 42) of the
-//! bytes for strings, `Arrays.hashCode` for binaries, and the normalized
-//! bits for floating point (`-0.0` reads as `0.0`, every NaN as the
-//! canonical one, as `NormalizeFloatingNumbers` normalizes them).
+//! bytes for strings and the normalized bits for floating point (`-0.0` reads as `0.0`, every NaN as the
+//! canonical one, as `NormalizeFloatingNumbers` normalizes them). Spark
+//! hashes a binary by its object's identity, so its pick among tied binaries
+//! differs from run to run; here it is `Arrays.hashCode`, always the same.
 //!
 //! The accumulator counts by the shared grouping-key encoding (so `NaN`
 //! equals `NaN` and `-0.0` equals `0.0`, as for grouping keys) and, for an
-//! arbitrary tie-break, replays Spark's table over the tied keys in
-//! first-seen order at evaluation: for key sets without collisions the
-//! slot order (and the pick) does not depend on insertion order at all,
-//! and the golden models never rehash. Only the tied keys are replayed,
-//! so a tie in an input with more than 44 distinct values (where Spark's
-//! table has grown) may pick another key than Spark; decimal keys hash
-//! by their unscaled value, not by `Decimal.hashCode`. No golden covers
-//! either case yet. The ordered forms (`ModeMin`,
+//! arbitrary tie-break, replays Spark's table over all the group's keys in
+//! first-seen order, which a running frame does as its rows come
+//! ([`Leader`]). Decimal keys hash by their unscaled value, not by
+//! `Decimal.hashCode`, so a tie of decimals may pick another key than Spark.
+//! Ties of nested values keep the first seen. The ordered forms (`ModeMin`,
 //! `ModeMax`) pick the smallest or largest among the most frequent by
 //! Spark's value ordering instead, and never touch the hash order.
 //!
@@ -45,6 +41,8 @@
 //! [`ModeAcc::projected`] before folding) covers it with the pair table and
 //! the counts. A running window frame's snapshot is the group's winner, not
 //! a copy of its counts.
+
+mod table;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -65,6 +63,7 @@ use super::kept::Kept;
 use super::{AggregateFunction, unsupported};
 use crate::error::{Result, internal};
 use crate::hash::{HashSeed, KeyEncoder, KeyTable, grown};
+use table::SparkTable;
 
 /// How ties break.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,99 +103,10 @@ fn double_hash(bits: u64) -> i32 {
         .cast_signed()
 }
 
-/// Guava's `murmur3_32_fixed` hash of one `int` (seed 0): what Spark's
-/// `OpenHashSet` hashes every key's `hashCode` with.
-fn murmur_fixed(h: i32) -> i32 {
-    const C1: u32 = 0xcc9e2d51;
-    const C2: u32 = 0x1b873593;
-    let mut k = h.cast_unsigned();
-    k = k.wrapping_mul(C1);
-    k = k.rotate_left(15);
-    k = k.wrapping_mul(C2);
-    let mut h1 = k;
-    h1 = h1.rotate_left(13);
-    h1 = h1.wrapping_mul(5).wrapping_add(0xe6546b64);
-    // `fmix(h1, 4)`.
-    h1 ^= 4;
-    h1 ^= h1 >> 16;
-    h1 = h1.wrapping_mul(0x85ebca6b);
-    h1 ^= h1 >> 13;
-    h1 = h1.wrapping_mul(0xc2b2ae35);
-    h1 ^= h1 >> 16;
-    h1.cast_signed()
-}
-
-/// Spark's `Murmur3_x86_32.hashUnsafeBytes` (seed 42): `UTF8String`'s
-/// `hashCode`.
-fn murmur_bytes(data: &[u8]) -> i32 {
-    const C1: u32 = 0xcc9e2d51;
-    const C2: u32 = 0x1b873593;
-    let mut h1: u32 = 42;
-    let (words, tail) = data.as_chunks::<4>();
-    for w in words {
-        let mut k = u32::from_le_bytes(*w);
-        k = k.wrapping_mul(C1);
-        k = k.rotate_left(15);
-        k = k.wrapping_mul(C2);
-        h1 ^= k;
-        h1 = h1.rotate_left(13);
-        h1 = h1.wrapping_mul(5).wrapping_add(0xe6546b64);
-    }
-    if !tail.is_empty() {
-        let mut k: u32 = 0;
-        for (i, &b) in tail.iter().enumerate() {
-            // `Platform.getByte` is signed and widened to int.
-            k ^= i32::from(b.cast_signed()).cast_unsigned() << (8 * i);
-        }
-        k = k.wrapping_mul(C1);
-        k = k.rotate_left(15);
-        k = k.wrapping_mul(C2);
-        h1 ^= k;
-    }
-    h1 ^= u32::try_from(data.len()).unwrap_or(u32::MAX);
-    h1 ^= h1 >> 16;
-    h1 = h1.wrapping_mul(0x85ebca6b);
-    h1 ^= h1 >> 13;
-    h1 = h1.wrapping_mul(0xc2b2ae35);
-    h1 ^= h1 >> 16;
-    h1.cast_signed()
-}
-
-/// The winning key index of `hashes` with `counts` in Spark's slot order:
-/// the first maximum count in ascending slot order, growing the table
-/// past 70% full exactly as Spark's `OpenHashSet` grows it (a rehash
-/// reinserts in slot order).
-fn spark_pick(hashes: &[i32], counts: &[u64]) -> Option<usize> {
-    if hashes.is_empty() {
-        return None;
-    }
-    fn slot(slots: &[Option<usize>], hash: i32) -> usize {
-        let mut pos = (murmur_fixed(hash).cast_unsigned() as usize) & (slots.len() - 1);
-        while slots[pos].is_some() {
-            pos = (pos + 1) & (slots.len() - 1);
-        }
-        pos
-    }
-    let mut slots: Vec<Option<usize>> = vec![None; 64];
-    for key in 0..hashes.len() {
-        if (key + 1) as f64 > slots.len() as f64 * 0.7 {
-            let cap = slots.len() * 2;
-            let old = std::mem::replace(&mut slots, vec![None; cap]);
-            for s in old.into_iter().flatten() {
-                let pos = slot(&slots, hashes[s]);
-                slots[pos] = Some(s);
-            }
-        }
-        let pos = slot(&slots, hashes[key]);
-        slots[pos] = Some(key);
-    }
-    let mut best: Option<usize> = None;
-    for s in slots.into_iter().flatten() {
-        if best.is_none_or(|b| counts[s] > counts[b]) {
-            best = Some(s);
-        }
-    }
-    best
+/// `UTF8String`'s `hashCode`: Spark's `Murmur3_x86_32.hashUnsafeBytes` (seed
+/// 42), as `hash()` has it.
+fn string_hash(bytes: &[u8]) -> i32 {
+    krishiv_kernels::hash::murmur3_bytes(bytes, 42)
 }
 
 /// The place of a kept sample: its batch and its row there.
@@ -215,10 +125,33 @@ const WINNER_BYTES: usize = 2 * size_of::<(u32, Option<Sample>)>() + 2;
 /// (`window::eval::snapshot_width`), for the kept value and for its encoding
 /// in a buffer that doubled. The rest: the pair's group and markers, its
 /// offset, hash and count, each doubled, its link, three index buckets of five
-/// bytes (a doubled table after a step) and the snapshot's winner.
+/// bytes (a doubled table after a step), its slots in Spark's table and the
+/// snapshot's winner. A function's first slots come on top
+/// ([`RUNNING_BYTES`]).
 pub(crate) fn running_row_bytes(width: usize) -> usize {
     let pair = 2 * (8 + 3 * size_of::<u64>()) + 2 * size_of::<u128>() + 4 * 5;
-    width.saturating_mul(2).saturating_add(pair + WINNER_BYTES)
+    width
+        .saturating_mul(2)
+        .saturating_add(pair + table::KEY_BYTES + WINNER_BYTES)
+}
+
+/// What a running [`ModeAcc`] takes whatever its rows.
+pub(crate) const RUNNING_BYTES: usize = table::FIRST_BYTES;
+
+/// The winner of one group, kept as its rows come: a snapshot a row would
+/// otherwise look at all the group's values for each.
+#[derive(Debug)]
+struct Leader {
+    group: u32,
+    /// The greatest count (0: no value yet).
+    top: u64,
+    /// The winner: its pair's number and its sample.
+    win: (usize, Sample),
+    /// Its slot in `table`.
+    at: usize,
+    /// The group's pairs in Spark's slots, for an arbitrary tie-break of a
+    /// type that has a `hashCode` here; other ties keep the first seen.
+    table: Option<SparkTable>,
 }
 
 /// The per-group state of one `mode` aggregate.
@@ -241,6 +174,9 @@ pub(super) struct ModeAcc {
     firsts: Vec<u32>,
     /// The winner each snapshot group took.
     winners: HashMap<u32, Option<Sample>>,
+    /// The group the last snapshot was taken of: the rows of a window come a
+    /// partition after the other.
+    leader: Option<Leader>,
 }
 
 impl ModeAcc {
@@ -261,6 +197,7 @@ impl ModeAcc {
             rows: ChainedRows::default(),
             firsts: Vec::new(),
             winners: HashMap::new(),
+            leader: None,
         })
     }
 
@@ -275,7 +212,13 @@ impl ModeAcc {
             + self.seen.memory_size()
             + self.counts.capacity() * size_of::<u64>()
             + self.firsts.capacity() * size_of::<u32>()
-            + self.winners.len() * WINNER_BYTES
+            + self.running_size()
+    }
+
+    /// The bytes its snapshots hold.
+    fn running_size(&self) -> usize {
+        let table = self.leader.as_ref().and_then(|l| l.table.as_ref());
+        self.winners.len() * WINNER_BYTES + table.map_or(0, SparkTable::size)
     }
 
     /// [`size`](Self::size) after [`resize`](Self::resize) to `new` more
@@ -286,7 +229,7 @@ impl ModeAcc {
     /// Not what snapshots add: a running window prices them, and the rows
     /// between them, by [`running_row_bytes`].
     pub(super) fn projected(&self, new: usize, arg: Option<&ArrayRef>, states: bool) -> usize {
-        let kept = arg.map(|a| Kept::whole(a, states));
+        let kept = arg.map(|a| Kept::whole(a, states, true));
         self.projected_kept(new, kept.unwrap_or_default())
     }
 
@@ -294,14 +237,13 @@ impl ModeAcc {
     /// go to this accumulator.
     pub(super) fn projected_kept(&self, new: usize, kept: Kept) -> usize {
         let (rows, bytes) = (kept.values, kept.bytes.saturating_mul(2));
-        // A pair's encoding is its value's with the group's 5 bytes.
-        let pairs = bytes.saturating_add(rows.saturating_mul(8));
         self.rows
             .projected(new, rows, bytes)
-            .saturating_add(self.seen.projected_size(rows, pairs))
+            .saturating_add(self.seen.projected_size(rows, kept.pair_bytes()))
+            .saturating_add(kept.encoded)
             .saturating_add(grown(&self.counts, rows) * size_of::<u64>())
             .saturating_add(grown(&self.firsts, usize::from(rows > 0)) * size_of::<u32>())
-            .saturating_add(self.winners.len() * WINNER_BYTES)
+            .saturating_add(self.running_size())
     }
 
     /// Adds groups up to `n` with empty states.
@@ -397,13 +339,18 @@ impl ModeAcc {
         for (k, (&g, &id)) in of.iter().zip(&ids).enumerate() {
             self.stop(&mut stops, k)?;
             let id = id as usize;
-            if id == next {
+            let new = id == next;
+            if new {
                 self.rows.link(g, batch, fresh)?;
                 next += 1;
                 fresh += 1;
             }
             let c = self.counts.get_mut(id).ok_or_else(out_of_range)?;
             *c = c.saturating_add(count(k));
+            if let Some(mut leader) = self.leader.take_if(|l| l.group == g) {
+                self.raise(&mut leader, id, self.sample(id)?, new)?;
+                self.leader = Some(leader);
+            }
         }
         self.stop(&mut stops, of.len())
     }
@@ -415,7 +362,12 @@ impl ModeAcc {
         k: usize,
     ) -> Result<()> {
         while let Some(&(_, from, to)) = stops.next_if(|s| s.0 <= k) {
-            let winner = self.winner(from)?;
+            let leader = match self.leader.take_if(|l| l.group == from) {
+                Some(leader) => leader,
+                None => self.leader(from)?,
+            };
+            let winner = (leader.top > 0).then_some(leader.win.1);
+            self.leader = Some(leader);
             self.winners.insert(to, winner);
         }
         Ok(())
@@ -549,47 +501,97 @@ impl ModeAcc {
         self.rows.at(&winners, &self.arg_type)
     }
 
+    /// The sample of pair `pair`.
+    fn sample(&self, pair: usize) -> Result<Sample> {
+        let batches = self.firsts.partition_point(|&f| f as usize <= pair);
+        let batch = batches.checked_sub(1).ok_or_else(out_of_range)?;
+        let first = self.firsts.get(batch).ok_or_else(out_of_range)?;
+        let row = pair - *first as usize;
+        match (u32::try_from(batch), u32::try_from(row)) {
+            (Ok(batch), Ok(row)) => Ok((batch, row)),
+            _ => Err(out_of_range()),
+        }
+    }
+
     /// The winning sample of group `g`, if it has a value.
     fn winner(&self, g: u32) -> Result<Option<Sample>> {
-        // The pairs of the greatest count, in first-seen order.
-        let mut top = 0;
-        let mut tied: Vec<(usize, Sample)> = Vec::new();
+        let (mut top, mut tied, mut win) = (0, false, None);
         self.each_pair(g, |pair, sample| {
             let count = self.count(pair);
             if count > top {
-                top = count;
-                tied.clear();
-            }
-            if count == top {
-                tied.push((pair, sample));
+                (top, tied, win) = (count, false, Some(sample));
+            } else if count == top {
+                tied = true;
             }
         })?;
-        let Some((&first, rest)) = tied.split_first() else {
-            return Ok(None);
+        if tied {
+            return Ok(Some(self.leader(g)?.win.1));
+        }
+        Ok(win)
+    }
+
+    /// The leader of group `g`, from all its pairs.
+    fn leader(&self, g: u32) -> Result<Leader> {
+        let slots = self.tiebreak == Tiebreak::Arbitrary && has_hash(&self.arg_type);
+        let mut leader = Leader {
+            group: g,
+            top: 0,
+            win: (0, (0, 0)),
+            at: 0,
+            table: slots.then(SparkTable::new),
         };
-        if rest.is_empty() {
-            return Ok(Some(first.1));
-        }
-        if self.tiebreak == Tiebreak::Arbitrary {
-            let hashes = tied
-                .iter()
-                .map(|&(_, (batch, row))| {
-                    spark_hash(self.rows.values(batch)?, row as usize, &self.arg_type)
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let pick = spark_pick(&hashes, &vec![top; tied.len()]);
-            return Ok(pick.and_then(|k| tied.get(k)).map(|t| t.1));
-        }
-        let mut win = first;
-        for &other in rest {
-            let ord = self.cmp(win, other)?;
-            if (self.tiebreak == Tiebreak::Smallest && ord.is_gt())
-                || (self.tiebreak == Tiebreak::Largest && ord.is_lt())
-            {
-                win = other;
+        let mut done = Ok(());
+        self.each_pair(g, |pair, sample| {
+            if done.is_ok() {
+                done = self.raise(&mut leader, pair, sample, true);
             }
+        })?;
+        done.map(|()| leader)
+    }
+
+    /// The count of `pair`, of the group of `leader`, rose; `new` when the
+    /// leader does not know the pair yet.
+    fn raise(&self, leader: &mut Leader, pair: usize, sample: Sample, new: bool) -> Result<()> {
+        let count = self.count(pair);
+        if count < leader.top && (!new || leader.table.is_none()) {
+            return Ok(());
         }
-        Ok(Some(win.1))
+        if let Some(table) = &mut leader.table {
+            let key = u32::try_from(pair).map_err(|_| out_of_range())?;
+            let values = self.rows.values(sample.0)?;
+            let hash = spark_hash(values, sample.1 as usize, &self.arg_type)?;
+            let at = if new {
+                table.insert(key, hash)
+            } else {
+                Some(table.find(key, hash))
+            };
+            let Some(at) = at else {
+                // Every key moved.
+                leader.top = leader.top.max(count);
+                let top = leader.top;
+                let (at, key) = table
+                    .first(|key| self.count(key as usize) == top)
+                    .ok_or_else(out_of_range)?;
+                leader.at = at;
+                leader.win = (key as usize, self.sample(key as usize)?);
+                return Ok(());
+            };
+            if count > leader.top || (count == leader.top && at < leader.at) {
+                (leader.top, leader.at, leader.win) = (count, at, (pair, sample));
+            }
+            return Ok(());
+        }
+        let wins = count > leader.top
+            || match self.tiebreak {
+                // Pairs are numbered as they were first seen.
+                Tiebreak::Arbitrary => pair < leader.win.0,
+                Tiebreak::Smallest => self.cmp((pair, sample), leader.win)?.is_lt(),
+                Tiebreak::Largest => self.cmp((pair, sample), leader.win)?.is_gt(),
+            };
+        if wins {
+            (leader.top, leader.win) = (count, (pair, sample));
+        }
+        Ok(())
     }
 
     /// Spark's value ordering of the pairs `a` and `b` of one group.
@@ -644,6 +646,31 @@ fn out_of_range() -> krishiv_common::error::KrishivError {
     internal("a mode value out of range".to_owned())
 }
 
+/// Whether [`spark_hash`] knows the `hashCode` of type `t`.
+fn has_hash(t: &DataType) -> bool {
+    use DataType as T;
+    matches!(
+        t,
+        T::Int8
+            | T::Int16
+            | T::Int32
+            | T::Int64
+            | T::Date32
+            | T::Timestamp(TimeUnit::Microsecond, _)
+            | T::Interval(IntervalUnit::YearMonth)
+            | T::Duration(TimeUnit::Microsecond)
+            | T::Boolean
+            | T::Float32
+            | T::Float64
+            | T::Decimal64(..)
+            | T::Decimal128(..)
+            | T::Utf8
+            | T::Utf8View
+            | T::Binary
+            | T::BinaryView
+    )
+}
+
 /// Spark's `hashCode` of one value for an arbitrary mode tie-break (see
 /// the module docs); nested types hash to zero (their ties keep
 /// first-seen order, which no golden pins down).
@@ -696,8 +723,8 @@ fn spark_hash(col: &ArrayRef, row: usize, t: &DataType) -> Result<i32> {
             let hi = i64::try_from((v >> 64) & 0xFFFF_FFFF).unwrap_or_default();
             long_hash(lo ^ hi)
         }
-        DataType::Utf8 => murmur_bytes(col.as_string::<i32>().value(row).as_bytes()),
-        DataType::Utf8View => murmur_bytes(col.as_string_view().value(row).as_bytes()),
+        DataType::Utf8 => string_hash(col.as_string::<i32>().value(row).as_bytes()),
+        DataType::Utf8View => string_hash(col.as_string_view().value(row).as_bytes()),
         DataType::Binary => {
             let b = col.as_binary::<i32>().value(row);
             b.iter().fold(1_i32, |h, &x| {
@@ -780,20 +807,311 @@ mod tests {
         Arc::new(Int64Array::from(v))
     }
 
-    /// The pick has no winner for no keys, returns a key of 200 (more than
-    /// the 44 a 64-slot table holds before it grows), and a strictly larger
-    /// count wins whatever the slot order.
+    fn longs(n: i64, v: fn(i64) -> i64) -> ArrayRef {
+        ints((0..n).map(v).collect())
+    }
+
+    fn floats(n: i64, v: fn(i64) -> f64) -> ArrayRef {
+        Arc::new(arrow_array::Float64Array::from_iter_values((0..n).map(v)))
+    }
+
+    fn strings(n: i64, v: fn(i64) -> String) -> ArrayRef {
+        Arc::new(arrow_array::StringViewArray::from_iter_values(
+            (0..n).map(v),
+        ))
+    }
+
+    /// Distinct values, so every one ties, in a running frame and in a group
+    /// of their own: Spark 4.2.0's picks of `mode(v) OVER (ORDER BY i ROWS
+    /// BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)`, as the rows where the
+    /// pick changes and the row of the new pick. They cover collisions, tables
+    /// that doubled up to five times, whether the key that fills a table moves
+    /// with the others (the first case) and the tail bytes of a string.
     #[test]
-    fn spark_pick_survives_table_growth() {
-        assert_eq!(spark_pick(&[], &[]), None);
-        let hashes: Vec<i32> = (0..200).map(|k| long_hash(i64::from(k) * 7919)).collect();
-        let counts = vec![1_u64; 200];
-        let picked = spark_pick(&hashes, &counts).unwrap();
-        assert!(picked < 200);
-        // A strictly larger count always wins, whatever the slot order.
-        let mut counts = counts;
-        counts[137] = 2;
-        assert_eq!(spark_pick(&hashes, &counts), Some(137));
+    fn ties_pick_spark_s_value_in_every_frame() {
+        type Case = (i64, fn(i64) -> ArrayRef, &'static [(u32, u32)]);
+        let cases: &[Case] = &[
+            (
+                120,
+                |n| longs(n, |i| i * 3_246_606 % 1_000_003),
+                &[
+                    (0, 0),
+                    (1, 1),
+                    (21, 21),
+                    (44, 8),
+                    (79, 79),
+                    (89, 24),
+                    (91, 91),
+                    (108, 108),
+                ],
+            ),
+            (
+                800,
+                |n| longs(n, |i| i * 31_689 % 1_000_003),
+                &[
+                    (0, 0),
+                    (1, 1),
+                    (15, 15),
+                    (89, 35),
+                    (124, 124),
+                    (179, 125),
+                    (199, 199),
+                    (290, 290),
+                    (349, 349),
+                    (358, 199),
+                    (397, 397),
+                    (572, 572),
+                    (716, 397),
+                ],
+            ),
+            (
+                400,
+                |n| longs(n, |i| i * 791_900_000_000_007 - 1_000_000_000_000_000),
+                &[(0, 0), (1, 1), (4, 4), (18, 18), (44, 40), (358, 152)],
+            ),
+            (
+                800,
+                |n| floats(n, |i| (i * 160 % 1_009) as f64 / 8.0),
+                &[
+                    (0, 0),
+                    (4, 4),
+                    (5, 5),
+                    (8, 8),
+                    (15, 15),
+                    (44, 2),
+                    (89, 16),
+                    (179, 2),
+                    (358, 112),
+                    (716, 257),
+                ],
+            ),
+            (
+                800,
+                |n| floats(n, |i| (i * 67 % 1_009) as f64 / 8.0),
+                &[
+                    (0, 0),
+                    (3, 3),
+                    (9, 9),
+                    (17, 17),
+                    (65, 65),
+                    (89, 22),
+                    (156, 156),
+                    (179, 22),
+                    (358, 177),
+                    (403, 403),
+                    (716, 177),
+                ],
+            ),
+            (
+                400,
+                |n| {
+                    let v = |i: i64| f32::from(u16::try_from(i * 31 % 1_009).unwrap()) / 8.0;
+                    Arc::new(arrow_array::Float32Array::from_iter_values((0..n).map(v)))
+                },
+                &[
+                    (0, 0),
+                    (3, 3),
+                    (4, 4),
+                    (34, 34),
+                    (44, 2),
+                    (89, 51),
+                    (358, 143),
+                ],
+            ),
+            (
+                400,
+                |n| strings(n, |i| format!("é{}x", i * 7_919 % 100_003)),
+                &[
+                    (0, 0),
+                    (1, 1),
+                    (22, 22),
+                    (38, 38),
+                    (89, 25),
+                    (179, 72),
+                    (197, 197),
+                    (242, 242),
+                    (257, 257),
+                    (347, 347),
+                    (358, 257),
+                ],
+            ),
+            (
+                400,
+                |n| strings(n, |i| format!("é{}x", i * 31_676 % 100_003)),
+                &[
+                    (0, 0),
+                    (1, 1),
+                    (2, 2),
+                    (3, 3),
+                    (8, 8),
+                    (17, 17),
+                    (26, 26),
+                    (89, 74),
+                    (201, 201),
+                    (251, 251),
+                    (358, 202),
+                    (376, 376),
+                ],
+            ),
+            (
+                256,
+                |n| {
+                    Arc::new(arrow_array::Int8Array::from_iter_values(
+                        (0..n).map(|i| i8::try_from(i - 128).unwrap()),
+                    ))
+                },
+                &[
+                    (0, 0),
+                    (1, 1),
+                    (5, 5),
+                    (6, 6),
+                    (7, 7),
+                    (12, 12),
+                    (21, 21),
+                    (48, 48),
+                    (179, 102),
+                ],
+            ),
+        ];
+        for (case, &(n, values, changes)) in cases.iter().enumerate() {
+            let col = values(n);
+            let n = u32::try_from(n).unwrap();
+            let mut want = Vec::new();
+            for (k, &(from, pick)) in changes.iter().enumerate() {
+                let to = changes.get(k + 1).map_or(n, |c| c.0);
+                want.extend((from..to).map(|_| pick));
+            }
+            let want = arrow_select::take::take(&col, &UInt32Array::from(want), None).unwrap();
+            let t = col.data_type();
+            let mut a = ModeAcc::new(t.clone(), &AggregateFunction::Mode).unwrap();
+            a.resize(n as usize + 1);
+            // In two batches: the leader goes on from one to the next.
+            for (from, to) in [(0, n / 3), (n / 3, n)] {
+                let parts = vec![0; (to - from) as usize];
+                let snapshots: Vec<u32> = (from + 1..=to).collect();
+                let run = Running {
+                    parts: &parts,
+                    snapshots: &snapshots,
+                };
+                let col = col.slice(from as usize, parts.len());
+                a.fold(&parts, &col, &|_| true, Some(&run)).unwrap();
+            }
+            let every: Vec<u32> = (1..=n).collect();
+            assert_eq!(&a.evaluate(&every).unwrap(), &want, "case {case}, {t}");
+            // The whole group at once, and its prefixes.
+            for len in [1, 2, 44, 45, 46, 89, 90, 91, n]
+                .into_iter()
+                .filter(|&l| l <= n)
+            {
+                let mut a = ModeAcc::new(t.clone(), &AggregateFunction::Mode).unwrap();
+                a.resize(1);
+                let groups = vec![0; len as usize];
+                a.fold(&groups, &col.slice(0, len as usize), &|_| true, None)
+                    .unwrap();
+                let got = a.evaluate(&[0]).unwrap();
+                assert_eq!(
+                    &got,
+                    &want.slice(len as usize - 1, 1),
+                    "case {case}, {t}, {len}"
+                );
+            }
+        }
+    }
+
+    /// A running frame's winner is the one of the same rows folded alone,
+    /// with repeated values, NULLs, two partitions in turn and a merge between
+    /// the batches, for every tie-break and for a type without a hash.
+    #[test]
+    fn a_running_winner_is_the_winner_of_its_rows() {
+        use AggregateFunction as F;
+        let n = 900_u32;
+        let v = |i: u32| i64::from(i * i % 83);
+        let lists = (0..n).map(|i| Some(vec![Some(v(i))]));
+        let cols: [ArrayRef; 2] = [
+            ints((0..n).map(v).collect()),
+            Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(lists)),
+        ];
+        let valid = |i: usize| !i.is_multiple_of(7);
+        for (f, col) in [F::Mode, F::ModeMin, F::ModeMax]
+            .iter()
+            .flat_map(|f| cols.iter().map(move |c| (f, c)))
+        {
+            let new = || ModeAcc::new(col.data_type().clone(), f).unwrap();
+            let mut other = new();
+            other.resize(1);
+            other
+                .fold(&[0; 5], &col.slice(40, 5), &|_| true, None)
+                .unwrap();
+            let state = other.state(&[0]).unwrap();
+            let state: Vec<&ArrayRef> = state.iter().collect();
+            let mut a = new();
+            a.resize(n as usize + 2);
+            let part = |i: u32| i / 100 % 2;
+            for from in [0, n / 2] {
+                let rows = from..from + n / 2;
+                let parts: Vec<u32> = rows.clone().map(part).collect();
+                let snapshots: Vec<u32> = rows.map(|i| i + 2).collect();
+                let run = Running {
+                    parts: &parts,
+                    snapshots: &snapshots,
+                };
+                let at = from as usize;
+                let half = col.slice(at, parts.len());
+                a.fold(&parts, &half, &|i| valid(i + at), Some(&run))
+                    .unwrap();
+                a.merge(&[part(from + n / 2 - 1)], &state).unwrap();
+            }
+            for i in (0..n).step_by(13) {
+                let mut alone = new();
+                alone.resize(1);
+                for from in [0, n / 2] {
+                    let at = from as usize;
+                    let end = (i + 1).min(from + n / 2).max(from) as usize;
+                    let half = col.slice(at, end - at);
+                    let mine =
+                        |r: usize| valid(r + at) && part(u32::try_from(r + at).unwrap()) == part(i);
+                    alone.fold(&vec![0; end - at], &half, &mine, None).unwrap();
+                    let merged = i >= n / 2 && from == 0;
+                    if merged && part(n / 2 - 1) == part(i) {
+                        alone.merge(&[0], &state).unwrap();
+                    }
+                }
+                let t = col.data_type();
+                let got = a.evaluate(&[i + 2]).unwrap();
+                assert_eq!(
+                    &got,
+                    &alone.evaluate(&[0]).unwrap(),
+                    "{f:?} of {t}, row {i}"
+                );
+            }
+        }
+    }
+
+    /// A snapshot a row costs no look at the rest of the group: 200,000 rows,
+    /// all distinct, would be 20 billion looks.
+    #[test]
+    fn a_large_running_partition_is_linear() {
+        use AggregateFunction as F;
+        let n = 200_000_u32;
+        for f in [F::Mode, F::ModeMin, F::ModeMax] {
+            let mut a = ModeAcc::new(DataType::Int64, &f).unwrap();
+            a.resize(n as usize + 1);
+            let parts = vec![0; n as usize];
+            let snapshots: Vec<u32> = (1..=n).collect();
+            let run = Running {
+                parts: &parts,
+                snapshots: &snapshots,
+            };
+            a.fold(
+                &parts,
+                &ints((0..i64::from(n)).collect()),
+                &|_| true,
+                Some(&run),
+            )
+            .unwrap();
+            let last = a.evaluate(&[n]).unwrap();
+            assert_eq!(&last, &a.evaluate(&[0]).unwrap(), "{f:?}");
+        }
     }
 
     /// Partial states merge: counts add, and the winner is the most
@@ -988,7 +1306,10 @@ mod tests {
                 let price = n as usize * running_row_bytes(width.max(16));
                 // A batch's handles and the least buffers.
                 let held = a.size() - groups;
-                assert!(held <= price + 1_024, "{n} rows: {held} > {price}");
+                assert!(
+                    held <= price + RUNNING_BYTES + 1_024,
+                    "{n} rows: {held} > {price}"
+                );
             }
         }
     }

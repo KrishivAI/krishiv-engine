@@ -9,14 +9,15 @@
 //!
 //! Here a batch over the frame is halved by rows, and a single row over it is
 //! cut into several rows of the same key: the collected values (`collect_list`,
-//! `collect_set`, `listagg`, `mode`) in pieces, in order, each small enough; every other aggregate's state in the first row,
-//! and in the rest the state of a group without input, which changes nothing
-//! when merged (a grouped aggregate whose `FILTER` took no row writes the
-//! same). Every such row repeats the key and those empty states, so a row is
-//! cut only while its largest list is larger than them: past that, smaller
-//! pieces write more bytes in all for little smaller frames. Readers merge the rows of a key wherever they are, in file order, so
-//! the collected order is unchanged. A UDF's empty buffer is the user's code:
-//! with one, a row is never cut.
+//! `collect_set`, `listagg`, `mode`) in pieces, in order, each small enough;
+//! every other aggregate's state in the first row, and in the rest the state
+//! of a group without input, which changes nothing when merged (a grouped
+//! aggregate whose `FILTER` took no row writes the same). Every such row
+//! repeats the key and those empty states, so a row is cut only while its
+//! largest list is larger than them: past that, smaller pieces write more
+//! bytes in all for little smaller frames. Readers merge the rows of a key
+//! wherever they are, in file order, so the collected order is unchanged. A
+//! UDF's empty buffer is the user's code: with one, a row is never cut.
 
 use std::sync::Arc;
 

@@ -141,9 +141,9 @@ impl RowTable {
                         continue;
                     };
                     let each = if let Some(of) = row_part {
-                        Kept::of_rows(c, states, of, PARTS)
+                        Kept::of_rows(c, states, a.keeps_distinct(), of, PARTS)
                     } else {
-                        let all = Kept::whole(c, states);
+                        let all = Kept::whole(c, states, a.keeps_distinct());
                         let touched = new
                             .iter()
                             .map(|&n| if n > 0 { all } else { Kept::default() });
