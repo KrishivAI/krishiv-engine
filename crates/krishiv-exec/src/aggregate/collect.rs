@@ -344,13 +344,15 @@ impl CollectAcc {
     /// Appends the rows `keep` (ascending) of `col` to their `groups`.
     fn append(&mut self, groups: &[u32], col: &ArrayRef, keep: Vec<u32>) -> Result<()> {
         let (batch, keep) = self.keep(groups, col, keep)?;
-        for (row, &at) in (0_u32..).zip(&keep) {
-            let g = groups
-                .get(at as usize)
-                .ok_or_else(|| internal(format!("collect row {at} out of range")))?;
-            self.rows.link(*g, batch, row)?;
+        if keep.len() == groups.len() {
+            return self.rows.link_all(batch, groups.iter().copied());
         }
-        Ok(())
+        let of = |&at: &u32| {
+            let g = groups.get(at as usize).copied();
+            g.ok_or_else(|| internal(format!("collect row {at} out of range")))
+        };
+        let of = keep.iter().map(of).collect::<Result<Vec<_>>>()?;
+        self.rows.link_all(batch, of.into_iter())
     }
 
     /// Keeps the rows `keep` (ascending) of `col` as a batch, for the set

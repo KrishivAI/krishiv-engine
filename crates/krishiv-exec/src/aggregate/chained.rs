@@ -85,9 +85,9 @@ struct Stored {
 }
 
 impl Stored {
-    /// Adds the run of row `row`; returns its number and the bytes the list
+    /// Adds the run of the `rows` rows from `row`; returns its number and the bytes the list
     /// grew by. It never grows past a run a row.
-    fn start(&mut self, row: u32) -> Result<(u32, usize)> {
+    fn start(&mut self, row: u32, rows: u32) -> Result<(u32, usize)> {
         let (len, before) = (self.runs.len(), self.runs.capacity());
         if len == before {
             let room = self.values.len().saturating_sub(len);
@@ -95,7 +95,7 @@ impl Stored {
         }
         self.runs.push(Run {
             row,
-            len: 1,
+            len: rows,
             next: NONE,
         });
         let grown = (self.runs.capacity() - before) * LINK;
@@ -175,25 +175,47 @@ impl ChainedRows {
 
     /// Appends row `row` of batch `batch` to group `g`.
     pub(super) fn link(&mut self, g: u32, batch: u32, row: u32) -> Result<()> {
+        self.link_run(g, batch, row, 1)
+    }
+
+    /// Appends the rows of batch `batch`, whose groups are `groups`, in order:
+    /// neighbours of one group at once.
+    pub(super) fn link_all(&mut self, batch: u32, groups: impl Iterator<Item = u32>) -> Result<()> {
+        let mut groups = groups.peekable();
+        let mut row = 0_u32;
+        while let Some(g) = groups.next() {
+            let mut rows = 1_u32;
+            while groups.next_if_eq(&g).is_some() {
+                rows += 1;
+            }
+            self.link_run(g, batch, row, rows)?;
+            row += rows;
+        }
+        Ok(())
+    }
+
+    /// Appends the `rows` rows (one at least) from `row` of batch `batch` to
+    /// group `g`.
+    fn link_run(&mut self, g: u32, batch: u32, row: u32, rows: u32) -> Result<()> {
         let chain = self
             .groups
             .get_mut(g as usize)
             .ok_or_else(|| internal(format!("aggregate group {g} out of range")))?;
-        let len = chain.len.checked_add(1).ok_or_else(too_many)?;
+        let len = chain.len.checked_add(rows).ok_or_else(too_many)?;
         if chain.len > 0 {
             let tail = run_mut(&mut self.batches, chain.tail)?;
             if tail.len != chain.tail_len || tail.next != NONE {
                 return Err(internal("an append to a snapshot of a group".to_owned()));
             }
             if chain.tail.batch == batch && tail.row + tail.len == row {
-                tail.len += 1;
-                chain.tail_len += 1;
+                tail.len += rows;
+                chain.tail_len += rows;
                 chain.len = len;
                 return Ok(());
             }
         }
         let stored = self.batches.get_mut(batch as usize).ok_or_else(broken)?;
-        let (run, grown) = stored.start(row)?;
+        let (run, grown) = stored.start(row, rows)?;
         self.heap = self.heap.saturating_add(grown);
         let at = At { batch, run };
         if chain.len == 0 {
@@ -202,7 +224,7 @@ impl ChainedRows {
             run_mut(&mut self.batches, chain.tail)?.next = at;
         }
         chain.tail = at;
-        chain.tail_len = 1;
+        chain.tail_len = rows;
         chain.len = len;
         Ok(())
     }
@@ -365,8 +387,13 @@ mod tests {
         for b in batches {
             let values = Arc::new(Int64Array::from_iter_values(b.iter().map(|r| r.1)));
             let id = s.push(values).unwrap();
-            for (row, (g, _)) in (0_u32..).zip(b) {
-                s.link(*g, id, row).unwrap();
+            // Both ways to link give the same chains.
+            if id % 2 == 0 {
+                s.link_all(id, b.iter().map(|r| r.0)).unwrap();
+            } else {
+                for (row, (g, _)) in (0_u32..).zip(b) {
+                    s.link(*g, id, row).unwrap();
+                }
             }
         }
         s
