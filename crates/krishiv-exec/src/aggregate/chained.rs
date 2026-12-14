@@ -5,15 +5,16 @@
 //! An array per group and batch is what this replaces: with many groups
 //! nearly every row became an array of its own, hundreds of bytes on the heap
 //! for a value charged as 8, so 8 million collected `bigint`s took 1.5 GB
-//! under a limit of 256 MB. Here a batch's values stay one array; each row
-//! holds the place of its group's next row, and a group is its first and last
-//! row with a count. An append costs [`LINK`] bytes a row, all charged.
+//! under a limit of 256 MB. Here a batch's values stay one array; a group is
+//! a chain of runs, each some neighbouring rows of one batch and the place of
+//! the group's next run. An append costs at most [`LINK`] bytes a row (one run
+//! a batch when the batch is of one group), all charged.
 //!
 //! **Snapshots.** A running window frame keeps a group's state after each
-//! row. The rows of a chain never change, so a snapshot is a copy of the
-//! first and last row and the count, whatever the group holds. The chain goes
-//! on behind it; only its owner may append (the second append to one last row
-//! is refused, never a broken chain).
+//! row. Rows only ever join a chain at its end, so a snapshot is a copy of the
+//! chain's ends and its row count, whatever the group holds. The chain goes on
+//! behind it; only its owner may append (an append to a chain that went on is
+//! refused, never a broken chain).
 
 use arrow_array::{Array, ArrayRef, UInt32Array};
 use arrow_schema::DataType;
@@ -30,27 +31,38 @@ const BATCH_BYTES: usize = 512;
 /// Below this many rows a run, gathering copies rows, not runs.
 const SHORT_RUN: usize = 8;
 
-/// The place of one row: its batch and its position there.
+/// The place of one run: its batch and its number there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Row {
+struct At {
     batch: u32,
-    row: u32,
+    run: u32,
 }
 
-/// The bytes of one row's link.
-pub(super) const LINK: usize = size_of::<Row>();
-
-/// No row.
-const NONE: Row = Row {
+/// No run.
+const NONE: At = At {
     batch: u32::MAX,
-    row: u32::MAX,
+    run: u32::MAX,
 };
 
-/// One group's rows: `len` of them from `head` along the links.
+/// Neighbouring rows of one batch that belong to one group.
+#[derive(Debug, Clone, Copy)]
+struct Run {
+    row: u32,
+    len: u32,
+    /// The group's next run.
+    next: At,
+}
+
+/// The most bytes one row's place in its chain takes: a run of its own.
+const LINK: usize = size_of::<Run>();
+
+/// One group's rows: the first `len` along the runs from `head`.
 #[derive(Debug, Clone, Copy)]
 struct Chain {
-    head: Row,
-    tail: Row,
+    head: At,
+    tail: At,
+    /// The rows of the run `tail` that are this chain's.
+    tail_len: u32,
     len: u32,
 }
 
@@ -59,16 +71,36 @@ impl Default for Chain {
         Self {
             head: NONE,
             tail: NONE,
+            tail_len: 0,
             len: 0,
         }
     }
 }
 
-/// One appended batch with the link of each of its rows.
+/// One appended batch with the runs its rows form.
 #[derive(Debug)]
 struct Stored {
     values: ArrayRef,
-    next: Vec<Row>,
+    runs: Vec<Run>,
+}
+
+impl Stored {
+    /// Adds the run of row `row`; returns its number and the bytes the list
+    /// grew by. It never grows past a run a row.
+    fn start(&mut self, row: u32) -> Result<(u32, usize)> {
+        let (len, before) = (self.runs.len(), self.runs.capacity());
+        if len == before {
+            let room = self.values.len().saturating_sub(len);
+            self.runs.reserve_exact(before.max(4).min(room));
+        }
+        self.runs.push(Run {
+            row,
+            len: 1,
+            next: NONE,
+        });
+        let grown = (self.runs.capacity() - before) * LINK;
+        Ok((u32::try_from(len).map_err(|_| too_many())?, grown))
+    }
 }
 
 /// The kept values of every group (see the module docs).
@@ -130,36 +162,48 @@ impl ChainedRows {
             .ok()
             .filter(|&id| id != NONE.batch)
             .ok_or_else(|| internal("an aggregate state past 2^32 batches".to_owned()))?;
-        let next = vec![NONE; values.len()];
         self.heap = self
             .heap
             .saturating_add(kept_bytes(&values))
-            .saturating_add(next.capacity() * LINK)
             .saturating_add(BATCH_BYTES);
-        self.batches.push(Stored { values, next });
+        self.batches.push(Stored {
+            values,
+            runs: Vec::new(),
+        });
         Ok(id)
     }
 
     /// Appends row `row` of batch `batch` to group `g`.
     pub(super) fn link(&mut self, g: u32, batch: u32, row: u32) -> Result<()> {
-        let at = Row { batch, row };
         let chain = self
             .groups
             .get_mut(g as usize)
             .ok_or_else(|| internal(format!("aggregate group {g} out of range")))?;
+        let len = chain.len.checked_add(1).ok_or_else(too_many)?;
+        if chain.len > 0 {
+            let tail = run_mut(&mut self.batches, chain.tail)?;
+            if tail.len != chain.tail_len || tail.next != NONE {
+                return Err(internal("an append to a snapshot of a group".to_owned()));
+            }
+            if chain.tail.batch == batch && tail.row + tail.len == row {
+                tail.len += 1;
+                chain.tail_len += 1;
+                chain.len = len;
+                return Ok(());
+            }
+        }
+        let stored = self.batches.get_mut(batch as usize).ok_or_else(broken)?;
+        let (run, grown) = stored.start(row)?;
+        self.heap = self.heap.saturating_add(grown);
+        let at = At { batch, run };
         if chain.len == 0 {
             chain.head = at;
         } else {
-            let next = self
-                .batches
-                .get_mut(chain.tail.batch as usize)
-                .and_then(|b| b.next.get_mut(chain.tail.row as usize))
-                .filter(|next| **next == NONE)
-                .ok_or_else(|| internal("an append to a snapshot of a group".to_owned()))?;
-            *next = at;
+            run_mut(&mut self.batches, chain.tail)?.next = at;
         }
         chain.tail = at;
-        chain.len = chain.len.checked_add(1).ok_or_else(too_many)?;
+        chain.tail_len = 1;
+        chain.len = len;
         Ok(())
     }
 
@@ -188,33 +232,36 @@ impl ChainedRows {
                 .ok_or_else(too_many)?;
             offsets.push(total);
         }
-        // The rows as runs (batch, first row, rows) of neighbours.
-        let mut runs: Vec<(Row, u32)> = Vec::new();
+        // The rows as (batch, first row, rows).
+        let mut runs: Vec<(u32, u32, u32)> = Vec::new();
         for &g in ids {
             let chain = self.chain(g)?;
-            let mut at = chain.head;
-            for _ in 0..chain.len {
-                match runs.last_mut() {
-                    Some((first, len)) if first.batch == at.batch && first.row + *len == at.row => {
-                        *len += 1;
-                    }
-                    _ => runs.push((at, 1)),
-                }
-                at = self
+            let (mut at, mut left) = (chain.head, chain.len);
+            while left > 0 {
+                let run = self
                     .stored(at.batch)?
-                    .next
-                    .get(at.row as usize)
-                    .copied()
+                    .runs
+                    .get(at.run as usize)
                     .ok_or_else(broken)?;
+                // A snapshot ends inside a run that went on.
+                let len = run.len.min(left);
+                left -= len;
+                match runs.last_mut() {
+                    Some((batch, row, n)) if *batch == at.batch && *row + *n == run.row => {
+                        *n += len;
+                    }
+                    _ => runs.push((at.batch, run.row, len)),
+                }
+                at = run.next;
             }
         }
         let rows = usize::try_from(total).unwrap_or(0);
         let child = if rows / SHORT_RUN >= runs.len() {
             let slices = runs
                 .iter()
-                .map(|(at, len)| {
-                    let values = &self.stored(at.batch)?.values;
-                    Ok(values.slice(at.row as usize, *len as usize))
+                .map(|&(batch, row, len)| {
+                    let values = &self.stored(batch)?.values;
+                    Ok(values.slice(row as usize, len as usize))
                 })
                 .collect::<Result<Vec<_>>>()?;
             concat_chunks(&slices, t)?
@@ -226,11 +273,11 @@ impl ChainedRows {
 
     /// The rows of `runs` in order, `rows` in all: taken batch by batch, so
     /// there is one array per batch read and none per run, then put in order.
-    fn scattered(&self, runs: &[(Row, u32)], rows: usize, t: &DataType) -> Result<ArrayRef> {
+    fn scattered(&self, runs: &[(u32, u32, u32)], rows: usize, t: &DataType) -> Result<ArrayRef> {
         // The rows wanted of each batch, then where each batch's start.
         let mut starts = vec![0_u32; self.batches.len()];
-        for (at, len) in runs {
-            *starts.get_mut(at.batch as usize).ok_or_else(broken)? += len;
+        for &(batch, _, len) in runs {
+            *starts.get_mut(batch as usize).ok_or_else(broken)? += len;
         }
         let mut end = 0_u32;
         for s in &mut starts {
@@ -239,10 +286,10 @@ impl ChainedRows {
         let mut wanted = vec![0_u32; rows];
         let mut order = Vec::with_capacity(rows);
         let mut filled = starts.clone();
-        for (at, len) in runs {
-            let to = filled.get_mut(at.batch as usize).ok_or_else(broken)?;
-            for k in 0..*len {
-                *wanted.get_mut(*to as usize).ok_or_else(broken)? = at.row + k;
+        for &(batch, row, len) in runs {
+            let to = filled.get_mut(batch as usize).ok_or_else(broken)?;
+            for k in 0..len {
+                *wanted.get_mut(*to as usize).ok_or_else(broken)? = row + k;
                 order.push(*to);
                 *to += 1;
             }
@@ -266,6 +313,14 @@ impl ChainedRows {
     fn stored(&self, batch: u32) -> Result<&Stored> {
         self.batches.get(batch as usize).ok_or_else(broken)
     }
+}
+
+/// The run at `at`.
+fn run_mut(batches: &mut [Stored], at: At) -> Result<&mut Run> {
+    batches
+        .get_mut(at.batch as usize)
+        .and_then(|b| b.runs.get_mut(at.run as usize))
+        .ok_or_else(broken)
 }
 
 /// The rows `idx` of `col`, in order.
@@ -367,9 +422,18 @@ mod tests {
         let id = s.push(Arc::new(Int64Array::from(vec![3, 4]))).unwrap();
         s.link(0, id, 0).unwrap();
         assert_eq!(lists(&s, &[0, 1, 2]), [vec![1, 2, 3], vec![1, 2], vec![]]);
-        // The chain after the snapshot's last row is the group's.
+        // A run the group went on with is the snapshot's only so far.
+        s.link(0, id, 1).unwrap();
+        s.snapshot(0, 2).unwrap();
+        let id = s.push(Arc::new(Int64Array::from(vec![5, 6]))).unwrap();
+        s.link(0, id, 0).unwrap();
+        s.snapshot(0, 1).unwrap();
+        s.link(0, id, 1).unwrap();
+        assert_eq!(lists(&s, &[1, 2]), [vec![1, 2, 3, 4, 5], vec![1, 2, 3, 4]]);
+        // What comes after a snapshot is the group's.
         assert!(s.link(1, id, 1).is_err());
-        assert_eq!(lists(&s, &[0, 1]), [vec![1, 2, 3], vec![1, 2]]);
+        assert!(s.link(2, id, 1).is_err());
+        assert_eq!(lists(&s, &[0]), [vec![1, 2, 3, 4, 5, 6]]);
         assert!(s.snapshot(0, 9).is_err());
         assert!(s.snapshot(9, 0).is_err());
         assert!(s.link(9, id, 1).is_err());
@@ -395,8 +459,18 @@ mod tests {
             assert!(s.size() <= projected, "{} of {projected}", s.size());
         }
         let per_row = s.size() / (16 * rows);
-        assert!(per_row <= 24, "{per_row} bytes a row");
+        assert!(per_row <= 32, "{per_row} bytes a row");
         assert_eq!(s.vecs(), [(groups, groups, size_of::<Chain>())]);
+    }
+
+    /// A batch of one group costs a run, not a link a row.
+    #[test]
+    fn a_batch_of_one_group_is_one_run() {
+        let rows: Vec<(u32, i64)> = (0..4096).map(|v| (0, v)).collect();
+        let s = store(1, &[rows]);
+        assert_eq!(s.batches[0].runs.len(), 1);
+        assert!(s.size() < 4096 * 9 + 1024, "{}", s.size());
+        assert_eq!(lists(&s, &[0]), [(0..4096).collect::<Vec<i64>>()]);
     }
 
     /// The few rows kept of a batch of views do not hold its buffers.

@@ -172,8 +172,12 @@ async fn disk_by_hand_in(
     };
     let sink_ctx = ctx(0, "agg");
     let g = Sink::global_state(&**agg, &sink_ctx).unwrap();
-    for part in b.chunks(b.len().div_ceil(3)) {
-        let mut l = Sink::local_state(&**agg, &sink_ctx, &g).unwrap();
+    for (driver, part) in (0..).zip(b.chunks(b.len().div_ceil(3))) {
+        // Each driver its own partition, as the runner numbers them: a spill
+        // writes the driver's table before the ones combined earlier, and
+        // only the number puts those runs back in order.
+        let driver_ctx = ctx(0, "agg").with_partition(driver);
+        let mut l = Sink::local_state(&**agg, &driver_ctx, &g).unwrap();
         for cols in part {
             let batch = Batch::new(RecordBatch::try_new(Arc::clone(s), cols.clone()).unwrap());
             let mut spills = 0;
@@ -182,7 +186,7 @@ async fn disk_by_hand_in(
             {
                 spills += 1;
                 assert!(spills <= MAX_SPILLS, "a batch never fits under {limit} B");
-                let freed = bounded("spill", agg.spill(&mut l, 0, &sink_ctx))
+                let freed = bounded("spill", agg.spill(&mut l, 0, &driver_ctx))
                     .await
                     .unwrap();
                 assert!(freed > 0, "nothing to spill under {limit} B");
