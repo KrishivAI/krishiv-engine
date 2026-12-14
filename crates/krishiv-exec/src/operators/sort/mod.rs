@@ -62,6 +62,7 @@ mod bound;
 mod budget;
 mod keys;
 mod merge;
+mod run_limit;
 #[expect(
     clippy::module_inception,
     reason = "the Sort operator lives in sort/sort.rs next to TopN"

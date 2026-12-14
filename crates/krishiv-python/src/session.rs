@@ -125,6 +125,12 @@ fn build_session(config: Vec<(String, String)>) -> Result<Session, KrishivError>
             krishiv_catalogs::declared::IcebergRestFactory,
         ));
     }
+    #[cfg(feature = "catalog-sql")]
+    {
+        setup = setup.factory(std::sync::Arc::new(
+            krishiv_catalogs::declared::IcebergSqlFactory,
+        ));
+    }
     let mut runtime = krishiv_session::EngineRuntime::builder();
     for (key, value) in config {
         if declares(&key) {

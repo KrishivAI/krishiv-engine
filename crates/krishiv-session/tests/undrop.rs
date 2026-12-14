@@ -323,7 +323,9 @@ fn routing_follows_the_catalog_resolution_of_the_access_check() {
     let e = refusal(&s, "SHOW SCHEMAS DROPPED IN other.bin");
     assert_eq!(e.error_class(), ErrorClass::CatalogNotFound, "{e}");
     // Unqualified names, and `WITH ID` alone, follow the current catalog.
-    block_on(s.sql("USE bin")).unwrap();
+    // `USE bin` alone leaves no namespace, as Spark's `defaultNamespace()` of a catalog plugin
+    // (W1 step 2): name `default` to make it current.
+    block_on(s.sql("USE bin.default")).unwrap();
     bin.dropped.lock().unwrap().push(DroppedObject {
         id: "d9".to_owned(),
         kind: DroppedKind::Table,
@@ -514,7 +516,9 @@ fn an_undrop_by_id_alone_is_checked_where_the_id_may_restore() {
         .access_policy(Arc::clone(&policy) as _)
         .build()
         .unwrap();
-    block_on(s.sql("USE bin")).unwrap();
+    // `USE bin` alone leaves no namespace, as Spark's `defaultNamespace()` of a catalog plugin
+    // (W1 step 2): name `default` to make it current.
+    block_on(s.sql("USE bin.default")).unwrap();
 
     policy.0.lock().unwrap().clear();
     block_on(s.sql("UNDROP SCHEMA WITH ID 'sch'")).unwrap();
@@ -550,7 +554,9 @@ fn an_undrop_by_id_alone_is_checked_where_the_id_may_restore() {
 fn global_temp_and_system_are_refused_not_resolved_to_the_current_catalog() {
     let bin = Arc::new(Bin::default());
     let s = session_over(Arc::clone(&bin));
-    block_on(s.sql("USE bin")).unwrap();
+    // `USE bin` alone leaves no namespace, as Spark's `defaultNamespace()` of a catalog plugin
+    // (W1 step 2): name `default` to make it current.
+    block_on(s.sql("USE bin.default")).unwrap();
     for (sql, catalog) in [
         ("SHOW TABLES DROPPED IN global_temp", "spark_catalog"),
         ("UNDROP TABLE global_temp.v", "spark_catalog"),
