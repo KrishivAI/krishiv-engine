@@ -421,6 +421,15 @@ fn metadata_the_catalog_cannot_read_is_refused() {
         .to_owned();
     let not_json = dir.path().join("not.json");
     std::fs::write(&not_json, "{").unwrap();
+    // `write.metadata.compression-codec = gzip`: the gzip header, then a deflate stream.
+    let gzip = dir.path().join("00001-x.gz.metadata.json");
+    std::fs::write(
+        &gzip,
+        [
+            0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0xff, 0xab, 0xae, 0x05, 0,
+        ],
+    )
+    .unwrap();
     for (name, location) in [
         // PyIceberg writes a bare path for a warehouse given as one: read as `file://`.
         ("bare", plain_path.as_str()),
@@ -429,6 +438,7 @@ fn metadata_the_catalog_cannot_read_is_refused() {
         ("escape", "file:///tmp/../etc/x.metadata.json"),
         ("gone", "file:///nowhere/at/all/00001.metadata.json"),
         ("bad", not_json.to_str().unwrap()),
+        ("gzip", gzip.to_str().unwrap()),
     ] {
         file.register_table(&ns(&["db"]), name, location).unwrap();
     }
@@ -443,6 +453,7 @@ fn metadata_the_catalog_cannot_read_is_refused() {
         ("escape", "KRISHIV_CATALOG_LOCATION_REFUSED"),
         ("gone", "KRISHIV_CATALOG_FAILURE"),
         ("bad", "KRISHIV_CATALOG_FAILURE"),
+        ("gzip", "KRISHIV_UNSUPPORTED_FEATURE"),
     ] {
         let e = load(name).unwrap_err();
         assert_eq!(class(&e), want, "{name}: {e}");

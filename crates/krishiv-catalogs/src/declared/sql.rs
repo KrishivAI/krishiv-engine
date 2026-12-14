@@ -11,7 +11,8 @@
 //!   commit by PyIceberg is seen by the next query; there is no metadata cache.
 //! - **Metadata.** A table's current metadata file is read from the local disk (an absolute path, `file:/` or
 //!   `file:///`), checked by the location policy first (embedded: any absolute path; server: under the allowed roots)
-//!   and capped at `krishiv.catalog.maxMetadataBytes`. A metadata file on an object store is refused
+//!   and capped at `krishiv.catalog.maxMetadataBytes`. A metadata file on an object store, or one compressed with
+//!   gzip (`write.metadata.compression-codec = gzip`, `*.gz.metadata.json`), is refused
 //!   (`KRISHIV_UNSUPPORTED_FEATURE`). Its schema becomes the columns and the snapshot read the version, as for a REST
 //!   catalog; `VERSION AS OF` reads an older snapshot.
 //! - **Reads** go through the Iceberg connector with the query's I/O and path placement.
@@ -291,6 +292,13 @@ impl Inner {
                 config: "krishiv.catalog.maxMetadataBytes".to_owned(),
             }
             .into());
+        }
+        // `write.metadata.compression-codec = gzip` (PyIceberg and Iceberg Java write `*.gz.metadata.json`).
+        if bytes.starts_with(&[0x1f, 0x8b]) {
+            return Err(unsupported(format!(
+                "reading the gzip-compressed metadata file of {relation} through a SQL catalog (only an \
+                 uncompressed metadata file is read; write the table with `write.metadata.compression-codec = none`)"
+            )));
         }
         let value = serde_json::from_slice(&bytes)
             .map_err(|e| failure(format!("its metadata file is not JSON ({e})")))?;

@@ -139,8 +139,9 @@ spark.sql("SELECT * FROM lake.db.events").show()
   PyIceberg makes them); a file PyIceberg or Spark made is used as it is, its schema never changed. A server opens
   the file only at an absolute path under `krishiv.io.local.allowedRoots`.
 - **Every query reads the file afresh**, so a table PyIceberg or Spark commits is seen by the next query.
-- **Reads** cover every table of the file whose metadata file is on the local disk; a table whose metadata is on an
-  object store is refused with `KRISHIV_UNSUPPORTED_FEATURE`. Writes through a `sql` catalog, and `VERSION AS OF`
+- **Reads** cover every table of the file whose metadata file is on the local disk and uncompressed; a table whose
+  metadata is on an object store, or is compressed with gzip (`write.metadata.compression-codec = gzip`, files named
+  `*.gz.metadata.json`), is refused with `KRISHIV_UNSUPPORTED_FEATURE`. Writes through a `sql` catalog, and `VERSION AS OF`
   on its tables, are not available yet: write with PyIceberg or Spark.
 - **Keep the file on a local disk.** Commits are compare-and-swap on the table's row, which relies on SQLite's file
   locking. Do not put the `.db` file on a network file system (NFS, SMB) or an object store path, where that locking
