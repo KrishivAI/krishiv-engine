@@ -2,7 +2,7 @@
 //! The slots of Spark's `OpenHashMap`, which decide the arbitrary tie-break
 //! of `mode`: the pick is the first greatest count in slot order.
 //!
-//! Checked against running modes of Spark 4.2.0 (see the tests): a slot is
+//! Checked against modes of Spark 4.2.0 and 4.3.0 (see the tests): a slot is
 //! `murmur3_32_fixed` (Guava, seed 0) of the key's `hashCode`, the probe steps
 //! by 1, 2, 3, ..., and a table over 70% full doubles after the insertion that
 //! filled it, its keys moving in slot order.
@@ -55,6 +55,13 @@ impl SparkTable {
             slots: vec![None; SLOTS],
             keys: 0,
         }
+    }
+
+    /// An empty table again, of the first size, in the memory it has.
+    pub(super) fn clear(&mut self) {
+        self.slots.clear();
+        self.slots.resize(SLOTS, None);
+        self.keys = 0;
     }
 
     /// Bytes held.

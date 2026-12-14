@@ -25,7 +25,8 @@
 //! them (Spark 4.2 hashes a binary by its object's identity, so its pick
 //! differs from run to run). Decimal keys hash by their unscaled value, not
 //! by `Decimal.hashCode`, so a tie of decimals may pick another key than
-//! Spark. Ties of nested values keep the first seen.
+//! Spark. Ties of nested values keep the first seen, which is not Spark's
+//! pick either.
 //!
 //! The accumulator counts by the shared grouping-key encoding (so `NaN`
 //! equals `NaN` and `-0.0` equals `0.0`, as for grouping keys) and, for an
@@ -38,11 +39,15 @@
 //!   that into a second table and merges the second into a third, and keys
 //!   that collide or cross a doubling change places each time.
 //!
-//! Two picks of an aggregation can still differ from Spark's. Over several
-//! input partitions Spark's depends on which arrives first. Over a single
-//! one Spark 4.3 drops the partial phase where the plan needs no exchange
-//! (`CombineAdjacentAggregation`) and picks as a window does; the plan here
-//! does not know Spark's partitions.
+//! An aggregation's pick can still differ from Spark's in three cases:
+//! - over several input partitions Spark's depends on which arrives first;
+//! - over a single one Spark 4.3 drops the partial phase where the plan needs
+//!   no exchange (`CombineAdjacentAggregation`) and picks as a window does;
+//!   the plan here does not know Spark's partitions;
+//! - a Spark task whose map reaches 128 groups with input left falls back to
+//!   sorting (`ObjectHashAggregateExec`) and merges its buffers into new
+//!   ones, two more tables in that phase. Which groups that hits depends on
+//!   the order of the input.
 //!
 //! The ordered forms (`ModeMin`, `ModeMax`) pick the smallest or largest
 //! among the most frequent by Spark's value ordering instead, and never
@@ -584,8 +589,9 @@ impl ModeAcc {
             }
         })?;
         done?;
+        let mut table = SparkTable::new();
         for _ in 0..self.tables {
-            let mut table = SparkTable::new();
+            table.clear();
             for &(key, hash) in &keys {
                 table.insert(key, hash);
             }
