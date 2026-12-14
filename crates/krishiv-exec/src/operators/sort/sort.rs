@@ -40,6 +40,7 @@ use super::merge::{
     interleave_batches, merge_part, merge_splitters, owned_rows, parallel_merge, sort_slices,
     write_run,
 };
+use super::run_limit::RunLimit;
 use super::{counted, finalized};
 use crate::context::{QueryContext, TaskContext};
 use crate::error::{Result, cancelled, internal};
@@ -179,6 +180,8 @@ pub struct Sort {
     /// The keys to bucket by ([`Sort::with_hash_buckets`]).
     bucket_keys: Option<Arc<KeyEncoder>>,
     prune: Option<Prune>,
+    /// The same limit over each spilled run ([`RunLimit`]).
+    run_limit: Option<Arc<RunLimit>>,
     /// Read bucket by bucket ([`Sort::bucket_reader`]), not claimed.
     read_by_bucket: bool,
 }
@@ -202,6 +205,7 @@ impl Sort {
             counters: Arc::default(),
             bucket_keys: None,
             prune: None,
+            run_limit: None,
             read_by_bucket: false,
         })
     }
@@ -276,6 +280,11 @@ impl Sort {
             function: limit.function,
             limit: limit.limit,
         });
+        self.run_limit = RunLimit::new(&self.schema, limit).map(Arc::new);
+        // STEP 0 ONLY: the arm of the A/B runs; goes before the PR.
+        if std::env::var_os("KRISHIV_STEP0_NO_RUN_LIMIT").is_some() {
+            self.run_limit = None;
+        }
         Ok(self)
     }
 
@@ -795,22 +804,39 @@ impl Sort {
         let scope = scope.ok_or_else(|| internal("a sort spilled without a scope".to_owned()))?;
         let (schema, encoder) = (Arc::clone(&self.schema), Arc::clone(&self.encoder));
         let (h, query) = (Arc::clone(handle), Arc::clone(ctx.query()));
+        let limit = self.run_limit.clone();
+        let counters = Arc::clone(&self.counters);
         let written = ctx
             .run_blocking(move || {
+                let mut limited = Vec::new();
                 let mut runs: Runs = Vec::with_capacity(buckets);
                 for b in 0..buckets {
                     if memory.iter().all(|s| s.bucket(b).is_empty()) {
                         runs.push(None);
                         continue;
                     }
-                    let mut merger =
-                        Merger::bucket(Arc::clone(&schema), Arc::clone(&encoder), &memory, b, &h)?;
+                    let mut merger = Merger::bucket(
+                        Arc::clone(&schema),
+                        Arc::clone(&encoder),
+                        &memory,
+                        b,
+                        limit.as_deref(),
+                        &h,
+                    )?;
+                    limited.push(merger.limited());
                     let scratch = h.reservation().releasing_to_credit().for_spill_scratch();
                     match write_run(&mut merger, &scope, scratch, rows, &query)? {
                         Ok(run) => runs.push(Some(run)),
                         // Refused: the runs written go (their files with
                         // them) and the buffer stays.
                         Err(refused) => return Ok(Err(refused)),
+                    }
+                }
+                // Only now: a refused write drops nothing, the buffer stays.
+                if let Some(limit) = &limit {
+                    for &(rows, dropped) in &limited {
+                        limit.count(rows, dropped);
+                        counters.pruned.fetch_add(dropped as u64, Ordering::Relaxed);
                     }
                 }
                 Ok(Ok(runs))
@@ -1228,10 +1254,15 @@ impl Sink for Sort {
             return Vec::new();
         }
         let buckets = self.counters.buckets.load(Ordering::Relaxed);
-        vec![(
+        let mut metrics = vec![(
             std::borrow::Cow::Borrowed("buckets"),
             crate::metrics::Metric::Max(buckets),
-        )]
+        )];
+        if self.prune.is_some() {
+            let pruned = self.counters.pruned.load(Ordering::Relaxed);
+            metrics.extend(crate::metrics::counts([("rows_pruned", pruned)]));
+        }
+        metrics
     }
 }
 
@@ -1624,7 +1655,7 @@ async fn read_bucket(l: &SortSource, held: &Arc<Held>, b: usize) -> Result<Step>
             (Some(m), _) => m,
             (None, batches) => {
                 let batches = batches.unwrap_or_else(|| Arc::new([]));
-                Box::new(Merger::bucket(schema, encoder, &batches, b, &handle)?)
+                Box::new(Merger::bucket(schema, encoder, &batches, b, None, &handle)?)
             }
         };
         let mut merger = merger;
@@ -1687,7 +1718,7 @@ async fn open_parallel(
         counted(&l.query, &l.executor, &l.ran, move || {
             let _scratch = scratch;
             query.check_cancelled()?;
-            sort_slices(&merge_part(&memory, lo, hi)?)
+            sort_slices(&merge_part(&memory, lo, hi)?, None)
         })
     });
     let mut sorted = futures::stream::iter(sorted).buffered(parts);
