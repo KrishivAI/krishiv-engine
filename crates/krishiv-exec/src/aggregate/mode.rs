@@ -60,7 +60,8 @@ use arrow_schema::{DataType, Field, IntervalUnit, TimeUnit};
 
 use super::accumulator::Running;
 use super::chained::{ChainedRows, narrowed};
-use super::collect::{kept_bytes, normalize};
+use super::collect::normalize;
+use super::kept::Kept;
 use super::{AggregateFunction, unsupported};
 use crate::error::{Result, internal};
 use crate::hash::{HashSeed, KeyEncoder, KeyTable, grown};
@@ -209,6 +210,17 @@ type Stop = (usize, u32, u32);
 /// and a growth step included).
 const WINNER_BYTES: usize = 2 * size_of::<(u32, Option<Sample>)>() + 2;
 
+/// The bytes a row of a running window takes in a [`ModeAcc`] when every row
+/// is a distinct pair with a snapshot: `width` is twice the bytes of its value
+/// (`window::eval::snapshot_width`), for the kept value and for its encoding
+/// in a buffer that doubled. The rest: the pair's group and markers, its
+/// offset, hash and count, each doubled, its link, three index buckets of five
+/// bytes (a doubled table after a step) and the snapshot's winner.
+pub(crate) fn running_row_bytes(width: usize) -> usize {
+    let pair = 2 * (8 + 3 * size_of::<u64>()) + 2 * size_of::<u128>() + 4 * 5;
+    width.saturating_mul(2).saturating_add(pair + WINNER_BYTES)
+}
+
 /// The per-group state of one `mode` aggregate.
 #[derive(Debug)]
 pub(super) struct ModeAcc {
@@ -270,19 +282,25 @@ impl ModeAcc {
     /// groups and an update with `arg`, or a merge of it when it holds
     /// `states` (twice its kept bytes: the kept samples plus the transient
     /// take and encode buffers).
+    ///
+    /// Not what snapshots add: a running window prices them, and the rows
+    /// between them, by [`running_row_bytes`].
     pub(super) fn projected(&self, new: usize, arg: Option<&ArrayRef>, states: bool) -> usize {
-        let rows = arg.map_or(0, |a| match a.as_list_opt::<i32>() {
-            Some(l) if states => span(l).1,
-            _ => a.len(),
-        });
-        let bytes = arg.map(kept_bytes).unwrap_or(0).saturating_mul(2);
+        let kept = arg.map(|a| Kept::whole(a, states));
+        self.projected_kept(new, kept.unwrap_or_default())
+    }
+
+    /// [`projected`](Self::projected) for a batch of which the values `kept`
+    /// go to this accumulator.
+    pub(super) fn projected_kept(&self, new: usize, kept: Kept) -> usize {
+        let (rows, bytes) = (kept.values, kept.bytes.saturating_mul(2));
         // A pair's encoding is its value's with the group's 5 bytes.
         let pairs = bytes.saturating_add(rows.saturating_mul(8));
         self.rows
             .projected(new, rows, bytes)
             .saturating_add(self.seen.projected_size(rows, pairs))
             .saturating_add(grown(&self.counts, rows) * size_of::<u64>())
-            .saturating_add(grown(&self.firsts, 1) * size_of::<u32>())
+            .saturating_add(grown(&self.firsts, usize::from(rows > 0)) * size_of::<u32>())
             .saturating_add(self.winners.len() * WINNER_BYTES)
     }
 
@@ -350,6 +368,9 @@ impl ModeAcc {
         if !of.is_empty() {
             let groups: ArrayRef = Arc::new(UInt32Array::from(of.to_vec()));
             let pairs = self.encoder.encode(&[groups, Arc::clone(&values)])?;
+            // At once, as the projection assumes.
+            let bytes = pairs.iter().map(|r| r.data().len()).sum();
+            self.seen.reserve(pairs.num_rows(), bytes);
             let new = self.seen.find_or_insert(&pairs, &self.seed, &mut ids)?;
             if new > 0 {
                 // New ids are assigned in row order from the previous length:
@@ -936,6 +957,40 @@ mod tests {
                 .value(0),
             5
         );
+    }
+
+    /// The window's price of a row covers a running fold whose every row is a
+    /// new pair with a snapshot, over one partition or many.
+    #[test]
+    fn a_running_fold_is_within_its_price_a_row() {
+        let wide = |i: i64| format!("{i:0>60}");
+        let cols: [ArrayRef; 2] = [
+            ints((0..3_000).collect()),
+            Arc::new(arrow_array::StringViewArray::from_iter_values(
+                (0..3_000).map(wide),
+            )),
+        ];
+        for col in cols {
+            for (n, parts) in [(1, 1), (9, 1), (3_000, 1), (3_000, 400)] {
+                let col = col.slice(0, n as usize);
+                let t = col.data_type().clone();
+                let mut a = ModeAcc::new(t, &AggregateFunction::Mode).unwrap();
+                a.resize((parts + n) as usize);
+                let groups = a.size();
+                let of: Vec<u32> = (0..n).map(|i| i % parts).collect();
+                let snapshots: Vec<u32> = (parts..parts + n).collect();
+                let run = Running {
+                    parts: &of,
+                    snapshots: &snapshots,
+                };
+                a.fold(&of, &col, &|_| true, Some(&run)).unwrap();
+                let width = 2 * crate::aggregate::kept_bytes(&col).div_ceil(n as usize);
+                let price = n as usize * running_row_bytes(width.max(16));
+                // A batch's handles and the least buffers.
+                let held = a.size() - groups;
+                assert!(held <= price + 1_024, "{n} rows: {held} > {price}");
+            }
+        }
     }
 
     /// A projection covers what the fold or merge after it holds.

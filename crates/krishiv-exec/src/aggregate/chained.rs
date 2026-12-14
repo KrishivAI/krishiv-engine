@@ -132,15 +132,14 @@ impl ChainedRows {
     /// [`size`](Self::size) after `groups` more groups and a batch of `rows`
     /// rows whose values hold `bytes` bytes.
     pub(super) fn projected(&self, groups: usize, rows: usize, bytes: usize) -> usize {
-        let batch = if rows == 0 {
-            0
-        } else {
-            bytes
-                .saturating_add(rows.saturating_mul(LINK))
-                .saturating_add(BATCH_BYTES)
-        };
+        // Without a row there is no batch.
+        let batches = usize::from(rows > 0);
+        let batch = bytes
+            .saturating_add(rows.saturating_mul(LINK))
+            .saturating_add(BATCH_BYTES)
+            .saturating_mul(batches);
         (crate::hash::grown(&self.groups, groups) * size_of::<Chain>())
-            .saturating_add(crate::hash::grown(&self.batches, 1) * size_of::<Stored>())
+            .saturating_add(crate::hash::grown(&self.batches, batches) * size_of::<Stored>())
             .saturating_add(self.heap)
             .saturating_add(batch)
     }

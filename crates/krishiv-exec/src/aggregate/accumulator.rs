@@ -1022,11 +1022,38 @@ impl Accumulator {
         }
     }
 
-    /// Whether [`projected_part`](Self::projected_part) already covers the rows of a batch (the HLL sketches).
+    /// The argument (or first state) columns whose values this accumulator keeps, value by value: none for an
+    /// aggregate that keeps no values. [`projected_kept`](Self::projected_kept) bounds its growth.
+    pub(crate) fn kept_columns(&self) -> usize {
+        match &self.kind {
+            Kind::Collect(_) | Kind::Mode(_) => 1,
+            Kind::ListAgg(l) => l.columns(),
+            _ => 0,
+        }
+    }
+
+    /// [`projected`](Self::projected) for one partition that keeps the values `kept` of a batch and grows by at
+    /// most `new` groups. `None` for an aggregate without [`kept_columns`](Self::kept_columns).
+    pub(crate) fn projected_kept(&self, new: usize, kept: super::kept::Kept) -> Option<usize> {
+        match &self.kind {
+            Kind::Collect(c) => Some(c.projected_kept(new, kept)),
+            Kind::Mode(m) => Some(m.projected_kept(new, kept)),
+            Kind::ListAgg(l) => Some(l.projected_kept(new, kept)),
+            _ => None,
+        }
+    }
+
+    /// Whether a partition's own rows bound its growth already (the sketches and the collected values).
     pub(crate) fn projects_by_partition(&self) -> bool {
         matches!(
             self.kind,
-            Kind::HllSketch(_) | Kind::ThetaSketch(_) | Kind::KllSketch(_) | Kind::TupleSketch(_)
+            Kind::HllSketch(_)
+                | Kind::ThetaSketch(_)
+                | Kind::KllSketch(_)
+                | Kind::TupleSketch(_)
+                | Kind::Collect(_)
+                | Kind::Mode(_)
+                | Kind::ListAgg(_)
         )
     }
 

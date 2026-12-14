@@ -51,6 +51,7 @@ use krishiv_common::error::VectorDimensionMismatch;
 
 use super::accumulator::Running;
 use super::chained::{ChainedRows, narrowed};
+use super::kept::Kept;
 
 /// Whether `collect_set` dedups values of type `t`: the shared grouping
 /// key encoding must order them. Floats nested inside arrays, structs,
@@ -135,7 +136,7 @@ fn elements<O: OffsetSizeTrait>(offsets: &[O], values: &dyn Array) -> usize {
 }
 
 /// The summed lengths of a view array's values.
-fn views_len(a: &dyn Array) -> usize {
+pub(super) fn views_len(a: &dyn Array) -> usize {
     match a.data_type() {
         DataType::Utf8View => a
             .as_string_view()
@@ -233,17 +234,14 @@ impl CollectAcc {
     /// `states` (twice its kept bytes: the append plus the transient take
     /// and encode buffers).
     pub(crate) fn projected(&self, new: usize, arg: Option<&ArrayRef>, states: bool) -> usize {
-        let rows = arg.map_or(0, |a| match a.as_list_opt::<i32>() {
-            Some(l) if states => l
-                .value_offsets()
-                .first()
-                .zip(l.value_offsets().last())
-                .map_or(0, |(s, e)| {
-                    usize::try_from(e.saturating_sub(*s)).unwrap_or(0)
-                }),
-            _ => a.len(),
-        });
-        let bytes = arg.map(kept_bytes).unwrap_or(0).saturating_mul(2);
+        let kept = arg.map(|a| Kept::whole(a, states));
+        self.projected_kept(new, kept.unwrap_or_default())
+    }
+
+    /// [`projected`](Self::projected) for a batch of which the values `kept`
+    /// go to this accumulator.
+    pub(crate) fn projected_kept(&self, new: usize, kept: Kept) -> usize {
+        let (rows, bytes) = (kept.values, kept.bytes.saturating_mul(2));
         // A pair's encoding is its value's with the group's 5 bytes.
         let seen = self.set.as_ref().map_or(0, |(_, seen)| {
             seen.projected_size(rows, bytes.saturating_add(rows.saturating_mul(8)))
@@ -375,6 +373,8 @@ impl CollectAcc {
             let pairs = encoder.encode(&[of, Arc::clone(&values)])?;
             let before = seen.len();
             let mut ids = Vec::with_capacity(keep.len());
+            // At once, as the projection assumes.
+            seen.reserve(pairs.num_rows(), pairs.iter().map(|r| r.data().len()).sum());
             let new = seen.find_or_insert(&pairs, &self.seed, &mut ids)?;
             if new == 0 {
                 return Ok((0, Vec::new()));

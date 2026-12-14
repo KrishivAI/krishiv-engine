@@ -12,7 +12,9 @@
 //! `collect_set`, `listagg`, `mode`) in pieces, in order, each small enough; every other aggregate's state in the first row,
 //! and in the rest the state of a group without input, which changes nothing
 //! when merged (a grouped aggregate whose `FILTER` took no row writes the
-//! same). Readers merge the rows of a key wherever they are, in file order, so
+//! same). Every such row repeats the key and those empty states, so a row is
+//! cut only while its largest list is larger than them: past that, smaller
+//! pieces write more bytes in all for little smaller frames. Readers merge the rows of a key wherever they are, in file order, so
 //! the collected order is unchanged. A UDF's empty buffer is the user's code:
 //! with one, a row is never cut.
 
@@ -41,36 +43,46 @@ impl Spiller {
     /// what cannot be cut among them) leaves part of `states` written, so the
     /// caller drops the writer's file.
     pub(super) fn write_states(&self, w: &mut SpillWriter, states: RecordBatch) -> Result<Written> {
-        // Pieces not written yet, the next one last.
-        let mut todo = vec![states];
-        let mut empty: Option<Vec<ArrayRef>> = None;
-        while let Some(b) = todo.pop() {
-            let b = Batch::new(b);
-            let refused = if SpillWriter::frame_bytes(&b) <= SPILL_FRAME {
-                match w.write(&b) {
-                    Ok(()) => continue,
-                    Err(e @ SpillError::Memory(_)) => Some(e),
-                    Err(e) => return Ok(Err(e)),
-                }
-            } else {
-                None
-            };
-            if let Some((now, later)) = halves(&self.core, b.data(), &mut empty)? {
-                todo.push(later);
-                todo.push(now);
-            } else if let Some(e) = refused {
-                return Ok(Err(e));
-            } else if let Err(e) = w.write(&b) {
-                return Ok(Err(e));
-            }
-        }
-        Ok(Ok(()))
+        write_cut(&self.core, states, &mut |b| w.write(b))
     }
+}
+
+/// [`Spiller::write_states`] with the writer's `write`.
+fn write_cut(
+    core: &AggCore,
+    states: RecordBatch,
+    write: &mut dyn FnMut(&Batch) -> Written,
+) -> Result<Written> {
+    // Pieces not written yet, the next one last.
+    let mut todo = vec![states];
+    let mut empty: Option<Vec<ArrayRef>> = None;
+    while let Some(b) = todo.pop() {
+        let b = Batch::new(b);
+        let refused = if SpillWriter::frame_bytes(&b) <= SPILL_FRAME {
+            match write(&b) {
+                Ok(()) => continue,
+                Err(e @ SpillError::Memory(_)) => Some(e),
+                Err(e) => return Ok(Err(e)),
+            }
+        } else {
+            None
+        };
+        if let Some((now, later)) = halves(core, b.data(), &mut empty)? {
+            todo.push(later);
+            todo.push(now);
+        } else if let Some(e) = refused {
+            return Ok(Err(e));
+        } else if let Err(e) = write(&b) {
+            return Ok(Err(e));
+        }
+    }
+    Ok(Ok(()))
 }
 
 /// `b` in two parts that merge to what it merges to, in order: its rows
 /// halved, or one row's largest collected state halved. `None` when neither can
-/// be. `empty` keeps the state columns of a group without input.
+/// be, or when that state is no larger than what both halves would repeat (the
+/// key and the empty states). `empty` keeps the state columns of a group without input.
 fn halves(
     core: &AggCore,
     b: &RecordBatch,
@@ -104,7 +116,7 @@ fn halves(
             (len > 1).then(|| (bytes.sum::<usize>(), len, r))
         })
         .max_by_key(|&(bytes, ..)| bytes);
-    let Some((_, len, lists)) = heaviest else {
+    let Some((bytes, len, lists)) = heaviest else {
         return Ok(None);
     };
     let states = match empty {
@@ -112,8 +124,12 @@ fn halves(
         None => empty.insert(empty_states(core)?),
     };
     let keys = b.columns().iter().take(core.keys());
-    let mut first = b.columns().to_vec();
     let mut second: Vec<ArrayRef> = keys.chain(states.iter()).cloned().collect();
+    let repeated = Batch::new(batch(&core.state_schema, second.clone(), 1)?);
+    if bytes <= SpillWriter::frame_bytes(&repeated) {
+        return Ok(None);
+    }
+    let mut first = b.columns().to_vec();
     let half = len / 2;
     for at in lists.clone() {
         let column = b.column(at);

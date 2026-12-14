@@ -7,11 +7,12 @@
 use std::sync::Arc;
 
 use arrow_array::types::Float32Type;
-use arrow_array::{ArrayRef, Float64Array, Int64Array, ListArray, RecordBatch};
+use arrow_array::{ArrayRef, Float64Array, Int64Array, ListArray, RecordBatch, StringViewArray};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use krishiv_memory::{MemoryError, SpillError, SpillWriter};
 use krishiv_types::batch::Batch;
 
-use super::halves;
+use super::{halves, write_cut};
 use crate::aggregate::table::{AggCore, AggTable};
 use crate::aggregate::{
     AggregateExpr, AggregateFunction as F, AggregateOutput, AggregateSpec, KllType, TupleMode,
@@ -94,7 +95,7 @@ fn pair(f: F, cols: [usize; 2], s: &SchemaRef) -> AggregateExpr {
     a
 }
 
-/// `b` cut until no list of it has two values.
+/// `b` cut as often as it can be, up to a few dozen pieces.
 fn pieces(core: &AggCore, b: &RecordBatch) -> Vec<RecordBatch> {
     let (mut todo, mut out, mut empty) = (vec![b.clone()], Vec::new(), None);
     while let Some(b) = todo.pop() {
@@ -243,13 +244,18 @@ fn a_cut_row_changes_no_aggregate_over_sketches() {
             let parts: Vec<&dyn arrow_array::Array> =
                 sketches[r].iter().map(AsRef::as_ref).collect();
             let sketch = arrow_select::concat::concat(&parts).unwrap();
+            // Rows without a sketch, for a list that is worth a cut beside any
+            // of the empty states.
+            let more = 2_000;
+            let none = arrow_array::new_null_array(sketch.data_type(), more);
+            let sketch = arrow_select::concat::concat(&[&sketch, &none]).unwrap();
             let fields = vec![
                 Field::new("k", DataType::Int64, true),
                 Field::new("y", DataType::Int64, true),
                 Field::new("s", sketch.data_type().clone(), true),
             ];
-            let k = Arc::new(Int64Array::from(vec![7; 4]));
-            let y = Arc::new(Int64Array::from(vec![1, 2, 3, 4]));
+            let k = Arc::new(Int64Array::from(vec![7; sketch.len()]));
+            let y = Arc::new(Int64Array::from_iter_values(0..sketch.len() as i64));
             RecordBatch::try_new(Arc::new(Schema::new(fields)), vec![k, y, sketch]).unwrap()
         })
     };
@@ -316,5 +322,71 @@ fn a_cut_row_changes_no_aggregate_over_sketches() {
         let inputs = over(build.clone());
         let a = expr(merge, 2, &inputs[0].schema());
         check(a, &inputs);
+    }
+}
+
+/// What every piece repeats (a long key, an aggregate whose empty state is
+/// large) bounds the cut: the pieces take a few times the row's bytes, however
+/// long its list, and merge to the same. A refused write cuts no further.
+#[test]
+fn a_row_is_not_cut_below_what_its_pieces_repeat() {
+    let n = 12_000;
+    let input = |key: &str| {
+        let cols: Vec<ArrayRef> = vec![
+            Arc::new(StringViewArray::from_iter_values(std::iter::repeat_n(
+                key, n,
+            ))),
+            Arc::new(Int64Array::from_iter_values(0..n as i64)),
+        ];
+        let fields = vec![
+            Field::new("k", DataType::Utf8View, true),
+            Field::new("y", DataType::Int64, true),
+        ];
+        RecordBatch::try_new(Arc::new(Schema::new(fields)), cols).unwrap()
+    };
+    let sketch = F::CountMinSketch {
+        depth: 7,
+        width: 2_000,
+        seed: 1,
+    };
+    let long = "k".repeat(30_000);
+    for (key, beside, most) in [("k", None, 10), (&long, None, 8), ("k", Some(sketch), 2)] {
+        let b = input(key);
+        let s = b.schema();
+        let mut aggregates = vec![expr(F::CollectList, 1, &s)];
+        aggregates.extend(beside.map(|f| expr(f, 1, &s)));
+        let core = core(&s, aggregates);
+        let whole = folded(&core, &[b], false);
+        let row = whole.state_batch(&[0]).unwrap();
+        let row_bytes = SpillWriter::frame_bytes(&Batch::new(row.clone()));
+        // Every frame refused once it could still be cut, or none.
+        for refuse in [false, true] {
+            let mut pieces: Vec<RecordBatch> = Vec::new();
+            let mut tries = 0;
+            let done = write_cut(&core, row.clone(), &mut |b| {
+                tries += 1;
+                if refuse && tries == 1 {
+                    return Err(SpillError::Memory(MemoryError::Exhausted {
+                        requested: 1,
+                        available: 0,
+                    }));
+                }
+                pieces.push(b.data().clone());
+                Ok(())
+            });
+            if let Err(e) = done.unwrap() {
+                // Nothing of it could be cut any more.
+                assert!(refuse && tries == 1, "{e}");
+                continue;
+            }
+            let bytes = pieces
+                .iter()
+                .map(|b| SpillWriter::frame_bytes(&Batch::new(b.clone())));
+            let bytes: usize = bytes.sum();
+            assert!(pieces.len() <= most, "{} pieces", pieces.len());
+            assert!(bytes <= 4 * row_bytes, "{bytes} for {row_bytes}");
+            let got = folded(&core, &pieces, true);
+            assert!(got.output_batch(&[0]).unwrap() == whole.output_batch(&[0]).unwrap());
+        }
     }
 }

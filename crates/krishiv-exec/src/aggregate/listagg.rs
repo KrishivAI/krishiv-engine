@@ -33,6 +33,7 @@ use arrow_schema::{DataType, Field, Fields, IntervalUnit, TimeUnit};
 
 use super::accumulator::Running;
 use super::collect::{CollectAcc, normalize};
+use super::kept::Kept;
 use crate::error::{Result, internal};
 
 /// The per-group state of one `listagg` aggregate.
@@ -104,17 +105,20 @@ impl ListAggAcc {
         col: &dyn Fn(usize) -> Option<&'a ArrayRef>,
         states: bool,
     ) -> usize {
-        // Each column as if collected alone: its values and, counted once
-        // more than needed per key, the links of its rows.
-        let empty = self.rows.projected(0, None, states);
-        let keys = (1..self.fields.len()).filter_map(col).map(|key| {
-            let with = self.rows.projected(0, Some(key), states);
-            with.saturating_sub(empty)
-        });
-        keys.fold(
-            self.rows.projected(new, col(0), states),
-            usize::saturating_add,
-        )
+        let cols = (0..self.fields.len()).filter_map(col);
+        let kept = cols.map(|c| Kept::whole(c, states));
+        self.projected_kept(new, kept.reduce(Kept::beside).unwrap_or_default())
+    }
+
+    /// The columns a fold reads: the value and the ordering keys.
+    pub(super) fn columns(&self) -> usize {
+        self.fields.len()
+    }
+
+    /// [`projected`](Self::projected) for a batch of which the values `kept`
+    /// (every column's bytes) go to this accumulator.
+    pub(super) fn projected_kept(&self, new: usize, kept: Kept) -> usize {
+        self.rows.projected_kept(new, kept)
     }
 
     /// Adds groups up to `n` with empty states.
