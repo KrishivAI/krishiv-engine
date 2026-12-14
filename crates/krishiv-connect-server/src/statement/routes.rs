@@ -1,39 +1,46 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The statement API's HTTP routes (ADR 0067 §1-§6). Every route authenticates its request
-//! through the Connect listener's [`ConnectAuth`] (surface `statement`) before it reads the body;
-//! every refusal is the error envelope `{"error": {error_class, sql_state, message, ...}}`.
+//! through the Connect listener's [`ConnectAuth`] (surface `statement`) before it reads the body
+//! (the listener's `AuthLayer` passes `/api/sql/` through and strips any caller it attached);
+//! every refusal is the error envelope `{"error": {error_class, sql_state, message, ...}}`,
+//! including an unknown path or method under the prefix. A request whose `x-krishiv-read-only`
+//! header was applied gets `x-krishiv-read-only: applied` on its answer, as on the other surfaces.
 
+use std::cmp::Reverse;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
+use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
-use axum::routing::{any, get, post};
+use axum::routing::{MethodRouter, any, get, post};
 use futures::StreamExt as _;
 use krishiv_common::error::{
-    KrishivError, KrishivServerDraining, KrishivStatementAccessDenied, KrishivStatementExpired,
-    KrishivStatementInvalidRequest, KrishivStatementNotFinished,
+    ErrorClass, InternalError, KrishivError, KrishivServerDraining, KrishivStatementAccessDenied,
+    KrishivStatementExpired, KrishivStatementInvalidRequest, KrishivStatementNotFinished,
     KrishivStatementResultTooLargeForJson, KrishivStatementTooLarge,
     KrishivStatementUnauthenticated, KrishivStatementUnavailable,
     KrishivStatementUnsupportedFormat,
 };
-use krishiv_session::auth::{Authenticated, Surface};
+use krishiv_session::auth::{AuthFailure, Authenticated, Surface};
 use serde_json::{Value, json};
-use tonic::Code;
+use tokio::sync::mpsc;
 
 use super::StatementInner;
 use super::json::{MAX_JSON_BYTES, MAX_JSON_ROWS};
 use super::model::{
     self, Disposition, ErrorBody, Format, OnWaitTimeout, RequestError, State as StmtState,
 };
-use super::registry::{Admitted, Record};
-use super::run::{self, StreamStart};
-use crate::auth::SessionOwner;
+use super::reads::ReadPermit;
+use super::registry::{Admitted, Record, Snapshot};
+use super::run::{self, StreamBody, StreamStart};
+use crate::auth::read_only::{APPLIED, READ_ONLY};
+use crate::auth::{Refusal, SessionOwner};
 use crate::server::PeerInfo;
 
 /// The path prefix of the API.
@@ -45,18 +52,24 @@ const ARROW_STREAM: &str = "application/vnd.apache.arrow.stream";
 /// The response header naming a streamed statement's id.
 const STATEMENT_ID_HEADER: &str = "krishiv-statement-id";
 
-/// The most body bytes a `POST` may send: the statement's limit plus room for the other fields.
-const MAX_BODY_BYTES: usize = model::MAX_STATEMENT_BYTES + 64 * 1024;
+/// The most body bytes a `POST` may send: the statement's limit as JSON text at worst (`\uXXXX`
+/// for every byte of non-ASCII text is six bytes a byte) plus room for the other fields. The
+/// token is checked before the body is read; the 1 MiB limit is checked on the decoded text.
+const MAX_BODY_BYTES: usize = 6 * model::MAX_STATEMENT_BYTES + 64 * 1024;
 
-/// How long a `POST` that cancels at its wait's end waits for the cancel to land.
-const CANCEL_GRACE: Duration = Duration::from_secs(2);
+/// A route's methods: any other method is `405` with the envelope.
+fn methods(router: MethodRouter<Arc<StatementInner>>) -> MethodRouter<Arc<StatementInner>> {
+    router.fallback(wrong_method)
+}
 
 pub(super) fn router(inner: Arc<StatementInner>) -> Router {
     Router::new()
-        .route("/api/sql/v1/statements", post(submit))
-        .route("/api/sql/v1/statements/{id}", get(status))
-        .route("/api/sql/v1/statements/{id}/result", get(result))
-        .route("/api/sql/v1/statements/{id}/cancel", post(cancel))
+        .route("/api/sql/v1/statements", methods(post(submit)))
+        .route("/api/sql/v1/statements/{id}", methods(get(status)))
+        .route("/api/sql/v1/statements/{id}/result", methods(get(result)))
+        .route("/api/sql/v1/statements/{id}/cancel", methods(post(cancel)))
+        .route("/api/sql/v1", any(no_route))
+        .route("/api/sql/v1/", any(no_route))
         .route("/api/sql/v1/{*rest}", any(no_route))
         .with_state(inner)
 }
@@ -72,6 +85,13 @@ fn json_response(status: StatusCode, body: &Value) -> Response {
 
 fn error_response(status: StatusCode, error: &KrishivError) -> Response {
     json_response(status, &json!({"error": ErrorBody::of(error).to_json()}))
+}
+
+fn internal_error(e: &KrishivError) -> Response {
+    json_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &json!({"error": ErrorBody::failed(e).to_json()}),
+    )
 }
 
 fn invalid(reason: impl Into<String>) -> Response {
@@ -94,89 +114,178 @@ fn access_denied(id: &str) -> Response {
     )
 }
 
-async fn no_route() -> Response {
-    error_response(
-        StatusCode::NOT_FOUND,
-        &KrishivStatementInvalidRequest {
-            reason: "no such route".to_owned(),
-        }
-        .into(),
+/// An unknown route under the prefix: `404` with the envelope, to an authenticated caller only
+/// (anyone else gets the authentication refusal, as on every route).
+async fn no_route(State(inner): State<Arc<StatementInner>>, request: Request) -> Response {
+    let (parts, _) = request.into_parts();
+    let caller = match authenticate(&inner, &parts).await {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
+    confirmed(
+        &caller,
+        error_response(
+            StatusCode::NOT_FOUND,
+            &KrishivStatementInvalidRequest {
+                reason: "no such route".to_owned(),
+            }
+            .into(),
+        ),
     )
 }
 
-/// The caller of a request: the one the Connect listener's layer attached, else authenticated
-/// here (the router served on its own, as in tests).
+/// A method a route does not take: `405` with the envelope, to an authenticated caller only.
+async fn wrong_method(State(inner): State<Arc<StatementInner>>, request: Request) -> Response {
+    let (parts, _) = request.into_parts();
+    let caller = match authenticate(&inner, &parts).await {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
+    confirmed(
+        &caller,
+        error_response(
+            StatusCode::METHOD_NOT_ALLOWED,
+            &KrishivStatementInvalidRequest {
+                reason: format!("the method {} is not allowed here", parts.method),
+            }
+            .into(),
+        ),
+    )
+}
+
+/// The caller of a request, authenticated here, always: an `Authenticated` extension on the
+/// request is never trusted (it may come from another surface's layer and audience).
 async fn authenticate(
     inner: &StatementInner,
     parts: &Parts,
 ) -> Result<Authenticated, Box<Response>> {
-    if let Some(caller) = parts.extensions.get::<Authenticated>() {
-        return Ok(caller.clone());
-    }
     let info = parts.extensions.get::<PeerInfo>();
     let peer = info.and_then(|i| i.remote);
     let leaf = info.and_then(|i| i.leaf.as_deref());
     inner
         .auth
-        .authenticate(&parts.headers, peer, leaf, Surface::Statement)
+        .authenticate_refusal(&parts.headers, peer, leaf, Surface::Statement)
         .await
-        .map_err(|status| Box::new(refusal(&status)))
+        .map_err(|r| Box::new(refusal(r)))
 }
 
-/// An authentication refusal as an HTTP answer.
-fn refusal(status: &tonic::Status) -> Response {
-    let reason = status.message().to_owned();
-    match status.code() {
-        Code::Unavailable => {
+/// An authentication refusal as an HTTP answer: `401` (with `WWW-Authenticate`) only when the
+/// credentials failed, `503` with `Retry-After` when they cannot be checked now, and for a caller
+/// whose credentials were good the error's own class: `403` for who it is (no role, act-as), `400`
+/// for a malformed header (an unreadable read-only header).
+fn refusal(refusal: Refusal) -> Response {
+    match refusal {
+        Refusal::Failure(f) if f.is_retryable() => {
             let mut r = error_response(
                 StatusCode::SERVICE_UNAVAILABLE,
-                &KrishivStatementUnavailable { reason }.into(),
+                &KrishivStatementUnavailable {
+                    reason: f.message().to_owned(),
+                }
+                .into(),
             );
             r.headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
             r
         }
-        Code::PermissionDenied => json_response(
-            StatusCode::FORBIDDEN,
-            &json!({"error": {
-                "error_class": "KRISHIV_INSUFFICIENT_PERMISSIONS",
-                "sql_state": "42501",
-                "message": reason,
-                "message_parameters": {},
-            }}),
-        ),
-        _ => {
-            let mut r = error_response(
-                StatusCode::UNAUTHORIZED,
-                &KrishivStatementUnauthenticated { reason }.into(),
-            );
-            r.headers_mut()
-                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-            r
-        }
+        Refusal::Failure(f) => unauthenticated(f),
+        Refusal::Error(e) => error_response(StatusCode::FORBIDDEN, &e),
+        Refusal::Invalid(e) => error_response(StatusCode::BAD_REQUEST, &e),
     }
 }
 
-/// What an `Accept` header asks for: the first media range the API can serve.
-fn accepted(headers: &HeaderMap) -> Option<Format> {
+fn unauthenticated(f: AuthFailure) -> Response {
+    let mut r = error_response(
+        StatusCode::UNAUTHORIZED,
+        &KrishivStatementUnauthenticated {
+            reason: f.message().to_owned(),
+        }
+        .into(),
+    );
+    r.headers_mut()
+        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    r
+}
+
+/// `response` with the read-only confirmation when `caller`'s read-only header was applied.
+fn confirmed(caller: &Authenticated, mut response: Response) -> Response {
+    if caller.read_only {
+        response
+            .headers_mut()
+            .insert(READ_ONLY, HeaderValue::from_static(APPLIED));
+    }
+    response
+}
+
+/// The format to answer in among `can` (the formats the operation can serve, its default first),
+/// by the `Accept` header (RFC 9110 §12.5.1): each format takes the weight of the most specific
+/// range that names it (`application/json` before `application/*` before `*/*`), `q=0` excludes
+/// it, the highest weight wins and a tie goes to the range listed first, then to `can`'s order.
+/// No header is `can[0]`; `None` when nothing in `can` is acceptable.
+fn accepted(headers: &HeaderMap, can: &[Format]) -> Option<Format> {
     let Some(value) = headers.get(header::ACCEPT) else {
-        return Some(Format::ArrowStream);
+        return can.first().copied();
     };
     let text = value.to_str().ok()?;
-    for range in text.split(',') {
-        let media = range
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        match media.as_str() {
-            ARROW_STREAM | "*/*" | "application/*" => return Some(Format::ArrowStream),
-            "application/json" => return Some(Format::Json),
-            _ => {}
-        }
+    // (media type, weight in thousandths) per range, in header order.
+    let ranges: Vec<(String, u16)> = text
+        .split(',')
+        .filter_map(|range| {
+            let mut parts = range.split(';');
+            let media = parts.next()?.trim().to_ascii_lowercase();
+            if media.is_empty() {
+                return None;
+            }
+            let mut q = 1000;
+            for param in parts {
+                if let Some((k, v)) = param.split_once('=')
+                    && k.trim().eq_ignore_ascii_case("q")
+                {
+                    // A weight that does not parse is no range at all.
+                    q = weight(v.trim())?;
+                }
+            }
+            Some((media, q))
+        })
+        .collect();
+    can.iter()
+        .enumerate()
+        .filter_map(|(order, &format)| {
+            let media = match format {
+                Format::ArrowStream => ARROW_STREAM,
+                Format::Json => "application/json",
+            };
+            // The most specific range naming `media`, the first of equally specific ones.
+            let (_, Reverse(at), q) = ranges
+                .iter()
+                .enumerate()
+                .filter_map(|(at, (range, q))| {
+                    let specific = match range.as_str() {
+                        r if r == media => 3,
+                        "application/*" => 2,
+                        "*/*" => 1,
+                        _ => return None,
+                    };
+                    Some((specific, Reverse(at), *q))
+                })
+                .max()?;
+            (q > 0).then_some(((q, Reverse(at), Reverse(order)), format))
+        })
+        .max_by_key(|(key, _)| *key)
+        .map(|(_, format)| format)
+}
+
+/// An RFC 9110 weight (`0` to `1`, at most three decimals) in thousandths.
+fn weight(text: &str) -> Option<u16> {
+    let (whole, frac) = text.split_once('.').unwrap_or((text, ""));
+    if frac.len() > 3 || !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
     }
-    None
+    let thousandths = format!("{frac:0<3}").parse::<u16>().ok()?;
+    match whole {
+        "0" => Some(thousandths),
+        "1" if thousandths == 0 => Some(1000),
+        _ => None,
+    }
 }
 
 fn unsupported(format: &str, reason: &str) -> Response {
@@ -195,72 +304,152 @@ fn fits_json(manifest: &model::Manifest) -> bool {
     manifest.total_rows() <= MAX_JSON_ROWS && manifest.total_bytes() <= MAX_JSON_BYTES
 }
 
-/// The whole result as JSON rows (blocking reads on the blocking pool).
+/// Why the rows of a kept result could not be read.
+enum ReadFailure {
+    /// A chunk file is gone: the age sweep removed the result.
+    Gone,
+    /// Anything else (an engine bug): `500`.
+    Internal(KrishivError),
+    /// The caller has the most result reads in progress: `429`.
+    TooMany(KrishivError),
+}
+
+fn internal(what: &str, e: &dyn std::fmt::Display) -> KrishivError {
+    InternalError {
+        message: format!("{what}: {e}"),
+    }
+    .into()
+}
+
+/// The whole result as JSON rows (blocking reads on the blocking pool), built from the chunk
+/// files on each answer: nothing is cached, the files exist exactly while it is `succeeded`.
 async fn read_json(
     inner: &Arc<StatementInner>,
     record: &Record,
-    chunks: usize,
-) -> Result<Value, KrishivError> {
+    manifest: &model::Manifest,
+) -> Result<Value, ReadFailure> {
     let store = Arc::clone(&inner.store);
     let id = record.id.clone();
+    let chunks = manifest.chunks.len();
+    let types: Vec<_> = manifest.columns.iter().map(|c| c.spark.clone()).collect();
     tokio::task::spawn_blocking(move || {
         let mut batches = Vec::new();
         for index in 0..chunks {
             let bytes = store.read_chunk(&id, index).map_err(|e| {
-                KrishivError::from(krishiv_common::error::InternalError {
-                    message: format!("a kept result chunk: {e}"),
-                })
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    ReadFailure::Gone
+                } else {
+                    ReadFailure::Internal(internal("a kept result chunk", &e))
+                }
             })?;
-            let reader =
-                arrow_ipc::reader::StreamReader::try_new(&bytes[..], None).map_err(|e| {
-                    KrishivError::from(krishiv_common::error::InternalError {
-                        message: format!("a kept result chunk: {e}"),
-                    })
-                })?;
+            let reader = arrow_ipc::reader::StreamReader::try_new(&bytes[..], None)
+                .map_err(|e| ReadFailure::Internal(internal("a kept result chunk", &e)))?;
             for batch in reader {
-                batches.push(batch.map_err(|e| {
-                    KrishivError::from(krishiv_common::error::InternalError {
-                        message: format!("a kept result chunk: {e}"),
-                    })
-                })?);
+                batches.push(
+                    batch
+                        .map_err(|e| ReadFailure::Internal(internal("a kept result chunk", &e)))?,
+                );
             }
         }
-        super::json::rows(&batches).map(Value::Array)
+        super::json::rows(&batches, &types)
+            .map(Value::Array)
+            .map_err(ReadFailure::Internal)
     })
     .await
-    .map_err(|e| {
-        KrishivError::from(krishiv_common::error::InternalError {
-            message: format!("a kept result read: {e}"),
-        })
-    })?
+    .map_err(|e| ReadFailure::Internal(internal("a kept result read", &e)))?
 }
 
-/// Fills `record`'s inline rows once, for a succeeded `json` statement whose result fits.
-async fn fill_inline(inner: &Arc<StatementInner>, record: &Record) {
-    if record.format != Format::Json || record.inline.get().is_some() {
-        return;
-    }
-    let snapshot = record.snapshot();
-    let Some(manifest) = snapshot
-        .manifest
-        .filter(|_| snapshot.state == StmtState::Succeeded)
-    else {
-        return;
-    };
-    let rows = if fits_json(&manifest) {
-        read_json(inner, record, manifest.chunks.len())
-            .await
-            .ok()
-            .map(Arc::new)
-    } else {
-        None
-    };
-    let _ = record.inline.set(rows);
-}
-
+/// The statement object of `record` now, with its inline rows for a `json` statement whose whole
+/// result fits.
 async fn statement_answer(inner: &Arc<StatementInner>, record: &Record) -> Response {
-    fill_inline(inner, record).await;
-    json_response(StatusCode::OK, &record.to_json(inner.config.result_ttl))
+    let snapshot = record.snapshot();
+    let rows = match inline_rows(inner, record, &snapshot).await {
+        Ok(rows) => rows,
+        Err(ReadFailure::Internal(e)) => return internal_error(&e),
+        Err(ReadFailure::TooMany(e)) => return too_many(&e),
+        // Removed between the state read and the file read: answer the state it has now.
+        Err(ReadFailure::Gone) => {
+            let now = record.snapshot();
+            return json_response(
+                StatusCode::OK,
+                &record.to_json(&now, inner.config.result_ttl, None),
+            );
+        }
+    };
+    json_response(
+        StatusCode::OK,
+        &record.to_json(&snapshot, inner.config.result_ttl, rows),
+    )
+}
+
+async fn inline_rows(
+    inner: &Arc<StatementInner>,
+    record: &Record,
+    snapshot: &Snapshot,
+) -> Result<Option<Value>, ReadFailure> {
+    if record.format != Format::Json || snapshot.state != StmtState::Succeeded {
+        return Ok(None);
+    }
+    match &snapshot.manifest {
+        Some(m) if fits_json(m) => {
+            let _permit = inner
+                .reads
+                .acquire(&record.owner)
+                .map_err(ReadFailure::TooMany)?;
+            read_json(inner, record, m).await.map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The size of one piece of a chunk's body.
+const PIECE_BYTES: usize = 64 * 1024;
+
+/// A chunk file as a body of [`PIECE_BYTES`] pieces, each read on the blocking pool when the
+/// client asks for it; `permit` is held until the body is done or dropped.
+fn chunk_body(file: std::fs::File, permit: ReadPermit) -> Body {
+    let pieces = futures::stream::unfold(Some((file, permit)), |state| async move {
+        let (mut file, permit) = state?;
+        let read = tokio::task::spawn_blocking(move || {
+            use std::io::Read as _;
+            let mut buf = vec![0_u8; PIECE_BYTES];
+            let n = file.read(&mut buf)?;
+            buf.truncate(n);
+            Ok::<_, std::io::Error>((file, buf))
+        })
+        .await;
+        match read {
+            Ok(Ok((_, buf))) if buf.is_empty() => None,
+            Ok(Ok((file, buf))) => Some((Ok(bytes::Bytes::from(buf)), Some((file, permit)))),
+            Ok(Err(e)) => Some((Err(e), None)),
+            Err(e) => Some((Err(std::io::Error::other(e)), None)),
+        }
+    });
+    Body::from_stream(pieces)
+}
+
+/// Reads a body of at most [`MAX_BODY_BYTES`]: `Err` is the answer (`413` past the limit, `400`
+/// when the body cannot be read).
+async fn read_body(body: Body) -> Result<Vec<u8>, Box<Response>> {
+    let mut stream = body.into_data_stream();
+    let mut out = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let Ok(chunk) = chunk else {
+            return Err(Box::new(invalid("the body could not be read")));
+        };
+        if out.len() + chunk.len() > MAX_BODY_BYTES {
+            return Err(Box::new(error_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &KrishivStatementTooLarge {
+                    bytes: format!("more than {MAX_BODY_BYTES}"),
+                    limit: model::MAX_STATEMENT_BYTES.to_string(),
+                }
+                .into(),
+            )));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
 }
 
 async fn submit(State(inner): State<Arc<StatementInner>>, request: Request) -> Response {
@@ -269,22 +458,34 @@ async fn submit(State(inner): State<Arc<StatementInner>>, request: Request) -> R
         Ok(c) => c,
         Err(r) => return *r,
     };
+    let response = submit_as(&inner, &parts, body, &caller).await;
+    confirmed(&caller, response)
+}
+
+async fn submit_as(
+    inner: &Arc<StatementInner>,
+    parts: &Parts,
+    body: Body,
+    caller: &Authenticated,
+) -> Response {
     if inner.draining.load(Ordering::Acquire) {
         return error_response(
             StatusCode::SERVICE_UNAVAILABLE,
             &KrishivServerDraining {}.into(),
         );
     }
-    let Ok(bytes) = axum::body::to_bytes(body, MAX_BODY_BYTES).await else {
-        return error_response(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            &KrishivStatementTooLarge {
-                bytes: format!("more than {MAX_BODY_BYTES}"),
-                limit: model::MAX_STATEMENT_BYTES.to_string(),
-            }
-            .into(),
-        );
+    let bytes = match read_body(body).await {
+        Ok(b) => b,
+        Err(r) => return *r,
     };
+    // Again: draining may have begun while the body arrived (the registry refuses anything
+    // admitted after the shutdown closed it, see `Registry::close`).
+    if inner.draining.load(Ordering::Acquire) {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &KrishivServerDraining {}.into(),
+        );
+    }
     let request = match model::parse_submit(&bytes) {
         Ok(r) => r,
         Err(RequestError::Invalid(reason)) => return invalid(reason),
@@ -300,7 +501,7 @@ async fn submit(State(inner): State<Arc<StatementInner>>, request: Request) -> R
         }
     };
     if request.disposition == Disposition::Stream
-        && accepted(&parts.headers) != Some(Format::ArrowStream)
+        && accepted(&parts.headers, &[Format::ArrowStream]).is_none()
     {
         return unsupported(
             "stream",
@@ -311,7 +512,13 @@ async fn submit(State(inner): State<Arc<StatementInner>>, request: Request) -> R
         Ok(k) => k,
         Err(reason) => return invalid(reason),
     };
-    let owner = SessionOwner::of(&caller);
+    // The session first: statements share the Connect session limits, and one that cannot get a
+    // session never ran, so it is refused here (`429`), not answered `failed`. A replay drops it.
+    let session = match run::open_session(inner, caller) {
+        Ok(s) => s,
+        Err(e) => return session_refusal(&e),
+    };
+    let owner = SessionOwner::of(caller);
     let admitted = match &key {
         None => inner
             .registry
@@ -328,15 +535,15 @@ async fn submit(State(inner): State<Arc<StatementInner>>, request: Request) -> R
     let record = match admitted {
         Ok(Admitted::New(r)) => r,
         Ok(Admitted::Replay(record)) => {
-            // The key's first statement, as it is now: nothing runs a second time.
-            // The retry carries the first request's wait and its on_wait_timeout: the first
-            // request's own handler may be gone (a dropped connection), and with it the cancel.
+            // The key's first statement, as it is now: nothing runs a second time. The retry
+            // carries the first request's wait and its on_wait_timeout: the first request's own
+            // handler may be gone (a dropped connection), and with it the cancel.
+            drop(session);
             let snapshot = record.wait_final(request.wait).await;
             if !snapshot.state.is_final() && request.on_wait_timeout == OnWaitTimeout::Cancel {
-                record.cancel();
-                record.wait_final(CANCEL_GRACE).await;
+                run::cancel_now(inner, &record);
             }
-            let mut response = statement_answer(&inner, &record).await;
+            let mut response = statement_answer(inner, &record).await;
             response
                 .headers_mut()
                 .insert(IDEMPOTENT_REPLAYED, HeaderValue::from_static("true"));
@@ -352,51 +559,48 @@ async fn submit(State(inner): State<Arc<StatementInner>>, request: Request) -> R
                 .into(),
             );
         }
-        Err(e) => {
-            let mut r = error_response(StatusCode::TOO_MANY_REQUESTS, &e);
-            if e.error_class() == krishiv_common::error::ErrorClass::KrishivStatementTooMany {
-                r.headers_mut()
-                    .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
-            } else {
-                *r.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
-            }
-            return r;
+        Err(e) if e.error_class() == ErrorClass::KrishivStatementTooMany => {
+            return too_many(&e);
         }
+        // The shutdown began while the body arrived.
+        Err(e) if e.error_class() == ErrorClass::KrishivServerDraining => {
+            return error_response(StatusCode::SERVICE_UNAVAILABLE, &e);
+        }
+        Err(e) => return internal_error(&e),
     };
     match request.disposition {
         Disposition::Kept => {
             let wait = request.wait;
             let on_timeout = request.on_wait_timeout;
             tokio::spawn(run::run_kept(
-                Arc::clone(&inner),
+                Arc::clone(inner),
                 Arc::clone(&record),
+                session,
                 request,
-                caller,
             ));
             let snapshot = record.wait_final(wait).await;
             if !snapshot.state.is_final() && on_timeout == OnWaitTimeout::Cancel {
-                record.cancel();
-                record.wait_final(CANCEL_GRACE).await;
+                run::cancel_now(inner, &record);
             }
-            statement_answer(&inner, &record).await
+            statement_answer(inner, &record).await
         }
         Disposition::Stream => {
-            let idle = inner.config.stream_idle_timeout;
-            // A task of its own: a client that goes away while the statement starts still ends it.
-            let started = tokio::spawn(run::run_stream(
-                Arc::clone(&inner),
+            let (tx, rx) = mpsc::channel(2);
+            let complete = Arc::new(AtomicBool::new(false));
+            // The statement runs in a task of its own; this request holds the body's receiving
+            // half, so a client that goes away while the statement starts ends it.
+            let began = run::run_stream(
+                Arc::clone(inner),
                 Arc::clone(&record),
+                session,
                 request,
-                caller,
-                idle,
-            ))
-            .await;
-            match started {
-                Ok(StreamStart::Body(rx)) => {
-                    let stream = futures::stream::unfold(rx, |mut rx| async move {
-                        rx.recv().await.map(|item| (item, rx))
-                    })
-                    .boxed();
+                tx,
+                Arc::clone(&complete),
+                inner.config.stream_idle_timeout,
+            );
+            match began.await {
+                Ok(StreamStart::Body) => {
+                    let stream = StreamBody { rx, complete }.into_stream();
                     let mut response = Response::new(Body::from_stream(stream));
                     let headers = response.headers_mut();
                     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(ARROW_STREAM));
@@ -405,7 +609,7 @@ async fn submit(State(inner): State<Arc<StatementInner>>, request: Request) -> R
                     }
                     response
                 }
-                Ok(StreamStart::Ended) | Err(_) => statement_answer(&inner, &record).await,
+                Ok(StreamStart::Ended) | Err(_) => statement_answer(inner, &record).await,
             }
         }
     }
@@ -453,34 +657,89 @@ fn fingerprint(body: &[u8]) -> u64 {
     hasher.finish()
 }
 
-/// `?name=value` pairs of a query string (no percent-decoding needed for the API's values).
-fn query_value<'a>(parts: &'a Parts, name: &str) -> Option<&'a str> {
+fn too_many(e: &KrishivError) -> Response {
+    let mut r = error_response(StatusCode::TOO_MANY_REQUESTS, e);
+    r.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+    r
+}
+
+/// A session the manager would not open: `429` past a Connect session limit, `503` while the
+/// server shuts down, `500` otherwise.
+fn session_refusal(e: &KrishivError) -> Response {
+    match e.error_class() {
+        ErrorClass::KrishivSessionLimit => too_many(e),
+        ErrorClass::InvalidHandleSessionClosed => error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &KrishivServerDraining {}.into(),
+        ),
+        _ => internal_error(e),
+    }
+}
+
+/// The value of the query parameter `name`, key and value percent-decoded (`chunk=%30` is
+/// `chunk=0`; `+` is a space, as in a form). A value that does not decode to text is `""`,
+/// which no parameter takes, so it is refused as a bad value.
+fn query_value(parts: &Parts, name: &str) -> Option<String> {
     parts.uri.query()?.split('&').find_map(|pair| {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        (k == name).then_some(v)
+        (decode(k).as_deref() == Some(name)).then(|| decode(v).unwrap_or_default())
     })
 }
 
+/// `text` percent-decoded (`+` as a space); `None` for a bad escape or bytes that are not UTF-8.
+fn decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        match b {
+            b'%' => {
+                let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            _ => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The caller's statement `id`: the request's parts, its caller and the record, or the answer.
+/// The caller is authenticated first, so an id that is not even text (a `%FF` in the path) is
+/// answered, in the envelope, only to an authenticated caller.
 async fn found(
     inner: &StatementInner,
     request: Request,
-    id: &str,
-) -> Result<(Parts, Arc<Record>), Box<Response>> {
+    id: Result<Path<String>, PathRejection>,
+) -> Result<(Parts, Authenticated, Arc<Record>), Box<Response>> {
     let (parts, _body) = request.into_parts();
     let caller = authenticate(inner, &parts).await?;
-    inner
-        .registry
-        .get(id, &SessionOwner::of(&caller))
-        .map(|r| (parts, r))
-        .ok_or_else(|| Box::new(access_denied(id)))
+    let Ok(Path(id)) = id else {
+        return Err(Box::new(confirmed(
+            &caller,
+            invalid("the statement id is not UTF-8 text"),
+        )));
+    };
+    match inner.registry.get(&id, &SessionOwner::of(&caller)) {
+        Some(r) => Ok((parts, caller, r)),
+        None => Err(Box::new(confirmed(&caller, access_denied(&id)))),
+    }
 }
 
 async fn status(
     State(inner): State<Arc<StatementInner>>,
-    Path(id): Path<String>,
+    id: Result<Path<String>, PathRejection>,
     request: Request,
 ) -> Response {
-    let (parts, record) = match found(&inner, request, &id).await {
+    let (parts, caller, record) = match found(&inner, request, id).await {
         Ok(f) => f,
         Err(r) => return *r,
     };
@@ -492,49 +751,51 @@ async fn status(
             .filter(|s| *s <= model::MAX_WAIT.as_secs())
         {
             Some(s) => Duration::from_secs(s),
-            None => return invalid("wait_timeout must be a whole number of seconds from 0 to 30"),
+            None => {
+                return confirmed(
+                    &caller,
+                    invalid("wait_timeout must be a whole number of seconds from 0 to 30"),
+                );
+            }
         },
     };
     if !wait.is_zero() {
         record.wait_final(wait).await;
     }
-    statement_answer(&inner, &record).await
+    confirmed(&caller, statement_answer(&inner, &record).await)
 }
 
 async fn cancel(
     State(inner): State<Arc<StatementInner>>,
-    Path(id): Path<String>,
+    id: Result<Path<String>, PathRejection>,
     request: Request,
 ) -> Response {
-    let (_, record) = match found(&inner, request, &id).await {
+    let (_, caller, record) = match found(&inner, request, id).await {
         Ok(f) => f,
         Err(r) => return *r,
     };
-    record.cancel();
-    statement_answer(&inner, &record).await
+    run::cancel_now(&inner, &record);
+    confirmed(&caller, statement_answer(&inner, &record).await)
 }
 
 async fn result(
     State(inner): State<Arc<StatementInner>>,
-    Path(id): Path<String>,
+    id: Result<Path<String>, PathRejection>,
     request: Request,
 ) -> Response {
-    let (parts, record) = match found(&inner, request, &id).await {
+    let (parts, caller, record) = match found(&inner, request, id).await {
         Ok(f) => f,
         Err(r) => return *r,
     };
+    confirmed(&caller, result_of(&inner, &parts, &record).await)
+}
+
+async fn result_of(inner: &Arc<StatementInner>, parts: &Parts, record: &Record) -> Response {
+    let id = &record.id;
     let snapshot = record.snapshot();
     let manifest = match (snapshot.state, &snapshot.manifest) {
         (StmtState::Succeeded, Some(m)) => Arc::clone(m),
-        (StmtState::Closed, _) => {
-            return error_response(
-                StatusCode::GONE,
-                &KrishivStatementExpired {
-                    statement_id: id.clone(),
-                }
-                .into(),
-            );
-        }
+        (StmtState::Closed, _) => return gone(id),
         (state, _) => {
             return error_response(
                 StatusCode::CONFLICT,
@@ -546,53 +807,69 @@ async fn result(
             );
         }
     };
-    let chunk = match query_value(&parts, "chunk") {
+    let chunk = match query_value(parts, "chunk") {
         None => 0,
         Some(v) => match v.parse::<usize>() {
             Ok(n) if n < manifest.chunks.len() => n,
             _ => {
                 return invalid(format!(
                     "chunk must be from 0 to {}",
-                    manifest.chunks.len() - 1
+                    manifest.chunks.len().saturating_sub(1)
                 ));
             }
         },
     };
-    match accepted(&parts.headers) {
+    // JSON only when the whole result fits it; a client that accepts nothing else is told why.
+    let can: &[Format] = if fits_json(&manifest) {
+        &[Format::ArrowStream, Format::Json]
+    } else {
+        &[Format::ArrowStream]
+    };
+    match accepted(&parts.headers, can) {
         Some(Format::Json) => {
-            if !fits_json(&manifest) {
-                return error_response(
-                    StatusCode::NOT_ACCEPTABLE,
-                    &KrishivStatementResultTooLargeForJson {
-                        rows: manifest.total_rows().to_string(),
-                        bytes: manifest.total_bytes().to_string(),
-                        max_rows: MAX_JSON_ROWS.to_string(),
-                        max_bytes: MAX_JSON_BYTES.to_string(),
-                    }
-                    .into(),
-                );
-            }
             if chunk != 0 {
                 return invalid("a JSON answer is the whole result: chunk must be 0");
             }
-            match read_json(&inner, &record, manifest.chunks.len()).await {
-                Ok(rows) => json_response(StatusCode::OK, &json!({"rows": rows})),
-                Err(_) => gone(&id),
+            let _permit = match inner.reads.acquire(&record.owner) {
+                Ok(p) => p,
+                Err(e) => return too_many(&e),
+            };
+            match read_json(inner, record, &manifest).await {
+                Ok(rows) => json_response(StatusCode::OK, &json!({ "rows": rows })),
+                Err(ReadFailure::Gone) => gone(id),
+                Err(ReadFailure::Internal(e)) => internal_error(&e),
+                Err(ReadFailure::TooMany(e)) => too_many(&e),
             }
         }
+        None if accepted(&parts.headers, &[Format::Json]).is_some() => error_response(
+            StatusCode::NOT_ACCEPTABLE,
+            &KrishivStatementResultTooLargeForJson {
+                rows: manifest.total_rows().to_string(),
+                bytes: manifest.total_bytes().to_string(),
+                max_rows: MAX_JSON_ROWS.to_string(),
+                max_bytes: MAX_JSON_BYTES.to_string(),
+            }
+            .into(),
+        ),
         Some(Format::ArrowStream) => {
+            let permit = match inner.reads.acquire(&record.owner) {
+                Ok(p) => p,
+                Err(e) => return too_many(&e),
+            };
             let store = Arc::clone(&inner.store);
             let rid = record.id.clone();
-            match tokio::task::spawn_blocking(move || store.read_chunk(&rid, chunk)).await {
-                Ok(Ok(bytes)) => {
-                    let mut response = Response::new(Body::from(bytes));
-                    response
-                        .headers_mut()
-                        .insert(header::CONTENT_TYPE, HeaderValue::from_static(ARROW_STREAM));
+            match tokio::task::spawn_blocking(move || store.open_chunk(&rid, chunk)).await {
+                Ok(Ok((file, len))) => {
+                    let mut response = Response::new(chunk_body(file, permit));
+                    let headers = response.headers_mut();
+                    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(ARROW_STREAM));
+                    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
                     response
                 }
                 // Removed between the state read and the file read (the age sweep).
-                _ => gone(&id),
+                Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => gone(id),
+                Ok(Err(e)) => internal_error(&internal("a kept result chunk", &e)),
+                Err(e) => internal_error(&internal("a kept result read", &e)),
             }
         }
         None => unsupported(
@@ -627,24 +904,75 @@ mod tests {
     }
 
     #[test]
-    fn accept_picks_the_first_range_the_api_serves() {
-        assert_eq!(accepted(&headers(None)), Some(Format::ArrowStream));
+    fn accept_picks_the_best_weighted_format_the_operation_serves() {
+        const BOTH: &[Format] = &[Format::ArrowStream, Format::Json];
+        const ARROW: &[Format] = &[Format::ArrowStream];
+        let pick = |accept: Option<&str>, can: &[Format]| accepted(&headers(accept), can);
+        assert_eq!(pick(None, BOTH), Some(Format::ArrowStream));
+        assert_eq!(pick(Some("application/json"), BOTH), Some(Format::Json));
         assert_eq!(
-            accepted(&headers(Some("application/json"))),
+            pick(Some("text/html, application/json;q=0.9, */*;q=0.1"), BOTH),
             Some(Format::Json)
         );
+        assert_eq!(pick(Some(ARROW_STREAM), BOTH), Some(Format::ArrowStream));
+        assert_eq!(pick(Some("*/*"), BOTH), Some(Format::ArrowStream));
+        assert_eq!(pick(Some("text/csv"), BOTH), None);
+        // Listed first wins a tie; a higher weight wins over the order.
+        let both = format!("application/json, {ARROW_STREAM}");
+        assert_eq!(pick(Some(&both), BOTH), Some(Format::Json));
+        let weighted = format!("application/json;q=0.5, {ARROW_STREAM}");
+        assert_eq!(pick(Some(&weighted), BOTH), Some(Format::ArrowStream));
+        // q=0 excludes a format, even when a wildcard would let it in.
+        let excluded = format!("{ARROW_STREAM};q=0, application/json");
+        assert_eq!(pick(Some(&excluded), BOTH), Some(Format::Json));
+        let wildcard = format!("{ARROW_STREAM};q=0, */*");
+        assert_eq!(pick(Some(&wildcard), BOTH), Some(Format::Json));
         assert_eq!(
-            accepted(&headers(Some(
-                "text/html, application/json;q=0.9, */*;q=0.1"
-            ))),
-            Some(Format::Json)
-        );
-        assert_eq!(
-            accepted(&headers(Some(ARROW_STREAM))),
+            pick(Some("application/json;q=0, */*"), BOTH),
             Some(Format::ArrowStream)
         );
-        assert_eq!(accepted(&headers(Some("*/*"))), Some(Format::ArrowStream));
-        assert_eq!(accepted(&headers(Some("text/csv"))), None);
+        assert_eq!(pick(Some(&wildcard), ARROW), None);
+        // Only what the operation serves is chosen among.
+        assert_eq!(pick(Some(&both), ARROW), Some(Format::ArrowStream));
+        assert_eq!(pick(Some("application/json"), ARROW), None);
+        // A weight that is not one is no range.
+        assert_eq!(pick(Some("application/json;q=2"), BOTH), None);
+        assert_eq!(weight("0.125"), Some(125));
+        assert_eq!(weight("1.000"), Some(1000));
+        assert_eq!(weight("0.1234"), None);
+        assert_eq!(weight("1.5"), None);
+    }
+
+    /// Credentials that cannot be checked now (an OIDC key that could not be fetched, a throttled
+    /// peer) answer 503 `KRISHIV_STATEMENT_UNAVAILABLE` with `Retry-After`, never 401.
+    #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#[tokio::test] blocks on its own runtime"
+    )]
+    async fn credentials_that_cannot_be_checked_now_answer_503_with_retry_after() {
+        for failure in [AuthFailure::Unavailable, AuthFailure::Throttled] {
+            let r = refusal(Refusal::Failure(failure));
+            assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(r.headers()[header::RETRY_AFTER], "1");
+            let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                body["error"]["error_class"],
+                "KRISHIV_STATEMENT_UNAVAILABLE"
+            );
+            assert!(
+                body["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(failure.message()),
+                "{body}"
+            );
+        }
+        let r = refusal(Refusal::Failure(AuthFailure::Invalid));
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[test]
@@ -653,8 +981,16 @@ mod tests {
             .body(())
             .unwrap()
             .into_parts();
-        assert_eq!(query_value(&parts, "chunk"), Some("2"));
-        assert_eq!(query_value(&parts, "wait_timeout"), Some("5"));
+        assert_eq!(query_value(&parts, "chunk").as_deref(), Some("2"));
+        assert_eq!(query_value(&parts, "wait_timeout").as_deref(), Some("5"));
         assert_eq!(query_value(&parts, "nope"), None);
+        let (parts, ()) = HttpRequest::get("/x?%63hunk=%30&w=%E2%82%AC+x&bad=%FF&cut=%3")
+            .body(())
+            .unwrap()
+            .into_parts();
+        assert_eq!(query_value(&parts, "chunk").as_deref(), Some("0"));
+        assert_eq!(query_value(&parts, "w").as_deref(), Some("\u{20ac} x"));
+        assert_eq!(query_value(&parts, "bad").as_deref(), Some(""));
+        assert_eq!(query_value(&parts, "cut").as_deref(), Some(""));
     }
 }

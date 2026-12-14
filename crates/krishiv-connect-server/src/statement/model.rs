@@ -176,9 +176,11 @@ pub(crate) fn parse_submit(body: &[u8]) -> Result<SubmitRequest, RequestError> {
                 Value::String(s) if !s.is_empty() => Ok(s.clone()),
                 _ => Err(invalid("tags must be non-empty strings")),
             })
-            .collect::<Result<_, _>>()?,
+            .collect::<Result<Vec<_>, _>>()?,
         Some(_) => return Err(invalid("tags must be an array of strings")),
     };
+    // The rules of Connect operation tags (no comma, a count and length limit).
+    crate::operation::validate_tags(&tags).map_err(|e| invalid(format!("tags: {e}")))?;
     let settings = match body.get("settings") {
         None | Some(Value::Null) => BTreeMap::new(),
         Some(Value::Object(m)) => m
@@ -224,6 +226,12 @@ pub(crate) fn parse_submit(body: &[u8]) -> Result<SubmitRequest, RequestError> {
         Some("json") => Format::Json,
         _ => return Err(invalid("format must be arrow_stream or json")),
     };
+    // A stream is Arrow only (ADR 0067 §5): a JSON stream is refused, not answered in Arrow.
+    if disposition == Disposition::Stream && format == Format::Json {
+        return Err(invalid(
+            "a stream is arrow_stream only; format json needs disposition kept",
+        ));
+    }
     Ok(SubmitRequest {
         statement,
         catalog: string_field(&body, "catalog")?,
@@ -292,12 +300,26 @@ pub(crate) struct ErrorBody {
 }
 
 impl ErrorBody {
-    /// The error of `e` in the form that may leave the engine (`KrishivError::for_client`): the full
-    /// error is logged under the same `error_id`.
+    /// The error of a statement that failed: as [`Self::of`], logged at `info`.
+    #[must_use]
+    pub(crate) fn failed(e: &krishiv_common::error::KrishivError) -> Self {
+        let body = Self::of(e);
+        tracing::info!(
+            target: "krishiv::statement",
+            error_id = %body.error_id,
+            error = %e,
+            "statement failed"
+        );
+        body
+    }
+
+    /// The error of `e` in the form that may leave the engine (`KrishivError::for_client`); the full
+    /// error goes to the `debug` log under the same `error_id` (a refusal an unauthenticated caller
+    /// can cause at will logs nothing above it).
     #[must_use]
     pub(crate) fn of(e: &krishiv_common::error::KrishivError) -> Self {
         let id = krishiv_common::error::new_error_id();
-        tracing::info!(target: "krishiv::statement", error_id = %id, error = %e, "statement failed");
+        tracing::debug!(target: "krishiv::statement", error_id = %id, error = %e, "refused");
         let client = e.for_client_with_id(id.clone());
         let error = client.error();
         Self {
@@ -327,7 +349,7 @@ impl ErrorBody {
 }
 
 /// One column of the manifest's schema.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Column {
     /// The name.
     pub(crate) name: String,
@@ -335,6 +357,8 @@ pub(crate) struct Column {
     pub(crate) type_name: String,
     /// Whether it may be null.
     pub(crate) nullable: bool,
+    /// The Spark type, when the field names one (the JSON values of intervals need its fields).
+    pub(crate) spark: Option<krishiv_types::DataType>,
 }
 
 /// One chunk of a kept result.
@@ -351,7 +375,7 @@ pub(crate) struct Chunk {
 }
 
 /// A succeeded statement's manifest (ADR 0067 §3).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Manifest {
     /// The format asked for.
     pub(crate) format: Format,
@@ -420,7 +444,7 @@ mod tests {
         let r = parse_submit(
             br#"{"statement": "SELECT 1", "catalog": "c", "schema": "s", "tags": ["a"],
                  "settings": {"spark.sql.ansi.enabled": false, "spark.sql.shuffle.partitions": 4},
-                 "wait_timeout": 0, "on_wait_timeout": "cancel", "disposition": "stream",
+                 "wait_timeout": 0, "on_wait_timeout": "cancel", "disposition": "kept",
                  "format": "json"}"#,
         )
         .unwrap();
@@ -431,8 +455,13 @@ mod tests {
         assert_eq!(r.settings["spark.sql.shuffle.partitions"], "4");
         assert_eq!(r.wait, Duration::ZERO);
         assert_eq!(r.on_wait_timeout, OnWaitTimeout::Cancel);
-        assert_eq!(r.disposition, Disposition::Stream);
+        assert_eq!(r.disposition, Disposition::Kept);
         assert_eq!(r.format, Format::Json);
+        let r = parse_submit(br#"{"statement": "SELECT 1", "disposition": "stream"}"#).unwrap();
+        assert_eq!(
+            (r.disposition, r.format),
+            (Disposition::Stream, Format::ArrowStream)
+        );
     }
 
     #[test]
@@ -459,10 +488,15 @@ mod tests {
         );
         assert!(refused(r#"{"statement": "x", "format": "csv"}"#).contains("arrow_stream or json"));
         assert!(
+            refused(r#"{"statement": "x", "disposition": "stream", "format": "json"}"#)
+                .contains("arrow_stream only")
+        );
+        assert!(
             refused(r#"{"statement": "x", "settings": {"spark.sql.x": "1"}}"#)
                 .contains("cannot be set")
         );
         assert!(refused(r#"{"statement": "x", "tags": [""]}"#).contains("non-empty"));
+        assert!(refused(r#"{"statement": "x", "tags": ["a,b"]}"#).contains("','"));
         assert!(refused(r#"{"statement": "x", "catalog": ""}"#).contains("catalog"));
     }
 
@@ -485,6 +519,7 @@ mod tests {
                 name: "id".into(),
                 type_name: "bigint".into(),
                 nullable: false,
+                spark: None,
             }],
             chunks: vec![
                 Chunk {

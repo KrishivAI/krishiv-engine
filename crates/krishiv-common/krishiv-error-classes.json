@@ -608,6 +608,12 @@
     ],
     "sqlState" : "53400"
   },
+  "KRISHIV_STATEMENT_TOO_MANY_READS" : {
+    "message" : [
+      "The caller has <reads> result reads of the statement API in progress, the most served at once. Retry when one has been read."
+    ],
+    "sqlState" : "53400"
+  },
   "KRISHIV_STATEMENT_UNAUTHENTICATED" : {
     "message" : [
       "The statement API needs a valid bearer token: <reason>."

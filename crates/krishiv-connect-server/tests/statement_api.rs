@@ -23,13 +23,17 @@ use arrow_ipc::reader::StreamReader;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use futures::StreamExt as _;
 use krishiv_common::config::Config;
+use krishiv_common::principal::{Principal, PrincipalKind};
 use krishiv_connect_server::server::PeerInfo;
 use krishiv_connect_server::{
     ConnectAuth, SessionLimits, SessionManager, StatementApi, StatementConfig, role_sessions,
 };
-use krishiv_session::Session;
-use krishiv_session::auth::{AuthConfig, ServerAuth};
+use krishiv_session::auth::{
+    AuthConfig, AuthFailure, Authenticated, Authenticator, Credentials, Method, Role, ServerAuth,
+};
+use krishiv_session::{BoxFuture, Session};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
@@ -52,34 +56,76 @@ fn secret(dir: &Path, name: &str, token: &str) -> String {
 struct Api {
     api: StatementApi,
     router: Router,
-    _dir: tempfile::TempDir,
+    manager: Arc<SessionManager>,
+    draining: Arc<AtomicBool>,
+    dir: tempfile::TempDir,
+}
+
+impl Api {
+    /// The statement directories left in the result store (the root is never removed, so a
+    /// root or an entry that cannot be read fails the test rather than counting as none).
+    fn stored_dirs(&self) -> usize {
+        std::fs::read_dir(self.dir.path().join("results"))
+            .expect("the result store's root")
+            .map(|e| e.expect("a result store entry"))
+            .filter(|e| e.file_type().expect("an entry's type").is_dir())
+            .count()
+    }
 }
 
 fn api_with(edit: impl FnOnce(&mut StatementConfig)) -> Api {
+    build(edit, SessionLimits::default(), None)
+}
+
+/// An API whose callers `authenticator` names (the test tokens' `ServerAuth` when `None`, with
+/// impersonation decided, so a refusal of act-as is the statement surface's own).
+fn build(
+    edit: impl FnOnce(&mut StatementConfig),
+    limits: SessionLimits,
+    authenticator: Option<Arc<dyn Authenticator>>,
+) -> Api {
+    build_auth(edit, limits, authenticator, &[])
+}
+
+/// [`build`] with more `krishiv.auth.*` settings for the test tokens' `ServerAuth`.
+fn build_auth(
+    edit: impl FnOnce(&mut StatementConfig),
+    limits: SessionLimits,
+    authenticator: Option<Arc<dyn Authenticator>>,
+    extra_auth: &[(&str, &str)],
+) -> Api {
     let dir = tempfile::tempdir().expect("tempdir");
     let o = secret(dir.path(), "o", OPERATOR);
     let a = secret(dir.path(), "a", ADMIN);
-    let auth_config = AuthConfig::from_settings([
+    let mut settings = vec![
         ("krishiv.auth.tokens.o.secret", o.as_str()),
         ("krishiv.auth.tokens.o.principal", "olga"),
         ("krishiv.auth.tokens.o.role", "operator"),
         ("krishiv.auth.tokens.a.secret", a.as_str()),
         ("krishiv.auth.tokens.a.principal", "dana"),
         ("krishiv.auth.tokens.a.role", "admin"),
-    ])
-    .expect("auth config");
+    ];
+    settings.extend_from_slice(extra_auth);
+    let auth_config = AuthConfig::from_settings(settings).expect("auth config");
     let auth = Arc::new(ServerAuth::new(&auth_config).expect("auth"));
     let config = Config::new();
     let denials = Arc::new(krishiv_session::auth::DeniedCounts::new());
     let factory =
         role_sessions(Session::new().expect("session"), &config, denials).expect("factory");
-    let manager = Arc::new(SessionManager::new(factory, SessionLimits::default()));
+    let manager = Arc::new(SessionManager::new(factory, limits));
     let mut statement = StatementConfig::from_config(&config, dir.path().join("results"));
     edit(&mut statement);
+    let connect_auth = match authenticator {
+        Some(a) => ConnectAuth::new(a),
+        None => {
+            ConnectAuth::new(Arc::clone(&auth) as Arc<dyn Authenticator>).with_impersonation(auth)
+        }
+    };
+    let draining = Arc::new(AtomicBool::new(false));
     let api = StatementApi::new(
-        manager,
-        Arc::new(ConnectAuth::new(auth)),
-        Arc::new(AtomicBool::new(false)),
+        Arc::clone(&manager),
+        Arc::new(connect_auth),
+        Arc::clone(&draining),
         statement,
     )
     .expect("statement api");
@@ -87,7 +133,9 @@ fn api_with(edit: impl FnOnce(&mut StatementConfig)) -> Api {
     Api {
         api,
         router,
-        _dir: dir,
+        manager,
+        draining,
+        dir,
     }
 }
 
@@ -115,19 +163,46 @@ async fn call(
     accept: Option<&str>,
     body: Option<Value>,
 ) -> Answer {
+    call_with(api, method, path, token, accept, &[], body).await
+}
+
+fn request(
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    accept: Option<&str>,
+    extra: &[(&str, &str)],
+    body: Body,
+) -> Request<Body> {
     let mut request = Request::builder().method(method).uri(path);
+    for (k, v) in extra {
+        request = request.header(*k, *v);
+    }
     if let Some(t) = token {
         request = request.header(header::AUTHORIZATION, format!("Bearer {t}"));
     }
     if let Some(a) = accept {
         request = request.header(header::ACCEPT, a);
     }
-    let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
     let mut request = request.body(body).expect("request");
     request.extensions_mut().insert(PeerInfo {
         remote: Some(SocketAddr::from(([127, 0, 0, 1], 40_000))),
         leaf: None,
     });
+    request
+}
+
+async fn call_with(
+    api: &Api,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    accept: Option<&str>,
+    extra: &[(&str, &str)],
+    body: Option<Value>,
+) -> Answer {
+    let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
+    let request = request(method, path, token, accept, extra, body);
     let response = api.router.clone().oneshot(request).await.expect("answer");
     let status = response.status();
     let headers = response.headers().clone();
@@ -168,8 +243,9 @@ fn longs(batches: &[RecordBatch]) -> Vec<i64> {
                 .as_any()
                 .downcast_ref::<Int64Array>()
                 .expect("bigint")
-                .values()
-                .to_vec()
+                .iter()
+                .map(|v| v.expect("no null id"))
+                .collect::<Vec<_>>()
         })
         .collect()
 }
@@ -254,6 +330,30 @@ async fn a_json_statement_answers_its_rows_inline() {
     assert_eq!(s["state"], "succeeded", "{s}");
     assert_eq!(s["manifest"]["format"], "json");
     assert_eq!(s["result"], json!({"rows": [[1, "x", null]]}));
+}
+
+/// A `variant` column in JSON rows is Spark's `cast(v AS STRING)`, not its value and metadata
+/// bytes: an object and an array as JSON text, a string as itself, a JSON `null` inside a
+/// non-null variant as `null`; nested in a struct, its JSON text (Opus review at 7ff67fca8,
+/// finding 3).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_variant_in_json_rows_is_its_string_cast() {
+    let api = api();
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT parse_json('{\"a\":1}') AS o, parse_json('[1,\"x\",null]') AS a, \
+                             parse_json('\"s\"') AS s, parse_json('null') AS n, \
+                             named_struct('v', parse_json('\"s\"')) AS t", "format": "json"}),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "succeeded", "{s}");
+    assert_eq!(
+        s["result"],
+        json!({"rows": [["{\"a\":1}", "[1,\"x\",null]", "s", null, {"v": "\"s\""}]]}),
+        "{s}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -368,6 +468,30 @@ async fn bad_requests_are_refused_before_anything_runs() {
     .await;
     assert_eq!(a.status, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(error_class(&a), "KRISHIV_STATEMENT_TOO_LARGE");
+    // The raw body limit on its own: short SQL, then more JSON whitespace than any statement
+    // needs (7 MiB, past the 6 MiB + 64 KiB a body may take), sent in frames.
+    let mut frames = vec![bytes::Bytes::from_static(br#"{"statement": "SELECT 1""#)];
+    frames.extend(std::iter::repeat_n(
+        bytes::Bytes::from(vec![b' '; 1024 * 1024]),
+        7,
+    ));
+    frames.push(bytes::Bytes::from_static(b"}"));
+    let body = Body::from_stream(futures::stream::iter(
+        frames.into_iter().map(Ok::<_, std::io::Error>),
+    ));
+    let response = api
+        .router
+        .clone()
+        .oneshot(request("POST", BASE, Some(OPERATOR), None, &[], body))
+        .await
+        .expect("answer");
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    let body: Value = serde_json::from_slice(&bytes).expect("a JSON body");
+    assert_eq!(body["error"]["error_class"], "KRISHIV_STATEMENT_TOO_LARGE");
+
     let a = call(
         &api,
         "GET",
@@ -478,6 +602,56 @@ async fn a_statement_runs_past_its_wait_and_is_cancelled_on_request() {
     )
     .await;
     assert_eq!(c.json()["state"], "cancelled");
+}
+
+/// A cancel that lands while the query runs (not before it starts) answers `cancelled` at once:
+/// the state does not wait for the statement's task to reach its next step. Under load the old
+/// path read `running` for 30 s and more (#1299, sonnet-4's pre-push).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_while_the_query_runs_answers_cancelled_at_once() {
+    let api = api();
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": SLOW, "wait_timeout": 0}),
+    )
+    .await
+    .json();
+    let id = s["statement_id"].as_str().expect("id").to_owned();
+    // Let the query start: running, and some time inside the count.
+    for _ in 0..100 {
+        let s = call(
+            &api,
+            "GET",
+            &format!("{BASE}/{id}"),
+            Some(OPERATOR),
+            None,
+            None,
+        )
+        .await
+        .json();
+        if s["state"] == "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let c = call(
+        &api,
+        "POST",
+        &format!("{BASE}/{id}/cancel"),
+        Some(OPERATOR),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(c.status, StatusCode::OK);
+    let c = c.json();
+    assert_eq!(c["state"], "cancelled", "{c}");
+    assert_eq!(c["error"]["error_class"], "OPERATION_CANCELED", "{c}");
+    // The caller's slot is free again: a new statement is admitted at once.
+    let s = submit(&api, OPERATOR, json!({"statement": "SELECT 1"})).await;
+    assert_eq!(s.status, StatusCode::OK, "{}", s.json());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -739,6 +913,601 @@ async fn settings_and_schema_apply_to_the_statement() {
     .json();
     assert_eq!(s["state"], "failed");
     assert_eq!(s["error"]["error_class"], "SCHEMA_NOT_FOUND");
+    // A schema alone names a namespace of the current catalog, never a catalog of that name.
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT 1", "schema": "spark_catalog"}),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "failed", "{s}");
+    assert_eq!(s["error"]["error_class"], "SCHEMA_NOT_FOUND", "{s}");
+}
+
+/// A streamed answer read frame by frame: the frames read and whether the body ended in an error.
+async fn read_stream(body: Body, pause_after_first: Option<Duration>) -> (Vec<u8>, bool) {
+    let mut frames = body.into_data_stream();
+    let mut out = Vec::new();
+    let mut first = true;
+    while let Some(frame) = frames.next().await {
+        match frame {
+            Ok(bytes) => out.extend_from_slice(&bytes),
+            Err(_) => return (out, true),
+        }
+        if first && let Some(p) = pause_after_first {
+            tokio::time::sleep(p).await;
+        }
+        first = false;
+    }
+    (out, false)
+}
+
+async fn stream_response(api: &Api, statement: &str) -> axum::response::Response {
+    let body = Body::from(json!({"statement": statement, "disposition": "stream"}).to_string());
+    let request = request("POST", BASE, Some(OPERATOR), Some(ARROW), &[], body);
+    api.router.clone().oneshot(request).await.expect("answer")
+}
+
+async fn state_of(api: &Api, id: &str) -> Value {
+    call(
+        api,
+        "GET",
+        &format!("{BASE}/{id}?wait_timeout=30"),
+        Some(OPERATOR),
+        None,
+        None,
+    )
+    .await
+    .json()
+}
+
+fn id_of(response: &axum::response::Response) -> String {
+    response.headers()["krishiv-statement-id"]
+        .to_str()
+        .expect("id")
+        .to_owned()
+}
+
+/// Many batches, produced fast: far more than the body's channel holds.
+const MANY_BATCHES: &str = "SELECT id FROM range(0, 50000000, 1, 64)";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_cut_short_by_the_idle_timeout_ends_in_a_body_error() {
+    let api = api_with(|c| c.stream_idle_timeout = Duration::from_millis(200));
+    let response = stream_response(&api, MANY_BATCHES).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let id = id_of(&response);
+    let (_, failed) = read_stream(response.into_body(), Some(Duration::from_secs(2))).await;
+    assert!(failed, "a short stream never ends cleanly");
+    assert_eq!(state_of(&api, &id).await["state"], "cancelled");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_cancelled_mid_way_ends_in_a_body_error() {
+    let api = api();
+    let response = stream_response(&api, MANY_BATCHES).await;
+    let id = id_of(&response);
+    let mut frames = response.into_body().into_data_stream();
+    frames.next().await.expect("the schema").expect("bytes");
+    let c = call(
+        &api,
+        "POST",
+        &format!("{BASE}/{id}/cancel"),
+        Some(OPERATOR),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(c.status, StatusCode::OK);
+    let mut failed = false;
+    while let Some(frame) = frames.next().await {
+        if frame.is_err() {
+            failed = true;
+            break;
+        }
+    }
+    assert!(failed, "a cancelled stream never ends cleanly");
+    assert_eq!(state_of(&api, &id).await["state"], "cancelled");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dropping_a_stream_cancels_its_statement_before_its_next_batch() {
+    let api = api();
+    // One batch, at the very end: the drop must be seen while the aggregate runs.
+    let response = stream_response(&api, SLOW).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let id = id_of(&response);
+    drop(response);
+    let s = state_of(&api, &id).await;
+    assert_eq!(s["state"], "cancelled", "{s}");
+    assert_eq!(api.manager.counts().live, 0, "its session is released");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_after_the_first_byte_ends_the_stream_and_reads_failed() {
+    let api = api();
+    let response = stream_response(&api, "SELECT assert_true(id < 5) FROM range(100)").await;
+    assert_eq!(response.status(), StatusCode::OK, "the schema went first");
+    let id = id_of(&response);
+    let (bytes, failed) = read_stream(response.into_body(), None).await;
+    assert!(!bytes.is_empty() && failed);
+    let s = state_of(&api, &id).await;
+    assert_eq!(s["state"], "failed", "{s}");
+    assert!(s["error"]["error_class"].is_string());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_past_the_store_limit_fails_and_leaves_no_file() {
+    let api = api_with(|c| c.max_store_bytes = 4096);
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT id FROM range(100000)", "wait_timeout": 30}),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "failed", "{s}");
+    assert_eq!(
+        s["error"]["error_class"],
+        "KRISHIV_STATEMENT_RESULT_TOO_LARGE"
+    );
+    // A dropped writer hands its removal to the blocking pool: the files go just after the state.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while (api.api.stored_bytes() != 0 || api.stored_dirs() != 0)
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(api.api.stored_bytes(), 0);
+    assert_eq!(api.stored_dirs(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draining_server_answers_503() {
+    let api = api();
+    api.draining
+        .store(true, std::sync::atomic::Ordering::Release);
+    let a = submit(&api, OPERATOR, json!({"statement": "SELECT 1"})).await;
+    assert_eq!(a.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(error_class(&a), "KRISHIV_SERVER_DRAINING");
+}
+
+/// An authenticator whose callers map to no role (an OIDC subject in no role list).
+struct NoRole;
+
+impl Authenticator for NoRole {
+    fn authenticate<'a>(
+        &'a self,
+        _credentials: &'a Credentials<'a>,
+    ) -> BoxFuture<'a, Result<Authenticated, AuthFailure>> {
+        Box::pin(async {
+            Ok(Authenticated::new(
+                Principal::new("nobody", PrincipalKind::User),
+                None,
+                Method::Oidc,
+            ))
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_with_no_role_is_403() {
+    let api = build(|_| {}, SessionLimits::default(), Some(Arc::new(NoRole)));
+    let a = submit(&api, "any", json!({"statement": "SELECT 1"})).await;
+    assert_eq!(a.status, StatusCode::FORBIDDEN);
+    assert_eq!(error_class(&a), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    assert_eq!(a.json()["error"]["sql_state"], "42501");
+    assert!(a.headers.get(header::WWW_AUTHENTICATE).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_paths_and_methods_answer_the_envelope() {
+    let api = api();
+    for path in ["/api/sql/v1", "/api/sql/v1/", "/api/sql/v1/nothing/at/all"] {
+        let a = call(&api, "GET", path, Some(OPERATOR), None, None).await;
+        assert_eq!(a.status, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(
+            error_class(&a),
+            "KRISHIV_STATEMENT_INVALID_REQUEST",
+            "{path}"
+        );
+    }
+    let id = "0".repeat(32);
+    for (method, path) in [
+        ("GET", BASE.to_owned()),
+        ("DELETE", format!("{BASE}/{id}")),
+        ("POST", format!("{BASE}/{id}/result")),
+        ("GET", format!("{BASE}/{id}/cancel")),
+    ] {
+        let a = call(&api, method, &path, Some(OPERATOR), None, None).await;
+        assert_eq!(a.status, StatusCode::METHOD_NOT_ALLOWED, "{method} {path}");
+        assert_eq!(error_class(&a), "KRISHIV_STATEMENT_INVALID_REQUEST");
+    }
+    // Without credentials neither answer is given: the authentication refusal is.
+    for (method, path) in [
+        ("GET", "/api/sql/v1/nothing".to_owned()),
+        ("GET", BASE.to_owned()),
+    ] {
+        let a = call(&api, method, &path, None, None, None).await;
+        assert_eq!(a.status, StatusCode::UNAUTHORIZED, "{method} {path}");
+        assert_eq!(error_class(&a), "KRISHIV_STATEMENT_UNAUTHENTICATED");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_runs_as_one_statement() {
+    let api = api();
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({
+            "statement": "BEGIN DECLARE x INT DEFAULT 1; SET x = x + 1; SELECT x AS v; END",
+            "format": "json",
+            "wait_timeout": 30,
+        }),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "succeeded", "{s}");
+    assert_eq!(s["result"]["rows"], json!([[2]]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tags_reach_system_queries() {
+    let api = api();
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT 1", "tags": ["dash-7"], "wait_timeout": 30}),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "succeeded", "{s}");
+    let q = submit(
+        &api,
+        OPERATOR,
+        json!({
+            "statement": "SELECT tags FROM system.queries WHERE query_text = 'SELECT 1'",
+            "format": "json",
+            "wait_timeout": 30,
+        }),
+    )
+    .await
+    .json();
+    assert_eq!(q["state"], "succeeded", "{q}");
+    // One row, whose map holds the tag as given and alone: a map is its `[key, value]` pairs, and
+    // a tag without a value has an empty one.
+    assert_eq!(q["result"]["rows"], json!([[[["dash-7", ""]]]]), "{q}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn act_as_is_refused_on_the_statement_surface() {
+    let api = api();
+    let a = call_with(
+        &api,
+        "POST",
+        BASE,
+        Some(ADMIN),
+        None,
+        &[("x-krishiv-act-as-user", "olga")],
+        Some(json!({"statement": "SELECT 1"})),
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::FORBIDDEN);
+    assert_eq!(a.json()["error"]["sql_state"], "42501");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_read_only_header_is_confirmed_or_refused_as_400() {
+    let api = api();
+    let a = call_with(
+        &api,
+        "POST",
+        BASE,
+        Some(OPERATOR),
+        None,
+        &[("x-krishiv-read-only", "true")],
+        Some(json!({"statement": "SELECT 1", "wait_timeout": 30})),
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.headers["x-krishiv-read-only"], "applied");
+    assert_eq!(a.json()["state"], "succeeded");
+    let a = call_with(
+        &api,
+        "POST",
+        BASE,
+        Some(OPERATOR),
+        None,
+        &[("x-krishiv-read-only", "yes")],
+        Some(json!({"statement": "SELECT 1"})),
+    )
+    .await;
+    assert_eq!(
+        a.status,
+        StatusCode::BAD_REQUEST,
+        "a good token is never 401"
+    );
+    assert!(a.headers.get(header::WWW_AUTHENTICATE).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_limit_answers_429_with_retry_after() {
+    let limits = SessionLimits {
+        max_sessions_per_principal: 1,
+        ..SessionLimits::default()
+    };
+    let api = build(|_| {}, limits, None);
+    let first = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": SLOW, "wait_timeout": 0}),
+    )
+    .await
+    .json();
+    assert!(
+        first["state"] == "running" || first["state"] == "pending",
+        "{first}"
+    );
+    let a = submit(&api, OPERATOR, json!({"statement": "SELECT 1"})).await;
+    assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(error_class(&a), "KRISHIV_SESSION_LIMIT");
+    assert_eq!(a.headers[header::RETRY_AFTER], "1");
+    let id = first["statement_id"].as_str().expect("id");
+    call(
+        &api,
+        "POST",
+        &format!("{BASE}/{id}/cancel"),
+        Some(OPERATOR),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(state_of(&api, id).await["state"], "cancelled");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn statements_push_out_no_connect_session_tombstone() {
+    let limits = SessionLimits {
+        tombstones: 2,
+        ..SessionLimits::default()
+    };
+    let api = build(|_| {}, limits, None);
+    let caller = Authenticated::new(
+        Principal::new("someone", PrincipalKind::User),
+        Some(Role::Operator),
+        Method::Token,
+    );
+    let owner = krishiv_connect_server::SessionOwner::of(&caller);
+    let id = "00000000-0000-4000-8000-000000000001";
+    api.manager
+        .get_or_create_with(&caller, id, None, "", krishiv_session::Transport::Connect)
+        .expect("a session");
+    assert!(api.manager.release_owned(&owner, id, false).is_some());
+    for _ in 0..4 {
+        let s = submit(
+            &api,
+            OPERATOR,
+            json!({"statement": "SELECT 1", "wait_timeout": 30}),
+        )
+        .await
+        .json();
+        assert_eq!(s["state"], "succeeded", "{s}");
+    }
+    let Err(again) =
+        api.manager
+            .get_or_create_with(&caller, id, None, "", krishiv_session::Transport::Connect)
+    else {
+        panic!("the released id is still closed");
+    };
+    assert_eq!(
+        again.error_class(),
+        krishiv_common::error::ErrorClass::InvalidHandleSessionClosed
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_one_mebibyte_statement_of_escaped_non_ascii_text_is_accepted() {
+    let api = api();
+    // 2 bytes of UTF-8 a character, sent as `é` (6 bytes): about 3 MiB of body.
+    let chars = (1024 * 1024 - 64) / 2;
+    let text = format!("SELECT length('{}') AS n", "é".repeat(chars));
+    assert!(text.len() <= 1024 * 1024);
+    let escaped = serde_json::to_string(&text)
+        .expect("json")
+        .replace('é', "\\u00e9");
+    let body = format!(r#"{{"statement": {escaped}, "format": "json", "wait_timeout": 30}}"#);
+    let request = request("POST", BASE, Some(OPERATOR), None, &[], Body::from(body));
+    let response = api.router.clone().oneshot(request).await.expect("answer");
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    let s: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(s["state"], "succeeded", "{s}");
+    assert_eq!(s["result"]["rows"], json!([[chars]]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_right_after_the_post_is_never_lost() {
+    let api = api();
+    for _ in 0..10 {
+        let s = submit(
+            &api,
+            OPERATOR,
+            json!({
+                "statement": SLOW,
+                "catalog": "spark_catalog",
+                "schema": "default",
+                "wait_timeout": 0,
+                "on_wait_timeout": "cancel",
+            }),
+        )
+        .await
+        .json();
+        let id = s["statement_id"].as_str().expect("id");
+        assert_eq!(state_of(&api, id).await["state"], "cancelled", "{s}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_removes_every_kept_result() {
+    let api = api();
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT 1", "wait_timeout": 30}),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "succeeded", "{s}");
+    assert!(api.api.stored_bytes() > 0 && api.stored_dirs() == 1);
+    api.api.shutdown(Duration::from_secs(5)).await;
+    assert_eq!(api.api.stored_bytes(), 0);
+    assert_eq!(api.stored_dirs(), 0);
+    let id = s["statement_id"].as_str().expect("id");
+    let r = call(
+        &api,
+        "GET",
+        &format!("{BASE}/{id}/result"),
+        Some(OPERATOR),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::GONE);
+    // Nothing is admitted after the shutdown began, whatever the draining flag says.
+    let late = submit(&api, OPERATOR, json!({"statement": "SELECT 1"})).await;
+    assert_eq!(late.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(error_class(&late), "KRISHIV_SERVER_DRAINING");
+    assert_eq!(api.stored_dirs(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn json_values_past_four_digit_years_and_intervals_are_spark_casts() {
+    let api = api();
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({
+            "statement": "SELECT make_date(262142, 1, 1) AS d, interval '1-2' year to month AS ym, \
+                          interval '90' minute AS m",
+            "format": "json",
+            "wait_timeout": 30,
+        }),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "succeeded", "{s}");
+    assert_eq!(
+        s["result"]["rows"],
+        json!([[
+            "+262142-01-01",
+            "INTERVAL '1-2' YEAR TO MONTH",
+            "INTERVAL '90' MINUTE"
+        ]])
+    );
+}
+
+/// A peer throttled for failed tokens is answered `503 KRISHIV_STATEMENT_UNAVAILABLE` with
+/// `Retry-After` and no `WWW-Authenticate`, even with a good token: retry later, the credentials
+/// were not judged (ADR 0067 §6; rev-f1 round 2, finding 3).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_throttled_peer_is_answered_503_with_retry_after() {
+    let api = build_auth(
+        |_| {},
+        SessionLimits::default(),
+        None,
+        &[
+            ("krishiv.auth.failureThrottle.maxFailures", "2"),
+            ("krishiv.auth.failureThrottle.window", "1m"),
+            ("krishiv.auth.failureThrottle.blockFor", "1m"),
+        ],
+    );
+    for _ in 0..2 {
+        let a = submit(&api, "not-a-token", json!({"statement": "SELECT 1"})).await;
+        assert_eq!(a.status, StatusCode::UNAUTHORIZED);
+    }
+    let a = submit(&api, OPERATOR, json!({"statement": "SELECT 1"})).await;
+    assert_eq!(a.status, StatusCode::SERVICE_UNAVAILABLE, "{}", a.json());
+    assert_eq!(error_class(&a), "KRISHIV_STATEMENT_UNAVAILABLE");
+    assert_eq!(a.headers[header::RETRY_AFTER], "1");
+    assert!(a.headers.get(header::WWW_AUTHENTICATE).is_none());
+}
+
+/// A chunk is sent in pieces read from its file: one far larger than a piece comes back whole,
+/// with its length (rev-f1 round 2, finding 2).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chunk_larger_than_a_piece_is_read_back_whole() {
+    let api = api();
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT id FROM range(0, 200000)"}),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "succeeded", "{s}");
+    let id = s["statement_id"].as_str().expect("id");
+    let r = call(
+        &api,
+        "GET",
+        &format!("{BASE}/{id}/result"),
+        Some(OPERATOR),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.len() > 4 * 64 * 1024, "{} bytes", r.body.len());
+    assert_eq!(
+        r.headers[header::CONTENT_LENGTH],
+        r.body.len().to_string().as_str()
+    );
+    let ids = longs(&batches(&r.body));
+    assert_eq!(ids, (0..200_000).collect::<Vec<i64>>());
+}
+
+/// At most `max_reads_per_caller` result reads per caller are in progress: a read whose body is
+/// not consumed holds its permit, the next read answers `429 KRISHIV_STATEMENT_TOO_MANY_READS`
+/// with `Retry-After`, and dropping the body ends it (rev-f1 round 2, finding 2).
+#[tokio::test(flavor = "multi_thread")]
+async fn result_reads_past_the_bound_answer_429_until_one_ends() {
+    let api = api_with(|c| c.max_reads_per_caller = 1);
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT id FROM range(0, 200000)"}),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "succeeded", "{s}");
+    let path = format!("{BASE}/{}/result", s["statement_id"].as_str().expect("id"));
+    let held = api
+        .router
+        .clone()
+        .oneshot(request(
+            "GET",
+            &path,
+            Some(OPERATOR),
+            None,
+            &[],
+            Body::empty(),
+        ))
+        .await
+        .expect("answer");
+    assert_eq!(held.status(), StatusCode::OK);
+    let r = call(&api, "GET", &path, Some(OPERATOR), None, None).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(error_class(&r), "KRISHIV_STATEMENT_TOO_MANY_READS");
+    assert_eq!(r.headers[header::RETRY_AFTER], "1");
+    // Another caller is not bound by this one's reads.
+    let other = call(&api, "GET", &path, Some(ADMIN), None, None).await;
+    assert_ne!(other.status, StatusCode::TOO_MANY_REQUESTS);
+    drop(held);
+    let r = call(&api, "GET", &path, Some(OPERATOR), None, None).await;
+    assert_eq!(r.status, StatusCode::OK);
 }
 
 #[tokio::test(flavor = "multi_thread")]
