@@ -39,7 +39,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
     vec![
         spec(
             "topics",
-            "A comma-separated list of topics to read, each the exact topic name (spaces are part of the name, so `/a, /b` names ` /b`); unset reads every topic. Chunks without a listed topic are skipped.",
+            "A comma-separated list of topics to read, each the exact topic name (spaces are not trimmed: `/a,/b` names `/a` and `/b`, while `/a, /b` names `/a` and a topic that starts with a space); unset reads every topic. Chunks without a listed topic are skipped.",
         ),
         spec(
             "startTime",

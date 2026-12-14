@@ -123,6 +123,6 @@ warning that names the closest known one; with `krishiv.io.strictOptions=true` i
 | `startTime` | string | unset | — | The earliest `log_time` to read, inclusive: nanoseconds since the epoch, or a timestamp: RFC 3339 with `Z` or a numeric offset, or `yyyy-MM-dd[ HH:mm:ss[.fff]]` read as UTC (named time zones are not accepted). Chunks that end before it are skipped. |
 | `table` | `messages`, `channels`, `schemas`, `attachments`, `metadata` | `messages` | — | What to read: messages (the default, one row per message), or the side tables channels, schemas, attachments or metadata. |
 | `timeZone` | string | `UTC` | `spark.sql.session.timeZone` | With decode=typed on JSON channels: the time zone of timestamps without an offset, as the JSON reader's timeZone. |
-| `topics` | string | unset | — | A comma-separated list of topics to read, each the exact topic name (spaces are part of the name, so `/a, /b` names ` /b`); unset reads every topic. Chunks without a listed topic are skipped. |
+| `topics` | string | unset | — | A comma-separated list of topics to read, each the exact topic name (spaces are not trimmed: `/a,/b` names `/a` and `/b`, while `/a, /b` names `/a` and a topic that starts with a space); unset reads every topic. Chunks without a listed topic are skipped. |
 
 <!-- docs-io:options:end -->
