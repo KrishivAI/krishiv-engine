@@ -216,7 +216,9 @@ pub(crate) fn distinct_keys(body: &[u8]) -> Result<(), String> {
 /// Checks that every length field of the record `opcode` with `body` lies
 /// within the body. Opcode `0x00` is reserved as invalid and refused; other
 /// unknown opcodes (private and future records) pass: they are skipped,
-/// never parsed.
+/// never parsed. The footer and data end records must be exactly their
+/// fields' length: the spec says they will not be extended (other records
+/// may gain fields, which readers ignore).
 pub(crate) fn record(opcode: u8, body: &[u8]) -> Result<(), String> {
     let mut b = Body { b: body, at: 0 };
     let r = &mut b;
@@ -301,6 +303,12 @@ pub(crate) fn record(opcode: u8, body: &[u8]) -> Result<(), String> {
         0x0F => r.skip(4)?,
         _ => {}
     }
+    if matches!(opcode, 0x02 | 0x0F) && r.at != body.len() {
+        return Err(format!(
+            "a {} record longer than its fields",
+            if opcode == 0x02 { "footer" } else { "data end" }
+        ));
+    }
     Ok(())
 }
 
@@ -339,6 +347,16 @@ mod tests {
         assert!(record(0x80, &[1, 2, 3]).is_ok());
         assert!(record(0x10, &[]).is_ok());
         assert!(record(0x00, &[]).is_err());
+        // Data end and footer are never extended: their exact lengths only.
+        // Other records may carry fields after theirs.
+        assert!(record(0x0F, &[0; 4]).is_ok());
+        assert_eq!(
+            record(0x0F, &[0; 5]),
+            Err("a data end record longer than its fields".to_owned())
+        );
+        assert!(record(0x02, &[0; 20]).is_ok());
+        assert!(record(0x02, &[0; 21]).is_err());
+        assert!(record(0x0E, &[0; 18]).is_ok());
     }
 
     /// A Channel record (id 1, schema 1, topic `/a`, encoding `json`) with

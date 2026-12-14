@@ -1097,3 +1097,22 @@ fn a_summary_that_cannot_be_listed_releases_its_memory_before_the_channel_scan()
     assert_eq!(fields[0].name(), "i");
     assert_eq!(fields[0].data_type(), &arrow_schema::DataType::Int64);
 }
+
+#[test]
+fn a_data_end_record_longer_than_its_crc_fails_a_linear_read() {
+    let env = Env::new();
+    // The spec says Data End is never extended: one more byte in it, and
+    // its length to match, is a damaged file (the footer is read from the
+    // end, so it still points nowhere).
+    let w = robot(Layout::bare("zstd", 10));
+    let at = w.bytes.len() - 8 - 29 - 13;
+    assert_eq!(w.bytes[at], 0x0F);
+    assert_eq!(w.bytes[at + 1..at + 9], 4_u64.to_le_bytes());
+    assert_eq!(messages(&env, w.bytes.clone(), &[]).unwrap(), 40);
+    let mut b = w.bytes;
+    b[at + 1..at + 9].copy_from_slice(&5_u64.to_le_bytes());
+    b.insert(at + 13, 0);
+    assert!(says(&env, &b, "a data end record longer than its fields"));
+    let e = messages(&env, b, &[]).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+}
