@@ -42,7 +42,10 @@ use krishiv_exec::planner::TableProvider;
 use krishiv_io::IoContext;
 use krishiv_io::egress::EgressPolicy;
 use krishiv_plan::TableVersion;
-use krishiv_plan::analyzer::{BoxFuture, Catalog, NameForm, Securable, TableIdent, TableMeta};
+use krishiv_plan::analyzer::{
+    BoxFuture, Catalog, CatalogSoftDelete, DroppedKind, DroppedObject, NameForm, Securable,
+    TableIdent, TableMeta,
+};
 
 use crate::auth::{InboundCredential, Method};
 use crate::catalog_decl::{
@@ -304,8 +307,34 @@ impl LoadedDeclared {
     }
 }
 
+/// The soft-delete half of a declared catalog (`UNDROP`, `SHOW .. DROPPED`), with the caller of
+/// each call: [`CatalogSoftDelete`] for a catalog whose answers depend on who asks.
+pub trait CallerSoftDelete: Send + Sync {
+    /// As [`CatalogSoftDelete::list_dropped`], for `caller`.
+    fn list_dropped<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        kind: DroppedKind,
+        scope: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>>;
+
+    /// As [`CatalogSoftDelete::undrop`], for `caller`.
+    fn undrop<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        kind: DroppedKind,
+        name: &'a [String],
+        id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>>;
+}
+
 /// A built declared catalog: the analyzer's `Catalog` with the caller of each call (§3.2).
 pub trait CallerCatalog: fmt::Debug + Send + Sync {
+    /// The soft-delete half, when the catalog keeps dropped objects. The default keeps none.
+    fn as_soft_delete(&self) -> Option<&dyn CallerSoftDelete> {
+        None
+    }
+
     /// As `Catalog::epoch`.
     fn epoch(&self) -> u64 {
         0
@@ -432,9 +461,54 @@ impl fmt::Debug for ServerIdentity {
     }
 }
 
+impl ServerIdentity {
+    /// The refusal of a soft-delete call on a catalog that keeps nothing (the session's guard on
+    /// `as_soft_delete` makes it unreachable today; it stays an error, not a silent success).
+    fn unsupported(&self, statement: &str) -> KrishivError {
+        krishiv_common::error::KrishivCatalogSoftDeleteUnsupported {
+            statement: statement.to_owned(),
+            catalog: self.0.name().to_owned(),
+        }
+        .into()
+    }
+}
+
+impl CallerSoftDelete for ServerIdentity {
+    fn list_dropped<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        kind: DroppedKind,
+        scope: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>> {
+        match self.0.as_soft_delete() {
+            Some(sd) => sd.list_dropped(kind, scope),
+            None => Box::pin(std::future::ready(Err(self.unsupported("SHOW DROPPED")))),
+        }
+    }
+
+    fn undrop<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        kind: DroppedKind,
+        name: &'a [String],
+        id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        match self.0.as_soft_delete() {
+            Some(sd) => sd.undrop(kind, name, id),
+            None => Box::pin(std::future::ready(Err(self.unsupported("UNDROP")))),
+        }
+    }
+}
+
 impl CallerCatalog for ServerIdentity {
     fn epoch(&self) -> u64 {
         self.0.epoch()
+    }
+
+    fn as_soft_delete(&self) -> Option<&dyn CallerSoftDelete> {
+        self.0
+            .as_soft_delete()
+            .map(|_| self as &dyn CallerSoftDelete)
     }
 
     fn load_table<'a>(
@@ -513,10 +587,10 @@ pub struct CatalogDeps {
     pub max_exchanges_per_minute: usize,
     /// `krishiv.catalog.delegation.maxDistinctExchangesPerMinute`.
     pub max_distinct_exchanges_per_minute: usize,
-    /// In server mode, `krishiv.io.local.allowedRoots`, canonical: the local directories a
-    /// declared catalog with `storage = allowed-prefixes` may name `file://` locations under
-    /// (ADR 0046 §3a). Empty in embedded mode, when unset, or when a root is invalid (the
-    /// runtime refuses that at startup): a remote catalog's `file://` location is then refused.
+    /// In server mode, `krishiv.io.local.allowedRoots`, canonical: the local directories under
+    /// which a declared catalog with `storage = allowed-prefixes` may name `file://` locations.
+    /// Empty in embedded mode, when unset, or when a root is invalid (the runtime refuses that
+    /// at startup): a remote catalog's `file://` location is then refused.
     pub local_roots: Vec<std::path::PathBuf>,
 }
 
@@ -841,6 +915,66 @@ impl Catalog for DeclaredCatalog {
             }
             Ok(Some(loaded.meta))
         })
+    }
+
+    fn as_soft_delete(&self) -> Option<&dyn CatalogSoftDelete> {
+        // Whether the built catalog keeps dropped objects is known once it is built, which a
+        // lookup must not do: the calls below refuse when it does not.
+        Some(self)
+    }
+}
+
+/// The refusal of a declared catalog that keeps no dropped objects.
+fn no_soft_delete(catalog: &str, statement: String) -> KrishivError {
+    krishiv_common::error::KrishivCatalogSoftDeleteUnsupported {
+        statement,
+        catalog: catalog.to_owned(),
+    }
+    .into()
+}
+
+impl CatalogSoftDelete for DeclaredCatalog {
+    fn list_dropped<'a>(
+        &'a self,
+        kind: DroppedKind,
+        scope: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            match catalog.as_soft_delete() {
+                Some(sd) => sd.list_dropped(&self.1, kind, scope).await,
+                None => Err(no_soft_delete(
+                    &self.0.decl.name,
+                    format!("SHOW {}S DROPPED", kind_word(kind)),
+                )),
+            }
+        })
+    }
+
+    fn undrop<'a>(
+        &'a self,
+        kind: DroppedKind,
+        name: &'a [String],
+        id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            match catalog.as_soft_delete() {
+                Some(sd) => sd.undrop(&self.1, kind, name, id).await,
+                None => Err(no_soft_delete(
+                    &self.0.decl.name,
+                    format!("UNDROP {}", kind_word(kind)),
+                )),
+            }
+        })
+    }
+}
+
+fn kind_word(kind: DroppedKind) -> &'static str {
+    match kind {
+        DroppedKind::Table => "TABLE",
+        DroppedKind::Schema => "SCHEMA",
+        DroppedKind::Catalog => "CATALOG",
     }
 }
 
@@ -1375,15 +1509,28 @@ impl crate::Session {
         names
     }
 
-    /// `SHOW CURRENT NAMESPACE`'s row: the current catalog and namespace; `system` and a
-    /// declared catalog show no namespace (a declared catalog's namespaces are its own, PR-58b).
+    /// `SHOW CURRENT NAMESPACE`'s row: the current catalog and namespace; `system` shows none, a
+    /// declared catalog the namespace `USE` named in it, each part quoted when needed (Spark
+    /// 4.1: `db.inner`; `''` after `USE ice`).
     pub(crate) fn current_namespace_row(&self) -> Vec<Option<String>> {
-        let catalog = self.state.catalog.current_catalog();
+        let (catalog, namespace) = self.state.catalog.position_parts();
         if catalog == crate::catalog::CATALOG {
-            vec![Some(catalog), Some(self.state.catalog.current_namespace())]
-        } else {
-            vec![Some(catalog), Some(String::new())]
+            return vec![Some(catalog), namespace.into_iter().next()];
         }
+        let rule = self.state.profile.name_rule();
+        let shown = namespace
+            .iter()
+            .map(|p| krishiv_common::names::quote_if_needed(p, rule))
+            .collect::<Vec<_>>()
+            .join(".");
+        vec![Some(catalog), Some(shown)]
+    }
+
+    /// The current catalog's canonical name when it is a declared one.
+    pub(crate) fn declared_current(&self) -> Option<String> {
+        let catalog = self.state.catalog.current_catalog();
+        (!crate::system::is_system(&catalog) && catalog != crate::catalog::CATALOG)
+            .then_some(catalog)
     }
 }
 

@@ -82,6 +82,11 @@ impl DataFrame {
                 .run(&physical, &a.env)
                 .instrument(exec.clone())
                 .await?;
+            let stream = if crate::recursion::has_loop(a.analyzed.plan.root()) {
+                physical.hold(stream)
+            } else {
+                stream
+            };
             let stream = crate::telemetry::hold_span(stream, exec);
             let stream = fill.fill(stream, &self.session.state.cache);
             let stream = match result {

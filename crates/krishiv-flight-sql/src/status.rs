@@ -85,7 +85,10 @@ pub fn code_of(class: &str, sql_state: Option<&str>) -> Code {
         | "KRISHIV_FLIGHT_SQL_METADATA_TIMEOUT" => return Code::DeadlineExceeded,
         "INVALID_HANDLE.FORMAT" => return Code::InvalidArgument,
         "INVALID_HANDLE.OPERATION_ALREADY_EXISTS" => return Code::AlreadyExists,
-        "KRISHIV_SESSION_LIMIT" | "KRISHIV_OPERATION_LIMIT" | "KRISHIV_FLIGHT_SQL_HANDLE_LIMIT" => {
+        "KRISHIV_SESSION_LIMIT"
+        | "KRISHIV_OPERATION_LIMIT"
+        | "KRISHIV_FLIGHT_SQL_HANDLE_LIMIT"
+        | "KRISHIV_QUERY_SCAN_LIMIT" => {
             return Code::ResourceExhausted;
         }
         "KRISHIV_FLIGHT_SQL_SCHEMA_CHANGED" | "KRISHIV_SERVER_DRAINING" => {
@@ -157,6 +160,11 @@ mod tests {
             ),
             ("OPERATION_CANCELED", Some("HY008"), Code::Cancelled),
             ("KRISHIV_QUERY_KILLED", Some("HY008"), Code::Cancelled),
+            (
+                "KRISHIV_QUERY_SCAN_LIMIT",
+                Some("HY008"),
+                Code::ResourceExhausted,
+            ),
             (
                 "KRISHIV_QUERY_TIMEOUT",
                 Some("HY008"),

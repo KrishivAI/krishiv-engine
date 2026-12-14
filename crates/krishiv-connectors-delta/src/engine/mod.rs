@@ -237,13 +237,14 @@ impl DeltaEngine {
     /// This engine with its kernel calls ended by `query`'s cancellation instead of its own
     /// token: a scan's engine, so a cancelled query's Delta work (the filtered re-listing, the
     /// deletion-vector reads) stops waiting for a log-pool slot and ends at its next handler
-    /// call.
+    /// call. Its reads from storage charge `query`'s read budget (`krishiv.query.maxScanBytes`).
     #[must_use]
     pub fn for_query(&self, query: &Arc<QueryContext>) -> Self {
         let s = &self.shared;
         Self {
             shared: Arc::new(Shared {
-                io: s.io.clone(),
+                // The scan's reads charge this query's read budget (`krishiv.query.maxScanBytes`).
+                io: s.io.charging(query.read_budget()),
                 store: s.store.clone(),
                 root: s.root.clone(),
                 handle: s.handle.clone(),

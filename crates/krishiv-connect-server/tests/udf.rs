@@ -1489,6 +1489,46 @@ async fn sql_creates_and_drops_a_persisted_udf() {
 /// A UDF persisted over the Connect service survives a server restart: a new server on the reopened catalog
 /// file types it in a fresh session whose first request is `AnalyzePlan`; another principal of that file
 /// does not see it (tenants are keyed the same way, `t:<tenant>` instead of `p:<principal>`).
+/// A command sent as a root `spark.sql` relation as a new session's first request sees the persisted functions: they
+/// load before the statement is analyzed, as for `SqlCommand` and a plain query.
+#[cfg(feature = "function-catalog")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_root_sql_command_as_the_first_request_sees_a_persisted_udf() {
+    let dir = tempfile::tempdir().expect("dir");
+    let file = dir.path().join("functions.db");
+    {
+        let run = start_store(
+            None,
+            Some(Arc::new(Spy::default())),
+            Some(file_store(&file)),
+        )
+        .await;
+        execute(
+            &run.channel,
+            register(udf(None, "plus_one", PLUS_ONE, long(), Vec::new())),
+            ADMIN,
+        )
+        .await
+        .expect("registered");
+        execute(&run.channel, persist("plus_one", false), ADMIN)
+            .await
+            .expect("persisted");
+    }
+    let run = start_store(
+        None,
+        Some(Arc::new(Spy::default())),
+        Some(file_store(&file)),
+    )
+    .await;
+    execute(
+        &run.channel,
+        sql("CREATE TEMPORARY VIEW root_udf_v AS SELECT plus_one(id) AS p FROM range(3)"),
+        ADMIN,
+    )
+    .await
+    .expect("the command analyzes the persisted function");
+}
+
 #[cfg(feature = "function-catalog")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_persisted_udf_survives_a_restart_and_is_typed_by_the_first_analysis() {
