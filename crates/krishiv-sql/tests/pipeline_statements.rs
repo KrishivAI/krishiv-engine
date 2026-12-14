@@ -393,3 +393,19 @@ fn sdp_forms_unchanged() {
         assert_eq!(c.maintenance, None, "{sql}");
     }
 }
+
+#[test]
+fn mv_primary_key_duplicates_follow_case_sensitivity() {
+    let sql = "CREATE MATERIALIZED VIEW mv PRIMARY KEY (a, A) AS SELECT 1 AS a, 2 AS A";
+    let insensitive = ParserOptions::default();
+    let e = parse_statement(sql, &insensitive).expect_err(sql);
+    assert_eq!(e.error.error_class(), ErrorClass::ColumnAlreadyExists);
+    let sensitive = ParserOptions {
+        case_sensitive: true,
+        ..ParserOptions::default()
+    };
+    parse_statement(sql, &sensitive).expect("a and A are distinct when caseSensitive");
+    let dup = "CREATE MATERIALIZED VIEW mv PRIMARY KEY (a, a) AS SELECT 1 AS a";
+    let e = parse_statement(dup, &sensitive).expect_err(dup);
+    assert_eq!(e.error.error_class(), ErrorClass::ColumnAlreadyExists);
+}

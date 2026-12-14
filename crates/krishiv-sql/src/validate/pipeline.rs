@@ -6,10 +6,8 @@ use krishiv_common::error::{
     DuplicateClauses, KrishivUnsupportedFeature, LegacyErrorTemp0035, LegacyErrorTemp0049,
     LocalMustWithSchemaFile,
 };
-use krishiv_common::names::column_already_exists;
+use krishiv_common::names::check_column_name_duplication;
 use krishiv_types::interval_parse::parse_string;
-
-use std::collections::HashSet;
 
 use super::{Checker, R, at};
 use crate::ast::{
@@ -38,7 +36,7 @@ impl Checker<'_> {
         self.property_list(&t.tblproperties, true, t.span)?;
         self.option_values(&t.tblproperties)?;
         if let Some(view) = &c.maintenance {
-            view_maintenance(c, view)?;
+            view_maintenance(c, view, self.opts.case_sensitive)?;
         }
         match &t.as_query {
             Some(q) => self.query(q),
@@ -89,7 +87,7 @@ impl Checker<'_> {
 
 /// The checks on a materialized view's maintenance clauses (ADR 0018). A view that has any of them is stored as
 /// a lake table, so it takes no other `USING` format.
-fn view_maintenance(c: &CreatePipelineDataset, view: &ViewMaintenance) -> R {
+fn view_maintenance(c: &CreatePipelineDataset, view: &ViewMaintenance, case_sensitive: bool) -> R {
     if let Some(clause) = view.duplicate_clause {
         return Err(at(
             DuplicateClauses {
@@ -138,13 +136,11 @@ fn view_maintenance(c: &CreatePipelineDataset, view: &ViewMaintenance) -> R {
         }
         _ => {}
     }
-    let mut seen = HashSet::new();
-    for column in &view.primary_key {
-        let name = column.value.to_lowercase();
-        if !seen.insert(name.clone()) {
-            return Err(at(column_already_exists(&name), c.span));
-        }
-    }
+    check_column_name_duplication(
+        view.primary_key.iter().map(|k| k.value.as_str()),
+        case_sensitive,
+    )
+    .map_err(|e| at(e, c.span))?;
     if let Some(provider) = &c.table.using {
         let lake = matches!(
             provider.parts.as_slice(),
