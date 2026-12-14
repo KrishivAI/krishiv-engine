@@ -55,6 +55,10 @@ pub(super) struct Layout {
     /// Zero bytes after every chunk's records, within the chunk record
     /// (fields a later version of the format may add).
     pub chunk_padding: usize,
+    /// Two channels each named as the other in every message index record
+    /// and chunk index: the indexes list each chunk's messages of one under
+    /// the other.
+    pub index_swap: Option<(u16, u16)>,
 }
 
 impl Layout {
@@ -70,6 +74,7 @@ impl Layout {
             chunk_channels: &[],
             summary_chunk_channels: None,
             chunk_padding: 0,
+            index_swap: None,
         }
     }
 
@@ -85,6 +90,7 @@ impl Layout {
             chunk_channels: &[],
             summary_chunk_channels: None,
             chunk_padding: 0,
+            index_swap: None,
         }
     }
 }
@@ -124,7 +130,7 @@ fn record(out: &mut Vec<u8>, op: u8, body: &[u8]) {
     out.extend_from_slice(body);
 }
 
-fn schema_record(out: &mut Vec<u8>, (id, name, encoding, data): &Sch<'_>) {
+pub(super) fn schema_record(out: &mut Vec<u8>, (id, name, encoding, data): &Sch<'_>) {
     let mut b = id.to_le_bytes().to_vec();
     s(&mut b, name);
     s(&mut b, encoding);
@@ -133,7 +139,7 @@ fn schema_record(out: &mut Vec<u8>, (id, name, encoding, data): &Sch<'_>) {
     record(out, 0x03, &b);
 }
 
-fn channel_record(out: &mut Vec<u8>, (id, schema, topic, encoding, meta): &Chan) {
+pub(super) fn channel_record(out: &mut Vec<u8>, (id, schema, topic, encoding, meta): &Chan) {
     let mut b = id.to_le_bytes().to_vec();
     b.extend_from_slice(&schema.to_le_bytes());
     s(&mut b, topic);
@@ -356,9 +362,15 @@ pub(super) fn write_side(
             let chunk_end = out.len();
             w.chunks.push((chunk_start, chunk_end));
             let mut index_offsets = Vec::new();
+            let named = |c: u16| match layout.index_swap {
+                Some((a, b)) if c == a => b,
+                Some((a, b)) if c == b => a,
+                _ => c,
+            };
             if layout.message_index {
                 for (channel, entries) in &offsets {
-                    index_offsets.push((*channel, out.len() as u64));
+                    let channel = named(*channel);
+                    index_offsets.push((channel, out.len() as u64));
                     let mut b = channel.to_le_bytes().to_vec();
                     b.extend_from_slice(&u32::try_from(entries.len() * 16).unwrap().to_le_bytes());
                     for (t, o) in entries {

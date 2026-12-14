@@ -38,6 +38,11 @@ use crate::error::{FormatError, FormatResult, internal, unsupported};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::request::{Projector, ScanRequest};
 
+mod chunk;
+
+pub(crate) use self::chunk::check_chunk;
+use self::chunk::*;
+
 /// Rows a batch holds at most.
 const BATCH_ROWS: usize = 8192;
 /// Payload bytes a batch holds at most (before the row that passes it).
@@ -55,6 +60,15 @@ pub(crate) fn corrupt(reason: impl Into<String>) -> FormatError {
 }
 
 /// An `mcap` error while reading data.
+/// A record time the reader cannot return: MCAP times are unsigned 64-bit
+/// nanoseconds, its columns signed (as Spark's timestamps), so a time past
+/// `i64::MAX` (2262-04-11) is a limit of this preview, not damage.
+fn past_2262(record: &str, what: &str, t: u64) -> FormatError {
+    FormatError::Other(unsupported(format!(
+        "an MCAP {record} {what} of {t} ns (past 2262-04-11, the latest this reader returns)"
+    )))
+}
+
 pub(crate) fn mcap_error(e: McapError) -> FormatError {
     match e {
         McapError::UnsupportedCompression(c) => FormatError::Other(unsupported(format!(
@@ -101,6 +115,15 @@ pub(crate) enum Plan {
     Records,
 }
 
+/// Whether a channels read needs its `message_count` column.
+fn wants_counts(req: &ScanRequest) -> bool {
+    req.predicate.is_some()
+        || req
+            .projection
+            .iter()
+            .any(|p| p.0.first().is_some_and(|c| c == "message_count"))
+}
+
 /// The plan of `req` on `meta`: the same in `plan_units` and `open`.
 pub(crate) fn plan_of(meta: &McapMetadata, req: &ScanRequest) -> Plan {
     match meta.opts.table {
@@ -115,7 +138,15 @@ pub(crate) fn plan_of(meta: &McapMetadata, req: &ScanRequest) -> Plan {
             _ if meta.indexed => Plan::Chunks,
             _ => Plan::Linear,
         },
-        Table::Channels | Table::Schemas if meta.catalog_complete => Plan::Catalog,
+        Table::Schemas if meta.catalog_complete => Plan::Catalog,
+        // Message counts come from the statistics only where the chunks'
+        // message indexes confirm them; with no indexes to, they are
+        // counted by a read of the file.
+        Table::Channels
+            if meta.catalog_complete && (meta.index_counts.is_some() || !wants_counts(req)) =>
+        {
+            Plan::Catalog
+        }
         Table::Attachments if meta.attachments.is_some() => Plan::Records,
         Table::Metadata if meta.metadata.is_some() => Plan::Records,
         _ => Plan::Linear,
@@ -157,9 +188,7 @@ impl MessageRows {
             .channels
             .get(&h.channel_id)
             .ok_or_else(|| corrupt(format!("a message on the unknown channel {}", h.channel_id)))?;
-        let time = |t: u64, what: &str| {
-            i64::try_from(t).map_err(|_| corrupt(format!("a message {what} past 2262")))
-        };
+        let time = |t: u64, what: &str| i64::try_from(t).map_err(|_| past_2262("message", what, t));
         self.log_time.append_value(time(h.log_time, "log_time")?);
         self.publish_time
             .append_value(time(h.publish_time, "publish_time")?);
@@ -287,12 +316,15 @@ impl RecordRows {
     fn push(&mut self, table: Table, record: Record<'_>) -> FormatResult<()> {
         match (table, record) {
             (Table::Attachments, Record::Attachment { header, data, .. }) => {
-                let time =
-                    |t: u64| i64::try_from(t).map_err(|_| corrupt("an attachment time past 2262"));
+                let time = |t: u64, what: &str| {
+                    i64::try_from(t).map_err(|_| past_2262("attachment", what, t))
+                };
                 self.name.append_value(&header.name);
                 self.media_type.append_value(&header.media_type);
-                self.log_time.append_value(time(header.log_time)?);
-                self.create_time.append_value(time(header.create_time)?);
+                self.log_time
+                    .append_value(time(header.log_time, "log_time")?);
+                self.create_time
+                    .append_value(time(header.create_time, "create_time")?);
                 self.data.append_value(&data);
                 Ok(())
             }
@@ -494,8 +526,10 @@ enum State {
     Linear(Box<Linear>),
     /// The channels or schemas table, in batches: `next` is the id the next
     /// batch starts at; `counts`, the messages per channel, when known.
+    /// `catalog` is the one a linear read met, or `None` for the
+    /// metadata's.
     Catalog {
-        catalog: Box<Catalog>,
+        catalog: Option<Box<Catalog>>,
         counts: BTreeMap<u16, Option<u64>>,
         next: u32,
     },
@@ -539,6 +573,12 @@ pub(crate) struct McapDecoder {
     /// Channel records' keys ([`check::distinct_keys`]): none until a chunk
     /// shows it needs some, which is then reserved and the chunk read again.
     distinct: usize,
+    /// Room for what the read copies out of the chunk being read: in an
+    /// indexed read, its longest payload (a batch closed mid-chunk leaves
+    /// that copy to come); in a linear read, its records, whose payloads or
+    /// schema data the read copies out of the reader. Announced (in
+    /// [`Decoder::buffered_bytes`]) with the chunk, before any copy.
+    payload: usize,
     metrics: ScanUnitMetrics,
     /// The time zone typed JSON messages read in.
     zone: String,
@@ -585,7 +625,9 @@ impl McapDecoder {
                     // whether or not the messages are read through them.
                     // When the chunks are read linearly, messages outside
                     // them make the two differ too; the count is then NULL
-                    // (unknown) rather than one nothing confirms.
+                    // (unknown) rather than one nothing confirms. With no
+                    // message indexes to confirm them, the counts are NULL
+                    // too.
                     let stats = meta
                         .summary
                         .as_ref()
@@ -600,13 +642,15 @@ impl McapDecoder {
                             let n = stats
                                 .map(|s| s.channel_message_counts.get(id).copied().unwrap_or(0))
                                 .filter(|n| {
-                                    indexed.is_none_or(|i| i.get(id).copied().unwrap_or(0) == *n)
+                                    indexed.is_some_and(|i| i.get(id).copied().unwrap_or(0) == *n)
                                 });
                             (*id, n)
                         })
                         .collect();
+                    // The metadata's own catalog, shared (it is charged
+                    // with the metadata), not copied.
                     State::Catalog {
-                        catalog: Box::new(meta.catalog.clone()),
+                        catalog: None,
                         counts,
                         next: 0,
                     }
@@ -703,6 +747,7 @@ impl McapDecoder {
             index_cap: 0,
             copy: 0,
             distinct: 0,
+            payload: 0,
             metrics: ScanUnitMetrics {
                 units: units.units.len() as u64,
                 ..ScanUnitMetrics::default()
@@ -881,6 +926,7 @@ impl McapDecoder {
         else {
             return Err(corrupt("a catalog read out of order"));
         };
+        let catalog = catalog.as_deref().unwrap_or(&self.meta.catalog);
         let (columns, rows, more) = catalog_columns(self.meta.opts.table, catalog, counts, *next)?;
         match more {
             Some(n) => *next = n,
@@ -942,6 +988,12 @@ impl McapDecoder {
                     // The messages the reader will index: as the chunk's
                     // message indexes count them, else as many as fit.
                     let listed = unit.rows;
+                    // Its messages by channel, as its message indexes list
+                    // them, counted off as its records are checked.
+                    let mut by_channel: Option<Vec<(u16, u64)>> = unit
+                        .channel_rows
+                        .as_ref()
+                        .map(|m| m.iter().map(|(id, n)| (*id, *n)).collect());
                     let most_messages = unit
                         .rows
                         .and_then(|r| usize::try_from(r).ok())
@@ -1000,7 +1052,9 @@ impl McapDecoder {
                     if crc != 0 && crc32(&plain) != crc {
                         return Err(corrupt("a chunk whose CRC does not match its data"));
                     }
-                    let checked = check_records(&plain, Some(self.distinct)).map_err(corrupt)?;
+                    let checked =
+                        check_records(&plain, Some(self.distinct), by_channel.as_deref_mut())
+                            .map_err(corrupt)?;
                     if checked.scratch > self.distinct {
                         // A Channel record whose keys take more scratch to
                         // check than is reserved: reserve it and read the
@@ -1034,6 +1088,13 @@ impl McapDecoder {
                     self.index_cap = index;
                     self.distinct = 0;
                     self.chunk_bytes = self.retained.saturating_add(self.index_cap);
+                    // Its messages are copied as the reader yields them:
+                    // until a batch closes, into room the inflated copy and
+                    // the fetched bytes leave; after one, its longest
+                    // payload is announced before the next copy.
+                    if self.messages.with_payload {
+                        self.payload = checked.payload;
+                    }
                 }
             }
         }
@@ -1067,7 +1128,7 @@ impl McapDecoder {
                         .map(|id| (*id, Some(lin.counts.get(id).copied().unwrap_or(0))))
                         .collect();
                     self.state = State::Catalog {
-                        catalog: Box::new(catalog),
+                        catalog: Some(Box::new(catalog)),
                         counts,
                         next: 0,
                     };
@@ -1113,8 +1174,14 @@ impl McapDecoder {
                             // A chunk is reserved before the reader is handed
                             // its first byte past the chunk's header.
                             let mut until = start + b.len() as u64;
-                            let copies = table == Table::Attachments;
-                            match next_chunk(lin, start, &b, self.retained, copies) {
+                            // What the read copies out of the reader.
+                            let copied = match table {
+                                Table::Attachments => Some(0x09),
+                                Table::Messages if self.messages.with_payload => Some(0x05),
+                                _ if lin.keep_schemas => Some(0x03),
+                                _ => None,
+                            };
+                            match next_chunk(lin, start, &b, self.retained, copied) {
                                 Some(Walk::Blocked(at)) if lin.pos < at => {
                                     until = until.min(at);
                                 }
@@ -1160,6 +1227,15 @@ impl McapDecoder {
                                             .unwrap_or(usize::MAX)
                                             .saturating_add(scratch_bytes(&codec, len))
                                     };
+                                    // Payloads or schema data copied out of
+                                    // the reader: at most the chunk's records.
+                                    if self.granted != Some(at) {
+                                        self.payload = if copied.is_some_and(|o| o != 0x09) {
+                                            usize::try_from(chunk).unwrap_or(usize::MAX)
+                                        } else {
+                                            0
+                                        };
+                                    }
                                     if !self.reserved(at, chunk, &codec, extra)? {
                                         return Ok(Step::NeedData(Vec::new()));
                                     }
@@ -1215,7 +1291,7 @@ impl McapDecoder {
                                                     "a chunk whose CRC does not match its data",
                                                 ));
                                             }
-                                            let most = check_records(head.records, None)
+                                            let most = check_records(head.records, None, None)
                                                 .map_err(corrupt)?
                                                 .most;
                                             // Bytes after the records (fields
@@ -1251,7 +1327,7 @@ impl McapDecoder {
                                                     "a chunk whose CRC does not match its data",
                                                 ));
                                             }
-                                            let most = check_records(&records, None)
+                                            let most = check_records(&records, None, None)
                                                 .map_err(corrupt)?
                                                 .most;
                                             let end = start + record.end as u64;
@@ -1300,7 +1376,10 @@ impl McapDecoder {
                                     // copy is reserved too, in a batch of its
                                     // own if it does not fit in this one.
                                     let body = usize::try_from(len).unwrap_or(usize::MAX);
-                                    if copy && self.records.starts_batch(body) {
+                                    if copy
+                                        && table == Table::Attachments
+                                        && self.records.starts_batch(body)
+                                    {
                                         return self.emit_records();
                                     }
                                     // The buffer is taken as the reader's
@@ -1355,19 +1434,24 @@ impl McapDecoder {
                     }
                 }
                 Some(Ok(LinearReadEvent::Record { data, opcode })) => {
+                    // The record whose copy was announced with it: counted
+                    // where it is copied to once it is.
+                    let announced = self.copy != 0 && data.len() == self.copy;
                     check::record(opcode, data).map_err(corrupt)?;
                     let record = mcap::parse_record(opcode, data).map_err(mcap_error)?;
                     match record {
                         Record::Schema { header, data } => {
-                            lin.catalog.add_schema(
-                                header.id,
-                                &header.name,
-                                &header.encoding,
-                                &data,
-                                lin.keep_schemas,
-                            );
+                            lin.catalog
+                                .add_schema(
+                                    header.id,
+                                    &header.name,
+                                    &header.encoding,
+                                    &data,
+                                    lin.keep_schemas,
+                                )
+                                .map_err(corrupt)?;
                         }
-                        Record::Channel(ch) => lin.catalog.add_channel(ch),
+                        Record::Channel(ch) => lin.catalog.add_channel(ch).map_err(corrupt)?,
                         Record::Message { header, data } => {
                             let Some(ch) = lin.catalog.channels.get(&header.channel_id) else {
                                 return Err(corrupt(format!(
@@ -1387,13 +1471,14 @@ impl McapDecoder {
                                 self.records.presize(data.len());
                             }
                             self.records.push(table, r)?;
-                            // Counted in the batch now.
-                            self.copy = 0;
                         }
                         r @ Record::Metadata(_) if table == Table::Metadata => {
                             self.records.push(table, r)?;
                         }
                         _ => {}
+                    }
+                    if announced {
+                        self.copy = 0;
                     }
                 }
             }
@@ -1462,330 +1547,6 @@ impl McapDecoder {
     }
 }
 
-/// Where the data of an uncompressed chunk record starts: opcode, length,
-/// start and end times, size, CRC, an empty compression string and the
-/// records' length.
-const PLAIN_DATA: u64 = 1 + 8 + 8 + 8 + 8 + 4 + 4 + 8;
-
-/// The index of `c` as the indexed reader is given it: uncompressed, since
-/// chunks are inflated before it reads them.
-fn plain_index(c: &ChunkUnit) -> mcap::records::ChunkIndex {
-    let mut index = c.index.clone();
-    index.compression = String::new();
-    index.compressed_size = index.uncompressed_size;
-    index
-}
-
-/// Where the walk of [`next_chunk`] stopped.
-enum Walk {
-    /// The next chunk: its offset, inflated size, compression and record
-    /// length.
-    Chunk(u64, u64, String, u64),
-    /// A record outside a chunk whose buffer in the reader passes what is
-    /// reserved for that buffer, or an attachment the read copies into its
-    /// batch: its offset, its length, and whether it is such an attachment.
-    /// The reader buffers it whole, so it is reserved first, with the copy.
-    Record(u64, u64, bool),
-    /// The header of the record at this offset is not wholly in the window:
-    /// the reader is fed up to it, then the window is fetched again from it.
-    Blocked(u64),
-}
-
-/// Walks the record headers of `lin` in the fetched window `b` (from
-/// `start`) up to the next chunk at or after the reader's position, up to a
-/// header the window does not wholly hold, or up to a record outside a
-/// chunk that the reader's buffer, reserved at `share` bytes, cannot hold
-/// (see [`linear_buffer`]) or, if `copies`, that is an attachment (whose
-/// copy into the batch is reserved before the reader reads it). `None` once
-/// past the footer, or on a header that cannot be read (the reader reports
-/// the damage).
-fn next_chunk(lin: &mut Linear, start: u64, b: &Bytes, share: usize, copies: bool) -> Option<Walk> {
-    loop {
-        let at = lin.next_record?;
-        let Some(i) = at.checked_sub(start).and_then(|i| usize::try_from(i).ok()) else {
-            // Behind the window: a window always starts at the reader, and
-            // the reader never passes a header the walk has not read.
-            return None;
-        };
-        let Some(head) = b.get(i..).and_then(|h| h.get(..9)) else {
-            return Some(Walk::Blocked(at));
-        };
-        let opcode = head[0];
-        let len = u64::from_le_bytes(head[1..9].try_into().ok()?);
-        let next = at.checked_add(9)?.checked_add(len);
-        let buffer =
-            usize::try_from(len).map_or(usize::MAX, |n| linear_buffer(n.saturating_add(9)));
-        let copy = copies && opcode == 0x09;
-        if opcode != 0x06 && (buffer > share || copy) && lin.pos <= at {
-            return Some(Walk::Record(at, len, copy));
-        }
-        if opcode == 0x06 {
-            // message_start_time, message_end_time, uncompressed_size,
-            // uncompressed_crc, compression (u32 length + text).
-            let h = i + 9;
-            let Some(fixed) = b.get(h..).and_then(|f| f.get(..32)) else {
-                return Some(Walk::Blocked(at));
-            };
-            let size = u64::from_le_bytes(fixed[16..24].try_into().ok()?);
-            let compression_len = u32::from_le_bytes(fixed[28..32].try_into().ok()?) as usize;
-            let Some(codec) = b.get(h + 32..).and_then(|c| c.get(..compression_len)) else {
-                return Some(Walk::Blocked(at));
-            };
-            if lin.pos <= at {
-                return Some(Walk::Chunk(
-                    at,
-                    size,
-                    String::from_utf8_lossy(codec).into_owned(),
-                    len,
-                ));
-            }
-        }
-        lin.next_record = if opcode == 0x02 { None } else { next };
-        lin.next_record?;
-    }
-}
-
-/// Where the whole chunk record [`whole_chunk`] looked for is.
-enum Whole {
-    /// In the window, at these indexes.
-    Held(Range<usize>),
-    /// Past the window: fetch this range (from the window's start) first.
-    Fetch(Range<u64>),
-}
-
-/// Finds the whole chunk record at `at` in the window `b` (from `start`),
-/// or the range to fetch for it, refusing a record longer than a chunk may
-/// be.
-fn whole_chunk(at: u64, start: u64, b: &Bytes, size: u64, max_chunk: usize) -> FormatResult<Whole> {
-    let i = usize::try_from(at - start).map_err(|_| corrupt("a chunk past the window"))?;
-    let head = b
-        .get(i..i + 9)
-        .ok_or_else(|| corrupt("a truncated chunk header"))?;
-    let len = u64::from_le_bytes(head[1..9].try_into().map_err(|_| corrupt("a bad chunk"))?);
-    let end = at
-        .checked_add(9)
-        .and_then(|e| e.checked_add(len))
-        .filter(|e| *e <= size)
-        .ok_or_else(|| corrupt("a chunk past the end of the file"))?;
-    if usize::try_from(len).map_or(true, |n| n > max_chunk.saturating_add(1 << 16)) {
-        return Err(FormatError::ChunkTooLarge {
-            codec: "MCAP".to_owned(),
-            limit: max_chunk,
-        });
-    }
-    let held = start + b.len() as u64;
-    if end > held {
-        return Ok(Whole::Fetch(start..end));
-    }
-    let j = usize::try_from(end - start).map_err(|_| corrupt("a chunk past the window"))?;
-    Ok(Whole::Held(i..j))
-}
-
-/// The fields of a chunk record, read from its bytes.
-struct ChunkHead<'a> {
-    /// The record's declared length (after its opcode and length).
-    len: u64,
-    /// `message_start_time` and `message_end_time`, as written.
-    times: &'a [u8],
-    /// `uncompressed_size` and `uncompressed_crc`.
-    size: u64,
-    crc: u32,
-    /// `compression`.
-    codec: &'a [u8],
-    /// Where the records start in the record's bytes, and the records:
-    /// exactly their declared length, within the record's.
-    records_at: usize,
-    records: &'a [u8],
-}
-
-/// The bytes of a chunk record after its records: fields a later version of
-/// the format adds.
-fn len_after_records(head: &ChunkHead<'_>) -> usize {
-    usize::try_from(head.len)
-        .unwrap_or(usize::MAX)
-        .saturating_add(9)
-        .saturating_sub(head.records_at.saturating_add(head.records.len()))
-}
-
-/// Reads the chunk record `record` (opcode first) up to the end of its
-/// records; the bytes after them, fields a later version adds, are not
-/// needed.
-fn chunk_head(record: &[u8]) -> Result<ChunkHead<'_>, String> {
-    fn field(b: &[u8], at: usize, n: usize) -> Result<&[u8], String> {
-        at.checked_add(n)
-            .and_then(|end| b.get(at..end))
-            .ok_or_else(|| "a truncated chunk header".to_owned())
-    }
-    fn word<const N: usize>(b: &[u8], at: usize) -> Result<[u8; N], String> {
-        let mut w = [0; N];
-        w.copy_from_slice(field(b, at, N)?);
-        Ok(w)
-    }
-    if field(record, 0, 1)? != [0x06] {
-        return Err("a chunk index pointing at a record that is not a chunk".to_owned());
-    }
-    let len = u64::from_le_bytes(word(record, 1)?);
-    let times = field(record, 9, 16)?;
-    let size = u64::from_le_bytes(word(record, 25)?);
-    let crc = u32::from_le_bytes(word(record, 33)?);
-    let codec_len = usize::try_from(u32::from_le_bytes(word(record, 37)?))
-        .map_err(|_| "a bad chunk compression".to_owned())?;
-    let codec = field(record, 41, codec_len)?;
-    let at = 41 + codec_len;
-    let n = usize::try_from(u64::from_le_bytes(word(record, at)?))
-        .map_err(|_| "a chunk whose records run past its end".to_owned())?;
-    let records_at = at + 8;
-    let inside = records_at
-        .checked_add(n)
-        .is_some_and(|end| (end - 9) as u64 <= len);
-    let records = record
-        .get(records_at..records_at.saturating_add(n))
-        .filter(|_| inside)
-        .ok_or_else(|| "a chunk whose records run past its end".to_owned())?;
-    Ok(ChunkHead {
-        len,
-        times,
-        size,
-        crc,
-        codec,
-        records_at,
-        records,
-    })
-}
-
-/// What [`check_records`] found in a chunk.
-struct Checked {
-    /// The longest record, with its header.
-    most: usize,
-    messages: usize,
-    /// The most scratch a Channel record's keys take to check
-    /// ([`check::distinct_scratch`]).
-    scratch: usize,
-}
-
-/// Checks that the records of a chunk tile it, each with its fields within
-/// it ([`check::record`], which also refuses the reserved opcode `0x00`):
-/// the mcap crate trusts their lengths, and its indexed reader skips
-/// records that are not messages unread. With `Some(scratch)`, the chunk
-/// is for that reader, and its Channel records are also checked as the
-/// crate's parser checks them ([`check::distinct_keys`]), those that need
-/// at most `scratch` bytes for it; [`Checked::scratch`] shows whether
-/// any needed more (and went unchecked).
-fn check_records(records: &[u8], scratch: Option<usize>) -> Result<Checked, String> {
-    let mut pos = 0usize;
-    let mut c = Checked {
-        most: 0,
-        messages: 0,
-        scratch: 0,
-    };
-    while pos < records.len() {
-        let head = records
-            .get(pos..pos + 9)
-            .ok_or("a record header past the end of its chunk")?;
-        let mut len = [0_u8; 8];
-        len.copy_from_slice(&head[1..9]);
-        let end = usize::try_from(u64::from_le_bytes(len))
-            .ok()
-            .and_then(|l| (pos + 9).checked_add(l))
-            .filter(|e| *e <= records.len())
-            .ok_or("a record past the end of its chunk")?;
-        let body = &records[pos + 9..end];
-        check::record(head[0], body)?;
-        if let Some(reserved) = scratch
-            && head[0] == 0x04
-        {
-            let need = check::distinct_scratch(body)?;
-            c.scratch = c.scratch.max(need);
-            if need <= reserved {
-                check::distinct_keys(body)?;
-            }
-        }
-        if head[0] == 0x05 {
-            c.messages += 1;
-        }
-        c.most = c.most.max(end - pos);
-        pos = end;
-    }
-    Ok(c)
-}
-
-/// The shortest message record: opcode, length, and a header of channel,
-/// sequence, log and publish time with an empty payload.
-const MIN_MESSAGE_RECORD: usize = 1 + 8 + 2 + 4 + 8 + 8;
-
-/// One entry of the indexed reader's per-message index: a chunk slot, a
-/// log time and an offset (mcap 0.26 `MessageIndex`).
-const INDEX_ENTRY: usize = 2 * std::mem::size_of::<usize>() + 8;
-
-/// An upper bound on the capacity, in bytes, of the indexed reader's
-/// per-message index of capacity `cap` once it holds `messages` entries.
-/// It is cleared before each chunk (the reader reads in file order, so the
-/// last chunk's entries were all read), keeps its capacity, and grows by
-/// pushes, which at most double what they need; it is not sorted in file
-/// order.
-fn index_bytes(cap: usize, messages: usize) -> usize {
-    let need = messages.saturating_mul(INDEX_ENTRY);
-    if need <= cap {
-        cap
-    } else {
-        need.saturating_mul(2).max(4 * INDEX_ENTRY)
-    }
-}
-
-/// The capacity a cleared `Vec` of capacity `cap` has once `need` bytes are
-/// copied in: std grows a buffer to at least twice its capacity (the
-/// indexed reader reuses its chunk slot this way).
-fn grown(cap: usize, need: usize) -> usize {
-    if need <= cap {
-        cap
-    } else {
-        need.max(cap.saturating_mul(2))
-    }
-}
-
-/// An upper bound on the linear reader's input buffer once it was handed
-/// records of at most `record` bytes (header included). It is never fed
-/// more than it asks for, so it holds nothing unread when a record starts,
-/// and it then moves its unread bytes to the front once more than 4 KiB
-/// were read: it spans at most `4 KiB + record` bytes, and its capacity
-/// grows to at most twice the most it spanned.
-fn linear_buffer(record: usize) -> usize {
-    record.saturating_add(4096).saturating_mul(2)
-}
-
-/// The header of an uncompressed chunk record of `records` bytes of
-/// records, with the message times `times`: no CRC (the records were
-/// checked as they were inflated) and no compression.
-fn plain_head(times: &[u8], records: usize) -> Vec<u8> {
-    let records = records as u64;
-    let mut head = Vec::with_capacity(64);
-    head.push(0x06);
-    head.extend_from_slice(&(PLAIN_DATA - 9 + records).to_le_bytes());
-    head.extend_from_slice(times);
-    head.extend_from_slice(&records.to_le_bytes());
-    head.extend_from_slice(&0_u32.to_le_bytes());
-    head.extend_from_slice(&0_u32.to_le_bytes());
-    head.extend_from_slice(&records.to_le_bytes());
-    head
-}
-
-/// Refuses a chunk larger than the reader holds at once, before anything is
-/// fetched or allocated.
-pub(crate) fn check_chunk(c: &ChunkUnit, limit: usize) -> FormatResult<()> {
-    let too_large = |n: u64| usize::try_from(n).map_or(true, |n| n > limit);
-    if too_large(c.index.uncompressed_size) || too_large(c.index.compressed_size) {
-        return Err(FormatError::ChunkTooLarge {
-            codec: if c.index.compression.is_empty() {
-                "MCAP".to_owned()
-            } else {
-                format!("MCAP {}", c.index.compression)
-            },
-            limit,
-        });
-    }
-    Ok(())
-}
-
 impl Decoder for McapDecoder {
     fn step(&mut self) -> FormatResult<Step> {
         match &mut self.state {
@@ -1844,12 +1605,13 @@ impl Decoder for McapDecoder {
                 .as_ref()
                 .map_or(0, |(_, b)| b.len())
                 .saturating_add(lin.catalog.heap_size()),
-            State::Catalog { catalog, .. } => catalog.heap_size(),
+            State::Catalog { catalog, .. } => catalog.as_ref().map_or(0, |c| c.heap_size()),
             _ => 0,
         };
         self.pending_bytes
             .saturating_add(held)
             .saturating_add(self.chunk_bytes)
+            .saturating_add(self.payload)
             .saturating_add(self.copy)
     }
 

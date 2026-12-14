@@ -39,7 +39,10 @@ A read returns one row per message, with the payload as bytes:
 Times stay nanoseconds in a `bigint`, because Spark's `timestamp` holds microseconds and robot logs use the finer precision.
 Where the log's times count from the Unix epoch, convert with `timestamp_micros(log_time div 1000)` if microseconds are
 enough. Some producers count from another origin, such as the robot's boot; the reader keeps the number as stored, so
-convert those with the producer's own time reference.
+convert those with the producer's own time reference. MCAP stores times as unsigned 64-bit numbers and `bigint` is
+signed, so a time of 2^63 nanoseconds or more (after 2262-04-11 counted from the epoch) does not fit: a read that
+returns such a message's `log_time` or `publish_time`, or such an attachment's `log_time` or `create_time`, fails with
+`KRISHIV_UNSUPPORTED_FEATURE` rather than return a wrong number.
 
 With `table`, a read returns one of the side tables instead. They come from the summary section when it holds what the
 table needs (every channel and schema for `channels` and `schemas`, the attachment or metadata indexes for `attachments`
@@ -52,10 +55,16 @@ and `metadata`), and otherwise from a read of the whole file.
 | `attachments` | `name`, `media_type`, `log_time`, `create_time`, `data` (binary) |
 | `metadata` | `name`, `metadata` (map) |
 
-`message_count` comes from the summary's statistics, or is counted when the whole file is read. A count from the
-statistics is NULL when their per-channel counts do not add up to their total, or when every chunk has message
-indexes and they count that channel differently (also when the file is then read from start to end, and when the
-difference is a message outside the chunks: the file does not say which, so the count is left unknown).
+`message_count` comes from the summary's statistics when every chunk has message indexes to check them against, and
+is otherwise counted by a read of the whole file (a `channels` read that leaves `message_count` out, and has no
+filter, still reads the summary alone). A count from the statistics is NULL when their per-channel counts do not add
+up to their total, or when the chunks' message indexes count that channel differently (also when the file is then
+read from start to end, and when the difference is a message outside the chunks: the file does not say which, so the
+count is left unknown).
+
+A channel or schema id may be defined more than once, in the summary and in the chunks, as writers repeat them; every
+definition must be the same, and a file that defines one id two ways fails with `FAILED_READ_FILE.NO_HINT`. Side
+tables read from the file list their rows in the order the file holds them.
 
 ## Typed messages
 
@@ -89,12 +98,19 @@ way Spark's file sources read an evolved schema: a field the file lacks is NULL.
 - A file is read through its chunk indexes, and split by chunk so one large file is read in parallel, when its
   summary section has statistics, lists every channel and schema, and has a chunk index for every chunk, and the
   chunks' message index records count every message the statistics count (so no message sits outside a chunk), and
-  the chunk index fits in the read's memory. The counts come from the records' lengths in the chunk index when every
+  the chunk index fits in the read's memory. The message index regions must not overlap, and the chunk indexes'
+  time ranges must cover the statistics' time range. The counts come from the records' lengths in the chunk index when every
   record is just long enough for a whole number of entries and they add up to the statistics, with no read; otherwise
   the head of each record is read for the length of its entries. A file whose records carry extra bytes (a later
   version of the format may add fields) worth exactly as many entries as it has messages outside its chunks is refused
-  when its messages are read, never read with those messages missing. Any other file is read whole by one task,
-  from start to end.
+  when all its messages are read, never read with those messages missing. A read with `topics` or a time filter
+  reads only the chunks it selects, so it does not see that the counts disagree, and can leave out such a message if
+  its time lies inside the chunks' time range; a writer that follows the specification puts no message outside a
+  chunk when it writes chunks. Any other file is read whole by one task, from start to end.
+- Each chunk read through the chunk index is checked against its message indexes: the messages of each channel must
+  be the ones its index lists, or the read fails with `FAILED_READ_FILE.NO_HINT`. A chunk that topic or time pruning
+  skips is not read, so it is not checked; the pruning trusts the chunk index there, as a Parquet reader trusts its
+  footer's statistics. Statistics without per-channel counts give the pruning nothing more to check against.
 - `count(*)` of the `messages` table without a time filter can be answered from the file's statistics, without
   reading a chunk, when the file is read through its chunk indexes and the per-channel counts add up to the total. With
   `topics`, each chunk's message indexes must also give the same count for each selected channel. A chunk larger
@@ -103,10 +119,14 @@ way Spark's file sources read an evolved schema: a field the file lacks is NULL.
   counted. The count trusts the file's statistics and message indexes where they agree, as a Parquet count trusts
   its footer: a file whose chunks hold fewer messages than both claim fails a read of its messages, not its count.
 
-A file without a summary section is read from start to end, in windows of a few MiB, so memory stays bounded. On both
+A file without a summary section is read from start to end, in windows of a few MiB: the window bounds each fetch,
+not the whole read. The read also holds every channel and schema it has met so far, with their metadata (a file that
+defines new channels as it goes grows this), the chunk it is reading and the batch it is building; all of it is
+reserved from the read's memory, and a read that needs more than it is granted fails rather than exceed it. On both
 paths each chunk is read and decompressed whole, and its CRC (when the chunk records one) and its records are checked
 before any message is read from it, so memory follows the chunk's declared size (and, read through the chunk
-index, an index of its messages, reserved too).
+index, an index of its messages, reserved too). Room for the payloads and schema data a batch copies out of a chunk is
+reserved before they are copied.
 
 ## Errors
 
@@ -115,7 +135,7 @@ index, an index of its messages, reserved too).
 | no MCAP magic, a truncated file, or a damaged footer or summary | `FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER` |
 | a chunk or record that does not decode, such as a bad checksum or a message on an unknown channel | `FAILED_READ_FILE.NO_HINT` |
 | a chunk or record larger than `krishiv.mcap.maxChunkBytes`, refused before it is read | `KRISHIV_COMPRESSED_CHUNK_TOO_LARGE` |
-| a chunk compression other than none, `zstd` or `lz4`, or a write | `KRISHIV_UNSUPPORTED_FEATURE` |
+| a chunk compression other than none, `zstd` or `lz4`, a time that does not fit in `bigint`, or a write | `KRISHIV_UNSUPPORTED_FEATURE` |
 | an option value that is not valid, such as `startTime` after `endTime` | `KRISHIV_INVALID_FORMAT_OPTION_VALUE` |
 
 **Not available yet:** writing MCAP, and decoding ROS 2 CDR, `ros1msg`, FlatBuffers, CBOR or MessagePack payloads (read them

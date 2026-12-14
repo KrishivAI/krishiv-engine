@@ -519,16 +519,21 @@ fn a_typed_json_time_without_a_date_takes_the_date_of_the_read() {
     let before = now().div_euclid(DAY);
     let b = env.read(&file, &o).unwrap();
     let after = now().div_euclid(DAY);
-    let t = b
+    let col = b
         .column_by_name("message")
         .unwrap()
         .as_struct()
         .column_by_name("t")
         .unwrap()
         .as_primitive::<arrow_array::types::TimestampMicrosecondType>()
-        .value(0);
+        .clone();
+    assert!(col.is_valid(0), "the time read as NULL");
+    let t = col.value(0);
     // 10:00 UTC on the day of the read (Spark's current date), not on
-    // 1970-01-01.
+    // 1970-01-01. The read takes its day from the system clock, sampled
+    // here on each side of it; the exact value for a fixed start is checked
+    // in `two_reads_over_one_metadata_take_their_own_dates`, which sets the
+    // decoder's start itself.
     let ten = 10 * 3_600_000_000;
     assert!(
         t == before * DAY + ten || t == after * DAY + ten,
@@ -703,9 +708,43 @@ fn the_typed_decoder_counts_in_the_metadata_size() {
     let topics = ("topics", "/pose,/pose_backup");
     let envelope = size(&[topics]);
     let typed = size(&[topics, ("decode", "typed")]);
-    // The parsed descriptor set (four times the encoded set) and a node per
-    // field of the message type, on top of the envelope's metadata.
-    assert!(typed > envelope + 4 * 100, "{typed} vs {envelope}");
+    // The oracle, from the fixture: the encoded descriptor set of the
+    // channels' one schema, and the nodes of the `message` column's type.
+    let schemas = env
+        .read(&file, &env.options(&[("table", "schemas")]))
+        .unwrap();
+    let names = schemas.column_by_name("name").unwrap().as_string::<i32>();
+    let data = schemas.column_by_name("data").unwrap().as_binary::<i32>();
+    let set: Vec<usize> = (0..schemas.num_rows())
+        .filter(|&i| names.value(i).ends_with("Pose"))
+        .map(|i| data.value(i).len())
+        .collect();
+    assert_eq!(set.len(), 1, "{set:?}");
+    let message = env
+        .read(&file, &env.options(&[topics, ("decode", "typed")]))
+        .unwrap()
+        .column_by_name("message")
+        .unwrap()
+        .data_type()
+        .clone();
+    fn nodes(t: &arrow_schema::DataType) -> usize {
+        use arrow_schema::DataType as T;
+        1 + match t {
+            T::Struct(fs) => fs.iter().map(|f| nodes(f.data_type())).sum(),
+            T::List(f) | T::LargeList(f) | T::Map(f, _) | T::FixedSizeList(f, _) => {
+                nodes(f.data_type())
+            }
+            _ => 0,
+        }
+    }
+    // The parsed descriptor set (four times the encoded set) and 256 bytes
+    // per node of the message type. The schema has as many fields as the
+    // envelope's (`message` in place of `payload`).
+    assert_eq!(
+        typed - envelope,
+        4 * set[0] + 256 * nodes(&message),
+        "{typed} vs {envelope}"
+    );
 }
 
 #[test]

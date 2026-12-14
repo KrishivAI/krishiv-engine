@@ -90,7 +90,8 @@ fn plan_units(meta: &McapMetadata, split: &ByteRange, req: &ScanRequest) -> Unit
             &mut plan,
         ),
         Plan::Records => {
-            let ranges: Vec<_> = match meta.opts.table {
+            // In file order, whatever order the summary lists them in.
+            let mut ranges: Vec<_> = match meta.opts.table {
                 Table::Attachments => meta
                     .attachments
                     .iter()
@@ -104,6 +105,7 @@ fn plan_units(meta: &McapMetadata, split: &ByteRange, req: &ScanRequest) -> Unit
                     .map(|i| i.offset..i.offset + i.length)
                     .collect(),
             };
+            ranges.sort_unstable_by_key(|r| r.start);
             for (index, bytes) in ranges.into_iter().enumerate() {
                 if split.owns(&bytes) {
                     plan.owned += 1;

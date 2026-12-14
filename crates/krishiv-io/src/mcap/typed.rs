@@ -256,8 +256,6 @@ impl Typed {
     }
 }
 
-/// Bytes a value of `t` takes in a column, roughly (see
-/// [`Typed::row_bytes`]).
 /// Bytes [`Typed::heap_size`] counts for each node of the type.
 const TYPE_NODE_BYTES: usize = 256;
 
@@ -277,6 +275,8 @@ fn nodes(t: &ArrowType) -> usize {
     under.saturating_add(1)
 }
 
+/// Bytes a value of `t` takes in a column, roughly (see
+/// [`Typed::row_bytes`]).
 fn width(t: &ArrowType) -> usize {
     let child = match t {
         ArrowType::Null => return 0,

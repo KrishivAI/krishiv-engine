@@ -69,7 +69,7 @@ fn a_header_the_window_cuts_blocks_the_walk_there() {
     for end in 9..f.len() {
         let mut lin = linear();
         let b = Bytes::copy_from_slice(&f[..end]);
-        let got = next_chunk(&mut lin, 0, &b, usize::MAX, false);
+        let got = next_chunk(&mut lin, 0, &b, usize::MAX, None);
         let header_end = chunk_at + 9 + 32 + 3;
         match got {
             Some(Walk::Blocked(at)) if end < 8 + 9 => assert_eq!(at, 8),
@@ -91,7 +91,7 @@ fn a_header_the_window_cuts_blocks_the_walk_there() {
     lin.next_record = Some(chunk_at as u64);
     let b = Bytes::copy_from_slice(&f[chunk_at..]);
     assert!(matches!(
-        next_chunk(&mut lin, chunk_at as u64, &b, usize::MAX, false),
+        next_chunk(&mut lin, chunk_at as u64, &b, usize::MAX, None),
         Some(Walk::Chunk(..))
     ));
 }
@@ -110,19 +110,55 @@ fn the_walk_stops_at_a_record_longer_than_the_window() {
     let mut lin = linear();
     let b = Bytes::copy_from_slice(&f);
     assert!(matches!(
-        next_chunk(&mut lin, 0, &b, 0, false),
+        next_chunk(&mut lin, 0, &b, 0, None),
         Some(Walk::Record(8, 4, false))
     ));
     let share = linear_buffer(LINEAR_WINDOW_BYTES);
     assert!(matches!(
-        next_chunk(&mut lin, 0, &b, share, false),
+        next_chunk(&mut lin, 0, &b, share, None),
         Some(Walk::Record(21, n, false)) if n == LINEAR_WINDOW + 1
     ));
     // Once the reader is past its first byte, the walk moves past it.
     lin.pos = 22;
     assert!(matches!(
-        next_chunk(&mut lin, 0, &b, share, false),
+        next_chunk(&mut lin, 0, &b, share, None),
         Some(Walk::Blocked(at)) if at == 21 + 9 + LINEAR_WINDOW + 1
+    ));
+}
+
+#[test]
+fn the_walk_marks_the_records_the_read_copies() {
+    // Magic, a short message record, then an attachment: copied records
+    // are marked; an attachment the read copies stops the walk however
+    // short it is, a message only when the reader's buffer cannot hold it.
+    let mut f = mcap::MAGIC.to_vec();
+    f.push(0x05);
+    f.extend_from_slice(&4u64.to_le_bytes());
+    f.extend_from_slice(&[0; 4]);
+    f.push(0x09);
+    f.extend_from_slice(&4u64.to_le_bytes());
+    f.extend_from_slice(&[0; 4]);
+    let b = Bytes::copy_from_slice(&f);
+    let share = usize::MAX;
+    let mut lin = linear();
+    assert!(matches!(
+        next_chunk(&mut lin, 0, &b, share, Some(0x09)),
+        Some(Walk::Record(21, 4, true))
+    ));
+    let mut lin = linear();
+    assert!(matches!(
+        next_chunk(&mut lin, 0, &b, share, Some(0x05)),
+        Some(Walk::Blocked(34))
+    ));
+    let mut lin = linear();
+    assert!(matches!(
+        next_chunk(&mut lin, 0, &b, 0, Some(0x05)),
+        Some(Walk::Record(8, 4, true))
+    ));
+    let mut lin = linear();
+    assert!(matches!(
+        next_chunk(&mut lin, 0, &b, 0, Some(0x03)),
+        Some(Walk::Record(8, 4, false))
     ));
 }
 

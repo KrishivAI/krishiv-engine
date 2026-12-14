@@ -679,6 +679,36 @@ fn record_lengths_that_settle_the_counts_need_no_heads() {
 }
 
 #[test]
+fn side_tables_read_their_records_in_file_order() {
+    let env = Env::new();
+    // The summary lists each table's second record first: the units, their
+    // row numbers and the rows follow the records' order in the file.
+    let file = env.put("side-reversed.mcap", indexed_side([1, 0], [1, 0]));
+    for (table, first, names) in [
+        ("attachments", 0, ["a.txt", "b.txt"]),
+        ("metadata", 2, ["one", "two"]),
+    ] {
+        let o = env.options(&[("table", table)]);
+        let units = env
+            .units(&file, &ScanRequest::all(env.schema(&o)), &o)
+            .units;
+        let got: Vec<_> = units
+            .iter()
+            .map(|u| (u.bytes.clone(), u.first_row))
+            .collect();
+        let want: Vec<_> = side_records()[first..first + 2]
+            .iter()
+            .zip(0..)
+            .map(|((at, len), row)| (*at..at + len, row))
+            .collect();
+        assert_eq!(got, want, "{table}");
+        let b = env.read(&file, &o).unwrap();
+        let want: Vec<_> = names.iter().map(|n| Some((*n).to_owned())).collect();
+        assert_eq!(strs(&b, "name"), want, "{table}");
+    }
+}
+
+#[test]
 fn side_tables_read_through_their_summary_indexes_refuse_repeated_records() {
     let env = Env::new();
     let names = |file: &crate::io::FileRef, table: &str| {
@@ -788,9 +818,25 @@ fn a_topic_count_answers_only_when_the_message_indexes_agree() {
     assert_eq!((count(&bytes, 0), count(&bytes, 1)), ((1, 20), (2, 10)));
     bytes[map + 2..map + 10].copy_from_slice(&10u64.to_le_bytes());
     bytes[map + 12..map + 20].copy_from_slice(&20u64.to_le_bytes());
-    let file = env.put("swapped.mcap", bytes);
+    // Every chunk's records ruined, in a copy of each file: a count that
+    // reads a chunk fails, one from the statistics does not.
+    let ruined = |b: &[u8]| {
+        let mut b = b.to_vec();
+        for (start, end) in &w.chunks {
+            b[start + 60..*end].fill(0xFF);
+        }
+        b
+    };
     let o = env.options(&[("topics", "/imu")]);
     let count = ScanRequest::new(env.schema(&o), Vec::new());
+    let file = env.put("swapped-ruined.mcap", ruined(&bytes));
+    let e = env
+        .scan(&file, &count, &o)
+        .expect_err("the count reads the chunks");
+    assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+    let file = env.put("robot-ruined.mcap", ruined(&w.bytes));
+    assert_eq!(rows(&env.scan(&file, &count, &o).unwrap()), 20);
+    let file = env.put("swapped.mcap", bytes);
     assert_eq!(rows(&env.scan(&file, &count, &o).unwrap()), 20);
     // The channels table gives no count the message indexes contradict.
     assert_eq!(
@@ -804,6 +850,40 @@ fn a_topic_count_answers_only_when_the_message_indexes_agree() {
         channel_counts(&env, &file),
         [(1, Some(20)), (2, Some(10)), (3, Some(10))]
     );
+}
+
+#[test]
+fn chunks_whose_indexes_name_the_wrong_channels_are_refused_when_read() {
+    let env = Env::new();
+    // /gps (2) and /cam (3) swapped in every message index: the first two
+    // chunks list their /gps messages as /cam, the last two their /cam
+    // messages as /gps. Each channel's total still matches the statistics,
+    // so the file is read through its chunk index, and a topic read skips
+    // the chunks its indexes do not name. A chunk that is read must hold
+    // exactly the messages its indexes list, channel by channel: a read of
+    // /cam reads the first two chunks, finds /gps messages, and is refused
+    // rather than returning the wrong chunks' messages (or none).
+    let w = robot(Layout {
+        index_swap: Some((2, 3)),
+        ..Layout::indexed("zstd", 10)
+    });
+    let file = env.put("swapped-indexes.mcap", w.bytes.clone());
+    for topic in ["/cam", "/gps"] {
+        let o = env.options(&[("topics", topic)]);
+        let req = ScanRequest::all(env.schema(&o));
+        assert_eq!(env.units(&file, &req, &o).units.len(), 2, "{topic}");
+        let e = env.read(&file, &o).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::FailedReadFileNoHint,
+            "{topic}: {e}"
+        );
+        let why = env.decode_error(&file, &w.bytes, &o).unwrap();
+        assert!(
+            why.contains("messages differ from its message indexes"),
+            "{topic}: {why}"
+        );
+    }
 }
 
 #[test]
@@ -877,13 +957,13 @@ fn count_one_more(b: &mut [u8], w: &build::Written, channel: u16, log_time: u64)
     b[map + 2..map + 10].copy_from_slice(&(c + 1).to_le_bytes());
 }
 
-/// The robot file with one more message after its chunks, outside any,
-/// that its statistics count; `index_padding` as in [`Layout`].
-fn robot_with_one_outside(index_padding: usize) -> (Vec<u8>, Row) {
+/// The robot file with one more message after its chunks, outside any, at
+/// `time`, that its statistics count; `index_padding` as in [`Layout`].
+fn robot_with_one_outside(index_padding: usize, time: u64) -> (Vec<u8>, Row) {
     let mut extra = robot_messages()[0].clone();
     extra.sequence = 99;
-    extra.log_time = 5000;
-    extra.publish_time = 5000;
+    extra.log_time = time;
+    extra.publish_time = time;
     let w = build::write_with(
         Layout {
             index_padding,
@@ -900,8 +980,8 @@ fn robot_with_one_outside(index_padding: usize) -> (Vec<u8>, Row) {
         "/imu".to_owned(),
         1,
         99,
-        5000,
-        5000,
+        i64::try_from(time).unwrap(),
+        i64::try_from(time).unwrap(),
         Some("Imu".to_owned()),
         extra.data,
     );
@@ -915,9 +995,10 @@ fn a_message_outside_the_indexed_chunks_is_read() {
     // chunks, outside any: the statistics count all 41, the message index
     // records 40. With 8 bytes after the entries of one message index
     // record, its length gives no whole count, so the heads are read, and
-    // they count 40 too.
+    // they count 40 too. Its time is after every chunk's, so the
+    // statistics' time range shows it is outside them as well.
     for padding in [0, 8] {
-        let (b, extra) = robot_with_one_outside(padding);
+        let (b, extra) = robot_with_one_outside(padding, 5000);
         let file = env.put("outside.mcap", b);
         let o = env.options(&[]);
         let all = ScanRequest::all(env.schema(&o));
@@ -925,6 +1006,15 @@ fn a_message_outside_the_indexed_chunks_is_read() {
         rows_want.push(extra.clone());
         let got = env.read(&file, &o).unwrap();
         assert_eq!(message_rows(&got), rows_want, "{padding}");
+        // A read of its time alone finds it: no chunk is skipped by time
+        // for a message outside them all.
+        let late = env.options(&[("startTime", "5000")]);
+        let got = env.read(&file, &late).unwrap();
+        assert_eq!(
+            message_rows(&got),
+            std::slice::from_ref(&extra),
+            "{padding}"
+        );
         // One linear unit, and count(*) counts the message too.
         assert_eq!(env.units(&file, &all, &o).units.len(), 1, "{padding}");
         let count = ScanRequest::new(env.schema(&o), Vec::new());
@@ -948,12 +1038,13 @@ fn a_message_outside_the_indexed_chunks_is_read() {
 fn record_lengths_that_hide_a_message_outside_the_chunks_are_refused_when_read() {
     let env = Env::new();
     // 16 bytes after the entries of one message index record, and one
-    // message outside the chunks: the records' lengths add up to the
-    // statistics' 41, so the counts are taken from the lengths and the
-    // chunks read through the chunk index. The padded record's chunk then
-    // holds one message fewer than its length counts, and the read is
-    // refused rather than missing the message outside the chunks.
-    let (b, _) = robot_with_one_outside(16);
+    // message outside the chunks at a time within theirs: the records'
+    // lengths add up to the statistics' 41 and the chunks span the
+    // statistics' time range, so the counts are taken from the lengths and
+    // the chunks read through the chunk index. The padded record's chunk
+    // then holds one message fewer than its length counts, and the read
+    // is refused rather than missing the message outside the chunks.
+    let (b, _) = robot_with_one_outside(16, 1155);
     let file = env.put("outside-padded.mcap", b.clone());
     let o = env.options(&[]);
     let e = env.read(&file, &o).unwrap_err();

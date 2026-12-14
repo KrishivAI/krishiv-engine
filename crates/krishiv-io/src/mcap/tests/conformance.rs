@@ -270,20 +270,15 @@ pub(super) fn check(env: &Env, name: &str, file: &crate::io::FileRef, e: &Expect
     let c = table("channels");
     assert_eq!(c.num_rows(), e.channels.len(), "{name} channel rows");
     let ids = i32s(&c, "id");
+    // Each column is taken out once, then the rows built from them.
     let got: BTreeMap<i32, (String, String, i32, Map)> = ids
         .iter()
-        .enumerate()
-        .map(|(i, id)| {
-            (
-                *id,
-                (
-                    strs(&c, "topic")[i].clone().unwrap(),
-                    strs(&c, "message_encoding")[i].clone().unwrap(),
-                    i32s(&c, "schema_id")[i],
-                    maps(&c, "metadata")[i].clone(),
-                ),
-            )
-        })
+        .copied()
+        .zip(valid("topic", strs(&c, "topic")))
+        .zip(valid("message_encoding", strs(&c, "message_encoding")))
+        .zip(i32s(&c, "schema_id"))
+        .zip(maps(&c, "metadata"))
+        .map(|((((id, topic), encoding), schema), meta)| (id, (topic, encoding, schema, meta)))
         .collect();
     assert_eq!(got, e.channels, "{name} channels");
     // Each channel's schema by name, NULL for a channel without one.
@@ -302,44 +297,32 @@ pub(super) fn check(env: &Env, name: &str, file: &crate::io::FileRef, e: &Expect
     let s = table("schemas");
     assert_eq!(s.num_rows(), e.schemas.len(), "{name} schema rows");
     let got: BTreeMap<i32, (String, String, Vec<u8>)> = i32s(&s, "id")
-        .iter()
-        .enumerate()
-        .map(|(i, id)| {
-            (
-                *id,
-                (
-                    strs(&s, "name")[i].clone().unwrap(),
-                    strs(&s, "encoding")[i].clone().unwrap(),
-                    bins(&s, "data")[i].clone(),
-                ),
-            )
-        })
+        .into_iter()
+        .zip(valid("name", strs(&s, "name")))
+        .zip(valid("encoding", strs(&s, "encoding")))
+        .zip(bins(&s, "data"))
+        .map(|(((id, name), encoding), data)| (id, (name, encoding, data)))
         .collect();
     assert_eq!(got, e.schemas, "{name} schemas");
 
     let a = table("attachments");
-    let got: Vec<_> = (0..a.num_rows())
-        .map(|i| {
-            (
-                strs(&a, "name")[i].clone().unwrap(),
-                strs(&a, "media_type")[i].clone().unwrap(),
-                i64s(&a, "log_time")[i],
-                i64s(&a, "create_time")[i],
-                bins(&a, "data")[i].clone(),
-            )
-        })
+    let got: Vec<_> = valid("name", strs(&a, "name"))
+        .into_iter()
+        .zip(valid("media_type", strs(&a, "media_type")))
+        .zip(i64s(&a, "log_time"))
+        .zip(i64s(&a, "create_time"))
+        .zip(bins(&a, "data"))
+        .map(|((((name, media), log), create), data)| (name, media, log, create, data))
         .collect();
+    assert_eq!(got.len(), a.num_rows(), "{name} attachment rows");
     assert_eq!(got, e.attachments, "{name} attachments");
 
     let md = table("metadata");
-    let got: Vec<_> = (0..md.num_rows())
-        .map(|i| {
-            (
-                strs(&md, "name")[i].clone().unwrap(),
-                maps(&md, "metadata")[i].clone(),
-            )
-        })
+    let got: Vec<_> = valid("name", strs(&md, "name"))
+        .into_iter()
+        .zip(maps(&md, "metadata"))
         .collect();
+    assert_eq!(got.len(), md.num_rows(), "{name} metadata rows");
     assert_eq!(got, e.metadata, "{name} metadata");
 
     // Each topic alone, through the `topics` option. A topic whose name

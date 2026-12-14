@@ -8,7 +8,7 @@ use krishiv_common::error::{ErrorClass, KrishivError};
 use super::build::{Layout, robot};
 use super::{Env, rows};
 use crate::io::ByteRange;
-use crate::request::ScanRequest;
+use crate::request::{ColumnPath, ScanRequest};
 
 /// The ways a file is read: every table, and `count(*)`.
 fn read_every_way(env: &Env, name: &str, bytes: Vec<u8>) -> Vec<Result<usize, KrishivError>> {
@@ -301,12 +301,25 @@ fn a_large_message_in_a_compressed_chunk_reserves_the_readers_buffer() {
         let req = ScanRequest::all(env.schema(&o));
         let scan =
             |limit: usize| env.scan_in(&file, &req, &o, ByteRange::whole(file.size), Some(limit));
-        // The chunk's first grant (two copies of it and the scratch) is at
-        // most about 32 MiB; the inflated copy and the reader's buffer for
-        // the message, more than 36 MiB.
-        let e = scan(34 << 20).expect_err(codec);
+        // The chunk's first grant (two copies of it, the scratch, and room
+        // for the payload copied out of it) is at most about 44 MiB; the
+        // inflated copy, the reader's buffer for the message and the
+        // payload's room, more than 48 MiB.
+        let e = scan(46 << 20).expect_err(codec);
         assert!(out_of_memory(&e), "{codec}: {e}");
-        assert_eq!(rows(&scan(48 << 20).unwrap()), 1, "{codec}");
+        assert_eq!(rows(&scan(56 << 20).unwrap()), 1, "{codec}");
+        // A read without the payload copies none, and reserves no room.
+        let topic = ScanRequest::new(env.schema(&o), vec![ColumnPath::new("topic")]);
+        let b = env
+            .scan_in(
+                &file,
+                &topic,
+                &o,
+                ByteRange::whole(file.size),
+                Some(46 << 20),
+            )
+            .unwrap();
+        assert_eq!(rows(&b), 1, "{codec}");
     }
 }
 
@@ -444,8 +457,9 @@ fn the_indexed_readers_message_index_is_reserved() {
         if !message_index {
             // Without message indexes the chunk indexes do not show that
             // every message is in a chunk: the file is read linearly, with
-            // no index of its messages.
-            assert_eq!(rows(&scan(3 << 20).unwrap()), 30_000);
+            // no index of its messages (but room for what is copied out of
+            // the chunk, as large as its records).
+            assert_eq!(rows(&scan(4 << 20).unwrap()), 30_000);
             continue;
         }
         // The chunk, its fetch and the rows fit in about 2.1 MiB; with the
@@ -952,9 +966,9 @@ fn a_chunk_index_too_large_for_memory_is_read_linearly() {
         super::build::ROBOT_CHANNELS,
         &msgs,
     );
-    let file = env.put("many-chunks.mcap", w.bytes);
+    let file = env.put("many-chunks.mcap", w.bytes.clone());
     let o = env.options(&[]);
-    let units = |limit: usize| {
+    let meta = |limit: usize| {
         use crate::format::FileFormat;
         use crate::{McapFormat, MetadataNeeds};
         use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
@@ -965,11 +979,21 @@ fn a_chunk_index_too_large_for_memory_is_read_linearly() {
         let io = env.io.clone().with_memory(pool.child("q", None));
         env.rt
             .block_on(McapFormat.read_metadata(&io, &file, MetadataNeeds::default(), &o))
-            .map(|m| m.unit_count())
             .unwrap_or_else(|e| panic!("{limit}: {}", e.into_error("many-chunks.mcap")))
     };
-    assert_eq!(units(8 << 20), None);
-    assert_eq!(units(64 << 20), Some(20_000));
+    let low = meta(8 << 20);
+    assert_eq!(low.unit_count(), None);
+    assert_eq!(meta(64 << 20).unit_count(), Some(20_000));
+    // The metadata kept in 8 MiB reads every message, linearly.
+    let req = ScanRequest::all(env.schema(&o));
+    let got = env.read_through(low, &file, &w.bytes, &req, &o);
+    let mut seqs: Vec<i64> = got
+        .iter()
+        .flat_map(super::conformance::message_rows)
+        .map(|r| r.2)
+        .collect();
+    seqs.sort_unstable();
+    assert_eq!(seqs, (0..20_000).collect::<Vec<i64>>());
 }
 
 #[test]
@@ -1115,4 +1139,122 @@ fn a_data_end_record_longer_than_its_crc_fails_a_linear_read() {
     assert!(says(&env, &b, "a data end record longer than its fields"));
     let e = messages(&env, b, &[]).unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+}
+
+#[test]
+fn a_time_past_2262_is_unsupported_not_corrupt() {
+    let env = Env::new();
+    // MCAP times are unsigned; the reader's columns are signed. A message
+    // and an attachment at 2^63 ns are valid records this preview cannot
+    // return: the read says so, and does not call the file damaged.
+    let late = 1_u64 << 63;
+    let mut msgs = super::build::robot_messages();
+    msgs[39].log_time = late;
+    // The indexed file's summary lists no attachment (its statistics count
+    // none), so only the bare file's attachment is read.
+    let tables: [(Layout, &[&str]); 2] = [
+        (Layout::indexed("zstd", 10), &["messages"]),
+        (Layout::bare("", 10), &["messages", "attachments"]),
+    ];
+    for (layout, tables) in tables {
+        let w = super::build::write_with(
+            layout,
+            super::build::ROBOT_SCHEMAS,
+            super::build::ROBOT_CHANNELS,
+            &msgs,
+            |out| super::build::attachment_record(out, "late.bin", "x", late, b"x"),
+        );
+        let file = env.put("late.mcap", w.bytes);
+        for table in tables {
+            let o = env.options(&[("table", *table)]);
+            let e = env.read(&file, &o).unwrap_err();
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::KrishivUnsupportedFeature,
+                "{layout:?} {table}: {e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_channel_or_schema_defined_twice_must_be_defined_alike() {
+    let env = Env::new();
+    // The data section repeats the robot's /imu channel (id 1) or Imu
+    // schema (id 1) ahead of its chunk: an identical repeat is read, a
+    // repeat that changes any field is refused, whether or not the read
+    // keeps the schema's data.
+    let mut records = Vec::new();
+    for m in &super::build::robot_messages()[..4] {
+        super::build::message_record(&mut records, m);
+    }
+    let file_with = |before: &dyn Fn(&mut Vec<u8>)| {
+        let mut b = Vec::new();
+        before(&mut b);
+        super::build::bare_around_chunk("", &records, (1000, 1030), &b, &[])
+    };
+    let channel =
+        |c: super::build::Chan| move |out: &mut Vec<u8>| super::build::channel_record(out, &c);
+    let schema = |s: super::build::Sch<'static>| {
+        move |out: &mut Vec<u8>| super::build::schema_record(out, &s)
+    };
+    type Record = Box<dyn Fn(&mut Vec<u8>)>;
+    let imu = super::build::ROBOT_CHANNELS[0];
+    let same: Vec<Record> = vec![
+        Box::new(channel(imu)),
+        Box::new(schema(super::build::ROBOT_SCHEMAS[0])),
+    ];
+    let differ: Vec<(&str, Record)> = vec![
+        (
+            "channel 1",
+            Box::new(channel((1, 1, "/other", "json", &[("rate", "100")]))),
+        ),
+        (
+            "channel 1",
+            Box::new(channel((1, 1, "/imu", "cbor", &[("rate", "100")]))),
+        ),
+        (
+            "channel 1",
+            Box::new(channel((1, 2, "/imu", "json", &[("rate", "100")]))),
+        ),
+        (
+            "channel 1",
+            Box::new(channel((1, 1, "/imu", "json", &[("rate", "50")]))),
+        ),
+        (
+            "schema 1",
+            Box::new(schema((1, "Other", "jsonschema", b"{}"))),
+        ),
+        ("schema 1", Box::new(schema((1, "Imu", "protobuf", b"{}")))),
+        (
+            "schema 1",
+            Box::new(schema((1, "Imu", "jsonschema", b"{ }"))),
+        ),
+    ];
+    for (k, before) in same.iter().enumerate() {
+        let file = env.put("same.mcap", file_with(before.as_ref()));
+        for table in ["messages", "schemas"] {
+            let o = env.options(&[("table", table)]);
+            env.read(&file, &o)
+                .unwrap_or_else(|e| panic!("{k} {table}: {e}"));
+        }
+    }
+    for (k, (what, before)) in differ.iter().enumerate() {
+        let bytes = file_with(before.as_ref());
+        let file = env.put("differ.mcap", bytes.clone());
+        for table in ["messages", "schemas"] {
+            let o = env.options(&[("table", table)]);
+            let e = env.read(&file, &o).unwrap_err();
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::FailedReadFileNoHint,
+                "{k} {table}: {e}"
+            );
+            let why = env.decode_error(&file, &bytes, &o).unwrap();
+            assert!(
+                why.contains(&format!("{what} defined twice")),
+                "{k} {table}: {why}"
+            );
+        }
+    }
 }

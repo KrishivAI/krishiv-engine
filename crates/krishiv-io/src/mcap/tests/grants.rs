@@ -311,6 +311,108 @@ fn the_scratch_for_a_chunks_channel_keys_is_reserved_before_the_check() {
     );
 }
 
+#[test]
+fn the_scratch_check_of_a_chunks_channel_waits_for_its_grant() {
+    use crate::format::{FileFormat, Step};
+    use crate::io::ByteRange;
+
+    let env = Env::new();
+    // The chunk's copy of the channel repeats a key (the summary's does
+    // not): the check that finds it takes scratch, so it fails only once
+    // that scratch is granted. A decoder that checked before its grant
+    // would fail while its ask was still withheld.
+    let bad = robot(Layout {
+        chunk_channels: REPEATED_CHANNEL,
+        summary_chunk_channels: Some(UNSORTED_CHANNEL),
+        ..Layout::indexed("zstd", 40)
+    });
+    let file = env.put("repeated-key.mcap", bad.bytes.clone());
+    let o = env.options(&[]);
+    let req = ScanRequest::all(env.schema(&o));
+    // Each step until the read fails: `Some(true)` for an ask to reserve,
+    // `Some(false)` for one for bytes. At the ask numbered `hold`, the
+    // decoder is stepped `times` more without a grant first, and each of
+    // those steps is returned too.
+    let run = |hold: usize, times: usize| {
+        env.rt.block_on(async {
+            let m = env
+                .io
+                .read_metadata(
+                    &crate::McapFormat,
+                    &file,
+                    crate::MetadataNeeds::default(),
+                    &o,
+                )
+                .await
+                .unwrap();
+            let units = crate::McapFormat
+                .plan_units(m.as_ref(), &ByteRange::whole(file.size), &req)
+                .unwrap();
+            let mut d = crate::McapFormat
+                .open(&env.io, m, units, &req, &o)
+                .await
+                .unwrap();
+            let (mut asks, mut held) = (0, Vec::new());
+            loop {
+                match d.step() {
+                    Ok(Step::NeedData(ranges)) if ranges.is_empty() => {
+                        if asks == hold {
+                            for _ in 0..times {
+                                held.push(matches!(
+                                    d.step(),
+                                    Ok(Step::NeedData(r)) if r.is_empty()
+                                ));
+                            }
+                        }
+                        asks += 1;
+                        d.push(Vec::new()).unwrap();
+                    }
+                    Ok(Step::NeedData(ranges)) => {
+                        let data = ranges
+                            .into_iter()
+                            .map(|r| {
+                                let at = |o: u64| usize::try_from(o).unwrap();
+                                let b = bytes::Bytes::copy_from_slice(
+                                    &bad.bytes[at(r.start)..at(r.end)],
+                                );
+                                (r, b)
+                            })
+                            .collect();
+                        d.push(data).unwrap();
+                    }
+                    Ok(Step::Batch(_)) => panic!("a batch from a chunk that repeats a key"),
+                    Ok(Step::Done) => panic!("the read ended without its error"),
+                    Err(e) => return (asks, held, e),
+                }
+            }
+        })
+    };
+    let (asks, _, e) = run(usize::MAX, 0);
+    let sorted = robot(Layout {
+        chunk_channels: SORTED_CHANNEL,
+        ..Layout::indexed("zstd", 40)
+    });
+    let s = env.put("sorted.mcap", sorted.bytes.clone());
+    let (in_order, _) = env.asks(&s, &sorted.bytes, &req, &o, 0);
+    // The same chunk with its keys in order asks once, for the chunk; this
+    // one asks once more, for the scratch, before it fails.
+    assert_eq!(asks, in_order.len() + 1, "{in_order:?}");
+    assert!(
+        matches!(e, crate::error::FormatError::Corrupt(ref m) if m.contains("key")),
+        "{e}"
+    );
+    // The last ask before the error is the scratch's; withheld, the
+    // decoder asks again and does not check.
+    let scratch = asks - 1;
+    let (again, held, e) = run(scratch, 3);
+    assert_eq!(held, [true, true, true]);
+    assert_eq!(again, asks);
+    assert!(
+        matches!(e, crate::error::FormatError::Corrupt(ref m) if m.contains("key")),
+        "{e}"
+    );
+}
+
 /// The footer's offset in `bytes`.
 fn footer(bytes: &[u8]) -> usize {
     bytes.len() - 8 - 29

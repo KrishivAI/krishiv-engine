@@ -19,7 +19,7 @@ use mcap::records::{AttachmentIndex, ChunkIndex, MetadataIndex};
 use mcap::sans_io::{SummaryReadEvent, SummaryReader, SummaryReaderOptions};
 
 use super::check;
-use super::codec::crc32_extend;
+use super::codec::{crc32, crc32_extend};
 use super::decode::{McapDecoder, check_chunk};
 use super::options::{Decode, McapOptions, Table};
 use super::typed::Typed;
@@ -69,6 +69,10 @@ pub(crate) struct ChannelInfo {
 pub(crate) struct Catalog {
     pub channels: BTreeMap<u16, ChannelInfo>,
     pub schemas: BTreeMap<u16, SchemaInfo>,
+    /// The length and CRC-32 of the data of each schema read from the data
+    /// section, so that a repeat of it is checked even when its data is
+    /// not kept.
+    digests: BTreeMap<u16, (usize, u32)>,
 }
 
 impl Catalog {
@@ -102,6 +106,10 @@ impl Catalog {
     /// Adds a schema record read from the data section; its `data` is kept
     /// only when `keep_data` (the schemas table and schema discovery need
     /// it, a messages or channels read does not).
+    ///
+    /// # Errors
+    /// A schema whose id an earlier one with another name, encoding or data
+    /// took (the format allows a repeat only of the same schema).
     pub(crate) fn add_schema(
         &mut self,
         id: u16,
@@ -109,29 +117,66 @@ impl Catalog {
         encoding: &str,
         data: &[u8],
         keep_data: bool,
-    ) {
+    ) -> Result<(), String> {
         if id == 0 {
-            return;
+            return Ok(());
         }
-        self.schemas.entry(id).or_insert_with(|| SchemaInfo {
-            name: name.into(),
-            encoding: encoding.into(),
-            data: if keep_data {
-                Bytes::copy_from_slice(data)
+        let digest = (data.len(), crc32(data));
+        if let Some(s) = self.schemas.get(&id) {
+            let same = *s.name == *name
+                && *s.encoding == *encoding
+                && self.digests.get(&id) == Some(&digest)
+                && (!keep_data || s.data[..] == *data);
+            return if same {
+                Ok(())
             } else {
-                Bytes::new()
+                Err(format!("the schema {id} defined twice, differently"))
+            };
+        }
+        self.digests.insert(id, digest);
+        self.schemas.insert(
+            id,
+            SchemaInfo {
+                name: name.into(),
+                encoding: encoding.into(),
+                data: if keep_data {
+                    Bytes::copy_from_slice(data)
+                } else {
+                    Bytes::new()
+                },
             },
-        });
+        );
+        Ok(())
     }
 
     /// Adds a channel record read from the data section.
-    pub(crate) fn add_channel(&mut self, ch: mcap::records::Channel) {
-        self.channels.entry(ch.id).or_insert_with(|| ChannelInfo {
-            topic: ch.topic.as_str().into(),
-            message_encoding: ch.message_encoding.as_str().into(),
-            schema_id: ch.schema_id,
-            metadata: ch.metadata,
-        });
+    ///
+    /// # Errors
+    /// A channel whose id an earlier one with another topic, encoding,
+    /// schema or metadata took (the format allows a repeat only of the
+    /// same channel).
+    pub(crate) fn add_channel(&mut self, ch: mcap::records::Channel) -> Result<(), String> {
+        if let Some(c) = self.channels.get(&ch.id) {
+            let same = *c.topic == *ch.topic
+                && *c.message_encoding == *ch.message_encoding
+                && c.schema_id == ch.schema_id
+                && c.metadata == ch.metadata;
+            return if same {
+                Ok(())
+            } else {
+                Err(format!("the channel {} defined twice, differently", ch.id))
+            };
+        }
+        self.channels.insert(
+            ch.id,
+            ChannelInfo {
+                topic: ch.topic.as_str().into(),
+                message_encoding: ch.message_encoding.as_str().into(),
+                schema_id: ch.schema_id,
+                metadata: ch.metadata,
+            },
+        );
+        Ok(())
     }
 
     /// The schema of channel `ch`, if it has one.
@@ -143,10 +188,12 @@ impl Catalog {
 
     /// Heap bytes, roughly.
     pub(crate) fn heap_size(&self) -> usize {
-        self.schemas
-            .values()
-            .map(|s| s.name.len() + s.encoding.len() + s.data.len() + 64)
-            .sum::<usize>()
+        self.digests.len() * 48
+            + self
+                .schemas
+                .values()
+                .map(|s| s.name.len() + s.encoding.len() + s.data.len() + 64)
+                .sum::<usize>()
             + self
                 .channels
                 .values()
@@ -280,6 +327,7 @@ impl FileMetadata for McapMetadata {
                 .map(|c| {
                     size_of::<ChunkUnit>()
                         + 256
+                        + stats_heap(&c.stats)
                         + index_heap(&c.index)
                         + c.channel_rows.as_ref().map_or(0, |r| r.len() * 48)
                 })
@@ -659,17 +707,11 @@ fn chunk_unit(index: &ChunkIndex, size: u64, catalog: &Catalog) -> FormatResult<
         c.min = Precision::Exact(ScalarValue::Int32(i32::from(*lo)));
         c.max = Precision::Exact(ScalarValue::Int32(i32::from(*hi)));
         stats.columns.push(c);
-        let topics: Option<Vec<&str>> = ids
-            .iter()
-            .map(|id| catalog.channels.get(id).map(|c| &*c.topic))
-            .collect();
-        if let Some(topics) = topics
-            && let (Some(lo), Some(hi)) = (topics.iter().min(), topics.iter().max())
-        {
+        if let Some((lo, hi)) = topic_bounds(index, catalog) {
             let mut c = ColumnStatistics::new(ColumnPath::new("topic"));
             c.null_count = Precision::Exact(0);
-            c.min = Precision::Exact(ScalarValue::Utf8((*lo).to_owned()));
-            c.max = Precision::Exact(ScalarValue::Utf8((*hi).to_owned()));
+            c.min = Precision::Exact(ScalarValue::Utf8(lo.to_owned()));
+            c.max = Precision::Exact(ScalarValue::Utf8(hi.to_owned()));
             stats.columns.push(c);
         }
     }
@@ -683,10 +725,42 @@ fn chunk_unit(index: &ChunkIndex, size: u64, catalog: &Catalog) -> FormatResult<
     })
 }
 
+/// The least and greatest topic of the channels the message indexes of
+/// `index` name, when the catalog lists them all.
+fn topic_bounds<'a>(index: &ChunkIndex, catalog: &'a Catalog) -> Option<(&'a str, &'a str)> {
+    let mut bounds: Option<(&str, &str)> = None;
+    for id in index.message_index_offsets.keys() {
+        let t = &*catalog.channels.get(id)?.topic;
+        bounds = Some(bounds.map_or((t, t), |(lo, hi)| (lo.min(t), hi.max(t))));
+    }
+    bounds
+}
+
 /// Heap bytes of the unit built from `index`, roughly (as
-/// [`McapMetadata`]'s `heap_size` counts it).
-fn unit_heap(index: &ChunkIndex) -> usize {
-    size_of::<ChunkUnit>() + 256 + index_heap(index) + index.message_index_offsets.len() * 48
+/// [`McapMetadata`]'s `heap_size` counts it): its statistics own copies of
+/// its least and greatest topic.
+fn unit_heap(index: &ChunkIndex, catalog: &Catalog) -> usize {
+    let topics = topic_bounds(index, catalog).map_or(0, |(lo, hi)| lo.len() + hi.len());
+    size_of::<ChunkUnit>()
+        + 256
+        + topics
+        + index_heap(index)
+        + index.message_index_offsets.len() * 48
+}
+
+/// The bytes of the strings a unit's statistics own (its topic bounds).
+fn stats_heap(stats: &FileStatistics) -> usize {
+    let len = |p: &Precision<ScalarValue>| match p {
+        Precision::Exact(ScalarValue::Utf8(s)) | Precision::Inexact(ScalarValue::Utf8(s)) => {
+            s.len()
+        }
+        _ => 0,
+    };
+    stats
+        .columns
+        .iter()
+        .map(|c| len(&c.min) + len(&c.max))
+        .sum()
 }
 
 /// Message index record heads fetched and checked together, at most (a
@@ -702,15 +776,15 @@ const HEADS_PER_BATCH: usize = 8;
 /// records fill the chunk's index region one after another), and a record
 /// of `15 + 16k` bytes (head included) holding only its entries holds `k`:
 /// when every record's length gives a whole count and the counts add up to
-/// the statistics' `message_count` (`expected`), and no chunk's index
-/// region runs into the next chunk, they are taken from the lengths, with
-/// no read. Otherwise a record may be longer than its
+/// the statistics' `message_count` (`expected`), they are taken from the
+/// lengths, with no read. Otherwise a record may be longer than its
 /// entries (a later version of the format may add fields), so the head of
 /// every record is read (opcode, length, channel and the length of its
 /// entry array) and the counts come from the entries the records hold. A
 /// count taken from a length is checked again when its chunk is read: a
 /// chunk whose messages differ from it is refused. `false`, with nothing
-/// set, when the records do not fill each chunk's index region one after another, a head
+/// set, when a chunk's index region runs into the next chunk, the records
+/// do not fill each chunk's index region one after another, a head
 /// disagrees with its chunk index, or the heads do not fit in memory: the
 /// file is then read linearly. The heads are fetched and checked in
 /// batches of about [`HEADS_PER_BATCH`], each reserved and released in
@@ -726,6 +800,10 @@ async fn count_entries(
     chunks: &mut [ChunkUnit],
     expected: u64,
 ) -> FormatResult<bool> {
+    // Message index records lie between chunks, never inside the next.
+    if !regions_apart(chunks) {
+        return Ok(false);
+    }
     let mut counted = Vec::with_capacity(chunks.len());
     // The counts kept until every batch is checked.
     let mut staged = io.reservation();
@@ -740,7 +818,7 @@ async fn count_entries(
         return Ok(false);
     }
     // From the records' lengths alone, when they settle the counts.
-    let mut total = regions_apart(chunks).then_some(0_u64);
+    let mut total = Some(0_u64);
     for c in chunks.iter() {
         if total.is_none() {
             break;
@@ -956,6 +1034,42 @@ fn channel_counts(chunks: &[ChunkUnit], catalog: &Catalog) -> Option<BTreeMap<u1
     Some(counts)
 }
 
+/// Whether the messages each channel has in the chunks, as their message
+/// indexes count them (`indexed`), are those the statistics count, when
+/// the statistics count by channel: chunks are skipped by channel only
+/// when the two agree. Statistics that count no channel leave nothing to
+/// compare.
+fn counts_agree(indexed: Option<&BTreeMap<u16, u64>>, st: &mcap::records::Statistics) -> bool {
+    if st.channel_message_counts.is_empty() {
+        return true;
+    }
+    let Some(indexed) = indexed else {
+        return false;
+    };
+    per_channel_total(st) == Some(st.message_count)
+        && indexed
+            .keys()
+            .chain(st.channel_message_counts.keys())
+            .all(|id| {
+                indexed.get(id).copied().unwrap_or(0)
+                    == st.channel_message_counts.get(id).copied().unwrap_or(0)
+            })
+}
+
+/// Whether the chunks that hold messages span the statistics' message time
+/// range, from its start to its end: a message outside the chunks at
+/// another time would widen the range, and chunks are skipped by time only
+/// when nothing does.
+fn times_covered(chunks: &[ChunkUnit], st: &mcap::records::Statistics) -> bool {
+    let full = chunks.iter().filter(|c| c.rows.is_some_and(|r| r > 0));
+    let lo = full.clone().map(|c| c.index.message_start_time).min();
+    let hi = full.map(|c| c.index.message_end_time).max();
+    match (lo, hi) {
+        (Some(lo), Some(hi)) => lo == st.message_start_time && hi == st.message_end_time,
+        _ => st.message_count == 0,
+    }
+}
+
 /// Heap bytes of a chunk index, roughly.
 fn index_heap(i: &ChunkIndex) -> usize {
     128 + i.compression.len() + i.message_index_offsets.len() * 48
@@ -1008,7 +1122,7 @@ pub(crate) async fn read_meta(
             let mut fits = true;
             for index in &s.chunk_indexes {
                 if let Some(r) = units_mem.as_mut()
-                    && r.try_grow(unit_heap(index)).is_err()
+                    && r.try_grow(unit_heap(index, &catalog)).is_err()
                 {
                     fits = false;
                     break;
@@ -1028,8 +1142,10 @@ pub(crate) async fn read_meta(
                     let rows = chunks
                         .iter()
                         .try_fold(0_u64, |n, c| c.rows.and_then(|r| n.checked_add(r)));
-                    indexed = rows == Some(st.message_count);
                     index_counts = channel_counts(&chunks, &catalog);
+                    indexed = rows == Some(st.message_count)
+                        && counts_agree(index_counts.as_ref(), st)
+                        && times_covered(&chunks, st);
                 }
             }
             if !indexed {
