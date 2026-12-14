@@ -103,7 +103,6 @@ pub struct IcebergSqlCatalog {
     name: String,
     /// The `catalog_name` the rows carry.
     catalog_name: String,
-    version: SchemaVersion,
     conn: Mutex<Connection>,
 }
 
@@ -112,7 +111,6 @@ impl std::fmt::Debug for IcebergSqlCatalog {
         f.debug_struct("IcebergSqlCatalog")
             .field("name", &self.name)
             .field("catalog_name", &self.catalog_name)
-            .field("version", &self.version)
             .finish_non_exhaustive()
     }
 }
@@ -175,14 +173,14 @@ impl IcebergSqlCatalog {
         // The journal mode is left as the file has it: PyIceberg and Java open it with SQLite's default (a rollback
         // journal), and a catalog that only reads must not change the file.
         let started = std::time::Instant::now();
-        let version = loop {
+        loop {
             let left = BUSY_TIMEOUT.saturating_sub(started.elapsed());
             let attempt = conn
                 .busy_timeout(left)
                 .map_err(Failure::from)
                 .and_then(|()| schema::prepare(&mut conn));
             match attempt {
-                Ok(version) => break version,
+                Ok(_) => break,
                 // The first schema transaction of a new file can answer "locked" at once while another connection
                 // makes the same tables; making them is idempotent, so try again within the one budget.
                 Err(Failure::Sql(detail)) if detail.contains("locked") && !left.is_zero() => {
@@ -190,13 +188,12 @@ impl IcebergSqlCatalog {
                 }
                 Err(f) => return Err(fault(&name, "", f)),
             }
-        };
+        }
         conn.busy_timeout(BUSY_TIMEOUT)
             .map_err(|e| fault(&name, "", Failure::from(e)))?;
         Ok(Self {
             name,
             catalog_name,
-            version,
             conn: Mutex::new(conn),
         })
     }
@@ -206,9 +203,13 @@ impl IcebergSqlCatalog {
         &self.catalog_name
     }
 
-    /// The layout of the file's `iceberg_tables`.
-    pub fn schema_version(&self) -> SchemaVersion {
-        self.version
+    /// The layout of the file's `iceberg_tables` now. Another client may add `iceberg_type` to a version 0 file at
+    /// any time, so every operation reads the layout again in its own transaction.
+    ///
+    /// # Errors
+    /// `KRISHIV_CATALOG_FAILURE` when the file cannot be read.
+    pub fn schema_version(&self) -> Result<SchemaVersion, KrishivError> {
+        self.read("", schema::current)
     }
 
     /// The namespaces one level below `parent` (the top level when it is empty), each as its levels, sorted.
@@ -404,7 +405,7 @@ impl IcebergSqlCatalog {
             let mut stmt = c.prepare(&format!(
                 "SELECT table_name FROM iceberg_tables \
                  WHERE catalog_name = ?1 AND table_namespace = ?2{} ORDER BY table_name",
-                self.tables_only()
+                Self::tables_only(c)?
             ))?;
             let names = stmt
                 .query_map(params![self.catalog_name, text], |row| row.get(0))?
@@ -466,7 +467,7 @@ impl IcebergSqlCatalog {
                 }
                 .into());
             }
-            match self.version {
+            match schema::current(c)? {
                 SchemaVersion::V0 => c.execute(
                     "INSERT INTO iceberg_tables (catalog_name, table_namespace, table_name, \
                      metadata_location, previous_metadata_location) VALUES (?1, ?2, ?3, ?4, null)",
@@ -495,7 +496,7 @@ impl IcebergSqlCatalog {
                 &format!(
                     "DELETE FROM iceberg_tables \
                      WHERE catalog_name = ?1 AND table_namespace = ?2 AND table_name = ?3{}",
-                    self.tables_only()
+                    Self::tables_only(c)?
                 ),
                 params![self.catalog_name, text, name],
             )?;
@@ -539,7 +540,7 @@ impl IcebergSqlCatalog {
                 &format!(
                     "UPDATE iceberg_tables SET table_namespace = ?1, table_name = ?2 \
                      WHERE catalog_name = ?3 AND table_namespace = ?4 AND table_name = ?5{}",
-                    self.tables_only()
+                    Self::tables_only(c)?
                 ),
                 params![to_text, to, self.catalog_name, from_text, from],
             )?;
@@ -575,7 +576,7 @@ impl IcebergSqlCatalog {
                     "UPDATE iceberg_tables SET metadata_location = ?1, previous_metadata_location = ?2 \
                      WHERE catalog_name = ?3 AND table_namespace = ?4 AND table_name = ?5 \
                      AND metadata_location = ?2{}",
-                    self.tables_only()
+                    Self::tables_only(c)?
                 ),
                 params![next, expected, self.catalog_name, text, name],
             )?;
@@ -600,12 +601,13 @@ impl IcebergSqlCatalog {
     }
 
     /// ` AND (iceberg_type ...)` keeping table rows of a version 1 file; nothing for version 0, where every row is a
-    /// table (Java's `V1_*_TABLE_SQL`, PyIceberg's `_iceberg_type_filter`).
-    fn tables_only(&self) -> &'static str {
-        match self.version {
+    /// table (Java's `V1_*_TABLE_SQL`, PyIceberg's `_iceberg_type_filter`). The layout is read in the operation's own
+    /// transaction, as another client may add `iceberg_type` while this catalog is open.
+    fn tables_only(c: &Connection) -> Result<&'static str, Failure> {
+        Ok(match schema::current(c)? {
             SchemaVersion::V0 => "",
             SchemaVersion::V1 => " AND (iceberg_type = 'TABLE' OR iceberg_type IS NULL)",
-        }
+        })
     }
 
     fn entry(
@@ -617,7 +619,7 @@ impl IcebergSqlCatalog {
         let sql = format!(
             "SELECT metadata_location, previous_metadata_location FROM iceberg_tables \
              WHERE catalog_name = ?1 AND table_namespace = ?2 AND table_name = ?3{}",
-            self.tables_only()
+            Self::tables_only(c)?
         );
         Ok(
             c.query_row(&sql, params![self.catalog_name, namespace, name], |row| {

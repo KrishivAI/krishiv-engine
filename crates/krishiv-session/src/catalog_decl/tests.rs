@@ -1078,24 +1078,29 @@ fn sql_catalogs_parse_from_every_spelling() {
         let d = parse(&pairs, DeclMode::Server).unwrap();
         assert_eq!(d.catalogs[0].kind, CatalogType::Sqlite, "{pairs:?}");
     }
-    for (uri, want) in [
-        (None, "uri"),
-        (Some("https://example.com/catalog.db"), "uri"),
-    ] {
+    let mut refused: Vec<(Vec<(&str, &str)>, &str)> = Vec::new();
+    for uri in [None, Some("https://example.com/catalog.db")] {
         let mut pairs = vec![("krishiv.catalog.lake.type", "sql")];
         if let Some(u) = uri {
             pairs.push(("krishiv.catalog.lake.uri", u));
         }
-        let e = err(&pairs, DeclMode::Embedded);
-        assert!(e.contains(want), "{pairs:?}: {e}");
+        refused.push((pairs, "krishiv.catalog.lake.uri"));
     }
-    let e = err(
-        &[
+    refused.push((
+        vec![
             ("krishiv.catalog.lake.type", "sql"),
             ("krishiv.catalog.lake.uri", "sqlite:////x.db"),
             ("krishiv.catalog.lake.option.write", "true"),
         ],
-        DeclMode::Embedded,
-    );
-    assert!(e.contains("option.write"), "{e}");
+        "krishiv.catalog.lake.option.write",
+    ));
+    for (pairs, key) in refused {
+        let e = parse(&pairs, DeclMode::Embedded).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_INVALID_CONFIG_VALUE",
+            "{pairs:?}: {e}"
+        );
+        assert!(e.to_string().contains(key), "{pairs:?}: {e}");
+    }
 }

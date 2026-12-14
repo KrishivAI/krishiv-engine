@@ -60,7 +60,7 @@ fn columns(path: &Path, table: &str) -> Vec<(String, String, bool, bool)> {
 fn a_new_file_gets_the_jdbc_catalog_tables() {
     let (_dir, path) = file();
     let c = IcebergSqlCatalog::open("lake", "lake", &path).unwrap();
-    assert_eq!(c.schema_version(), SchemaVersion::V0);
+    assert_eq!(c.schema_version().unwrap(), SchemaVersion::V0);
     let col =
         |n: &str, t: &str, not_null: bool, pk: bool| (n.to_owned(), t.to_owned(), not_null, pk);
     assert_eq!(
@@ -126,7 +126,7 @@ fn a_file_made_by_pyiceberg_is_read_and_never_altered() {
     pyiceberg_file(&path);
     let before = ddl(&path);
     let c = IcebergSqlCatalog::open("lake", "lake", &path).unwrap();
-    assert_eq!(c.schema_version(), SchemaVersion::V1);
+    assert_eq!(c.schema_version().unwrap(), SchemaVersion::V1);
     assert_eq!(c.list_namespaces(&[]).unwrap(), vec![ns(&["sales"])]);
     assert_eq!(
         c.list_namespaces(&ns(&["sales"])).unwrap(),
@@ -624,6 +624,52 @@ fn catalogs_sharing_a_file_keep_to_their_own_rows() {
 }
 
 #[test]
+fn a_view_column_added_while_open_is_honoured() {
+    // Another client may upgrade a version 0 file to version 1 and add a view while this catalog is open.
+    let (_dir, path) = file();
+    let c = IcebergSqlCatalog::open("lake", "lake", &path).unwrap();
+    c.create_namespace(&ns(&["db"]), &BTreeMap::new()).unwrap();
+    c.register_table(&ns(&["db"]), "t", "/w/t/metadata/1.json")
+        .unwrap();
+    assert_eq!(c.schema_version().unwrap(), SchemaVersion::V0);
+    let other = Connection::open(&path).unwrap();
+    other
+        .execute_batch(
+            "ALTER TABLE iceberg_tables ADD COLUMN iceberg_type VARCHAR(5); \
+             INSERT INTO iceberg_tables VALUES ('lake', 'db', 'v', '/w/v/metadata/1.json', null, 'VIEW');",
+        )
+        .unwrap();
+    assert_eq!(c.schema_version().unwrap(), SchemaVersion::V1);
+    assert_eq!(c.list_tables(&ns(&["db"])).unwrap(), vec!["t".to_owned()]);
+    assert_eq!(
+        class(&c.load_table(&ns(&["db"]), "v").unwrap_err()),
+        "TABLE_OR_VIEW_NOT_FOUND"
+    );
+    assert_eq!(
+        class(&c.drop_table(&ns(&["db"]), "v").unwrap_err()),
+        "TABLE_OR_VIEW_NOT_FOUND"
+    );
+    let rows: i64 = other
+        .query_row(
+            "SELECT count(*) FROM iceberg_tables WHERE table_name = 'v'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 1);
+    c.register_table(&ns(&["db"]), "u", "/w/u/metadata/1.json")
+        .unwrap();
+    let kind: String = other
+        .query_row(
+            "SELECT iceberg_type FROM iceberg_tables WHERE table_name = 'u'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kind, "TABLE");
+}
+
+#[test]
 fn sqlite_uris_are_read_as_sqlalchemy_reads_them() {
     assert_eq!(
         sqlite_path("sqlite:///catalog.db").unwrap(),
@@ -641,6 +687,8 @@ fn sqlite_uris_are_read_as_sqlalchemy_reads_them() {
         "jdbc:sqlite:",
         "jdbc:sqlite::memory:",
         "jdbc:sqlite:file:/x.db",
+        "sqlite:///file::memory:",
+        "sqlite:///file:x.db",
         "jdbc:sqlite:/x.db?journal_mode=WAL",
         "sqlite://",
         "sqlite:///",

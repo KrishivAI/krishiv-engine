@@ -11,7 +11,7 @@ use std::path::PathBuf;
 ///
 /// # Errors
 /// The reason, as a sentence fragment, when `uri` is not a SQLite URI naming one file: another scheme or driver, a
-/// database in memory (`sqlite://`, `sqlite:///:memory:`), or query parameters, a fragment or percent escapes, which
+/// database in memory (`sqlite://`, `sqlite:///:memory:`), a path SQLite would read as its own `file:` URI, or query parameters, a fragment or percent escapes, which
 /// SQLAlchemy and this catalog might read differently.
 pub fn sqlite_path(uri: &str) -> Result<PathBuf, &'static str> {
     if let Some(rest) = uri.strip_prefix("jdbc:sqlite:") {
@@ -31,6 +31,12 @@ pub fn sqlite_path(uri: &str) -> Result<PathBuf, &'static str> {
     if rest.is_empty() || rest == ":memory:" {
         return Err(
             "an in-memory SQLite database is not shared; give a file as sqlite:///path/to/catalog.db",
+        );
+    }
+    if rest.starts_with("file:") {
+        // SQLite would read `file:...` as its own URI (an in-memory database for `file::memory:`), not as a file name.
+        return Err(
+            "the path is a SQLite file: URI, which this catalog does not read; write sqlite:///path/to/catalog.db",
         );
     }
     if rest.contains(['?', '#', '%']) {

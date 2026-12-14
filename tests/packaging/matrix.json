@@ -180,12 +180,12 @@
         {
           "artifact": "crate",
           "available": false,
-          "reason": "the facade does not build SQLite; depend on `krishiv-catalogs` with feature `sqlite` and register `IcebergSqlFactory`"
+          "reason": "the facade does not build SQLite; depend on `krishiv-catalogs` with features `sqlite` and `session` and register `IcebergSqlFactory`"
         },
         {
           "artifact": "crate-full",
           "available": false,
-          "reason": "the facade does not build SQLite; depend on `krishiv-catalogs` with feature `sqlite` and register `IcebergSqlFactory`"
+          "reason": "the facade does not build SQLite; depend on `krishiv-catalogs` with features `sqlite` and `session` and register `IcebergSqlFactory`"
         },
         {
           "artifact": "npm",

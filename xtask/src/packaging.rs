@@ -212,11 +212,11 @@ const ROWS: &[Row] = &[
             ),
             (
                 "crate",
-                "the facade does not build SQLite; depend on `krishiv-catalogs` with feature `sqlite` and register `IcebergSqlFactory`",
+                "the facade does not build SQLite; depend on `krishiv-catalogs` with features `sqlite` and `session` and register `IcebergSqlFactory`",
             ),
             (
                 "crate-full",
-                "the facade does not build SQLite; depend on `krishiv-catalogs` with feature `sqlite` and register `IcebergSqlFactory`",
+                "the facade does not build SQLite; depend on `krishiv-catalogs` with features `sqlite` and `session` and register `IcebergSqlFactory`",
             ),
             ("npm", "the addon has no catalog support yet"),
         ],

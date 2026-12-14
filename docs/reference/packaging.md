@@ -44,7 +44,7 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 ### Iceberg tables through declared `sql` catalogs (a SQLite file shared with PyIceberg)
 
 - `cargo install krishiv-cli`: the CLI's default features have no `catalog-sql`; `cargo install krishiv-cli --features catalog-sql`.
-- `krishiv` crate (default features), `krishiv` crate (`full`): the facade does not build SQLite; depend on `krishiv-catalogs` with feature `sqlite` and register `IcebergSqlFactory`.
+- `krishiv` crate (default features), `krishiv` crate (`full`): the facade does not build SQLite; depend on `krishiv-catalogs` with features `sqlite` and `session` and register `IcebergSqlFactory`.
 - npm addon (`npm install krishiv`): the addon has no catalog support yet.
 
 ### Unity Catalog

@@ -96,6 +96,20 @@ pub(super) fn prepare(conn: &mut Connection) -> Result<SchemaVersion, Failure> {
     })
 }
 
+/// The layout `iceberg_tables` has now.
+pub(super) fn current(conn: &Connection) -> Result<SchemaVersion, Failure> {
+    Ok(
+        if columns(conn, "iceberg_tables")?
+            .iter()
+            .any(|c| c == RECORD_TYPE)
+        {
+            SchemaVersion::V1
+        } else {
+            SchemaVersion::V0
+        },
+    )
+}
+
 /// The column names of `table`, lower case, or none when there is no such table.
 fn columns(conn: &Connection, table: &str) -> Result<Vec<String>, Failure> {
     let mut stmt = conn.prepare("SELECT name FROM pragma_table_info(?1)")?;

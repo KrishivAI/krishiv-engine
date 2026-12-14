@@ -131,14 +131,21 @@ def test_a_krishiv_time_travels_to_pyiceberg_s_first_snapshot(
     first = table.history()[0].snapshot_id
     expected = _rows(table.scan(snapshot_id=first).to_arrow())
     assert len(expected) == 2
-    got = session_on.sql(f"SELECT id, name, category FROM lake.db.events VERSION AS OF {first}").collect()
+    try:
+        got = session_on.sql(f"SELECT id, name, category FROM lake.db.events VERSION AS OF {first}").collect()
+    except PySparkException as e:
+        # The expected failure is this one refusal only; any other error class fails the test.
+        if e.getCondition() != "UNSUPPORTED_FEATURE.TIME_TRAVEL":
+            pytest.fail(f"expected UNSUPPORTED_FEATURE.TIME_TRAVEL, got {e.getCondition()}: {e}")
+        raise
     assert sorted(tuple(r) for r in got) == expected
 
 
 @pytest.mark.skip(
     reason=(
         "Krishiv does not write through declared catalogs from SQL or writeTo yet: waits for #1267 (INSERT INTO and "
-        "writeTo into declared catalog tables) and for commits through the SQL catalog (PR #1320, question 2)"
+        "writeTo into declared catalog tables) and for the follow-up PR after it that commits through the SQL catalog "
+        "(PR #1320, question 2)"
     )
 )
 def test_b_pyiceberg_reads_a_partitioned_table_krishiv_wrote(
