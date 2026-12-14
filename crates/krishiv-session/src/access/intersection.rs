@@ -5,8 +5,8 @@
 //! is allowed only when each of them allows; a securable no member decides is refused. A denial
 //! or an error from any member ends the check (fail closed), so adding a provider only ever
 //! narrows access. `AllowWith` from several members is combined so that it narrows too (E14): the
-//! row filters are ANDed, and two different masks of one column are a refusal (no member's mask
-//! may be dropped, and none is stronger than another by inspection).
+//! row filters are combined with AND, and two different masks of one column are a refusal (no
+//! member's mask may be dropped, and none is stronger than another by inspection).
 //!
 //! Reads per column: the list [decides columns](AccessPolicy::column_level) when any member does.
 //! A member that decides whole tables only is then asked as it would be alone: a column read is
@@ -446,8 +446,8 @@ impl AccessPolicy for SystemOnlyPolicy {
     }
 }
 
-/// `seen` narrowed by `next`: filters ANDed (in member order), masks merged; `None` when one
-/// column gets two different masks.
+/// `seen` narrowed by `next`: filters combined with AND (in member order), masks merged; `None`
+/// when one column gets two different masks.
 fn combined(seen: Option<RowColumnPolicy>, next: RowColumnPolicy) -> Option<RowColumnPolicy> {
     let Some(mut seen) = seen else {
         return Some(next);
