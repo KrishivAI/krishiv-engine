@@ -11,8 +11,7 @@ use futures::future::BoxFuture;
 use krishiv_common::config::Config;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::{
-    CancellationToken, ExecConfig, Executor, ExecutorConfig, QueryContext, QueryId, TokioExecutor,
-    WorkloadClass,
+    ExecConfig, Executor, ExecutorConfig, QueryContext, QueryId, TokioExecutor, WorkloadClass,
 };
 use krishiv_memory::{
     ConsumerHandle, MemoryConfig, MemoryPool, SpillConfig, SpillManager, TreePool,
@@ -20,7 +19,10 @@ use krishiv_memory::{
 use object_store::path::Path;
 use tokio::sync::mpsc;
 
-use super::compare::{Sorter, delete_set_sorted, emit_rows, merge, path_batch};
+use super::compare::{
+    ActionRow, Sorter, Stop, action_batch, delete_set_sorted, emit_rows, merge, newest_rows,
+    path_batch,
+};
 use super::tests::{META, add, remove, shuffled};
 use super::valid::valid_set_within;
 use super::{
@@ -45,6 +47,11 @@ struct Env {
 
 impl Env {
     fn new(limit: Option<usize>, tmp: &std::path::Path) -> Self {
+        Self::with_spill(limit, tmp, None)
+    }
+
+    /// [`Self::new`] with at most `max_bytes` of spill files.
+    fn with_spill(limit: Option<usize>, tmp: &std::path::Path, max_bytes: Option<u64>) -> Self {
         let root = TreePool::new(&MemoryConfig {
             limit,
             quantum: 4 << 10,
@@ -57,9 +64,11 @@ impl Env {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(tmp, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
+        let defaults = SpillConfig::default();
         let spill = SpillManager::open(&SpillConfig {
             dir: tmp.to_path_buf(),
-            ..SpillConfig::default()
+            max_bytes: max_bytes.unwrap_or(defaults.max_bytes),
+            ..defaults
         })
         .unwrap();
         let query = QueryContext::new(
@@ -96,26 +105,40 @@ fn current_thread() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-fn file(path: &str, modified_ms: i64, size: u64) -> ListedEntry {
+/// A path as a listing or the log gives it: kept as it is, never encoded (`Path::from` would).
+fn path(text: &str) -> Path {
+    Path::parse(text).unwrap()
+}
+
+fn file(name: &str, modified_ms: i64, size: u64) -> ListedEntry {
     ListedEntry {
-        path: Path::from(path),
+        path: path(name),
         is_dir: false,
         modified_ms,
         size,
     }
 }
 
-fn dir(path: &str) -> ListedEntry {
+fn dir(name: &str) -> ListedEntry {
     ListedEntry {
-        path: Path::from(path),
+        path: path(name),
         is_dir: true,
         modified_ms: 0,
         size: 0,
     }
 }
 
+/// Partition names `Path::from` would change: Hive-escaped values and characters stores encode.
+const ODD: [&str; 5] = [
+    "p=a%3Ab",
+    "p=~x#1",
+    "p=[1]{2}*",
+    "p=a b",
+    "p=\u{e9}\u{4e16}",
+];
+
 /// A synthetic table of `n` files over 50 partitions (one named so `-` sorts between a
-/// directory and its children), old and new files, empty directories, nested empty
+/// directory and its children) and the [`ODD`] ones, old and new files, empty directories, nested empty
 /// directories, a file listed twice and hidden entries; every fourth file valid. Returns the
 /// listing and the valid files.
 fn synthetic(n: usize) -> (Vec<ListedEntry>, Vec<String>) {
@@ -125,9 +148,12 @@ fn synthetic(n: usize) -> (Vec<ListedEntry>, Vec<String>) {
         listing.push(dir(&format!("p={p}")));
     }
     listing.push(dir("p=1-x"));
+    listing.extend(ODD.iter().map(|p| dir(p)));
     for i in 0..n {
         let part = if i % 97 == 0 {
             "p=1-x".to_owned()
+        } else if i % 89 < ODD.len() {
+            ODD[i % 89].to_owned()
         } else {
             format!("p={}", i % 50)
         };
@@ -144,34 +170,51 @@ fn synthetic(n: usize) -> (Vec<ListedEntry>, Vec<String>) {
         listing.push(dir(&format!("nest{k}/inner")));
     }
     // A key twice: the newer entry wins in both modes.
-    listing.push(file("p=2/f2.parquet", CUT + 5, 7));
+    assert!(listed(&listing, "p=7/f7.parquet", CUT - 1));
+    listing.push(file("p=7/f7.parquet", CUT + 5, 7));
     listing.push(file("_tmp/x.parquet", 0, 1));
     listing.push(dir("_tmp"));
     (listing, valid)
 }
 
+/// Whether `listing` holds `name` with the time `modified_ms`.
+fn listed(listing: &[ListedEntry], name: &str, modified_ms: i64) -> bool {
+    listing
+        .iter()
+        .any(|e| e.path.as_ref() == name && e.modified_ms == modified_ms)
+}
+
 fn hash_valid(valid: &[String]) -> ValidSet {
     let mut set = ValidSet::default();
     for v in valid {
-        set.insert_file(Path::from(v.as_str()));
+        set.insert_file(path(v));
     }
     set
 }
 
-/// The valid side as the replay feeds it: every path with its parents, repeats included, shuffled.
+/// The valid side as the replay feeds it: one action a file, its path and parents (repeats
+/// included), and an older action of the same key whose path must not count; shuffled.
 fn feed(
     valid: Vec<String>,
-) -> impl FnOnce(ValidTx, Arc<CancellationToken>) -> BoxFuture<'static, Result<(), KrishivError>> {
-    move |tx, _abort| {
+) -> impl FnOnce(ValidTx, Arc<Stop>) -> BoxFuture<'static, Result<(), KrishivError>> {
+    move |tx, _stop| {
         Box::pin(async move {
             let mut rows = Vec::new();
-            for v in &valid {
-                let path = Path::from(v.as_str());
-                rows.extend(parents(&path).map(|p| p.as_ref().to_owned()));
-                rows.push(v.clone());
+            for (seq, v) in (0i64..).zip(&valid) {
+                let path = path(v);
+                let row = |seq: i64, path: String| ActionRow {
+                    key: v.clone(),
+                    seq,
+                    path: Some(path),
+                };
+                rows.extend(parents(&path).map(|p| row(seq, p.into())));
+                rows.push(row(seq, v.clone()));
+                rows.push(row(seq + 1_000_000, "p=1/f1.parquet".to_owned()));
             }
             for chunk in shuffled(rows, 7).chunks(333) {
-                tx.send(Ok(path_batch(chunk.to_vec())?)).await.unwrap();
+                if tx.send(Ok(action_batch(chunk)?)).await.is_err() {
+                    break;
+                }
             }
             Ok(())
         })
@@ -199,8 +242,18 @@ fn spill_mode_matches_hash_mode_in_any_listing_order() {
     let expected = delete_set(listing.clone(), &hidden, CUT, &hash_valid(&valid));
     assert!(expected.entries.iter().any(|d| d.is_dir));
     assert!(expected.entries.iter().any(|d| !d.is_dir));
+    let kept = |name: &str| expected.entries.iter().all(|d| d.path.as_ref() != name);
+    assert!(kept("p=7/f7.parquet") && kept("p=6/f6.parquet"));
+    for odd in ODD {
+        let below = format!("{odd}/");
+        let doomed = |d: &super::Doomed| d.path.as_ref().starts_with(&below);
+        assert!(expected.entries.iter().any(doomed), "{odd}");
+        assert!(valid.iter().any(|v| v.starts_with(&below)), "{odd}");
+    }
     let mut twice = listing.clone();
-    twice.push(file("p=3/f3.parquet", CUT - 1, 13));
+    // The older entry comes last here, and must not win for it.
+    assert!(listed(&twice, "p=6/f6.parquet", CUT + 1));
+    twice.push(file("p=6/f6.parquet", CUT - 1, 13));
     let orders: Vec<Vec<ListedEntry>> = [
         listing.clone(),
         listing.iter().rev().cloned().collect(),
@@ -276,13 +329,13 @@ fn an_unsorted_stream_stops_the_comparison() {
             .unwrap()
     };
     let (tx, _rx) = mpsc::channel(16);
-    let abort = Arc::new(CancellationToken::new());
+    let stop = Stop::new();
     let err = rt
         .block_on(emit_rows(
             batches(vec![listing(&["a", "c"]), listing(&["b"])]),
             CUT,
             tx,
-            &abort,
+            &stop,
         ))
         .unwrap_err();
     assert_eq!(err.error_class(), ErrorClass::InternalError);
@@ -451,7 +504,7 @@ fn a_failing_valid_feed_stops_every_part() {
     let env = Env::new(None, tmp.path());
     let hidden = HiddenNames::new(&["p".to_owned()], false);
     let failing = |_tx: mpsc::Sender<Result<RecordBatch, KrishivError>>,
-                   _abort: Arc<CancellationToken>|
+                   _stop: Arc<Stop>|
      -> BoxFuture<'static, Result<(), KrishivError>> {
         Box::pin(async {
             Err(krishiv_common::error::InternalError {
@@ -470,5 +523,94 @@ fn a_failing_valid_feed_stops_every_part() {
         ))
         .unwrap_err();
     assert!(err.to_string().contains("feed failed"), "{err}");
+    assert_eq!(env.pool.reserved(), 0);
+}
+
+#[test]
+fn only_the_newest_action_of_a_key_keeps_its_paths() {
+    let row = |key: &str, seq, path: Option<&str>| ActionRow {
+        key: key.to_owned(),
+        seq,
+        path: path.map(str::to_owned),
+    };
+    let run = |rows: &[ActionRow]| {
+        let (tx, mut rx) = mpsc::channel(16);
+        let stop = Stop::new();
+        current_thread().block_on(async {
+            newest_rows(batches(vec![action_batch(rows)?]), tx, &stop).await?;
+            let mut out = Vec::new();
+            while let Some(batch) = rx.recv().await {
+                let batch = batch?;
+                let paths = arrow_array::cast::AsArray::as_string::<i32>(batch.column(0));
+                out.extend(paths.iter().flatten().map(str::to_owned));
+            }
+            Ok::<_, KrishivError>(out)
+        })
+    };
+    let kept = run(&[
+        // An add with a parent row; an older add of the same key.
+        row("a", 3, Some("p=1")),
+        row("a", 3, Some("p=1/a")),
+        row("a", 9, Some("old/a")),
+        // An expired tombstone over an older add: nothing is kept.
+        row("b", 1, None),
+        row("b", 2, Some("p=1/b")),
+        row("c", 4, Some("p=2/c")),
+    ])
+    .unwrap();
+    assert_eq!(kept, ["p=1", "p=1/a", "p=2/c"]);
+    for unsorted in [
+        [row("b", 1, None), row("a", 2, None)],
+        [row("a", 2, None), row("a", 1, None)],
+    ] {
+        let err = run(&unsorted).unwrap_err();
+        assert_eq!(err.error_class(), ErrorClass::InternalError);
+    }
+}
+
+/// A sort that fails while the log is fed to it: the statement gets the sort's error, not the
+/// feed's "nobody reads this any more".
+#[test]
+fn a_failing_spill_is_the_error_reported() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = Env::with_spill(Some(2 << 20), tmp.path(), Some(1 << 10));
+    let request = VacuumRequest {
+        dry_run: true,
+        sorter: Some(env.sorter.clone()),
+        ..VacuumRequest::default()
+    };
+    let f = big_table();
+    let table = f
+        .block_on(DeltaTable::open(f.engine.clone(), None, &Config::new()))
+        .unwrap();
+    let err = f.block_on(vacuum(&table, &request)).unwrap_err();
+    assert_ne!(err.error_class(), ErrorClass::InternalError, "{err}");
+    assert!(err.to_string().contains("spill"), "{err}");
+    assert_eq!(env.pool.reserved(), 0);
+}
+
+/// The listing is charged to the query: a pool that cannot hold it fails the statement with the
+/// memory error, before anything is deleted.
+#[test]
+fn a_listing_the_pool_cannot_hold_is_its_memory_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = Env::new(Some(4 << 10), tmp.path());
+    let f = Fixture::new();
+    f.write("_delta_log/00000000000000000000.json", META);
+    for i in 0..200 {
+        f.write(&format!("old-{i:04}.parquet"), "x");
+    }
+    let table = f
+        .block_on(DeltaTable::open(f.engine.clone(), None, &Config::new()))
+        .unwrap();
+    let request = VacuumRequest {
+        now_ms: Some(i64::MAX / 2),
+        sorter: Some(env.sorter.clone()),
+        ..VacuumRequest::default()
+    };
+    let err = f.block_on(vacuum(&table, &request)).unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::UnableToAcquireMemory);
+    assert!(f.dir.join("old-0000.parquet").exists());
+    assert!(!f.dir.join("_delta_log/00000000000000000001.json").exists());
     assert_eq!(env.pool.reserved(), 0);
 }

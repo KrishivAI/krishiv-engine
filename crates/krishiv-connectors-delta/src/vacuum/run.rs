@@ -3,24 +3,39 @@
 //! check on the opened snapshot, one clock reading for both cuts, the retention check, the valid
 //! set, a listing of the root, the delete set, then either the DRY RUN rows or `VACUUM START`,
 //! the deletes, `VACUUM END` and `_last_vacuum_info`.
+//!
+//! Each of the two commits starts from the table's latest snapshot, as delta-spark's two
+//! transactions do: a metadata change committed while the run lists or deletes is not a conflict.
+//! What follows the deletes runs apart from the statement's cancellation, within a time bound, so a
+//! `VACUUM START` is not left without its `VACUUM END`.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use delta_kernel::Snapshot;
 use krishiv_common::error::{
-    InternalError, KrishivError, KrishivUnsupportedFeature, OperationCanceled,
+    InternalError, KrishivError, KrishivObjectStoreRequestFailed, KrishivUnsupportedFeature,
+    OperationCanceled,
 };
+use krishiv_exec::CancellationToken;
 use object_store::path::Path;
 
 use super::compare::{Sorter, delete_set_sorted};
-use super::retention::{self, DEFAULT_RETENTION_MS, RetentionConf};
-use super::valid::{valid_paths_to, valid_set_within};
-use super::{DeleteSet, HiddenNames, ListedEntry, StartInfo, delete_set, valid_set};
-use crate::commit::{RetryLimits, commit};
+use super::retention::{self, RETENTION_PROPERTY, RetentionConf};
+use super::valid::{valid_rows_to, valid_set_within};
+use super::{DeleteSet, Doomed, HiddenNames, ListedEntry, StartInfo, delete_set, valid_set};
+use crate::commit::{RetryLimits, commit, latest_snapshot};
 use crate::engine::DeltaEngine;
 use crate::features::{WriteProtocol, check_write};
 use crate::table::{DeltaTable, hadoop_path};
+use crate::write::sink::CancelOnDrop;
+
+/// The time `VACUUM END` `FAILED` may take: the statement already has its error, and may have been
+/// cancelled.
+const FAILED_END_BUDGET: Duration = Duration::from_secs(30);
+/// The time `VACUUM END` `COMPLETED`, and then `_last_vacuum_info`, may each take.
+const END_BUDGET: Duration = Duration::from_secs(300);
 
 /// What a `VACUUM` statement asks for, with the session's settings.
 #[derive(Debug, Clone, Default)]
@@ -44,6 +59,24 @@ pub struct VacuumRequest {
     /// query's pool, and over it both sides are compared in the spill mode. `None`: the hash mode,
     /// uncharged (tests and callers without a query).
     pub sorter: Option<Sorter>,
+    /// Runs before each removal; its error stops the run as a removal's would.
+    #[cfg(test)]
+    pub(crate) before_delete: Option<BeforeDelete>,
+}
+
+/// A test's step before each removal.
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct BeforeDelete(pub(crate) Arc<RemovalStep>);
+
+#[cfg(test)]
+type RemovalStep = dyn Fn(&super::Doomed) -> Result<(), KrishivError> + Send + Sync;
+
+#[cfg(test)]
+impl std::fmt::Debug for BeforeDelete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BeforeDelete")
+    }
 }
 
 /// What a run gives back.
@@ -69,9 +102,11 @@ pub enum VacuumOutcome {
 ///
 /// # Errors
 /// The writer allow-list's refusals; `KRISHIV_UNSUPPORTED_FEATURE` on a read-only store;
-/// `DELTA_VACUUM_RETENTION_PERIOD_NEGATIVE` / `_TOO_SHORT`; the valid set's and the listing's
-/// failures; a commit's failure; the first failed removal (after `VACUUM END FAILED` when the run
-/// logs); `OPERATION_CANCELED`.
+/// `DELTA_VACUUM_RETENTION_PERIOD_NEGATIVE` / `_TOO_SHORT`; a retention property that does not parse
+/// ([`retention::table_ms`]); the valid set's and the listing's failures, the query's memory error
+/// when its pool cannot hold the listing; a commit's failure; what stopped the deletes (after
+/// `VACUUM END` `FAILED` when the run logs), `OPERATION_CANCELED` included. A single path that
+/// cannot be removed is logged and not counted.
 pub async fn vacuum(
     table: &DeltaTable,
     request: &VacuumRequest,
@@ -90,9 +125,14 @@ pub async fn vacuum(
     let now_ms = request.now_ms.unwrap_or_else(now_ms);
 
     let props = snapshot.table_properties();
-    let table_ms = props
-        .deleted_file_retention_duration
-        .map_or(DEFAULT_RETENTION_MS, millis);
+    let table_ms = retention::table_ms(
+        snapshot
+            .table_configuration()
+            .metadata()
+            .configuration()
+            .get(RETENTION_PROPERTY)
+            .map(String::as_str),
+    )?;
     let specified = retention::specified_ms(request.retain_hours, request.retention);
     retention::check(specified, table_ms, request.retention)?;
     let cut = retention::cut_ms(now_ms, specified, table_ms);
@@ -102,7 +142,7 @@ pub async fn vacuum(
         .is_some_and(|f| f.split(',').any(|x| x.trim() == "iceberg"));
     let hidden = HiddenNames::new(&table.partition_columns(), iceberg);
 
-    let listing = Listing::of(engine, !request.lite).await?;
+    let mut listing = Listing::of(engine, !request.lite).await?;
     let sorter = request.sorter.as_ref();
     let (set, recorded) = if request.lite {
         let last = super::read_last_info(engine).await?;
@@ -131,7 +171,7 @@ pub async fn vacuum(
             cut,
             &name,
             sorter,
-            listing.entries(),
+            listing.take_entries(),
             &hidden,
         )
         .await?;
@@ -160,32 +200,59 @@ pub async fn vacuum(
         };
         commit(
             engine,
-            Arc::clone(&snapshot),
+            latest_snapshot(engine, &name).await?,
             super::start(&name, &run_id, &info),
             RetryLimits::default(),
         )
         .await?;
     }
 
+    #[cfg(test)]
+    let before = request.before_delete.clone();
+    let before_delete = move |doomed: &Doomed| -> Result<(), KrishivError> {
+        #[cfg(test)]
+        if let Some(step) = &before {
+            (step.0)(doomed)?;
+        }
+        let _ = doomed;
+        Ok(())
+    };
     let deleted = listing
-        .delete(engine, &set, request.delete_concurrency)
+        .delete(engine, &set, request.delete_concurrency, before_delete)
         .await;
     if logs {
         let done = deleted.as_ref().ok().map(|n| (*n, set.directories));
-        let ended = commit(
-            engine,
-            Arc::clone(&snapshot),
-            super::end(&name, &run_id, done),
-            RetryLimits::default(),
-        )
+        let budget = if done.is_some() {
+            END_BUDGET
+        } else {
+            FAILED_END_BUDGET
+        };
+        let staged = super::end(&name, &run_id, done);
+        let table = name.clone();
+        let ended = detached(engine, "VACUUM END", budget, move |engine| async move {
+            let latest = latest_snapshot(&engine, &table).await?;
+            commit(&engine, latest, staged, RetryLimits::default())
+                .await
+                .map(drop)
+        })
         .await;
-        // A failed delete is the error reported; END's own failure only when the deletes ran.
-        if deleted.is_ok() {
-            ended?;
+        // What stopped the deletes is the error reported; END's own only when they ended.
+        match ended {
+            Err(e) if deleted.is_ok() => return Err(e),
+            Err(e) => {
+                tracing::warn!(error = %e, table = name, "could not commit VACUUM END FAILED");
+            }
+            Ok(()) => {}
         }
     }
     let deleted = deleted?;
-    super::write_last_info(engine, recorded).await?;
+    detached(
+        engine,
+        "_last_vacuum_info",
+        END_BUDGET,
+        move |engine| async move { super::write_last_info(&engine, recorded).await },
+    )
+    .await?;
     Ok(VacuumOutcome::Done {
         path: base,
         files_to_delete: set.entries.len() as u64,
@@ -194,9 +261,49 @@ pub async fn vacuum(
     })
 }
 
+/// Runs `work` on an engine of its own, which the statement's cancellation does not reach, on a task
+/// that goes on when the statement's future is dropped, for at most `budget`.
+///
+/// # Errors
+/// `work`'s; `KRISHIV_OBJECT_STORE_REQUEST_FAILED` naming the table root and `what` past `budget`.
+async fn detached<F, Fut>(
+    engine: &DeltaEngine,
+    what: &'static str,
+    budget: Duration,
+    work: F,
+) -> Result<(), KrishivError>
+where
+    F: FnOnce(DeltaEngine) -> Fut,
+    Fut: Future<Output = Result<(), KrishivError>> + Send + 'static,
+{
+    let token = Arc::new(CancellationToken::new());
+    let work = work(engine.detached(Arc::clone(&token)));
+    let failed = |reason: String| -> KrishivError {
+        KrishivObjectStoreRequestFailed {
+            path: hadoop_path(engine.table_root()),
+            attempts: "1".to_owned(),
+            reason,
+        }
+        .into()
+    };
+    let task = engine.handle().spawn(async move {
+        let _cancel = CancelOnDrop(token);
+        tokio::time::timeout(budget, work).await
+    });
+    match task.await {
+        Ok(Ok(done)) => done,
+        Ok(Err(_)) => Err(failed(format!(
+            "{what} did not finish within {} s",
+            budget.as_secs()
+        ))),
+        Err(e) => Err(failed(format!("{what} did not finish: {e}"))),
+    }
+}
+
 /// The delete set of `entries` (§3.2 "Comparison"): in the hash mode when there is no sorter, or
-/// when the valid set fits the sorter's budget; else in the spill mode (both sides sorted by
-/// krishiv-exec, never an error for the size).
+/// when the valid set, the replay's keys and the grouping fit the sorter's budget; else in the spill
+/// mode (both sides sorted by krishiv-exec). `entries` are charged to the query's pool in both: only
+/// a listing the pool cannot hold is an error for the size.
 async fn compare(
     engine: &DeltaEngine,
     snapshot: &Arc<Snapshot>,
@@ -206,6 +313,11 @@ async fn compare(
     entries: Vec<ListedEntry>,
     hidden: &HiddenNames,
 ) -> Result<DeleteSet, KrishivError> {
+    let listing_bytes: usize = entries.iter().map(entry_bytes).sum();
+    let mut listing_held = sorter.map(|s| s.budget("VacuumListing"));
+    if let Some(held) = &mut listing_held {
+        held.try_grow(listing_bytes).map_err(KrishivError::from)?;
+    }
     let hashed = {
         let snapshot = Arc::clone(snapshot);
         let name = name.to_owned();
@@ -217,7 +329,7 @@ async fn compare(
             )
             .map(|v| (v, None)),
             Some(sorter) => {
-                let budget = sorter.budget();
+                let budget = sorter.budget("VacuumValidSet");
                 engine
                     .delta_blocking(move |e| valid_set_within(e, &snapshot, cut, &name, budget))
                     .await??
@@ -225,8 +337,14 @@ async fn compare(
             }
         }
     };
-    if let Some((valid, _held)) = hashed {
-        return Ok(delete_set(entries, hidden, cut, &valid));
+    if let Some((valid, mut held)) = hashed {
+        // `delete_set` keeps each path twice more while it groups (the newest entries, the rows).
+        let fits = held
+            .as_mut()
+            .is_none_or(|r| r.try_grow(listing_bytes.saturating_mul(2)).is_ok());
+        if fits {
+            return Ok(delete_set(entries, hidden, cut, &valid));
+        }
     }
     let Some(sorter) = sorter else {
         return Err(InternalError {
@@ -237,14 +355,19 @@ async fn compare(
     let feed_engine = engine.clone();
     let snapshot = Arc::clone(snapshot);
     let name = name.to_owned();
-    delete_set_sorted(sorter, entries, hidden, cut, move |tx, abort| {
+    delete_set_sorted(sorter, entries, hidden, cut, move |tx, stop| {
         Box::pin(async move {
             feed_engine
-                .delta_blocking(move |e| valid_paths_to(e, &snapshot, cut, &name, tx, abort))
+                .delta_blocking(move |e| valid_rows_to(e, &snapshot, cut, &name, tx, &stop))
                 .await?
         })
     })
     .await
+}
+
+/// What a listed entry is charged as.
+fn entry_bytes(entry: &ListedEntry) -> usize {
+    entry.path.as_ref().len() + size_of::<ListedEntry>()
 }
 
 /// The system clock in Unix milliseconds (0 before the epoch, saturating far after it).
@@ -252,10 +375,6 @@ fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
-
-fn millis(d: Duration) -> i64 {
-    i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
 }
 
 /// The listing of the root and how its entries are removed: below a local directory through an
@@ -294,11 +413,12 @@ impl Listing {
         Ok(Self::Objects { root, entries })
     }
 
-    fn entries(&self) -> Vec<ListedEntry> {
+    /// Moves the entries out: the deletes need only the store and the root.
+    fn take_entries(&mut self) -> Vec<ListedEntry> {
         match self {
             #[cfg(unix)]
-            Self::Local(l) => l.entries.clone(),
-            Self::Objects { entries, .. } => entries.clone(),
+            Self::Local(l) => std::mem::take(&mut l.entries),
+            Self::Objects { entries, .. } => std::mem::take(entries),
         }
     }
 
@@ -307,7 +427,9 @@ impl Listing {
         engine: &DeltaEngine,
         set: &DeleteSet,
         concurrency: usize,
+        before: impl Fn(&Doomed) -> Result<(), KrishivError>,
     ) -> Result<u64, KrishivError> {
+        let before = &before;
         let cancel = engine.kernel_cancellation();
         let check = move || {
             if cancel.is_cancelled() {
@@ -319,14 +441,19 @@ impl Listing {
         match self {
             #[cfg(unix)]
             Self::Local(l) => {
-                super::run_deletes(set, concurrency, check, |d| super::remove_local(l, d)).await
+                super::run_deletes(set, concurrency, check, |d| async move {
+                    before(&d)?;
+                    super::remove_local(l, d).await
+                })
+                .await
             }
             Self::Objects { root, .. } => {
                 let io = engine.io();
                 let store = io.pin(engine.store())?;
                 let store = &store;
-                super::run_deletes(set, concurrency, check, |d| {
-                    super::remove_object(io, store, root, d)
+                super::run_deletes(set, concurrency, check, |d| async move {
+                    before(&d)?;
+                    super::remove_object(io, store, root, d).await
                 })
                 .await
             }

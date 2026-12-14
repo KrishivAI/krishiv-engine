@@ -3,13 +3,14 @@
 //! deepest first, a bounded number at once, cancellation checked between batches.
 //!
 //! The count is delta-spark's `filesDeleted` (`tryDeleteNonRecursive`): a removal that reports
-//! `false` (a directory not empty, a path already gone on a local root) is not counted and is
-//! not an error; an error stops the run.
+//! `false` (a directory not empty, a path already gone on a local root, a path the store refuses
+//! to remove, which is logged) is not counted and is not an error. Cancellation and a fault that
+//! is not about one path stop the run.
 
 use std::future::Future;
 
 use futures::stream::{self, StreamExt, TryStreamExt};
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_io::{IoContext, PinnedStore};
 use object_store::path::Path;
 
@@ -91,8 +92,10 @@ pub fn under(root: &Path, path: &Path) -> Path {
 /// store's DELETE succeeds, no HEAD is made); a directory row is a prefix with no object, so
 /// no request is made and it counts as not deleted (§3.2 "Directories").
 ///
+/// A delete the store still refuses after retries is logged and not counted.
+///
 /// # Errors
-/// `TASK_WRITE_FAILED` when the store refuses the delete after retries.
+/// Anything but the store's refusal (`TASK_WRITE_FAILED`), such as `OPERATION_CANCELED`.
 pub async fn remove_object(
     io: &IoContext,
     store: &PinnedStore,
@@ -102,8 +105,21 @@ pub async fn remove_object(
     if doomed.is_dir {
         return Ok(false);
     }
-    io.delete_pinned(store, &under(root, &doomed.path)).await?;
-    Ok(true)
+    let key = under(root, &doomed.path);
+    match io.delete_pinned(store, &key).await {
+        Ok(()) => Ok(true),
+        Err(e) if e.error_class() == ErrorClass::TaskWriteFailed => {
+            refused(key.as_ref(), &e.to_string());
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Logs a path that could not be removed; the run goes on without it.
+fn refused(path: &str, reason: &str) {
+    let reason = krishiv_common::redact::redact(reason);
+    tracing::warn!(path, reason = &*reason, "VACUUM could not delete a path");
 }
 
 #[cfg(unix)]
@@ -113,16 +129,18 @@ pub use local::remove_local;
 mod local {
     use krishiv_common::error::KrishivError;
 
-    use super::{Doomed, under};
+    use super::{Doomed, refused, under};
     use crate::vacuum::LocalListing;
     use crate::vacuum::listing::local::failed;
 
     /// One removal below a local root, through the listing's anchored store: an empty
-    /// directory or a file; `false` for a directory not empty or a path already gone.
+    /// directory or a file; `false` for a directory not empty or a path already gone, and, logged,
+    /// for one that cannot be removed (no permission, a link on the way, a directory where a file
+    /// was listed).
     ///
     /// # Errors
-    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` naming the path for any other failure (a link on
-    /// the way, a directory where a file was listed, a refused removal).
+    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` naming the path when the removal did not run to its
+    /// end (the runtime is shutting down).
     pub async fn remove_local(
         listing: &LocalListing,
         doomed: Doomed,
@@ -133,6 +151,17 @@ mod local {
         } else {
             listing.store.remove_file(&location).await
         };
-        removed.map_err(|e| failed(location.as_ref(), &e.to_string()))
+        match removed {
+            Ok(gone) => Ok(gone),
+            Err(object_store::Error::Generic { source, .. })
+                if source.is::<tokio::task::JoinError>() =>
+            {
+                Err(failed(location.as_ref(), &source.to_string()))
+            }
+            Err(e) => {
+                refused(location.as_ref(), &e.to_string());
+                Ok(false)
+            }
+        }
     }
 }

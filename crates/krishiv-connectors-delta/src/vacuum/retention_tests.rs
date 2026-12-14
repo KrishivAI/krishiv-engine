@@ -4,7 +4,9 @@
 
 use krishiv_common::error::ErrorClass;
 
-use super::retention::{DEFAULT_RETENTION_MS, RetentionConf, check, cut_ms, specified_ms};
+use super::retention::{
+    DEFAULT_RETENTION_MS, RetentionConf, check, cut_ms, specified_ms, table_ms,
+};
 
 const H: i64 = 3_600_000;
 const IGNORE: RetentionConf = RetentionConf {
@@ -96,4 +98,41 @@ fn the_cut_is_now_less_the_window() {
     assert_eq!(cut_ms(10 * H, None, 3 * H), 7 * H);
     assert_eq!(cut_ms(10 * H, Some(0), 3 * H), 10 * H);
     assert_eq!(cut_ms(0, Some(i64::MAX), 0), -i64::MAX);
+}
+
+#[test]
+fn the_table_property_is_read_by_delta_sparks_rule() {
+    assert_eq!(table_ms(None).unwrap(), DEFAULT_RETENTION_MS);
+    for (text, hours) in [
+        ("interval 1 week", 168),
+        ("interval 30 days", 720),
+        // The kernel reads none of these.
+        ("30 days", 720),
+        ("INTERVAL 30 DAYS", 720),
+        ("  Interval 30 Days ", 720),
+        // The kernel stops after the first unit.
+        ("interval 1 week 12 hours", 180),
+        ("2 days 3 hours", 51),
+        ("0 hours", 0),
+    ] {
+        assert_eq!(table_ms(Some(text)).unwrap(), hours * H, "{text}");
+    }
+    assert_eq!(table_ms(Some("interval 1500 microseconds")).unwrap(), 1);
+    for text in ["", "interval", "a week", "30", "30 fortnights"] {
+        let err = table_ms(Some(text)).unwrap_err();
+        assert!(
+            err.error_class()
+                .name()
+                .starts_with("INVALID_INTERVAL_FORMAT"),
+            "{text}: {err}"
+        );
+    }
+    for text in ["1 month", "interval 1 month 3 days", "-3 days"] {
+        let err = table_ms(Some(text)).unwrap_err();
+        assert_eq!(
+            err.error_class(),
+            ErrorClass::KrishivUnsupportedFeature,
+            "{text}"
+        );
+    }
 }

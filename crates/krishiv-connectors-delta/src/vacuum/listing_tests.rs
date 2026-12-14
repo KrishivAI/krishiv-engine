@@ -196,3 +196,30 @@ mod local {
         );
     }
 }
+
+#[test]
+fn a_directory_marker_object_gives_way_to_its_prefix() {
+    let listed = from_objects(
+        &Path::from("t"),
+        vec![
+            // `t/p=a/` as an object path: the slash is gone.
+            obj("t/p=a", 9, 0),
+            obj("t/p=a/x.parquet", 5, 10),
+            // Not markers: an empty file, and a file with bytes beside a prefix of its name.
+            obj("t/empty.parquet", 5, 0),
+            obj("t/p=b", 9, 3),
+            obj("t/p=b/y.parquet", 5, 10),
+        ],
+    );
+    assert_eq!(
+        sorted(&listed),
+        vec![
+            ("empty.parquet".into(), false),
+            ("p=a".into(), true),
+            ("p=a/x.parquet".into(), false),
+            ("p=b".into(), false),
+            ("p=b".into(), true),
+            ("p=b/y.parquet".into(), false),
+        ]
+    );
+}

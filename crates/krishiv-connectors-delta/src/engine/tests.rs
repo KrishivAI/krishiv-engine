@@ -59,7 +59,7 @@ pub(crate) struct Fixture {
     pub(crate) root: Url,
     rt: tokio::runtime::Runtime,
     pool: &'static LogPool,
-    cancel: Arc<CancellationToken>,
+    pub(crate) cancel: Arc<CancellationToken>,
     pub(crate) engine: DeltaEngine,
 }
 

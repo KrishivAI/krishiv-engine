@@ -1609,7 +1609,7 @@ async fn bind_files(
     }
     let (
         ReadSource::Files {
-            time_travel: _,
+            time_travel,
             format,
             paths,
             options,
@@ -1673,7 +1673,7 @@ async fn bind_files(
     b.files.push(BoundFiles {
         source: source.clone(),
         read: ReadSource::Files {
-            time_travel: None,
+            time_travel: time_travel.clone(),
             format: format.to_lowercase(),
             paths: qualified,
             options: options.clone(),

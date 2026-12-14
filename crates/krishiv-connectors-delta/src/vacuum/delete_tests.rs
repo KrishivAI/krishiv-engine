@@ -232,21 +232,57 @@ mod local {
         assert!(t.join("_delta_log").is_dir());
     }
 
+    /// A removal that is refused (here a directory where a file was listed) is skipped, as
+    /// delta-spark's `tryDeleteNonRecursive` returns `false` for it, and the others go on.
     #[tokio::test]
-    async fn a_directory_where_a_file_was_listed_fails_with_its_path() {
+    async fn a_refused_removal_is_not_counted_and_the_run_goes_on() {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let t = base.join("t");
-        std::fs::create_dir_all(t.join("swapped")).unwrap();
+        std::fs::create_dir_all(t.join("a_swapped/sub")).unwrap();
+        std::fs::write(t.join("old.parquet"), b"x").unwrap();
         let listing = list_local(&t).await.unwrap();
-        let set = set_of(vec![doomed("swapped", false)]);
-        let err = run_deletes(&set, 1, || Ok(()), |d| remove_local(&listing, d))
+        let set = set_of(vec![
+            doomed("a_swapped", false),
+            doomed("old.parquet", false),
+            doomed("a_swapped/sub", true),
+        ]);
+        let n = run_deletes(&set, 1, || Ok(()), |d| remove_local(&listing, d))
             .await
-            .unwrap_err();
-        assert_eq!(
-            err.error_class(),
-            ErrorClass::KrishivObjectStoreRequestFailed
-        );
-        assert!(t.join("swapped").is_dir());
+            .unwrap();
+        assert_eq!(n, 2);
+        assert!(t.join("a_swapped").is_dir());
+        assert!(!t.join("old.parquet").exists());
+    }
+
+    /// The same on a store: its refusal of one key leaves the rest of the run alone.
+    #[tokio::test]
+    async fn a_key_the_store_refuses_is_not_counted_and_the_run_goes_on() {
+        use krishiv_io::{IoConfig, IoScheduler, StoreId};
+        use object_store::ObjectStore;
+
+        let tmp = tempfile::tempdir().unwrap();
+        // `LocalFileSystem` cannot unlink a directory: an error about that key alone.
+        std::fs::create_dir_all(tmp.path().join("t/refused/sub")).unwrap();
+        std::fs::write(tmp.path().join("t/old.parquet"), b"x").unwrap();
+        let store = object_store::local::LocalFileSystem::new_with_prefix(tmp.path()).unwrap();
+        let sched = IoScheduler::new(IoConfig::default());
+        let id = StoreId::new("local");
+        sched.register_whole_listing_store(id.clone(), Arc::new(store) as Arc<dyn ObjectStore>);
+        let io = sched.context();
+        let pinned = io.pin(&id).unwrap();
+        let root = Path::from("t");
+        let set = set_of(vec![doomed("refused", false), doomed("old.parquet", false)]);
+        let n = run_deletes(
+            &set,
+            1,
+            || Ok(()),
+            |d| remove_object(&io, &pinned, &root, d),
+        )
+        .await
+        .unwrap();
+        assert_eq!(n, 1);
+        assert!(tmp.path().join("t/refused/sub").is_dir());
+        assert!(!tmp.path().join("t/old.parquet").exists());
     }
 }

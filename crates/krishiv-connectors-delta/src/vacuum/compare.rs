@@ -12,15 +12,23 @@
 //! 1. the sorted listing is deduplicated (a path listed twice keeps its newest entry), then checked
 //!    strictly increasing; each entry emits its grouping rows (a directory one row for itself, a
 //!    file older than the cut one row for itself and one per parent directory) into a second sort;
-//! 2. the valid set's paths (parents repeated once per file) are sorted, deduplicated and checked
-//!    strictly increasing;
-//! 3. the sorted grouping rows are checked non-decreasing, grouped by path, and a path with exactly
+//! 2. the log's actions, numbered newest first, are sorted by key and number; of each
+//!    `(path, deletion vector)` key only the newest action's paths go on ([`newest_rows`]);
+//! 3. those paths (parents repeated once per file) are sorted, deduplicated and checked strictly
+//!    increasing;
+//! 4. the sorted grouping rows are checked non-decreasing, grouped by path, and a path with exactly
 //!    one row that the valid set lacks goes in the delete set.
 //!
 //! An ordering fault stops the run with `INTERNAL_ERROR` before anything is deleted.
+//!
+//! What stays in memory: the listing, because `IoContext::list` and `BeneathStore::list_tree`
+//! return it whole (charged to the query's pool by [`super::vacuum`]; a pool that cannot hold it
+//! fails the statement with its memory error before anything is deleted), and the delete set,
+//! which the deletes, the DRY RUN rows and the metrics need whole and whose paths are a subset of
+//! the listing's and their parents.
 
 use std::cmp::Ordering;
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 
 use arrow_array::cast::AsArray;
@@ -91,13 +99,14 @@ impl Sorter {
         &self.query
     }
 
-    /// A budget on the query's pool for the hash mode's valid set.
-    pub(crate) fn budget(&self) -> Reservation {
+    /// An empty reservation on the query's pool under the consumer name `name`.
+    pub(crate) fn budget(&self, name: &str) -> Reservation {
         let pool: Arc<dyn MemoryPool> = Arc::clone(self.query.pool());
-        ConsumerHandle::register(pool, "VacuumValidSet", None).reservation()
+        ConsumerHandle::register(pool, name, None).reservation()
     }
 
-    /// `rx`'s batches of `schema` sorted by their first (path) column, ascending, run as a query
+    /// `rx`'s batches of `schema` sorted by their first column (a path or an action's key; actions
+    /// then by their number), ascending, run as a query
     /// of its own on the statement's pool and settings (one graph per `QueryContext`); the
     /// statement's cancellation is checked by the readers of every sorted stream.
     async fn sort(
@@ -105,11 +114,11 @@ impl Sorter {
         schema: SchemaRef,
         rx: mpsc::Receiver<Result<RecordBatch, KrishivError>>,
     ) -> Result<(SortedStream, Arc<QueryContext>), KrishivError> {
-        let sort = Arc::new(Sort::new(
-            Arc::clone(&schema),
-            &[SortKey::asc(0)],
-            self.spill.clone(),
-        )?);
+        let mut keys = vec![SortKey::asc(0)];
+        if schema.index_of(SEQ).is_ok_and(|i| i == 1) {
+            keys.push(SortKey::asc(1));
+        }
+        let sort = Arc::new(Sort::new(Arc::clone(&schema), &keys, self.spill.clone())?);
         let node = Arc::new(SortNode {
             feed: Arc::new(Feed {
                 schema,
@@ -138,8 +147,38 @@ impl Sorter {
 /// A sorted stream of record batches.
 pub(super) type SortedStream = BoxStream<'static, Result<RecordBatch, KrishivError>>;
 
-/// The delete set of `listing` against the valid set fed by `feed_valid` (which sends its paths,
-/// in any order and with repeats, to the sender it is given), sorted and merged as the module doc
+/// What ends the parts of a comparison: a token they all watch, and whether a sort stopped reading
+/// its input.
+#[derive(Debug)]
+pub(crate) struct Stop {
+    token: CancellationToken,
+    reader_gone: AtomicBool,
+}
+
+impl Stop {
+    pub(crate) fn new() -> Self {
+        Self {
+            token: CancellationToken::new(),
+            reader_gone: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.token.is_cancelled()
+    }
+
+    /// Records that a sort dropped its input: it failed, and its stream holds the reason.
+    pub(crate) fn set_reader_gone(&self) {
+        self.reader_gone.store(true, AtomicOrdering::Release);
+    }
+
+    pub(crate) fn reader_gone(&self) -> bool {
+        self.reader_gone.load(AtomicOrdering::Acquire)
+    }
+}
+
+/// The delete set of `listing` against the valid set fed by `feed_valid` (which sends the log's
+/// actions as [`action_batch`]es, in any order, to the sender it is given), sorted and merged as the module doc
 /// says. The answer equals [`super::delete_set`]'s for the same inputs.
 ///
 /// # Errors
@@ -155,31 +194,36 @@ pub(crate) async fn delete_set_sorted<F>(
 where
     F: FnOnce(
         mpsc::Sender<Result<RecordBatch, KrishivError>>,
-        Arc<CancellationToken>,
+        Arc<Stop>,
     ) -> BoxFuture<'static, Result<(), KrishivError>>,
 {
     // Set when any part fails: every sort is cancelled and every producer stops waiting.
-    let abort = Arc::new(CancellationToken::new());
+    let stop = Arc::new(Stop::new());
     // Sort 1: the listing.
     let (list_tx, list_rx) = mpsc::channel(CHANNEL_BATCHES);
     let (listed_sorted, q1) = sorter.sort(listing_schema(), list_rx).await?;
-    let feed_listing = send_listing(listing, hidden, list_tx, &abort);
+    let feed_listing = send_listing(listing, hidden, list_tx, &stop);
 
     // Sort 2: the grouping rows, fed from the deduplicated sorted listing.
     let (rows_tx, rows_rx) = mpsc::channel(CHANNEL_BATCHES);
     let (rows_sorted, q2) = sorter.sort(rows_schema(), rows_rx).await?;
-    let emit = emit_rows(listed_sorted, cut_ms, rows_tx, &abort);
+    let emit = emit_rows(listed_sorted, cut_ms, rows_tx, &stop);
 
-    // Sort 3: the valid set.
+    // Sort 3: the log's actions, by key and number.
+    let (action_tx, action_rx) = mpsc::channel(CHANNEL_BATCHES);
+    let (actions_sorted, q3) = sorter.sort(action_schema(), action_rx).await?;
+    let actions = feed_valid(action_tx, Arc::clone(&stop));
+
+    // Sort 4: the valid set, fed from the newest action of each key.
     let (valid_tx, valid_rx) = mpsc::channel(CHANNEL_BATCHES);
-    let (valid_sorted, q3) = sorter.sort(path_schema(), valid_rx).await?;
-    let valid = feed_valid(valid_tx, Arc::clone(&abort));
+    let (valid_sorted, q4) = sorter.sort(path_schema(), valid_rx).await?;
+    let valid = newest_rows(actions_sorted, valid_tx, &stop);
 
     let merge = merge(rows_sorted, valid_sorted);
-    let queries = [q1, q2, q3];
+    let queries = [q1, q2, q3, q4];
     let first = Mutex::new(None);
     let guard = Guard {
-        abort: &abort,
+        stop: &stop,
         queries: &queries,
         first: &first,
     };
@@ -189,6 +233,7 @@ where
         let out = tokio::join!(
             guard.run(feed_listing),
             guard.run(emit),
+            guard.run(actions),
             guard.run(valid),
             guard.run(merge),
         );
@@ -208,7 +253,11 @@ where
             }
         }
     };
-    let ((fed, counts, fed_valid, merged), ()) = tokio::join!(work, watch);
+    let ((fed, counts, fed_actions, fed_valid, merged), ()) = tokio::join!(work, watch);
+    let reader_gone = stop.reader_gone();
+    if reader_gone {
+        guard.stop();
+    }
     for query in &queries {
         query.finished().await;
     }
@@ -218,7 +267,14 @@ where
         return Err(err);
     }
     fed?;
+    fed_actions?;
     fed_valid?;
+    if reader_gone {
+        // A short input must never pass for a whole one: a valid set cut off deletes live files.
+        return Err(internal(
+            "a sort of VACUUM's stopped reading its input without an error; nothing was deleted",
+        ));
+    }
     let (listed, directories) = counts?;
     let mut entries = merged?;
     order_entries(&mut entries);
@@ -234,6 +290,91 @@ where
 pub(crate) fn path_batch(rows: Vec<String>) -> Result<RecordBatch, KrishivError> {
     RecordBatch::try_new(path_schema(), vec![Arc::new(StringArray::from(rows))])
         .map_err(|e| internal(&format!("VACUUM path batch: {e}")))
+}
+
+/// One row of the log's replay: a path an action keeps, or `None` for an action that keeps none
+/// (it still supersedes older ones).
+#[derive(Debug, Clone)]
+pub(crate) struct ActionRow {
+    /// The action's `(path, deletion vector)` key.
+    pub(crate) key: String,
+    /// The action's number, the newest lowest.
+    pub(crate) seq: i64,
+    pub(crate) path: Option<String>,
+}
+
+/// The column of [`ActionRow::seq`].
+const SEQ: &str = "seq";
+
+fn action_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        Field::new("key", DataType::Utf8, false),
+        Field::new(SEQ, DataType::Int64, false),
+        Field::new("kept", DataType::Boolean, false),
+        Field::new("path", DataType::Utf8, false),
+    ]))
+}
+
+/// A batch of replay rows.
+pub(crate) fn action_batch(rows: &[ActionRow]) -> Result<RecordBatch, KrishivError> {
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from_iter_values(
+            rows.iter().map(|r| r.key.as_str()),
+        )),
+        Arc::new(Int64Array::from_iter_values(rows.iter().map(|r| r.seq))),
+        Arc::new(BooleanArray::from_iter(
+            rows.iter().map(|r| Some(r.path.is_some())),
+        )),
+        Arc::new(StringArray::from_iter_values(
+            rows.iter().map(|r| r.path.as_deref().unwrap_or_default()),
+        )),
+    ];
+    RecordBatch::try_new(action_schema(), columns)
+        .map_err(|e| internal(&format!("VACUUM action batch: {e}")))
+}
+
+/// Reads the sorted replay rows, checks their order and sends the paths of each key's newest action
+/// to the valid set's sort.
+pub(super) async fn newest_rows(
+    mut sorted: SortedStream,
+    tx: mpsc::Sender<Result<RecordBatch, KrishivError>>,
+    stop: &Stop,
+) -> Result<(), KrishivError> {
+    let mut last: Option<(String, i64)> = None;
+    let mut newest = 0i64;
+    let mut out: Vec<String> = Vec::with_capacity(FEED_ROWS);
+    while let Some(batch) = sorted.next().await {
+        let batch = batch?;
+        let keys = strings(batch.column(0))?;
+        let seqs = batch
+            .column(1)
+            .as_primitive_opt::<arrow_array::types::Int64Type>()
+            .ok_or_else(|| internal("VACUUM action sort: seq is not Int64"))?;
+        let kept = batch.column(2).as_boolean();
+        let paths = strings(batch.column(3))?;
+        for (i, (key, path)) in keys.into_iter().zip(paths).enumerate() {
+            let seq = seqs.value(i);
+            match &last {
+                Some((k, _)) if *k < key => newest = seq,
+                Some((k, s)) if *k == key && *s <= seq => {}
+                Some((k, _)) => return Err(order_fault("log's actions", k, &key)),
+                None => newest = seq,
+            }
+            last = Some((key, seq));
+            if seq == newest && kept.value(i) {
+                out.push(path);
+            }
+            if out.len() >= FEED_ROWS
+                && !send(&tx, path_batch(std::mem::take(&mut out))?, stop).await?
+            {
+                return Ok(());
+            }
+        }
+    }
+    if !out.is_empty() {
+        send(&tx, path_batch(out)?, stop).await?;
+    }
+    Ok(())
 }
 
 fn path_schema() -> SchemaRef {
@@ -262,7 +403,7 @@ async fn send_listing(
     listing: Vec<ListedEntry>,
     hidden: &HiddenNames,
     tx: mpsc::Sender<Result<RecordBatch, KrishivError>>,
-    abort: &CancellationToken,
+    stop: &Stop,
 ) -> Result<(), KrishivError> {
     let mut chunk: Vec<ListedEntry> = Vec::with_capacity(FEED_ROWS);
     for entry in listing {
@@ -271,11 +412,14 @@ async fn send_listing(
         }
         chunk.push(entry);
         if chunk.len() >= FEED_ROWS {
-            send(&tx, listing_batch(&std::mem::take(&mut chunk))?, abort).await?;
+            let batch = listing_batch(&std::mem::take(&mut chunk))?;
+            if !send(&tx, batch, stop).await? {
+                return Ok(());
+            }
         }
     }
     if !chunk.is_empty() {
-        send(&tx, listing_batch(&chunk)?, abort).await?;
+        send(&tx, listing_batch(&chunk)?, stop).await?;
     }
     Ok(())
 }
@@ -318,16 +462,22 @@ fn rows_batch(rows: &[GroupRow]) -> Result<RecordBatch, KrishivError> {
         .map_err(|e| internal(&format!("VACUUM grouping batch: {e}")))
 }
 
+/// Sends `batch` to a sort. `false` when the sort has gone: it failed, and whoever reads its sorted
+/// stream gets its error, so the sender just ends (`stop` records it, and a comparison that would
+/// end without that error fails).
 async fn send(
     tx: &mpsc::Sender<Result<RecordBatch, KrishivError>>,
     batch: RecordBatch,
-    abort: &CancellationToken,
-) -> Result<(), KrishivError> {
+    stop: &Stop,
+) -> Result<bool, KrishivError> {
     tokio::select! {
         sent = tx.send(Ok(batch)) => {
-            sent.map_err(|_| internal("VACUUM's sort stopped reading its input"))
+            if sent.is_err() {
+                stop.set_reader_gone();
+            }
+            Ok(sent.is_ok())
         }
-        () = abort.cancelled() => Err(stopped()),
+        () = stop.token.cancelled() => Err(stopped()),
     }
 }
 
@@ -336,9 +486,9 @@ pub(crate) fn stopped() -> KrishivError {
     internal("VACUUM's comparison stopped after another part failed")
 }
 
-/// What stops the parts when one fails: the abort token, the sorts, and the first failure.
+/// What stops the parts when one fails: their token, the sorts, and the first failure.
 struct Guard<'a> {
-    abort: &'a CancellationToken,
+    stop: &'a Stop,
     queries: &'a [Arc<QueryContext>],
     first: &'a Mutex<Option<KrishivError>>,
 }
@@ -352,7 +502,7 @@ impl Guard<'_> {
     ) -> Result<T, KrishivError> {
         let out = part.await;
         if let Err(err) = &out {
-            if !self.abort.is_cancelled()
+            if !self.stop.is_cancelled()
                 && let Ok(mut first) = self.first.lock()
                 && first.is_none()
             {
@@ -365,7 +515,7 @@ impl Guard<'_> {
 
     /// Cancels every part and every sort.
     fn stop(&self) {
-        self.abort.cancel();
+        self.stop.token.cancel();
         for query in self.queries {
             query.cancel();
         }
@@ -379,14 +529,14 @@ pub(super) async fn emit_rows(
     mut sorted: SortedStream,
     cut_ms: i64,
     tx: mpsc::Sender<Result<RecordBatch, KrishivError>>,
-    abort: &CancellationToken,
+    stop: &Stop,
 ) -> Result<(u64, u64), KrishivError> {
     let mut held: Option<ListedEntry> = None;
     let mut last: Option<String> = None;
     let mut out: Vec<GroupRow> = Vec::with_capacity(FEED_ROWS);
     let (mut listed, mut directories) = (0u64, 1u64);
     let mut finish = |entry: ListedEntry, out: &mut Vec<GroupRow>| -> Result<(), KrishivError> {
-        increasing(&mut last, entry.path.as_ref(), "the listing")?;
+        increasing(&mut last, entry.path.as_ref(), "listing")?;
         listed += 1;
         if entry.is_dir {
             directories += 1;
@@ -425,7 +575,7 @@ pub(super) async fn emit_rows(
             .ok_or_else(|| internal("VACUUM listing sort: size is not UInt64"))?;
         for (i, path) in paths.into_iter().enumerate() {
             let entry = ListedEntry {
-                path: Path::from(path),
+                path: sorted_path(&path)?,
                 is_dir: dirs.value(i),
                 modified_ms: times.value(i),
                 size: sizes.value(i),
@@ -442,8 +592,10 @@ pub(super) async fn emit_rows(
                 }
                 None => Some(entry),
             };
-            if out.len() >= FEED_ROWS {
-                send(&tx, rows_batch(&std::mem::take(&mut out))?, abort).await?;
+            if out.len() >= FEED_ROWS
+                && !send(&tx, rows_batch(&std::mem::take(&mut out))?, stop).await?
+            {
+                return Ok((0, 0));
             }
         }
     }
@@ -451,7 +603,7 @@ pub(super) async fn emit_rows(
         finish(prev, &mut out)?;
     }
     if !out.is_empty() {
-        send(&tx, rows_batch(&out)?, abort).await?;
+        send(&tx, rows_batch(&out)?, stop).await?;
     }
     Ok((listed, directories))
 }
@@ -478,7 +630,7 @@ pub(super) async fn merge(
             if let Some(prev) = &last
                 && prev.as_str() > path.as_str()
             {
-                return Err(order_fault("the grouping rows", prev, &path));
+                return Err(order_fault("grouping rows", prev, &path));
             }
             last = Some(path.clone());
             match group.as_mut() {
@@ -510,12 +662,17 @@ async fn settle(
 ) -> Result<(), KrishivError> {
     if count == 1 && !valid.contains(&path).await? {
         doomed.push(Doomed {
-            path: Path::from(path),
+            path: sorted_path(&path)?,
             is_dir,
             size,
         });
     }
     Ok(())
+}
+
+/// A path read back from a sort, exactly as it went in (`Path::from` would percent-encode it again).
+fn sorted_path(path: &str) -> Result<Path, KrishivError> {
+    Path::parse(path).map_err(|e| internal(&format!("VACUUM sort: a path that is none: {e}")))
 }
 
 /// The sorted valid set read forward, deduplicated and checked strictly increasing.
@@ -558,7 +715,7 @@ impl ValidCursor {
             if self.last.as_deref() == Some(next.as_str()) {
                 continue;
             }
-            increasing(&mut self.last, &next, "the valid set")?;
+            increasing(&mut self.last, &next, "valid set")?;
             return Ok(Some(next));
         }
     }

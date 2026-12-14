@@ -272,18 +272,52 @@ fn log_paths_become_decoded_root_relative_paths() {
     assert_eq!(rel("file:///data/other/x.parquet"), None);
     assert_eq!(rel("file:///data/t2/x.parquet"), None);
     assert_eq!(rel("../other/x.parquet"), None);
-    assert_eq!(rel("s3://b/data/t/x.parquet"), None);
     assert_eq!(rel("file:///data/t/"), None);
     // An unreadable path stops the VACUUM.
     for raw in ["x.parquet?y", "x.parquet#y", "http://[::1/x"] {
         let err = relative_path(&r, raw).unwrap_err();
         assert_eq!(err.error_class(), ErrorClass::InternalError, "{raw}");
     }
+    // The same characters, encoded or not, are the same path.
+    let spelled = root("file:///data/p=1/t/");
+    for raw in [
+        "file:///data/p%3D1/t/x.parquet",
+        "file:///data/p=1/%74/x.parquet",
+    ] {
+        let rel = relative_path(&spelled, raw).unwrap();
+        assert_eq!(rel, Some(p("x.parquet")), "{raw}");
+    }
+    // Another store: whether the file is the table's own cannot be told, so the VACUUM stops.
+    let other_store = |r: &TableRoot, raw: &str| {
+        let err = relative_path(r, raw).unwrap_err();
+        assert_eq!(
+            err.error_class(),
+            ErrorClass::KrishivUnsupportedFeature,
+            "{raw}"
+        );
+    };
+    other_store(&r, "s3://b/data/t/x.parquet");
+    other_store(&r, "file://host/data/t/x.parquet");
     let s3 = root("s3://bucket/t");
     let rel = |raw: &str| relative_path(&s3, raw).unwrap().map(|x| x.to_string());
     assert_eq!(rel("s3://bucket/t/x.parquet").as_deref(), Some("x.parquet"));
-    assert_eq!(rel("s3://other/t/x.parquet"), None);
+    assert_eq!(
+        rel("s3a://bucket/t/x.parquet").as_deref(),
+        Some("x.parquet")
+    );
+    assert_eq!(
+        rel("s3://bucket/%74/x.parquet").as_deref(),
+        Some("x.parquet")
+    );
+    assert_eq!(rel("s3a://bucket/t2/x.parquet"), None);
     assert_eq!(rel("x%20y.parquet").as_deref(), Some("x y.parquet"));
+    other_store(&s3, "s3://other/t/x.parquet");
+    other_store(&s3, "gs://bucket/t/x.parquet");
+    let abfss = root("abfss://c@acct.dfs.core.windows.net/t");
+    let raw = "abfs://c@acct.dfs.core.windows.net/t/x.parquet";
+    assert_eq!(relative_path(&abfss, raw).unwrap(), Some(p("x.parquet")));
+    // `az://c` names no account, so it may be another one's container.
+    other_store(&abfss, "az://c/t/x.parquet");
 }
 
 pub(super) const META: &str = concat!(

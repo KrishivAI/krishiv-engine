@@ -37,6 +37,11 @@ fn millis(meta: &ObjectMeta) -> i64 {
 
 /// The entries of an object-store listing of `root`: each file, then each distinct parent
 /// prefix between it and the root as a directory.
+///
+/// An empty object at a path that is also such a prefix is a directory marker (`p=a/`, whose slash
+/// an object path drops) and is left out: the prefix stands for it. A marker with nothing below it
+/// cannot be told from an empty file and is listed as one; deleting its path names a key that does
+/// not exist, so the marker stays.
 #[must_use]
 pub fn from_objects(
     root: &Path,
@@ -65,6 +70,7 @@ pub fn from_objects(
             size: meta.size,
         });
     }
+    out.retain(|e| e.is_dir || e.size > 0 || !dirs.contains(&e.path));
     out
 }
 

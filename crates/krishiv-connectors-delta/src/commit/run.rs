@@ -356,6 +356,23 @@ async fn landed_check(
     }
 }
 
+/// The table's latest snapshot, on the log pool.
+pub(crate) async fn latest_snapshot(
+    engine: &DeltaEngine,
+    table: &str,
+) -> Result<SnapshotRef, KrishivError> {
+    let root = engine.table_root().as_str().to_owned();
+    let table = table.to_owned();
+    engine
+        .delta_blocking(move |e| {
+            Snapshot::builder_for(&root)
+                .with_cancellation_token(e.kernel_cancellation())
+                .build(e)
+                .map_err(|err| from_kernel(&err, &table))
+        })
+        .await?
+}
+
 /// The table's snapshot at `version`, on the log pool.
 async fn snapshot_at(
     engine: &DeltaEngine,

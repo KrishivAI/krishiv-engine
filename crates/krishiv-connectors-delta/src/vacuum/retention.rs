@@ -5,12 +5,54 @@
 
 use krishiv_common::error::{
     DeltaVacuumRetentionPeriodNegative, DeltaVacuumRetentionPeriodTooShort, KrishivError,
+    KrishivUnsupportedFeature,
 };
+use krishiv_types::interval_parse::parse_string;
 
 const HOUR_MS: i64 = 3_600_000;
+const DAY_MS: i64 = 24 * HOUR_MS;
+
+/// The table property the horizon comes from.
+pub const RETENTION_PROPERTY: &str = "delta.deletedFileRetentionDuration";
 
 /// delta-spark's default `delta.deletedFileRetentionDuration`: `interval 1 week`.
 pub const DEFAULT_RETENTION_MS: i64 = 7 * 24 * HOUR_MS;
+
+/// The table's retention in milliseconds from its raw [`RETENTION_PROPERTY`] (unset: one week), by
+/// delta-spark's rule (`DeltaConfigs.parseCalendarInterval`, then `getMilliSeconds`): trimmed, any
+/// case, the word `interval` optional, several units. The kernel's parsed property is not used: it
+/// takes one lowercase `interval <n> <unit>` only, stops after the first unit and drops any other
+/// value without an error.
+///
+/// # Errors
+/// Spark's `INVALID_INTERVAL_FORMAT.*` for a value that does not parse;
+/// `KRISHIV_UNSUPPORTED_FEATURE` for one with months or below zero (delta-spark's validation
+/// refuses both). Never the default: a shorter horizon than the table asks for deletes files it
+/// still needs.
+pub fn table_ms(property: Option<&str>) -> Result<i64, KrishivError> {
+    let Some(text) = property else {
+        return Ok(DEFAULT_RETENTION_MS);
+    };
+    let lower = text.trim().to_lowercase();
+    let interval = if lower.starts_with("interval ") {
+        parse_string(&lower)?.0
+    } else {
+        parse_string(&format!("interval {lower}"))?.0
+    };
+    let ms = i64::from(interval.days)
+        .saturating_mul(DAY_MS)
+        .saturating_add(interval.micros / 1_000);
+    if interval.months != 0 || ms < 0 {
+        return Err(KrishivUnsupportedFeature {
+            feature: format!(
+                "VACUUM of a table with `{RETENTION_PROPERTY}` = `{text}` (months or a negative \
+                 duration)"
+            ),
+        }
+        .into());
+    }
+    Ok(ms)
+}
 
 /// The confs the horizon reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
