@@ -4,11 +4,19 @@
 //! Node-set work is bounded per evaluation: past [`MAX_WORK`] node visits the evaluation is an error, never a
 //! truncated result.
 
+use std::cell::Cell;
+use std::collections::HashMap;
+
 use super::dom::{Dom, Kind, NodeId};
 use super::expr::{Axis, Expr, Func, Op, Step, Test};
 
 /// Node visits one evaluation may make.
 pub(super) const MAX_WORK: usize = 50_000_000;
+
+/// Bytes of string-values one evaluation may build (a string-value copies its whole subtree's text).
+pub(super) const MAX_COPIED: usize = 1 << 30;
+/// Bytes of string-values one comparison of two node-sets may hold at once.
+const MAX_HELD: usize = 64 << 20;
 
 /// An XPath value.
 #[derive(Clone, Debug)]
@@ -25,6 +33,8 @@ type Res<T> = Result<T, String>;
 pub(super) struct Eval<'a> {
     dom: &'a Dom,
     work: usize,
+    /// Bytes of string-values built so far.
+    copied: Cell<usize>,
 }
 
 /// The context of one evaluation step: the node, its position and the size of its list.
@@ -80,7 +90,11 @@ fn round(n: f64) -> f64 {
 
 impl<'a> Eval<'a> {
     pub(super) fn new(dom: &'a Dom) -> Self {
-        Self { dom, work: 0 }
+        Self {
+            dom,
+            work: 0,
+            copied: Cell::new(0),
+        }
     }
 
     fn spend(&mut self, n: usize) -> Res<()> {
@@ -88,20 +102,42 @@ impl<'a> Eval<'a> {
         if self.work > MAX_WORK {
             return Err("The XPath expression visits too many nodes.".to_owned());
         }
+        self.check_copied()
+    }
+
+    fn check_copied(&self) -> Res<()> {
+        if self.copied.get() > MAX_COPIED {
+            return Err("The XPath expression builds too much text.".to_owned());
+        }
         Ok(())
+    }
+
+    /// Counts the text a string-value of `id` copies. The conversions cannot fail, so the bound is read at the
+    /// next [`Eval::spend`] and at the end of the run.
+    fn charge_text(&self, id: NodeId) {
+        let n = self.dom.string_len(id).saturating_add(1);
+        self.copied.set(self.copied.get().saturating_add(n));
+    }
+
+    /// The string-value of `id`, charged to the copy bound.
+    fn sv(&self, id: NodeId) -> String {
+        self.charge_text(id);
+        self.dom.string_value(id)
     }
 
     /// Evaluates `e` with the document node as the context.
     pub(super) fn run(&mut self, e: &Expr) -> Res<Val> {
         // Xalan's top-level context has no position: `position()` is -1.
-        self.eval(
+        let v = self.eval(
             e,
             Ctx {
                 node: 0,
                 pos: -1,
                 size: 0,
             },
-        )
+        )?;
+        self.check_copied()?;
+        Ok(v)
     }
 
     // ---- conversions ----
@@ -111,9 +147,7 @@ impl<'a> Eval<'a> {
             Val::Str(s) => s.clone(),
             Val::Num(n) => num_to_str(*n),
             Val::Bool(b) => b.to_string(),
-            Val::Nodes(n) => n
-                .first()
-                .map_or_else(String::new, |id| self.dom.string_value(*id)),
+            Val::Nodes(n) => n.first().map_or_else(String::new, |id| self.sv(*id)),
         }
     }
 
@@ -165,7 +199,7 @@ impl<'a> Eval<'a> {
                 };
                 let mut cur = nodes;
                 for p in preds {
-                    cur = self.filter(cur, p, false)?;
+                    cur = self.filter(cur, p)?;
                 }
                 Ok(Val::Nodes(cur))
             }
@@ -242,9 +276,13 @@ impl<'a> Eval<'a> {
         match (x, y) {
             (Val::Nodes(a), Val::Nodes(b)) => {
                 self.spend(a.len().saturating_mul(b.len()))?;
-                let bs: Vec<String> = b.iter().map(|n| self.dom.string_value(*n)).collect();
+                let held: usize = b.iter().map(|n| self.dom.string_len(*n)).sum();
+                if held > MAX_HELD {
+                    return Err("The XPath comparison holds too much text.".to_owned());
+                }
+                let bs: Vec<String> = b.iter().map(|n| self.sv(*n)).collect();
                 for n in a {
-                    let s = self.dom.string_value(*n);
+                    let s = self.sv(*n);
                     for t in &bs {
                         let hit = if eq_like {
                             if op == Op::Eq { s == *t } else { s != *t }
@@ -270,7 +308,17 @@ impl<'a> Eval<'a> {
                 }
                 self.spend(a.len())?;
                 for n in a {
-                    let s = self.dom.string_value(*n);
+                    if let Val::Str(t) = other
+                        && eq_like
+                    {
+                        // Compared in place: no copy of a large subtree's text.
+                        let same = self.dom.string_is(*n, t);
+                        if same == (op == Op::Eq) {
+                            return Ok(true);
+                        }
+                        continue;
+                    }
+                    let s = self.sv(*n);
                     let hit = match other {
                         Val::Num(k) => {
                             let v = str_to_num(&s);
@@ -325,7 +373,7 @@ impl<'a> Eval<'a> {
             let mut axis = self.axis(s.axis, n)?;
             axis.retain(|&m| self.matches(s.axis, &s.test, m));
             for p in &s.preds {
-                axis = self.filter(axis, p, s.axis.reverse())?;
+                axis = self.filter(axis, p)?;
             }
             out.extend(axis);
         }
@@ -335,7 +383,7 @@ impl<'a> Eval<'a> {
     }
 
     /// Keeps the nodes of `list` (in axis order, or document order when `reversed` is false) that satisfy `p`.
-    fn filter(&mut self, list: Vec<NodeId>, p: &Expr, _reversed: bool) -> Res<Vec<NodeId>> {
+    fn filter(&mut self, list: Vec<NodeId>, p: &Expr) -> Res<Vec<NodeId>> {
         let size = i64::try_from(list.len()).unwrap_or(i64::MAX);
         let mut out = Vec::new();
         for (i, n) in list.into_iter().enumerate() {
@@ -472,7 +520,7 @@ impl<'a> Eval<'a> {
 
     fn str_arg(&mut self, args: &[Expr], i: usize, cx: Ctx) -> Res<String> {
         match args.get(i) {
-            None => Ok(self.dom.string_value(cx.node)),
+            None => Ok(self.sv(cx.node)),
             Some(a) => {
                 let v = self.eval(a, cx)?;
                 Ok(self.to_str(&v))
@@ -482,7 +530,7 @@ impl<'a> Eval<'a> {
 
     fn num_arg(&mut self, args: &[Expr], i: usize, cx: Ctx) -> Res<f64> {
         match args.get(i) {
-            None => Ok(str_to_num(&self.dom.string_value(cx.node))),
+            None => Ok(str_to_num(&self.sv(cx.node))),
             Some(a) => {
                 let v = self.eval(a, cx)?;
                 Ok(self.to_num(&v))
@@ -574,13 +622,18 @@ impl<'a> Eval<'a> {
             }
             Func::Translate => {
                 let s = self.str_arg(args, 0, cx)?;
-                let from: Vec<char> = self.str_arg(args, 1, cx)?.chars().collect();
+                let from = self.str_arg(args, 1, cx)?;
                 let to: Vec<char> = self.str_arg(args, 2, cx)?.chars().collect();
+                // The first occurrence of a character in `from` decides what it becomes.
+                let mut map: HashMap<char, Option<char>> = HashMap::new();
+                for (i, f) in from.chars().enumerate() {
+                    map.entry(f).or_insert_with(|| to.get(i).copied());
+                }
                 Val::Str(
                     s.chars()
-                        .filter_map(|c| match from.iter().position(|f| *f == c) {
+                        .filter_map(|c| match map.get(&c) {
                             None => Some(c),
-                            Some(i) => to.get(i).copied(),
+                            Some(t) => *t,
                         })
                         .collect(),
                 )
@@ -610,7 +663,7 @@ impl<'a> Eval<'a> {
             Func::Number => Val::Num(self.num_arg(args, 0, cx)?),
             Func::Sum => {
                 let nodes = self.nodes_arg(args, 0, cx)?;
-                Val::Num(nodes.iter().map(|n| str_to_num(&d.string_value(*n))).sum())
+                Val::Num(nodes.iter().map(|n| str_to_num(&self.sv(*n))).sum())
             }
             Func::Floor => Val::Num(self.num_arg(args, 0, cx)?.floor()),
             Func::Ceiling => Val::Num(self.num_arg(args, 0, cx)?.ceil()),

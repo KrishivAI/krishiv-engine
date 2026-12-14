@@ -17,7 +17,7 @@ books.write.format("xml").option("rowTag", "book").option("rootTag", "catalog").
 
 - A record is parsed as its own document, so the column rules are those of `from_xml`.
 - Without a schema the columns are inferred from every file; with one, malformed records follow `mode` (PERMISSIVE, DROPMALFORMED, FAILFAST). In PERMISSIVE mode a `_corrupt_record` column holds the text of the whole file, as in Spark.
-- A DTD is never fetched and an external entity is never read; nested entity expansion is bounded.
+- A DTD is never fetched and an external entity is never read; nested entity expansion is bounded. A record nested deeper than 1,000 elements or holding more than 4,000,000 is malformed (a row of NULLs under PERMISSIVE); the `xpath` functions raise an error for the same documents.
 - Files are not split: each file is read whole into memory, with no memory reservation.
 - `ignoreNamespace` and `excludeAttribute` on a read are refused. `samplingRatio` is ignored. `charset`, `locale`, `wildcardColName`, `rowValidationXSDPath` and `compression` are refused.
 

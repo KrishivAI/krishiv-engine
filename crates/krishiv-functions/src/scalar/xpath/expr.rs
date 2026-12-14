@@ -24,20 +24,6 @@ pub(super) enum Axis {
     AncestorOrSelf,
 }
 
-impl Axis {
-    /// Whether positions along the axis count backwards in document order.
-    pub(super) fn reverse(self) -> bool {
-        matches!(
-            self,
-            Self::Parent
-                | Self::Ancestor
-                | Self::PrecedingSibling
-                | Self::Preceding
-                | Self::AncestorOrSelf
-        )
-    }
-}
-
 /// A node test.
 #[derive(Clone, PartialEq, Debug)]
 pub(super) enum Test {
@@ -175,6 +161,9 @@ fn function(name: &str) -> Option<(Func, usize, usize)> {
 
 /// How deeply expressions may nest.
 const MAX_EXPR_DEPTH: usize = 100;
+/// Binary and union operators in one expression: a chain `1+1+...` builds a tree as deep as it is long, and
+/// compile, evaluation and drop recurse over that tree.
+const MAX_EXPR_OPS: usize = 256;
 
 #[derive(Clone, PartialEq, Debug)]
 enum Tok {
@@ -389,6 +378,7 @@ struct Parser {
     toks: Vec<Tok>,
     at: usize,
     depth: usize,
+    ops: usize,
 }
 
 /// A compiled path.
@@ -405,6 +395,7 @@ pub(super) fn compile(src: &str) -> Result<Compiled, String> {
         toks: lex(src)?,
         at: 0,
         depth: 0,
+        ops: 0,
     };
     let mut expr = p.or()?;
     fold_descendants(&mut expr);
@@ -515,10 +506,20 @@ impl Parser {
         Ok(())
     }
 
+    /// Counts one binary or union operator against [`MAX_EXPR_OPS`].
+    fn op(&mut self) -> Result<(), String> {
+        self.ops += 1;
+        if self.ops > MAX_EXPR_OPS {
+            return Err("The XPath expression has too many operators.".to_owned());
+        }
+        Ok(())
+    }
+
     fn or(&mut self) -> Result<Expr, String> {
         self.enter()?;
         let mut l = self.and()?;
         while self.eat(&Tok::Op(Op::Or)) {
+            self.op()?;
             l = Expr::Bin(Op::Or, Box::new(l), Box::new(self.and()?));
         }
         self.depth -= 1;
@@ -528,6 +529,7 @@ impl Parser {
     fn and(&mut self) -> Result<Expr, String> {
         let mut l = self.equality()?;
         while self.eat(&Tok::Op(Op::And)) {
+            self.op()?;
             l = Expr::Bin(Op::And, Box::new(l), Box::new(self.equality()?));
         }
         Ok(l)
@@ -537,6 +539,7 @@ impl Parser {
         let mut l = self.relational()?;
         while let Some(Tok::Op(op @ (Op::Eq | Op::Ne))) = self.peek().cloned() {
             self.at += 1;
+            self.op()?;
             l = Expr::Bin(op, Box::new(l), Box::new(self.relational()?));
         }
         Ok(l)
@@ -546,6 +549,7 @@ impl Parser {
         let mut l = self.additive()?;
         while let Some(Tok::Op(op @ (Op::Lt | Op::Le | Op::Gt | Op::Ge))) = self.peek().cloned() {
             self.at += 1;
+            self.op()?;
             l = Expr::Bin(op, Box::new(l), Box::new(self.additive()?));
         }
         Ok(l)
@@ -555,6 +559,7 @@ impl Parser {
         let mut l = self.multiplicative()?;
         while let Some(Tok::Op(op @ (Op::Add | Op::Sub))) = self.peek().cloned() {
             self.at += 1;
+            self.op()?;
             l = Expr::Bin(op, Box::new(l), Box::new(self.multiplicative()?));
         }
         Ok(l)
@@ -564,6 +569,7 @@ impl Parser {
         let mut l = self.unary()?;
         while let Some(Tok::Op(op @ (Op::Mul | Op::Div | Op::Mod))) = self.peek().cloned() {
             self.at += 1;
+            self.op()?;
             l = Expr::Bin(op, Box::new(l), Box::new(self.unary()?));
         }
         Ok(l)
@@ -582,6 +588,7 @@ impl Parser {
     fn union(&mut self) -> Result<Expr, String> {
         let mut l = self.path()?;
         while self.eat(&Tok::Pipe) {
+            self.op()?;
             l = Expr::Union(Box::new(l), Box::new(self.path()?));
         }
         Ok(l)

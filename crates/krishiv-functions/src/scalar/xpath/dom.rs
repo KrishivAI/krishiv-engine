@@ -9,9 +9,12 @@
 //! Where it differs from Spark, on purpose: an external DTD is refused (Spark opens it), an external general
 //! entity reads as empty text (as Spark's, which does not resolve it), a document nested deeper than
 //! [`MAX_DEPTH`] or expanding more than [`MAX_EXPANSIONS`] entity references or [`MAX_EXPANDED_BYTES`] bytes
-//! is refused, and an entity whose replacement text holds markup is refused.
+//! is refused (so is one whose default attribute values and namespace nodes copy more than [`MAX_EXPANDED_BYTES`]
+//! bytes, and one nesting entities deeper than 16), an entity whose replacement text holds markup is refused, and
+//! so is an internal subset that references a parameter entity (Spark expands it).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
@@ -57,6 +60,8 @@ pub(super) struct Node {
     pub(super) children: Vec<NodeId>,
     pub(super) attrs: Vec<NodeId>,
     pub(super) namespaces: Vec<NodeId>,
+    /// The length of the string-value of a document or an element (summed once the document is read).
+    sv_len: usize,
 }
 
 /// A parsed document; node 0 is the document node.
@@ -93,6 +98,41 @@ impl Dom {
             }
             _ => n.value.clone(),
         }
+    }
+
+    /// The byte length of [`Dom::string_value`] of `id`, without building it.
+    pub(super) fn string_len(&self, id: NodeId) -> usize {
+        let n = self.node(id);
+        match n.kind {
+            Kind::Document | Kind::Element => n.sv_len,
+            _ => n.value.len(),
+        }
+    }
+
+    /// Whether the string-value of `id` is `s`, compared without building it.
+    pub(super) fn string_is(&self, id: NodeId, s: &str) -> bool {
+        if self.string_len(id) != s.len() {
+            return false;
+        }
+        let n = self.node(id);
+        if !matches!(n.kind, Kind::Document | Kind::Element) {
+            return n.value == s;
+        }
+        let mut rest = s.as_bytes();
+        let mut stack = vec![id];
+        while let Some(cur) = stack.pop() {
+            let c = self.node(cur);
+            if c.kind == Kind::Text {
+                let v = c.value.as_bytes();
+                if rest.len() < v.len() || &rest[..v.len()] != v {
+                    return false;
+                }
+                rest = &rest[v.len()..];
+            } else {
+                stack.extend(c.children.iter().rev());
+            }
+        }
+        rest.is_empty()
     }
 
     /// DOM `getNodeValue`: `None` for a document or an element.
@@ -158,13 +198,21 @@ fn normalize_text(raw: &str, out: &mut String) -> Parsed<()> {
     Ok(())
 }
 
+/// One element's declared attribute defaults.
+#[derive(Default)]
+struct Defaults {
+    names: HashSet<String>,
+    list: Vec<(String, String)>,
+}
+
 /// What the internal DTD subset declares.
 #[derive(Default)]
 struct Dtd {
     /// General entities: `None` is an external one (read as empty).
     entities: HashMap<String, Option<String>>,
-    /// Attribute defaults per element name: (attribute, value).
-    defaults: HashMap<String, Vec<(String, String)>>,
+    /// Attribute defaults per element name: the declared (attribute, raw value) and the names, for the
+    /// first-declaration-wins rule.
+    defaults: HashMap<String, Defaults>,
 }
 
 impl Dtd {
@@ -207,11 +255,10 @@ impl Dtd {
                 self.declaration(&rest[2..end])?;
                 rest = &rest[end + 1..];
             } else if rest.starts_with('%') {
-                // A parameter-entity reference: not expanded.
-                let end = rest
-                    .find(';')
-                    .ok_or("A parameter-entity reference is not closed.")?;
-                rest = &rest[end + 1..];
+                // Spark expands a parameter entity; its declarations would be missing here, so refuse.
+                return Err(
+                    "A parameter-entity reference in the internal subset is not read.".to_owned(),
+                );
             } else {
                 return Err("Invalid text in the DOCTYPE internal subset.".to_owned());
             }
@@ -266,10 +313,10 @@ impl Dtd {
     }
 
     fn add_default(&mut self, element: &str, attr: String, value: &str) -> Parsed<()> {
-        let text = resolve_char_refs(value)?;
-        let list = self.defaults.entry(element.to_owned()).or_default();
-        if !list.iter().any(|(a, _)| *a == attr) {
-            list.push((attr, text));
+        // The value is read as an attribute value when the element first uses it (entities may follow).
+        let d = self.defaults.entry(element.to_owned()).or_default();
+        if d.names.insert(attr.clone()) {
+            d.list.push((attr, value.to_owned()));
         }
         Ok(())
     }
@@ -338,8 +385,11 @@ fn resolve_char_refs(s: &str) -> Parsed<String> {
 /// The character a reference's number (`65`, `x41`) names.
 fn char_ref(n: &str) -> Parsed<char> {
     let code = match n.strip_prefix('x') {
-        Some(h) => u32::from_str_radix(h, 16),
-        None => n.parse::<u32>(),
+        Some(h) if !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            u32::from_str_radix(h, 16)
+        }
+        None if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => n.parse::<u32>(),
+        _ => "x".parse::<u32>(),
     }
     .map_err(|_| "A character reference is not a number.".to_owned())?;
     char::from_u32(code)
@@ -350,7 +400,28 @@ fn char_ref(n: &str) -> Parsed<char> {
 /// Entity expansion state.
 struct Budget {
     expansions: usize,
+    /// Bytes produced by entity expansion and copied as default attribute values.
     bytes: usize,
+    /// Bytes of namespace nodes.
+    ns_bytes: usize,
+}
+
+impl Budget {
+    fn charge(&mut self, n: usize) -> Parsed<()> {
+        self.bytes = self.bytes.saturating_add(n);
+        if self.bytes > MAX_EXPANDED_BYTES {
+            return Err("Entity expansion exceeds the limit.".to_owned());
+        }
+        Ok(())
+    }
+
+    fn charge_ns(&mut self, n: usize) -> Parsed<()> {
+        self.ns_bytes = self.ns_bytes.saturating_add(n);
+        if self.ns_bytes > MAX_EXPANDED_BYTES {
+            return Err("The namespace declarations in scope exceed the limit.".to_owned());
+        }
+        Ok(())
+    }
 }
 
 /// Appends the expansion of entity `name` to `out`; `attr` normalises whitespace as an attribute value does.
@@ -382,24 +453,28 @@ fn expand_entity(
             let Some(text) = def else { return Ok(()) };
             let mut rest = text.as_str();
             while let Some(i) = rest.find('&') {
-                push_literal(&rest[..i], attr, out)?;
+                push_literal(&rest[..i], attr, out, budget)?;
                 let r = &rest[i + 1..];
                 let end = r.find(';').ok_or("An entity reference is not closed.")?;
-                expand_entity(&r[..end], dtd, budget, depth + 1, attr, out)?;
+                if let Some(n) = r[..end].strip_prefix('#') {
+                    // `&#38;#60;` declares the text `&#60;`, a reference read at use: data, not markup.
+                    let c = char_ref(n)?;
+                    budget.charge(c.len_utf8())?;
+                    out.push(c);
+                } else {
+                    expand_entity(&r[..end], dtd, budget, depth + 1, attr, out)?;
+                }
                 rest = &r[end + 1..];
             }
-            push_literal(rest, attr, out)?;
-            budget.bytes += out.len();
-            if budget.bytes > MAX_EXPANDED_BYTES {
-                return Err("Entity expansion exceeds the limit.".to_owned());
-            }
+            push_literal(rest, attr, out, budget)?;
         }
     }
     Ok(())
 }
 
 /// Entity replacement text that is not a reference: no markup, whitespace as the context folds it.
-fn push_literal(s: &str, attr: bool, out: &mut String) -> Parsed<()> {
+fn push_literal(s: &str, attr: bool, out: &mut String, budget: &mut Budget) -> Parsed<()> {
+    budget.charge(s.len())?;
     if s.contains('<') {
         return Err("An entity whose replacement text holds markup is not read.".to_owned());
     }
@@ -429,8 +504,14 @@ struct Builder {
     /// The text node still taking characters, if any.
     text: Option<NodeId>,
     /// In-scope namespace declarations per open element (prefix, uri).
-    scopes: Vec<Vec<(String, String)>>,
+    scopes: Vec<Rc<Scope>>,
+    /// Default attributes per element name, read as attribute values the first time an element uses them.
+    resolved: HashMap<String, Defaulted>,
 }
+
+type Scope = Vec<(String, String)>;
+/// An element's default attributes, read as attribute values.
+type Defaulted = Rc<[(String, String)]>;
 
 impl Builder {
     fn push(&mut self, kind: Kind, name: String, value: String, parent: NodeId) -> Parsed<NodeId> {
@@ -446,6 +527,7 @@ impl Builder {
             children: Vec::new(),
             attrs: Vec::new(),
             namespaces: Vec::new(),
+            sv_len: 0,
         });
         Ok(self.nodes.len() - 1)
     }
@@ -513,39 +595,84 @@ impl Builder {
             let value = self.attr_value(&utf8(&a.value)?)?;
             attrs.push((key, value));
         }
-        if let Some(defaults) = self.dtd.defaults.get(&name) {
-            for (k, v) in defaults {
-                if !attrs.iter().any(|(a, _)| a == k) {
+        if let Some(defaults) = self.resolved_defaults(&name)? {
+            let present: HashSet<String> = attrs.iter().map(|(a, _)| a.clone()).collect();
+            for (k, v) in defaults.iter() {
+                if !present.contains(k) {
+                    self.budget.charge(k.len() + v.len())?;
                     attrs.push((k.clone(), v.clone()));
                 }
             }
         }
         attrs.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
-        let mut scope = self.scopes.last().cloned().unwrap_or_default();
+        let mut decls: Scope = Vec::new();
         for (k, v) in attrs {
             if let Some(prefix) = ns_prefix(&k) {
-                scope.retain(|(p, _)| p != prefix);
-                scope.push((prefix.to_owned(), v));
+                if self.want_ns {
+                    decls.push((prefix.to_owned(), v));
+                }
             } else {
                 let id = self.push(Kind::Attribute, k, v, el)?;
                 self.nodes[el].attrs.push(id);
             }
         }
-        if self.want_ns {
+        let scope = if self.want_ns {
+            let scope = self.next_scope(decls);
+            self.budget.charge_ns(XML_NS.len() + 3)?;
             let xml = self.push(Kind::Namespace, "xml".to_owned(), XML_NS.to_owned(), el)?;
             self.nodes[el].namespaces.push(xml);
-            for (p, u) in scope.clone() {
+            for (p, u) in scope.iter() {
                 if !u.is_empty() {
-                    let id = self.push(Kind::Namespace, p, u, el)?;
+                    self.budget.charge_ns(p.len() + u.len())?;
+                    let id = self.push(Kind::Namespace, p.clone(), u.clone(), el)?;
                     self.nodes[el].namespaces.push(id);
                 }
             }
-        }
+            Some(scope)
+        } else {
+            None
+        };
         if !empty {
             self.stack.push(el);
-            self.scopes.push(scope);
+            if let Some(scope) = scope {
+                self.scopes.push(scope);
+            }
         }
         Ok(())
+    }
+
+    /// The scope inside an element that declares `decls` (shared with its parent when it declares none).
+    fn next_scope(&self, decls: Scope) -> Rc<Scope> {
+        let parent = self.scopes.last().cloned().unwrap_or_default();
+        if decls.is_empty() {
+            return parent;
+        }
+        let declared: HashSet<&str> = decls.iter().map(|(p, _)| p.as_str()).collect();
+        let mut scope: Scope = parent
+            .iter()
+            .filter(|(p, _)| !declared.contains(p.as_str()))
+            .cloned()
+            .collect();
+        scope.extend(decls);
+        Rc::new(scope)
+    }
+
+    /// The default attributes of elements called `name`, read as attribute values once.
+    fn resolved_defaults(&mut self, name: &str) -> Parsed<Option<Defaulted>> {
+        if let Some(r) = self.resolved.get(name) {
+            return Ok(Some(Rc::clone(r)));
+        }
+        let Some(raw) = self.dtd.defaults.get(name).map(|d| d.list.clone()) else {
+            return Ok(None);
+        };
+        let mut list = Vec::with_capacity(raw.len());
+        for (k, v) in raw {
+            let v = self.attr_value(&v)?;
+            list.push((k, v));
+        }
+        let list: Defaulted = Rc::from(list);
+        self.resolved.insert(name.to_owned(), Rc::clone(&list));
+        Ok(Some(list))
     }
 
     /// An attribute value: references expanded, literal whitespace folded to spaces.
@@ -618,16 +745,19 @@ pub(super) fn parse(text: &str, want_ns: bool) -> Parsed<Dom> {
             children: Vec::new(),
             attrs: Vec::new(),
             namespaces: Vec::new(),
+            sv_len: 0,
         }],
         want_ns,
         dtd: Dtd::default(),
         budget: Budget {
             expansions: 0,
             bytes: 0,
+            ns_bytes: 0,
         },
         stack: Vec::new(),
         text: None,
         scopes: Vec::new(),
+        resolved: HashMap::new(),
     };
     // A byte order mark is character data to a parser handed characters (Java's `StringReader`).
     if text.starts_with('\u{feff}') {
@@ -763,6 +893,21 @@ pub(super) fn parse(text: &str, want_ns: bool) -> Parsed<Dom> {
         return Err(
             "XML document structures must start and end within the same entity.".to_owned(),
         );
+    }
+    // A node's id is below its children's, so one pass from the end sums the text under each element.
+    for i in (0..b.nodes.len()).rev() {
+        if matches!(b.nodes[i].kind, Kind::Document | Kind::Element) {
+            let total = b.nodes[i]
+                .children
+                .iter()
+                .map(|&c| match b.nodes[c].kind {
+                    Kind::Text => b.nodes[c].value.len(),
+                    Kind::Element => b.nodes[c].sv_len,
+                    _ => 0,
+                })
+                .sum();
+            b.nodes[i].sv_len = total;
+        }
     }
     Ok(Dom { nodes: b.nodes })
 }

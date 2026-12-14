@@ -22,7 +22,9 @@
 //! * A document nested deeper than `MAX_DEPTH` (1,000 elements) is not read:
 //!   it is malformed (a row of NULLs, or the `_corrupt_record` schema). Spark
 //!   has no limit; here every pass over a document recurses, so the bound
-//!   keeps a hostile column value from overflowing the stack.
+//!   keeps a hostile column value from overflowing the stack. A record of
+//!   more than 4,000,000 elements is malformed too. (The `xpath` family
+//!   raises an error where this reader gives a malformed record.)
 //! * `to_xml` refuses a name that is not an XML name or a character XML 1.0
 //!   cannot hold with `KRISHIV_UNSUPPORTED_FEATURE` (Spark raises a raw
 //!   `XMLStreamException`); `validateName=false` writes names unchecked.
@@ -324,6 +326,9 @@ fn local_name(n: &str) -> &str {
 /// stack.
 const MAX_DEPTH: usize = 1000;
 
+/// The most elements one record may hold; a record with more is malformed (an `Elem` is about 112 bytes).
+const MAX_ELEMENTS: usize = 4_000_000;
+
 /// The root element of `text`, or `None` when it is not a well-formed
 /// document with an element.
 fn parse_document(text: &str) -> Option<Elem> {
@@ -331,10 +336,17 @@ fn parse_document(text: &str) -> Option<Elem> {
     reader.config_mut().trim_text(false);
     let mut stack: Vec<(Elem, usize)> = Vec::new();
     let mut root: Option<Elem> = None;
+    let mut elements = 0usize;
     loop {
         let before = usize::try_from(reader.buffer_position()).ok()?;
         let event = reader.read_event().ok()?;
         let after = usize::try_from(reader.buffer_position()).ok()?;
+        if matches!(event, Event::Start(_) | Event::Empty(_)) {
+            elements += 1;
+            if elements > MAX_ELEMENTS {
+                return None;
+            }
+        }
         match event {
             Event::Start(e) => {
                 if stack.len() >= MAX_DEPTH {
@@ -699,11 +711,23 @@ impl Reading<'_> {
                 n.to_owned()
             }
         };
+        // A wide struct looks names up in a map built once per record, not by a scan per attribute and child.
+        let by_name: Option<std::collections::HashMap<String, usize>> =
+            (fields.len() > 8).then(|| {
+                let mut m = std::collections::HashMap::with_capacity(fields.len());
+                for (i, f) in fields.iter().enumerate() {
+                    m.entry(f.name().to_ascii_lowercase()).or_insert(i);
+                }
+                m
+            });
         let find = |name: &str| {
-            fields
-                .iter()
-                .position(|f| f.name().eq_ignore_ascii_case(name))
-                .filter(|&i| corrupt != Some(fields[i].name().as_str()))
+            match &by_name {
+                Some(m) => m.get(&name.to_ascii_lowercase()).copied(),
+                None => fields
+                    .iter()
+                    .position(|f| f.name().eq_ignore_ascii_case(name)),
+            }
+            .filter(|&i| corrupt != Some(fields[i].name().as_str()))
         };
         let nulls = || fields.iter().map(|_| V::Null).collect::<Vec<_>>();
         let mut vals = nulls();
@@ -1324,7 +1348,15 @@ enum T {
     Bool,
     Str,
     Array(Box<T>),
-    Struct(Vec<(String, T)>),
+    Struct(Rec),
+}
+
+/// The fields of an inferred struct, with a lower-cased name index so that merging stays linear in the
+/// number of names (names match without regard to case; the first spelling stays).
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Rec {
+    fields: Vec<(String, T)>,
+    index: std::collections::HashMap<String, usize>,
 }
 
 /// The type of a text, by Spark's ladder: long, double (finite), time (under
@@ -1366,10 +1398,15 @@ fn infer_leaf(raw: &str, o: &Opts) -> T {
     }
     let date = match &o.date {
         Some(p) => p.parse_date(text).ok().flatten().is_some(),
-        None => DateTimePattern::new("yyyy-MM-dd", Purpose::Parse)
-            .ok()
-            .and_then(|p| p.parse_date(text).ok().flatten())
-            .is_some(),
+        None => {
+            static DEFAULT_DATE: std::sync::OnceLock<Option<DateTimePattern>> =
+                std::sync::OnceLock::new();
+            DEFAULT_DATE
+                .get_or_init(|| DateTimePattern::new("yyyy-MM-dd", Purpose::Parse).ok())
+                .as_ref()
+                .and_then(|p| p.parse_date(text).ok().flatten())
+                .is_some()
+        }
     };
     if date {
         return T::Date;
@@ -1430,10 +1467,10 @@ fn merge(a: T, b: T, tag: &str) -> T {
         (T::Date, T::Timestamp) | (T::Timestamp, T::Date) => T::Timestamp,
         (T::Array(x), T::Array(y)) => T::Array(Box::new(merge(*x, *y, tag))),
         (T::Array(x), y) | (y, T::Array(x)) => T::Array(Box::new(merge(*x, y, tag))),
-        (T::Struct(x), T::Struct(y)) => T::Struct(merge_fields(x, y, tag)),
+        (T::Struct(x), T::Struct(y)) => T::Struct(merge_fields(x, y.fields, tag)),
         // An element with attributes or children meets one that is a bare value: the value joins the struct as its value tag.
         (T::Struct(x), y) | (y, T::Struct(x))
-            if x.iter().any(|(n, _)| n.eq_ignore_ascii_case(tag)) =>
+            if x.index.contains_key(&tag.to_ascii_lowercase()) =>
         {
             T::Struct(merge_fields(x, vec![(tag.to_owned(), y)], tag))
         }
@@ -1454,14 +1491,18 @@ fn widen_decimal(p1: u32, s1: u32, p2: u32, s2: u32) -> T {
 
 /// The union of two field lists; names match without regard to case and the
 /// first spelling stays.
-fn merge_fields(mut a: Vec<(String, T)>, b: Vec<(String, T)>, tag: &str) -> Vec<(String, T)> {
+fn merge_fields(mut a: Rec, b: Vec<(String, T)>, tag: &str) -> Rec {
     for (name, t) in b {
-        match a.iter().position(|(n, _)| n.eq_ignore_ascii_case(&name)) {
-            Some(i) => {
-                let old = std::mem::replace(&mut a[i].1, T::Null);
-                a[i].1 = merge(old, t, tag);
+        let key = name.to_ascii_lowercase();
+        match a.index.get(&key) {
+            Some(&i) => {
+                let old = std::mem::replace(&mut a.fields[i].1, T::Null);
+                a.fields[i].1 = merge(old, t, tag);
             }
-            None => a.push((name, t)),
+            None => {
+                a.index.insert(key, a.fields.len());
+                a.fields.push((name, t));
+            }
         }
     }
     a
@@ -1482,7 +1523,7 @@ fn infer_elem(e: &Elem, o: &Opts, root: bool) -> T {
     if attrs.is_empty() && e.children.is_empty() && !root {
         return infer_leaf(&e.text, o);
     }
-    let mut fields: Vec<(String, T)> = Vec::new();
+    let mut fields = Rec::default();
     for (k, v) in attrs {
         fields = merge_fields(
             fields,
@@ -1547,7 +1588,7 @@ fn ddl(t: &T) -> String {
         T::Bool => "BOOLEAN".to_owned(),
         T::Array(x) => format!("ARRAY<{}>", ddl(x)),
         T::Struct(fields) => {
-            let mut sorted: Vec<&(String, T)> = fields.iter().collect();
+            let mut sorted: Vec<&(String, T)> = fields.fields.iter().collect();
             sorted.sort_by(|x, y| x.0.cmp(&y.0));
             let parts: Vec<String> = sorted
                 .iter()
@@ -1609,7 +1650,11 @@ pub fn infer_rows_ddl<'a>(
     }
     // A record that is not well-formed adds the corrupt-record column, as in `schema_of_xml`.
     if malformed {
-        let extra = T::Struct(vec![(corrupt_column.to_owned(), T::Str)]);
+        let extra = T::Struct(merge_fields(
+            Rec::default(),
+            vec![(corrupt_column.to_owned(), T::Str)],
+            &opts.value_tag,
+        ));
         merged = Some(match merged {
             Some(m) => merge(m, extra, &opts.value_tag),
             None => extra,
@@ -1908,5 +1953,32 @@ impl std::fmt::Debug for XmlReader {
 impl std::fmt::Debug for XmlWriter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("XmlWriter").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{infer_rows_ddl, schema_of_xml_ddl};
+
+    #[test]
+    fn a_record_with_many_distinct_names_infers_in_linear_time() {
+        let start = std::time::Instant::now();
+        let kids: String = (0..60_000).map(|i| format!("<a{i}>1</a{i}>")).collect();
+        let ddl = schema_of_xml_ddl(&format!("<r>{kids}</r>"), &[], false).unwrap();
+        assert!(ddl.starts_with("STRUCT<"));
+        // Records that each add a new name merge into one running struct.
+        let rows: Vec<String> = (0..20_000)
+            .map(|i| format!("<r><n{i}>1</n{i}></r>"))
+            .collect();
+        let ddl = infer_rows_ddl(rows.iter().map(String::as_str), &[], false, "_c").unwrap();
+        assert!(ddl.contains("n19999: BIGINT"));
+        assert!(start.elapsed().as_secs() < 20);
+    }
+
+    #[test]
+    fn names_merge_without_regard_to_case() {
+        let ddl =
+            infer_rows_ddl(["<r><A>1</A></r>", "<r><a>2.5</a></r>"], &[], false, "_c").unwrap();
+        assert_eq!(ddl, "STRUCT<A: DOUBLE>");
     }
 }

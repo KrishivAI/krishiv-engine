@@ -295,3 +295,157 @@ fn a_bad_document_or_path_is_krishiv_xpath_failed() {
     let not_nodes = run_case("xpath", Some("<a/>"), "count(a)").unwrap_err();
     assert_eq!(not_nodes, ErrorClass::KrishivXpathFailed);
 }
+
+/// One `xpath_string` call, `Ok` with the text or `Err` with the failure.
+fn text_of(xml: &str, path: &str) -> Result<String, ErrorClass> {
+    run_case("xpath_string", Some(xml), path).map(|a| a.as_string::<i32>().value(0).to_owned())
+}
+
+#[test]
+fn an_operator_chain_past_the_bound_is_an_error() {
+    for (op, ok_path) in [
+        ("+", "1"),
+        (" or ", "1"),
+        ("=", "1"),
+        ("|", "/a"),
+        (" div ", "1"),
+    ] {
+        let long = vec![ok_path; 400].join(op);
+        assert!(
+            run_case("xpath_boolean", Some("<a/>"), &long).is_err(),
+            "{op:?}"
+        );
+        let short = vec![ok_path; 100].join(op);
+        // Under the bound the chain compiles (a node-set and a number may not mix in a union).
+        assert!(
+            run_case("xpath_boolean", Some("<a/>"), &short).is_ok(),
+            "{op:?}"
+        );
+    }
+}
+
+#[test]
+fn default_attributes_are_charged_to_the_expansion_budget() {
+    let big = "v".repeat(1 << 20);
+    let doc = |n: usize| {
+        format!(
+            "<!DOCTYPE r [<!ATTLIST a x CDATA \"{big}\">]><r>{}</r>",
+            "<a/>".repeat(n)
+        )
+    };
+    assert!(text_of(&doc(8), "string-length(/r/a[1]/@x)").is_ok());
+    assert!(text_of(&doc(24), "string-length(/r/a[1]/@x)").is_err());
+}
+
+#[test]
+fn namespace_nodes_are_charged_to_a_budget() {
+    let big = "u".repeat(1 << 20);
+    let doc = |n: usize| format!("<r xmlns:p=\"{big}\">{}</r>", "<a/>".repeat(n));
+    assert!(text_of(&doc(8), "count(//a/namespace::*)").is_ok());
+    assert!(text_of(&doc(24), "count(//a/namespace::*)").is_err());
+}
+
+#[test]
+fn many_declarations_and_defaults_do_not_take_quadratic_time() {
+    let start = std::time::Instant::now();
+    let decls: String = (0..30_000)
+        .map(|i| format!(" xmlns:p{i}=\"u{i}\""))
+        .collect();
+    let doc = format!("<r{decls}>{}</r>", "<a/>".repeat(30_000));
+    assert_eq!(text_of(&doc, "count(/r/a)").unwrap(), "30000");
+    let attlist: String = (0..30_000).map(|i| format!(" a{i} CDATA \"\"")).collect();
+    let doc = format!("<!DOCTYPE r [<!ATTLIST r{attlist}>]><r/>");
+    assert_eq!(text_of(&doc, "count(/r/@*)").unwrap(), "30000");
+    assert!(start.elapsed().as_secs() < 20);
+}
+
+#[test]
+fn string_value_work_is_charged() {
+    // 900 nested elements around 2 MiB of text: a string-value per element copies 1.8 GiB.
+    let nested = format!(
+        "{}{}{}",
+        "<a>".repeat(900),
+        "t".repeat(2 << 20),
+        "</a>".repeat(900)
+    );
+    assert!(text_of(&nested, "count(//*[string-length(.) > 0])").is_err());
+    // Compared in place, nothing is copied.
+    assert_eq!(text_of(&nested, "count(//*[. = 'q'])").unwrap(), "0");
+    // A node-set against a node-set holds the right side's string-values at once.
+    let held = format!(
+        "{}{}{}",
+        "<a>".repeat(900),
+        "t".repeat(100 << 20),
+        "</a>".repeat(900)
+    );
+    assert!(text_of(&held, "string(//a = //a)").is_err());
+}
+
+#[test]
+fn the_node_visit_bound_is_an_error_not_a_short_answer() {
+    let doc = |n: usize| format!("<r>{}</r>", "<a/>".repeat(n));
+    assert_eq!(text_of(&doc(2000), "count(//*[//*[.='q']])").unwrap(), "0");
+    assert!(text_of(&doc(9000), "count(//*[//*[.='q']])").is_err());
+}
+
+#[test]
+fn the_entity_byte_bound_counts_what_each_reference_produces() {
+    // A 9 MiB literal in an attribute, then two 1-byte entities: under the 16 MiB bound.
+    let lit = "x".repeat(9 << 20);
+    let doc = format!("<!DOCTYPE a [<!ENTITY e \"y\">]><a v=\"{lit}&e;&e;\"/>");
+    assert_eq!(
+        text_of(&doc, "string-length(/a/@v)").unwrap(),
+        (9 * 1024 * 1024 + 2).to_string()
+    );
+    // 40 references to a 100 KB entity (4 MB) are fine; 200 (20 MB) are past the bound.
+    let one = "z".repeat(100_000);
+    let many = |n: usize| {
+        format!(
+            "<!DOCTYPE a [<!ENTITY one \"{one}\"><!ENTITY many \"{}\">]><a>&many;</a>",
+            "&one;".repeat(n)
+        )
+    };
+    assert_eq!(text_of(&many(40), "string-length(/a)").unwrap(), "4000000");
+    assert!(text_of(&many(200), "string-length(/a)").is_err());
+}
+
+#[test]
+fn entity_nesting_stops_at_sixteen_levels() {
+    let chain = |n: usize| {
+        let mut d = String::from("<!DOCTYPE a [<!ENTITY e0 \"x\">");
+        for i in 1..=n {
+            d.push_str(&format!("<!ENTITY e{i} \"&e{};\">", i - 1));
+        }
+        format!("{d}]><a>&e{n};</a>")
+    };
+    assert_eq!(text_of(&chain(16), "string(/a)").unwrap(), "x");
+    assert!(text_of(&chain(17), "string(/a)").is_err());
+}
+
+#[test]
+fn a_default_attribute_value_is_read_as_an_attribute_value() {
+    let doc = "<!DOCTYPE a [<!ENTITY e \"E\"><!ATTLIST a x CDATA \"a&amp;b&e;&#65;\ty\">]><a/>";
+    assert_eq!(text_of(doc, "string(/a/@x)").unwrap(), "a&bEA y");
+}
+
+#[test]
+fn a_character_reference_in_replacement_text_is_data() {
+    let doc = "<!DOCTYPE a [<!ENTITY e \"&#38;#60;\">]><a>&e;</a>";
+    assert_eq!(text_of(doc, "string(/a)").unwrap(), "<");
+}
+
+#[test]
+fn a_parameter_entity_reference_and_a_signed_character_reference_are_refused() {
+    let pe = "<!DOCTYPE a [<!ENTITY % p \"<!ENTITY e 'v'>\">%p;]><a>&e;</a>";
+    assert!(text_of(pe, "string(/a)").is_err());
+    assert!(text_of("<a>&#+65;</a>", "string(/a)").is_err());
+    assert!(text_of("<a>&#x+41;</a>", "string(/a)").is_err());
+    assert_eq!(text_of("<a>&#65;&#x41;</a>", "string(/a)").unwrap(), "AA");
+}
+
+#[test]
+fn translate_over_long_strings_is_linear() {
+    let doc = format!("<r><a>{}</a></r>", "ab".repeat(500_000));
+    let out = text_of(&doc, "string-length(translate(/r/a, /r/a, ''))").unwrap();
+    assert_eq!(out, "0");
+}
