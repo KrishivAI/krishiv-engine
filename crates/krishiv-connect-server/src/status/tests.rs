@@ -362,10 +362,18 @@ fn a_timeout_and_a_kill_are_sparks_sql_exception_with_their_own_class() {
         limit: "1024".to_owned(),
     }
     .into();
+    let result: KrishivError = krishiv_common::error::KrishivQueryResultLimit {
+        query_id: "q4".to_owned(),
+        limit: "10".to_owned(),
+        unit: "rows".to_owned(),
+        setting: "perQueryResultRowsLimit".to_owned(),
+    }
+    .into();
     for (e, class) in [
         (timeout, "KRISHIV_QUERY_TIMEOUT"),
         (killed, "KRISHIV_QUERY_KILLED"),
         (scan, "KRISHIV_QUERY_SCAN_LIMIT"),
+        (result, "KRISHIV_QUERY_RESULT_LIMIT"),
     ] {
         let (_, info) = details(&status_of(&e));
         assert_eq!(info.reason, "org.apache.spark.SparkSQLException");
