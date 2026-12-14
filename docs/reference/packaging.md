@@ -11,6 +11,7 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 |---|---|---|---|---|---|---|---|---|
 | Delta Lake tables (read, write, DML, MERGE) | yes | yes | yes | yes | no | no | yes | yes |
 | Iceberg tables through declared `iceberg-rest` catalogs | yes | yes | yes | yes | no | no | yes | no |
+| Iceberg tables through declared `sql` catalogs (a SQLite file shared with PyIceberg) | yes | yes | yes | yes | no | no | no | no |
 | Unity Catalog | no | no | no | no | no | no | no | no |
 | Hive metastore catalogs | no | no | no | no | no | no | no | no |
 | Kafka sources and sinks | no | no | no | no | no | no | no | no |
@@ -38,6 +39,12 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 
 - `cargo install krishiv-cli`: the CLI's default features have no `catalog-iceberg-rest`; `cargo install krishiv-cli --features catalog-iceberg-rest`.
 - `krishiv` crate (default features): opt-in feature `iceberg`.
+- npm addon (`npm install krishiv`): the addon has no catalog support yet.
+
+### Iceberg tables through declared `sql` catalogs (a SQLite file shared with PyIceberg)
+
+- `cargo install krishiv-cli`: the CLI's default features have no `catalog-sql`; `cargo install krishiv-cli --features catalog-sql`.
+- `krishiv` crate (default features), `krishiv` crate (`full`): the facade does not build SQLite; depend on `krishiv-catalogs` with features `sqlite` and `session` and register `IcebergSqlFactory`.
 - npm addon (`npm install krishiv`): the addon has no catalog support yet.
 
 ### Unity Catalog
