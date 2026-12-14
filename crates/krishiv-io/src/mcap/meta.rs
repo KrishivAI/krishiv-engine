@@ -293,6 +293,7 @@ impl FileMetadata for McapMetadata {
                 .as_ref()
                 .map_or(0, |m| m.iter().map(metadata).sum())
             + self.arrow.fields().len() * 64
+            + self.typed.as_ref().map_or(0, Typed::heap_size)
     }
 
     fn unit_count(&self) -> Option<u64> {

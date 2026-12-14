@@ -679,3 +679,31 @@ fn typed_inference_skips_a_missing_file_under_ignore_missing_files() {
         "{e}"
     );
 }
+
+#[test]
+fn the_typed_decoder_counts_in_the_metadata_size() {
+    let env = Env::new();
+    let file = sample(&env, "sample-protobuf.mcap");
+    let size = |kv: &[(&str, &str)]| {
+        let o = env.options(kv);
+        env.rt.block_on(async {
+            let m = env
+                .io
+                .read_metadata(
+                    &crate::McapFormat,
+                    &file,
+                    crate::MetadataNeeds::default(),
+                    &o,
+                )
+                .await
+                .unwrap();
+            m.heap_size()
+        })
+    };
+    let topics = ("topics", "/pose,/pose_backup");
+    let envelope = size(&[topics]);
+    let typed = size(&[topics, ("decode", "typed")]);
+    // The parsed descriptor set (four times the encoded set) and a node per
+    // field of the message type, on top of the envelope's metadata.
+    assert!(typed > envelope + 4 * 100, "{typed} vs {envelope}");
+}

@@ -34,7 +34,11 @@ const MAX_DEPTH: usize = 32;
 /// How the payloads of a typed read decode.
 pub(crate) enum Typed {
     /// Protobuf messages of one descriptor.
-    Protobuf(protobuf::Decoder),
+    Protobuf {
+        decoder: protobuf::Decoder,
+        /// The length of the encoded descriptor set it was parsed from.
+        descriptor_bytes: usize,
+    },
     /// JSON documents read into `target` (the Arrow form of a Spark struct).
     Json {
         /// The struct a document reads into.
@@ -51,7 +55,9 @@ pub(crate) enum Typed {
 impl fmt::Debug for Typed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Protobuf(d) => write!(f, "Typed::Protobuf({:?})", d.arrow_type()),
+            Self::Protobuf { decoder, .. } => {
+                write!(f, "Typed::Protobuf({:?})", decoder.arrow_type())
+            }
             Self::Json { target, .. } => write!(f, "Typed::Json({target:?})"),
         }
     }
@@ -133,7 +139,10 @@ impl Typed {
                 let set = DescriptorSet::parse(&s.data).map_err(FormatError::Other)?;
                 let decoder = protobuf::Decoder::for_full_name(&set, &s.name, std::iter::empty())
                     .map_err(FormatError::Other)?;
-                Ok(Self::Protobuf(decoder))
+                Ok(Self::Protobuf {
+                    decoder,
+                    descriptor_bytes: s.data.len(),
+                })
             }
             "json" => {
                 let mapped = match schema {
@@ -166,7 +175,7 @@ impl Typed {
     /// The Arrow type of the `message` column.
     pub(crate) fn arrow_type(&self) -> ArrowType {
         match self {
-            Self::Protobuf(d) => d.arrow_type().clone(),
+            Self::Protobuf { decoder, .. } => decoder.arrow_type().clone(),
             Self::Json { target, .. } => target.clone(),
         }
     }
@@ -178,11 +187,24 @@ impl Typed {
         width(&self.arrow_type())
     }
 
+    /// Memory the decoder holds, roughly: for each node of the type its
+    /// Spark and Arrow forms and its conversion plan, and for protobuf the
+    /// parsed descriptor set, a few times the size of its encoding.
+    pub(crate) fn heap_size(&self) -> usize {
+        let types = nodes(&self.arrow_type()).saturating_mul(TYPE_NODE_BYTES);
+        match self {
+            Self::Protobuf {
+                descriptor_bytes, ..
+            } => types.saturating_add(descriptor_bytes.saturating_mul(4)),
+            Self::Json { .. } => types,
+        }
+    }
+
     /// Whether the type comes from a channel the read selects, rather than
     /// from a file without one.
     pub(crate) fn has_channel(&self) -> bool {
         match self {
-            Self::Protobuf(_) => true,
+            Self::Protobuf { .. } => true,
             Self::Json { from_channel, .. } => *from_channel,
         }
     }
@@ -194,9 +216,9 @@ impl Typed {
     /// `FAILED_READ_FILE.NO_HINT`.
     pub(crate) fn decode(&self, payloads: &BinaryArray, zone: &str) -> FormatResult<ArrayRef> {
         match self {
-            Self::Protobuf(d) => {
+            Self::Protobuf { decoder, .. } => {
                 let rows: Vec<Option<&[u8]>> = payloads.iter().collect();
-                d.decode(&rows).map_err(FormatError::Failed)
+                decoder.decode(&rows).map_err(FormatError::Failed)
             }
             Self::Json { target, start, .. } => {
                 let text = utf8(payloads)?;
@@ -232,6 +254,25 @@ impl Typed {
 
 /// Bytes a value of `t` takes in a column, roughly (see
 /// [`Typed::row_bytes`]).
+/// Bytes [`Typed::heap_size`] counts for each node of the type.
+const TYPE_NODE_BYTES: usize = 256;
+
+/// The nodes of the type `t`: itself and every field and element under it.
+fn nodes(t: &ArrowType) -> usize {
+    let under = match t {
+        ArrowType::Struct(fields) => fields
+            .iter()
+            .map(|f| nodes(f.data_type()))
+            .fold(0, usize::saturating_add),
+        ArrowType::List(f)
+        | ArrowType::LargeList(f)
+        | ArrowType::Map(f, _)
+        | ArrowType::FixedSizeList(f, _) => nodes(f.data_type()),
+        _ => 0,
+    };
+    under.saturating_add(1)
+}
+
 fn width(t: &ArrowType) -> usize {
     let child = match t {
         ArrowType::Null => return 0,

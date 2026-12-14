@@ -585,31 +585,59 @@ pub(crate) fn crc32(data: &[u8]) -> u32 {
 
 /// The CRC-32 of the bytes `crc` was computed over followed by `data`, so
 /// a checksum can be built a piece at a time: `crc32_extend(crc32(a), b)`
-/// is `crc32` of `a` then `b`.
+/// is `crc32` of `a` then `b`. Eight bytes at a time ("slicing by 8"): a
+/// chunk's records are hashed once, as they are read.
 pub(crate) fn crc32_extend(crc: u32, data: &[u8]) -> u32 {
-    const TABLE: [u32; 256] = {
-        let mut t = [0_u32; 256];
-        let mut i: u32 = 0;
-        while i < 256 {
-            let mut c = i;
-            let mut k = 0;
-            while k < 8 {
-                c = if c & 1 == 0 {
-                    c >> 1
-                } else {
-                    0xEDB8_8320 ^ (c >> 1)
-                };
-                k += 1;
-            }
-            t[i as usize] = c;
-            i += 1;
-        }
-        t
-    };
-    !data.iter().fold(!crc, |c, b| {
-        TABLE[usize::from(c.to_le_bytes()[0] ^ b)] ^ (c >> 8)
+    let mut c = !crc;
+    let (words, rest) = data.as_chunks::<8>();
+    for &[a, b, d, e, f, g, h, i] in words {
+        let [a, b, d, e] = (u32::from_le_bytes([a, b, d, e]) ^ c).to_le_bytes();
+        c = CRC_TABLES[7][usize::from(a)]
+            ^ CRC_TABLES[6][usize::from(b)]
+            ^ CRC_TABLES[5][usize::from(d)]
+            ^ CRC_TABLES[4][usize::from(e)]
+            ^ CRC_TABLES[3][usize::from(f)]
+            ^ CRC_TABLES[2][usize::from(g)]
+            ^ CRC_TABLES[1][usize::from(h)]
+            ^ CRC_TABLES[0][usize::from(i)];
+    }
+    !rest.iter().fold(c, |c, b| {
+        CRC_TABLES[0][usize::from(c.to_le_bytes()[0] ^ b)] ^ (c >> 8)
     })
 }
+
+/// The tables of [`crc32_extend`]: the first is the usual byte-at-a-time
+/// table of the reflected IEEE polynomial; table `k` advances a byte by `k`
+/// more zero bytes.
+static CRC_TABLES: [[u32; 256]; 8] = {
+    let mut t = [[0_u32; 256]; 8];
+    let mut i: u32 = 0;
+    while i < 256 {
+        let mut c = i;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 1 == 0 {
+                c >> 1
+            } else {
+                0xEDB8_8320 ^ (c >> 1)
+            };
+            k += 1;
+        }
+        t[0][i as usize] = c;
+        i += 1;
+    }
+    let mut k = 1;
+    while k < 8 {
+        let mut i = 0;
+        while i < 256 {
+            let prev = t[k - 1][i];
+            t[k][i] = (prev >> 8) ^ t[0][(prev & 0xFF) as usize];
+            i += 1;
+        }
+        k += 1;
+    }
+    t
+};
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -807,6 +835,38 @@ pub(crate) mod tests {
             let mut d = Lz4Chunk::default();
             let mut out = [0; 64];
             assert!(d.decompress(src, &mut out).is_err(), "{src:?}");
+        }
+    }
+
+    #[test]
+    fn crc32_eight_at_a_time_matches_one_at_a_time() {
+        fn bytewise(crc: u32, data: &[u8]) -> u32 {
+            !data.iter().fold(!crc, |c, b| {
+                let mut c = c ^ u32::from(*b);
+                for _ in 0..8 {
+                    c = if c & 1 == 0 {
+                        c >> 1
+                    } else {
+                        0xEDB8_8320 ^ (c >> 1)
+                    };
+                }
+                c
+            })
+        }
+        let data: Vec<u8> = (0..300_u32)
+            .map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes()[2])
+            .collect();
+        // Every length and start, so every remainder and alignment.
+        for start in 0..9 {
+            for end in start..data.len() {
+                let part = &data[start..end];
+                assert_eq!(crc32(part), bytewise(0, part), "{start}..{end}");
+                assert_eq!(
+                    crc32_extend(0x1234_5678, part),
+                    bytewise(0x1234_5678, part),
+                    "{start}..{end}"
+                );
+            }
         }
     }
 

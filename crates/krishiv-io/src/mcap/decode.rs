@@ -618,10 +618,12 @@ impl McapDecoder {
                     State::Done
                 } else {
                     // No decompressors: the reader is fed every compressed
-                    // chunk inflated, as an uncompressed chunk.
+                    // chunk inflated, as an uncompressed chunk. Every chunk's
+                    // CRC is checked here before its first record is fed, so
+                    // the reader does not hash its records a second time.
                     let reader = LinearReader::new_with_options(
                         LinearReaderOptions::default()
-                            .with_validate_chunk_crcs(true)
+                            .with_validate_chunk_crcs(false)
                             .with_record_length_limit(opts.max_chunk),
                     );
                     State::Linear(Box::new(Linear {
@@ -907,13 +909,16 @@ impl McapDecoder {
                     }
                 }
                 Some(Ok(IndexedReadEvent::ReadChunkRequest { offset, length })) => {
-                    let Some(unit) = units[*next..]
+                    let Some(skipped) = units[*next..]
                         .iter()
                         .position(|u| u.bytes.start.checked_add(PLAIN_DATA) == Some(offset))
                     else {
                         return Err(corrupt("a chunk request outside the scan's units"));
                     };
-                    let unit = &units[*next + unit];
+                    // The reader skips a unit none of whose messages it
+                    // wants: the unit after this one is the next it asks for.
+                    let found = *next + skipped;
+                    let unit = &units[found];
                     if unit.index.uncompressed_size != length as u64 {
                         return Err(corrupt("a chunk request of the wrong length"));
                     }
@@ -1012,7 +1017,7 @@ impl McapDecoder {
                     reader
                         .insert_chunk_record_data(offset, &plain)
                         .map_err(|e| read_error(e, self.meta.opts.max_chunk))?;
-                    *next += 1;
+                    *next = found + 1;
                     // The inflated copy and the fetched bytes are dropped
                     // here; the reader keeps its slot, grown to hold this
                     // chunk, and its message index.

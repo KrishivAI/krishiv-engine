@@ -106,6 +106,38 @@ fn the_bytes_after_a_plain_chunks_records_are_reserved() {
 }
 
 #[test]
+fn the_padding_of_a_plain_chunk_is_held_to_the_memory_pool() {
+    use crate::io::ByteRange;
+
+    let env = Env::new();
+    // A plain chunk with 8 MiB after its records and no summary: the linear
+    // reader buffers the padding whole. A pool that holds the fetched chunk
+    // record (the window) but not the reader's copy of the padding refuses
+    // the read; one that holds both reads it.
+    let pad = 8 << 20;
+    let w = robot(Layout {
+        chunk_padding: pad,
+        ..Layout::bare("", 10)
+    });
+    let file = env.put("padded-pool.mcap", w.bytes);
+    let o = env.options(&[]);
+    let req = ScanRequest::all(env.schema(&o));
+    let scan =
+        |limit: usize| env.scan_in(&file, &req, &o, ByteRange::whole(file.size), Some(limit));
+    // 16 MiB holds the window (a read that leaves the padding unreserved
+    // gets through in 13 MiB); the reader's buffer then grows to about
+    // twice the padding.
+    let e = scan(2 * pad).expect_err("the window, but not the reader's copy");
+    assert!(
+        std::iter::once(&e)
+            .chain(e.causes())
+            .any(|c| c.error_class() == ErrorClass::UnableToAcquireMemory),
+        "{e}"
+    );
+    assert_eq!(rows(&scan(6 * pad).unwrap()), 40);
+}
+
+#[test]
 fn an_ask_the_driver_has_not_granted_is_made_again() {
     let env = Env::new();
     // One 1 MiB message outside chunks, with no summary. A driver that
