@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+# The PyIceberg interop suite (IF-2a): PyIceberg's SqlCatalog and Krishiv share one SQLite catalog file. Not a
+# package. `uv sync --frozen` installs the pinned PyIceberg and its test tools; the Krishiv wheel under test is
+# installed into the same environment beside them (see README.md).
+[project]
+name = "krishiv-iceberg-interop"
+version = "0"
+requires-python = ">=3.11"
+dependencies = [
+    "pyiceberg[sql-sqlite,pyarrow]==0.12.0",
+    "pytest>=8",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["."]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
