@@ -113,22 +113,17 @@ fn a_partition_changing_replace_commits_the_new_partitioning() {
     );
     assert_eq!(rows(&s, "select id, p from dbt_p"), ["2|y"]);
     let described = rows(&s, "describe table dbt_p");
-    eprintln!("describe: {described:?}");
     let part = described
         .iter()
         .skip_while(|r| !r.starts_with("# Partition Information"))
         .skip(2)
         .cloned()
         .collect::<Vec<_>>();
-    assert!(
-        part.iter()
-            .any(|r| r.starts_with("# col_name|") || r.starts_with("id|")),
-        "{described:?}"
-    );
+    assert_eq!(part, ["id|bigint|NULL"], "{described:?}");
 }
 
-/// dbt-spark's snapshot and incremental first run create their table with the same statement; the
-/// `create_temporary_view` step before them is `create or replace temporary view`.
+/// dbt-spark's snapshot and incremental first run create their table with the same statement,
+/// fed by a `create or replace temporary view` step; a second run replaces both.
 #[test]
 fn a_temporary_view_feeds_the_replace() {
     let s = Session::new().unwrap();
@@ -159,9 +154,10 @@ fn insert_overwrite_cases(format: &str) {
         &s,
         "create or replace temporary view t__dbt_tmp as select cast(10 as bigint) as id, 'n' as v, 'x' as p union all select 11, 'm', 'w'",
     );
-    // dbt's insert_overwrite strategy under `partitionOverwriteMode=dynamic`: the partitions the
+    // dbt's insert_overwrite strategy with `partition_by`: the incremental materialization sends
+    // this SET (spaces around `=`, upper-case value) and then the statement. The partitions the
     // query writes (x, w) are replaced, y and z stay.
-    run(&s, "set spark.sql.sources.partitionOverwriteMode=dynamic");
+    run(&s, "set spark.sql.sources.partitionOverwriteMode = DYNAMIC");
     run(
         &s,
         "insert overwrite table t\n      partition (p)\n    select `id`, `v`, `p` from t__dbt_tmp",
@@ -171,7 +167,8 @@ fn insert_overwrite_cases(format: &str) {
         ["3|c|y", "4|d|z", "10|n|x", "11|m|w"],
         "{format} dynamic"
     );
-    // Static mode replaces every partition the statement names, and a dynamic column under it.
+    // Engine coverage, not a dbt macro (dbt never sets static mode): a static partition spec
+    // replaces only the partition it names.
     run(&s, "set spark.sql.sources.partitionOverwriteMode=static");
     run(
         &s,
@@ -187,17 +184,52 @@ fn insert_overwrite_cases(format: &str) {
         ["4"],
         "{format} the other partitions are kept"
     );
-    // The microbatch strategy sends the same statement once per batch window.
-    run(&s, "set spark.sql.sources.partitionOverwriteMode=dynamic");
+    // The microbatch strategy: per batch the temp view is replaced, then the same statement runs.
+    // The batch carries a new row for partition w; the other partitions are untouched.
+    run(&s, "set spark.sql.sources.partitionOverwriteMode = DYNAMIC");
     run(
         &s,
-        "insert overwrite table t\n      partition (p)\n    select `id`, `v`, `p` from t__dbt_tmp where p = 'w'",
+        "create or replace temporary view t__dbt_tmp as select cast(12 as bigint) as id, 'k' as v, 'w' as p",
+    );
+    run(
+        &s,
+        "insert overwrite table t\n      partition (p)\n    select `id`, `v`, `p` from t__dbt_tmp",
     );
     assert_eq!(
-        rows(&s, "select id, v from t where p = 'w'"),
-        ["11|m"],
+        rows(&s, "select id, v, p from t order by id, p"),
+        ["4|d|z", "10|n|x", "10|n|y", "12|k|w"],
         "{format} microbatch"
     );
+}
+
+/// dbt's `insert_overwrite` with no `partition_by`: no SET, no partition clause; the whole table
+/// is replaced.
+fn insert_overwrite_whole_table(format: &str) {
+    let s = Session::new().unwrap();
+    seed(&s, format);
+    run(
+        &s,
+        "create or replace temporary view t__dbt_tmp as select cast(10 as bigint) as id, 'n' as v, 'x' as p",
+    );
+    run(
+        &s,
+        "insert overwrite table t\n    select `id`, `v`, `p` from t__dbt_tmp",
+    );
+    assert_eq!(
+        rows(&s, "select id, v, p from t order by id"),
+        ["10|n|x"],
+        "{format} whole table"
+    );
+}
+
+#[test]
+fn insert_overwrite_whole_table_on_delta() {
+    insert_overwrite_whole_table("delta");
+}
+
+#[test]
+fn insert_overwrite_whole_table_on_parquet() {
+    insert_overwrite_whole_table("parquet");
 }
 
 #[test]
