@@ -8,6 +8,8 @@
 //! walked here field by field (`website/docs/spec/index.md` of
 //! foxglove/mcap): each length prefix must fit in what is left of its
 //! record, so nothing larger than the record itself is ever allocated.
+//! String fields must also be UTF-8, as the spec requires, so a record is
+//! refused the same way whether a reader parses it or only skips it.
 
 /// A cursor over one record body.
 struct Body<'a> {
@@ -51,10 +53,18 @@ impl<'a> Body<'a> {
         usize::try_from(u64::from_le_bytes(v)).map_err(|_| "a length too large".to_owned())
     }
 
-    /// A u32-prefixed string or byte array.
+    /// A u32-prefixed byte array.
     fn bytes32(&mut self) -> Result<(), String> {
         let n = self.u32()?;
         self.skip(n)
+    }
+
+    /// A u32-prefixed string, which must be UTF-8.
+    fn string(&mut self) -> Result<(), String> {
+        let n = self.u32()?;
+        std::str::from_utf8(self.take(n)?)
+            .map(|_| ())
+            .map_err(|_| "a string field that is not UTF-8".to_owned())
     }
 
     /// A u64-prefixed byte array.
@@ -69,8 +79,8 @@ impl<'a> Body<'a> {
         let inner = self.take(n)?;
         let mut m = Body { b: inner, at: 0 };
         while m.left() > 0 {
-            m.bytes32()?;
-            m.bytes32()?;
+            m.string()?;
+            m.string()?;
         }
         Ok(())
     }
@@ -96,23 +106,23 @@ pub(crate) fn record(opcode: u8, body: &[u8]) -> Result<(), String> {
         0x00 => return Err("a record of the reserved opcode 0x00".to_owned()),
         // Header: profile, library.
         0x01 => {
-            r.bytes32()?;
-            r.bytes32()?;
+            r.string()?;
+            r.string()?;
         }
         // Footer: summary start, summary offset start, CRC.
         0x02 => r.skip(20)?,
         // Schema: id, name, encoding, data.
         0x03 => {
             r.skip(2)?;
-            r.bytes32()?;
-            r.bytes32()?;
+            r.string()?;
+            r.string()?;
             r.bytes32()?;
         }
         // Channel: id, schema id, topic, message encoding, metadata.
         0x04 => {
             r.skip(4)?;
-            r.bytes32()?;
-            r.bytes32()?;
+            r.string()?;
+            r.string()?;
             r.string_map()?;
         }
         // Message: channel, sequence, log time, publish time, then data.
@@ -120,7 +130,7 @@ pub(crate) fn record(opcode: u8, body: &[u8]) -> Result<(), String> {
         // Chunk: times, uncompressed size and CRC, compression, records.
         0x06 => {
             r.skip(28)?;
-            r.bytes32()?;
+            r.string()?;
             r.bytes64()?;
         }
         // Message index: channel, (time, offset) entries.
@@ -134,14 +144,14 @@ pub(crate) fn record(opcode: u8, body: &[u8]) -> Result<(), String> {
             r.skip(32)?;
             r.fixed_entries(10)?;
             r.skip(8)?;
-            r.bytes32()?;
+            r.string()?;
             r.skip(16)?;
         }
         // Attachment: times, name, media type, data, CRC.
         0x09 => {
             r.skip(16)?;
-            r.bytes32()?;
-            r.bytes32()?;
+            r.string()?;
+            r.string()?;
             r.bytes64()?;
             r.skip(4)?;
         }
@@ -149,8 +159,8 @@ pub(crate) fn record(opcode: u8, body: &[u8]) -> Result<(), String> {
         // type.
         0x0A => {
             r.skip(40)?;
-            r.bytes32()?;
-            r.bytes32()?;
+            r.string()?;
+            r.string()?;
         }
         // Statistics: counts, times, per-channel counts.
         0x0B => {
@@ -159,13 +169,13 @@ pub(crate) fn record(opcode: u8, body: &[u8]) -> Result<(), String> {
         }
         // Metadata: name, map.
         0x0C => {
-            r.bytes32()?;
+            r.string()?;
             r.string_map()?;
         }
         // Metadata index: offset, length, name.
         0x0D => {
             r.skip(16)?;
-            r.bytes32()?;
+            r.string()?;
         }
         // Summary offset: opcode, start, length.
         0x0E => r.skip(17)?,
@@ -192,6 +202,14 @@ mod tests {
         huge[2..6].copy_from_slice(&0xFF00_0003_u32.to_le_bytes());
         assert!(record(0x03, &huge).is_err());
         assert!(record(0x03, &schema[..schema.len() - 1]).is_err());
+        // A schema name that is not UTF-8; schema data may hold any bytes.
+        let mut bad_name = schema.clone();
+        bad_name[6] = 0xFF;
+        assert!(record(0x03, &bad_name).is_err());
+        let mut binary_data = schema.clone();
+        let last = binary_data.len() - 1;
+        binary_data[last] = 0xFF;
+        assert!(record(0x03, &binary_data).is_ok());
         assert!(record(0x05, &[0; 21]).is_err());
         assert!(record(0x05, &[0; 22]).is_ok());
         // A map whose byte length is not a whole number of entries.

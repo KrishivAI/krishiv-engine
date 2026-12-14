@@ -502,3 +502,38 @@ fn a_typed_read_of_several_files_takes_its_type_from_one_with_a_selected_channel
     let m: Vec<_> = batches.iter().flat_map(messages).collect();
     assert_eq!(m, vec![Some("{}".to_owned()); 6]);
 }
+
+#[test]
+fn typed_inference_skips_a_corrupt_file_under_ignore_corrupt_files() {
+    let env = Env::new();
+    let bad = env.put(
+        "bad.mcap",
+        b"not an mcap file, but long enough to look".to_vec(),
+    );
+    let json = sample(&env, "sample-json.mcap");
+    let files = [bad.clone(), json.clone()];
+    let o = env.options(&[("decode", "typed")]);
+    let e = env.try_schema_of(&files, &o).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        krishiv_common::error::ErrorClass::FailedReadFileCannotReadFileFooter,
+        "{e}"
+    );
+    let o = env.options(&[("decode", "typed"), ("ignoreCorruptFiles", "true")]);
+    let alone = env
+        .try_schema_of(
+            std::slice::from_ref(&json),
+            &env.options(&[("decode", "typed")]),
+        )
+        .unwrap();
+    assert_eq!(env.try_schema_of(&files, &o).unwrap(), alone);
+    // With no readable file left, the corrupt file's error stands.
+    let e = env
+        .try_schema_of(std::slice::from_ref(&bad), &o)
+        .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        krishiv_common::error::ErrorClass::FailedReadFileCannotReadFileFooter,
+        "{e}"
+    );
+}

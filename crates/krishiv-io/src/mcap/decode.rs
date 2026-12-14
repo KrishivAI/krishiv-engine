@@ -545,19 +545,37 @@ impl McapDecoder {
                     State::Done
                 } else {
                     // Per-channel counts from the statistics, when they add
-                    // up to their total (checked once).
+                    // up to their total (checked once) and, where every
+                    // chunk's message indexes count its messages by channel,
+                    // agree with them (else that channel's count is NULL).
                     let stats = meta
                         .summary
                         .as_ref()
                         .and_then(|s| s.stats.as_ref())
                         .filter(|s| per_channel_total(s) == Some(s.message_count));
+                    let indexed: Option<BTreeMap<u16, u64>> = meta
+                        .chunks
+                        .iter()
+                        .try_fold(BTreeMap::new(), |mut all, c| {
+                            for (id, n) in c.channel_rows.as_ref()? {
+                                let total: &mut u64 = all.entry(*id).or_default();
+                                *total = total.checked_add(*n)?;
+                            }
+                            Some(all)
+                        })
+                        .filter(|_| meta.indexed);
                     let counts = meta
                         .catalog
                         .channels
                         .keys()
                         .map(|id| {
                             let n = stats
-                                .map(|s| s.channel_message_counts.get(id).copied().unwrap_or(0));
+                                .map(|s| s.channel_message_counts.get(id).copied().unwrap_or(0))
+                                .filter(|n| {
+                                    indexed
+                                        .as_ref()
+                                        .is_none_or(|i| i.get(id).copied().unwrap_or(0) == *n)
+                                });
                             (*id, n)
                         })
                         .collect();
@@ -871,6 +889,7 @@ impl McapDecoder {
                         .map_err(|_| corrupt("a chunk header too large"))?;
                     // The messages the reader will index: as the chunk's
                     // message indexes count them, else as many as fit.
+                    let listed = unit.rows;
                     let most_messages = unit
                         .rows
                         .and_then(|r| usize::try_from(r).ok())
@@ -929,6 +948,11 @@ impl McapDecoder {
                         return Err(corrupt("a chunk whose CRC does not match its data"));
                     }
                     let (_, messages) = check_records(&plain).map_err(corrupt)?;
+                    if listed.is_some_and(|r| r != messages as u64) {
+                        return Err(corrupt(
+                            "a chunk whose messages differ from its message indexes",
+                        ));
+                    }
                     if messages > most_messages {
                         return Err(corrupt(
                             "a chunk with more messages than its message indexes list",
@@ -1018,7 +1042,7 @@ impl McapDecoder {
                             // A chunk is reserved before the reader is handed
                             // its first byte past the chunk's header.
                             let mut until = start + b.len() as u64;
-                            match next_chunk(lin, start, &b) {
+                            match next_chunk(lin, start, &b, self.retained) {
                                 Some(Walk::Blocked(at)) if lin.pos < at => {
                                     until = until.min(at);
                                 }
@@ -1184,9 +1208,10 @@ impl McapDecoder {
                                     until = until.min(at + 1);
                                 }
                                 Some(Walk::Record(at, len)) if lin.pos + n as u64 > at => {
-                                    // The reader holds the whole record, fed
-                                    // from windows of LINEAR_WINDOW: reserve its
-                                    // buffer for it, which it then keeps.
+                                    // The reader holds the whole record (fed
+                                    // from windows of LINEAR_WINDOW for a long
+                                    // one): reserve its buffer for it, which
+                                    // it then keeps.
                                     let record = usize::try_from(len)
                                         .unwrap_or(usize::MAX)
                                         .saturating_add(9);
@@ -1333,8 +1358,9 @@ enum Walk {
     /// The next chunk: its offset, inflated size, compression and record
     /// length.
     Chunk(u64, u64, String, u64),
-    /// A record outside a chunk longer than [`LINEAR_WINDOW`]: its offset
-    /// and length. The reader buffers it whole, so it is reserved first.
+    /// A record outside a chunk whose buffer in the reader passes what is
+    /// reserved for that buffer: its offset and length. The reader buffers
+    /// it whole, so it is reserved first.
     Record(u64, u64),
     /// The header of the record at this offset is not wholly in the window:
     /// the reader is fed up to it, then the window is fetched again from it.
@@ -1342,11 +1368,12 @@ enum Walk {
 }
 
 /// Walks the record headers of `lin` in the fetched window `b` (from
-/// `start`) up to the next chunk at or after the reader's position, or up
-/// to a header the window does not wholly hold. `None` once past the
-/// footer, or on a header that cannot be read (the reader reports the
-/// damage).
-fn next_chunk(lin: &mut Linear, start: u64, b: &Bytes) -> Option<Walk> {
+/// `start`) up to the next chunk at or after the reader's position, up to a
+/// header the window does not wholly hold, or up to a record outside a
+/// chunk that the reader's buffer, reserved at `share` bytes, cannot hold
+/// (see [`linear_buffer`]). `None` once past the footer, or on a header
+/// that cannot be read (the reader reports the damage).
+fn next_chunk(lin: &mut Linear, start: u64, b: &Bytes, share: usize) -> Option<Walk> {
     loop {
         let at = lin.next_record?;
         let Some(i) = at.checked_sub(start).and_then(|i| usize::try_from(i).ok()) else {
@@ -1360,7 +1387,9 @@ fn next_chunk(lin: &mut Linear, start: u64, b: &Bytes) -> Option<Walk> {
         let opcode = head[0];
         let len = u64::from_le_bytes(head[1..9].try_into().ok()?);
         let next = at.checked_add(9)?.checked_add(len);
-        if opcode != 0x06 && len > LINEAR_WINDOW && lin.pos <= at {
+        let buffer =
+            usize::try_from(len).map_or(usize::MAX, |n| linear_buffer(n.saturating_add(9)));
+        if opcode != 0x06 && buffer > share && lin.pos <= at {
             return Some(Walk::Record(at, len));
         }
         if opcode == 0x06 {
@@ -1761,7 +1790,7 @@ mod walk_tests {
         for end in 9..f.len() {
             let mut lin = linear();
             let b = Bytes::copy_from_slice(&f[..end]);
-            let got = next_chunk(&mut lin, 0, &b);
+            let got = next_chunk(&mut lin, 0, &b, usize::MAX);
             let header_end = chunk_at + 9 + 32 + 3;
             match got {
                 Some(Walk::Blocked(at)) if end < 8 + 9 => assert_eq!(at, 8),
@@ -1783,7 +1812,7 @@ mod walk_tests {
         lin.next_record = Some(chunk_at as u64);
         let b = Bytes::copy_from_slice(&f[chunk_at..]);
         assert!(matches!(
-            next_chunk(&mut lin, chunk_at as u64, &b),
+            next_chunk(&mut lin, chunk_at as u64, &b, usize::MAX),
             Some(Walk::Chunk(..))
         ));
     }
@@ -1791,7 +1820,8 @@ mod walk_tests {
     #[test]
     fn the_walk_stops_at_a_record_longer_than_the_window() {
         // Magic, a 4-byte header record, then an attachment whose length
-        // passes the window: the walk names it (only its header is needed).
+        // passes the window: the walk names it (only its header is needed),
+        // as it names any record the reader's reserved buffer cannot hold.
         let mut f = mcap::MAGIC.to_vec();
         f.push(0x01);
         f.extend_from_slice(&4u64.to_le_bytes());
@@ -1801,13 +1831,18 @@ mod walk_tests {
         let mut lin = linear();
         let b = Bytes::copy_from_slice(&f);
         assert!(matches!(
-            next_chunk(&mut lin, 0, &b),
+            next_chunk(&mut lin, 0, &b, 0),
+            Some(Walk::Record(8, 4))
+        ));
+        let share = linear_buffer(LINEAR_WINDOW_BYTES);
+        assert!(matches!(
+            next_chunk(&mut lin, 0, &b, share),
             Some(Walk::Record(21, n)) if n == LINEAR_WINDOW + 1
         ));
         // Once the reader is past its first byte, the walk moves past it.
         lin.pos = 22;
         assert!(matches!(
-            next_chunk(&mut lin, 0, &b),
+            next_chunk(&mut lin, 0, &b, share),
             Some(Walk::Blocked(at)) if at == 21 + 9 + LINEAR_WINDOW + 1
         ));
     }

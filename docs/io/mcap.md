@@ -49,6 +49,10 @@ otherwise from a read of the whole file.
 | `attachments` | `name`, `media_type`, `log_time`, `create_time`, `data` (binary) |
 | `metadata` | `name`, `metadata` (map) |
 
+`message_count` comes from the summary's statistics, or is counted when the whole file is read. A count from the
+statistics is NULL when their per-channel counts do not add up to their total, or when the chunks' message indexes
+count that channel differently.
+
 ## Typed messages
 
 With `decode` set to `typed`, the `payload` column is replaced by `message`, a struct decoded from the payload:
@@ -75,12 +79,14 @@ way Spark's file sources read an evolved schema: a field the file lacks is NULL.
 
 - `topics` and `WHERE topic = ...` or `topic IN (...)` skip the chunks that hold none of those topics.
 - `startTime`, `endTime` and `WHERE log_time ...` skip the chunks whose time range, from the chunk index, lies outside.
+- A file is read through its chunk indexes, and split by chunk so one large file is read in parallel, when its
+  summary section has statistics, lists every channel and schema, and has a chunk index for every chunk, and the
+  chunks' message indexes count every message the statistics count (so no message sits outside a chunk; message
+  index records with padding do not give a count). Any other file is read whole by one task, from start to end.
 - `count(*)` of the `messages` table without a time filter is answered from the file's statistics, without reading
-  a chunk, when the statistics are consistent: the per-channel counts add up to the total, and agree with the chunks'
-  message indexes where the summary has them. With `topics`, the summary must also list every channel and schema and
-  give each chunk's message counts by channel. Otherwise the messages are read and counted.
-- A file is split by chunk, so one large file is read in parallel, when its summary section has statistics, lists
-  every channel and schema, and has a chunk index for every chunk. Any other file is read whole by one task.
+  a chunk, when the file is read through its chunk indexes and the per-channel counts add up to the total. With
+  `topics`, each chunk's message indexes must also give the same count for each selected channel. Otherwise the
+  messages are read and counted.
 
 A file without a summary section is read from start to end, in windows of a few MiB, so memory stays bounded. On both
 paths each chunk is read and decompressed whole, and its CRC (when the chunk records one) and its records are checked
@@ -110,12 +116,13 @@ warning that names the closest known one; with `krishiv.io.strictOptions=true` i
 | Option | Type | Default | Session setting used when the option is not given | Meaning |
 |---|---|---|---|---|
 | `decode` | `envelope`, `typed` | `envelope` | — | How message payloads are returned: envelope (the default) keeps the raw bytes in `payload`; typed decodes protobuf and JSON channels into a `message` struct. |
-| `endTime` | string | unset | — | The `log_time` to stop before, exclusive: nanoseconds since the epoch, or a timestamp (UTC unless it names a zone). Chunks that start at or after it are skipped. |
+| `endTime` | string | unset | — | The `log_time` to stop before, exclusive: nanoseconds since the epoch, or a timestamp: RFC 3339 with `Z` or a numeric offset, or `yyyy-MM-dd[ HH:mm:ss[.fff]]` read as UTC (named time zones are not accepted). Chunks that start at or after it are skipped. |
+| `ignoreCorruptFiles` | boolean | `false` | `spark.sql.files.ignoreCorruptFiles` | With decode=typed: inference skips a file whose footer or summary cannot be read, as the scan does (`spark.sql.files.ignoreCorruptFiles`). |
 | `krishiv.mcap.maxChunkBytes` | integer 1 to 1073741824 | `268435456` | — | The most bytes one chunk (its records, compressed and uncompressed) or record may hold; a larger one fails with KRISHIV_COMPRESSED_CHUNK_TOO_LARGE before it is inflated. |
 | `messageSchema` | string | unset | — | With decode=typed on JSON channels: the message struct as a DDL string (e.g. `x DOUBLE, label STRING`), instead of one derived from the channel's JSON Schema. |
-| `startTime` | string | unset | — | The earliest `log_time` to read, inclusive: nanoseconds since the epoch, or a timestamp (UTC unless it names a zone). Chunks that end before it are skipped. |
+| `startTime` | string | unset | — | The earliest `log_time` to read, inclusive: nanoseconds since the epoch, or a timestamp: RFC 3339 with `Z` or a numeric offset, or `yyyy-MM-dd[ HH:mm:ss[.fff]]` read as UTC (named time zones are not accepted). Chunks that end before it are skipped. |
 | `table` | `messages`, `channels`, `schemas`, `attachments`, `metadata` | `messages` | — | What to read: messages (the default, one row per message), or the side tables channels, schemas, attachments or metadata. |
 | `timeZone` | string | `UTC` | `spark.sql.session.timeZone` | With decode=typed on JSON channels: the time zone of timestamps without an offset, as the JSON reader's timeZone. |
-| `topics` | string | unset | — | A comma-separated list of topics to read (exact names); unset reads every topic. Chunks without a listed topic are skipped. |
+| `topics` | string | unset | — | A comma-separated list of topics to read, each the exact topic name (spaces are part of the name, so `/a, /b` names ` /b`); unset reads every topic. Chunks without a listed topic are skipped. |
 
 <!-- docs-io:options:end -->

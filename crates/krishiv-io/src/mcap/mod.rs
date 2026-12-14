@@ -10,7 +10,8 @@
 //! Files are read with the sans-IO readers of the `mcap` crate (pinned,
 //! without its default features), and chunks decompress through the
 //! engine's own `zstd` and `lz4_flex` (the `codec` module). A file with a summary
-//! section and a chunk index is read chunk by chunk: each chunk is a scan
+//! section and chunk and message indexes that cover every message is read
+//! chunk by chunk: each chunk is a scan
 //! unit, pruned by the `topics`, `startTime` and `endTime` options and by
 //! pushed predicates on `log_time`, `channel_id` and `topic`. A file without
 //! them (or a side table the summary does not list) is read in one linear
@@ -33,6 +34,7 @@ use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
+use krishiv_common::error::ErrorClass;
 
 use self::decode::{McapDecoder, Plan, plan_of};
 use self::meta::{McapMetadata, read_meta};
@@ -211,11 +213,30 @@ impl FileFormat for McapFormat {
             // channel: a file without one has no type to give (an empty
             // struct, or messageSchema), so it decides only when no file
             // has a selected channel.
+            // Under `ignoreCorruptFiles` a file the scan would skip types
+            // nothing; its error stands when no file is left.
+            let skip = o.bool("ignoreCorruptFiles").unwrap_or(false);
             let mut first = None;
+            let mut skipped = None;
             for file in files {
-                let m = io
+                let m = match io
                     .read_metadata(self, file, MetadataNeeds::default(), o)
-                    .await?;
+                    .await
+                {
+                    Ok(m) => m,
+                    Err(e)
+                        if skip
+                            && matches!(
+                                e.error_class(),
+                                ErrorClass::FailedReadFileNoHint
+                                    | ErrorClass::FailedReadFileCannotReadFileFooter
+                            ) =>
+                    {
+                        skipped.get_or_insert(e);
+                        continue;
+                    }
+                    Err(e) => return Err(e.into()),
+                };
                 if mcap_meta(m.as_ref())?
                     .typed
                     .as_ref()
@@ -225,9 +246,13 @@ impl FileFormat for McapFormat {
                 }
                 first.get_or_insert_with(|| m.schema());
             }
-            first.ok_or_else(|| {
-                FormatError::Other(crate::error::internal("schema inference without files"))
-            })
+            match (first, skipped) {
+                (Some(schema), _) => Ok(schema),
+                (None, Some(e)) => Err(e.into()),
+                (None, None) => Err(FormatError::Other(crate::error::internal(
+                    "schema inference without files",
+                ))),
+            }
         })
     }
 

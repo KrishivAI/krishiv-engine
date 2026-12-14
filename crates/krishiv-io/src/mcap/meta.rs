@@ -447,11 +447,14 @@ pub(crate) async fn fetch(
     Ok(out)
 }
 
-/// The summary section of `file`, if it has one.
+/// The summary section of `file`, if it has one. The records it keeps (up
+/// to the summary bytes read) are reserved in `kept` as they are read,
+/// twice: once as parsed, once for the catalog copied from them.
 async fn read_summary(
     io: &IoContext,
     file: &FileRef,
     limit: usize,
+    kept: &mut Option<Reservation>,
 ) -> FormatResult<Option<Summary>> {
     let mut reader = SummaryReader::new_with_options(
         SummaryReaderOptions::default()
@@ -466,6 +469,7 @@ async fn read_summary(
         .await?;
     check_summary(io, file, &mut window, limit).await?;
     let mut pos = 0_u64;
+    let mut fed = 0_usize;
     while let Some(event) = reader.next_event() {
         let event = match event {
             Ok(e) => e,
@@ -478,6 +482,10 @@ async fn read_summary(
         };
         match event {
             SummaryReadEvent::ReadRequest(n) => {
+                let k =
+                    usize::try_from(file.size.saturating_sub(pos)).map_or(n, |left| n.min(left));
+                fed = fed.saturating_add(k);
+                io.resize_reservation(kept, fed.saturating_mul(2)).await?;
                 let data = window.read(io, file, pos, n).await?;
                 let k = data.len();
                 reader.insert(k).copy_from_slice(data);
@@ -577,6 +585,11 @@ fn chunk_unit(index: &ChunkIndex, size: u64, catalog: &Catalog) -> FormatResult<
     if index.compression.is_empty() && index.compressed_size != index.uncompressed_size {
         return Err(corrupt_footer("an uncompressed chunk whose sizes disagree"));
     }
+    // The message index records follow the chunk: their length counts its
+    // rows, so it must lie within the file.
+    within(bytes.end, index.message_index_length, size).ok_or_else(|| {
+        corrupt_footer("a chunk index whose message indexes pass the end of the file")
+    })?;
     let k = index.message_index_offsets.len() as u64;
     let rows = (k > 0)
         .then(|| {
@@ -684,7 +697,9 @@ pub(crate) async fn read_meta(
     if fetch(io, file, 0, 8).await?[..] != mcap::MAGIC[..] {
         return Err(corrupt_footer("not an MCAP file (bad magic)"));
     }
-    let summary = read_summary(io, file, opts.max_chunk).await?;
+    // Held until the metadata is built (and then counted by its estimate).
+    let mut kept = io.reservation();
+    let summary = read_summary(io, file, opts.max_chunk, &mut kept).await?;
     let stats = summary.as_ref().and_then(|s| s.stats.as_ref());
     let catalog = summary.as_ref().map(Catalog::of).unwrap_or_default();
     let catalog_complete = stats.is_some_and(|s| {
@@ -706,13 +721,22 @@ pub(crate) async fn read_meta(
             && !s.chunk_indexes.is_empty()
             && stats.is_none_or(|st| st.chunk_count as usize == s.chunk_indexes.len());
         if all_indexed {
-            indexed = true;
             for index in &s.chunk_indexes {
                 chunks.push(chunk_unit(index, file.size, &catalog)?);
             }
             chunks.sort_by_key(|c| c.bytes.start);
             if chunks.windows(2).any(|w| w[0].bytes.end > w[1].bytes.start) {
                 return Err(corrupt_footer("chunk indexes that overlap"));
+            }
+            // Messages may also sit outside chunks: the chunks are read
+            // through their indexes only when their message indexes count
+            // every message the statistics count.
+            let rows = chunks
+                .iter()
+                .try_fold(0_u64, |n, c| c.rows.and_then(|r| n.checked_add(r)));
+            indexed = stats.is_some_and(|st| rows == Some(st.message_count));
+            if !indexed {
+                chunks.clear();
             }
         }
     }
@@ -855,21 +879,22 @@ fn count_of(
         return None;
     }
     // The statistics answer only when they agree with themselves (the
-    // per-channel counts add up to the total) and with the message indexes
-    // where every chunk has them: a damaged count is read, never returned.
+    // per-channel counts add up to the total) and with the chunks' message
+    // indexes, which then count every message (see [`read_meta`]): a count
+    // nothing else confirms is read, never returned.
     if per_channel_total(stats) != Some(stats.message_count) {
         return None;
     }
     let indexed: Option<u64> = chunks
         .iter()
         .try_fold(0_u64, |n, c| c.rows.and_then(|r| n.checked_add(r)));
-    if !chunks.is_empty() && indexed.is_some_and(|n| n != stats.message_count) {
+    if chunks.is_empty() || indexed != Some(stats.message_count) {
         return None;
     }
     let Some(topics) = &opts.topics else {
         return Some(stats.message_count);
     };
-    if !complete || chunks.is_empty() {
+    if !complete {
         return None;
     }
     // A per-channel count answers only when every chunk's message indexes

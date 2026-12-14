@@ -126,6 +126,10 @@ const SKIPPABLE_MASK: u32 = 0xFFFF_FFF0;
 const SKIPPABLE: u32 = 0x184D_2A50;
 /// History linked blocks may refer back into.
 const LZ4_WINDOW: usize = 64 << 10;
+/// The history buffer holds up to twice the window, so that small linked
+/// blocks append to it and the window is moved back to its start only once
+/// per [`LZ4_WINDOW`] bytes appended.
+const LZ4_HISTORY: usize = 2 * LZ4_WINDOW;
 /// The largest LZ4 frame block size.
 const LZ4_BLOCK_MAX: usize = 4 << 20;
 /// An LZ4 sequence inflates at most this many times its compressed length
@@ -139,7 +143,7 @@ pub(crate) fn scratch_bytes(codec: &str, compressed: u64) -> usize {
     match codec {
         "lz4" => {
             let compressed = usize::try_from(compressed).unwrap_or(usize::MAX);
-            lz4_block_bound(compressed).min(LZ4_BLOCK_MAX) + LZ4_WINDOW
+            lz4_block_bound(compressed).min(LZ4_BLOCK_MAX) + LZ4_HISTORY
         }
         "zstd" => ZSTD_OVERHEAD,
         _ => 0,
@@ -205,8 +209,12 @@ pub(crate) struct Lz4Chunk {
     pending: Vec<u8>,
     /// How much of `pending` was handed over.
     pending_pos: usize,
-    /// The frame's last [`LZ4_WINDOW`] decoded bytes, for linked blocks.
+    /// The frame's decoded bytes, for linked blocks: at most
+    /// [`LZ4_HISTORY`], of which the last [`LZ4_WINDOW`] are the window.
     history: Vec<u8>,
+    /// Bytes moved within `history` (tests check it stays amortised).
+    #[cfg(test)]
+    moved: usize,
 }
 
 impl Default for Lz4Chunk {
@@ -217,8 +225,16 @@ impl Default for Lz4Chunk {
             pending: Vec::new(),
             pending_pos: 0,
             history: Vec::new(),
+            #[cfg(test)]
+            moved: 0,
         }
     }
+}
+
+/// The window linked blocks refer back into: the history's last
+/// [`LZ4_WINDOW`] bytes.
+fn window(history: &[u8]) -> &[u8] {
+    &history[history.len().saturating_sub(LZ4_WINDOW)..]
 }
 
 fn u32_le(b: &[u8]) -> mcap::McapResult<u32> {
@@ -229,17 +245,25 @@ fn u32_le(b: &[u8]) -> mcap::McapResult<u32> {
 }
 
 impl Lz4Chunk {
-    /// Keeps the last [`LZ4_WINDOW`] bytes of the history and the block
-    /// just decoded (`pending`), never holding more than that: the old
-    /// history is cut first, and only the block's tail is copied.
+    /// Appends the block just decoded (`pending`, at most its last
+    /// [`LZ4_WINDOW`] bytes) to the history. The history grows to
+    /// [`LZ4_HISTORY`] before its last window is moved back to its start,
+    /// so a run of small blocks moves each byte about once rather than
+    /// moving the whole window for every block.
     fn remember(&mut self) -> mcap::McapResult<()> {
         let new = &self.pending[self.pending.len().saturating_sub(LZ4_WINDOW)..];
-        let keep = LZ4_WINDOW - new.len();
-        let cut = self.history.len().saturating_sub(keep);
-        self.history.drain(..cut);
-        if self.history.capacity() < LZ4_WINDOW {
+        if self.history.len() + new.len() > LZ4_HISTORY {
+            let keep = LZ4_WINDOW - new.len();
+            let cut = self.history.len().saturating_sub(keep);
+            self.history.drain(..cut);
+            #[cfg(test)]
+            {
+                self.moved += self.history.len();
+            }
+        }
+        if self.history.capacity() < LZ4_HISTORY {
             self.history
-                .try_reserve_exact(LZ4_WINDOW - self.history.len())
+                .try_reserve_exact(LZ4_HISTORY - self.history.len())
                 .map_err(|_| failed("no memory for lz4 history"))?;
         }
         self.history.extend_from_slice(new);
@@ -398,7 +422,7 @@ impl Lz4Chunk {
                         lz4_flex::block::decompress_into_with_dict(
                             input,
                             &mut self.pending,
-                            &self.history,
+                            window(&self.history),
                         )
                     }
                     .map_err(|e| failed(format!("lz4: {e}")))?;
@@ -546,31 +570,97 @@ pub(crate) fn crc32(data: &[u8]) -> u32 {
 pub(crate) mod tests {
     use super::*;
 
+    /// XXH32 with seed 0, the checksum of LZ4 frames (for the test encoder
+    /// below; the decoder skips checksums).
+    pub(crate) fn xxh32(data: &[u8]) -> u32 {
+        const P1: u32 = 0x9E37_79B1;
+        const P2: u32 = 0x85EB_CA77;
+        const P3: u32 = 0xC2B2_AE3D;
+        const P4: u32 = 0x27D4_EB2F;
+        const P5: u32 = 0x1656_67B1;
+        let word = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
+        let round = |acc: u32, w: u32| {
+            acc.wrapping_add(w.wrapping_mul(P2))
+                .rotate_left(13)
+                .wrapping_mul(P1)
+        };
+        let mut rest = data;
+        let mut h = if data.len() >= 16 {
+            let mut v = [P1.wrapping_add(P2), P2, 0, 0_u32.wrapping_sub(P1)];
+            while rest.len() >= 16 {
+                for (i, lane) in v.iter_mut().enumerate() {
+                    *lane = round(*lane, word(&rest[i * 4..i * 4 + 4]));
+                }
+                rest = &rest[16..];
+            }
+            v[0].rotate_left(1)
+                .wrapping_add(v[1].rotate_left(7))
+                .wrapping_add(v[2].rotate_left(12))
+                .wrapping_add(v[3].rotate_left(18))
+        } else {
+            P5
+        };
+        h = h.wrapping_add(u32::try_from(data.len()).unwrap());
+        while rest.len() >= 4 {
+            h = h
+                .wrapping_add(word(&rest[..4]).wrapping_mul(P3))
+                .rotate_left(17)
+                .wrapping_mul(P4);
+            rest = &rest[4..];
+        }
+        for b in rest {
+            h = h
+                .wrapping_add(u32::from(*b).wrapping_mul(P5))
+                .rotate_left(11)
+                .wrapping_mul(P1);
+        }
+        h ^= h >> 15;
+        h = h.wrapping_mul(P2);
+        h ^= h >> 13;
+        h = h.wrapping_mul(P3);
+        h ^ (h >> 16)
+    }
+
     /// An LZ4 frame of `blocks` (each compressed independently), with the
-    /// given flags, as a reference encoder would write it.
+    /// given flags, as a reference encoder would write it: a valid header
+    /// checksum and, with `checksums`, valid block and content checksums.
     pub(crate) fn lz4_frame(data: &[u8], block: usize, checksums: bool) -> Vec<u8> {
         let mut out = LZ4_MAGIC.to_le_bytes().to_vec();
         let flg = 0b0110_0000 | if checksums { 0b1_0100 } else { 0 };
-        out.extend_from_slice(&[flg, 0x40, 0x00]);
+        let descriptor = [flg, 0x40];
+        out.extend_from_slice(&descriptor);
+        out.push(xxh32(&descriptor).to_le_bytes()[1]);
         for piece in data.chunks(block) {
             let c = lz4_flex::block::compress(piece);
-            if c.len() < piece.len() {
+            let stored = if c.len() < piece.len() {
                 out.extend_from_slice(&u32::try_from(c.len()).unwrap().to_le_bytes());
-                out.extend_from_slice(&c);
+                &c[..]
             } else {
                 let word = u32::try_from(piece.len()).unwrap() | 0x8000_0000;
                 out.extend_from_slice(&word.to_le_bytes());
-                out.extend_from_slice(piece);
-            }
+                piece
+            };
+            out.extend_from_slice(stored);
             if checksums {
-                out.extend_from_slice(&[0; 4]);
+                out.extend_from_slice(&xxh32(stored).to_le_bytes());
             }
         }
         out.extend_from_slice(&[0; 4]);
         if checksums {
-            out.extend_from_slice(&[0; 4]);
+            out.extend_from_slice(&xxh32(data).to_le_bytes());
         }
         out
+    }
+
+    #[test]
+    fn xxh32_matches_the_reference() {
+        assert_eq!(xxh32(b""), 0x02CC_5D05);
+        assert_eq!(xxh32(b"a"), 0x550D_7456);
+        assert_eq!(xxh32(b"abc"), 0x32D1_53FF);
+        assert_eq!(
+            xxh32(b"Nobody inspects the spammish repetition"),
+            0xE229_3B2F
+        );
     }
 
     /// Decodes `src` fed `step` bytes at a time into a `dst` of `out` bytes.
@@ -826,16 +916,43 @@ pub(crate) mod tests {
         while wrote < data.len() {
             let r = d.decompress(&frame[read..], &mut out[wrote..]).unwrap();
             assert!(
-                d.history.capacity() <= LZ4_WINDOW,
+                d.history.capacity() <= LZ4_HISTORY,
                 "{}",
                 d.history.capacity()
             );
-            assert!(d.history.len() <= LZ4_WINDOW);
+            assert!(d.history.len() <= LZ4_HISTORY);
             read += r.consumed;
             wrote += r.wrote;
         }
         assert_eq!(out, data);
-        assert_eq!(d.history[..], data[data.len() - LZ4_WINDOW..]);
+        assert_eq!(window(&d.history), &data[data.len() - LZ4_WINDOW..]);
+    }
+
+    #[test]
+    fn small_linked_blocks_do_not_move_the_whole_window_each() {
+        // A linked frame: one 64 KiB block, then 20,000 one-byte raw
+        // blocks, each added to the window.
+        let data: Vec<u8> = (0..LZ4_WINDOW + 20_000)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
+        let mut frame = LZ4_MAGIC.to_le_bytes().to_vec();
+        frame.extend_from_slice(&[0x40, 0x40, 0x00]);
+        let (head, tail) = data.split_at(LZ4_WINDOW);
+        let c = lz4_flex::block::compress(head);
+        frame.extend_from_slice(&u32::try_from(c.len()).unwrap().to_le_bytes());
+        frame.extend_from_slice(&c);
+        for b in tail {
+            frame.extend_from_slice(&0x8000_0001_u32.to_le_bytes());
+            frame.push(*b);
+        }
+        frame.extend_from_slice(&[0; 4]);
+        let mut d = Lz4Chunk::default();
+        assert_eq!(d.inflate_all(&frame, data.len()).unwrap(), data);
+        // Moving the window for every block would move about
+        // 20,000 * 64 KiB; amortised, it is at most one window per window
+        // appended.
+        assert!(d.moved <= LZ4_WINDOW, "{}", d.moved);
+        assert_eq!(window(&d.history), &data[data.len() - LZ4_WINDOW..]);
     }
 
     #[test]

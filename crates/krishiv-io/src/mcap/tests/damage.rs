@@ -224,6 +224,35 @@ fn a_record_of_the_reserved_opcode_in_a_chunk_fails_the_read() {
 }
 
 #[test]
+fn a_schema_name_that_is_not_utf8_in_a_chunk_fails_every_read() {
+    let env = Env::new();
+    for layout in [Layout::indexed("", 10), Layout::bare("", 10)] {
+        let w = robot(layout);
+        let (chunk, _) = w.chunks[0];
+        // The chunk's first message becomes a schema record of the same
+        // length whose name is not UTF-8 (schema id 9, empty encoding and
+        // data), with the chunk's CRC cleared. The indexed reader skips
+        // schema records in chunks, so only the record check catches it.
+        let mut b = w.bytes.clone();
+        let at = chunk + 49;
+        assert_eq!(b[at], 0x05);
+        let body =
+            usize::try_from(u64::from_le_bytes(b[at + 1..at + 9].try_into().unwrap())).unwrap();
+        let name = body - 14;
+        let mut schema = 9_u16.to_le_bytes().to_vec();
+        schema.extend_from_slice(&u32::try_from(name).unwrap().to_le_bytes());
+        schema.extend(std::iter::repeat_n(0xFF, name));
+        schema.extend_from_slice(&[0; 8]);
+        b[at] = 0x03;
+        b[at + 9..at + 9 + body].copy_from_slice(&schema);
+        let crc = w.chunk_size_fields[0].0 + 8;
+        b[crc..crc + 4].fill(0);
+        let e = messages(&env, b, &[]).expect_err(&format!("{layout:?}"));
+        assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+    }
+}
+
+#[test]
 fn an_uncompressed_chunk_whose_sizes_disagree_fails_the_read() {
     let env = Env::new();
     let w = robot(Layout::bare("", 10));
@@ -244,11 +273,13 @@ fn an_uncompressed_chunk_whose_sizes_disagree_fails_the_read() {
 #[test]
 fn a_large_message_in_a_compressed_chunk_reserves_the_readers_buffer() {
     let env = Env::new();
-    // One 3 MiB message in a chunk that compresses to almost nothing, read
+    // One 12 MiB message in a chunk that compresses to almost nothing, read
     // linearly: the reader is fed the inflated chunk and keeps a buffer as
-    // large as the message (up to twice that) after the chunk.
+    // large as the message (up to twice that) after the chunk. The message
+    // is large enough that this later grant, not the chunk's first one (with
+    // the decompressor's scratch), is the larger.
     let mut m = super::build::robot_messages()[0].clone();
-    m.data = vec![7; 3 << 20];
+    m.data = vec![7; 12 << 20];
     let mut records = Vec::new();
     super::build::message_record(&mut records, &m);
     for codec in ["zstd", "lz4"] {
@@ -257,11 +288,12 @@ fn a_large_message_in_a_compressed_chunk_reserves_the_readers_buffer() {
         let req = ScanRequest::all(env.schema(&o));
         let scan =
             |limit: usize| env.scan_in(&file, &req, &o, ByteRange::whole(file.size), Some(limit));
-        // The inflated copy and the reader's buffer for the message: more
-        // than 8 MiB.
-        let e = scan(8 << 20).expect_err(codec);
+        // The chunk's first grant (two copies of it and the scratch) is at
+        // most about 32 MiB; the inflated copy and the reader's buffer for
+        // the message, more than 36 MiB.
+        let e = scan(34 << 20).expect_err(codec);
         assert!(out_of_memory(&e), "{codec}: {e}");
-        assert_eq!(rows(&scan(32 << 20).unwrap()), 1, "{codec}");
+        assert_eq!(rows(&scan(48 << 20).unwrap()), 1, "{codec}");
     }
 }
 
@@ -393,6 +425,13 @@ fn the_indexed_readers_message_index_is_reserved() {
         let req = ScanRequest::all(env.schema(&o));
         let scan =
             |limit: usize| env.scan_in(&file, &req, &o, ByteRange::whole(file.size), Some(limit));
+        if !message_index {
+            // Without message indexes the chunk indexes do not show that
+            // every message is in a chunk: the file is read linearly, with
+            // no index of its messages.
+            assert_eq!(rows(&scan(3 << 20).unwrap()), 30_000);
+            continue;
+        }
         // The chunk, its fetch and the rows fit in about 2.1 MiB; with the
         // index (twice 30,000 entries of 24 bytes) they need about 3.6 MiB.
         let e = scan(3 << 20).expect_err("the index is reserved");
@@ -641,4 +680,130 @@ fn large_records_outside_chunks_are_fed_in_pieces_and_reserved() {
         .collect();
     want.sort();
     assert!(got == want, "the schemas read differ from those written");
+}
+
+#[test]
+fn a_record_outside_chunks_shorter_than_the_window_is_reserved() {
+    let env = Env::new();
+    // A 3 MiB attachment outside chunks, with no summary: fetched in one
+    // window, and buffered whole by the reader, whose buffer grows to about
+    // twice the record. Both are reserved.
+    let big: Vec<u8> = (0..3_u32 << 20).map(|i| (i % 251) as u8).collect();
+    let w = super::build::write_with(
+        Layout::bare("zstd", 10),
+        super::build::ROBOT_SCHEMAS,
+        super::build::ROBOT_CHANNELS,
+        &super::build::robot_messages(),
+        |out| {
+            super::build::attachment_record(out, "big.bin", "application/octet-stream", 5, &big);
+        },
+    );
+    let file = env.put("mid.mcap", w.bytes);
+    for table in ["messages", "attachments"] {
+        let o = env.options(&[("table", table)]);
+        let req = ScanRequest::all(env.schema(&o));
+        let scan =
+            |limit: usize| env.scan_in(&file, &req, &o, ByteRange::whole(file.size), Some(limit));
+        // The window alone fits in about 4 MiB; with the reader's buffer it
+        // needs more than 9 MiB.
+        let e = scan(8 << 20).expect_err(table);
+        assert!(out_of_memory(&e), "{table}: {e}");
+        assert!(scan(12 << 20).is_ok(), "{table}");
+    }
+}
+
+#[test]
+fn a_chunk_exactly_at_the_limit_reads() {
+    let env = Env::new();
+    // The limit is on a chunk's records: its record header and compression
+    // name come on top, and every read takes a chunk exactly at the limit.
+    for codec in ["", "zstd", "lz4"] {
+        for layout in [Layout::indexed(codec, 10), Layout::bare(codec, 10)] {
+            let w = robot(layout);
+            let most = w
+                .chunk_size_fields
+                .iter()
+                .map(|(at, _)| u64::from_le_bytes(w.bytes[*at..*at + 8].try_into().unwrap()))
+                .max()
+                .unwrap();
+            let at = most.to_string();
+            let o = [("krishiv.mcap.maxChunkBytes", at.as_str())];
+            assert_eq!(
+                messages(&env, w.bytes.clone(), &o).unwrap(),
+                40,
+                "{codec} {layout:?}"
+            );
+            let under = (most - 1).to_string();
+            let e = messages(&env, w.bytes, &[("krishiv.mcap.maxChunkBytes", &under)])
+                .expect_err(codec);
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::KrishivCompressedChunkTooLarge,
+                "{codec} {layout:?}: {e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_chunk_index_whose_message_indexes_pass_the_end_of_the_file_fails() {
+    let env = Env::new();
+    for codec in ["", "zstd", "lz4"] {
+        let w = robot(Layout::indexed(codec, 10));
+        // The chunk index's message_index_length sits before its compression
+        // string and its two sizes.
+        let at = w.chunk_size_fields[1].1.unwrap() - 8 - codec.len() - 4 - 8;
+        let n = u64::from_le_bytes(w.bytes[at..at + 8].try_into().unwrap());
+        // The message index records of two channels, five messages each.
+        assert_eq!(n, 2 * (15 + 5 * 16), "{codec}");
+        // Whole entries still, so the length alone would count the rows.
+        let mut b = w.bytes.clone();
+        let past = n + 16 * b.len() as u64;
+        set_u64(&mut b, at, past);
+        let e = messages(&env, b, &[]).expect_err(codec);
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::FailedReadFileCannotReadFileFooter,
+            "{codec}: {e}"
+        );
+    }
+}
+
+#[test]
+fn the_summarys_records_are_reserved_as_they_are_read() {
+    let env = Env::new();
+    // Eight 1 MiB schemas no channel uses, listed in the summary: the
+    // summary reader keeps them all, and the catalog copies them.
+    let mut schemas = super::build::ROBOT_SCHEMAS.to_vec();
+    for k in 0..8_u8 {
+        let data: &'static [u8] = Vec::leak(vec![b'a' + k; 1 << 20]);
+        schemas.push((10 + u16::from(k), "Big", "jsonschema", data));
+    }
+    let w = super::build::write(
+        Layout::indexed("zstd", 10),
+        &schemas,
+        super::build::ROBOT_CHANNELS,
+        &super::build::robot_messages(),
+    );
+    let file = env.put("big-summary.mcap", w.bytes);
+    let o = env.options(&[]);
+    let meta = |limit: usize| {
+        use crate::format::FileFormat;
+        use crate::{McapFormat, MetadataNeeds};
+        use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+        let pool = TreePool::new(&MemoryConfig {
+            limit: Some(limit),
+            ..MemoryConfig::default()
+        });
+        let io = env.io.clone().with_memory(pool.child("q", None));
+        env.rt
+            .block_on(McapFormat.read_metadata(&io, &file, MetadataNeeds::default(), &o))
+            .map(|_| ())
+            .map_err(|e| e.into_error("big-summary.mcap"))
+    };
+    // A window and a record fit in a few MiB; 8 MiB of schemas, twice,
+    // do not fit in 12 MiB.
+    let e = meta(12 << 20).expect_err("the summary is reserved");
+    assert!(out_of_memory(&e), "{e}");
+    assert!(meta(64 << 20).is_ok());
 }

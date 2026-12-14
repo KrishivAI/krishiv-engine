@@ -405,7 +405,30 @@ fn indexed_and_linear_reads_of_a_conformance_file_agree() {
     let indexed = env.read(&indexed_file, &o).unwrap();
     assert_eq!(message_rows(&plain), message_rows(&indexed));
     assert_eq!(plain.num_rows(), 10);
-    // The indexed file plans one unit per chunk; the plain one, one pass.
+    // The fixture's message index records are padded, so their lengths do
+    // not count its messages: it is read in one pass, like the plain file.
     let req = crate::request::ScanRequest::all(env.schema(&o));
-    assert_eq!(env.units(&indexed_file, &req, &o).units.len(), 1);
+    for file in [indexed_file, env.local("TenMessages.mcap")] {
+        let units = env.units(&file, &req, &o).units;
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].bytes, 0..file.size);
+    }
+    // A file whose message indexes count every message plans one unit per
+    // chunk, spanning exactly the chunk record.
+    let w = super::build::robot(super::build::Layout::indexed("zstd", 10));
+    let file = env.put("robot.mcap", w.bytes.clone());
+    let indexed = env.read(&file, &o).unwrap();
+    assert_eq!(indexed.num_rows(), 40);
+    let got: Vec<_> = env
+        .units(&file, &req, &o)
+        .units
+        .iter()
+        .map(|u| u.bytes.clone())
+        .collect();
+    let want: Vec<_> = w
+        .chunks
+        .iter()
+        .map(|(start, end)| *start as u64..*end as u64)
+        .collect();
+    assert_eq!(got, want);
 }

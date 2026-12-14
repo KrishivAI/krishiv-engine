@@ -128,7 +128,11 @@ fn a_topic_filter_prunes_chunks_and_rows() {
         for (topics, channels) in [
             ("/cam", vec![3]),
             ("/gps", vec![2]),
-            (" /gps , /cam ", vec![2, 3]),
+            ("/gps,/cam", vec![2, 3]),
+            ("/gps,,/cam,", vec![2, 3]),
+            // Names are exact: spaces are part of a topic name.
+            (" /gps", vec![]),
+            ("/gps , /cam", vec![]),
             ("/imu", vec![1]),
             ("/nowhere", vec![]),
         ] {
@@ -180,7 +184,12 @@ fn a_time_range_prunes_chunks_by_their_index() {
                 want(|m| m.log_time >= lo && m.log_time < hi),
                 "{name} [{start}, {end})"
             );
-            if layout.per_chunk > 0 && layout.chunk_index {
+            if layout.per_chunk > 0 && layout.chunk_index && !layout.message_index {
+                // The chunk indexes alone do not show that every message is
+                // in a chunk: one linear unit, nothing pruned.
+                let req = ScanRequest::all(env.schema(&o));
+                assert_eq!(env.units(&file, &req, &o).units.len(), 1, "{name}");
+            } else if layout.per_chunk > 0 && layout.chunk_index {
                 let req = ScanRequest::all(env.schema(&o));
                 let plan = env.units(&file, &req, &o);
                 let kept = (0..4u64)
@@ -398,6 +407,17 @@ fn the_side_tables_read_from_the_summary_or_the_data_section() {
 /// data section, and summary indexes for them: the attachment indexes point
 /// at records `att` (0 or 1) and the metadata indexes at records `md`.
 fn indexed_side(att: [usize; 2], md: [usize; 2]) -> Vec<u8> {
+    indexed_side_at(att, md).0
+}
+
+/// The (offset, length) of the four records [`indexed_side`] writes: two
+/// attachments, then two metadata records.
+fn side_records() -> Vec<(u64, u64)> {
+    indexed_side_at([0, 1], [0, 1]).1
+}
+
+/// [`indexed_side`], and where its four records are.
+fn indexed_side_at(att: [usize; 2], md: [usize; 2]) -> (Vec<u8>, Vec<(u64, u64)>) {
     use std::cell::RefCell;
     let at: RefCell<Vec<(u64, u64)>> = RefCell::new(Vec::new());
     let w = build::write_side(
@@ -429,7 +449,7 @@ fn indexed_side(att: [usize; 2], md: [usize; 2]) -> Vec<u8> {
             }
         },
     );
-    w.bytes
+    (w.bytes, at.into_inner())
 }
 
 #[test]
@@ -440,6 +460,20 @@ fn side_tables_read_through_their_summary_indexes_refuse_repeated_records() {
         strs(&b, "name")
     };
     let file = env.put("side-ok.mcap", indexed_side([0, 1], [0, 1]));
+    // Each table is read through its summary indexes: one unit per record,
+    // at the record.
+    for (table, first) in [("attachments", 0), ("metadata", 2)] {
+        let o = env.options(&[("table", table)]);
+        let units = env
+            .units(&file, &ScanRequest::all(env.schema(&o)), &o)
+            .units;
+        let got: Vec<_> = units.iter().map(|u| u.bytes.clone()).collect();
+        let want: Vec<_> = side_records()[first..first + 2]
+            .iter()
+            .map(|(at, len)| *at..at + len)
+            .collect();
+        assert_eq!(got, want, "{table}");
+    }
     assert_eq!(
         names(&file, "attachments"),
         [Some("a.txt".to_owned()), Some("b.txt".to_owned())]
@@ -470,7 +504,7 @@ fn options_that_cannot_be_honoured_are_refused() {
     let env = Env::new();
     let file = env.put("robot.mcap", robot(Layout::indexed("", 10)).bytes);
     for kv in [
-        vec![("topics", " , ")],
+        vec![("topics", ",")],
         vec![("startTime", "20"), ("endTime", "10")],
         vec![("startTime", "yesterday")],
         vec![("endTime", "-5")],
@@ -527,7 +561,134 @@ fn a_topic_count_answers_only_when_the_message_indexes_agree() {
     let o = env.options(&[("topics", "/imu")]);
     let count = ScanRequest::new(env.schema(&o), Vec::new());
     assert_eq!(rows(&env.scan(&file, &count, &o).unwrap()), 20);
+    // The channels table gives no count the message indexes contradict.
+    assert_eq!(
+        channel_counts(&env, &file),
+        [(1, None), (2, None), (3, Some(10))]
+    );
     // The untouched file answers from the statistics.
     let file = env.put("robot.mcap", w.bytes);
     assert_eq!(rows(&env.scan(&file, &count, &o).unwrap()), 20);
+    assert_eq!(
+        channel_counts(&env, &file),
+        [(1, Some(20)), (2, Some(10)), (3, Some(10))]
+    );
+}
+
+/// The channels table's (id, message_count) rows.
+fn channel_counts(env: &Env, file: &crate::FileRef) -> Vec<(i32, Option<i64>)> {
+    use arrow_array::{Array, Int32Array, Int64Array};
+    let batches = env
+        .read(file, &env.options(&[("table", "channels")]))
+        .unwrap();
+    let ids = batches
+        .column_by_name("id")
+        .and_then(|c| c.as_any().downcast_ref::<Int32Array>())
+        .unwrap();
+    let counts = batches
+        .column_by_name("message_count")
+        .and_then(|c| c.as_any().downcast_ref::<Int64Array>())
+        .unwrap();
+    let mut out: Vec<_> = (0..ids.len())
+        .map(|i| (ids.value(i), counts.is_valid(i).then(|| counts.value(i))))
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// The offset of the statistics record's body in the summary of `w`.
+fn statistics_at(w: &build::Written) -> usize {
+    let mut at = w.summary_start.unwrap();
+    while w.bytes[at] != 0x0B {
+        let len = u64::from_le_bytes(w.bytes[at + 1..at + 9].try_into().unwrap());
+        at += 9 + usize::try_from(len).unwrap();
+    }
+    at + 9
+}
+
+#[test]
+fn a_message_outside_the_indexed_chunks_is_read() {
+    let env = Env::new();
+    // Every message in chunks with full indexes, and one more after the
+    // chunks, outside any: the statistics count all 41.
+    let mut extra = robot_messages()[0].clone();
+    extra.sequence = 99;
+    extra.log_time = 5000;
+    extra.publish_time = 5000;
+    let w = build::write_with(
+        Layout::indexed("zstd", 10),
+        build::ROBOT_SCHEMAS,
+        build::ROBOT_CHANNELS,
+        &robot_messages(),
+        |out| build::message_record(out, &extra),
+    );
+    let mut b = w.bytes.clone();
+    let st = statistics_at(&w);
+    let n = u64::from_le_bytes(b[st..st + 8].try_into().unwrap());
+    b[st..st + 8].copy_from_slice(&(n + 1).to_le_bytes());
+    // The per-channel map follows the fixed fields; channel 1 is its first
+    // entry.
+    let map = st + 8 + 2 + 4 + 4 + 4 + 4 + 8 + 8 + 4;
+    assert_eq!(u16::from_le_bytes([b[map], b[map + 1]]), extra.channel);
+    let c = u64::from_le_bytes(b[map + 2..map + 10].try_into().unwrap());
+    b[map + 2..map + 10].copy_from_slice(&(c + 1).to_le_bytes());
+    let file = env.put("outside.mcap", b);
+    let o = env.options(&[]);
+    let all = ScanRequest::all(env.schema(&o));
+    assert_eq!(rows(&env.scan(&file, &all, &o).unwrap()), 41);
+    // One linear unit, and count(*) counts the message too.
+    assert_eq!(env.units(&file, &all, &o).units.len(), 1);
+    let count = ScanRequest::new(env.schema(&o), Vec::new());
+    assert_eq!(rows(&env.scan(&file, &count, &o).unwrap()), 41);
+    let o = env.options(&[("topics", "/imu")]);
+    let count = ScanRequest::new(env.schema(&o), Vec::new());
+    assert_eq!(rows(&env.scan(&file, &count, &o).unwrap()), 21);
+}
+
+#[test]
+fn a_statistics_count_nothing_confirms_is_not_returned() {
+    let env = Env::new();
+    // Unchunked messages with a summary whose statistics say none: no chunk
+    // confirms the count, so count(*) reads the messages.
+    let w = robot(Layout {
+        per_chunk: 0,
+        ..Layout::indexed("", 0)
+    });
+    let mut b = w.bytes.clone();
+    let st = statistics_at(&w);
+    b[st..st + 8].fill(0);
+    let map = st + 8 + 2 + 4 + 4 + 4 + 4 + 8 + 8;
+    // An empty per-channel map, its entries turned into padding the
+    // statistics record ignores.
+    b[map..map + 4].fill(0);
+    let file = env.put("zero.mcap", b);
+    let o = env.options(&[]);
+    let count = ScanRequest::new(env.schema(&o), Vec::new());
+    assert_eq!(rows(&env.scan(&file, &count, &o).unwrap()), 40);
+}
+
+#[test]
+fn a_chunk_with_fewer_messages_than_its_message_indexes_fails() {
+    let env = Env::new();
+    for codec in ["", "zstd", "lz4"] {
+        let w = robot(Layout::indexed(codec, 10));
+        let mut b = w.bytes.clone();
+        // One more message index entry than chunk 1 holds, and statistics
+        // that count it: the indexes still cover the count, so the chunks
+        // are read through them.
+        let at = w.chunk_size_fields[1].1.unwrap() - 8 - codec.len() - 4 - 8;
+        let n = u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+        b[at..at + 8].copy_from_slice(&(n + 16).to_le_bytes());
+        let st = statistics_at(&w);
+        let n = u64::from_le_bytes(b[st..st + 8].try_into().unwrap());
+        b[st..st + 8].copy_from_slice(&(n + 1).to_le_bytes());
+        let file = env.put("fewer.mcap", b);
+        let o = env.options(&[]);
+        let e = env.read(&file, &o).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::FailedReadFileNoHint,
+            "{codec}: {e}"
+        );
+    }
 }

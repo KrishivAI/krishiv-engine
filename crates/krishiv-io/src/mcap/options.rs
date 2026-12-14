@@ -3,7 +3,8 @@
 //! uses. Spark has no MCAP source, so every name here is a Krishiv extension
 //! (preview): `topics`, `startTime`, `endTime`, `decode`, `table`,
 //! `messageSchema` and the internal `krishiv.mcap.maxChunkBytes`. `timeZone`
-//! is the JSON reader's, for typed JSON channels.
+//! is the JSON reader's, for typed JSON channels, and `ignoreCorruptFiles`
+//! Spark's file-source option, which typed inference honours too.
 //!
 //! The options that change what a file's metadata says (its schema, its row
 //! count under the filters) join the metadata cache key.
@@ -38,15 +39,15 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
     vec![
         spec(
             "topics",
-            "A comma-separated list of topics to read (exact names); unset reads every topic. Chunks without a listed topic are skipped.",
+            "A comma-separated list of topics to read, each the exact topic name (spaces are part of the name, so `/a, /b` names ` /b`); unset reads every topic. Chunks without a listed topic are skipped.",
         ),
         spec(
             "startTime",
-            "The earliest `log_time` to read, inclusive: nanoseconds since the epoch, or a timestamp (UTC unless it names a zone). Chunks that end before it are skipped.",
+            "The earliest `log_time` to read, inclusive: nanoseconds since the epoch, or a timestamp: RFC 3339 with `Z` or a numeric offset, or `yyyy-MM-dd[ HH:mm:ss[.fff]]` read as UTC (named time zones are not accepted). Chunks that end before it are skipped.",
         ),
         spec(
             "endTime",
-            "The `log_time` to stop before, exclusive: nanoseconds since the epoch, or a timestamp (UTC unless it names a zone). Chunks that start at or after it are skipped.",
+            "The `log_time` to stop before, exclusive: nanoseconds since the epoch, or a timestamp: RFC 3339 with `Z` or a numeric offset, or `yyyy-MM-dd[ HH:mm:ss[.fff]]` read as UTC (named time zones are not accepted). Chunks that start at or after it are skipped.",
         ),
         OptionSpec {
             name: "decode",
@@ -71,6 +72,14 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
             conf_fallback: Some("spark.sql.session.timeZone"),
             metadata_key: false,
             doc: "With decode=typed on JSON channels: the time zone of timestamps without an offset, as the JSON reader's timeZone.",
+        },
+        OptionSpec {
+            name: "ignoreCorruptFiles",
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(false),
+            conf_fallback: Some("spark.sql.files.ignoreCorruptFiles"),
+            metadata_key: false,
+            doc: "With decode=typed: inference skips a file whose footer or summary cannot be read, as the scan does (`spark.sql.files.ignoreCorruptFiles`).",
         },
         spec(
             "messageSchema",
@@ -171,9 +180,10 @@ impl McapOptions {
         let topics = match o.str("topics") {
             None => None,
             Some(raw) => {
+                // Topic names are taken exactly: MCAP allows any text,
+                // spaces included.
                 let list: Vec<String> = raw
                     .split(',')
-                    .map(str::trim)
                     .filter(|t| !t.is_empty())
                     .map(str::to_owned)
                     .collect();
