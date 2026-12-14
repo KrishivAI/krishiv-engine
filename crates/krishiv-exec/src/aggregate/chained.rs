@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The values an aggregate keeps per group (`collect_list`, `collect_set`),
-//! as whole batches with a chain of rows per group.
+//! The values an aggregate keeps per group (`collect_list`, `collect_set`,
+//! `listagg`, `mode`), as whole batches with a chain of rows per group.
 //!
 //! An array per group and batch is what this replaces: with many groups
 //! nearly every row became an array of its own, hundreds of bytes on the heap
@@ -257,25 +257,10 @@ impl ChainedRows {
         // The rows as (batch, first row, rows).
         let mut runs: Vec<(u32, u32, u32)> = Vec::new();
         for &g in ids {
-            let chain = self.chain(g)?;
-            let (mut at, mut left) = (chain.head, chain.len);
-            while left > 0 {
-                let run = self
-                    .stored(at.batch)?
-                    .runs
-                    .get(at.run as usize)
-                    .ok_or_else(broken)?;
-                // A snapshot ends inside a run that went on.
-                let len = run.len.min(left);
-                left -= len;
-                match runs.last_mut() {
-                    Some((batch, row, n)) if *batch == at.batch && *row + *n == run.row => {
-                        *n += len;
-                    }
-                    _ => runs.push((at.batch, run.row, len)),
-                }
-                at = run.next;
-            }
+            self.each_run(g, |at, first, len| match runs.last_mut() {
+                Some((batch, row, n)) if *batch == at && *row + *n == first => *n += len,
+                _ => runs.push((at, first, len)),
+            })?;
         }
         let rows = usize::try_from(total).unwrap_or(0);
         let child = if rows / SHORT_RUN >= runs.len() {
@@ -291,6 +276,45 @@ impl ChainedRows {
             self.scattered(&runs, rows, t)?
         };
         Ok((offsets, child))
+    }
+
+    /// Calls `f` with every run of group `g` in order: its batch, its first
+    /// row there and its rows.
+    pub(super) fn each_run(&self, g: u32, mut f: impl FnMut(u32, u32, u32)) -> Result<()> {
+        let chain = self.chain(g)?;
+        let (mut at, mut left) = (chain.head, chain.len);
+        while left > 0 {
+            let run = self
+                .stored(at.batch)?
+                .runs
+                .get(at.run as usize)
+                .ok_or_else(broken)?;
+            // A snapshot ends inside a run that went on.
+            let len = run.len.min(left);
+            left -= len;
+            f(at.batch, run.row, len);
+            at = run.next;
+        }
+        Ok(())
+    }
+
+    /// The values of batch `batch`.
+    pub(super) fn values(&self, batch: u32) -> Result<&ArrayRef> {
+        Ok(&self.stored(batch)?.values)
+    }
+
+    /// The values at `rows`, as (batch, row), in order; NULL for none. `t` is
+    /// the values' type.
+    pub(super) fn at(&self, rows: &[Option<(u32, u32)>], t: &DataType) -> Result<ArrayRef> {
+        let runs: Vec<_> = rows.iter().flatten().map(|&(b, r)| (b, r, 1)).collect();
+        let found = self.scattered(&runs, runs.len(), t)?;
+        if runs.len() == rows.len() {
+            return Ok(found);
+        }
+        let mut next = 0_u32..;
+        let idx = rows.iter().map(|r| r.and_then(|_| next.next()));
+        take(found.as_ref(), &UInt32Array::from_iter(idx), None)
+            .map_err(|e| internal(e.to_string()))
     }
 
     /// The rows of `runs` in order, `rows` in all: taken batch by batch, so
@@ -363,7 +387,7 @@ pub(super) fn narrowed(values: ArrayRef, keep: &[u32]) -> Result<ArrayRef> {
 }
 
 fn too_many() -> krishiv_common::error::KrishivError {
-    internal("a collect group past 2^31 values".to_owned())
+    internal("an aggregate group past 2^31 values".to_owned())
 }
 
 fn broken() -> krishiv_common::error::KrishivError {

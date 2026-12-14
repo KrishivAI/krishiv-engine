@@ -7,7 +7,10 @@ use arrow_array::cast::AsArray;
 
 use super::disk::disk_by_hand;
 use super::*;
-use AggregateFunction::{AnyValue, CollectList, CollectSet, Count, First, Last, Max, MaxBy, Mode};
+use AggregateFunction::{
+    AnyValue, CollectList, CollectSet, Count, First, Last, ListAgg, Max, MaxBy, Mode, ModeMax,
+    ModeMin,
+};
 
 /// `n` rows: every other one of key 0, the rest over `keys` keys; `x` a
 /// 30-byte string (NULL every 7th), `y` an integer (NULL every 5th), `f` a
@@ -56,7 +59,9 @@ fn by_key(batches: &[Batch]) -> RecordBatch {
 /// Under a pool a few times the heavy group, every spill writes (no write
 /// asks for scratch by the group's size) and both layouts give the rows of an
 /// unlimited in-memory run: the collected order, and the state of every
-/// aggregate beside the collected ones, which a cut row must not change.
+/// aggregate beside the collected ones, which a cut row must not change. (The
+/// final merge holds the heavy group whole, so a case has at most one state of
+/// its strings beside one of its numbers.)
 #[tokio::test]
 async fn a_heavy_group_spills_in_frames() {
     let (s, b) = skewed(40_000, 5_000);
@@ -71,6 +76,23 @@ async fn a_heavy_group_spills_in_frames() {
     max_by.args = vec![2, 3];
     max_by.arg_type =
         DataType::Struct(vec![Arc::clone(&s.fields()[2]), Arc::clone(&s.fields()[3])].into());
+    // `listagg(x, ';')`, and the same ordered by `y DESC, f`.
+    let mut joined = pick(ListAgg {
+        delimiter: b";".to_vec(),
+        orders: Vec::new(),
+    });
+    joined.arg_type = DataType::Struct(vec![Arc::clone(&s.fields()[1])].into());
+    let mut ordered = pick(ListAgg {
+        delimiter: b";".to_vec(),
+        orders: vec![(true, false), (false, true)],
+    });
+    ordered.args = vec![1, 2, 3];
+    ordered.arg_type = DataType::Struct(
+        [1, 2, 3]
+            .map(|i| Arc::clone(&s.fields()[i]))
+            .to_vec()
+            .into(),
+    );
     let cases: Vec<(&str, Vec<AggregateExpr>)> = vec![
         ("list", vec![pick(CollectList)]),
         (
@@ -83,6 +105,12 @@ async fn a_heavy_group_spills_in_frames() {
                 agg(CollectSet, 2, &s),
                 agg(Count, 2, &s),
             ],
+        ),
+        ("ordered strings", vec![ordered]),
+        ("distinct strings", vec![agg(Count, 2, &s), pick(ModeMax)]),
+        (
+            "strings in input order",
+            vec![agg(ModeMin, 2, &s), agg(Sum, 2, &s), joined],
         ),
         (
             "picks",

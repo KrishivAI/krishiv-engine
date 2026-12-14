@@ -8,8 +8,8 @@
 //! while the pool was full, and failed the query.
 //!
 //! Here a batch over the frame is halved by rows, and a single row over it is
-//! cut into several rows of the same key: the collected list in pieces, in
-//! order, each small enough; every other aggregate's state in the first row,
+//! cut into several rows of the same key: the collected values (`collect_list`,
+//! `collect_set`, `listagg`, `mode`) in pieces, in order, each small enough; every other aggregate's state in the first row,
 //! and in the rest the state of a group without input, which changes nothing
 //! when merged (a grouped aggregate whose `FILTER` took no row writes the
 //! same). Readers merge the rows of a key wherever they are, in file order, so
@@ -69,7 +69,7 @@ impl Spiller {
 }
 
 /// `b` in two parts that merge to what it merges to, in order: its rows
-/// halved, or one row's largest collected list halved. `None` when neither can
+/// halved, or one row's largest collected state halved. `None` when neither can
 /// be. `empty` keeps the state columns of a group without input.
 fn halves(
     core: &AggCore,
@@ -85,17 +85,26 @@ fn halves(
     if aggregates.iter().any(|a| matches!(a.function, F::Udf(_))) {
         return Ok(None);
     }
+    // An aggregate of these keeps lists of one length: the values, and beside
+    // each its ordering keys (`listagg`) or its count (`mode`).
+    let collects = |f: &F| {
+        matches!(
+            f,
+            F::CollectList | F::CollectSet | F::ListAgg { .. } | F::Mode | F::ModeMin | F::ModeMax
+        )
+    };
     let heaviest = aggregates
         .iter()
         .zip(&core.ranges)
-        .filter(|(a, _)| matches!(a.function, F::CollectList | F::CollectSet))
+        .filter(|(a, _)| collects(&a.function))
         .filter_map(|(_, r)| {
-            let l = b.columns().get(r.start)?.as_list_opt::<i32>()?;
-            let bytes = crate::aggregate::collect::kept_bytes(b.columns().get(r.start)?);
-            (l.value(0).len() > 1).then_some((bytes, r.start))
+            let lists = b.columns().get(r.clone())?;
+            let len = lists.first()?.as_list_opt::<i32>()?.value(0).len();
+            let bytes = lists.iter().map(crate::aggregate::collect::kept_bytes);
+            (len > 1).then(|| (bytes.sum::<usize>(), len, r))
         })
-        .max();
-    let Some((_, at)) = heaviest else {
+        .max_by_key(|&(bytes, ..)| bytes);
+    let Some((_, len, lists)) = heaviest else {
         return Ok(None);
     };
     let states = match empty {
@@ -105,17 +114,24 @@ fn halves(
     let keys = b.columns().iter().take(core.keys());
     let mut first = b.columns().to_vec();
     let mut second: Vec<ArrayRef> = keys.chain(states.iter()).cloned().collect();
-    let list = b.column(at).as_list::<i32>().value(0);
-    let half = list.len() / 2;
-    let parts = [
-        (&mut first, list.slice(0, half)),
-        (&mut second, list.slice(half, list.len() - half)),
-    ];
-    for (cols, values) in parts {
-        *cols
-            .get_mut(at)
-            .ok_or_else(|| internal(format!("aggregate state column {at} missing")))? =
-            one_list(b.column(at).data_type(), values)?;
+    let half = len / 2;
+    for at in lists.clone() {
+        let column = b.column(at);
+        let list = column
+            .as_list_opt::<i32>()
+            .map(|l| l.value(0))
+            .filter(|l| l.len() == len)
+            .ok_or_else(|| internal(format!("aggregate state column {at} is not its lists")))?;
+        let parts = [
+            (&mut first, list.slice(0, half)),
+            (&mut second, list.slice(half, len - half)),
+        ];
+        for (cols, values) in parts {
+            *cols
+                .get_mut(at)
+                .ok_or_else(|| internal(format!("aggregate state column {at} missing")))? =
+                one_list(column.data_type(), values)?;
+        }
     }
     Ok(Some((
         batch(&core.state_schema, first, 1)?,

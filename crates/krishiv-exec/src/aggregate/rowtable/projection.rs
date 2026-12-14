@@ -104,7 +104,7 @@ impl RowTable {
                     if a.projects_by_partition() {
                         return 0;
                     }
-                    // The value column, then (`max_by`/`min_by`) the key.
+                    // The value column, then the ordering keys.
                     let at = |n: usize| {
                         let i = match fold {
                             Fold::States { offset } => r.start.checked_sub(offset).map(|i| i + n),
@@ -112,8 +112,8 @@ impl RowTable {
                         };
                         i.and_then(|i| cols.get(i))
                     };
-                    a.projected(0, at(0), at(1), states)
-                        .saturating_sub(a.projected(0, None, None, false))
+                    a.projected(0, &at, states)
+                        .saturating_sub(a.projected(0, &|_| None, false))
                 })
                 .sum()
         });

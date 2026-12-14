@@ -2,50 +2,38 @@
 //! The `listagg` accumulator: the non-NULL values of a group joined by a
 //! delimiter, in input order or sorted by ordering keys.
 //!
-//! A group keeps the non-NULL value chunks in fold order with the
-//! ordering-key chunks they were folded with (parallel takes of the same
-//! rows, as the collect accumulator folds them). Merging concatenates the
-//! chunks, so partial states merge associatively and a partial phase, an
-//! exchange and a final phase compose. Unordered groups merge in
-//! partition-index order (see [`is_order_sensitive`](super::is_order_sensitive));
-//! ordered groups sort once, at evaluation, so the merge order never
-//! matters.
+//! The values are collected as `collect_list` collects them
+//! ([`CollectAcc`]), each a struct of the value and its ordering keys, so a
+//! group's values and keys stay in step. Partial states merge associatively
+//! and a partial phase, an exchange and a final phase compose. Unordered
+//! groups merge in partition-index order (see
+//! [`is_order_sensitive`](super::is_order_sensitive)); ordered groups sort
+//! once, at evaluation, so the merge order never matters.
 //!
 //! The partial state is one list per struct field (the values, then one
 //! list per ordering key), all Arrow arrays. NULL values never enter the
 //! state; NULL ordering keys do (they order first or last, as written).
 //!
-//! # Memory
-//! Chunks share their inputs' buffers; [`kept_bytes`] (as the collect
-//! accumulator's reservation) bounds what an append keeps, and the
-//! accumulator's reservation (made by the table from
-//! [`ListAggAcc::projected`] before folding) covers it.
+//! Memory is the collect accumulator's: [`ListAggAcc::projected`] counts the
+//! value and every ordering key.
 
 use std::cmp::Ordering;
+use std::ops::Range;
 use std::sync::Arc;
 
+use arrow_array::builder::{BinaryViewBuilder, StringViewBuilder};
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
     Date32Type, Decimal64Type, Decimal128Type, Float32Type, Float64Type, Int8Type, Int16Type,
     Int32Type, Int64Type, IntervalYearMonthType, TimestampMicrosecondType,
 };
-use arrow_array::{Array, ArrayRef, ListArray, UInt32Array};
-use arrow_buffer::{OffsetBuffer, ScalarBuffer};
-use arrow_schema::{DataType, Field, IntervalUnit, TimeUnit};
-use arrow_select::take::take;
+use arrow_array::{Array, ArrayRef, ListArray, StructArray};
+use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
+use arrow_schema::{DataType, Field, Fields, IntervalUnit, TimeUnit};
 
-use super::collect::{kept_bytes, normalize};
+use super::accumulator::Running;
+use super::collect::{CollectAcc, normalize};
 use crate::error::{Result, internal};
-
-/// One group's values with the ordering keys they were folded with.
-#[derive(Debug, Clone, Default)]
-struct Group {
-    /// Non-NULL value chunks, in fold order.
-    values: Vec<ArrayRef>,
-    /// Ordering-key chunks, parallel to [`values`](Group::values): one
-    /// vector per key.
-    keys: Vec<Vec<ArrayRef>>,
-}
 
 /// The per-group state of one `listagg` aggregate.
 #[derive(Debug)]
@@ -56,13 +44,11 @@ pub(super) struct ListAggAcc {
     binary: bool,
     /// One per ordering key, in order: descending, nulls first.
     orders: Vec<(bool, bool)>,
-    /// The value type (`STRING` or `BINARY` as Arrow views).
-    value_type: DataType,
-    /// The ordering-key types.
-    key_types: Vec<DataType>,
-    groups: Vec<Group>,
-    /// Heap bytes: value and key chunks.
-    heap: usize,
+    /// The collected struct: the value (`STRING` or `BINARY` as Arrow
+    /// views), then one field per ordering key.
+    fields: Fields,
+    /// The collected values with their keys.
+    rows: CollectAcc,
 }
 
 impl ListAggAcc {
@@ -85,135 +71,105 @@ impl ListAggAcc {
             value_type,
             DataType::Binary | DataType::BinaryView | DataType::LargeBinary
         );
+        let fields: Fields = std::iter::once(value_type)
+            .chain(key_types)
+            .enumerate()
+            .map(|(i, t)| Field::new(format!("c{i}"), t, true))
+            .collect();
         Ok(Self {
             delimiter,
             binary,
             orders,
-            value_type,
-            key_types,
-            groups: Vec::new(),
-            heap: 0,
+            rows: CollectAcc::new(DataType::Struct(fields.clone()), false)?,
+            fields,
         })
     }
 
     /// Every per-group vector as (length, capacity, element size).
     pub(super) fn vecs(&self) -> Vec<(usize, usize, usize)> {
-        fn v<T>(x: &Vec<T>) -> (usize, usize, usize) {
-            (x.len(), x.capacity(), size_of::<T>())
-        }
-        vec![v(&self.groups)]
+        self.rows.vecs()
     }
 
     /// Bytes held.
     pub(super) fn size(&self) -> usize {
-        self.heap + self.vecs().iter().map(|(_, c, e)| c * e).sum::<usize>()
+        self.rows.size()
     }
 
     /// [`size`](Self::size) after [`resize`](Self::resize) to `new` more
-    /// groups and an update with `arg` (twice its kept bytes: the transient
-    /// take buffers plus the kept chunks).
-    pub(super) fn projected(&self, new: usize, arg: Option<&ArrayRef>) -> usize {
-        let vecs: usize = self
-            .vecs()
-            .iter()
-            .map(|&(len, cap, e)| {
-                let need = len.saturating_add(new);
-                let c = if need <= cap {
-                    cap
-                } else {
-                    need.max(cap * 2).max(if e == 1 { 8 } else { 4 })
-                };
-                c * e
-            })
-            .sum();
-        let keep = arg.map(kept_bytes).unwrap_or(0).saturating_mul(2);
-        vecs + self.heap + keep
+    /// groups and an update with the columns `col` (the value, then the
+    /// keys), or a merge of them when they hold `states`.
+    pub(super) fn projected<'a>(
+        &self,
+        new: usize,
+        col: &dyn Fn(usize) -> Option<&'a ArrayRef>,
+        states: bool,
+    ) -> usize {
+        // Each column as if collected alone: its values and, counted once
+        // more than needed per key, the links of its rows.
+        let empty = self.rows.projected(0, None, states);
+        let keys = (1..self.fields.len()).filter_map(col).map(|key| {
+            let with = self.rows.projected(0, Some(key), states);
+            with.saturating_sub(empty)
+        });
+        keys.fold(
+            self.rows.projected(new, col(0), states),
+            usize::saturating_add,
+        )
     }
 
     /// Adds groups up to `n` with empty states.
     pub(super) fn resize(&mut self, n: usize) {
-        self.groups.resize_with(n, || Group {
-            values: Vec::new(),
-            keys: vec![Vec::new(); self.key_types.len()],
-        });
+        self.rows.resize(n);
     }
 
     /// Reserves room for `new` more groups.
     pub(super) fn reserve(&mut self, new: usize) {
-        self.groups.reserve(new);
+        self.rows.reserve(new);
     }
 
-    /// Folds the valid rows of `cols` (`values`, then one ordering-key
-    /// column per key) into `groups`.
+    /// `cols` (the value, then the keys) as the struct the groups collect.
+    fn rows_of(&self, cols: &[ArrayRef]) -> Result<ArrayRef> {
+        let cols = cols
+            .iter()
+            .zip(&self.fields)
+            .map(|(c, f)| normalize(Arc::clone(c), f.data_type()))
+            .collect::<Result<Vec<_>>>()?;
+        StructArray::try_new(self.fields.clone(), cols, None)
+            .map(|a| Arc::new(a) as ArrayRef)
+            .map_err(|e| internal(e.to_string()))
+    }
+
+    /// Folds the valid rows of `cols` (the values, then one ordering-key
+    /// column per key) into `groups`, in row order. With `run`, each snapshot
+    /// takes the state after its row.
     pub(super) fn fold(
         &mut self,
         groups: &[u32],
         cols: &[&ArrayRef],
         valid: &dyn Fn(usize) -> bool,
+        run: Option<&Running<'_>>,
     ) -> Result<()> {
-        let [values, keys @ ..] = cols else {
+        if cols.len() != self.fields.len() {
             return Err(internal(
                 "a listagg fold of another shape than its value and keys".to_owned(),
             ));
-        };
-        if keys.len() != self.key_types.len()
-            || values.len() != groups.len()
-            || keys.iter().any(|k| k.len() != groups.len())
-        {
+        }
+        if cols.iter().any(|c| c.len() != groups.len()) {
             return Err(internal(
                 "a listagg column of another length than the group ids".to_owned(),
             ));
         }
-        if matches!(values.data_type(), DataType::Null) {
+        // An untyped NULL column holds no values: every state, a snapshot's
+        // too, stays the empty one it was made as.
+        if cols
+            .first()
+            .is_some_and(|c| matches!(c.data_type(), DataType::Null))
+        {
             return Ok(());
         }
-        // One take per touched group, in row order (as the collect
-        // accumulator folds them).
-        let mut order: Vec<Vec<u32>> = vec![Vec::new(); self.groups.len()];
-        for (i, &g) in groups.iter().enumerate() {
-            if valid(i) {
-                order[g as usize].push(
-                    u32::try_from(i)
-                        .map_err(|_| internal("a listagg batch past 2^32 rows".to_owned()))?,
-                );
-            }
-        }
-        for (g, idx) in order.iter().enumerate() {
-            if idx.is_empty() {
-                continue;
-            }
-            let idx = UInt32Array::from(idx.clone());
-            let chunk = take(values.as_ref(), &idx, None).map_err(|e| internal(e.to_string()))?;
-            let mut key_chunks = Vec::with_capacity(keys.len());
-            for key in keys {
-                key_chunks
-                    .push(take(key.as_ref(), &idx, None).map_err(|e| internal(e.to_string()))?);
-            }
-            self.append(g, &chunk, &key_chunks)?;
-        }
-        Ok(())
-    }
-
-    /// Appends `chunk` (no NULLs) with its `key_chunks` to group `g`.
-    fn append(&mut self, g: usize, chunk: &ArrayRef, key_chunks: &[ArrayRef]) -> Result<()> {
-        if key_chunks.len() != self.key_types.len() {
-            return Err(internal(
-                "a listagg append of another shape than its keys".to_owned(),
-            ));
-        }
-        let chunk = normalize(Arc::clone(chunk), &self.value_type)?;
-        let mut keys = Vec::with_capacity(key_chunks.len());
-        for (key, t) in key_chunks.iter().zip(&self.key_types) {
-            keys.push(normalize(Arc::clone(key), t)?);
-        }
-        let group = &mut self.groups[g];
-        self.heap = self.heap.saturating_add(kept_bytes(&chunk));
-        group.values.push(chunk);
-        for (stored, key) in group.keys.iter_mut().zip(keys) {
-            self.heap = self.heap.saturating_add(kept_bytes(&key));
-            stored.push(key);
-        }
-        Ok(())
+        let cols: Vec<ArrayRef> = cols.iter().map(|&c| Arc::clone(c)).collect();
+        let rows = self.rows_of(&cols)?;
+        self.rows.update(groups, &rows, valid, run)
     }
 
     /// Merges partial states (values lists, then one key list per key)
@@ -222,7 +178,7 @@ impl ListAggAcc {
         let lists: Vec<&ListArray> = states
             .iter()
             .map(|s| {
-                s.as_any().downcast_ref::<ListArray>().ok_or_else(|| {
+                s.as_list_opt::<i32>().ok_or_else(|| {
                     internal(format!(
                         "a listagg state of another type than a list: {}",
                         s.data_type()
@@ -230,7 +186,7 @@ impl ListAggAcc {
                 })
             })
             .collect::<Result<_>>()?;
-        if lists.len() != self.key_types.len() + 1 {
+        if lists.len() != self.fields.len() {
             return Err(internal(
                 "a listagg state of another shape than its values and keys".to_owned(),
             ));
@@ -240,145 +196,135 @@ impl ListAggAcc {
                 "a listagg state of another length than the group ids".to_owned(),
             ));
         }
-        for (i, &g) in groups.iter().enumerate() {
-            if lists.iter().any(|l| l.is_null(i)) {
-                continue;
-            }
-            let mut chunks: Vec<ArrayRef> = Vec::with_capacity(lists.len());
-            let mut len = None;
-            for l in &lists {
-                let start = usize::try_from(l.value_offsets()[i].max(0)).unwrap_or(0);
-                let n = usize::try_from(l.value_length(i).max(0)).unwrap_or(0);
-                if len.is_some_and(|m| m != n) {
+        // Each column's lists may start elsewhere in its values (a slice): cut
+        // them to the values they span, so one set of offsets fits all.
+        let mut offsets: Option<Vec<i32>> = None;
+        let mut nulls: Option<NullBuffer> = None;
+        let mut cols = Vec::with_capacity(lists.len());
+        for l in &lists {
+            let at = l.value_offsets();
+            let first = at.first().copied().unwrap_or(0);
+            let own: Vec<i32> = at.iter().map(|o| o.saturating_sub(first)).collect();
+            let len = own.last().copied().unwrap_or(0);
+            let (first, len) = (
+                usize::try_from(first).unwrap_or(0),
+                usize::try_from(len).unwrap_or(0),
+            );
+            cols.push(l.values().slice(first, len));
+            nulls = NullBuffer::union(nulls.as_ref(), l.nulls());
+            match &offsets {
+                Some(o) if *o != own => {
                     return Err(internal(
                         "a listagg state whose values and keys differ".to_owned(),
                     ));
                 }
-                len = Some(n);
-                chunks.push(l.values().slice(start, n));
+                Some(_) => {}
+                None => offsets = Some(own),
             }
-            if len == Some(0) {
-                continue;
-            }
-            let (chunk, key_chunks) = chunks
-                .split_first()
-                .ok_or_else(|| internal("a listagg state without values".to_owned()))?;
-            // The merged values hold no NULLs by construction.
-            self.append(g as usize, chunk, key_chunks)?;
         }
-        Ok(())
-    }
-
-    /// Copies group `from`'s state to snapshot group `to` (a running
-    /// frame's snapshot; shares the value and key chunks).
-    pub(super) fn snapshot(&mut self, from: usize, to: usize) {
-        self.groups[to] = self.groups[from].clone();
+        let rows = self.rows_of(&cols)?;
+        let list = ListArray::try_new(
+            Arc::new(Field::new("element", rows.data_type().clone(), true)),
+            OffsetBuffer::new(ScalarBuffer::from(offsets.unwrap_or_else(|| vec![0]))),
+            rows,
+            nulls,
+        )
+        .map_err(|e| internal(e.to_string()))?;
+        self.rows.merge(groups, &(Arc::new(list) as ArrayRef))
     }
 
     /// The partial states of groups `ids`: the values, then one list per
     /// ordering key (never NULL; empty groups hold empty lists).
     pub(super) fn state(&self, ids: &[u32]) -> Result<Vec<ArrayRef>> {
-        let mut lists: Vec<ArrayRef> = Vec::new();
-        let types: Vec<DataType> = std::iter::once(self.value_type.clone())
-            .chain(self.key_types.iter().cloned())
-            .collect();
-        for (f, t) in types.iter().enumerate() {
-            let mut children: Vec<ArrayRef> = Vec::new();
-            let mut offsets = Vec::with_capacity(ids.len() + 1);
-            offsets.push(0_i32);
-            let mut total = 0_i32;
-            for &g in ids {
-                let group = &self.groups[g as usize];
-                let chunks = if f == 0 {
-                    &group.values
-                } else {
-                    &group.keys[f - 1]
-                };
-                for chunk in chunks {
-                    children.push(Arc::clone(chunk));
-                    total = total
-                        .checked_add(
-                            i32::try_from(chunk.len()).map_err(|_| {
-                                internal("a listagg group past 2^31 values".to_owned())
-                            })?,
-                        )
-                        .ok_or_else(|| internal("a listagg group past 2^31 values".to_owned()))?;
-                }
-                offsets.push(total);
-            }
-            let child = super::chunks::concat_chunks(&children, t)?;
-            let field = Arc::new(Field::new("element", t.clone(), true));
-            lists.push(
-                ListArray::try_new(
-                    field,
-                    OffsetBuffer::new(ScalarBuffer::from(offsets)),
-                    child,
-                    None,
-                )
-                .map_err(|e| internal(e.to_string()))
-                .map(|a| Arc::new(a) as ArrayRef)?,
-            );
-        }
-        Ok(lists)
+        let (offsets, rows) = self.rows.gathered(ids)?;
+        let offsets = OffsetBuffer::new(ScalarBuffer::from(offsets));
+        rows.as_struct()
+            .columns()
+            .iter()
+            .map(|c| {
+                let field = Arc::new(Field::new("element", c.data_type().clone(), true));
+                ListArray::try_new(field, offsets.clone(), Arc::clone(c), None)
+                    .map(|a| Arc::new(a) as ArrayRef)
+                    .map_err(|e| internal(e.to_string()))
+            })
+            .collect()
     }
 
     /// The final values of groups `ids` (NULL for no value).
     pub(super) fn evaluate(&self, ids: &[u32]) -> Result<ArrayRef> {
-        let mut out: Vec<Option<Vec<u8>>> = Vec::with_capacity(ids.len());
-        for &g in ids {
-            out.push(self.joined(g)?);
-        }
+        let (offsets, rows) = self.rows.gathered(ids)?;
+        let (value, keys) = rows
+            .as_struct()
+            .columns()
+            .split_first()
+            .ok_or_else(|| internal("a listagg state without values".to_owned()))?;
+        // One group's joined values at a time, in one buffer.
+        let mut joined = Vec::new();
+        let groups = offsets.windows(2).map(|w| {
+            let at = |i: usize| w.get(i).and_then(|&o| usize::try_from(o).ok()).unwrap_or(0);
+            at(0)..at(1)
+        });
         if self.binary {
-            let array: arrow_array::BinaryViewArray = out.iter().map(|v| v.as_deref()).collect();
-            Ok(Arc::new(array))
-        } else {
-            use arrow_array::builder::StringViewBuilder;
-            let mut array = StringViewBuilder::new();
-            for v in &out {
-                match v {
-                    Some(bytes) => array.append_value(
-                        std::str::from_utf8(bytes).map_err(|e| internal(e.to_string()))?,
-                    ),
-                    None => array.append_null(),
+            let mut out = BinaryViewBuilder::with_capacity(ids.len());
+            for rows in groups {
+                if self.join(value, keys, rows, &mut joined)? {
+                    out.append_value(&joined);
+                } else {
+                    out.append_null();
                 }
             }
-            Ok(Arc::new(array.finish()))
+            Ok(Arc::new(out.finish()))
+        } else {
+            let mut out = StringViewBuilder::with_capacity(ids.len());
+            for rows in groups {
+                if self.join(value, keys, rows, &mut joined)? {
+                    let text = std::str::from_utf8(&joined).map_err(|e| internal(e.to_string()))?;
+                    out.append_value(text);
+                } else {
+                    out.append_null();
+                }
+            }
+            Ok(Arc::new(out.finish()))
         }
     }
 
-    /// The joined non-NULL values of group `g` (none for no value).
-    fn joined(&self, g: u32) -> Result<Option<Vec<u8>>> {
-        let group = &self.groups[g as usize];
-        if group.values.is_empty() {
-            return Ok(None);
+    /// Writes the values at `rows`, joined in output order, to `out`; false
+    /// for no value.
+    fn join(
+        &self,
+        value: &ArrayRef,
+        keys: &[ArrayRef],
+        rows: Range<usize>,
+        out: &mut Vec<u8>,
+    ) -> Result<bool> {
+        out.clear();
+        if rows.is_empty() {
+            return Ok(false);
         }
-        // Row (chunk, row) pairs in output order: fold order, or sorted
-        // by the ordering keys once.
-        let mut rows: Vec<(usize, usize)> = group
-            .values
-            .iter()
-            .enumerate()
-            .flat_map(|(c, chunk)| (0..chunk.len()).map(move |r| (c, r)))
-            .collect();
-        if !self.orders.is_empty() {
-            rows.sort_by(|&a, &b| self.row_cmp(group, a, b));
-        }
-        let mut out = Vec::new();
-        for (i, &(c, r)) in rows.iter().enumerate() {
+        let mut put = |i: usize, row: usize| -> Result<()> {
             if i > 0 {
                 out.extend_from_slice(&self.delimiter);
             }
-            out.extend_from_slice(value_bytes(&group.values[c], r)?);
+            out.extend_from_slice(value_bytes(value, row)?);
+            Ok(())
+        };
+        if self.orders.is_empty() {
+            // Fold order.
+            rows.enumerate().try_for_each(|(i, row)| put(i, row))?;
+        } else {
+            let mut rows: Vec<usize> = rows.collect();
+            rows.sort_by(|&a, &b| self.row_cmp(keys, a, b));
+            rows.into_iter()
+                .enumerate()
+                .try_for_each(|(i, row)| put(i, row))?;
         }
-        Ok(Some(out))
+        Ok(true)
     }
 
     /// Spark's ordering of rows `a` and `b` by the ordering keys.
-    fn row_cmp(&self, group: &Group, a: (usize, usize), b: (usize, usize)) -> Ordering {
-        for (k, &(desc, nulls_first)) in self.orders.iter().enumerate() {
-            let (x, xr) = (&group.keys[k][a.0], a.1);
-            let (y, yr) = (&group.keys[k][b.0], b.1);
-            let ord = key_cmp(x, xr, y, yr, &self.key_types[k], nulls_first);
+    fn row_cmp(&self, keys: &[ArrayRef], a: usize, b: usize) -> Ordering {
+        for (key, &(desc, nulls_first)) in keys.iter().zip(&self.orders) {
+            let ord = key_cmp(key, a, key, b, key.data_type(), nulls_first);
             let ord = if desc { ord.reverse() } else { ord };
             if ord != Ordering::Equal {
                 return ord;
@@ -576,10 +522,9 @@ mod tests {
     }
 
     /// Partial states round-trip: folded values come out as lists, merge
-    /// into a second accumulator in key order, and a running frame's
-    /// snapshot copies a group's state.
+    /// into a second accumulator in key order.
     #[test]
-    fn states_merge_in_key_order_and_snapshot() {
+    fn states_merge_in_key_order() {
         let mut a = ListAggAcc::new(
             b",".to_vec(),
             vec![(false, false)],
@@ -592,7 +537,7 @@ mod tests {
         let values = strs(vec!["c", "a", "b", "z"]);
         let keys = ints(vec![3, 1, 2, 9]);
         // Row 3 is filtered out; rows 0..3 go to groups 0, 0, 1.
-        a.fold(&[0, 0, 1, 1], &[&values, &keys], &|i| i != 3)
+        a.fold(&[0, 0, 1, 1], &[&values, &keys], &|i| i != 3, None)
             .unwrap();
         let states = a.state(&[0, 1]).unwrap();
         assert_eq!(states.len(), 2);
@@ -606,12 +551,44 @@ mod tests {
         b.resize(3);
         let refs: Vec<&ArrayRef> = states.iter().collect();
         b.merge(&[2, 2], &refs).unwrap();
-        b.snapshot(2, 0);
         let out = b.evaluate(&[0, 1, 2]).unwrap();
         let out = out.as_string_view();
-        assert_eq!(out.value(0), "a,b,c");
+        assert!(out.is_null(0));
         assert!(out.is_null(1));
         assert_eq!(out.value(2), "a,b,c");
+    }
+
+    /// A projection covers the value and every ordering key, raw and merged.
+    #[test]
+    fn projections_cover_every_key() {
+        let long = |p: &str| -> ArrayRef {
+            let texts = (0..2_000).map(|i| format!("{p}-{i:06}-long-enough-for-a-buffer"));
+            Arc::new(arrow_array::StringViewArray::from_iter_values(texts))
+        };
+        let cols = [long("value"), long("first"), long("second")];
+        let acc = || {
+            let t = DataType::Utf8View;
+            let orders = vec![(false, false); 2];
+            ListAggAcc::new(Vec::new(), orders, t.clone(), vec![t.clone(), t]).unwrap()
+        };
+        let groups: Vec<u32> = (0..2_000).map(|i| i % 7).collect();
+        let ids: Vec<u32> = (0..7).collect();
+        let (mut a, mut b) = (acc(), acc());
+        for new in [7, 0] {
+            let want = a.projected(new, &|n| cols.get(n), false);
+            a.reserve(new);
+            a.resize(7);
+            let refs: Vec<&ArrayRef> = cols.iter().collect();
+            a.fold(&groups, &refs, &|_| true, None).unwrap();
+            assert!(a.size() <= want, "{} > {want}", a.size());
+            let states = a.state(&ids).unwrap();
+            let want = b.projected(new, &|n| states.get(n), true);
+            b.reserve(new);
+            b.resize(7);
+            let refs: Vec<&ArrayRef> = states.iter().collect();
+            b.merge(&ids, &refs).unwrap();
+            assert!(b.size() <= want, "{} > {want}", b.size());
+        }
     }
 
     /// Misshapen folds and states are refused, not misread.
@@ -621,11 +598,11 @@ mod tests {
         a.resize(1);
         let values = strs(vec!["a"]);
         let keys = ints(vec![1]);
-        assert!(a.fold(&[0], &[], &|_| true).is_err());
-        assert!(a.fold(&[0], &[&values], &|_| true).is_err());
-        assert!(a.fold(&[0, 0], &[&values, &keys], &|_| true).is_err());
+        assert!(a.fold(&[0], &[], &|_| true, None).is_err());
+        assert!(a.fold(&[0], &[&values], &|_| true, None).is_err());
+        assert!(a.fold(&[0, 0], &[&values, &keys], &|_| true, None).is_err());
         let nulls: ArrayRef = arrow_array::new_null_array(&DataType::Null, 1);
-        a.fold(&[0], &[&nulls, &keys], &|_| true).unwrap();
+        a.fold(&[0], &[&nulls, &keys], &|_| true, None).unwrap();
         // A state that is not a list, has the wrong arity, or the wrong length.
         assert!(a.merge(&[0], &[&values, &keys]).is_err());
         let states = a.state(&[0]).unwrap();

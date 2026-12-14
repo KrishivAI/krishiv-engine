@@ -399,6 +399,12 @@ impl CollectAcc {
         Ok((self.rows.push(values)?, keep))
     }
 
+    /// The collected values of groups `ids` one group after the other, with
+    /// the list offsets that cut them into groups.
+    pub(crate) fn gathered(&self, ids: &[u32]) -> Result<(Vec<i32>, ArrayRef)> {
+        self.rows.gather(ids, &self.elem)
+    }
+
     /// The state column of groups `ids`: one list of the collected values
     /// per group (never NULL). The final values are the same lists.
     pub(crate) fn state(&self, ids: &[u32], result: &DataType) -> Result<ArrayRef> {

@@ -996,7 +996,7 @@ impl Accumulator {
             Kind::ThetaSketch(h) => h.projected(rows, rows, states, state_bytes),
             Kind::KllSketch(h) => h.projected(rows, rows, states, state_bytes, largest),
             Kind::TupleSketch(h) => h.projected(rows, rows, states, state_bytes, largest),
-            _ => self.projected(rows, None, None, false),
+            _ => self.projected(rows, &|_| None, false),
         }
     }
 
@@ -1032,15 +1032,16 @@ impl Accumulator {
 
     /// [`size`](Self::size) after [`resize`](Self::resize) to `new` more
     /// groups and an update with `input` (string values it may keep).
-    /// `arg` is the value column the update reads (raw or state); `key` the
-    /// ordering key column of `max_by`/`min_by`; `states` says `arg` holds partial states, not raw values.
-    pub(crate) fn projected(
+    /// `col(n)` is the `n`-th column the update reads (raw or state): the
+    /// values, then the ordering keys of `max_by`/`min_by`/`listagg`;
+    /// `states` says they hold partial states, not raw values.
+    pub(crate) fn projected<'a>(
         &self,
         new: usize,
-        arg: Option<&ArrayRef>,
-        key: Option<&ArrayRef>,
+        col: &dyn Fn(usize) -> Option<&'a ArrayRef>,
         states: bool,
     ) -> usize {
+        let (arg, key) = (col(0), col(1));
         // The collect, vector, mode and listagg accumulators account
         // their variable-width growth themselves (see `collect`, `mode`
         // and `listagg`).
@@ -1051,10 +1052,10 @@ impl Accumulator {
             return v.projected(new, arg);
         }
         if let Kind::Mode(m) = &self.kind {
-            return m.projected(new, arg);
+            return m.projected(new, arg, states);
         }
         if let Kind::ListAgg(l) = &self.kind {
-            return l.projected(new, arg);
+            return l.projected(new, col, states);
         }
         // A UDF's growth is unknown until it folds: its last fold's.
         // (The row tables count the difference an argument makes.)

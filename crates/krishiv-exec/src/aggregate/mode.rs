@@ -2,9 +2,10 @@
 //! The `mode` accumulator: the most frequent non-NULL value of a group,
 //! with Spark 4.2's tie-breaking.
 //!
-//! A group's state is its distinct values in first-seen order, with their
-//! counts and first-seen samples (the input chunks shared, as the collect
-//! accumulator shares its). Merging adds the counts, so partial states
+//! A group's state is its distinct values in first-seen order with their
+//! counts, kept as `collect_set` keeps its: one table of the distinct
+//! (group, value) pairs, a count per pair, and the pairs' first samples in
+//! a chain per group ([`super::chained`]). Merging adds the counts, so partial states
 //! merge associatively and a partial phase, an exchange and a final phase
 //! compose. Partitions merge in partition-index order where the merge
 //! knows them (see [`is_order_sensitive`](super::is_order_sensitive)): the
@@ -41,8 +42,11 @@
 //! First-seen samples share their input buffers; [`kept_bytes`] (as the
 //! collect accumulator's reservation) bounds what an append keeps, and the
 //! accumulator's reservation (made by the table from
-//! [`ModeAcc::projected`] before folding) covers it.
+//! [`ModeAcc::projected`] before folding) covers it with the pair table and
+//! the counts. A running window frame's snapshot is the group's winner, not
+//! a copy of its counts.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
@@ -50,17 +54,16 @@ use arrow_array::types::{
     Date32Type, Decimal64Type, Decimal128Type, DurationMicrosecondType, Float32Type, Float64Type,
     Int8Type, Int16Type, Int32Type, Int64Type, IntervalYearMonthType, TimestampMicrosecondType,
 };
-use arrow_array::{Array, ArrayRef, ListArray, UInt32Array};
+use arrow_array::{Array, ArrayRef, Int64Array, ListArray, UInt32Array};
 use arrow_buffer::{OffsetBuffer, ScalarBuffer};
 use arrow_schema::{DataType, Field, IntervalUnit, TimeUnit};
-use arrow_select::concat::concat;
-use arrow_select::interleave::interleave;
-use arrow_select::take::take;
 
+use super::accumulator::Running;
+use super::chained::{ChainedRows, narrowed};
 use super::collect::{kept_bytes, normalize};
 use super::{AggregateFunction, unsupported};
 use crate::error::{Result, internal};
-use crate::hash::{HashSeed, KeyEncoder, KeyTable};
+use crate::hash::{HashSeed, KeyEncoder, KeyTable, grown};
 
 /// How ties break.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,90 +198,37 @@ fn spark_pick(hashes: &[i32], counts: &[u64]) -> Option<usize> {
     best
 }
 
-/// One group's distinct values in first-seen order.
-#[derive(Debug, Clone, Default)]
-struct Group {
-    /// The distinct keys (first-seen order).
-    seen: KeyTable,
-    /// One count per key.
-    counts: Vec<u64>,
-    /// First-seen sample chunks (shared input slices).
-    chunks: Vec<ArrayRef>,
-    /// `(chunk, row)` of each key's first sample.
-    loc: Vec<(usize, usize)>,
-}
+/// The place of a kept sample: its batch and its row there.
+type Sample = (u32, u32);
 
-impl Group {
-    /// The first samples of the group's keys, in key order, as one piece
-    /// per chunk they lie in (pushed onto `out`): a slice where the rows
-    /// are consecutive, else one `take` of them. `loc` runs over the
-    /// chunks in order (a fold appends its chunk last), so a group has no
-    /// more pieces than chunks, each no larger than its chunk: no one-row
-    /// slice object per key stays alive until the state's concatenation.
-    fn pieces(&self, out: &mut Vec<ArrayRef>) -> Result<()> {
-        let mut rest = self.loc.as_slice();
-        while let Some(&(c, first)) = rest.first() {
-            let run = rest.iter().take_while(|&&(k, _)| k == c).count();
-            let (now, next) = rest.split_at(run);
-            rest = next;
-            let chunk = self
-                .chunks
-                .get(c)
-                .ok_or_else(|| internal(format!("a mode sample in chunk {c} out of range")))?;
-            let consecutive = now
-                .iter()
-                .enumerate()
-                .all(|(i, &(_, r))| first.checked_add(i) == Some(r));
-            if now.iter().any(|&(_, r)| r >= chunk.len()) {
-                return Err(internal("a mode sample row out of range".to_owned()));
-            }
-            if consecutive {
-                out.push(chunk.slice(first, run));
-            } else {
-                let rows = now
-                    .iter()
-                    .map(|&(_, r)| u32::try_from(r))
-                    .collect::<std::result::Result<Vec<u32>, _>>()
-                    .map_err(|_| internal("a mode chunk past 2^32 rows".to_owned()))?;
-                let piece = take(chunk.as_ref(), &UInt32Array::from(rows), None)
-                    .map_err(|e| internal(e.to_string()))?;
-                out.push(piece);
-            }
-        }
-        Ok(())
-    }
-}
+/// A snapshot to take: after how many folded rows, of which group, into
+/// which.
+type Stop = (usize, u32, u32);
 
-impl Group {
-    /// The group's chunks appended to `sources` and its keys' first samples
-    /// to `picks` as `(source, row)`, in key order, for one `interleave`.
-    fn picks<'a>(
-        &'a self,
-        sources: &mut Vec<&'a dyn Array>,
-        picks: &mut Vec<(usize, usize)>,
-    ) -> Result<()> {
-        let base = sources.len();
-        sources.extend(self.chunks.iter().map(AsRef::as_ref));
-        for &(c, r) in &self.loc {
-            if self.chunks.get(c).is_none_or(|chunk| r >= chunk.len()) {
-                return Err(internal("a mode sample out of range".to_owned()));
-            }
-            picks.push((base + c, r));
-        }
-        Ok(())
-    }
-}
+/// The bytes one entry of the snapshots' map takes (its load factor of 7/8
+/// and a growth step included).
+const WINNER_BYTES: usize = 2 * size_of::<(u32, Option<Sample>)>() + 2;
 
 /// The per-group state of one `mode` aggregate.
 #[derive(Debug)]
 pub(super) struct ModeAcc {
     tiebreak: Tiebreak,
     arg_type: DataType,
+    /// The encoding of a (group, value) pair.
     encoder: KeyEncoder,
+    /// The hash seed of the pairs (internal, never observable).
     seed: HashSeed,
-    groups: Vec<Group>,
-    /// Heap bytes: key tables plus sample chunks.
-    heap: usize,
+    /// The distinct pairs, numbered in the order they were first seen.
+    seen: KeyTable,
+    /// One count per pair.
+    counts: Vec<u64>,
+    /// The first sample of every pair: a batch holds the new pairs of one
+    /// fold, in order.
+    rows: ChainedRows,
+    /// The number of the first pair of each batch of `rows`.
+    firsts: Vec<u32>,
+    /// The winner each snapshot group took.
+    winners: HashMap<u32, Option<Sample>>,
 }
 
 impl ModeAcc {
@@ -291,131 +241,161 @@ impl ModeAcc {
     pub(super) fn new(arg: DataType, function: &AggregateFunction) -> Result<Self> {
         Ok(Self {
             tiebreak: Tiebreak::of(function)?,
-            encoder: KeyEncoder::new(std::slice::from_ref(&arg))?,
+            encoder: KeyEncoder::new(&[DataType::UInt32, arg.clone()])?,
             arg_type: arg,
             seed: HashSeed::new(Some(0)),
-            groups: Vec::new(),
-            heap: 0,
+            seen: KeyTable::default(),
+            counts: Vec::new(),
+            rows: ChainedRows::default(),
+            firsts: Vec::new(),
+            winners: HashMap::new(),
         })
     }
 
     /// Every per-group vector as (length, capacity, element size).
     pub(super) fn vecs(&self) -> Vec<(usize, usize, usize)> {
-        fn v<T>(x: &Vec<T>) -> (usize, usize, usize) {
-            (x.len(), x.capacity(), size_of::<T>())
-        }
-        vec![v(&self.groups)]
+        self.rows.vecs()
     }
 
     /// Bytes held.
     pub(super) fn size(&self) -> usize {
-        self.heap + self.vecs().iter().map(|(_, c, e)| c * e).sum::<usize>()
+        self.rows.size()
+            + self.seen.memory_size()
+            + self.counts.capacity() * size_of::<u64>()
+            + self.firsts.capacity() * size_of::<u32>()
+            + self.winners.len() * WINNER_BYTES
     }
 
     /// [`size`](Self::size) after [`resize`](Self::resize) to `new` more
-    /// groups and an update with `arg` (twice its kept bytes: the encode
-    /// buffer plus the kept samples).
-    pub(super) fn projected(&self, new: usize, arg: Option<&ArrayRef>) -> usize {
-        let vecs: usize = self
-            .vecs()
-            .iter()
-            .map(|&(len, cap, e)| {
-                let need = len.saturating_add(new);
-                let c = if need <= cap {
-                    cap
-                } else {
-                    need.max(cap * 2).max(if e == 1 { 8 } else { 4 })
-                };
-                c * e
-            })
-            .sum();
-        let keep = arg.map(kept_bytes).unwrap_or(0).saturating_mul(2);
-        vecs + self.heap + keep
+    /// groups and an update with `arg`, or a merge of it when it holds
+    /// `states` (twice its kept bytes: the kept samples plus the transient
+    /// take and encode buffers).
+    pub(super) fn projected(&self, new: usize, arg: Option<&ArrayRef>, states: bool) -> usize {
+        let rows = arg.map_or(0, |a| match a.as_list_opt::<i32>() {
+            Some(l) if states => span(l).1,
+            _ => a.len(),
+        });
+        let bytes = arg.map(kept_bytes).unwrap_or(0).saturating_mul(2);
+        // A pair's encoding is its value's with the group's 5 bytes.
+        let pairs = bytes.saturating_add(rows.saturating_mul(8));
+        self.rows
+            .projected(new, rows, bytes)
+            .saturating_add(self.seen.projected_size(rows, pairs))
+            .saturating_add(grown(&self.counts, rows) * size_of::<u64>())
+            .saturating_add(grown(&self.firsts, 1) * size_of::<u32>())
+            .saturating_add(self.winners.len() * WINNER_BYTES)
     }
 
     /// Adds groups up to `n` with empty states.
     pub(super) fn resize(&mut self, n: usize) {
-        self.groups.resize_with(n, Group::default);
+        self.rows.resize(n);
     }
 
     /// Reserves room for `new` more groups.
     pub(super) fn reserve(&mut self, new: usize) {
-        self.groups.reserve(new);
+        self.rows.reserve(new);
     }
 
-    /// Folds the valid rows of `col` into `groups`.
+    /// Folds the valid rows of `col` into `groups`, in row order. With `run`,
+    /// each snapshot takes the winner after its row.
     pub(super) fn fold(
         &mut self,
         groups: &[u32],
         col: &ArrayRef,
         valid: &dyn Fn(usize) -> bool,
+        run: Option<&Running<'_>>,
     ) -> Result<()> {
         if col.len() != groups.len() {
             return Err(internal(
                 "a mode column of another length than the group ids".to_owned(),
             ));
         }
-        if matches!(col.data_type(), DataType::Null) {
-            return Ok(());
+        // An untyped NULL column holds no values.
+        let typed = !matches!(col.data_type(), DataType::Null);
+        let mut keep = Vec::with_capacity(if typed { groups.len() } else { 0 });
+        let mut of = Vec::with_capacity(keep.capacity());
+        let mut stops: Vec<Stop> = Vec::new();
+        for (i, (row, &g)) in (0_u32..).zip(groups).enumerate() {
+            if typed && valid(i) {
+                keep.push(row);
+                of.push(g);
+            }
+            if let Some(run) = run
+                && let (Some(&to), Some(&from)) = (run.snapshots.get(i), run.parts.get(i))
+                && to != Running::NONE
+            {
+                stops.push((keep.len(), from, to));
+            }
         }
-        // One take per touched group, in row order (as the collect
-        // accumulator folds them).
-        let mut order: Vec<Vec<u32>> = vec![Vec::new(); self.groups.len()];
-        for (i, &g) in groups.iter().enumerate() {
-            if valid(i) {
-                order[g as usize].push(
-                    u32::try_from(i)
-                        .map_err(|_| internal("a mode batch past 2^32 rows".to_owned()))?,
+        let values = if keep.is_empty() {
+            arrow_array::new_empty_array(&self.arg_type)
+        } else {
+            normalize(narrowed(Arc::clone(col), &keep)?, &self.arg_type)?
+        };
+        self.add(&of, values, |_| 1, &stops)
+    }
+
+    /// Adds the rows of `values` (no NULLs), row `k` counted `count(k)`
+    /// times, to the groups `of`, taking the snapshots `stops` on the way.
+    fn add(
+        &mut self,
+        of: &[u32],
+        values: ArrayRef,
+        count: impl Fn(usize) -> u64,
+        stops: &[Stop],
+    ) -> Result<()> {
+        let mut ids = Vec::with_capacity(of.len());
+        let before = self.seen.len();
+        let mut batch = 0;
+        if !of.is_empty() {
+            let groups: ArrayRef = Arc::new(UInt32Array::from(of.to_vec()));
+            let pairs = self.encoder.encode(&[groups, Arc::clone(&values)])?;
+            let new = self.seen.find_or_insert(&pairs, &self.seed, &mut ids)?;
+            if new > 0 {
+                // New ids are assigned in row order from the previous length:
+                // a row is new exactly when its id is the next one.
+                let mut next = before;
+                let mut fresh = Vec::with_capacity(new);
+                for (row, &id) in (0_u32..).zip(&ids) {
+                    if id as usize == next {
+                        next += 1;
+                        fresh.push(row);
+                    }
+                }
+                batch = self.rows.push(narrowed(values, &fresh)?)?;
+                self.firsts.push(
+                    u32::try_from(before)
+                        .map_err(|_| internal("a mode state past 2^32 values".to_owned()))?,
                 );
             }
         }
-        for (g, idx) in order.iter().enumerate() {
-            if idx.is_empty() {
-                continue;
-            }
-            let chunk = take(col.as_ref(), &UInt32Array::from(idx.clone()), None)
-                .map_err(|e| internal(e.to_string()))?;
-            let counts = vec![1_u64; chunk.len()];
-            self.fold_chunk(g, &chunk, &counts)?;
-        }
-        Ok(())
-    }
-
-    /// Folds `chunk` (no NULLs) with per-row `counts` into group `g`.
-    fn fold_chunk(&mut self, g: usize, chunk: &ArrayRef, counts: &[u64]) -> Result<()> {
-        if chunk.len() != counts.len() {
-            return Err(internal(
-                "a mode chunk of another length than its counts".to_owned(),
-            ));
-        }
-        let chunk = normalize(Arc::clone(chunk), &self.arg_type)?;
-        let rows = self.encoder.encode(std::slice::from_ref(&chunk))?;
-        let group = &mut self.groups[g];
-        let before = group.seen.memory_size();
-        let mut ids = Vec::with_capacity(chunk.len());
-        group.seen.find_or_insert(&rows, &self.seed, &mut ids)?;
-        // New ids are sequential from the previous length, in row order.
-        let mut next = group.counts.len();
-        let chunk_at = group.chunks.len();
-        let mut kept = false;
-        for (j, &id) in ids.iter().enumerate() {
+        self.counts.resize(self.seen.len(), 0);
+        let mut stops = stops.iter().peekable();
+        let mut next = before;
+        let mut fresh = 0_u32;
+        for (k, (&g, &id)) in of.iter().zip(&ids).enumerate() {
+            self.stop(&mut stops, k)?;
             let id = id as usize;
             if id == next {
+                self.rows.link(g, batch, fresh)?;
                 next += 1;
-                if !kept {
-                    group.chunks.push(Arc::clone(&chunk));
-                    kept = true;
-                }
-                group.loc.push((chunk_at, j));
-                group.counts.push(0);
+                fresh += 1;
             }
-            group.counts[id] = group.counts[id].saturating_add(counts[j]);
+            let c = self.counts.get_mut(id).ok_or_else(out_of_range)?;
+            *c = c.saturating_add(count(k));
         }
-        self.heap = self
-            .heap
-            .saturating_add(group.seen.memory_size().saturating_sub(before));
-        if kept {
-            self.heap = self.heap.saturating_add(kept_bytes(&chunk));
+        self.stop(&mut stops, of.len())
+    }
+
+    /// Takes the snapshots of `stops` that are due after `k` rows.
+    fn stop<'a>(
+        &mut self,
+        stops: &mut std::iter::Peekable<impl Iterator<Item = &'a Stop>>,
+        k: usize,
+    ) -> Result<()> {
+        while let Some(&(_, from, to)) = stops.next_if(|s| s.0 <= k) {
+            let winner = self.winner(from)?;
+            self.winners.insert(to, winner);
         }
         Ok(())
     }
@@ -427,13 +407,13 @@ impl ModeAcc {
                 "a mode state of another shape than its keys and counts".to_owned(),
             ));
         };
-        let Some(keys) = keys.as_any().downcast_ref::<ListArray>() else {
+        let Some(keys) = keys.as_list_opt::<i32>() else {
             return Err(internal(format!(
                 "a mode keys state of another type than a list: {}",
                 keys.data_type()
             )));
         };
-        let Some(counts) = counts.as_any().downcast_ref::<ListArray>() else {
+        let Some(counts) = counts.as_list_opt::<i32>() else {
             return Err(internal(format!(
                 "a mode counts state of another type than a list: {}",
                 counts.data_type()
@@ -444,193 +424,158 @@ impl ModeAcc {
                 "a mode state of another length than the group ids".to_owned(),
             ));
         }
-        let key_values = keys.values();
-        let key_offsets = keys.value_offsets();
-        let count_values = counts
-            .values()
-            .as_any()
-            .downcast_ref::<arrow_array::Int64Array>()
-            .ok_or_else(|| {
-                internal(format!(
-                    "a mode counts state of another type than bigint: {}",
-                    counts.values().data_type()
-                ))
-            })?;
-        let count_offsets = counts.value_offsets();
+        let Some(count_values) = counts.values().as_primitive_opt::<Int64Type>() else {
+            return Err(internal(format!(
+                "a mode counts state of another type than bigint: {}",
+                counts.values().data_type()
+            )));
+        };
+        // The keys of every list, with a group and a count each; what a NULL
+        // list spans is left out.
+        let (first, spanned) = span(keys);
+        let mut of = Vec::with_capacity(spanned);
+        let mut keep = Vec::with_capacity(spanned);
+        let mut add = Vec::with_capacity(spanned);
         for (i, &g) in groups.iter().enumerate() {
             if keys.is_null(i) || counts.is_null(i) {
                 continue;
             }
-            let klen = usize::try_from(keys.value_length(i).max(0)).unwrap_or(0);
-            if klen == 0 {
-                continue;
-            }
-            if usize::try_from(counts.value_length(i).max(0)).unwrap_or(0) != klen {
+            let own = counts.value_length(i);
+            if own != keys.value_length(i) {
                 return Err(internal(
                     "a mode state whose keys and counts differ".to_owned(),
                 ));
             }
-            let kstart = usize::try_from(key_offsets[i].max(0)).unwrap_or(0);
-            let cstart = usize::try_from(count_offsets[i].max(0)).unwrap_or(0);
-            let chunk = key_values.slice(kstart, klen);
-            let mut add = Vec::with_capacity(klen);
-            for k in 0..klen {
-                add.push(u64::try_from(count_values.value(cstart + k).max(0)).unwrap_or(0));
+            let at = |l: &ListArray| {
+                let at = l.value_offsets().get(i).copied().unwrap_or(0);
+                usize::try_from(at).unwrap_or(0)
+            };
+            let start = at(counts);
+            let end = start + usize::try_from(own).unwrap_or(0);
+            let row = u32::try_from(at(keys).saturating_sub(first))
+                .map_err(|_| internal("a mode state past 2^32 values".to_owned()))?;
+            let own = count_values.values().get(start..end).unwrap_or_default();
+            for (row, &c) in (row..).zip(own) {
+                keep.push(row);
+                of.push(g);
+                add.push(u64::try_from(c).unwrap_or(0));
             }
-            self.fold_chunk(g as usize, &chunk, &add)?;
         }
-        Ok(())
+        if keep.is_empty() {
+            return Ok(());
+        }
+        let values = narrowed(keys.values().slice(first, spanned), &keep)?;
+        let values = normalize(values, &self.arg_type)?;
+        self.add(&of, values, |k| add.get(k).copied().unwrap_or(0), &[])
     }
 
-    /// Copies group `from`'s state to snapshot group `to` (a running
-    /// frame's snapshot; shares the sample chunks).
-    pub(super) fn snapshot(&mut self, from: usize, to: usize) {
-        self.groups[to] = self.groups[from].clone();
+    /// Calls `f` with every pair of group `g` in first-seen order: its
+    /// number and its sample.
+    fn each_pair(&self, g: u32, mut f: impl FnMut(usize, Sample)) -> Result<()> {
+        let mut known = true;
+        self.rows.each_run(g, |batch, row, len| {
+            let Some(&first) = self.firsts.get(batch as usize) else {
+                known = false;
+                return;
+            };
+            for row in row..row.saturating_add(len) {
+                f(first as usize + row as usize, (batch, row));
+            }
+        })?;
+        if known { Ok(()) } else { Err(out_of_range()) }
+    }
+
+    /// The count of pair `pair`.
+    fn count(&self, pair: usize) -> u64 {
+        self.counts.get(pair).copied().unwrap_or(0)
     }
 
     /// The partial states of groups `ids`: the distinct keys with their
     /// counts (never NULL; empty groups hold empty lists).
     pub(super) fn state(&self, ids: &[u32]) -> Result<Vec<ArrayRef>> {
-        let mut children: Vec<ArrayRef> = Vec::new();
-        let mut counts: Vec<ArrayRef> = Vec::new();
-        let mut key_total = 0_i32;
-        let mut key_offsets = Vec::with_capacity(ids.len() + 1);
-        let mut count_offsets = Vec::with_capacity(ids.len() + 1);
-        key_offsets.push(0);
-        count_offsets.push(0);
-        // Without a view inside, the keys are copied once, straight into the
-        // state's child: one `interleave` of every group's first samples, no
-        // per-chunk piece alive beside the result. A view type's pieces copy
-        // only views (its data buffers are shared), so it keeps the pieces.
-        let direct = !super::chunks::has_view(&self.arg_type);
-        let mut sources: Vec<&dyn Array> = Vec::new();
-        let mut picks: Vec<(usize, usize)> = Vec::new();
-        for &g in ids {
-            let group = &self.groups[g as usize];
-            if direct {
-                group.picks(&mut sources, &mut picks)?;
-            } else {
-                // Every group's pieces go into one concatenation, so a buffer
-                // list the groups share is added to the state once.
-                group.pieces(&mut children)?;
-            }
-            key_total = key_total
-                .checked_add(
-                    i32::try_from(group.loc.len())
-                        .map_err(|_| internal("a mode group past 2^31 values".to_owned()))?,
-                )
-                .ok_or_else(|| internal("a mode group past 2^31 values".to_owned()))?;
-            key_offsets.push(key_total);
-            let array: ArrayRef = Arc::new(
-                group
-                    .counts
-                    .iter()
-                    .map(|&c| i64::try_from(c).unwrap_or(i64::MAX))
-                    .collect::<arrow_array::Int64Array>(),
-            );
-            if !group.counts.is_empty() {
-                counts.push(array);
-            }
-            count_offsets.push(
-                count_offsets.last().copied().unwrap_or(0)
-                    + i32::try_from(group.counts.len()).unwrap_or(i32::MAX),
-            );
+        if ids.iter().any(|g| self.winners.contains_key(g)) {
+            return Err(internal("a partial state of a mode snapshot".to_owned()));
         }
-        let key_values = if !direct {
-            super::chunks::concat_chunks(&children, &self.arg_type)?
-        } else if picks.is_empty() {
-            arrow_array::new_empty_array(&self.arg_type)
-        } else {
-            interleave(&sources, &picks).map_err(|e| internal(e.to_string()))?
+        let (offsets, keys) = self.rows.gather(ids, &self.arg_type)?;
+        let mut counts = Vec::with_capacity(keys.len());
+        for &g in ids {
+            self.each_pair(g, |pair, _| {
+                counts.push(i64::try_from(self.count(pair)).unwrap_or(i64::MAX));
+            })?;
+        }
+        let offsets = OffsetBuffer::new(ScalarBuffer::from(offsets));
+        let list = |name: &str, nullable: bool, values: ArrayRef| {
+            let field = Arc::new(Field::new(name, values.data_type().clone(), nullable));
+            ListArray::try_new(field, offsets.clone(), values, None)
+                .map(|a| Arc::new(a) as ArrayRef)
+                .map_err(|e| internal(e.to_string()))
         };
-        let count_values = if counts.is_empty() {
-            Arc::new(arrow_array::Int64Array::new_null(0)) as ArrayRef
-        } else {
-            let refs: Vec<&dyn Array> = counts.iter().map(AsRef::as_ref).collect();
-            concat(&refs).map_err(|e| internal(e.to_string()))?
-        };
-        let keys_field = Arc::new(Field::new("key", self.arg_type.clone(), true));
-        let counts_field = Arc::new(Field::new("count", DataType::Int64, false));
-        let keys_list = ListArray::try_new(
-            keys_field,
-            OffsetBuffer::new(ScalarBuffer::from(key_offsets)),
-            key_values,
-            None,
-        )
-        .map_err(|e| internal(e.to_string()))
-        .map(|a| Arc::new(a) as ArrayRef)?;
-        let counts_list = ListArray::try_new(
-            counts_field,
-            OffsetBuffer::new(ScalarBuffer::from(count_offsets)),
-            count_values,
-            None,
-        )
-        .map_err(|e| internal(e.to_string()))
-        .map(|a| Arc::new(a) as ArrayRef)?;
-        Ok(vec![keys_list, counts_list])
+        Ok(vec![
+            list("key", true, keys)?,
+            list("count", false, Arc::new(Int64Array::from(counts)))?,
+        ])
     }
 
     /// The final values of groups `ids` (NULL for no value).
     pub(super) fn evaluate(&self, ids: &[u32]) -> Result<ArrayRef> {
-        let mut out: Vec<ArrayRef> = Vec::with_capacity(ids.len());
-        for &g in ids {
-            let group = &self.groups[g as usize];
-            out.push(match self.pick(group)? {
-                Some((c, r)) => group.chunks[c].slice(r, 1),
-                None => arrow_array::new_null_array(&self.arg_type, 1),
-            });
-        }
-        super::chunks::concat_chunks(&out, &self.arg_type)
-    }
-
-    /// The winning sample `(chunk, row)` of `group`, if it has a value.
-    fn pick(&self, group: &Group) -> Result<Option<(usize, usize)>> {
-        if group.counts.is_empty() {
-            return Ok(None);
-        }
-        let top = group.counts.iter().max().copied().unwrap_or(0);
-        let tied: Vec<usize> = group
-            .counts
+        let winners = ids
             .iter()
-            .enumerate()
-            .filter(|&(_, &c)| c == top)
-            .map(|(i, _)| i)
-            .collect();
-        let win = match self.tiebreak {
-            Tiebreak::Arbitrary => {
-                let mut hashes = Vec::with_capacity(tied.len());
-                for &i in &tied {
-                    let (c, r) = group.loc[i];
-                    hashes.push(spark_hash(&group.chunks[c], r, &self.arg_type)?);
-                }
-                let counts: Vec<u64> = tied.iter().map(|&i| group.counts[i]).collect();
-                spark_pick(&hashes, &counts).map(|k| tied[k])
-            }
-            Tiebreak::Smallest | Tiebreak::Largest => {
-                let mut win = tied[0];
-                for &i in tied.iter().skip(1) {
-                    let ord = self.cmp(group, win, i)?;
-                    let better = if self.tiebreak == Tiebreak::Smallest {
-                        ord.is_gt()
-                    } else {
-                        ord.is_lt()
-                    };
-                    if better {
-                        win = i;
-                    }
-                }
-                Some(win)
-            }
-        };
-        Ok(win.map(|i| group.loc[i]))
+            .map(|g| match self.winners.get(g) {
+                Some(&winner) => Ok(winner),
+                None => self.winner(*g),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.rows.at(&winners, &self.arg_type)
     }
 
-    /// Spark's value ordering of keys `a` and `b` (by first-seen index).
-    fn cmp(&self, group: &Group, a: usize, b: usize) -> Result<std::cmp::Ordering> {
+    /// The winning sample of group `g`, if it has a value.
+    fn winner(&self, g: u32) -> Result<Option<Sample>> {
+        // The pairs of the greatest count, in first-seen order.
+        let mut top = 0;
+        let mut tied: Vec<(usize, Sample)> = Vec::new();
+        self.each_pair(g, |pair, sample| {
+            let count = self.count(pair);
+            if count > top {
+                top = count;
+                tied.clear();
+            }
+            if count == top {
+                tied.push((pair, sample));
+            }
+        })?;
+        let Some((&first, rest)) = tied.split_first() else {
+            return Ok(None);
+        };
+        if rest.is_empty() {
+            return Ok(Some(first.1));
+        }
+        if self.tiebreak == Tiebreak::Arbitrary {
+            let hashes = tied
+                .iter()
+                .map(|&(_, (batch, row))| {
+                    spark_hash(self.rows.values(batch)?, row as usize, &self.arg_type)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let pick = spark_pick(&hashes, &vec![top; tied.len()]);
+            return Ok(pick.and_then(|k| tied.get(k)).map(|t| t.1));
+        }
+        let mut win = first;
+        for &other in rest {
+            let ord = self.cmp(win, other)?;
+            if (self.tiebreak == Tiebreak::Smallest && ord.is_gt())
+                || (self.tiebreak == Tiebreak::Largest && ord.is_lt())
+            {
+                win = other;
+            }
+        }
+        Ok(Some(win.1))
+    }
+
+    /// Spark's value ordering of the pairs `a` and `b` of one group.
+    fn cmp(&self, a: (usize, Sample), b: (usize, Sample)) -> Result<std::cmp::Ordering> {
         use std::cmp::Ordering;
-        let (ac, ar) = group.loc[a];
-        let (bc, br) = group.loc[b];
-        let (x, y) = (&group.chunks[ac], &group.chunks[bc]);
+        let (x, y) = (self.rows.values(a.1.0)?, self.rows.values(b.1.0)?);
+        let (ar, br) = (a.1.1 as usize, b.1.1 as usize);
         Ok(match &self.arg_type {
             DataType::Int8
             | DataType::Int16
@@ -655,11 +600,27 @@ impl ModeAcc {
             DataType::Utf8 | DataType::Utf8View | DataType::Binary | DataType::BinaryView => {
                 byte_key(x, ar)?.cmp(byte_key(y, br)?)
             }
-            // Nested types have no value ordering here; their encoded
-            // keys compare deterministically (no golden pins it down).
-            _ => group.seen.row(a).cmp(group.seen.row(b)),
+            // Nested types have no value ordering here; their encoded keys
+            // (after the one group's number) compare deterministically (no
+            // golden pins it down).
+            _ => self.seen.row(a.0).cmp(self.seen.row(b.0)),
         })
     }
+}
+
+/// The first value the lists of `l` span and how many they span.
+fn span(l: &ListArray) -> (usize, usize) {
+    let offsets = l.value_offsets();
+    let first = offsets.first().copied().unwrap_or(0);
+    let last = offsets.last().copied().unwrap_or(0);
+    (
+        usize::try_from(first).unwrap_or(0),
+        usize::try_from(last.saturating_sub(first)).unwrap_or(0),
+    )
+}
+
+fn out_of_range() -> krishiv_common::error::KrishivError {
+    internal("a mode value out of range".to_owned())
 }
 
 /// Spark's `hashCode` of one value for an arbitrary mode tie-break (see
@@ -821,20 +782,15 @@ mod tests {
         let mut a = acc();
         a.resize(2);
         a.reserve(1);
-        a.fold(&[0, 0, 0, 1], &ints(vec![5, 5, 7, 9]), &|_| true)
+        a.fold(&[0, 0, 0, 1], &ints(vec![5, 5, 7, 9]), &|_| true, None)
             .unwrap();
         let states = a.state(&[0, 1]).unwrap();
         let mut b = acc();
         b.resize(1);
-        b.fold(&[0, 0], &ints(vec![7, 7]), &|_| true).unwrap();
+        b.fold(&[0, 0], &ints(vec![7, 7]), &|_| true, None).unwrap();
         let refs: Vec<&ArrayRef> = states.iter().collect();
         b.merge(&[0, 0], &refs).unwrap();
         let out = b.evaluate(&[0]).unwrap();
-        assert_eq!(out.as_primitive::<Int64Type>().value(0), 7);
-        // A snapshot copies the state of its source group.
-        b.resize(2);
-        b.snapshot(0, 1);
-        let out = b.evaluate(&[1]).unwrap();
         assert_eq!(out.as_primitive::<Int64Type>().value(0), 7);
     }
 
@@ -869,7 +825,7 @@ mod tests {
         }
         let col: ArrayRef = Arc::new(arrow_array::StringViewArray::from_iter_values(values));
         let bound = col.as_string_view().data_buffers().len();
-        a.fold(&rows, &col, &|_| true).unwrap();
+        a.fold(&rows, &col, &|_| true, None).unwrap();
         let mut states = a.state(&ids).unwrap();
         let want = a.evaluate(&ids).unwrap();
         assert!(key_buffers(&states) <= bound, "{}", key_buffers(&states));
@@ -892,23 +848,18 @@ mod tests {
         }
     }
 
-    /// A group's state pieces: one per chunk its keys came from, a slice
-    /// for consecutive rows and a `take` for rows with repeats between
-    /// them, in first-seen order.
+    /// A state holds a group's keys in first-seen order, whatever repeats
+    /// lie between them in the input.
     #[test]
-    fn a_groups_state_is_one_piece_per_chunk() {
+    fn a_state_is_in_first_seen_order() {
         let mut a = acc();
         a.resize(1);
         a.reserve(1);
-        a.fold(&[0, 0, 0], &ints(vec![1, 2, 3]), &|_| true).unwrap();
-        // 2 repeats between the new keys 4 and 5, 1 after them.
-        a.fold(&[0; 5], &ints(vec![4, 2, 5, 1, 6]), &|_| true)
+        a.fold(&[0, 0, 0], &ints(vec![1, 2, 3]), &|_| true, None)
             .unwrap();
-        let group = &a.groups[0];
-        let mut pieces = Vec::new();
-        group.pieces(&mut pieces).unwrap();
-        assert_eq!(pieces.len(), group.chunks.len());
-        assert_eq!(pieces.iter().map(Array::len).collect::<Vec<_>>(), [3, 3]);
+        // 2 repeats between the new keys 4 and 5, 1 after them.
+        a.fold(&[0; 5], &ints(vec![4, 2, 5, 1, 6]), &|_| true, None)
+            .unwrap();
         let states = a.state(&[0]).unwrap();
         let keys = states[0].as_list::<i32>().value(0);
         let keys: Vec<i64> = keys.as_primitive::<Int64Type>().values().to_vec();
@@ -925,9 +876,9 @@ mod tests {
         let mut a = acc();
         a.resize(2);
         a.reserve(2);
-        a.fold(&[0, 1, 0, 1], &ints(vec![1, 2, 3, 4]), &|_| true)
+        a.fold(&[0, 1, 0, 1], &ints(vec![1, 2, 3, 4]), &|_| true, None)
             .unwrap();
-        a.fold(&[1, 0, 1, 0], &ints(vec![5, 1, 2, 6]), &|_| true)
+        a.fold(&[1, 0, 1, 0], &ints(vec![5, 1, 2, 6]), &|_| true, None)
             .unwrap();
         let states = a.state(&[1, 0]).unwrap();
         let keys = |g: usize| -> Vec<i64> {
@@ -946,6 +897,70 @@ mod tests {
             .collect()
     }
 
+    /// A running fold gives each snapshot the winner after its row, and the
+    /// group goes on counting behind it; a snapshot has no partial state.
+    #[test]
+    fn snapshots_hold_the_winner_after_their_row() {
+        let mut a = ModeAcc::new(DataType::Int64, &AggregateFunction::ModeMin).unwrap();
+        a.resize(6);
+        let col: ArrayRef = Arc::new(Int64Array::from(vec![
+            None,
+            Some(7),
+            Some(5),
+            Some(7),
+            Some(5),
+            Some(5),
+        ]));
+        let run = Running {
+            parts: &[0; 6],
+            snapshots: &[1, 2, 3, 4, Running::NONE, 5],
+        };
+        a.fold(&[0; 6], &col, &|i| col.is_valid(i), Some(&run))
+            .unwrap();
+        let out = a.evaluate(&[1, 2, 3, 4, 5, 0]).unwrap();
+        let want = vec![None, Some(7), Some(5), Some(7), Some(5), Some(5)];
+        assert_eq!(out.as_primitive::<Int64Type>(), &Int64Array::from(want));
+        assert!(a.state(&[0]).is_ok());
+        assert!(a.state(&[1]).is_err());
+        // An untyped NULL column still takes its snapshots.
+        let nulls = arrow_array::new_null_array(&DataType::Null, 1);
+        let run = Running {
+            parts: &[0],
+            snapshots: &[1],
+        };
+        a.fold(&[0], &nulls, &|_| false, Some(&run)).unwrap();
+        assert_eq!(
+            a.evaluate(&[1])
+                .unwrap()
+                .as_primitive::<Int64Type>()
+                .value(0),
+            5
+        );
+    }
+
+    /// A projection covers what the fold or merge after it holds.
+    #[test]
+    fn projections_cover_what_an_update_holds() {
+        let col = ints((0..3_000).map(|i| i % 700).collect());
+        let groups: Vec<u32> = (0..3_000).map(|i| i % 11).collect();
+        let mut a = acc();
+        let mut b = acc();
+        let ids: Vec<u32> = (0..11).collect();
+        for new in [11, 0, 0] {
+            let want = a.projected(new, Some(&col), false);
+            a.reserve(new);
+            a.resize(11);
+            a.fold(&groups, &col, &|_| true, None).unwrap();
+            assert!(a.size() <= want, "{} > {want}", a.size());
+            let states = a.state(&ids).unwrap();
+            let want = b.projected(new, Some(&states[0]), true);
+            b.reserve(new);
+            b.resize(11);
+            b.merge(&ids, &states.iter().collect::<Vec<_>>()).unwrap();
+            assert!(b.size() <= want, "{} > {want}", b.size());
+        }
+    }
+
     /// Misshapen folds and states are refused, not misread; an untyped NULL
     /// column folds nothing.
     #[test]
@@ -953,11 +968,10 @@ mod tests {
         assert!(ModeAcc::new(DataType::Int64, &AggregateFunction::Count).is_err());
         let mut a = acc();
         a.resize(1);
-        assert!(a.fold(&[0, 0], &ints(vec![1]), &|_| true).is_err());
+        assert!(a.fold(&[0, 0], &ints(vec![1]), &|_| true, None).is_err());
         let nulls: ArrayRef = arrow_array::new_null_array(&DataType::Null, 1);
-        a.fold(&[0], &nulls, &|_| true).unwrap();
+        a.fold(&[0], &nulls, &|_| true, None).unwrap();
         assert!(a.evaluate(&[0]).unwrap().is_null(0));
-        assert!(a.fold_chunk(0, &ints(vec![1, 2]), &[1]).is_err());
         let one = ints(vec![1]);
         assert!(a.merge(&[0], &[&one]).is_err());
         assert!(a.merge(&[0], &[&one, &one]).is_err());
