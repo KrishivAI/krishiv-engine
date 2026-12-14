@@ -21,7 +21,7 @@ use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
 use crate::request::{FieldMapping, ROW_INDEX_COLUMN, ScanRequest};
 use crate::text::reader::{LineReader, LineRoom, ReadChunk, WholeReader};
-use crate::text::{BATCH_ROWS, Charset, Datetimes, TextMetadata};
+use crate::text::{BATCH_ROWS, Charset, Datetimes, TextMetadata, cast_invalid_input};
 
 /// What one output column is.
 enum Out {
@@ -378,6 +378,10 @@ impl CsvDecoder {
             o: &self.o,
             dt: &self.dt,
         };
+        // The first failure's cause (Spark's `badRecordException.orElse`),
+        // which only `FAILFAST` shows.
+        let shown = matches!(self.o.mode, Mode::FailFast);
+        let mut cause = (count_bad && shown).then(|| malformed_count(raw));
         let mut vals = Vec::with_capacity(self.outs.len());
         for out in &self.outs {
             vals.push(match out {
@@ -388,6 +392,17 @@ impl CsvDecoder {
                     match conv.convert(kind, tok) {
                         Ok(v) => v,
                         Err(Conv::Malformed) => {
+                            // Only the default grammar's error has a class. A
+                            // date has that grammar under `preferDate=false`;
+                            // the `yyyy-MM-dd` it has otherwise is a pattern.
+                            let target = match kind {
+                                Kind::Date if self.dt.default_date() => Some("DATE"),
+                                Kind::Timestamp if self.dt.default_timestamp() => Some("TIMESTAMP"),
+                                _ => None,
+                            };
+                            if shown && !bad {
+                                cause = target.zip(tok).map(|(t, s)| cast_invalid_input(s, t));
+                            }
                             bad = true;
                             Val::Null
                         }
@@ -400,7 +415,7 @@ impl CsvDecoder {
             match self.o.mode {
                 Mode::DropMalformed => return Ok(()),
                 Mode::FailFast => {
-                    return Err(fail_fast(raw, count_bad.then(|| malformed_count(raw))));
+                    return Err(fail_fast(raw, cause));
                 }
                 Mode::Permissive => {
                     for (out, v) in self.outs.iter().zip(&mut vals) {

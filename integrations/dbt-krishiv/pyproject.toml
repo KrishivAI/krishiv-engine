@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: Apache-2.0
+[project]
+name = "dbt-krishiv"
+version = "0.1.0a1"
+description = "A dbt adapter for Krishiv over Arrow Flight SQL"
+readme = "README.md"
+license = "Apache-2.0"
+# dbt's native parts have no wheels for 3.14.
+requires-python = ">=3.11,<3.14"
+dependencies = ["adbc-driver-flightsql>=1.13", "dbt-core>=1.12,<1.13", "dbt-spark>=1.11,<1.12", "pyarrow>=17"]
+
+[project.optional-dependencies]
+# Python models. The Connect client alone: no Java, no Spark.
+# PySpark does not support pandas 3 yet.
+python = ["pandas>=2.2,<3", "pyspark-client>=4.0,<4.3"]
+
+[project.urls]
+Repository = "https://github.com/KrishivAI/krishiv-engine"
+
+[dependency-groups]
+dev = [
+    "dbt-krishiv[python]",
+    "pytest>=8",
+    "ruff==0.17.1",
+    "ty==0.0.89",
+    # suite/: dbt-spark's functional tests against a server.
+    "dbt-tests-adapter>=1.20,<1.21",
+    "pytest-xdist>=3.8",
+    "tenacity>=9",
+]
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+# `dbt`, `dbt.adapters` and `dbt.include` are namespace packages that dbt shares: no `__init__.py` in them.
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["dbt.*"]
+
+[tool.setuptools.package-data]
+"dbt.include.krishiv" = ["dbt_project.yml", "macros/**/*.sql"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PT"]
+
+[tool.ty.environment]
+python-version = "3.11"
+
+# dbt-core's `dbt` package hides ours from ty; at run time dbt extends its path over both.
+# `tests.functional` is dbt-spark's suite, which suite/run.sh fetches.
+[tool.ty.analysis]
+allowed-unresolved-imports = ["dbt.adapters.krishiv.**", "dbt.include.krishiv", "tests.functional.**"]

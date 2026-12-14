@@ -4169,7 +4169,7 @@ Fields:
 
 | Name | Type | Documentation |
 |------|------|---------------|
-| `reason` | `Option<String>` | Why: `user`, `timeout`, `admin`, `quota`, `drain` or `client_gone`; `None` when unknown. |
+| `reason` | `Option<String>` | Why: `user`, `timeout`, `admin`, `quota`, `drain`, `client_gone` or `scan_limit`; `None`<br>when unknown. |
 | `usage` | `UsageRecord` | What it used before it ended. |
 
 ##### Implementations
@@ -8481,6 +8481,30 @@ pub use config_defaults::ConfigSource;
 
 ```rust
 pub use sessions::Transport;
+```
+
+### Re-export `DeliveryGuarantee`
+
+```rust
+pub use streams::DeliveryGuarantee;
+```
+
+### Re-export `StreamInfo`
+
+```rust
+pub use streams::StreamInfo;
+```
+
+### Re-export `StreamRegistry`
+
+```rust
+pub use streams::StreamRegistry;
+```
+
+### Re-export `StreamState`
+
+```rust
+pub use streams::StreamState;
 ```
 
 ### Re-export `capabilities`

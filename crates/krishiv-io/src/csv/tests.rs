@@ -1329,6 +1329,52 @@ fn failfast_and_tokenizer_errors_carry_spark_classes() {
             MalformedRecordInParsingWithoutSuggestion
         ]
     );
+    // A text that is no timestamp has the cast's error as its cause when the
+    // default grammar read it and it is the record's first failure, a date
+    // too under `preferDate=false`; a pattern has none, the strict
+    // `yyyy-MM-dd` of a date by default included (Spark 4.2.0 and 4.3.0 runs
+    // of 2026-12-13).
+    let typed = |t: &DataType| {
+        let fields = vec![
+            Field::new("a", DataType::Int32, true),
+            Field::new("b", t.clone(), true),
+        ];
+        ScanRequest::all(Arc::new(Schema::new(fields)))
+    };
+    let timestamp = DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()));
+    let pattern = serde_json::json!({"mode": "FAILFAST", "timestampFormat": "dd/MM/yyyy"});
+    let cast_date = serde_json::json!({"mode": "FAILFAST", "preferDate": "false"});
+    let no_fallback = serde_json::json!({
+        "mode": "FAILFAST", "preferDate": "false", "enableDateTimeParsingFallback": "false",
+    });
+    let date_pattern = serde_json::json!({
+        "mode": "FAILFAST", "preferDate": "false", "dateFormat": "dd/MM/yyyy",
+    });
+    let cast = Some("The value 'zz' of the type \"STRING\" cannot be cast to \"DATE\"");
+    for (text, t, o, want) in [
+        ("1,zz\n", &DataType::Date32, &options(&cast_date), cast),
+        ("1,zz\n", &DataType::Date32, &options(&no_fallback), cast),
+        ("x,zz\n", &DataType::Date32, &options(&cast_date), None),
+        ("1,zz\n", &DataType::Date32, &options(&date_pattern), None),
+        (
+            "1,z'z\n",
+            &timestamp,
+            &o,
+            Some("The value 'z\\'z' of the type"),
+        ),
+        ("x,zz\n", &timestamp, &o, None),
+        ("1,zz\n", &DataType::Date32, &o, None),
+        ("1,zz\n", &timestamp, &options(&pattern), None),
+    ] {
+        let e = read(text.as_bytes(), o, &typed(t)).expect_err("bad value");
+        let cast = e
+            .causes()
+            .find(|c| c.error_class() == krishiv_common::error::ErrorClass::CastInvalidInput);
+        match want {
+            Some(w) => assert!(cast.expect("a cause").to_string().contains(w), "{text}"),
+            None => assert!(cast.is_none(), "{text}"),
+        }
+    }
     // Too many columns fails in every mode.
     let o = options(&serde_json::json!({"maxColumns": "1"}));
     let e = read(b"1,x\n", &o, &req).expect_err("columns");

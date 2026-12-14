@@ -570,11 +570,12 @@ fn a_paged_listing_shares_one_deadline() {
     let server = serve(move |r| match path(r) {
         "/v1/config" => Reply::Json(200, CONFIG.into()),
         _ => {
-            // Each page is fast (~100 ms) and names a new token, forever.
+            // Each page takes 100 ms and names a new token, forever. One wait a page, not one a byte: on a loaded
+            // machine many short sleeps stretch the first page past the whole deadline.
             let n = counter.fetch_add(1, Ordering::SeqCst);
-            Reply::Trickle(
+            Reply::Late(
                 format!(r#"{{"identifiers":[],"next-page-token":"p{n:04}"}}"#),
-                Duration::from_millis(2),
+                Duration::from_millis(100),
             )
         }
     });
