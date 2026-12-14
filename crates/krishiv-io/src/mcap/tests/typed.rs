@@ -707,3 +707,84 @@ fn the_typed_decoder_counts_in_the_metadata_size() {
     // field of the message type, on top of the envelope's metadata.
     assert!(typed > envelope + 4 * 100, "{typed} vs {envelope}");
 }
+
+#[test]
+fn two_reads_over_one_metadata_take_their_own_dates() {
+    use std::sync::Arc;
+
+    use crate::format::{Decoder, FileFormat, Step};
+    use crate::io::ByteRange;
+    use crate::mcap::decode::McapDecoder;
+    use crate::mcap::meta::McapMetadata;
+    use crate::request::ScanRequest;
+
+    const DAY: i64 = 86_400_000_000;
+    let env = Env::new();
+    let rows = vec![build::Msg {
+        channel: 1,
+        sequence: 0,
+        log_time: 10,
+        publish_time: 10,
+        data: br#"{"t":"10:00:00"}"#.to_vec(),
+    }];
+    let channels: &[build::Chan] = &[(1, 0, "/clock", "json", &[])];
+    let bytes = build::write(Layout::indexed("", 10), &[], channels, &rows).bytes;
+    let file = env.put("clock-twice.mcap", bytes.clone());
+    let o = env.options(&[
+        ("decode", "typed"),
+        ("messageSchema", "t TIMESTAMP"),
+        ("timeZone", "UTC"),
+    ]);
+    let req = ScanRequest::all(env.try_schema_of(std::slice::from_ref(&file), &o).unwrap());
+    // One metadata, as the cache keeps it, read by two decoders that
+    // started on different days.
+    let m = env
+        .rt
+        .block_on(env.io.read_metadata(
+            &crate::McapFormat,
+            &file,
+            crate::MetadataNeeds::default(),
+            &o,
+        ))
+        .unwrap();
+    let units = crate::McapFormat
+        .plan_units(m.as_ref(), &ByteRange::whole(file.size), &req)
+        .unwrap();
+    let any: Arc<dyn std::any::Any + Send + Sync> = m;
+    let meta = any.downcast::<McapMetadata>().unwrap();
+    let t_at = |start: i64| {
+        let mut d = McapDecoder::new(&meta, &units, &req).unwrap();
+        d.set_read("UTC", start);
+        loop {
+            match d.step().unwrap() {
+                Step::NeedData(ranges) => {
+                    let data = ranges
+                        .into_iter()
+                        .map(|r| {
+                            let at = |o: u64| usize::try_from(o).unwrap();
+                            let b = bytes::Bytes::copy_from_slice(&bytes[at(r.start)..at(r.end)]);
+                            (r, b)
+                        })
+                        .collect();
+                    d.push(data).unwrap();
+                }
+                Step::Batch(b) => {
+                    return b
+                        .column_by_name("message")
+                        .unwrap()
+                        .as_struct()
+                        .column_by_name("t")
+                        .unwrap()
+                        .as_primitive::<arrow_array::types::TimestampMicrosecondType>()
+                        .value(0);
+                }
+                Step::Done => panic!("no rows"),
+            }
+        }
+    };
+    let ten = 10 * 3_600_000_000;
+    let first = 20_000 * DAY + 3_600_000_000;
+    let second = 20_001 * DAY + 23 * 3_600_000_000;
+    assert_eq!(t_at(first), 20_000 * DAY + ten);
+    assert_eq!(t_at(second), 20_001 * DAY + ten);
+}

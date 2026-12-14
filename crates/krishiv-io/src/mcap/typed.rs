@@ -46,9 +46,6 @@ pub(crate) enum Typed {
         /// Whether a selected channel set `target` (false: the file has no
         /// selected channel, and `target` is `messageSchema` or empty).
         from_channel: bool,
-        /// When the read started, in microseconds since the epoch: the
-        /// date a time without one takes, as Spark's current date.
-        start: i64,
     },
 }
 
@@ -63,8 +60,10 @@ impl fmt::Debug for Typed {
     }
 }
 
-/// Now, in microseconds since the epoch (0 if the clock is before it).
-fn read_start() -> i64 {
+/// Now, in microseconds since the epoch (0 if the clock is before it): the
+/// start of a read, taken as each file is opened, never cached with its
+/// metadata.
+pub(crate) fn read_start() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
@@ -109,7 +108,6 @@ impl Typed {
             return Ok(Self::Json {
                 target: json_target(None, opts)?.to_arrow(),
                 from_channel: false,
-                start: read_start(),
             });
         };
         if let Some((_, other)) = each.next() {
@@ -163,7 +161,6 @@ impl Typed {
                 Ok(Self::Json {
                     target: json_target(mapped, opts)?.to_arrow(),
                     from_channel: true,
-                    start: read_start(),
                 })
             }
             other => Err(FormatError::Other(unsupported(format!(
@@ -209,18 +206,25 @@ impl Typed {
         }
     }
 
-    /// Decodes a batch of payloads (NULL stays NULL) in the time zone `zone`.
+    /// Decodes a batch of payloads (NULL stays NULL) in the time zone `zone`,
+    /// for a read that started at `start` (microseconds since the epoch):
+    /// a JSON time without a date takes that day, Spark's current date.
     ///
     /// # Errors
     /// A malformed payload: the decoder's error as the cause of
     /// `FAILED_READ_FILE.NO_HINT`.
-    pub(crate) fn decode(&self, payloads: &BinaryArray, zone: &str) -> FormatResult<ArrayRef> {
+    pub(crate) fn decode(
+        &self,
+        payloads: &BinaryArray,
+        zone: &str,
+        start: i64,
+    ) -> FormatResult<ArrayRef> {
         match self {
             Self::Protobuf { decoder, .. } => {
                 let rows: Vec<Option<&[u8]>> = payloads.iter().collect();
                 decoder.decode(&rows).map_err(FormatError::Failed)
             }
-            Self::Json { target, start, .. } => {
+            Self::Json { target, .. } => {
                 let text = utf8(payloads)?;
                 for (i, doc) in text.iter().enumerate() {
                     // The kernel reads empty text as NULL; a payload that is
@@ -246,7 +250,7 @@ impl Typed {
                     corrupt_column: Some(unused_field_name(target)),
                     ..JsonOptions::new()
                 };
-                read_json(&text, target, &opts, &zone, *start).map_err(FormatError::Failed)
+                read_json(&text, target, &opts, &zone, start).map_err(FormatError::Failed)
             }
         }
     }
@@ -456,8 +460,9 @@ pub(crate) fn message_column(
     typed: &Typed,
     payload: &ArrayRef,
     zone: &str,
+    start: i64,
 ) -> FormatResult<ArrayRef> {
-    typed.decode(payload.as_binary::<i32>(), zone)
+    typed.decode(payload.as_binary::<i32>(), zone, start)
 }
 
 #[cfg(test)]

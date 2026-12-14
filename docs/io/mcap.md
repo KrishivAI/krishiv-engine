@@ -88,9 +88,13 @@ way Spark's file sources read an evolved schema: a field the file lacks is NULL.
 - `startTime`, `endTime` and `WHERE log_time ...` skip the chunks whose time range, from the chunk index, lies outside.
 - A file is read through its chunk indexes, and split by chunk so one large file is read in parallel, when its
   summary section has statistics, lists every channel and schema, and has a chunk index for every chunk, and the
-  entries of the chunks' message index records (read for their counts) add up to every message the statistics count
-  (so no message sits outside a chunk), and the chunk index fits in the read's memory. Any other file is read whole
-  by one task, from start to end.
+  chunks' message index records count every message the statistics count (so no message sits outside a chunk), and
+  the chunk index fits in the read's memory. The counts come from the records' lengths in the chunk index when every
+  record is just long enough for a whole number of entries and they add up to the statistics, with no read; otherwise
+  the head of each record is read for the length of its entries. A file whose records carry extra bytes (a later
+  version of the format may add fields) worth exactly as many entries as it has messages outside its chunks is refused
+  when its messages are read, never read with those messages missing. Any other file is read whole by one task,
+  from start to end.
 - `count(*)` of the `messages` table without a time filter can be answered from the file's statistics, without
   reading a chunk, when the file is read through its chunk indexes and the per-channel counts add up to the total. With
   `topics`, each chunk's message indexes must also give the same count for each selected channel. A chunk larger

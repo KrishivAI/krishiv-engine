@@ -304,9 +304,9 @@ impl FileFormat for McapFormat {
                 .map_err(|_| FormatError::Corrupt("not MCAP metadata".to_owned()))?;
             let mut d = McapDecoder::new(&meta, &units, req)?;
             if meta.typed.is_some() {
-                // The zone typed JSON reads in is the read's, not the
-                // cached metadata's.
-                d.set_time_zone(o.str("timeZone").unwrap_or("UTC"));
+                // The zone typed JSON reads in, and the date a time without
+                // one takes, are the read's, not the cached metadata's.
+                d.set_read(o.str("timeZone").unwrap_or("UTC"), typed::read_start());
             }
             Ok(Box::new(d) as Box<dyn Decoder>)
         })

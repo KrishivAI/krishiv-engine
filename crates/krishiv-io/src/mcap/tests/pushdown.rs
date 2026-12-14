@@ -618,7 +618,12 @@ fn message_index_heads_are_checked_in_batches_that_must_all_pass() {
     let env = Env::new();
     // Forty chunks of one message: their message index heads are checked
     // in several batches (eight heads each under test).
-    let w = robot(Layout::indexed("", 1));
+    // Eight bytes after the entries of the first chunk's record: its length
+    // gives no whole count, so the heads are read.
+    let w = robot(Layout {
+        index_padding: 8,
+        ..Layout::indexed("", 1)
+    });
     assert_eq!(w.chunks.len(), 40);
     let mut bytes = w.bytes.clone();
     for (start, end) in &w.chunks {
@@ -646,6 +651,30 @@ fn message_index_heads_are_checked_in_batches_that_must_all_pass() {
     let mut control = w.bytes;
     control[last] = 0x80;
     let file = env.put("forty-chunks-bad-head-intact.mcap", control);
+    assert_eq!(rows(&env.scan(&file, &count, &o).unwrap()), 40);
+}
+
+#[test]
+fn record_lengths_that_settle_the_counts_need_no_heads() {
+    let env = Env::new();
+    // Forty chunks of one message, every message index record of a whole
+    // count, adding up to the statistics: the counts come from the lengths,
+    // so neither a ruined head nor ruined chunks are read for count(*).
+    let w = robot(Layout::indexed("", 1));
+    let mut bytes = w.bytes.clone();
+    for (start, end) in &w.chunks {
+        for b in &mut bytes[start + 60..*end] {
+            *b = 0xFF;
+        }
+    }
+    let (_, last) = w.chunks[39];
+    assert_eq!(bytes[last], 0x07);
+    bytes[last] = 0x80;
+    let file = env.put("forty-chunks-lengths.mcap", bytes);
+    let o = env.options(&[]);
+    let all = ScanRequest::all(env.schema(&o));
+    assert_eq!(env.units(&file, &all, &o).units.len(), 40);
+    let count = ScanRequest::new(env.schema(&o), Vec::new());
     assert_eq!(rows(&env.scan(&file, &count, &o).unwrap()), 40);
 }
 
@@ -883,10 +912,11 @@ fn robot_with_one_outside(index_padding: usize) -> (Vec<u8>, Row) {
 fn a_message_outside_the_indexed_chunks_is_read() {
     let env = Env::new();
     // Every message in chunks with full indexes, and one more after the
-    // chunks, outside any: the statistics count all 41. With 16 bytes after
-    // the entries of one message index record, the records' lengths also
-    // add up to 41, but their entries do not.
-    for padding in [0, 16] {
+    // chunks, outside any: the statistics count all 41, the message index
+    // records 40. With 8 bytes after the entries of one message index
+    // record, its length gives no whole count, so the heads are read, and
+    // they count 40 too.
+    for padding in [0, 8] {
         let (b, extra) = robot_with_one_outside(padding);
         let file = env.put("outside.mcap", b);
         let o = env.options(&[]);
@@ -912,6 +942,29 @@ fn a_message_outside_the_indexed_chunks_is_read() {
             "{padding}"
         );
     }
+}
+
+#[test]
+fn record_lengths_that_hide_a_message_outside_the_chunks_are_refused_when_read() {
+    let env = Env::new();
+    // 16 bytes after the entries of one message index record, and one
+    // message outside the chunks: the records' lengths add up to the
+    // statistics' 41, so the counts are taken from the lengths and the
+    // chunks read through the chunk index. The padded record's chunk then
+    // holds one message fewer than its length counts, and the read is
+    // refused rather than missing the message outside the chunks.
+    let (b, _) = robot_with_one_outside(16);
+    let file = env.put("outside-padded.mcap", b.clone());
+    let o = env.options(&[]);
+    let e = env.read(&file, &o).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+    let why = env.decode_error(&file, &b, &o).unwrap();
+    assert!(
+        why.contains("messages differ from its message indexes"),
+        "{why}"
+    );
+    let count = ScanRequest::new(env.schema(&o), Vec::new());
+    assert_eq!(rows(&env.scan(&file, &count, &o).unwrap()), 41);
 }
 
 #[test]

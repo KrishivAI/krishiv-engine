@@ -697,12 +697,20 @@ const HEADS_PER_BATCH: usize = 4096;
 #[cfg(test)]
 const HEADS_PER_BATCH: usize = 8;
 
-/// Reads the head of every chunk's message index records (opcode, length,
-/// channel and the length of its entry array) and sets each chunk's row
-/// counts from the entries the records hold: a record may be longer than
-/// its entries (a later version of the format may add fields), so its
-/// length alone does not count them. `false`, with nothing set, when the
-/// records do not fill each chunk's index region one after another, a head
+/// Sets each chunk's row counts, in total and by channel, from its message
+/// index records. Each record's length is known from the chunk index (the
+/// records fill the chunk's index region one after another), and a record
+/// of `15 + 16k` bytes (head included) holding only its entries holds `k`:
+/// when every record's length gives a whole count and the counts add up to
+/// the statistics' `message_count` (`expected`), and no chunk's index
+/// region runs into the next chunk, they are taken from the lengths, with
+/// no read. Otherwise a record may be longer than its
+/// entries (a later version of the format may add fields), so the head of
+/// every record is read (opcode, length, channel and the length of its
+/// entry array) and the counts come from the entries the records hold. A
+/// count taken from a length is checked again when its chunk is read: a
+/// chunk whose messages differ from it is refused. `false`, with nothing
+/// set, when the records do not fill each chunk's index region one after another, a head
 /// disagrees with its chunk index, or the heads do not fit in memory: the
 /// file is then read linearly. The heads are fetched and checked in
 /// batches of about [`HEADS_PER_BATCH`], each reserved and released in
@@ -716,6 +724,7 @@ async fn count_entries(
     io: &IoContext,
     file: &FileRef,
     chunks: &mut [ChunkUnit],
+    expected: u64,
 ) -> FormatResult<bool> {
     let mut counted = Vec::with_capacity(chunks.len());
     // The counts kept until every batch is checked.
@@ -729,6 +738,46 @@ async fn count_entries(
         .is_err()
     {
         return Ok(false);
+    }
+    // From the records' lengths alone, when they settle the counts.
+    let mut total = regions_apart(chunks).then_some(0_u64);
+    for c in chunks.iter() {
+        if total.is_none() {
+            break;
+        }
+        let Some(rows) = count_lengths(c) else {
+            total = None;
+            break;
+        };
+        if let Some(r) = staged.as_mut()
+            && r.try_grow(rows.1.len().saturating_mul(48)).is_err()
+        {
+            return Ok(false);
+        }
+        total = total.and_then(|t| t.checked_add(rows.0));
+        counted.push(rows);
+    }
+    if total == Some(expected) {
+        drop(staged);
+        for (c, (total, rows)) in chunks.iter_mut().zip(counted) {
+            c.rows = Some(total);
+            c.stats.rows = Precision::Exact(total);
+            c.channel_rows = Some(rows);
+        }
+        return Ok(true);
+    }
+    counted.clear();
+    if let Some(r) = staged.as_mut() {
+        r.shrink(r.size());
+        if r.try_grow(
+            chunks
+                .len()
+                .saturating_mul(size_of::<(u64, BTreeMap<u16, u64>)>()),
+        )
+        .is_err()
+        {
+            return Ok(false);
+        }
     }
     let mut mem = io.reservation();
     let mut first = 0;
@@ -806,6 +855,55 @@ fn heads_of(c: &ChunkUnit, ranges: &mut Vec<Range<u64>>) -> Option<(Vec<(u64, u1
         ranges.push(*o..e);
     }
     Some((at, end))
+}
+
+/// The rows of chunk `c`, in total and by channel, from the lengths of its
+/// message index records alone, taking each record to hold only its
+/// entries: a record of `15 + 16k` bytes holds `k`. `None` when the
+/// records do not start where the chunk ends or a length is not of that
+/// form.
+fn count_lengths(c: &ChunkUnit) -> Option<(u64, BTreeMap<u16, u64>)> {
+    let mut at: Vec<(u64, u16)> = c
+        .index
+        .message_index_offsets
+        .iter()
+        .map(|(id, o)| (*o, *id))
+        .collect();
+    at.sort_unstable();
+    let end = c.bytes.end.checked_add(c.index.message_index_length)?;
+    if at.first().map(|(o, _)| *o) != Some(c.bytes.end) {
+        return None;
+    }
+    let mut rows = BTreeMap::new();
+    let mut total = 0_u64;
+    for (i, (start, id)) in at.iter().enumerate() {
+        let next = at.get(i + 1).map_or(end, |(o, _)| *o);
+        let entries = next
+            .checked_sub(*start)?
+            .checked_sub(MESSAGE_INDEX_HEAD)
+            .filter(|n| n % 16 == 0)?;
+        rows.insert(*id, entries / 16);
+        total = total.checked_add(entries / 16)?;
+    }
+    Some((total, rows))
+}
+
+/// Whether each chunk's index region ends before the next chunk in the
+/// file starts: a region that runs into a chunk is not one whose lengths
+/// can be trusted.
+fn regions_apart(chunks: &[ChunkUnit]) -> bool {
+    let mut spans: Vec<(u64, Option<u64>)> = chunks
+        .iter()
+        .map(|c| {
+            let end = c.bytes.end.checked_add(c.index.message_index_length);
+            (c.bytes.start, end)
+        })
+        .collect();
+    spans.sort_unstable();
+    spans.iter().all(|(_, end)| end.is_some())
+        && spans
+            .windows(2)
+            .all(|w| matches!((w[0].1, w[1].0), (Some(end), start) if end <= start))
 }
 
 /// The rows of one chunk, in total and by channel, from the heads of its
@@ -926,7 +1024,7 @@ pub(crate) async fn read_meta(
                 // through their indexes only when their message index
                 // records, read for their entry counts, count every message
                 // the statistics count.
-                if count_entries(io, file, &mut chunks).await? {
+                if count_entries(io, file, &mut chunks, st.message_count).await? {
                     let rows = chunks
                         .iter()
                         .try_fold(0_u64, |n, c| c.rows.and_then(|r| n.checked_add(r)));

@@ -542,6 +542,9 @@ pub(crate) struct McapDecoder {
     metrics: ScanUnitMetrics,
     /// The time zone typed JSON messages read in.
     zone: String,
+    /// When the read started (microseconds since the epoch): the date a
+    /// typed JSON time without one takes.
+    start: i64,
     /// Bytes the typed `message` column takes per row (none for an
     /// envelope read or one without the column): batches are closed and
     /// reserved by it as well as by their payload bytes.
@@ -705,6 +708,7 @@ impl McapDecoder {
                 ..ScanUnitMetrics::default()
             },
             zone: "UTC".to_owned(),
+            start: 0,
             typed_row_bytes: meta
                 .typed
                 .as_ref()
@@ -813,14 +817,19 @@ impl McapDecoder {
             && self.messages.with_payload
             && let Some((_, payload)) = columns.pop()
         {
-            columns.push(("message", message_column(typed, &payload, &self.zone)?));
+            columns.push((
+                "message",
+                message_column(typed, &payload, &self.zone, self.start)?,
+            ));
         }
         self.emit(&columns, rows)
     }
 
-    /// Sets the time zone typed JSON messages read in.
-    pub(crate) fn set_time_zone(&mut self, zone: &str) {
+    /// Sets the time zone typed JSON messages read in, and when the read
+    /// started: both are the read's, not the cached metadata's.
+    pub(crate) fn set_read(&mut self, zone: &str, start: i64) {
         zone.clone_into(&mut self.zone);
+        self.start = start;
     }
 
     /// Makes a linear read return no rows: once done, it keeps the
