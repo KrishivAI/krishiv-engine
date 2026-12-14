@@ -148,11 +148,21 @@ def _history(pyiceberg_catalog, ns):
     return t, snaps
 
 
-def test_time_travel_is_refused_not_ignored(pyiceberg_catalog, krishiv, ns):
-    """0.3 documents Iceberg time travel as refused (docs/connectors/iceberg.md); a silent latest read is wrong."""
+@pytest.mark.parametrize("clause", ["version", "timestamp"])
+def test_time_travel_is_refused_not_ignored(pyiceberg_catalog, krishiv, ns, clause):
+    """0.3 documents Iceberg time travel as refused (docs/connectors/iceberg.md); a silent latest read is wrong.
+
+    Each syntax is checked on its own, so refusing one cannot hide the other reading the latest snapshot.
+    """
     _, snaps = _history(pyiceberg_catalog, ns)
-    with pytest.raises(Exception, match=r"TIME_TRAVEL"):
-        krishiv.sql(f"SELECT id FROM lake.{ns}.tt VERSION AS OF {snaps[0].snapshot_id}").collect()
+    if clause == "version":
+        sql = f"SELECT id FROM lake.{ns}.tt VERSION AS OF {snaps[0].snapshot_id}"
+    else:
+        ts = dt.datetime.fromtimestamp(snaps[1].timestamp_ms / 1000, dt.UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
+        sql = f"SELECT id FROM lake.{ns}.tt TIMESTAMP AS OF '{ts}'"
+    with pytest.raises(PySparkException) as err:
+        krishiv.sql(sql).collect()
+    assert err.value.getCondition() == "UNSUPPORTED_FEATURE.TIME_TRAVEL"
 
 
 @pytest.mark.xfail(
