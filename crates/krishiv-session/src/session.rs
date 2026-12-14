@@ -3,7 +3,6 @@
 //! action runs: analyze → optimize → physical plan → run.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fmt;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -225,15 +224,6 @@ pub struct SessionBuilder {
     runtime: Option<Arc<EngineRuntime>>,
     admission: Option<Arc<dyn AdmissionController>>,
     source: Option<String>,
-}
-
-impl fmt::Debug for SessionBuilder {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SessionBuilder")
-            .field("config", &self.pairs.len())
-            .field("profile", &self.profile)
-            .finish_non_exhaustive()
-    }
 }
 
 impl SessionBuilder {
