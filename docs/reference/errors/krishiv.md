@@ -779,6 +779,14 @@ SQLSTATE `22023`.
 The statement request is invalid: <reason>.
 ~~~
 
+## KRISHIV_STATEMENT_KEY_ALREADY_RUN
+
+SQLSTATE `24000`.
+
+~~~text
+A statement with this Idempotency-Key already ran as statement <statementId>, which has finished and is no longer kept, so its outcome cannot be reported. Nothing was run now. Send the request under a new Idempotency-Key only if running it twice is safe.
+~~~
+
 ## KRISHIV_STATEMENT_NOT_FINISHED
 
 SQLSTATE `55000`.
@@ -817,6 +825,14 @@ SQLSTATE `53400`.
 
 ~~~text
 The caller has <active> statements pending or running, the limit of "krishiv.statement.maxActivePerCaller". Retry when one has finished.
+~~~
+
+## KRISHIV_STATEMENT_TOO_MANY_KEYS
+
+SQLSTATE `53400`.
+
+~~~text
+The caller holds <keys> Idempotency-Keys, the most kept. A key ages out 24 hours after its first use; a request without an Idempotency-Key is still admitted.
 ~~~
 
 ## KRISHIV_STATEMENT_TOO_MANY_READS

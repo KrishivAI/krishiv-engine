@@ -12,7 +12,9 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
-use krishiv_common::error::{KrishivError, KrishivServerDraining, KrishivStatementTooMany};
+use krishiv_common::error::{
+    KrishivError, KrishivServerDraining, KrishivStatementTooMany, KrishivStatementTooManyKeys,
+};
 use krishiv_session::Session;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -44,7 +46,8 @@ pub(crate) enum Admitted {
 
 /// The most live `Idempotency-Key`s one caller holds. Past it a keyed request is refused (`429`)
 /// until older keys age out: a live key is never dropped to make room, since that would let its
-/// retry run the statement again.
+/// retry run the statement again. At most 255 bytes of key plus a cloned `SessionOwner` and a
+/// statement id per entry: some tens of MB per caller at the bound, for 24 hours, unaccounted.
 pub(crate) const MAX_KEYS_PER_CALLER: usize = 100_000;
 
 /// The first statement of one `(caller, Idempotency-Key)`.
@@ -323,8 +326,8 @@ impl Registry {
             Self::uncount(&mut inner, &cap);
         }
         if inner.key_counts.get(&cap).copied().unwrap_or(0) >= MAX_KEYS_PER_CALLER {
-            return Err(KrishivStatementTooMany {
-                active: MAX_KEYS_PER_CALLER.to_string(),
+            return Err(KrishivStatementTooManyKeys {
+                keys: MAX_KEYS_PER_CALLER.to_string(),
             }
             .into());
         }
@@ -771,19 +774,27 @@ mod tests {
     fn a_caller_holds_a_bounded_number_of_keys() {
         let r = Registry::new(usize::MAX);
         let now = Instant::now();
+        let Admitted::New(first) = keyed(&r, "alice", "held", 1, now) else {
+            panic!("new");
+        };
         {
             let mut inner = lock(&r.inner);
             inner
                 .key_counts
                 .insert(owner("alice").cap_key(), MAX_KEYS_PER_CALLER);
         }
-        assert!(
-            r.admit_keyed(owner("alice"), Format::ArrowStream, "k", 1, now)
-                .is_err(),
-            "a live key is never dropped to make room"
-        );
-        // Another caller is unaffected, and an existing key still answers.
+        let e = r
+            .admit_keyed(owner("alice"), Format::ArrowStream, "k", 1, now)
+            .unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::KrishivStatementTooManyKeys);
+        // A live key is never dropped to make room: an existing one still answers.
+        match keyed(&r, "alice", "held", 1, now) {
+            Admitted::Replay(record) => assert_eq!(record.id, first.id),
+            other => panic!("the held key must replay: {other:?}"),
+        }
+        // Another caller is unaffected, and a request without a key is still admitted.
         assert!(matches!(keyed(&r, "bob", "k", 1, now), Admitted::New(_)));
+        assert!(r.admit(owner("alice"), Format::ArrowStream).is_ok());
     }
 
     #[tokio::test(start_paused = true)]

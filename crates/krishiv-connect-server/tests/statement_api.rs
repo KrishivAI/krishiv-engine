@@ -1865,7 +1865,14 @@ async fn a_key_holds_after_its_statement_is_forgotten_and_never_runs_it_again() 
     // The retry is not run a second time: it is told the statement expired.
     let retry = submit_keyed(&api, OPERATOR, "key-old", body.clone()).await;
     assert_eq!(retry.status, StatusCode::GONE);
-    assert_eq!(error_class(&retry), "KRISHIV_STATEMENT_EXPIRED");
+    assert_eq!(error_class(&retry), "KRISHIV_STATEMENT_KEY_ALREADY_RUN");
+    let text = retry.json()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(text.contains(&first_id), "{text}");
+    assert!(text.contains("Nothing was run now"), "{text}");
+    assert!(!text.contains("Run the statement again"), "{text}");
     // A different request under the key is still the 422.
     let other = submit_keyed(
         &api,

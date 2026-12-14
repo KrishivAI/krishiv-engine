@@ -22,8 +22,8 @@ use axum::routing::{MethodRouter, any, get, post};
 use futures::StreamExt as _;
 use krishiv_common::error::{
     ErrorClass, InternalError, KrishivError, KrishivServerDraining, KrishivStatementAccessDenied,
-    KrishivStatementExpired, KrishivStatementInvalidRequest, KrishivStatementNotFinished,
-    KrishivStatementResultTooLargeForJson, KrishivStatementTooLarge,
+    KrishivStatementExpired, KrishivStatementInvalidRequest, KrishivStatementKeyAlreadyRun,
+    KrishivStatementNotFinished, KrishivStatementResultTooLargeForJson, KrishivStatementTooLarge,
     KrishivStatementUnauthenticated, KrishivStatementUnavailable,
     KrishivStatementUnsupportedFormat,
 };
@@ -513,7 +513,12 @@ async fn submit_as(
         Err(reason) => return invalid(reason),
     };
     let owner = SessionOwner::of(caller);
-    let print = fingerprint(&bytes);
+    // Only a keyed request is compared with its first one.
+    let print = if key.is_some() {
+        fingerprint(&bytes)
+    } else {
+        0
+    };
     // A key that already decided needs no session: look it up before opening one, so a retry of a
     // caller at its session limit is answered, not refused.
     let peeked = key.as_deref().and_then(|k| {
@@ -548,7 +553,12 @@ async fn submit_as(
     };
     let record = match admitted {
         Ok(Admitted::New(r)) => r,
-        Ok(Admitted::Expired(id)) => return gone(&id),
+        Ok(Admitted::Expired(id)) => {
+            return error_response(
+                StatusCode::GONE,
+                &KrishivStatementKeyAlreadyRun { statement_id: id }.into(),
+            );
+        }
         Ok(Admitted::Replay(record)) => {
             // The key's first statement, as it is now: nothing runs a second time. The retry
             // carries the first request's wait and its on_wait_timeout: the first request's own
@@ -581,6 +591,13 @@ async fn submit_as(
         }
         Err(e) if e.error_class() == ErrorClass::KrishivStatementTooMany => {
             return too_many(&e);
+        }
+        // Keys age out after a day, not when a statement ends: a long wait, not a second.
+        Err(e) if e.error_class() == ErrorClass::KrishivStatementTooManyKeys => {
+            let mut r = error_response(StatusCode::TOO_MANY_REQUESTS, &e);
+            r.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("3600"));
+            return r;
         }
         // The shutdown began while the body arrived.
         Err(e) if e.error_class() == ErrorClass::KrishivServerDraining => {
