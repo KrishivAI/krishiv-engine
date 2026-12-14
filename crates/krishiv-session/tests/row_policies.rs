@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Int32Type, Int64Type};
@@ -64,7 +65,7 @@ impl AccessPolicy for Filtered {
     }
 }
 
-/// `.0` for the table `t`; every other securable is allowed.
+/// `.0` for the table `t` in any case; every other securable is allowed.
 struct OnlyT(Arc<Filtered>);
 
 impl AccessPolicy for OnlyT {
@@ -79,8 +80,39 @@ impl AccessPolicy for OnlyT {
         privilege: Privilege,
     ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
         match securable {
-            Securable::Table(t) if t.name == "t" => self.0.check(principal, securable, privilege),
+            Securable::Table(t) if t.name.eq_ignore_ascii_case("t") => {
+                self.0.check(principal, securable, privilege)
+            }
             _ => Box::pin(std::future::ready(Ok(AccessDecision::Allow))),
+        }
+    }
+}
+
+/// Every privilege allowed until [`Self::start`], then `.0`: a filtered reader may not change the
+/// table, so a test sets it up as a reader of every row.
+struct Later(Arc<Filtered>, AtomicBool);
+
+impl Later {
+    fn start(&self) {
+        self.1.store(true, Ordering::SeqCst);
+    }
+}
+
+impl AccessPolicy for Later {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1 + u64::from(self.1.load(Ordering::SeqCst)))
+    }
+
+    fn check<'a>(
+        &'a self,
+        principal: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        if self.1.load(Ordering::SeqCst) {
+            self.0.check(principal, securable, privilege)
+        } else {
+            Box::pin(std::future::ready(Ok(AccessDecision::Allow)))
         }
     }
 }
@@ -334,8 +366,8 @@ fn a_cached_filtered_table_is_still_never_written() {
     );
 }
 
-/// A Delta `MERGE` copies its source before it writes, and `DELETE` and `UPDATE` read a subquery's
-/// table: none of them writes when what it reads is filtered.
+/// A Delta `MERGE` copies its source before it writes, and an `UPDATE` reads a subquery's table:
+/// neither writes when what it reads is filtered, nor does an `INSERT` or a `CREATE TABLE AS`.
 #[cfg(feature = "delta")]
 #[test]
 fn row_level_statements_reading_a_filtered_table_write_nothing() {
@@ -350,14 +382,17 @@ fn row_level_statements_reading_a_filtered_table_write_nothing() {
     for sql in [
         "MERGE INTO d USING t ON d.a = t.a WHEN MATCHED THEN UPDATE SET b = t.b",
         "MERGE INTO d USING t ON d.a = t.a WHEN NOT MATCHED THEN INSERT (a, b) VALUES (t.a, t.b)",
-        "DELETE FROM d WHERE a IN (SELECT a FROM t)",
         "UPDATE d SET b = (SELECT max(b) FROM t)",
         "INSERT INTO d SELECT * FROM t",
         "CREATE TABLE d2 USING delta AS SELECT * FROM t",
         "CREATE OR REPLACE TABLE d USING delta AS SELECT * FROM t",
     ] {
-        assert_eq!(class(run(&s, sql)), DENIED, "{sql}");
+        let e = run(&s, sql).unwrap_err();
+        assert_eq!(e.error_class().name(), DENIED, "{sql}: {e}");
     }
+    // Delta takes no subquery in a condition, whoever asks (`PreprocessTableDelete.scala`).
+    let e = run(&s, "DELETE FROM d WHERE a IN (SELECT a FROM t)").unwrap_err();
+    assert_eq!(e.error_class().name(), "DELTA_UNSUPPORTED_SUBQUERY", "{e}");
     // Nothing changed, and an unfiltered statement still writes.
     assert_eq!(ints(&run(&s, "SELECT b FROM d").unwrap()), [0]);
     run(&s, "UPDATE d SET b = 5").unwrap();
@@ -406,6 +441,51 @@ fn analyze_table_of_a_filtered_table_is_refused() {
     }
 }
 
+/// Partition values, whether a partition exists, column statistics and the history are the table's
+/// data: none is shown of a filtered table, also where the statement names only the schema.
+#[test]
+fn what_describes_the_data_of_a_filtered_table_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = dir.path().join("wh");
+    let filtered = Arc::new(Later(policy(Some("a > 1"), &[]), AtomicBool::new(false)));
+    let s = session_with(
+        Arc::clone(&filtered) as Arc<dyn AccessPolicy>,
+        Session::builder().config("spark.sql.warehouse.dir", warehouse.to_str().unwrap()),
+    );
+    run(
+        &s,
+        "CREATE TABLE u (a INT, p STRING) USING parquet PARTITIONED BY (p)",
+    )
+    .unwrap();
+    run(&s, "ALTER TABLE u ADD PARTITION (p = 'x')").unwrap();
+    filtered.start();
+    // The filtered reader may not add one.
+    assert_eq!(
+        class(run(&s, "ALTER TABLE u ADD PARTITION (p = 'z')")),
+        DENIED
+    );
+    for sql in [
+        "SHOW PARTITIONS u",
+        "SHOW TABLE EXTENDED LIKE 'u' PARTITION (p = 'x')",
+        // The answer for a partition that does not exist is the same.
+        "SHOW TABLE EXTENDED LIKE 'u' PARTITION (p = 'y')",
+        "SHOW TABLE EXTENDED IN default LIKE 'u' PARTITION (p = 'x')",
+        "DESCRIBE TABLE u PARTITION (p = 'x')",
+        "DESCRIBE EXTENDED u a",
+        "DESCRIBE EXTENDED u",
+        "DESCRIBE HISTORY u",
+    ] {
+        let e = run(&s, sql).unwrap_err();
+        assert!(
+            e.to_string().contains("row filters and column masks"),
+            "{sql}: {e}"
+        );
+    }
+    // What needs only `Browse` still answers.
+    run(&s, "DESCRIBE TABLE u").unwrap();
+    run(&s, "SHOW TABLE EXTENDED LIKE 'u'").unwrap();
+}
+
 /// P5-T045 bypass matrix: a filter on a column the query does not project, a window over a masked
 /// column and a cached table all read through the policy.
 #[test]
@@ -424,4 +504,123 @@ fn projection_windows_and_caches_read_through_the_policy() {
     run(&s, "CACHE TABLE t").unwrap();
     assert_eq!(ints(&run(&s, "SELECT a FROM t").unwrap()), [2, 3]);
     assert_eq!(ints(&run(&s, "SELECT b FROM t").unwrap()), [0, 0]);
+}
+
+/// `.0` for the table spelled exactly `t`; every other securable is allowed.
+struct ExactlyT(Arc<Filtered>);
+
+impl AccessPolicy for ExactlyT {
+    fn version(&self) -> PolicyVersion {
+        self.0.version()
+    }
+
+    fn check<'a>(
+        &'a self,
+        principal: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        match securable {
+            Securable::Table(t) if t.name == "t" => self.0.check(principal, securable, privilege),
+            _ => Box::pin(std::future::ready(Ok(AccessDecision::Allow))),
+        }
+    }
+}
+
+/// `.1` for the principal `.0`; everyone else is allowed everything.
+struct For(&'static str, Arc<dyn AccessPolicy>);
+
+impl AccessPolicy for For {
+    fn version(&self) -> PolicyVersion {
+        self.1.version()
+    }
+
+    fn check<'a>(
+        &'a self,
+        principal: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        if principal.name == self.0 {
+            self.1.check(principal, securable, privilege)
+        } else {
+            Box::pin(std::future::ready(Ok(AccessDecision::Allow)))
+        }
+    }
+}
+
+/// A table of the session catalog is asked about before the analysis too: the filter and the mask
+/// hold there however the table is reached (by name in any spelling, through a view, a function's
+/// body, a subquery), and a definer view whose definer is filtered is refused, since the reader's
+/// plan would read its tables whole.
+#[test]
+fn a_permanent_table_is_read_through_its_policy_however_it_is_reached() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = krishiv_session::EngineRuntime::builder()
+        .config(
+            "spark.sql.warehouse.dir",
+            dir.path().join("wh").to_str().unwrap(),
+        )
+        .build()
+        .unwrap();
+    let as_user = |user: &str, filtered: &'static str| {
+        let filter = OnlyT(policy(Some("a > 1"), &[("b", "b * 0")]));
+        Session::builder()
+            .runtime(Arc::clone(&rt))
+            .principal(Principal::new(user, PrincipalKind::User))
+            .access_policy(Arc::new(For(filtered, Arc::new(filter))))
+            .build()
+            .unwrap()
+    };
+    let owner = as_user("owner", "ana");
+    for sql in [
+        "CREATE TABLE t (a INT, b INT) USING parquet",
+        "INSERT INTO t VALUES (1, 10), (2, 20), (3, 30)",
+        "CREATE VIEW invoked SQL SECURITY INVOKER AS SELECT a, b FROM t",
+        "CREATE VIEW defined SQL SECURITY DEFINER AS SELECT a, b FROM t",
+        "CREATE FUNCTION top() RETURNS INT RETURN (SELECT max(b) + min(a) FROM t)",
+    ] {
+        run(&owner, sql).unwrap();
+    }
+    let ana = as_user("ana", "ana");
+    run(&ana, "CREATE TEMPORARY VIEW mine AS SELECT a, b FROM t").unwrap();
+    for from in [
+        "t",
+        "T",
+        "default.t",
+        "spark_catalog.default.t",
+        "invoked",
+        "mine",
+        "(SELECT * FROM t)",
+    ] {
+        let sql = |c| format!("SELECT {c} FROM {from} ORDER BY a");
+        assert_eq!(ints(&run(&ana, &sql("a")).unwrap()), [2, 3], "{from}");
+        assert_eq!(ints(&run(&ana, &sql("b")).unwrap()), [0, 0], "{from}");
+        assert_eq!(
+            ints(&run(&owner, "SELECT b FROM t ORDER BY a").unwrap()),
+            [10, 20, 30]
+        );
+    }
+    // A policy that filters only the stored spelling: another spelling is refused, not read whole.
+    let exact = Session::builder()
+        .runtime(Arc::clone(&rt))
+        .principal(Principal::new("ana", PrincipalKind::User))
+        .access_policy(Arc::new(ExactlyT(policy(Some("a > 1"), &[]))))
+        .build()
+        .unwrap();
+    assert_eq!(
+        ints(&run(&exact, "SELECT a FROM t ORDER BY a").unwrap()),
+        [2, 3]
+    );
+    assert_eq!(class(run(&exact, "SELECT a FROM T")), DENIED);
+    assert_eq!(ints(&run(&ana, "SELECT top()").unwrap()), [2]);
+    assert_eq!(ints(&run(&owner, "SELECT top()").unwrap()), [31]);
+    // The definer's rights, not the reader's: the definer reads every row.
+    let defined = "SELECT a FROM defined ORDER BY a";
+    assert_eq!(ints(&run(&ana, defined).unwrap()), [1, 2, 3]);
+    // The same view once its definer is the one filtered: refused, not read whole.
+    for reader in ["ana", "owner"] {
+        let s = as_user(reader, "owner");
+        assert_eq!(class(run(&s, defined)), "KRISHIV_UNSUPPORTED_FEATURE");
+    }
 }

@@ -7240,7 +7240,8 @@ pub struct Catalog<'a> {
 - ```rust
   pub fn current_database(self: &Self) -> String { /* ... */ }
   ```
-  The current namespace.
+  The current namespace: under a declared catalog its own, parts joined as Spark's
+  `currentNamespace.quoted` (`db.inner`; empty after `USE <catalog>`).
 
 - ```rust
   pub async fn set_current_database(self: &Self, name: &str) -> Result<(), KrishivError> { /* ... */ }

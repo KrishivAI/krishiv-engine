@@ -620,10 +620,11 @@ impl Session {
                 }
                 let r = match class {
                     // The table is then read by name through the analyzer, which places the
-                    // barrier (E14): what is cached is what this principal may see.
+                    // barrier (E14): what is cached is what this principal may see, and a
+                    // `MERGE` whose source is filtered is refused by `refuse_guarded_write`.
                     Some(_)
                         if target.privilege == Privilege::Select
-                            && matches!(statement, Statement::Cache(_)) =>
+                            && matches!(statement, Statement::Cache(_) | Statement::Merge(_)) =>
                     {
                         krishiv_plan::analyzer::authorize_read(
                             &*self.state.policy,
@@ -721,14 +722,17 @@ impl Session {
     }
 
     /// [`Self::authorize_reads`] for `principal`: the session's own, or the definer of a
-    /// `SQL SECURITY DEFINER` view acting for it (P3-T062 §2.4). `audited`: a refusal is audited
-    /// here (`false` when the caller audits it, as the definer's failure is).
+    /// `SQL SECURITY DEFINER` view acting for it (P3-T062 §2.4). `own`: the reads are the
+    /// principal's own. A refusal is audited here (a definer's is audited by the caller, as the
+    /// definer's failure), and a table's row filter or column mask is no refusal: the analyzer
+    /// asks about the table again when it binds it, and places the barrier (E14). It binds a
+    /// definer's reads without asking, so a filter or mask on one is refused here.
     pub(crate) async fn authorize_reads_as(
         &self,
         reads: &[crate::catalog::ReadCandidate],
         env: &QueryEnv,
         principal: &Principal,
-        audited: bool,
+        own: bool,
     ) -> Result<Vec<TableIdent>, KrishivError> {
         let catalogs = &*env.analysis.catalogs;
         let fold = !env.analysis.conf.case_sensitive;
@@ -774,15 +778,28 @@ impl Session {
                     wanted
                 };
                 // The analysis' policy: the session's, quiet in a trial (`QuietPolicy`).
-                let r = authorize_reported(
-                    &*env.analysis.policy,
-                    principal,
-                    &securable,
-                    privilege,
-                    wanted,
-                )
-                .await;
-                if !audited {
+                // A view is inlined before binding, so nothing would apply a filter on its name.
+                let r = if own && read.view.is_none() {
+                    krishiv_plan::analyzer::authorize_read(
+                        &*env.analysis.policy,
+                        principal,
+                        &securable,
+                        privilege,
+                        wanted,
+                    )
+                    .await
+                    .map(drop)
+                } else {
+                    authorize_reported(
+                        &*env.analysis.policy,
+                        principal,
+                        &securable,
+                        privilege,
+                        wanted,
+                    )
+                    .await
+                };
+                if !own {
                     // A definer's refusal is audited once, by `Session::definer_failure`, which
                     // redacts it for the reader (one record per refusal, review M4).
                     r?;
@@ -1072,7 +1089,6 @@ impl Session {
         privilege: Privilege,
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
-        self.fresh_access_stage().await;
         let parts = [
             crate::catalog::CATALOG.to_owned(),
             namespace.to_owned(),
@@ -1080,13 +1096,18 @@ impl Session {
         ];
         let ident = table_ident(&*env.analysis.catalogs, &parts)
             .ok_or_else(|| unplaceable("an empty name"))?;
-        let r = authorize(
-            &*self.state.policy,
-            &self.state.principal,
-            &Securable::View(ident),
-            privilege,
-        )
-        .await;
+        self.authorize_shown(&Securable::View(ident), privilege)
+            .await
+    }
+
+    /// `privilege` on a relation whose data or definition a statement shows, a denial audited.
+    pub(crate) async fn authorize_shown(
+        &self,
+        shown: &Securable,
+        privilege: Privilege,
+    ) -> Result<(), KrishivError> {
+        self.fresh_access_stage().await;
+        let r = authorize(&*self.state.policy, &self.state.principal, shown, privilege).await;
         audit(self, StatementClass::Read, r)
     }
 

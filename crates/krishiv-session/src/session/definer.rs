@@ -76,6 +76,7 @@ impl Session {
         let analyzed = AnalysisStage::scope(DefaultAnalyzer.analyze(&plan, &ctx))
             .await
             .map_err(|e| e.error)?;
+        refuse_barrier(&analyzed)?;
         let privilege = env.analysis.mode.read_privilege();
         // Its own calls and what their bodies look up, not those of the definer views inside it,
         // which are their definers' (review r6 m1); the bodies read as the definer (r6 M8).
@@ -313,10 +314,10 @@ impl Session {
         ctx.stored_view_texts =
             krishiv_plan::analyzer::views::DefinerTexts::new(vec![Arc::clone(text)]);
         let plan = Plan::try_new(Arc::clone(text))?;
-        AnalysisStage::scope(DefaultAnalyzer.analyze(&plan, &ctx))
+        let analyzed = AnalysisStage::scope(DefaultAnalyzer.analyze(&plan, &ctx))
             .await
-            .map(|_| ())
-            .map_err(|e| e.error)
+            .map_err(|e| e.error)?;
+        refuse_barrier(&analyzed)
     }
 
     /// Asks the analysis's policy (`env.analysis.policy`: the session's, or the `QuietPolicy` of a
@@ -449,6 +450,20 @@ impl Session {
         }
         Ok((synced, renames))
     }
+}
+
+/// E14: the analysis `analyzed` of a text as its definer (or as a writer of it) only checks; the
+/// plan that runs is the reader's, which binds these tables without asking and so without the
+/// barrier. A row filter or column mask on any of them is therefore refused, whichever catalog
+/// the table is in.
+fn refuse_barrier(analyzed: &krishiv_plan::analyzer::AnalyzedPlan) -> Result<(), KrishivError> {
+    if analyzed.plan.root().reads_through_barrier() {
+        return Err(krishiv_common::error::KrishivUnsupportedFeature {
+            feature: "row filters and column masks on what a definer view reads".to_owned(),
+        }
+        .into());
+    }
+    Ok(())
 }
 
 /// The stored function `(namespace, name)` of the session catalog as a securable.
