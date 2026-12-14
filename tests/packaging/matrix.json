@@ -154,6 +154,52 @@
       "cells": [
         {
           "artifact": "wheel",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "cli-release",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "docker",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "the CLI's default features have no `catalog-sql`; `cargo install krishiv-cli --features catalog-sql`"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "the facade does not build SQLite; depend on `krishiv-catalogs` with features `sqlite` and `session` and register `IcebergSqlFactory`"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "the facade does not build SQLite; depend on `krishiv-catalogs` with features `sqlite` and `session` and register `IcebergSqlFactory`"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "the addon has no catalog support yet"
+        }
+      ],
+      "key": "iceberg-sql",
+      "name": "Iceberg tables through declared `sql` catalogs (a SQLite file shared with PyIceberg)"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
           "available": false,
           "reason": "no artifact enables `krishiv-catalogs/unity` yet"
         },

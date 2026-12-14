@@ -1,0 +1,520 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Declared `sql` catalogs (IF-2a PR 1): a table the connector's test helper wrote, registered in an Iceberg JDBC
+//! catalog file, read through a session; the declaration's checks; listings; time travel through the catalog; and
+//! the refusals of a metadata file the catalog cannot read.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use futures::executor::block_on;
+use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_connectors_iceberg::testing::{WrittenTable, write_table};
+use krishiv_plan::TableVersion;
+use krishiv_session::catalog_decl::{CatalogDecl, CatalogDeclarations, CatalogType, DeclMode};
+use krishiv_session::catalog_registry::{
+    CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory, CatalogSetup,
+};
+use krishiv_session::{EngineRuntime, Session};
+use krishiv_store::egress::PrivateAddresses;
+
+use super::IcebergSqlFactory;
+use super::read_tests::{pairs, rows};
+use super::tests::{FORM, deps, ident};
+use crate::iceberg_sql::IcebergSqlCatalog;
+
+fn ns(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|p| (*p).to_owned()).collect()
+}
+
+/// The catalog file `dir/catalog.db` with namespace `db` and table `db.t` at `metadata_location`, as PyIceberg's
+/// `SqlCatalog("lake", uri=...)` leaves it.
+fn catalog_file(dir: &Path, metadata_location: &str) -> IcebergSqlCatalog {
+    let file = IcebergSqlCatalog::open("lake", "lake", &dir.join("catalog.db")).unwrap();
+    file.create_namespace(&ns(&["db"]), &BTreeMap::new())
+        .unwrap();
+    file.register_table(&ns(&["db"]), "t", metadata_location)
+        .unwrap();
+    file
+}
+
+/// The `sqlite:///` URI of `dir/catalog.db`.
+fn uri(dir: &Path) -> String {
+    format!("sqlite:///{}", dir.join("catalog.db").display())
+}
+
+/// The metadata file the table had before its last commit (its first snapshot).
+fn previous_metadata(table: &WrittenTable) -> String {
+    let log = table.metadata["metadata-log"].as_array().unwrap();
+    log.last().unwrap()["metadata-file"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn decl(pairs: &[(&str, &str)], mode: DeclMode) -> Result<CatalogDecl, KrishivError> {
+    let mut d =
+        CatalogDeclarations::parse(pairs.iter().copied(), mode, &[CatalogType::Sqlite], None)?;
+    Ok(d.catalogs.remove(0))
+}
+
+fn build(
+    pairs: &[(&str, &str)],
+    mode: DeclMode,
+    deps: &CatalogDeps,
+) -> Result<Arc<dyn CallerCatalog>, KrishivError> {
+    let d = decl(pairs, mode)?;
+    IcebergSqlFactory.validate(&d, deps)?;
+    IcebergSqlFactory.build(&d, deps)
+}
+
+fn embedded(dir: &Path) -> Arc<dyn CallerCatalog> {
+    let u = uri(dir);
+    build(
+        &[
+            ("krishiv.catalog.lake.type", "sql"),
+            ("krishiv.catalog.lake.uri", u.as_str()),
+        ],
+        DeclMode::Embedded,
+        &deps(DeclMode::Embedded, PrivateAddresses::Allow),
+    )
+    .unwrap()
+}
+
+fn session(mode: DeclMode, pairs: &[(&str, &str)], config: &[(&str, &str)]) -> Session {
+    let mut setup = CatalogSetup::new(mode).factory(Arc::new(IcebergSqlFactory));
+    for (k, v) in pairs {
+        setup = setup.setting(*k, *v);
+    }
+    let mut builder = EngineRuntime::builder().catalogs(setup);
+    for (k, v) in config {
+        builder = builder.config(*k, *v);
+    }
+    Session::builder()
+        .runtime(builder.build().unwrap())
+        .build()
+        .unwrap()
+}
+
+fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
+    block_on(async { s.sql(sql).await?.collect().await })
+}
+
+fn class(e: &KrishivError) -> &'static str {
+    e.error_class().name()
+}
+
+#[test]
+fn a_session_reads_a_table_of_the_file_and_sees_the_next_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let first = previous_metadata(&table);
+    let file = catalog_file(dir.path(), &first);
+    let u = uri(dir.path());
+    let s = session(
+        DeclMode::Embedded,
+        &[
+            ("krishiv.catalog.lake.type", "sql"),
+            ("krishiv.catalog.lake.uri", u.as_str()),
+        ],
+        &[],
+    );
+    assert_eq!(
+        rows(&s, "SELECT id, name FROM lake.db.t"),
+        pairs(&[(1, "a"), (2, "b")])
+    );
+    // Another writer (PyIceberg, Spark's JdbcCatalog) commits: the next query reads the new metadata, no cache.
+    file.commit(
+        &ns(&["db"]),
+        "t",
+        &first,
+        &table.metadata_location,
+        table.snapshots.last().copied(),
+    )
+    .unwrap();
+    assert_eq!(
+        rows(&s, "SELECT id, name FROM lake.db.t WHERE id > 1"),
+        pairs(&[(2, "b"), (3, "c")])
+    );
+    // A missing table and namespace are Spark's errors.
+    for q in ["SELECT * FROM lake.db.nope", "SELECT * FROM lake.nope.t"] {
+        let e = run(&s, q).unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{q}: {e}");
+    }
+}
+
+#[test]
+fn the_catalog_reads_a_snapshot_by_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let _file = catalog_file(dir.path(), &table.metadata_location);
+    let catalog = embedded(dir.path());
+    let caller = CatalogCaller::server("lake");
+    let first = TableVersion(table.snapshots[0]);
+    let at = block_on(catalog.load_declared(&caller, &ident(&["db"], "t"), Some(first), FORM))
+        .unwrap()
+        .unwrap();
+    assert_eq!(at.meta.version, Some(first));
+    assert_eq!(
+        at.meta.column_comments.get("name").map(String::as_str),
+        Some("the name")
+    );
+    assert!(at.table.is_some());
+    let current = block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, FORM))
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.version, Some(TableVersion(table.snapshots[1])));
+    let names: Vec<_> = current.columns.iter().map(|c| c.name.clone()).collect();
+    assert_eq!(names, ["id", "name"]);
+    // A snapshot the table never had is the connector's refusal.
+    assert!(
+        block_on(catalog.load_declared(&caller, &ident(&["db"], "t"), Some(TableVersion(7)), FORM))
+            .is_err()
+    );
+}
+
+#[test]
+fn listings_and_lookups_that_find_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let file = catalog_file(dir.path(), &table.metadata_location);
+    file.create_namespace(&ns(&["db", "inner"]), &BTreeMap::new())
+        .unwrap();
+    let catalog = embedded(dir.path());
+    let caller = CatalogCaller::server("lake");
+    assert_eq!(
+        block_on(catalog.list_namespaces(&caller, &[])).unwrap(),
+        Some(vec![ns(&["db"])])
+    );
+    assert_eq!(
+        block_on(catalog.list_namespaces(&caller, &ns(&["db"]))).unwrap(),
+        Some(vec![ns(&["db", "inner"])])
+    );
+    assert_eq!(
+        block_on(catalog.list_tables(&caller, &ns(&["db"]))).unwrap(),
+        Some(vec!["t".to_owned()])
+    );
+    for missing in [ns(&["nope"]), ns(&["a.b"]), ns(&[""])] {
+        assert_eq!(
+            block_on(catalog.list_tables(&caller, &missing)).unwrap(),
+            None
+        );
+        assert_eq!(
+            block_on(catalog.list_namespaces(&caller, &missing)).unwrap(),
+            None
+        );
+    }
+    for id in [
+        ident(&["db"], "nope"),
+        ident(&["nope"], "t"),
+        ident(&["a.b"], "t"),
+        ident(&[], "t"),
+    ] {
+        assert!(
+            block_on(catalog.load_table(&caller, &id, None, FORM))
+                .unwrap()
+                .is_none(),
+            "{id:?}"
+        );
+    }
+    let temporary = krishiv_plan::analyzer::NameForm {
+        temporary_only: true,
+        ..FORM
+    };
+    assert!(
+        block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, temporary))
+            .unwrap()
+            .is_none()
+    );
+    // REFRESH TABLE moves the epoch and answers whether the table is there.
+    let before = catalog.epoch();
+    assert!(block_on(catalog.refresh(&caller, &ident(&["db"], "t"))).unwrap());
+    assert!(!block_on(catalog.refresh(&caller, &ident(&["db"], "nope"))).unwrap());
+    assert!(catalog.epoch() > before);
+}
+
+#[test]
+fn a_row_of_another_catalog_name_is_not_seen_and_catalog_name_picks_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let other = IcebergSqlCatalog::open("x", "warehouse", &dir.path().join("catalog.db")).unwrap();
+    other
+        .create_namespace(&ns(&["db"]), &BTreeMap::new())
+        .unwrap();
+    other
+        .register_table(&ns(&["db"]), "t", &table.metadata_location)
+        .unwrap();
+    let u = uri(dir.path());
+    let deps = deps(DeclMode::Embedded, PrivateAddresses::Allow);
+    let plain = build(
+        &[
+            ("krishiv.catalog.lake.type", "sql"),
+            ("krishiv.catalog.lake.uri", u.as_str()),
+        ],
+        DeclMode::Embedded,
+        &deps,
+    )
+    .unwrap();
+    let caller = CatalogCaller::server("lake");
+    assert!(
+        block_on(plain.load_table(&caller, &ident(&["db"], "t"), None, FORM))
+            .unwrap()
+            .is_none()
+    );
+    let named = build(
+        &[
+            ("krishiv.catalog.lake.type", "sql"),
+            ("krishiv.catalog.lake.uri", u.as_str()),
+            ("krishiv.catalog.lake.option.catalogName", "warehouse"),
+        ],
+        DeclMode::Embedded,
+        &deps,
+    )
+    .unwrap();
+    assert!(
+        block_on(named.load_table(&caller, &ident(&["db"], "t"), None, FORM))
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn declarations_the_factory_refuses() {
+    let deps_e = deps(DeclMode::Embedded, PrivateAddresses::Allow);
+    for (pairs, want) in [
+        (
+            vec![("krishiv.catalog.lake.uri", "sqlite:///")],
+            "KRISHIV_INVALID_CONFIG_VALUE",
+        ),
+        (
+            vec![("krishiv.catalog.lake.uri", "sqlite:///x.db?mode=ro")],
+            "KRISHIV_INVALID_CONFIG_VALUE",
+        ),
+        (
+            vec![("krishiv.catalog.lake.uri", "sqlite+pysqlite:///x.db")],
+            "KRISHIV_INVALID_CONFIG_VALUE",
+        ),
+        (
+            vec![
+                ("krishiv.catalog.lake.uri", "sqlite:////tmp/x.db"),
+                ("krishiv.catalog.lake.option.catalogName", " "),
+            ],
+            "KRISHIV_INVALID_CONFIG_VALUE",
+        ),
+        (
+            vec![
+                ("krishiv.catalog.lake.uri", "sqlite:////tmp/x.db"),
+                ("krishiv.catalog.lake.auth", "token"),
+                ("krishiv.catalog.lake.token", "env:NOPE"),
+            ],
+            "KRISHIV_UNSUPPORTED_FEATURE",
+        ),
+        (
+            vec![
+                ("krishiv.catalog.lake.uri", "sqlite:////tmp/x.db"),
+                ("krishiv.catalog.lake.storage", "vended"),
+            ],
+            "KRISHIV_UNSUPPORTED_FEATURE",
+        ),
+    ] {
+        let mut all = vec![("krishiv.catalog.lake.type", "sql")];
+        all.extend(pairs);
+        let e = build(&all, DeclMode::Embedded, &deps_e).unwrap_err();
+        assert_eq!(class(&e), want, "{all:?}: {e}");
+    }
+    // The type needs its uri, and a uri of another kind is refused by the declaration itself.
+    for uri in [None, Some("https://example.com/x.db")] {
+        let mut all = vec![("krishiv.catalog.lake.type", "sql")];
+        if let Some(u) = uri {
+            all.push(("krishiv.catalog.lake.uri", u));
+        }
+        assert!(decl(&all, DeclMode::Embedded).is_err(), "{all:?}");
+    }
+    // Java's JDBC URL and Spark's `type = jdbc` name the same catalog.
+    let d = decl(
+        &[
+            (
+                "spark.sql.catalog.lake",
+                "org.apache.iceberg.spark.SparkCatalog",
+            ),
+            ("spark.sql.catalog.lake.type", "jdbc"),
+            ("spark.sql.catalog.lake.uri", "jdbc:sqlite:/tmp/x.db"),
+        ],
+        DeclMode::Embedded,
+    )
+    .unwrap();
+    assert_eq!(d.kind, CatalogType::Sqlite);
+    IcebergSqlFactory.validate(&d, &deps_e).unwrap();
+}
+
+#[test]
+fn a_server_opens_a_file_only_under_its_allowed_roots() {
+    let root = tempfile::tempdir().unwrap();
+    let inside = std::fs::canonicalize(root.path()).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = std::fs::canonicalize(elsewhere.path()).unwrap();
+    let deps =
+        deps(DeclMode::Server, PrivateAddresses::Allow).with_local_roots(vec![inside.clone()]);
+    let ok = format!("sqlite:///{}", inside.join("catalog.db").display());
+    let outside = format!("sqlite:///{}", elsewhere.join("catalog.db").display());
+    let escape = format!("sqlite:///{}/../x/catalog.db", inside.display());
+    build(
+        &[
+            ("krishiv.catalog.lake.type", "sql"),
+            ("krishiv.catalog.lake.uri", ok.as_str()),
+        ],
+        DeclMode::Server,
+        &deps,
+    )
+    .unwrap();
+    for u in [outside.as_str(), escape.as_str(), "sqlite:///catalog.db"] {
+        let e = build(
+            &[
+                ("krishiv.catalog.lake.type", "sql"),
+                ("krishiv.catalog.lake.uri", u),
+            ],
+            DeclMode::Server,
+            &deps,
+        )
+        .unwrap_err();
+        assert_eq!(class(&e), "KRISHIV_INVALID_CONFIG_VALUE", "{u}: {e}");
+    }
+}
+
+#[test]
+fn a_server_reads_metadata_only_under_its_allowed_roots() {
+    let root = tempfile::tempdir().unwrap();
+    let inside = std::fs::canonicalize(root.path()).unwrap();
+    let table = write_table(&inside).unwrap();
+    let file = catalog_file(&inside, &table.metadata_location);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let foreign = write_table(elsewhere.path()).unwrap();
+    file.register_table(&ns(&["db"]), "foreign", &foreign.metadata_location)
+        .unwrap();
+    let u = uri(&inside);
+    let roots = inside.display().to_string();
+    let s = session(
+        DeclMode::Server,
+        &[
+            ("krishiv.catalog.lake.type", "sql"),
+            ("krishiv.catalog.lake.uri", u.as_str()),
+        ],
+        &[("krishiv.io.local.allowedRoots", roots.as_str())],
+    );
+    assert_eq!(
+        rows(&s, "SELECT id, name FROM lake.db.t"),
+        pairs(&[(1, "a"), (2, "b"), (3, "c")])
+    );
+    let e = run(&s, "SELECT * FROM lake.db.foreign").unwrap_err();
+    assert_eq!(class(&e), "KRISHIV_CATALOG_LOCATION_REFUSED", "{e}");
+}
+
+#[test]
+fn metadata_the_catalog_cannot_read_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let file = catalog_file(dir.path(), &table.metadata_location);
+    let plain_path = table
+        .metadata_location
+        .strip_prefix("file://")
+        .unwrap()
+        .to_owned();
+    let not_json = dir.path().join("not.json");
+    std::fs::write(&not_json, "{").unwrap();
+    // `write.metadata.compression-codec = gzip`: the gzip header, then a deflate stream.
+    let gzip = dir.path().join("00001-x.gz.metadata.json");
+    std::fs::write(
+        &gzip,
+        [
+            0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0xff, 0xab, 0xae, 0x05, 0,
+        ],
+    )
+    .unwrap();
+    for (name, location) in [
+        // PyIceberg writes a bare path for a warehouse given as one: read as `file://`.
+        ("bare", plain_path.as_str()),
+        ("store", "s3://bucket/db/t/metadata/00001.metadata.json"),
+        ("relative", "db/t/metadata/00001.metadata.json"),
+        ("escape", "file:///tmp/../etc/x.metadata.json"),
+        ("gone", "file:///nowhere/at/all/00001.metadata.json"),
+        ("bad", not_json.to_str().unwrap()),
+        ("gzip", gzip.to_str().unwrap()),
+    ] {
+        file.register_table(&ns(&["db"]), name, location).unwrap();
+    }
+    let catalog = embedded(dir.path());
+    let caller = CatalogCaller::server("lake");
+    let load =
+        |name: &str| block_on(catalog.load_table(&caller, &ident(&["db"], name), None, FORM));
+    assert!(load("bare").unwrap().is_some());
+    for (name, want) in [
+        ("store", "KRISHIV_UNSUPPORTED_FEATURE"),
+        ("relative", "KRISHIV_CATALOG_LOCATION_REFUSED"),
+        ("escape", "KRISHIV_CATALOG_LOCATION_REFUSED"),
+        ("gone", "KRISHIV_CATALOG_FAILURE"),
+        ("bad", "KRISHIV_CATALOG_FAILURE"),
+        ("gzip", "KRISHIV_UNSUPPORTED_FEATURE"),
+    ] {
+        let e = load(name).unwrap_err();
+        assert_eq!(class(&e), want, "{name}: {e}");
+        assert!(
+            e.to_string().contains(&format!("`lake`.`db`.`{name}`")),
+            "{name}: {e}"
+        );
+    }
+    // A row with no metadata location (a view of Java's V1 schema has one; a broken row may not).
+    let raw = rusqlite::Connection::open(dir.path().join("catalog.db")).unwrap();
+    raw.execute(
+        "INSERT INTO iceberg_tables VALUES ('lake', 'db', 'empty', NULL, NULL)",
+        [],
+    )
+    .unwrap();
+    let e = load("empty").unwrap_err();
+    assert_eq!(class(&e), "KRISHIV_CATALOG_FAILURE", "{e}");
+}
+
+#[test]
+fn metadata_larger_than_the_limit_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let _file = catalog_file(dir.path(), &table.metadata_location);
+    let mut deps = deps(DeclMode::Embedded, PrivateAddresses::Allow);
+    deps.max_response_bytes = 64;
+    let u = uri(dir.path());
+    let catalog = build(
+        &[
+            ("krishiv.catalog.lake.type", "sql"),
+            ("krishiv.catalog.lake.uri", u.as_str()),
+        ],
+        DeclMode::Embedded,
+        &deps,
+    )
+    .unwrap();
+    let e = block_on(catalog.load_table(
+        &CatalogCaller::server("lake"),
+        &ident(&["db"], "t"),
+        None,
+        FORM,
+    ))
+    .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCatalogLimitExceeded,
+        "{e}"
+    );
+}
+
+#[test]
+fn a_missing_directory_fails_the_call_and_the_next_call_tries_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let later = dir.path().join("later");
+    let catalog = embedded(&later);
+    let caller = CatalogCaller::server("lake");
+    let e = block_on(catalog.list_namespaces(&caller, &[])).unwrap_err();
+    assert_eq!(class(&e), "KRISHIV_CATALOG_FAILURE", "{e}");
+    std::fs::create_dir_all(&later).unwrap();
+    assert_eq!(
+        block_on(catalog.list_namespaces(&caller, &[])).unwrap(),
+        Some(Vec::new())
+    );
+}
