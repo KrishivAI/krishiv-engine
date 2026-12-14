@@ -402,7 +402,7 @@ goldens[t] = sc(
     [create(t, FLAT), f"ALTER TABLE cat.ns.{t} WRITE ORDERED BY id DESC", scrambled(t)],
     [
         f"{CALL}(table => 'ns.{t}', strategy => 'sort', {ALL})",  # no sort_order: the table's order
-        f"{CALL}(table => 'ns.{t}', {ALL})",  # binpack: rows keep their order
+        f"{CALL}(table => 'ns.{t}', {ALL})",  # binpack; input already sorted above
         f"{CALL}(table => 'ns.{t}', strategy => 'sort', sort_order => 'id ASC', {ALL})",  # explicit wins
         f"{CALL}(table => 'ns.{t}', strategy => 'sort', {ALL})",  # table's order again
     ],

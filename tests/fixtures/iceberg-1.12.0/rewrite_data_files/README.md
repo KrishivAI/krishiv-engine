@@ -12,7 +12,10 @@ What the run settles (Iceberg 1.12.0 behaviour Krishiv must match):
 - `strategy => 'sort'` without `sort_order` uses the table's declared write order (`ALTER TABLE .. WRITE ORDERED BY`),
   `rdf_sort_declared`; an explicit `sort_order` wins and is not stored on the table. On a table with no declared
   order it fails: "Cannot sort data without a valid sort order, table .. is unsorted and no sort order is provided".
-  Binpack keeps row order and does not apply the declared order. (EN-S6)
+  Whether binpack applies the declared order is NOT settled by `rdf_sort_declared`: its binpack call runs right after a
+  `sort` by the same order, so its input was already sorted. From unsorted files with the order declared after the
+  inserts, Spark 4.1.4 + Iceberg 1.12.0 does sort in binpack (`sort_order_id` 1; `WRITE ORDERED BY`, `LOCALLY ORDERED BY`,
+  partitioned) (opus-2's run). (EN-S6)
 - `sort_order` grammar: `col [ASC|DESC] [NULLS FIRST|LAST]`, comma separated, or `zorder(c1, c2, ..)`. Defaults:
   ASC NULLS FIRST, DESC NULLS LAST (`rdf_sort_nulls`). One-column `zorder(id)` is accepted. Errors: unknown column,
   `Unable to parse sortOrder: ..` (bad direction, empty), `unsupported strategy: zigzag`, `sort_order` with
