@@ -346,11 +346,11 @@ async fn a_refused_batch_is_not_counted_as_pruned() {
     assert_eq!(sort.metrics().rows_pruned, 0);
 }
 
-/// The few rows kept of a batch do not hold the string buffers the batch
-/// shares with the rest of the sort's output; most rows kept are passed on
-/// without a copy.
+/// The rows kept of a batch, few or all, do not hold the string buffers the
+/// batch shares with the rest of the sort's output; most rows of a batch that
+/// shares none are passed on without a copy.
 #[tokio::test]
-async fn few_kept_rows_leave_the_shared_buffers() {
+async fn kept_rows_leave_the_shared_buffers() {
     const ROWS: i64 = 1_000;
     let s: SchemaRef = Arc::new(Schema::new(vec![
         Field::new("p", DataType::Int64, true),
@@ -372,20 +372,28 @@ async fn few_kept_rows_leave_the_shared_buffers() {
         OperatorId(0),
         "WindowGroupLimit",
     );
-    for (per_key, copied) in [(500, true), (1, false)] {
+    // Rows a key, the rows behind the batch's buffers, and whether the last
+    // row is past the limit where every key has one row.
+    for (per_key, stored, last_out, copied) in [
+        (500, ROWS, true, true),
+        (1, ROWS, true, false),
+        (1, 10 * ROWS, true, true),
+        (1, 10 * ROWS, false, true),
+    ] {
+        let last = if last_out { ROWS - 2 } else { ROWS };
         let batch = Batch::new(
             RecordBatch::try_new(
                 Arc::clone(&s),
                 vec![
                     Arc::new(Int64Array::from_iter_values(
-                        // One row past the limit where every key has one row.
-                        (0..ROWS).map(|i| i.min(ROWS - 2) / per_key),
+                        (0..stored).map(|i| i.min(last) / per_key),
                     )),
-                    Arc::new(Int64Array::from_iter_values(0..ROWS)),
-                    Arc::new(StringViewArray::from_iter_values((0..ROWS).map(text))),
+                    Arc::new(Int64Array::from_iter_values(0..stored)),
+                    Arc::new(StringViewArray::from_iter_values((0..stored).map(text))),
                 ],
             )
-            .unwrap(),
+            .unwrap()
+            .slice(0, usize::try_from(ROWS).unwrap()),
         );
         let op = WindowGroupLimit::new(Arc::clone(&s), group_limit(RankLike::RowNumber, 1, true))
             .unwrap();
@@ -394,10 +402,10 @@ async fn few_kept_rows_leave_the_shared_buffers() {
         else {
             panic!("rows are kept");
         };
-        let kept: Vec<i64> = if copied {
+        let kept: Vec<i64> = if per_key == 500 {
             vec![0, 500]
         } else {
-            (0..ROWS - 1).collect()
+            (0..ROWS - i64::from(last_out)).collect()
         };
         let views = out.data().column(2).as_string_view();
         let got: Vec<&str> = views.iter().flatten().collect();

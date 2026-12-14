@@ -97,7 +97,8 @@ pub struct SortMetrics {
     /// Most spilled buckets merged at once by the readers (0: nothing
     /// spilled).
     pub merge_readers: u64,
-    /// Rows a window group limit dropped from the sorted batches.
+    /// Rows a window group limit dropped from the sorted batches and the
+    /// spilled runs.
     pub rows_pruned: u64,
     /// Times a merge budget the pool refused waited for another sort's
     /// merge in the query to end (the merge cohort).
@@ -1248,14 +1249,14 @@ impl Sink for Sort {
     }
 
     fn extra_metrics(&self) -> crate::metrics::ExtraMetrics {
-        if !self.bucketed() {
-            return Vec::new();
+        let mut metrics = Vec::new();
+        if self.bucketed() {
+            let buckets = self.counters.buckets.load(Ordering::Relaxed);
+            metrics.push((
+                std::borrow::Cow::Borrowed("buckets"),
+                crate::metrics::Metric::Max(buckets),
+            ));
         }
-        let buckets = self.counters.buckets.load(Ordering::Relaxed);
-        let mut metrics = vec![(
-            std::borrow::Cow::Borrowed("buckets"),
-            crate::metrics::Metric::Max(buckets),
-        )];
         if self.prune.is_some() {
             let pruned = self.counters.pruned.load(Ordering::Relaxed);
             metrics.extend(crate::metrics::counts([("rows_pruned", pruned)]));

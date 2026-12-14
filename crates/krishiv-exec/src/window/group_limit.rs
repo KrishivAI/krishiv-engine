@@ -274,17 +274,17 @@ impl Operator for WindowGroupLimit {
         self.rows_in.fetch_add(n as u64, Ordering::Relaxed);
         self.rows_out.fetch_add(kept as u64, Ordering::Relaxed);
         let out = if kept == n {
-            Some(input.clone())
+            input.clone()
         } else if kept == 0 {
-            None
+            return Ok(OperatorOutput::NeedMoreInput(None));
         } else {
-            let out = input.filter(&BooleanArray::from(keep))?;
-            // The sort's batches share the string buffers of everything it
-            // merged: a few kept rows would hold them all, and the window
-            // would be charged for them with every batch.
-            Some(if kept <= n / 2 { owned_rows(out)? } else { out })
+            input.filter(&BooleanArray::from(keep))?
         };
-        Ok(OperatorOutput::NeedMoreInput(out))
+        // The sort's batches share the string buffers of everything it
+        // merged: however many rows are kept, they would hold them all, and
+        // the window would be charged for them with every batch. Copied only
+        // when the buffers are over twice the rows.
+        Ok(OperatorOutput::NeedMoreInput(Some(owned_rows(out)?)))
     }
 
     fn extra_metrics(&self) -> crate::metrics::ExtraMetrics {

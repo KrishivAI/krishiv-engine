@@ -181,6 +181,9 @@ pub(crate) fn data_bytes(batch: &Batch) -> usize {
     SpillWriter::frame_bytes(batch)
 }
 
+/// Rows a limit drops between two checks for cancellation.
+const CANCEL_CHECK_ROWS: usize = 1024;
+
 /// Buffer slack a held batch may carry over its rows' bytes before
 /// [`owned_rows`] copies it.
 const SLICE_SLACK_BYTES: usize = 16 << 10;
@@ -1094,6 +1097,16 @@ impl Merger {
     /// `None` once every run is exhausted. Reading a spilled run is blocking
     /// I/O.
     pub(crate) fn next(&mut self, max_rows: usize) -> Result<Option<Batch>> {
+        self.next_of(max_rows, None)
+    }
+
+    /// [`next`](Self::next), failing once `query` is cancelled: rows past a
+    /// limit fill no batch, so one call may read a whole buffer.
+    pub(crate) fn next_of(
+        &mut self,
+        max_rows: usize,
+        query: Option<&QueryContext>,
+    ) -> Result<Option<Batch>> {
         if let Some(s) = &mut self.sorted {
             // Batches gathered ahead are the reader's size. A caller wanting
             // fewer rows (a spill's small batches) gathers them again.
@@ -1141,6 +1154,11 @@ impl Merger {
                 self.limited.0 += 1;
                 if !keep {
                     self.limited.1 += 1;
+                    if let Some(query) = query
+                        && self.limited.1.is_multiple_of(CANCEL_CHECK_ROWS)
+                    {
+                        query.check_cancelled()?;
+                    }
                     self.advance(top)?;
                     self.replay();
                     continue;
@@ -1259,7 +1277,7 @@ pub(crate) fn write_run(
         Ok(w) => w,
         Err(e) => return refused(e),
     };
-    while let Some(batch) = merger.next(batch_rows)? {
+    while let Some(batch) = merger.next_of(batch_rows, Some(query))? {
         query.check_cancelled()?;
         if let Err(e) = sizes.add(merger, &batch)? {
             return Ok(Err(e));

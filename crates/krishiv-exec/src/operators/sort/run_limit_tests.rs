@@ -166,6 +166,20 @@ fn strings(column: usize) -> ArrayRef {
     })))
 }
 
+/// Strings without NULLs that start with the same `shared` bytes.
+fn prefixed(column: usize, shared: usize) -> ArrayRef {
+    Arc::new(StringArray::from_iter_values((0..ROWS).map(|i| {
+        format!("{}{}", "p".repeat(shared), draw(i, column, 40))
+    })))
+}
+
+/// Integers without NULLs whose leading bytes are the same.
+fn large_ints(column: usize) -> ArrayRef {
+    Arc::new(Int64Array::from_iter_values((0..ROWS).map(|i| {
+        (1 << 40) + i64::try_from(draw(i, column, 40)).unwrap()
+    })))
+}
+
 fn floats(column: usize) -> ArrayRef {
     let values = [f64::NAN, -f64::NAN, 0.0, -0.0, 1.5, f64::INFINITY];
     Arc::new(Float64Array::from_iter(
@@ -202,6 +216,16 @@ fn keeps_what_a_direct_ranking_keeps() {
             vec![desc(2)],
         ),
         (vec![ints(0, 40), strings(1)], vec![0], vec![desc(1)]),
+        // No NULLs and a common start: the keys share leading bytes, inside
+        // the prefix and past it.
+        (vec![prefixed(0, 3), ints(1, 9)], vec![0], vec![desc(1)]),
+        (vec![prefixed(0, 20), ints(1, 9)], vec![0], vec![desc(1)]),
+        (
+            vec![prefixed(0, 50), prefixed(1, 5), ints(2, 9)],
+            vec![0, 1],
+            vec![desc(2)],
+        ),
+        (vec![large_ints(0), large_ints(1)], vec![0], vec![desc(1)]),
     ];
     for (columns, partition_by, order_by) in cases {
         for plan in plans(&partition_by, &order_by) {
@@ -298,7 +322,14 @@ async fn each_spilled_buffer_keeps_its_own_first_rows() {
         ));
         RecordBatch::try_new(Arc::clone(&schema), vec![k, ts]).unwrap()
     };
-    for (drivers, weighted) in [(1, false), (4, false), (1, true), (4, true)] {
+    for (drivers, hashed, weighted) in [
+        (1, true, false),
+        (4, true, false),
+        (1, true, true),
+        (4, true, true),
+        // Not hash-partitioned at all.
+        (1, false, false),
+    ] {
         let executor: Arc<dyn Executor> = TokioExecutor::deterministic(drivers).unwrap();
         let root = TreePool::new(&MemoryConfig::default());
         let query = QueryContext::new(
@@ -319,7 +350,7 @@ async fn each_spilled_buffer_keeps_its_own_first_rows() {
         let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target")
             .join(format!(
-                "sort-unit-limit-{drivers}-{weighted}-{}",
+                "sort-unit-limit-{drivers}-{hashed}-{weighted}-{}",
                 std::process::id()
             ));
         let manager = SpillManager::open(&SpillConfig {
@@ -329,12 +360,13 @@ async fn each_spilled_buffer_keeps_its_own_first_rows() {
         .unwrap();
         let mut keys = plan.partition_keys();
         keys.extend(plan.order_by.iter().copied());
-        let sort = Sort::new(Arc::clone(&schema), &keys, Some(manager.scope().unwrap()))
+        let mut sort = Sort::new(Arc::clone(&schema), &keys, Some(manager.scope().unwrap()))
             .unwrap()
             .with_group_limit(&keys, plan)
-            .unwrap()
-            .with_hash_buckets(&plan.partition_by)
             .unwrap();
+        if hashed {
+            sort = sort.with_hash_buckets(&plan.partition_by).unwrap();
+        }
         let sink_ctx = ctx(0);
         let global = Sink::global_state(&sort, &sink_ctx).unwrap();
         let mut local = Sink::local_state(&sort, &sink_ctx, &global).unwrap();
@@ -365,11 +397,19 @@ async fn each_spilled_buffer_keeps_its_own_first_rows() {
         }
         let all = KEYS * BATCHES;
         let want = if weighted { all } else { 2 * KEYS };
-        let case = format!("{drivers} drivers, weighted {weighted}");
+        let case = format!("{drivers} drivers, hashed {hashed}, weighted {weighted}");
         assert_eq!(rows, usize::try_from(want).unwrap(), "{case}");
         let m = sort.metrics();
         assert_eq!(m.buckets > 1, drivers > 1, "{case}");
-        assert_eq!(m.rows_pruned, u64::try_from(all - want).unwrap(), "{case}");
+        let pruned = u64::try_from(all - want).unwrap();
+        assert_eq!(m.rows_pruned, pruned, "{case}");
+        // The profile shows it with and without hash buckets.
+        let shown: Vec<_> = Sink::extra_metrics(&sort)
+            .into_iter()
+            .map(|(name, _)| name.into_owned())
+            .collect();
+        assert!(shown.iter().any(|n| n == "rows_pruned"), "{case}");
+        assert_eq!(shown.iter().any(|n| n == "buckets"), hashed, "{case}");
         // 11 and 140 share no factor: every key has every `ts` once.
         assert_eq!(newest.len(), usize::try_from(KEYS).unwrap());
         assert!(newest.values().all(|&ts| ts == BATCHES - 1), "{case}");
@@ -433,6 +473,22 @@ async fn a_refused_write_loses_no_rows() {
     assert!(written.is_ok());
     // 40 keys, NULL one of them.
     assert_eq!((rows, rows - dropped), (ROWS, 40));
+    // Cancelled: the dropped rows fill no batch, yet the scan stops.
+    query.cancel();
+    let handle = ConsumerHandle::register(root.child("w", None), "sort", None);
+    let mut merger = Merger::bucket(
+        Arc::clone(&schema),
+        Arc::clone(&encoder),
+        &batches,
+        0,
+        Some(&limit),
+        &handle,
+    )
+    .unwrap();
+    assert!(merger.next_of(ROWS, Some(&query)).is_err());
+    let (read, _) = merger.limited();
+    assert!(read < ROWS, "{read} rows read after the cancel");
+    drop((merger, handle));
     drop((written, query, scope, manager));
     let _ = std::fs::remove_dir_all(dir);
 }
