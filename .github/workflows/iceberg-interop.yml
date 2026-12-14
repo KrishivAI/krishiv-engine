@@ -83,6 +83,9 @@ jobs:
           (cd python && maturin develop)
       - name: Suite against the locked PyIceberg and the previous minor
         working-directory: tests/iceberg-interop
+        env:
+          # The fixture leaves its container for the next step, which prints the server's log and removes it.
+          KRISHIV_INTEROP_KEEP: "1"
         run: |
           py="$RUNNER_TEMP/venv/bin/python"
           uv pip install --python "$py" "pyarrow>=21" "pytest>=9"
@@ -105,3 +108,11 @@ jobs:
           if "$py" -m pytest -q -p no:cacheprovider; then r=pass; else r=FAIL; status=1; fi
           echo "| $v (previous minor) | $r |" >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+      - name: REST fixture log, then remove the containers this run started
+        if: always()
+        run: |
+          for c in $(docker ps -aq --filter name=krishiv-pyi-interop-); do
+            echo "--- $(docker inspect -f '{{.Name}}' "$c") (last 150 lines) ---"
+            docker logs --tail 150 "$c" 2>&1 || true
+            docker rm -f "$c" >/dev/null 2>&1 || true
+          done

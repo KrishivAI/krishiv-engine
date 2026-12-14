@@ -94,8 +94,10 @@ def rest_fixture(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPa
                 ["docker", "logs", "--tail", "120", name], check=False, capture_output=True, text=True
             )
             print(f"--- {name} log (last 120 lines) ---\n{logs.stdout}{logs.stderr}", file=sys.__stderr__)
-        # Only the container this fixture named is ever removed.
-        subprocess.run(["docker", "rm", "-f", name], check=False, capture_output=True)
+        # Only the container this fixture named is ever removed. With KRISHIV_INTEROP_KEEP set the caller (the CI
+        # workflow) reads its log and removes it.
+        if not os.environ.get("KRISHIV_INTEROP_KEEP"):
+            subprocess.run(["docker", "rm", "-f", name], check=False, capture_output=True)
 
 
 @pytest.fixture(scope="session")
