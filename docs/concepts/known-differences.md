@@ -1337,6 +1337,14 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
   with a clear error, so `dropDuplicates(subset)` on a DataFrame with a nested column fails. `select` the nested column out
   before the `dropDuplicates`; the result then has no nested column, unlike Spark, which keeps every column of each
   retained row.
+- **`mode(col)` when several values are equally frequent.** Krishiv picks as Spark does in window frames and in a
+  `GROUP BY` that Spark runs in two phases over one input partition. The pick can differ from Spark's in these cases:
+  - the input has several partitions: Spark's own pick depends on which partition arrives first;
+  - the input has one partition and the profile is Spark 4.3, which then aggregates in one phase if the plan needs no
+    shuffle;
+  - the values are decimals, or binaries on Spark 4.2 and earlier, where Spark's own pick differs from run to run.
+
+  `mode(col, true)` and `mode() WITHIN GROUP (ORDER BY col)` pick by value and have no such case.
 - **Two columns of one name in `createDataFrame` over Spark Connect** (FX1-1) are an `INTERNAL_ERROR`; this blocks
   `describe` and `summary` of a column named `summary`. Rename the column.
 - **`explode(map)` and `inline` over Spark Connect** (QA1-6) returned an empty `Row()` in the acceptance run of

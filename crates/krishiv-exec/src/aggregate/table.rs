@@ -102,7 +102,8 @@ impl AggCore {
             let acc = UdfAcc::new(call, self.spec.udafs.as_ref(), self.spec.ansi)?;
             return Accumulator::udf(a, acc);
         }
-        Ok(Accumulator::new(a, self.spec.ansi)?.moment_rules(self.spec.moments))
+        let acc = Accumulator::new(a, self.spec.ansi)?;
+        Ok(acc.moment_rules(self.spec.moments).in_phases())
     }
 
     /// Row indices of a state batch per spill partition at `level` (level 0

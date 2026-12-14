@@ -773,6 +773,17 @@ impl Accumulator {
         self
     }
 
+    /// The accumulator of an aggregation, not of a window frame: Spark runs
+    /// it in two phases, which decides its pick among the tied values of
+    /// `mode`; the other aggregates ignore it.
+    #[must_use]
+    pub(crate) fn in_phases(mut self) -> Self {
+        if let Kind::Mode(m) = &mut self.kind {
+            m.in_phases();
+        }
+        self
+    }
+
     /// An upper bound of group `g`'s partial-state bytes where a state can be large (the Theta and count-min sketches, whose
     /// `binary` column must stay under 2 GiB); 0 for the other accumulators. See [`state_prefix`].
     pub(crate) fn state_bound(&self, g: u32) -> usize {

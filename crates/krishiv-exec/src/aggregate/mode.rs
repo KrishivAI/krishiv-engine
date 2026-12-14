@@ -15,24 +15,38 @@
 //! still vary with spill timing on those paths.
 //!
 //! # Tie-breaking
-//! Where several values share the greatest count, Spark's `Mode` keeps
-//! the first in its hash map's slot order (`maxBy(_._2)` over an
-//! `OpenHashMap`, [`SparkTable`]), by the key's `hashCode`. The key `hashCode` is the value's for integers (a
-//! `Long` folds its halves), Spark's `Murmur3_x86_32` (seed 42) of the
-//! bytes for strings and the normalized bits for floating point (`-0.0` reads as `0.0`, every NaN as the
-//! canonical one, as `NormalizeFloatingNumbers` normalizes them). Spark
-//! hashes a binary by its object's identity, so its pick among tied binaries
-//! differs from run to run; here it is `Arrays.hashCode`, always the same.
+//! Where several values share the greatest count, Spark's `Mode` keeps the
+//! first in its hash map's slot order (`maxBy(_._2)` over an `OpenHashMap`,
+//! [`SparkTable`]), by the key's `hashCode`: the value's for integers (a
+//! `Long` folds its halves), Spark's `Murmur3_x86_32` (seed 42) of the bytes
+//! for strings, the normalized bits for floating point (`-0.0` reads as
+//! `0.0`, every NaN as the canonical one, as `NormalizeFloatingNumbers`
+//! normalizes them) and `Arrays.hashCode` for binaries, as Spark 4.3 hashes
+//! them (Spark 4.2 hashes a binary by its object's identity, so its pick
+//! differs from run to run). Decimal keys hash by their unscaled value, not
+//! by `Decimal.hashCode`, so a tie of decimals may pick another key than
+//! Spark. Ties of nested values keep the first seen.
 //!
 //! The accumulator counts by the shared grouping-key encoding (so `NaN`
 //! equals `NaN` and `-0.0` equals `0.0`, as for grouping keys) and, for an
 //! arbitrary tie-break, replays Spark's table over all the group's keys in
-//! first-seen order, which a running frame does as its rows come
-//! ([`Leader`]). Decimal keys hash by their unscaled value, not by
-//! `Decimal.hashCode`, so a tie of decimals may pick another key than Spark.
-//! Ties of nested values keep the first seen. The ordered forms (`ModeMin`,
-//! `ModeMax`) pick the smallest or largest among the most frequent by
-//! Spark's value ordering instead, and never touch the hash order.
+//! first-seen order:
+//! - once for a window, where Spark fills one table (a running frame does it
+//!   as its rows come, [`Leader`]);
+//! - [`PHASES`] times for an aggregation ([`ModeAcc::in_phases`]). Spark's
+//!   partial phase writes its table out in slot order, the final phase reads
+//!   that into a second table and merges the second into a third, and keys
+//!   that collide or cross a doubling change places each time.
+//!
+//! Two picks of an aggregation can still differ from Spark's. Over several
+//! input partitions Spark's depends on which arrives first. Over a single
+//! one Spark 4.3 drops the partial phase where the plan needs no exchange
+//! (`CombineAdjacentAggregation`) and picks as a window does; the plan here
+//! does not know Spark's partitions.
+//!
+//! The ordered forms (`ModeMin`, `ModeMax`) pick the smallest or largest
+//! among the most frequent by Spark's value ordering instead, and never
+//! touch the hash order.
 //!
 //! # Memory
 //! First-seen samples share their input buffers; [`kept_bytes`] (as the
@@ -64,6 +78,10 @@ use super::{AggregateFunction, unsupported};
 use crate::error::{Result, internal};
 use crate::hash::{HashSeed, KeyEncoder, KeyTable, grown};
 use table::SparkTable;
+
+/// The tables an aggregation's keys pass through in Spark: the partial
+/// phase's, the one its state is read into, and the one that is merged into.
+const PHASES: u32 = 3;
 
 /// How ties break.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +125,14 @@ fn double_hash(bits: u64) -> i32 {
 /// 42), as `hash()` has it.
 fn string_hash(bytes: &[u8]) -> i32 {
     krishiv_kernels::hash::murmur3_bytes(bytes, 42)
+}
+
+/// Java's `Arrays.hashCode` of a `byte[]`, whose bytes are signed: the hash
+/// of Spark 4.3's `BinaryKey`.
+fn binary_hash(bytes: &[u8]) -> i32 {
+    bytes.iter().fold(1_i32, |h, &x| {
+        h.wrapping_mul(31).wrapping_add(i32::from(x.cast_signed()))
+    })
 }
 
 /// The place of a kept sample: its batch and its row there.
@@ -158,6 +184,8 @@ struct Leader {
 #[derive(Debug)]
 pub(super) struct ModeAcc {
     tiebreak: Tiebreak,
+    /// The tables Spark's keys pass through before the pick.
+    tables: u32,
     arg_type: DataType,
     /// The encoding of a (group, value) pair.
     encoder: KeyEncoder,
@@ -189,6 +217,7 @@ impl ModeAcc {
     pub(super) fn new(arg: DataType, function: &AggregateFunction) -> Result<Self> {
         Ok(Self {
             tiebreak: Tiebreak::of(function)?,
+            tables: 1,
             encoder: KeyEncoder::new(&[DataType::UInt32, arg.clone()])?,
             arg_type: arg,
             seed: HashSeed::new(Some(0)),
@@ -199,6 +228,11 @@ impl ModeAcc {
             winners: HashMap::new(),
             leader: None,
         })
+    }
+
+    /// The state is an aggregation's, not a window's: see the module docs.
+    pub(super) fn in_phases(&mut self) {
+        self.tables = PHASES;
     }
 
     /// Every per-group vector as (length, capacity, element size).
@@ -524,21 +558,61 @@ impl ModeAcc {
                 tied = true;
             }
         })?;
-        if tied {
-            return Ok(Some(self.leader(g)?.win.1));
+        if !tied {
+            return Ok(win);
         }
-        Ok(win)
+        if self.tables > 1 && self.hashed() {
+            return self.replayed(g, top).map(Some);
+        }
+        Ok(Some(self.leader(g)?.win.1))
+    }
+
+    /// Whether ties take Spark's slot order.
+    fn hashed(&self) -> bool {
+        self.tiebreak == Tiebreak::Arbitrary && has_hash(&self.arg_type)
+    }
+
+    /// The first pair of group `g` with the greatest count `top`, in the slot
+    /// order of the last of Spark's `tables`, each filled in the slot order
+    /// of the one before. One table is held at a time.
+    fn replayed(&self, g: u32, top: u64) -> Result<Sample> {
+        let mut keys: Vec<(u32, i32)> = Vec::new();
+        let mut done = Ok(());
+        self.each_pair(g, |pair, (batch, row)| {
+            if done.is_ok() {
+                done = self.hash(pair, (batch, row)).map(|key| keys.push(key));
+            }
+        })?;
+        done?;
+        for _ in 0..self.tables {
+            let mut table = SparkTable::new();
+            for &(key, hash) in &keys {
+                table.insert(key, hash);
+            }
+            keys.clear();
+            keys.extend(table.keys());
+        }
+        let mut keys = keys.into_iter().map(|(key, _)| key as usize);
+        let pair = keys.find(|&pair| self.count(pair) == top);
+        self.sample(pair.ok_or_else(out_of_range)?)
+    }
+
+    /// The key of `pair` in Spark's table and its `hashCode`.
+    fn hash(&self, pair: usize, sample: Sample) -> Result<(u32, i32)> {
+        let key = u32::try_from(pair).map_err(|_| out_of_range())?;
+        let values = self.rows.values(sample.0)?;
+        let hash = spark_hash(values, sample.1 as usize, &self.arg_type)?;
+        Ok((key, hash))
     }
 
     /// The leader of group `g`, from all its pairs.
     fn leader(&self, g: u32) -> Result<Leader> {
-        let slots = self.tiebreak == Tiebreak::Arbitrary && has_hash(&self.arg_type);
         let mut leader = Leader {
             group: g,
             top: 0,
             win: (0, (0, 0)),
             at: 0,
-            table: slots.then(SparkTable::new),
+            table: self.hashed().then(SparkTable::new),
         };
         let mut done = Ok(());
         self.each_pair(g, |pair, sample| {
@@ -557,9 +631,7 @@ impl ModeAcc {
             return Ok(());
         }
         if let Some(table) = &mut leader.table {
-            let key = u32::try_from(pair).map_err(|_| out_of_range())?;
-            let values = self.rows.values(sample.0)?;
-            let hash = spark_hash(values, sample.1 as usize, &self.arg_type)?;
+            let (key, hash) = self.hash(pair, sample)?;
             let at = if new {
                 table.insert(key, hash)
             } else {
@@ -725,18 +797,8 @@ fn spark_hash(col: &ArrayRef, row: usize, t: &DataType) -> Result<i32> {
         }
         DataType::Utf8 => string_hash(col.as_string::<i32>().value(row).as_bytes()),
         DataType::Utf8View => string_hash(col.as_string_view().value(row).as_bytes()),
-        DataType::Binary => {
-            let b = col.as_binary::<i32>().value(row);
-            b.iter().fold(1_i32, |h, &x| {
-                31_i32.wrapping_mul(h).wrapping_add(i32::from(x))
-            })
-        }
-        DataType::BinaryView => {
-            let b = col.as_binary_view().value(row);
-            b.iter().fold(1_i32, |h, &x| {
-                31_i32.wrapping_mul(h).wrapping_add(i32::from(x))
-            })
-        }
+        DataType::Binary => binary_hash(col.as_binary::<i32>().value(row)),
+        DataType::BinaryView => binary_hash(col.as_binary_view().value(row)),
         _ => 0,
     })
 }
@@ -821,15 +883,19 @@ mod tests {
         ))
     }
 
-    /// Distinct values, so every one ties, in a running frame and in a group
-    /// of their own: Spark 4.2.0's picks of `mode(v) OVER (ORDER BY i ROWS
-    /// BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)`, as the rows where the
-    /// pick changes and the row of the new pick. They cover collisions, tables
+    /// Distinct values, so every one ties. First Spark 4.2.0's picks of
+    /// `mode(v) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT
+    /// ROW)`, as the rows where the pick changes and the row of the new pick.
+    /// Then those of a `GROUP BY` in two phases over one partition of the
+    /// first rows, as how many rows and the row of the pick, the same on
+    /// 4.2.0 and 4.3.0. The binaries are 4.3.0's alone (4.2.0 has no fixed
+    /// pick), with bytes over 0x7F. They cover collisions, tables
     /// that doubled up to five times, whether the key that fills a table moves
     /// with the others (the first case) and the tail bytes of a string.
     #[test]
     fn ties_pick_spark_s_value_in_every_frame() {
-        type Case = (i64, fn(i64) -> ArrayRef, &'static [(u32, u32)]);
+        type Picks = &'static [(u32, u32)];
+        type Case = (i64, fn(i64) -> ArrayRef, Picks, Picks);
         let cases: &[Case] = &[
             (
                 120,
@@ -843,6 +909,18 @@ mod tests {
                     (89, 24),
                     (91, 91),
                     (108, 108),
+                ],
+                &[
+                    (1, 0),
+                    (2, 1),
+                    (44, 21),
+                    (45, 8),
+                    (46, 8),
+                    (60, 8),
+                    (89, 66),
+                    (90, 24),
+                    (91, 24),
+                    (120, 108),
                 ],
             ),
             (
@@ -863,11 +941,37 @@ mod tests {
                     (572, 572),
                     (716, 397),
                 ],
+                &[
+                    (1, 0),
+                    (2, 1),
+                    (44, 15),
+                    (45, 15),
+                    (46, 15),
+                    (60, 15),
+                    (89, 15),
+                    (90, 35),
+                    (91, 35),
+                    (200, 199),
+                    (800, 397),
+                ],
             ),
             (
                 400,
                 |n| longs(n, |i| i * 791_900_000_000_007 - 1_000_000_000_000_000),
                 &[(0, 0), (1, 1), (4, 4), (18, 18), (44, 40), (358, 152)],
+                &[
+                    (1, 0),
+                    (2, 1),
+                    (44, 40),
+                    (45, 40),
+                    (46, 40),
+                    (60, 40),
+                    (89, 40),
+                    (90, 40),
+                    (91, 40),
+                    (200, 40),
+                    (400, 152),
+                ],
             ),
             (
                 800,
@@ -883,6 +987,19 @@ mod tests {
                     (179, 2),
                     (358, 112),
                     (716, 257),
+                ],
+                &[
+                    (1, 0),
+                    (2, 0),
+                    (44, 16),
+                    (45, 2),
+                    (46, 2),
+                    (60, 15),
+                    (89, 77),
+                    (90, 16),
+                    (91, 37),
+                    (200, 2),
+                    (800, 257),
                 ],
             ),
             (
@@ -901,6 +1018,19 @@ mod tests {
                     (403, 403),
                     (716, 177),
                 ],
+                &[
+                    (1, 0),
+                    (2, 0),
+                    (44, 17),
+                    (45, 17),
+                    (46, 17),
+                    (60, 17),
+                    (89, 65),
+                    (90, 22),
+                    (91, 22),
+                    (200, 22),
+                    (800, 177),
+                ],
             ),
             (
                 400,
@@ -916,6 +1046,19 @@ mod tests {
                     (44, 2),
                     (89, 51),
                     (358, 143),
+                ],
+                &[
+                    (1, 0),
+                    (2, 0),
+                    (44, 34),
+                    (45, 2),
+                    (46, 2),
+                    (60, 51),
+                    (89, 51),
+                    (90, 51),
+                    (91, 51),
+                    (200, 51),
+                    (400, 143),
                 ],
             ),
             (
@@ -934,6 +1077,19 @@ mod tests {
                     (347, 347),
                     (358, 257),
                 ],
+                &[
+                    (1, 0),
+                    (2, 1),
+                    (44, 38),
+                    (45, 38),
+                    (46, 38),
+                    (60, 38),
+                    (89, 38),
+                    (90, 25),
+                    (91, 25),
+                    (200, 197),
+                    (400, 257),
+                ],
             ),
             (
                 400,
@@ -951,6 +1107,19 @@ mod tests {
                     (251, 251),
                     (358, 202),
                     (376, 376),
+                ],
+                &[
+                    (1, 0),
+                    (2, 1),
+                    (44, 26),
+                    (45, 26),
+                    (46, 26),
+                    (60, 26),
+                    (89, 26),
+                    (90, 74),
+                    (91, 74),
+                    (200, 74),
+                    (400, 376),
                 ],
             ),
             (
@@ -971,9 +1140,58 @@ mod tests {
                     (48, 48),
                     (179, 102),
                 ],
+                &[
+                    (1, 0),
+                    (2, 1),
+                    (44, 21),
+                    (45, 21),
+                    (46, 21),
+                    (60, 48),
+                    (89, 48),
+                    (90, 48),
+                    (91, 48),
+                    (200, 102),
+                    (256, 102),
+                ],
+            ),
+            (
+                400,
+                |n| {
+                    let v = |i: i64| u16::try_from(32_768 + i * 7_919 % 32_768).unwrap();
+                    Arc::new(arrow_array::BinaryViewArray::from_iter_values(
+                        (0..n).map(|i| v(i).to_be_bytes()),
+                    ))
+                },
+                &[
+                    (0, 0),
+                    (1, 1),
+                    (5, 5),
+                    (6, 6),
+                    (41, 41),
+                    (44, 6),
+                    (52, 52),
+                    (89, 19),
+                    (179, 6),
+                    (189, 189),
+                    (349, 349),
+                    (358, 287),
+                ],
+                &[
+                    (1, 0),
+                    (2, 1),
+                    (44, 30),
+                    (45, 6),
+                    (46, 6),
+                    (60, 26),
+                    (89, 26),
+                    (90, 19),
+                    (91, 19),
+                    (200, 52),
+                    (400, 287),
+                ],
             ),
         ];
-        for (case, &(n, values, changes)) in cases.iter().enumerate() {
+        for (case, &(n, values, changes, grouped)) in cases.iter().enumerate() {
             let col = values(n);
             let n = u32::try_from(n).unwrap();
             let mut want = Vec::new();
@@ -998,22 +1216,20 @@ mod tests {
             }
             let every: Vec<u32> = (1..=n).collect();
             assert_eq!(&a.evaluate(&every).unwrap(), &want, "case {case}, {t}");
-            // The whole group at once, and its prefixes.
-            for len in [1, 2, 44, 45, 46, 89, 90, 91, n]
-                .into_iter()
-                .filter(|&l| l <= n)
-            {
+            // A group of the first rows: a window's frame, then an aggregation.
+            for &(len, pick) in grouped {
                 let mut a = ModeAcc::new(t.clone(), &AggregateFunction::Mode).unwrap();
                 a.resize(1);
                 let groups = vec![0; len as usize];
                 a.fold(&groups, &col.slice(0, len as usize), &|_| true, None)
                     .unwrap();
                 let got = a.evaluate(&[0]).unwrap();
-                assert_eq!(
-                    &got,
-                    &want.slice(len as usize - 1, 1),
-                    "case {case}, {t}, {len}"
-                );
+                let frame = want.slice(len as usize - 1, 1);
+                assert_eq!(&got, &frame, "case {case}, {t}, {len}");
+                a.in_phases();
+                let got = a.evaluate(&[0]).unwrap();
+                let pick = col.slice(pick as usize, 1);
+                assert_eq!(&got, &pick, "case {case}, {t}, {len} grouped");
             }
         }
     }

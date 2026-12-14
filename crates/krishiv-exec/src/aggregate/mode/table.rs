@@ -107,6 +107,11 @@ impl SparkTable {
         at
     }
 
+    /// The keys with their hashes, in slot order.
+    pub(super) fn keys(&self) -> impl Iterator<Item = (u32, i32)> + '_ {
+        self.slots.iter().flatten().copied()
+    }
+
     /// The first slot, with its key, whose key `is` the one looked for.
     pub(super) fn first(&self, is: impl Fn(u32) -> bool) -> Option<(usize, u32)> {
         let keys = self.slots.iter().enumerate();
