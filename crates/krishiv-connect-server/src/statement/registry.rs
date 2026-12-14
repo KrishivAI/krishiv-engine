@@ -12,7 +12,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
-use krishiv_common::error::{KrishivError, KrishivStatementTooMany};
+use krishiv_common::error::{KrishivError, KrishivServerDraining, KrishivStatementTooMany};
 use krishiv_session::Session;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -158,7 +158,12 @@ impl Record {
             _ => Value::Null,
         };
         let expires_at = match s.state {
-            State::Succeeded => s.finished_at.map(|f| rfc3339(f + ttl)),
+            // The sweep forgets (and so closes) a statement [`FORGET_AFTER`] after its finish
+            // whatever the TTL, so that bounds the expiry and a `Duration::MAX` TTL cannot overflow.
+            State::Succeeded => s
+                .finished_at
+                .and_then(|f| f.checked_add(ttl.min(FORGET_AFTER)))
+                .map(rfc3339),
             _ => None,
         };
         let result = match (s.state, rows) {
@@ -209,6 +214,8 @@ struct Inner {
     active: HashMap<SessionOwner, usize>,
     /// Each caller's finished statements, oldest first.
     finished: HashMap<SessionOwner, VecDeque<String>>,
+    /// Set at shutdown ([`Registry::close`]): nothing more is admitted.
+    closed: bool,
 }
 
 /// Every statement of the process.
@@ -248,6 +255,11 @@ impl Registry {
         let id = new_id()?;
         let key = owner.cap_key();
         let mut inner = lock(&self.inner);
+        // Under the map's lock: a statement is either admitted before the shutdown closed the
+        // registry (and so cancelled and waited for by it) or refused.
+        if inner.closed {
+            return Err(KrishivServerDraining {}.into());
+        }
         let active = inner.active.get(&key).copied().unwrap_or(0);
         if active >= self.max_active {
             return Err(KrishivStatementTooMany {
@@ -355,6 +367,12 @@ impl Registry {
             true,
             forgotten.iter().filter_map(|r| r.close_result()).collect(),
         )
+    }
+
+    /// Admits nothing more (`KRISHIV_SERVER_DRAINING`), at shutdown: every statement admitted
+    /// before is in [`Self::unfinished`] or finished.
+    pub(crate) fn close(&self) {
+        lock(&self.inner).closed = true;
     }
 
     /// `owner`'s statement `id`; `None` for an unknown id or another caller's (one answer).
@@ -537,6 +555,16 @@ mod tests {
         assert_eq!(r.sweep(Instant::now(), ttl), [(a.id.clone(), 42)]);
         assert_eq!(a.snapshot().state, State::Closed);
         assert!(r.get(&a.id, &owner("alice")).is_none());
+        // Its `expires_at` says when that is, and a TTL past what a time holds does not overflow.
+        let finished = a.snapshot().finished_at.unwrap();
+        for ttl in [FORGET_AFTER * 2, Duration::MAX] {
+            let mut s = a.snapshot();
+            s.state = State::Succeeded;
+            assert_eq!(
+                a.to_json(&s, ttl, None)["expires_at"],
+                rfc3339(finished + FORGET_AFTER)
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]

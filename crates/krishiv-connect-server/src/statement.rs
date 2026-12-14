@@ -174,17 +174,16 @@ impl StatementApi {
     }
 
     /// One pass of the age sweep: results past `krishiv.statement.resultTtl` are removed and their
-    /// statements read `closed`; statements finished a day ago are forgotten.
+    /// statements read `closed`; statements finished a day ago are forgotten; removals that
+    /// failed before are tried again.
     pub async fn sweep(&self) {
         let expired = self
             .inner
             .registry
             .sweep(tokio::time::Instant::now(), self.inner.config.result_ttl);
-        if expired.is_empty() {
-            return;
-        }
         let store = Arc::clone(&self.inner.store);
         let _ = tokio::task::spawn_blocking(move || {
+            store.retry_removals();
             for (id, bytes) in expired {
                 store.remove(&id, bytes);
             }
@@ -218,6 +217,8 @@ impl StatementApi {
     /// state; a statement still running after it can no longer create or commit a result (the
     /// store is closed) and ends `failed`, so nothing it writes outlives the shutdown.
     pub async fn shutdown(&self, grace: Duration) {
+        // First, so a submit whose body was still arriving is refused, never left running.
+        self.inner.registry.close();
         self.cancel_all();
         let deadline = tokio::time::Instant::now() + grace;
         for r in self.inner.registry.unfinished() {

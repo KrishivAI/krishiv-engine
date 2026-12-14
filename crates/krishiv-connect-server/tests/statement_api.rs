@@ -62,11 +62,14 @@ struct Api {
 }
 
 impl Api {
-    /// The statement directories left in the result store.
+    /// The statement directories left in the result store (the root is never removed, so a
+    /// root or an entry that cannot be read fails the test rather than counting as none).
     fn stored_dirs(&self) -> usize {
         std::fs::read_dir(self.dir.path().join("results"))
-            .map(|d| d.flatten().filter(|e| e.path().is_dir()).count())
-            .unwrap_or(0)
+            .expect("the result store's root")
+            .map(|e| e.expect("a result store entry"))
+            .filter(|e| e.file_type().expect("an entry's type").is_dir())
+            .count()
     }
 }
 
@@ -240,8 +243,9 @@ fn longs(batches: &[RecordBatch]) -> Vec<i64> {
                 .as_any()
                 .downcast_ref::<Int64Array>()
                 .expect("bigint")
-                .values()
-                .to_vec()
+                .iter()
+                .map(|v| v.expect("no null id"))
+                .collect::<Vec<_>>()
         })
         .collect()
 }
@@ -464,6 +468,30 @@ async fn bad_requests_are_refused_before_anything_runs() {
     .await;
     assert_eq!(a.status, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(error_class(&a), "KRISHIV_STATEMENT_TOO_LARGE");
+    // The raw body limit on its own: short SQL, then more JSON whitespace than any statement
+    // needs (7 MiB, past the 6 MiB + 64 KiB a body may take), sent in frames.
+    let mut frames = vec![bytes::Bytes::from_static(br#"{"statement": "SELECT 1""#)];
+    frames.extend(std::iter::repeat_n(
+        bytes::Bytes::from(vec![b' '; 1024 * 1024]),
+        7,
+    ));
+    frames.push(bytes::Bytes::from_static(b"}"));
+    let body = Body::from_stream(futures::stream::iter(
+        frames.into_iter().map(Ok::<_, std::io::Error>),
+    ));
+    let response = api
+        .router
+        .clone()
+        .oneshot(request("POST", BASE, Some(OPERATOR), None, &[], body))
+        .await
+        .expect("answer");
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    let body: Value = serde_json::from_slice(&bytes).expect("a JSON body");
+    assert_eq!(body["error"]["error_class"], "KRISHIV_STATEMENT_TOO_LARGE");
+
     let a = call(
         &api,
         "GET",
@@ -885,6 +913,16 @@ async fn settings_and_schema_apply_to_the_statement() {
     .json();
     assert_eq!(s["state"], "failed");
     assert_eq!(s["error"]["error_class"], "SCHEMA_NOT_FOUND");
+    // A schema alone names a namespace of the current catalog, never a catalog of that name.
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT 1", "schema": "spark_catalog"}),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "failed", "{s}");
+    assert_eq!(s["error"]["error_class"], "SCHEMA_NOT_FOUND", "{s}");
 }
 
 /// A streamed answer read frame by frame: the frames read and whether the body ended in an error.
@@ -1086,6 +1124,15 @@ async fn unknown_paths_and_methods_answer_the_envelope() {
         assert_eq!(a.status, StatusCode::METHOD_NOT_ALLOWED, "{method} {path}");
         assert_eq!(error_class(&a), "KRISHIV_STATEMENT_INVALID_REQUEST");
     }
+    // Without credentials neither answer is given: the authentication refusal is.
+    for (method, path) in [
+        ("GET", "/api/sql/v1/nothing".to_owned()),
+        ("GET", BASE.to_owned()),
+    ] {
+        let a = call(&api, method, &path, None, None, None).await;
+        assert_eq!(a.status, StatusCode::UNAUTHORIZED, "{method} {path}");
+        assert_eq!(error_class(&a), "KRISHIV_STATEMENT_UNAUTHENTICATED");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1121,7 +1168,7 @@ async fn tags_reach_system_queries() {
         &api,
         OPERATOR,
         json!({
-            "statement": "SELECT tags FROM system.queries",
+            "statement": "SELECT tags FROM system.queries WHERE query_text = 'SELECT 1'",
             "format": "json",
             "wait_timeout": 30,
         }),
@@ -1129,7 +1176,9 @@ async fn tags_reach_system_queries() {
     .await
     .json();
     assert_eq!(q["state"], "succeeded", "{q}");
-    assert!(q["result"].to_string().contains("dash-7"), "{q}");
+    // One row, whose map holds the tag as given and alone: a map is its `[key, value]` pairs, and
+    // a tag without a value has an empty one.
+    assert_eq!(q["result"]["rows"], json!([[[["dash-7", ""]]]]), "{q}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1328,6 +1377,11 @@ async fn shutdown_removes_every_kept_result() {
     )
     .await;
     assert_eq!(r.status, StatusCode::GONE);
+    // Nothing is admitted after the shutdown began, whatever the draining flag says.
+    let late = submit(&api, OPERATOR, json!({"statement": "SELECT 1"})).await;
+    assert_eq!(late.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(error_class(&late), "KRISHIV_SERVER_DRAINING");
+    assert_eq!(api.stored_dirs(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

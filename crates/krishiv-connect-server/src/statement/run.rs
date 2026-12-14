@@ -155,12 +155,13 @@ async fn start(
     for (k, v) in &request.settings {
         conf.set(k, v)?;
     }
-    // Spark's `USE`: `USE cat.ns` sets both, `USE cat` a catalog (when one has that name), `USE ns`
-    // a namespace of the current catalog.
+    // Spark's `USE`: `USE cat.ns` sets both, `USE cat` a catalog (when one has that name); a schema
+    // alone is `USE NAMESPACE ns`, a namespace of the current catalog even when a catalog has its
+    // name (an unkeyworded `USE ns` would pick that catalog).
     let target = match (&request.catalog, &request.schema) {
         (Some(c), Some(n)) => Some(format!("{}.{}", quote(c), quote(n))),
         (Some(c), None) => Some(quote(c)),
-        (None, Some(n)) => Some(quote(n)),
+        (None, Some(n)) => Some(format!("NAMESPACE {}", quote(n))),
         (None, None) => None,
     };
     if let Some(target) = target {
@@ -453,8 +454,10 @@ pub(super) fn run_stream(
                 return;
             }
         };
-        let _ = began_tx.send(StreamStart::Body);
-        let outcome = stream_out(&record, started, &tx, idle_timeout).await;
+        // `Body` only once the schema message is in the channel: a statement that ends before it
+        // (cancelled, failed) is answered with its statement object, not an empty Arrow body.
+        let mut began = Some(began_tx);
+        let outcome = stream_out(&record, started, &tx, idle_timeout, &mut began).await;
         match outcome {
             Ok(()) => {
                 complete.store(true, Ordering::Release);
@@ -465,6 +468,9 @@ pub(super) fn run_stream(
                 let (state, error) = failure(&record, &e);
                 finisher.finish(state, error, None, 0);
             }
+        }
+        if let Some(began) = began {
+            let _ = began.send(StreamStart::Ended);
         }
         drop(tx);
     });
@@ -497,6 +503,7 @@ async fn stream_out(
     started: Started,
     tx: &BodySender,
     idle_timeout: Duration,
+    began: &mut Option<oneshot::Sender<StreamStart>>,
 ) -> Result<(), KrishivError> {
     let Started {
         session,
@@ -511,6 +518,9 @@ async fn stream_out(
         StreamWriter::try_new(Vec::new(), &shaped).map_err(|e| internal("stream schema", &e))?;
     let bytes = std::mem::take(w.get_mut());
     send(record, tx, bytes, idle_timeout).await?;
+    if let Some(began) = began.take() {
+        let _ = began.send(StreamStart::Body);
+    }
     while let Some(batch) = guarded(record, Some(tx), async { Ok(stream.next().await) }).await? {
         let batch = spark_batch(&batch?, time_zone.as_ref())?;
         w.write(&batch).map_err(|e| internal("stream batch", &e))?;
