@@ -209,6 +209,10 @@ impl Session {
     /// The rows of `df` written to a new Delta table at `source` (replacing the table there when
     /// `replacing` is set): the scan of the hidden provider that writes it and the frame whose
     /// plan carries the rows.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the create or replace target hands over its parts"
+    )]
     async fn write_new_delta(
         &self,
         df: &DataFrame,

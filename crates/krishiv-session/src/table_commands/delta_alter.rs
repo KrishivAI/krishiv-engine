@@ -260,7 +260,7 @@ impl Session {
             let position = match position {
                 None => None,
                 Some(ChangeColumnAction::First) => Some(Position::First),
-                Some(ChangeColumnAction::After(after)) => Some(Position::After(ident_of(&after)?)),
+                Some(ChangeColumnAction::After(after)) => Some(Position::After(ident_of(after)?)),
                 Some(_) => return Err(refused("ALTER TABLE ... ADD COLUMNS")),
             };
             added.push((path, column, position));
