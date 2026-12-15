@@ -524,7 +524,7 @@ pub fn live_files(metadata: &serde_json::Value) -> Result<Vec<LiveFile>, Krishiv
             let batches = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(
                 bytes::Bytes::from(read(&location)?),
             )
-            .and_then(|b| b.build())
+            .and_then(parquet::arrow::arrow_reader::ArrowReaderBuilder::build)
             .map_err(|e| internal(format!("{location}: {e}")))?;
             let mut rows = Vec::new();
             for batch in batches {
