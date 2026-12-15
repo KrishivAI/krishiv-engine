@@ -385,3 +385,98 @@ fn dbt_spark_persist_docs_and_on_schema_change_statements() {
     .unwrap();
     assert_eq!(comment_of_table().as_deref(), Some("second run"));
 }
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// A column-mapped table (an oracle table: names `id`, `a2`, `s`, `p`, `b`) takes a comment and
+/// `DROP NOT NULL` with its mapping metadata kept, and refuses `ADD COLUMNS` by name: the new
+/// column would need a physical name and an id.
+#[test]
+fn a_column_mapped_table_takes_comments_but_not_new_columns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/delta-4.4.1/column-mapping-name"),
+        &dir,
+    );
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!("CREATE TABLE cm USING delta LOCATION '{}'", dir.display()),
+    )
+    .unwrap();
+    run(
+        &s,
+        "ALTER TABLE cm ALTER COLUMN a2 COMMENT 'renamed column'",
+    )
+    .unwrap();
+    run(&s, "ALTER TABLE cm ALTER COLUMN id DROP NOT NULL").unwrap();
+    run(&s, "COMMENT ON TABLE cm IS 'mapped'").unwrap();
+    let commits = log(&dir);
+    let last = &commits.last().unwrap().1;
+    let meta = action(last, "metaData").unwrap();
+    assert_eq!(meta["description"], "mapped");
+    let schema: Value = serde_json::from_str(meta["schemaString"].as_str().unwrap()).unwrap();
+    let a2 = schema["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "a2")
+        .unwrap();
+    assert_eq!(a2["metadata"]["comment"], "renamed column");
+    assert!(a2["metadata"]["delta.columnMapping.physicalName"].is_string());
+    assert!(a2["metadata"]["delta.columnMapping.id"].is_number());
+    assert_eq!(meta["configuration"]["delta.columnMapping.mode"], "name");
+    // The table still reads through its mapping.
+    let read = rows(&run(&s, "select cast(id as string), a2 from cm where id = 1").unwrap());
+    assert_eq!(read, [vec![Some("1".to_owned()), Some("a1".to_owned())]]);
+    let e = run(&s, "ALTER TABLE cm ADD COLUMNS (extra INT)").unwrap_err();
+    assert_eq!(
+        e.error_class().name(),
+        "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+        "{e}"
+    );
+    assert!(param(&e, "operation").contains("column mapping"), "{e}");
+}
+
+/// A nested column name is a Delta table's: any other table refuses it by name.
+#[test]
+fn a_nested_column_name_is_refused_on_a_table_that_is_not_delta() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!(
+            "CREATE TABLE pq (id INT, s STRUCT<x: INT>) USING parquet LOCATION '{}'",
+            tmp.path().join("pq").display()
+        ),
+    )
+    .unwrap();
+    for sql in [
+        "ALTER TABLE pq ADD COLUMNS (s.z INT)",
+        "ALTER TABLE pq ALTER COLUMN s.x COMMENT 'nested'",
+    ] {
+        let e = run(&s, sql).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_UNSUPPORTED_FEATURE",
+            "{sql}: {e}"
+        );
+        assert!(
+            param(&e, "feature").contains("nested column name"),
+            "{sql}: {e}"
+        );
+    }
+}

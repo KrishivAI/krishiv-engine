@@ -225,6 +225,8 @@ impl Session {
         if !self.state.catalog.store.replace_table(table, changed) {
             return Err(concurrent_change(name));
         }
+        // A cached frame over the table reads the old schema.
+        self.refresh_files();
         self.empty_frame().await
     }
 
