@@ -271,8 +271,8 @@ impl Session {
         }))
     }
 
-    /// The table a `CREATE OR REPLACE TABLE` or `REPLACE TABLE` replaces, as delta-spark 4.4.1 decides
-    /// (`~/krishiv-data/tmp/opus-2/rtas/spark-findings.md`): only a `USING delta` statement replaces, and
+    /// The table a `CREATE OR REPLACE TABLE` or `REPLACE TABLE` replaces, as delta-spark 4.4.1 decides:
+    /// only a `USING delta` statement replaces, and
     /// only a Delta table; `None` when there is no table and the statement creates one (`OR REPLACE`).
     ///
     /// # Errors
@@ -970,8 +970,8 @@ impl Session {
         let name = self.table_name(&t.table, &env)?;
         let table = self.table_for_write(&name, "TRUNCATE TABLE", &env)?;
         if !table.managed {
-            return Err(KrishivUnsupportedFeature {
-                feature: "TRUNCATE TABLE on an external table".to_owned(),
+            return Err(krishiv_common::error::CannotTruncateExternalTable {
+                table_name: name.quoted(),
             }
             .into());
         }

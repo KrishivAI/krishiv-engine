@@ -58,9 +58,8 @@ use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogCaller, DeclaredTable, IdentityKey, LoadedDeclared, ScanInputs,
 };
 
-use super::vended::{Refetch, VendedAnswer, VendedCache, VendedPaths, VendedTable, cache_scope};
+use super::vended::{Instance, Refetch, VendedAnswer, VendedCache, VendedOp, VendedRead};
 use super::{quoted, rest_caller};
-use crate::iceberg_rest::vended::VendedPrefix;
 use crate::iceberg_rest::{LoadedTable, RestCaller, RestClient, RestError, RestLimits, Snapshots};
 use crate::location::{LocationPolicy, LocationRule, RemoteLocationPolicy, refused};
 
@@ -83,6 +82,11 @@ const METADATA_TABLES: [&str; 16] = [
     "all_entries",
     "position_deletes",
 ];
+
+/// Whether `name` is an Iceberg metadata table name, in any letter case.
+pub(super) fn is_metadata_table(name: &str) -> bool {
+    METADATA_TABLES.iter().any(|m| m.eq_ignore_ascii_case(name))
+}
 
 /// How long a `loadTable` answer is kept (design P3-T067 §3.5, LH §2.3 `ttl(30s)`).
 pub(crate) const METADATA_TTL: Duration = Duration::from_secs(30);
@@ -139,21 +143,6 @@ pub(crate) struct RestCatalog {
     _owner: Arc<Instance>,
 }
 
-/// A catalog's part of every vended key, shared by all its clones: retired from the vended cache
-/// when the last clone goes (a `CALL` clones the catalog; its clone's drop must not retire the
-/// live catalog's entries).
-#[derive(Debug)]
-struct Instance {
-    id: u64,
-    vended: Arc<VendedCache>,
-}
-
-impl Drop for Instance {
-    fn drop(&mut self) {
-        self.vended.drop_instance(self.id);
-    }
-}
-
 impl RestCatalog {
     /// `per_user`: the catalog answers per user (`delegated`, or `option.actAsUser`), so a
     /// `loadTable` answer is cached per identity key, never shared between users.
@@ -165,11 +154,7 @@ impl RestCatalog {
         writes: bool,
         vended: Arc<VendedCache>,
     ) -> Self {
-        let instance = {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        };
-        vended.register_instance(instance);
+        let owner = Instance::register(&vended);
         Self {
             name: decl.name.clone(),
             client,
@@ -179,12 +164,9 @@ impl RestCatalog {
             ttl,
             epoch: Arc::new(AtomicU64::new(0)),
             cache: Arc::new(Mutex::new(HashMap::new())),
-            _owner: Arc::new(Instance {
-                id: instance,
-                vended: Arc::clone(&vended),
-            }),
+            instance: owner.id,
+            _owner: owner,
             vended,
-            instance,
         }
     }
 
@@ -216,9 +198,7 @@ impl RestCatalog {
             return Ok(());
         };
         if parent.is_empty()
-            || !METADATA_TABLES
-                .iter()
-                .any(|m| m.eq_ignore_ascii_case(&id.name))
+            || !is_metadata_table(&id.name)
             || self.loaded(caller, parent, table).await?.is_none()
         {
             return Ok(());
@@ -454,11 +434,11 @@ impl CallerCatalog for RestCatalog {
                 cache: Arc::clone(&self.vended),
                 key: {
                     let (identity, namespace, name) = self.key(caller, &id.namespace, &id.name);
-                    (self.instance, identity, namespace, name)
+                    (self.instance, identity, namespace, name, VendedOp::Read)
                 },
                 identity: caller.identity.clone(),
                 delegated: self.delegated,
-                refetch: Refetch {
+                refetch: Arc::new(Refetch {
                     client: Arc::clone(&self.client),
                     caller: rest_caller(caller),
                     namespace: id.namespace.clone(),
@@ -470,7 +450,7 @@ impl CallerCatalog for RestCatalog {
                         .as_ref()
                         .map(|a| a.location().to_owned())
                         .unwrap_or_default(),
-                },
+                }),
             });
             // Only the current version writes: its commits are based on this answer's metadata.
             let committer = (self.writes && !time_travel).then(|| RestCommitter {
@@ -731,76 +711,27 @@ impl std::fmt::Debug for RestTable {
     }
 }
 
-/// What a vended read of one table needs (module docs of `vended.rs`).
-#[derive(Debug)]
-struct VendedRead {
-    cache: Arc<VendedCache>,
-    key: super::vended::Key,
-    identity: IdentityKey,
-    delegated: bool,
-    refetch: Refetch,
-}
-
 impl RestTable {
-    /// The path locator of a vended read (module docs of `vended.rs`).
+    /// The path locator of a vended read (module docs of `vended.rs`): an answer with no credential is refused.
     async fn vended_paths(
         &self,
         v: &VendedRead,
         inputs: &ScanInputs,
     ) -> Result<Arc<dyn krishiv_exec::files::PathLocator>, KrishivError> {
-        use krishiv_common::config::{
-            CATALOG_VENDED_DEFAULT_TTL, CATALOG_VENDED_MAX_ENTRIES, ConfigValue,
-            IO_CREDENTIALS_REFRESH_SKEW,
-        };
-        let config = &inputs.config;
-        let duration = |e| config.get(e).and_then(ConfigValue::as_duration);
-        let table = VendedTable {
-            cache: Arc::clone(&v.cache),
-            key: v.key.clone(),
-            max_entries: config
-                .get(&CATALOG_VENDED_MAX_ENTRIES)
-                .and_then(ConfigValue::as_int)
-                .and_then(|n| usize::try_from(n).ok())
-                .unwrap_or(10_000),
-            default_ttl: duration(&CATALOG_VENDED_DEFAULT_TTL).unwrap_or(Duration::from_secs(900)),
-            skew: duration(&IO_CREDENTIALS_REFRESH_SKEW)
-                .unwrap_or(krishiv_store::DEFAULT_REFRESH_SKEW),
-            refetch: v.refetch.clone(),
-        };
-        // The answer `loadTable` gave, kept unless the cache holds a newer one for this identity or a `REFRESH TABLE`
-        // came since its request; either way this query reads with it when the cache holds nothing.
-        let own = self.loaded.vended.clone();
-        if let Some(a) = &own {
-            table.offer(Arc::clone(a));
-        }
-        let answer = table.answer(own.as_ref()).await?;
-        let refuse = |rule| refused(&table.refetch.catalog, &self.relation, rule);
-        if answer.is_empty() {
-            return Err(refuse(LocationRule::NoVendedCredential));
-        }
-        let scopes = table.scopes(&answer, &self.loaded.metadata_location)?;
-        let mut sources = Vec::new();
-        let mut prefixes = Vec::new();
-        for location in &scopes {
-            let scope = krishiv_store::CredentialScope::new(location)
-                .map_err(|_| refuse(LocationRule::NoVendedCredential))?;
-            let source: Arc<dyn krishiv_store::CredentialSource> =
-                Arc::new(table.source(location, own.clone())?);
-            sources.push((scope, source));
-            prefixes.push(
-                VendedPrefix::parse(location)
-                    .map_err(|_| refuse(LocationRule::NoVendedCredential))?,
-            );
-        }
-        let inner = inputs
-            .stores
-            .paths(cache_scope(&v.identity, v.delegated), sources);
-        Ok(Arc::new(VendedPaths {
-            inner,
-            prefixes,
-            catalog: table.refetch.catalog.clone(),
-            relation: self.relation.clone(),
-        }))
+        v.paths(
+            inputs,
+            self.loaded.vended.clone(),
+            &self.loaded.metadata_location,
+            &self.relation,
+        )
+        .await?
+        .ok_or_else(|| {
+            refused(
+                v.refetch.catalog(),
+                &self.relation,
+                LocationRule::NoVendedCredential,
+            )
+        })
     }
 }
 
@@ -840,54 +771,86 @@ impl DeclaredTable for RestTable {
                 None => Arc::clone(&inputs.paths),
             };
             let registration = StorageRegistration::new(inputs.io.clone(), paths);
-            let this = Arc::clone(&self);
-            let config = Arc::clone(&inputs.config);
-            let slots = inputs.worker_slots;
-            // The connector's planning future is not provably `Send` (a closure over manifest
-            // entries), so it runs to completion on one blocking-pool thread, off the compute
-            // workers; outside a runtime, on the caller's thread.
-            let handle = tokio::runtime::Handle::try_current().ok();
-            let work =
-                move || -> Result<(IcebergTableProvider, StorageRegistration), KrishivError> {
-                    let mut table = IcebergTable::from_metadata(
-                        &registration,
-                        &this.loaded.metadata,
-                        &this.loaded.metadata_location,
-                        &this.namespace,
-                        &this.name,
-                        &config,
-                    )?;
-                    if let Some(c) = &this.committer {
-                        table =
-                            table.with_rest_commit(Arc::clone(c) as Arc<dyn RestCommitTransport>);
-                    }
-                    let open = IcebergTableProvider::open(&table, &this.spec, &config, slots);
-                    let provider = match handle {
-                        Some(h) => h.block_on(open),
-                        None => tokio::runtime::Builder::new_current_thread()
-                            .enable_all()
-                            .build()
-                            .map_err(|e| {
-                                unsupported(format!("reading the Iceberg REST table ({e})"))
-                            })?
-                            .block_on(open),
-                    }?;
-                    Ok((provider, registration))
-                };
-            let (provider, registration) = match tokio::runtime::Handle::try_current() {
-                Ok(handle) => handle.spawn_blocking(work).await.map_err(|_| {
-                    unsupported(
-                        "reading the Iceberg REST table (the open did not finish)".to_owned(),
-                    )
-                })??,
-                Err(_) => work()?,
+            let table = OpenTable {
+                metadata: self.loaded.metadata.clone(),
+                metadata_location: self.loaded.metadata_location.clone(),
+                namespace: self.namespace.clone(),
+                name: self.name.clone(),
+                spec: self.spec.clone(),
+                committer: self
+                    .committer
+                    .as_ref()
+                    .map(|c| Arc::clone(c) as Arc<dyn RestCommitTransport>),
             };
+            let (provider, registration) =
+                open_iceberg(table, registration, &inputs, "the Iceberg REST table").await?;
             self.registrations
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(registration);
             Ok(Arc::new(provider) as Arc<dyn TableProvider>)
         })
+    }
+}
+
+/// One declared Iceberg table as [`open_iceberg`] opens it.
+pub(super) struct OpenTable {
+    /// The table's metadata document.
+    pub(super) metadata: IcebergMetadata,
+    /// Where that document is.
+    pub(super) metadata_location: String,
+    /// The table's namespace and name in its catalog.
+    pub(super) namespace: Vec<String>,
+    pub(super) name: String,
+    /// The version read.
+    pub(super) spec: VersionSpec,
+    /// The commit endpoint, when the table writes.
+    pub(super) committer: Option<Arc<dyn RestCommitTransport>>,
+}
+
+/// The connector's provider of `table` read through `registration`, and the registration, which the caller keeps
+/// while the query holds the table. `what` names the table kind in a failure.
+///
+/// The connector's planning future is not provably `Send` (a closure over manifest entries), so it runs to
+/// completion on one blocking-pool thread, off the compute workers; outside a runtime, on the caller's thread.
+pub(super) async fn open_iceberg(
+    table: OpenTable,
+    registration: StorageRegistration,
+    inputs: &ScanInputs,
+    what: &'static str,
+) -> Result<(IcebergTableProvider, StorageRegistration), KrishivError> {
+    let config = Arc::clone(&inputs.config);
+    let slots = inputs.worker_slots;
+    let handle = tokio::runtime::Handle::try_current().ok();
+    let work = move || -> Result<(IcebergTableProvider, StorageRegistration), KrishivError> {
+        let mut opened = IcebergTable::from_metadata(
+            &registration,
+            &table.metadata,
+            &table.metadata_location,
+            &table.namespace,
+            &table.name,
+            &config,
+        )?;
+        if let Some(c) = table.committer {
+            opened = opened.with_rest_commit(c);
+        }
+        let open = IcebergTableProvider::open(&opened, &table.spec, &config, slots);
+        let provider = match handle {
+            Some(h) => h.block_on(open),
+            None => tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| unsupported(format!("reading {what} ({e})")))?
+                .block_on(open),
+        }?;
+        Ok((provider, registration))
+    };
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => handle
+            .spawn_blocking(work)
+            .await
+            .map_err(|_| unsupported(format!("reading {what} (the open did not finish)")))?,
+        Err(_) => work(),
     }
 }
 
