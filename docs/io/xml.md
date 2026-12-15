@@ -35,20 +35,27 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 |---|---|---|---|---|
 | `arrayElementName` | string | unset | — | Accepted by Spark's XML source; not implemented. |
 | `attributePrefix` | string | unset | — | Prefix of attribute names (default `_`). |
-| `charset` | string | unset | — | Accepted by Spark's XML source; not implemented. |
-| `columnNameOfCorruptRecord` | string | unset | — | The column that receives a malformed record's text. |
-| `compression` | string | unset | — | Accepted by Spark's XML source; not implemented. |
+| `binaryOutputStyle` | string | `HEX_DISCRETE` | `spark.sql.binaryOutputStyle` | How a BINARY value prints (UTF-8, BASIC, BASE64, HEX or HEX_DISCRETE). |
+| `charset` | string | unset | — | Alias of `encoding`. |
+| `codec` | string | unset | — | Alias of `compression`. |
+| `columnNameOfCorruptRecord` | string | `_corrupt_record` | `spark.sql.columnNameOfCorruptRecord` | The column that receives a malformed record's text. |
+| `compression` | string | unset | — | Write codec: none, uncompressed, bzip2, deflate, gzip, lz4 or snappy. A compressed file is read by its suffix. |
 | `dateFormat` | string | unset | — | The pattern of DATE values. |
-| `declaration` | string | unset | — | Accepted and without effect. |
-| `encoding` | string | unset | — | Accepted and ignored: files are read and written as UTF-8. |
+| `declaration` | string | unset | — | Write: the text of the XML declaration (`version="1.0" encoding="UTF-8"` by default); empty writes none. |
+| `encoding` | string | unset | — | The charset of a write (UTF-8, ISO-8859-1, US-ASCII); a read follows the file's XML declaration (or a byte order mark), else this option, else UTF-8. |
 | `excludeAttribute` | string | unset | — | Read no attributes. |
 | `ignoreNamespace` | string | unset | — | Drop namespace prefixes of names. |
 | `ignoreSurroundingSpaces` | string | unset | — | Trim the values read (default true). |
 | `indent` | string | unset | — | The indent of written elements. |
 | `inferSchema` | string | unset | — | Infer column types (default true), else every column is a string. |
+| `krishiv.io.text.compressionSuffixes` | `exact`, `anyCase`, `extended` | `extended` | `krishiv.io.text.compressionSuffixes` | The session's `krishiv.io.text.compressionSuffixes` (from its Spark profile): which file suffixes name a compression codec. |
+| `krishiv.io.text.inferTime` | boolean | `true` | `krishiv.io.text.inferTime` | The session's `krishiv.io.text.inferTime` (from its Spark profile): inference may give `TIME` (Spark 4.3). |
+| `krishiv.io.text.javaCharsets` | boolean | unset (the session conf only when set) | `krishiv.io.text.javaCharsets` | The session's switch for Java charset names (`spark.sql.legacy.javaCharsets`, or `krishiv.io.text.javaCharsets` from its Spark profile): `encoding` takes any alias, as Spark 3.5 does. |
+| `krishiv.io.text.secondOffsets` | boolean | `true` | `krishiv.io.text.secondOffsets` | The session's `krishiv.io.text.secondOffsets` (from its Spark profile): the default `timestampFormat` of a write keeps the seconds of a zone offset. |
+| `krishiv.io.text.timeNanos` | boolean | `true` | `krishiv.io.text.timeNanos` | The session's `krishiv.io.text.timeNanos` (from its Spark profile): true answers as Spark 4.3, false as 4.2 (a TIME keeps six fraction digits). |
 | `locale` | string | unset | — | The locale of numbers; only en-US is implemented. |
 | `mode` | string | unset | — | PERMISSIVE (default), DROPMALFORMED or FAILFAST. |
-| `multiLine` | string | unset | — | Accepted and without effect. |
+| `multiLine` | string | unset | — | Accepted and without effect: a file is always read whole, record by record. |
 | `nanValue` | string | unset | — | Accepted by Spark's XML source; not implemented. |
 | `negativeInf` | string | unset | — | Accepted by Spark's XML source; not implemented. |
 | `nullValue` | string | unset | — | Text read as NULL, and written for a NULL field. |
@@ -58,11 +65,15 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `rootTag` | string | unset | — | The element that holds the rows of a written file (default ROWS). |
 | `rowTag` | string | unset | — | The element that is one row (required to read and write). |
 | `rowValidationXSDPath` | string | unset | — | Accepted by Spark's XML source; not implemented. |
-| `samplingRatio` | string | unset | — | Fraction of the rows schema inference reads, above 0. |
+| `samplingRatio` | string | unset | — | Fraction of the records schema inference reads: only 1 (the default) is implemented. |
+| `singleVariantColumn` | string | unset | — | Accepted by Spark's XML source; not implemented. |
+| `spark.sql.legacy.javaCharsets` | boolean | `false` | `spark.sql.legacy.javaCharsets` | The session's switch for Java charset names (`spark.sql.legacy.javaCharsets`, or `krishiv.io.text.javaCharsets` from its Spark profile): `encoding` takes any alias, as Spark 3.5 does. |
+| `spark.sql.legacy.timeParserPolicy` | string | `CORRECTED` | `spark.sql.legacy.timeParserPolicy` | The session's `spark.sql.legacy.timeParserPolicy`: `LEGACY` reads dates and timestamps with `FastDateFormat` patterns, `EXCEPTION` refuses what the old parser read differently. |
+| `spark.sql.timeType.enabled` | boolean | `false` | `spark.sql.timeType.enabled` | The session's `spark.sql.timeType.enabled`: a TIME column may be read and written. |
 | `timeFormat` | string | unset | — | The pattern of TIME values. |
 | `timestampFormat` | string | unset | — | The pattern of TIMESTAMP values. |
 | `timestampNTZFormat` | string | unset | — | The pattern of TIMESTAMP_NTZ values. |
-| `timeZone` | string | unset | — | The time zone of timestamps without an offset. |
+| `timeZone` | string | `UTC` | `spark.sql.session.timeZone` | The time zone of timestamps without an offset. |
 | `treatEmptyValuesAsNulls` | string | unset | — | Accepted by Spark's XML source; not implemented. |
 | `useLegacyXMLParser` | string | unset | — | Accepted and without effect. |
 | `validateName` | string | unset | — | Refuse element names that are not XML names when writing (default true). |
