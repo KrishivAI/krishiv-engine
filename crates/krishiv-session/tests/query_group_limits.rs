@@ -219,3 +219,109 @@ fn a_reloaded_group_file_reaches_the_next_query_of_an_open_session() {
     let e = ended_by(&s, q).expect("the new cap holds");
     assert_eq!(class(&e), "KRISHIV_QUERY_RESULT_LIMIT", "{e}");
 }
+
+/// The rows of `system.queries` that ended `cancelled`, as `text|reason`.
+fn cancelled(s: &Session) -> Vec<String> {
+    let df = block_on(s.sql(
+        "SELECT concat(coalesce(query_text, '?'), '|', coalesce(cancel_reason, '-')) \
+         FROM system.queries WHERE state = 'cancelled'",
+    ))
+    .unwrap();
+    block_on(df.collect())
+        .unwrap()
+        .iter()
+        .flat_map(|b| {
+            let c = arrow_cast::cast(b.column(0), &arrow_schema::DataType::Utf8).unwrap();
+            let c = c.as_string::<i32>();
+            (0..c.len())
+                .map(|i| c.value(i).to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[test]
+fn a_cache_fill_is_not_stopped_by_a_result_cap() {
+    let s = session("cache", &groups(r#""perQueryResultRowsLimit": 1000"#));
+    let df = block_on(s.sql("SELECT id FROM range(0, 100000)"))
+        .unwrap()
+        .cache();
+    // The fill is a query of its own whose rows the engine keeps: it is no result.
+    assert_eq!(block_on(df.count()).unwrap(), 100_000);
+    assert_eq!(block_on(df.count()).unwrap(), 100_000);
+    assert_eq!(cancelled(&s), Vec::<String>::new());
+    // The frame's own rows are a result, and the cap holds for them.
+    let e = block_on(df.collect()).expect_err("past the row cap");
+    assert_eq!(class(&e), "KRISHIV_QUERY_RESULT_LIMIT", "{e}");
+}
+
+#[test]
+fn a_checkpoint_is_not_stopped_by_a_result_cap() {
+    let s = session("checkpoint", &groups(r#""perQueryResultRowsLimit": 1000"#));
+    let df = block_on(s.sql("SELECT id FROM range(0, 100000)")).unwrap();
+    let snapshot = block_on(df.local_checkpoint(true, None)).expect("a checkpoint returns no rows");
+    assert_eq!(block_on(snapshot.count()).unwrap(), 100_000);
+    assert_eq!(cancelled(&s), Vec::<String>::new());
+}
+
+#[test]
+fn a_scripts_intermediate_result_is_not_stopped_by_a_result_cap() {
+    let s = session("script-rows", &groups(r#""perQueryResultRowsLimit": 1000"#));
+    // The first `SELECT` is held by the script, not returned: only the last is a result.
+    let script = "BEGIN SELECT id FROM range(0, 100000); SELECT id FROM range(0, 10); END";
+    assert!(ended_by(&s, script).is_none());
+    assert_eq!(cancelled(&s), Vec::<String>::new());
+    // The returned one is capped like any read.
+    let script = "BEGIN SELECT 1; SELECT id FROM range(0, 100000); END";
+    let e = ended_by(&s, script).expect("the returned result is past the cap");
+    assert_eq!(class(&e), "KRISHIV_QUERY_RESULT_LIMIT", "{e}");
+}
+
+#[test]
+fn a_script_statement_takes_its_groups_time_limit() {
+    let s = session(
+        "script-time",
+        &groups(r#""perQueryExecutionTimeLimit": "1s""#),
+    );
+    s.conf()
+        .set("krishiv.query.maxExecutionTime", "1h")
+        .unwrap();
+    let script = "BEGIN SELECT count(*) FROM range(0, 40000000000); SELECT 1; END";
+    let e = ended_by(&s, script).expect("a statement past the group's limit");
+    assert_eq!(class(&e), "KRISHIV_QUERY_TIMEOUT", "{e}");
+}
+
+#[test]
+fn a_script_statement_takes_its_groups_scan_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = table(dir.path());
+    let s = session("script-scan", &groups(r#""perQueryScanLimit": 65536"#));
+    s.conf().set("krishiv.query.maxScanBytes", "1g").unwrap();
+    let script =
+        format!("BEGIN SELECT count(*), sum(v), max(h) FROM parquet.`{path}`; SELECT 1; END");
+    let e = ended_by(&s, &script).expect("a statement past the group's limit");
+    assert_eq!(class(&e), "KRISHIV_QUERY_SCAN_LIMIT", "{e}");
+}
+
+#[test]
+fn the_byte_cap_counts_the_rows_returned_not_the_buffers_behind_them() {
+    let s = session(
+        "bytes-slice",
+        &groups(r#""perQueryResultBytesLimit": 4096"#),
+    );
+    // `LIMIT` slices the batch it cuts: ten 64-byte strings are returned, but the batch's buffers
+    // hold thousands.
+    let limited = "SELECT id, sha2(cast(id AS STRING), 256) AS h FROM range(0, 100000) LIMIT 10";
+    assert!(ended_by(&s, limited).is_none());
+    // A selective filter keeps the buffers of the batch it reads.
+    let filtered = "SELECT id, sha2(cast(id AS STRING), 256) AS h FROM range(0, 100000) \
+                    WHERE id % 25000 = 0";
+    assert!(ended_by(&s, filtered).is_none());
+    // The same query past the cap by its own rows still ends.
+    let e = ended_by(
+        &s,
+        "SELECT id, sha2(cast(id AS STRING), 256) AS h FROM range(0, 100000) LIMIT 1000",
+    )
+    .expect("a thousand 64-byte strings are past 4096 bytes");
+    assert_eq!(class(&e), "KRISHIV_QUERY_RESULT_LIMIT", "{e}");
+}

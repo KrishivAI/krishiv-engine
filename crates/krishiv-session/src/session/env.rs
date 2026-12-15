@@ -169,6 +169,9 @@ pub(crate) struct QueryEnv {
     /// parse, the analysis and an action's physical planning add to one clock that the run reads
     /// into `system.queries.planning_ns`.
     pub(crate) planning: Arc<PlanningClock>,
+    /// The engine runs this query for itself (a cache fill, a checkpoint, a row-level command's
+    /// find query): its rows never reach a caller, so no result cap applies to it.
+    pub(crate) internal: bool,
 }
 
 /// The planning time of one statement's query: from the start of its parse (or of its analysis, for

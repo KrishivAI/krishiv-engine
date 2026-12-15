@@ -932,8 +932,10 @@ impl Session {
             estimate: env.catalog.estimate(),
         };
         // Only a read returns rows to its caller; a write's or a command's own query (an
-        // `INSERT`'s write, a `MERGE`'s find query) is never stopped by a result cap.
-        let returns_rows = request.statement_class == Some(krishiv_sql::StatementClass::Read);
+        // `INSERT`'s write) and a query the engine runs for itself (a cache fill, a checkpoint,
+        // a row-level command's find query: `QueryEnv::internal`) are never stopped by a result cap.
+        let returns_rows =
+            request.statement_class == Some(krishiv_sql::StatementClass::Read) && !env.internal;
         let controller = Arc::clone(&self.state.admission);
         let mut admit = std::pin::pin!(controller.admit(&request));
         let mut queued = QueuedRow {

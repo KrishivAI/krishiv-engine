@@ -164,8 +164,8 @@ fn apply_error(
 /// passes one of `limits`' result caps: the batch that passes it is not returned, the query is
 /// cancelled with [`CancelReason::ResultLimit`] and the stream ends with
 /// `KRISHIV_QUERY_RESULT_LIMIT` naming the cap. Rows are counted as they reach the caller, after
-/// every operator and UDF of the plan; bytes by the Arrow size of each batch
-/// (`RecordBatch::get_array_memory_size`).
+/// every operator and UDF of the plan; bytes by the size of the rows each batch holds
+/// ([`delivered_bytes`]), not of the buffers behind them.
 pub(crate) fn cap_result(
     stream: crate::RecordBatchStream,
     query: Arc<QueryContext>,
@@ -184,8 +184,7 @@ pub(crate) fn cap_result(
         }
         let out = item.and_then(|batch| {
             *rows = rows.saturating_add(u64::try_from(batch.num_rows()).unwrap_or(u64::MAX));
-            *bytes = bytes
-                .saturating_add(u64::try_from(batch.get_array_memory_size()).unwrap_or(u64::MAX));
+            *bytes = bytes.saturating_add(delivered_bytes(&batch));
             let passed = match (limits.max_result_rows, limits.max_result_bytes) {
                 (Some(cap), _) if *rows > cap => Some((cap, "rows", "perQueryResultRowsLimit")),
                 (_, Some(cap)) if *bytes > cap => Some((cap, "bytes", "perQueryResultBytesLimit")),
@@ -214,6 +213,74 @@ pub(crate) fn cap_result(
         });
         std::future::ready(Some(out))
     }))
+}
+
+/// The bytes of the rows `batch` holds: per column the values and offsets of its own slice (for a
+/// string-view or binary-view column the views and the bytes they refer to), plus the validity
+/// bits. A sliced array (`LIMIT`) or one sharing a buffer with its source batch (a filter over
+/// views) counts what it returns, not the buffers it refers to (`get_array_memory_size`).
+/// A nested type counts its buffers as they are.
+pub(crate) fn delivered_bytes(batch: &arrow_array::RecordBatch) -> u64 {
+    batch.columns().iter().map(column_bytes).sum()
+}
+
+fn column_bytes(array: &arrow_array::ArrayRef) -> u64 {
+    use arrow_array::cast::AsArray as _;
+    use arrow_array::{
+        Array as _,
+        types::{BinaryViewType, StringViewType},
+    };
+    use arrow_schema::DataType;
+    let len = array.len() as u64;
+    let validity = if array.null_count() > 0 {
+        len.div_ceil(8)
+    } else {
+        0
+    };
+    let bytes = match array.data_type() {
+        DataType::Boolean => len.div_ceil(8),
+        DataType::Utf8 => {
+            let a = array.as_string::<i32>();
+            len.saturating_mul(4) + offsets_span(a.value_offsets())
+        }
+        DataType::LargeUtf8 => {
+            let a = array.as_string::<i64>();
+            len.saturating_mul(8) + offsets_span(a.value_offsets())
+        }
+        DataType::Binary => {
+            let a = array.as_binary::<i32>();
+            len.saturating_mul(4) + offsets_span(a.value_offsets())
+        }
+        DataType::LargeBinary => {
+            let a = array.as_binary::<i64>();
+            len.saturating_mul(8) + offsets_span(a.value_offsets())
+        }
+        DataType::Utf8View => view_bytes(array.as_byte_view::<StringViewType>().views()),
+        DataType::BinaryView => view_bytes(array.as_byte_view::<BinaryViewType>().views()),
+        t => match t.primitive_width() {
+            Some(width) => len.saturating_mul(width as u64),
+            None => array.get_array_memory_size() as u64,
+        },
+    };
+    bytes.saturating_add(validity)
+}
+
+/// The bytes between the first and last of a slice's `offsets`.
+fn offsets_span<T: Copy + Into<i64>>(offsets: &[T]) -> u64 {
+    match (offsets.first(), offsets.last()) {
+        (Some(first), Some(last)) => u64::try_from((*last).into() - (*first).into()).unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// The views of a view array (16 bytes each) and the bytes of the values longer than the 12 a view
+/// holds inline.
+fn view_bytes(views: &[u128]) -> u64 {
+    views.iter().fold(0_u64, |sum, view| {
+        // The low 32 bits of a view are its length.
+        let len = u64::try_from(*view & u128::from(u32::MAX)).unwrap_or(0);
+        sum + 16 + if len > 12 { len } else { 0 }
+    })
 }
 
 /// `krishiv.query.maxScanBytes` of `config`: `None` when unset or zero (no limit).

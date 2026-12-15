@@ -11,6 +11,7 @@ use futures::StreamExt;
 use krishiv_common::error::KrishivError;
 
 use super::DataFrame;
+use crate::session::QueryEnv;
 use crate::session::RecordBatchStream;
 
 impl DataFrame {
@@ -77,11 +78,14 @@ impl DataFrame {
             // The execution span stays open while the rows are produced and read: it closes when
             // the result stream is dropped, not when `run` returns the stream.
             let exec = tracing::info_span!("krishiv.execute");
-            let stream = self
-                .session
-                .run(&physical, &a.env)
-                .instrument(exec.clone())
-                .await?;
+            let run = async {
+                if self.is_internal() {
+                    self.session.run_internal(&physical, &a.env).await
+                } else {
+                    self.session.run(&physical, &a.env).await
+                }
+            };
+            let stream = run.instrument(exec.clone()).await?;
             let stream = if crate::recursion::has_loop(a.analyzed.plan.root()) {
                 physical.hold(stream)
             } else {
@@ -159,7 +163,9 @@ impl DataFrame {
                         .authorize_shown_definer_reads(&a.analyzed)
                         .await?;
                     let (physical, fill) = df.physical_cached(&a).await?;
-                    let (stream, query) = df.session.run_with_query(&physical, &a.env).await?;
+                    let mut env = QueryEnv::clone(&a.env);
+                    env.internal = df.is_internal();
+                    let (stream, query) = df.session.run_with_query(&physical, &env).await?;
                     let mut stream = fill.fill(stream, &df.session.state.cache);
                     let mut out = Vec::new();
                     while let Some(batch) = stream.next().await {
