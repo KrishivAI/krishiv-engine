@@ -171,6 +171,12 @@
     ],
     "sqlState" : "KD004"
   },
+  "DELTA_INVALID_TIMESTAMP_FORMAT" : {
+    "message" : [
+      "The provided timestamp <timestamp> does not match the expected syntax <format>."
+    ],
+    "sqlState" : "22007"
+  },
   "DELTA_MAX_COMMIT_RETRIES_EXCEEDED" : {
     "message" : [
       "This commit has failed as it has been tried <numAttempts> times but did not succeed.",
@@ -257,6 +263,24 @@
     ],
     "sqlState" : "23502"
   },
+  "DELTA_NO_COMMITS_FOUND" : {
+    "message" : [
+      "No commits found at <logPath>"
+    ],
+    "sqlState" : "KD006"
+  },
+  "DELTA_NO_RECREATABLE_HISTORY_FOUND" : {
+    "message" : [
+      "No recreatable commits found at <logPath>"
+    ],
+    "sqlState" : "KD006"
+  },
+  "DELTA_ONEOF_IN_TIMETRAVEL" : {
+    "message" : [
+      "Please either provide 'timestampAsOf' or 'versionAsOf' for time travel."
+    ],
+    "sqlState" : "42601"
+  },
   "DELTA_PATH_EXISTS" : {
     "message" : [
       "Cannot write to already existent path <path> without setting OVERWRITE = 'true'."
@@ -307,6 +331,12 @@
     ],
     "sqlState" : "42816"
   },
+  "DELTA_TIME_TRAVEL_INVALID_BEGIN_VALUE" : {
+    "message" : [
+      "<timeTravelKey> needs to be a valid begin value."
+    ],
+    "sqlState" : "42604"
+  },
   "DELTA_UNSUPPORTED_FEATURES_FOR_READ" : {
     "message" : [
       "Unsupported Delta read feature: table \"<tableNameOrPath>\" requires reader table feature(s) that are unsupported by Delta Lake \"<deltaVersion>\": <unsupported>."
@@ -324,6 +354,18 @@
       "Subqueries are not supported in the <operation> (condition = <cond>)."
     ],
     "sqlState" : "0AKDC"
+  },
+  "DELTA_UNSUPPORTED_TIME_TRAVEL_BEYOND_DELETED_FILE_RETENTION_DURATION" : {
+    "message" : [
+      "Cannot time travel beyond delta.deletedFileRetentionDuration (<deletedFileRetention> HOURS) set on the table."
+    ],
+    "sqlState" : "0AKDC"
+  },
+  "DELTA_UNSUPPORTED_TIME_TRAVEL_MULTIPLE_FORMATS" : {
+    "message" : [
+      "Cannot specify time travel in multiple formats."
+    ],
+    "sqlState" : "42613"
   },
   "DELTA_VACUUM_RETENTION_PERIOD_NEGATIVE" : {
     "message" : [

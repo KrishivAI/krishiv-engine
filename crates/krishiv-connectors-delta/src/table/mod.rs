@@ -29,6 +29,7 @@
 pub mod cache;
 pub mod predicate;
 pub mod scan;
+pub mod travel;
 
 use std::collections::HashMap;
 use std::sync::Arc;
