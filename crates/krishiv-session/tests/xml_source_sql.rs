@@ -473,3 +473,53 @@ fn a_gzip_write_reads_back() {
     rows.sort();
     assert_eq!(rows, [vec![some("1")], vec![some("2")]]);
 }
+
+#[test]
+fn rows_under_wrapper_elements_survive_a_broken_record_in_every_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let text =
+        "<r><g><row><a>1</b></row></g><g><row><a>2</a></row></g><x></y><row><a>3</a></row></r>";
+    let f = put(&dir, "g.xml", text.as_bytes());
+    let s = Session::new().unwrap();
+    assert_eq!(
+        read_rows(&s, &f, Some(DDL), &[], None).unwrap(),
+        [
+            vec![None, some(text)],
+            vec![some("2"), None],
+            vec![some("3"), None],
+        ]
+    );
+    assert_eq!(
+        read_rows(&s, &f, Some(DDL), &[("mode", "DROPMALFORMED")], None).unwrap(),
+        [vec![some("2"), None], vec![some("3"), None]]
+    );
+    let err = read_rows(&s, &f, Some("a INT"), &[("mode", "FAILFAST")], None).unwrap_err();
+    assert!(err.to_string().contains("FAILED_READ_FILE"), "{err}");
+}
+
+#[test]
+fn a_large_file_of_good_records_is_read_in_full_batches() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut text = String::from("<r>");
+    for i in 0..9000 {
+        text.push_str(&format!("<row><a>{i}</a></row>"));
+    }
+    text.push_str("</r>");
+    assert!(text.len() > 64 << 10);
+    let f = put(&dir, "big.xml", text.as_bytes());
+    let s = Session::new().unwrap();
+    let df = s
+        .read()
+        .format("xml")
+        .option("rowTag", "row")
+        .schema_ddl("a INT")
+        .unwrap()
+        .load([f.to_str().unwrap()]);
+    let sizes: Vec<usize> = block_on(df.collect())
+        .unwrap()
+        .iter()
+        .map(arrow_array::RecordBatch::num_rows)
+        .collect();
+    assert_eq!(sizes.iter().sum::<usize>(), 9000);
+    assert!(sizes.len() <= 3, "{sizes:?}");
+}

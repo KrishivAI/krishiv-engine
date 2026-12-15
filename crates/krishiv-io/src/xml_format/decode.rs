@@ -112,13 +112,14 @@ impl XmlDecoder {
         let Some(text) = self.text.as_deref() else {
             return Err(FormatError::Other(internal("an XML file is not loaded")));
         };
-        // A batch holds a copy of the file's text for each bad row (Spark's
-        // corrupt record is the text it parsed), and its records in one string
-        // array: bound both, so a file of bad records never builds gigabytes.
-        let cap = (MAX_BATCH_BYTES / text.len().max(1)).clamp(1, BATCH_ROWS);
+        // A batch holds its records in one string array: bound it by their
+        // bytes. The copies of the file's text a bad row carries (Spark's
+        // corrupt record is the text it parsed) are bounded after the parse,
+        // by the rows that are actually bad, so a file of good records is read
+        // in full batches whatever its size.
         let mut end = self.next;
         let mut bytes = 0usize;
-        while end < self.ranges.len() && end - self.next < cap {
+        while end < self.ranges.len() && end - self.next < BATCH_ROWS {
             let n = self.ranges[end].range.len();
             if end > self.next && bytes + n > MAX_BATCH_BYTES {
                 break;
@@ -139,8 +140,21 @@ impl XmlDecoder {
         let first = self.next;
         self.next = end;
         let read = self.reader.read(&docs).map_err(FormatError::Failed)?;
-        let rows = read.as_struct().clone();
+        let mut rows = read.as_struct().clone();
         let corrupt_name = self.reader.corrupt_column().to_owned();
+        // Cut the batch before the bad row whose copy of the text would pass
+        // the bound (at least one bad row stays), and read the rest next time.
+        if let Some(col) = rows.column_by_name(&corrupt_name) {
+            let allowed = (MAX_BATCH_BYTES / text.len().max(1)).max(1);
+            if col.len() - col.null_count() > allowed {
+                let cut = (0..col.len())
+                    .filter(|i| !col.is_null(*i))
+                    .nth(allowed)
+                    .unwrap_or(col.len());
+                rows = rows.slice(0, cut);
+                self.next = first + cut;
+            }
+        }
         // Rows whose corrupt column is set are dropped under DROPMALFORMED.
         let keep = self.marker.map(|(c, _)| {
             let col = rows.column(c);

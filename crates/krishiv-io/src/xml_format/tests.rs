@@ -88,3 +88,46 @@ fn a_root_tag_splits_into_a_name_and_attributes() {
     assert!(root_for_tests("books foo=bar").is_err());
     assert_eq!(Mode::Permissive, Mode::Permissive);
 }
+
+#[test]
+fn a_break_outside_a_record_loses_no_row() {
+    // Rows grouped under wrapper elements: the break is inside the first row.
+    let t = "<r><g><row><a>1</b></row></g><g><row>2</row></g></r>";
+    assert_eq!(
+        texts(t, "row", false),
+        [
+            ("<row><a>1</b></row>".to_owned(), true),
+            ("<row>2</row>".to_owned(), false),
+        ]
+    );
+    // The markup breaks between records.
+    let t = "<r><row>1</row><x></y><row>2</row></r>";
+    assert_eq!(
+        texts(t, "row", false),
+        [
+            ("<row>1</row>".to_owned(), false),
+            ("<row>2</row>".to_owned(), false),
+        ]
+    );
+}
+
+#[test]
+fn a_broken_record_ends_at_its_own_end_tag_not_a_nested_one() {
+    let t = "<r><row><a></b><row>x</row></row><row>3</row></r>";
+    assert_eq!(
+        texts(t, "row", false),
+        [
+            ("<row><a></b><row>x</row></row>".to_owned(), true),
+            ("<row>3</row>".to_owned(), false),
+        ]
+    );
+}
+
+#[test]
+fn comments_and_cdata_hide_row_tags() {
+    let t = "<r><!-- <row>no</row> --><row><![CDATA[</row>]]>1</row></r>";
+    assert_eq!(
+        texts(t, "row", false),
+        [("<row><![CDATA[</row>]]>1</row>".to_owned(), false)]
+    );
+}

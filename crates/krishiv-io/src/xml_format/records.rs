@@ -29,98 +29,158 @@ fn is_row(name: &[u8], row_tag: &str, local: bool) -> bool {
     name == row_tag.as_bytes()
 }
 
-/// The offset after the next `</rowTag>` at or after `from`, if any.
-fn end_of_record(text: &str, from: usize, row_tag: &str, local: bool) -> Option<usize> {
-    let mut at = from;
-    while let Some(i) = text.get(at..)?.find("</") {
-        let name_at = at + i + 2;
-        let rest = text.get(name_at..)?;
-        let close = rest.find('>')?;
-        if is_row(rest[..close].trim_end().as_bytes(), row_tag, local) {
-            return Some(name_at + close + 1);
-        }
-        at = name_at;
-    }
-    None
+/// One tag found by the text scan.
+struct Tag {
+    /// Offset of the `<`.
+    at: usize,
+    /// Offset after the `>`.
+    end: usize,
+    kind: Kind,
+    /// Whether the tag's name is the row tag.
+    row: bool,
 }
 
-/// The records of `text` named `row_tag`, in order. Markup that breaks inside
-/// a record makes that record broken (it ends at the next end tag of the
-/// row tag, or at the end of the file) and the scan goes on after it; markup
-/// that breaks outside a record ends the scan, as the rows after it cannot be
-/// found.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Start,
+    End,
+    Empty,
+}
+
+/// The next element tag at or after `from`, skipping comments, CDATA
+/// sections, processing instructions and declarations (Spark's `XmlTokenizer`
+/// does the same: it reads text, never the markup around a record). `None`
+/// when the text ends first, or in the middle of a tag.
+fn next_tag(text: &str, from: usize, row_tag: &str, local: bool) -> Option<Tag> {
+    let b = text.as_bytes();
+    let mut at = from;
+    loop {
+        at += text.get(at..)?.find('<')?;
+        let rest = &text[at..];
+        let skip = if rest.starts_with("<!--") {
+            Some((4, "-->"))
+        } else if rest.starts_with("<![CDATA[") {
+            Some((9, "]]>"))
+        } else if rest.starts_with("<?") {
+            Some((2, "?>"))
+        } else if rest.starts_with("<!") {
+            Some((2, ">"))
+        } else {
+            None
+        };
+        if let Some((prefix, close)) = skip {
+            let i = rest.get(prefix..)?.find(close)?;
+            at += prefix + i + close.len();
+            continue;
+        }
+        // An element tag: find its `>` outside quotes.
+        let mut quote = 0u8;
+        let mut end = None;
+        for (i, c) in b[at + 1..].iter().enumerate() {
+            match (*c, quote) {
+                (b'"' | b'\'', 0) => quote = *c,
+                (c, q) if c == q => quote = 0,
+                (b'>', 0) => {
+                    end = Some(at + 1 + i + 1);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let end = end?;
+        let inner = &b[at + 1..end - 1];
+        let (kind, inner) = if let Some(i) = inner.strip_prefix(b"/") {
+            (Kind::End, i)
+        } else if let Some(i) = inner.strip_suffix(b"/") {
+            (Kind::Empty, i)
+        } else {
+            (Kind::Start, inner)
+        };
+        let name_len = inner
+            .iter()
+            .position(|c| c.is_ascii_whitespace() || *c == b'/')
+            .unwrap_or(inner.len());
+        return Some(Tag {
+            at,
+            end,
+            kind,
+            row: is_row(&inner[..name_len], row_tag, local),
+        });
+    }
+}
+
+/// Whether `record` (one row element's text) is well-formed: one element,
+/// every tag closed by its own end tag.
+fn well_formed(record: &str) -> bool {
+    let mut reader = Reader::from_str(record);
+    reader.config_mut().check_end_names = true;
+    let mut depth = 0usize;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(_)) => depth += 1,
+            Ok(Event::End(_)) => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            Ok(Event::Eof) => return depth == 0,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+}
+
+/// The records of `text` named `row_tag`, in order. Like Spark's tokenizer,
+/// a record starts at a `<rowTag` start tag and ends at its `</rowTag>` (row
+/// tags nested in it are counted); markup outside the records is never read,
+/// so a break there loses no row. A record whose text is not well-formed, or
+/// that the file ends inside, is broken, and the scan goes on after it.
 pub(crate) fn split_records(text: &str, row_tag: &str, local: bool) -> Vec<Record> {
     let mut out = Vec::new();
     let mut from = 0usize;
-    'scan: loop {
-        let Some(rest) = text.get(from..) else {
-            return out;
-        };
-        let mut reader = Reader::from_str(rest);
-        reader.config_mut().check_end_names = true;
-        // The start of the record being read and its element depth.
-        let mut open: Option<(usize, usize)> = None;
-        loop {
-            let before = from + usize::try_from(reader.buffer_position()).unwrap_or(usize::MAX);
-            let ev = reader.read_event();
-            let after = from + usize::try_from(reader.buffer_position()).unwrap_or(usize::MAX);
-            match ev {
-                Ok(Event::Start(e)) => {
-                    if let Some((_, depth)) = open.as_mut() {
-                        *depth += 1;
-                    } else if is_row(e.name().as_ref(), row_tag, local) {
-                        open = Some((before, 1));
+    while let Some(tag) = next_tag(text, from, row_tag, local) {
+        from = tag.end;
+        if !tag.row || tag.kind == Kind::End {
+            continue;
+        }
+        if tag.kind == Kind::Empty {
+            out.push(Record {
+                range: tag.at..tag.end,
+                broken: false,
+            });
+            continue;
+        }
+        let mut depth = 1usize;
+        let mut end = None;
+        while let Some(t) = next_tag(text, from, row_tag, local) {
+            from = t.end;
+            if !t.row {
+                continue;
+            }
+            match t.kind {
+                Kind::Start => depth += 1,
+                Kind::End => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(t.end);
+                        break;
                     }
                 }
-                Ok(Event::Empty(e)) => {
-                    if open.is_none() && is_row(e.name().as_ref(), row_tag, local) {
-                        out.push(Record {
-                            range: before..after,
-                            broken: false,
-                        });
-                    }
-                }
-                Ok(Event::End(_)) => {
-                    if let Some((start, depth)) = open.as_mut() {
-                        *depth -= 1;
-                        if *depth == 0 {
-                            out.push(Record {
-                                range: *start..after,
-                                broken: false,
-                            });
-                            open = None;
-                        }
-                    }
-                }
-                Ok(Event::Eof) | Err(_) => {
-                    let Some((start, _)) = open else {
-                        return out;
-                    };
-                    let end = if ev.is_err() {
-                        end_of_record(text, after.max(start), row_tag, local)
-                    } else {
-                        None
-                    };
-                    match end {
-                        Some(end) => {
-                            out.push(Record {
-                                range: start..end,
-                                broken: true,
-                            });
-                            from = end;
-                            continue 'scan;
-                        }
-                        None => {
-                            out.push(Record {
-                                range: start..text.len(),
-                                broken: true,
-                            });
-                            return out;
-                        }
-                    }
-                }
-                Ok(_) => {}
+                Kind::Empty => {}
             }
         }
+        let Some(end) = end else {
+            out.push(Record {
+                range: tag.at..text.len(),
+                broken: true,
+            });
+            return out;
+        };
+        out.push(Record {
+            range: tag.at..end,
+            broken: !well_formed(&text[tag.at..end]),
+        });
     }
+    out
 }
