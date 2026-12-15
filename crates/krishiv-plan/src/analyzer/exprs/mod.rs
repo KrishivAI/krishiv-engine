@@ -562,7 +562,7 @@ impl Resolver<'_> {
                     // ...) runs the UDF.
                     let hof = |f: &FunctionCall| {
                         (f.unqualified().is_some()
-                            || super::bind::is_builtin_qualifier(&f.qualifier))
+                            || super::bind::is_builtin_qualifier(&f.qualifier, self.ctx.profile))
                         .then(|| super::hof::Hof::of(&f.name))
                         .flatten()
                     };
@@ -703,7 +703,8 @@ impl Resolver<'_> {
                 // bare name.
                 let name;
                 let lookup: &[String] = if super::bind::is_session_qualifier(&f.qualifier)
-                    || (!f.qualifier.is_empty() && !super::bind::is_builtin_qualifier(&f.qualifier))
+                    || (!f.qualifier.is_empty()
+                        && !super::bind::is_builtin_qualifier(&f.qualifier, self.ctx.profile))
                 {
                     let mut parts = f.qualifier.clone();
                     parts.push(f.name.clone());
@@ -834,7 +835,7 @@ impl Resolver<'_> {
         {
             return Ok(());
         }
-        let (parts, _) = qualified_parts(f, &self.b.search_path, x.origin)?;
+        let (parts, _) = qualified_parts(f, self.ctx.profile, &self.b.search_path, x.origin)?;
         Err(AnalysisError::new(
             UnresolvedRoutine {
                 routine_name: quoted(&parts),
@@ -1077,6 +1078,53 @@ mod tests {
             ),
             "a session UDF keeps its argument as written"
         );
+    }
+
+    /// Built-in `random` is named `rand`, as Spark's `Rand` names itself; a
+    /// session UDF registered as `random` keeps its own name, so its output
+    /// column is `random(1)`.
+    #[test]
+    fn only_the_builtin_random_prints_as_rand() {
+        let shown = |id: FunctionId| {
+            let f = crate::ResolvedFunction {
+                id,
+                kind: FunctionKind::Scalar,
+                args: vec![Arc::new(Expr::new(ExprNode::Literal(Literal::Integer(1))))],
+                distinct: false,
+                filter: None,
+                within_group: Vec::new(),
+                data_type: DataType::Double,
+                nullable: false,
+                deterministic: false,
+            };
+            pretty::pretty(
+                &Expr::new(ExprNode::Resolved(ResolvedExpr::Function(f))),
+                None,
+            )
+        };
+        let builtin = shown(FunctionId::Registry {
+            name: "random".to_owned(),
+            id: 0,
+        });
+        assert_eq!(builtin, "rand(1)");
+        let udf = shown(FunctionId::Udf {
+            name: "random".to_owned(),
+            version: 1,
+        });
+        assert_eq!(udf, "random(1)");
+        // Unresolved, the call may still be a session UDF: it keeps its
+        // written name, as Spark's `UnresolvedFunction` does.
+        let unresolved = Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
+            within_group: Vec::new(),
+            name: "random".to_owned(),
+            qualifier: Vec::new(),
+            args: vec![Arc::new(Expr::new(ExprNode::Literal(Literal::Integer(1))))],
+            arg_names: Vec::new(),
+            distinct: false,
+            filter: None,
+        }));
+        assert_eq!(pretty::pretty(&unresolved, None), "random(1)");
     }
 
     #[test]

@@ -308,6 +308,55 @@ SELECTS: list[tuple[str, str, dict[str, str], str, list[str]]] = [
 ]
 
 
+# A member that a record repeats: Spark converts each value as its parser reaches it, keeps the last one that converts
+# and marks the record malformed when any of them fails. Each case is read in the three parse modes.
+REPEATED = [
+    ("last wins", '{"x":1,"x":2}', "x int"),
+    ("null wins", '{"x":1,"x":null}', "x int"),
+    ("last fails", '{"x":1,"x":[1]}', "x int"),
+    ("first fails", '{"x":[1],"x":1}', "x int"),
+    ("first fails, then null", '{"x":[1],"x":null}', "x int"),
+    ("both fail", '{"x":[1],"x":"a"}', "x int"),
+    ("middle fails", '{"x":1,"x":[1],"x":3}', "x int"),
+    ("last two fail", '{"x":1,"x":[1],"x":"a"}', "x int"),
+    ("null, then fails", '{"x":1,"x":null,"x":[1]}', "x int"),
+    ("between another's", '{"x":1,"y":5,"x":[1],"y":6}', "x int, y int"),
+    ("date", '{"d":"2020-02-01","d":"zz"}', "d date"),
+    ("in a struct, last fails", '{"s":{"x":1,"x":[1]}}', "s struct<x: int>"),
+    ("in a struct, first fails", '{"s":{"x":[1],"x":1}}', "s struct<x: int>"),
+    ("in a struct, null wins", '{"s":{"x":1,"x":null}}', "s struct<x: int>"),
+    ("struct, then a number", '{"s":{"x":1},"s":5}', "s struct<x: int>"),
+    ("struct, then a partial one", '{"s":{"x":1,"y":2},"s":{"x":[1],"y":3}}', "s struct<x: int, y: int>"),
+    ("structs do not merge", '{"s":{"x":1},"s":{"y":3}}', "s struct<x: int, y: int>"),
+    ("partial struct first", '{"s":{"x":[1],"y":3},"s":{"x":1}}', "s struct<x: int, y: int>"),
+    ("list, last fails", '{"l":[1,2],"l":[3,"a"]}', "l array<int>"),
+    ("list, first fails", '{"l":[3,"a"],"l":[1,2]}', "l array<int>"),
+    ("in a list's struct", '{"l":[{"x":1,"x":"a"},{"x":2}]}', "l array<struct<x: int>>"),
+    ("map, last fails", '{"m":{"a":1},"m":{"b":"z"}}', "m map<string,int>"),
+    ("map, first fails", '{"m":{"b":"z"},"m":{"a":1}}', "m map<string,int>"),
+    ("in a map's struct", '{"m":{"a":{"x":1,"x":"a"}}}', "m map<string,struct<x: int>>"),
+    ("in a top-level array, last fails", '[{"x":1,"x":[1]},{"x":2}]', "x int"),
+    ("in a top-level array, first fails", '[{"x":[1],"x":1},{"x":2}]', "x int"),
+    ("cut string last", '{"t":"a","t":"\\u12","x":1}', "t string, x int"),
+    ("cut string first", '{"t":"\\u12","t":"a","x":1}', "t string, x int"),
+    # `FAILFAST` names the first failure of the document, whatever the schema's order.
+    ("not a float, then a list", '{"f":"abc","f":[1]}', "f double"),
+    ("a list, then not a float", '{"f":[1],"f":"abc"}', "f double"),
+    ("two columns, not a float first", '{"g":"abc","f":[1]}', "f double, g double"),
+    ("two columns, a list first", '{"g":[1],"f":"abc"}', "f double, g double"),
+]
+READS += [
+    (
+        f"repeated member: {name}, {mode}",
+        text + "\n",
+        {"mode": mode},
+        schema + (", _corrupt_record string" if mode == "PERMISSIVE" else ""),
+    )
+    for name, text, schema in REPEATED
+    for mode in ("PERMISSIVE", "FAILFAST", "DROPMALFORMED")
+]
+
+
 def run(spark, text: str, options: dict[str, str], schema: str | None):
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
         f.write(text)

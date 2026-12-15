@@ -208,13 +208,30 @@ impl Session {
         let env = self.query_env();
         let replace =
             c.replace_where.is_some() || c.replace_on.is_some() || c.replace_using.is_some();
-        let name = self.table_or_session_view(&c.name, &env)?;
+        // A declared catalog's table (W1 step 2) is written by its own writer.
+        let declared = match target {
+            None => match self.declared_write_parts(&c.name, &env)? {
+                Some(parts) => Some(self.declared_insert_target(&parts).await?),
+                None => None,
+            },
+            Some(_) => None,
+        };
+        if declared.is_some() && (replace || c.partition.is_some()) {
+            return Err(unsupported(
+                "INSERT ... PARTITION or REPLACE into a declared catalog's table",
+            ));
+        }
+        let name = match &declared {
+            Some(d) => d.entry().0,
+            None => self.table_or_session_view(&c.name, &env)?,
+        };
         if replace {
             self.refuse_replace_into_view(&name, &env)?;
         }
-        let (table, delta_name) = match target {
-            Some(target) => target,
-            None => self.insert_target(&c.name, &name, &env).await?,
+        let (table, delta_name) = match (target, &declared) {
+            (_, Some(d)) => (d.entry().1, None),
+            (Some(target), None) => target,
+            (None, None) => self.insert_target(&c.name, &name, &env).await?,
         };
         if replace {
             if c.replace_where.is_some() {
@@ -308,6 +325,7 @@ impl Session {
                 delta_name: delta_name.as_deref(),
                 delta_writer_options: false,
                 sql_options: &options,
+                declared: declared.as_ref(),
             },
         )
         .await
@@ -360,21 +378,6 @@ impl Session {
                             &analysis.env.catalog,
                         )
                     }));
-        // delta-spark overwrites a table the query reads (it reads the snapshot it commits on).
-        if overwrite
-            && !delta
-            && crate::catalog::reads_stored_table(
-                analysis.analyzed.plan.root(),
-                &name.namespace,
-                &name.name,
-                crate::catalog::NAMESPACE,
-            )
-        {
-            return Err(UnsupportedOverwriteTable {
-                table: name.quoted(),
-            }
-            .into());
-        }
         let output: Vec<TableColumn> = analysis
             .analyzed
             .output
@@ -425,7 +428,12 @@ impl Session {
         let spark_name = target
             .delta_name
             .and_then(|d| d.strip_prefix("delta.`")?.strip_suffix('`'))
-            .map(|root| format!("`delta`.`{}`", root.replace('`', "``")));
+            .map(|root| format!("`delta`.`{}`", root.replace('`', "``")))
+            .or_else(|| {
+                target
+                    .declared
+                    .map(super::declared_writes::DeclaredTarget::quoted)
+            });
         let legacy_store = env
             .config
             .get(&krishiv_common::config::STORE_ASSIGNMENT_POLICY)
@@ -441,6 +449,37 @@ impl Session {
             legacy_store,
             self.state.profile,
         )?;
+        // After the arity check, as Spark's `PreprocessTableInsertion` runs before `DataSourceAnalysis`.
+        // How an overwrite of a partitioned file table replaces, decided once from the statement's
+        // configuration and the merged options; the write takes that decision.
+        // A declared catalog's table decides that in its own write.
+        let replacing =
+            if overwrite && !delta && target.declared.is_none() && table.is_partitioned() {
+                static_overwrite(&env, table, statics, target.options)?
+            } else {
+                None
+            };
+        // delta-spark overwrites a table the query reads (it reads the snapshot it commits on). Spark
+        // overwrites one too when the overwrite is dynamic (`DataSourceAnalysis` checks
+        // `verifyNotReadPath` only without `dynamicPartitionOverwrite`): it replaces only the
+        // partitions written, at commit, after the read (`DirectoryWrite::begin` deletes nothing then).
+        let dynamic = overwrite && table.is_partitioned() && replacing.is_none();
+        if overwrite
+            && !delta
+            && !dynamic
+            && target.declared.is_none()
+            && crate::catalog::reads_stored_table(
+                analysis.analyzed.plan.root(),
+                &name.namespace,
+                &name.name,
+                crate::catalog::NAMESPACE,
+            )
+        {
+            return Err(UnsupportedOverwriteTable {
+                table: name.quoted(),
+            }
+            .into());
+        }
         let renamed: Vec<String> = (0..output.len())
             .map(|i| format!("__krishiv_c{i}"))
             .collect();
@@ -524,6 +563,23 @@ impl Session {
             select.push(checked.alias(&column.name));
         }
         let df = computed.select(select);
+        if let Some(declared) = target.declared {
+            if dry {
+                return Ok(());
+            }
+            let mut options: BTreeMap<String, OptionValue> = target
+                .sql_options
+                .iter()
+                .map(|(k, v)| (k.clone(), OptionValue::from_user(k, v)))
+                .collect();
+            if let Some(writer) = target.options {
+                options.extend(writer.iter().map(|(k, v)| (k.clone(), v.clone())));
+            }
+            return self
+                .write_declared(declared, &df, overwrite, statics, &options)
+                .await
+                .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
+        }
         #[cfg(feature = "delta")]
         if delta {
             if dry {
@@ -546,11 +602,6 @@ impl Session {
         if let Some(o) = target.options {
             crate::session::writes::write_idempotency_key(&self.state.runtime.config, o)?;
         }
-        let replacing = if overwrite && table.is_partitioned() {
-            static_overwrite(&env, table, statics, target.options)?
-        } else {
-            None
-        };
         if dry {
             // Every check of the write, without writing.
             return self.check_table_write(table, &df, overwrite, key).await;
@@ -569,8 +620,7 @@ impl Session {
         } else {
             None
         };
-        // The overwrite mode is decided once, above, from the statement's configuration and the merged
-        // options; the write takes that decision.
+        // The overwrite mode decided above.
         let decided = (overwrite && table.is_partitioned()).then_some(replacing.as_ref());
         let written = self
             .write_table_rows(table, &df, mode, key, decided, &mut None)
@@ -660,7 +710,7 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<TableName, KrishivError> {
         let parts = self.writer_parts(table)?;
-        self.refuse_declared_table(&parts)?;
+        self.refuse_declared_ddl(&parts)?;
         TableName::resolve(&parts, &self.namespace_for_stored(&parts, env)?, env)
     }
 
@@ -673,7 +723,7 @@ impl Session {
         }
     }
 
-    fn writer_parts(&self, table: &str) -> Result<Vec<String>, KrishivError> {
+    pub(super) fn writer_parts(&self, table: &str) -> Result<Vec<String>, KrishivError> {
         let parsed = krishiv_sql::parse_multipart_identifier(table, &self.parser_options())
             .map_err(|e| e.error)?;
         Ok(parsed.parts.iter().map(|p| p.value.clone()).collect())
@@ -758,6 +808,16 @@ impl Session {
     ) -> Result<(), KrishivError> {
         use krishiv_io::SaveMode;
         let env = self.query_env();
+        // An append to a declared catalog's table that exists is Spark's `AppendData.byName`; a
+        // missing one goes on to the create, which a declared catalog refuses (IW-2).
+        if mode == SaveMode::Append
+            && let Some(parts) = self.writer_declared_parts(&spec.table, &env)?
+            && self
+                .writer_insert_declared(&parts, df, true, false, &spec.options, &env)
+                .await?
+        {
+            return Ok(());
+        }
         let name = self.writer_table_name(&spec.table, &env)?;
         let exists = self
             .state
@@ -1082,13 +1142,13 @@ impl Session {
                     self.admit_query(&analysis.env, false, krishiv_sql::StatementClass::Write)
                         .await?,
                 );
-                let done = async {
+                let done = Box::pin(async {
                     // From the drop on, a cancel waits for the write's query
                     // instead of dropping the statement half-way (`action.rs`).
                     crate::action::commit_point();
                     self.drop_named_table(&name, &env, true).await?;
                     self.exec_write_v2(df, spec, V2Mode::Create, &mut pre).await
-                }
+                })
                 .await;
                 // Not taken by a write (the drop or the create failed first): settle its row. A
                 // statement dropped meanwhile drops `pre`, which closes its row `cancelled`.
@@ -1122,6 +1182,13 @@ impl Session {
     ) -> Result<(), KrishivError> {
         let overwrite = mode == krishiv_io::SaveMode::Overwrite;
         let env = self.query_env();
+        if let Some(parts) = self.writer_declared_parts(table, &env)? {
+            // Boxed: the declared write keeps this future under clippy's large_futures limit.
+            return Box::pin(
+                self.writer_insert_declared_existing(&parts, df, false, overwrite, options, &env),
+            )
+            .await;
+        }
         let name = self.writer_insert_target(table, &env)?;
         self.authorize_equivalent(
             &name,
@@ -1152,6 +1219,7 @@ impl Session {
             delta_name: None,
             delta_writer_options: false,
             sql_options: &[],
+            declared: None,
         };
         self.insert_rows(&name, &found, df, &target).await
     }
@@ -1159,8 +1227,9 @@ impl Session {
     /// Runs a [`DataFrameWriterV2`](crate::DataFrameWriterV2) request: `Create`
     /// is `CREATE TABLE name AS SELECT` over `df` (one code path, a failed
     /// write leaves no table), `Append` is `INSERT INTO name BY NAME` (Spark's `AppendData.byName`).
-    /// `Replace` and `CreateOrReplace` fail as `REPLACE TABLE AS SELECT` does
-    /// on file-source tables; overwrites and clustered tables are unsupported,
+    /// `Replace` and `CreateOrReplace` are `REPLACE TABLE AS SELECT` / `CREATE OR
+    /// REPLACE TABLE .. AS SELECT`: a Delta table is replaced in place, any other
+    /// provider refused as Spark refuses file-source tables; overwrites and clustered tables are unsupported,
     /// as in `INSERT` and `CREATE TABLE`. A partitioned table is created as `CREATE TABLE ... PARTITIONED BY`
     /// creates one.
     pub(crate) async fn exec_write_v2(
@@ -1171,6 +1240,21 @@ impl Session {
         pre: &mut Option<Admitted>,
     ) -> Result<(), KrishivError> {
         let env = self.query_env();
+        if mode == V2Mode::Append
+            && let Some(parts) = self.writer_declared_parts(&spec.table, &env)?
+        {
+            // An append ignores the layout the builder was given, as below.
+            // Boxed: the declared write keeps the callers' futures under clippy's large_futures limit.
+            return Box::pin(self.writer_insert_declared_existing(
+                &parts,
+                df,
+                true,
+                false,
+                &spec.options,
+                &env,
+            ))
+            .await;
+        }
         let name = self.writer_table_name(&spec.table, &env)?;
         self.authorize_table_write(&name, mode != V2Mode::Append, &env)
             .await?;
@@ -1189,17 +1273,11 @@ impl Session {
                     delta_name: None,
                     delta_writer_options: true,
                     sql_options: &[],
+                    declared: None,
                 };
                 return self.insert_rows(&name, &table, df, &target).await;
             }
-            V2Mode::Replace | V2Mode::CreateOrReplace => {
-                return Err(UnsupportedFeatureTableOperation {
-                    table_name: name.quoted(),
-                    operation: "REPLACE TABLE AS SELECT".to_owned(),
-                }
-                .into());
-            }
-            V2Mode::Create => {}
+            V2Mode::Replace | V2Mode::CreateOrReplace | V2Mode::Create => {}
         }
         if !spec.cluster_by.is_empty() {
             return Err(unsupported("clustered tables"));
@@ -1210,13 +1288,25 @@ impl Session {
         check_new_name(&name.namespace)?;
         check_new_name(&name.name)?;
         self.check_namespace(&name)?;
-        if self
-            .state
-            .catalog
-            .store
-            .table(&name.namespace, &name.name)
-            .is_some()
-        {
+        let existing = self.state.catalog.store.table(&name.namespace, &name.name);
+        // `replace` / `createOrReplace` decide as `REPLACE TABLE AS SELECT` / `CREATE OR REPLACE
+        // TABLE .. AS SELECT` do: only a Delta table is replaced, in place.
+        let replacing = match mode {
+            V2Mode::Replace | V2Mode::CreateOrReplace => self
+                .replaced_table(
+                    &name,
+                    &provider,
+                    existing.as_ref(),
+                    mode == V2Mode::Replace,
+                    "REPLACE TABLE AS SELECT",
+                )?
+                .map(|old| super::create::Replaced {
+                    old,
+                    or_create: mode == V2Mode::CreateOrReplace,
+                }),
+            _ => None,
+        };
+        if replacing.is_none() && existing.is_some() {
             return Err(krishiv_common::error::TableOrViewAlreadyExists {
                 relation_name: name.quoted(),
             }
@@ -1232,7 +1322,7 @@ impl Session {
             };
             options.insert(k.clone(), text.to_owned());
         }
-        let table = CatalogTable {
+        let mut table = CatalogTable {
             namespace: name.namespace.clone(),
             name: name.name.clone(),
             managed: true,
@@ -1257,8 +1347,25 @@ impl Session {
             partition_by: &spec.partitioned_by,
             bucket: spec.bucket.as_ref(),
         };
-        self.create_table_from(table, df, CreateMode::ErrorIfExists, &layout, pre)
-            .await
+        if let Some(replaced) = &replacing {
+            // delta-spark keeps the replaced table's location; a `path` option naming another is
+            // refused, as `LOCATION` is.
+            #[cfg(feature = "delta")]
+            if let Some(path) = table.options.remove("path") {
+                self.refuse_moved_replace(&name, &replaced.old, std::path::Path::new(&path))?;
+            }
+            table.location.clone_from(&replaced.old.location);
+            table.managed = replaced.old.managed;
+        }
+        self.create_table_from(
+            table,
+            df,
+            CreateMode::ErrorIfExists,
+            &layout,
+            pre,
+            replacing.as_ref(),
+        )
+        .await
     }
 
     /// Writes `df` to the files of `table` with the writer's save `mode`, in partition directories when the

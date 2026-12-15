@@ -55,6 +55,7 @@ mod scan_facts;
 mod source_filter;
 pub(crate) mod subquery;
 mod table;
+mod table_base;
 mod window;
 mod write;
 
@@ -79,6 +80,10 @@ pub use row_level::{
 pub use table::{
     MemoryTable, MemoryTables, ProviderStatistics, SpilledTable, TableProvider,
     TableProviderResolver,
+};
+pub use table_base::{
+    Isolation, ReadContext, ReadFiles, SkipReason, TableBase, TableVersion, TableWriteOutcome,
+    WRITE_OUTCOME_METRIC, WriteRows,
 };
 pub use write::{
     IDEMPOTENCY_KEY_OPTION, TableCapabilities, WriteMode, WriteRequest, idempotency_key_option,

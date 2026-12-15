@@ -163,6 +163,12 @@ pub trait Catalog: Send + Sync {
     fn as_write(&self) -> Option<&dyn super::CatalogWrite> {
         None
     }
+    /// The soft-delete half, when the catalog keeps dropped objects (`UNDROP`,
+    /// `SHOW .. DROPPED`). Most do not: the statements are then
+    /// `KRISHIV_CATALOG_SOFT_DELETE_UNSUPPORTED`.
+    fn as_soft_delete(&self) -> Option<&dyn super::CatalogSoftDelete> {
+        None
+    }
     /// The table `id` (as written; the catalog applies `form`, as Spark's
     /// catalogs do) at `version`, or the current one; `None` when it does
     /// not exist.

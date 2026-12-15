@@ -27,7 +27,7 @@ from .adapters import Dataset, Engine, Query, make_engine
 from .adapters.base import check_query
 from .errors import error_fields
 from .paths import data_root, fmt_sf, require_queries_dir, results_dir
-from .report import cache_mode_lines
+from .report import cache_mode_lines, cpu_table
 
 SUITES = {"h2o-groupby": "groupby", "h2o-join": "join"}
 SIZES = {"0.5gb": 10**7, "5gb": 10**8, "50gb": 10**9}  # rows; the benchmark's names for the data sizes
@@ -226,6 +226,7 @@ def run_h2o(
         "cold": cold_record(cold),
         "warmup": warmup,
         "timeout_s": timeout_s,
+        "timed_run": True,  # every run is timed by the engine's own `timed_run`; there is no harness clock here
         "answers_available": True,
         "answer_reference": "duckdb",
         "queries": {},
@@ -364,8 +365,10 @@ def render(results: dict[str, dict], baseline: str | None = None) -> str:
     lines += [
         "",
         f"Ratios are engine / `{baseline}` (>1 = slower). Geomean " + ("; ".join(geo) if geo else "n/a") + ".",
+        "",
     ]
-    lines += ["", "## Correctness", ""]
+    lines += cpu_table(results, engines, baseline, qids)
+    lines += ["## Correctness", ""]
     if bad:
         lines += ["Questions that failed the checksum comparison or errored (never timed):", "", *bad]
     if skipped:

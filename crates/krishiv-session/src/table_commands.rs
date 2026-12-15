@@ -213,6 +213,12 @@ impl TableName {
         quoted(&self.namespace, &self.name)
     }
 
+    /// The name as delta-spark's errors print a session catalog table: `` `ns`.`name` ``, no catalog.
+    #[cfg(feature = "delta")]
+    pub(crate) fn delta_quoted(&self) -> String {
+        krishiv_common::names::quote_parts(&[self.namespace.clone(), self.name.clone()])
+    }
+
     /// Spark's `TABLE_OR_VIEW_NOT_FOUND` for this name: as written, with the search path.
     /// `search_path` is the session's ([`Session::search_path`]).
     pub(crate) fn not_found(&self, search_path: String) -> KrishivError {
@@ -231,7 +237,7 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<TableName, KrishivError> {
         let parts = crate::access::ddl_parts(name, env)?;
-        self.refuse_declared_table(&parts)?;
+        self.refuse_declared_ddl(&parts)?;
         TableName::resolve(&parts, &self.namespace_for(&parts, env)?, env)
     }
 
@@ -448,6 +454,28 @@ impl Session {
         self.empty_frame().await
     }
 
+    /// `USE` of `namespace` in the declared catalog `catalog` (canonical): `SCHEMA_NOT_FOUND` when
+    /// the catalog lacks it or the principal may not list it (ADR 0046 §8). A catalog that lists
+    /// no namespaces takes any, as Spark's `CatalogManager` checks only a `SupportsNamespaces` one.
+    async fn use_declared(
+        &self,
+        catalog: &str,
+        namespace: Vec<String>,
+    ) -> Result<DataFrame, KrishivError> {
+        match self.declared_namespaces(catalog, &namespace).await {
+            Some(Ok(_)) => {}
+            Some(Err(e)) if e.error_class().name() == "KRISHIV_UNSUPPORTED_FEATURE" => {}
+            Some(Err(e)) => return Err(e),
+            None => {
+                return Err(crate::catalog_registry::schema_not_found(
+                    catalog, &namespace,
+                ));
+            }
+        }
+        self.state.catalog.use_declared_position(catalog, namespace);
+        self.empty_frame().await
+    }
+
     /// `USE [NAMESPACE|DATABASE|SCHEMA] name`.
     pub(crate) async fn exec_use(&self, u: &Use) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
@@ -475,12 +503,9 @@ impl Session {
                     self.state.catalog.use_catalog(&catalog);
                     return self.empty_frame().await;
                 }
-                (c, _) if c != "system" && c != crate::catalog::CATALOG => {
-                    // A declared catalog's namespaces are its own: `USE cat.ns` arrives with them.
-                    return Err(krishiv_common::error::KrishivUnsupportedFeature {
-                        feature: format!("USE of a namespace in the declared catalog `{c}`"),
-                    }
-                    .into());
+                (c, rest) if c != "system" && c != crate::catalog::CATALOG => {
+                    // A declared catalog's namespaces are its own, any number of parts.
+                    return self.use_declared(c, rest.to_vec()).await;
                 }
                 ("system", rest) => {
                     return Err(SchemaNotFound {
@@ -498,6 +523,10 @@ impl Session {
                     .into());
                 }
             }
+        } else if let Some(current) = self.declared_current() {
+            // Under a declared catalog every part is one of its namespaces (Spark 4.1:
+            // `USE db` and `USE nocat.db` in `ice` name `ice`.`db` and `ice`.`nocat`.`db`).
+            return self.use_declared(&current, parts).await;
         } else if self.names_a_system_namespace() {
             return Err(SchemaNotFound {
                 schema_name: quoted(&[vec!["system".to_owned()], parts].concat()),
@@ -873,7 +902,9 @@ impl Session {
         if let Some(path) = paths.first().and_then(OptionValue::as_plain) {
             let local = path.strip_prefix("file:").unwrap_or(path);
             let native = krishiv_exec::files::native_path(local);
-            if !path.contains("://") && !native.exists() {
+            // A glob names no file itself: the listing below expands it, and is `PATH_NOT_FOUND` for no match.
+            let glob = krishiv_io::partition::glob::has_glob(local);
+            if !path.contains("://") && !glob && !native.exists() {
                 let path = krishiv_exec::files::file_display(&native);
                 return Err(krishiv_common::error::PathNotFound { path }.into());
             }
@@ -1803,12 +1834,10 @@ struct InsertTarget<'a> {
     )]
     delta_writer_options: bool,
     /// The statement's `INSERT .. WITH (..)` options: a Delta table's write options
-    /// ([`delta_options`]); empty for the DataFrame writers.
-    #[cfg_attr(
-        not(feature = "delta"),
-        expect(dead_code, reason = "read by the Delta write path only")
-    )]
+    /// ([`delta_options`]) and a declared table's; empty for the DataFrame writers.
     sql_options: &'a [(String, String)],
+    /// A declared catalog's table (W1 step 2), written by its own writer.
+    declared: Option<&'a declared_writes::DeclaredTarget>,
 }
 
 /// A clause of a multi-table insert as a single-table one: its query reads `FROM source`, as
@@ -1924,6 +1953,7 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 #[cfg(test)]
 mod owned_directory_tests;
 
+mod declared_writes;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
 mod writes;
@@ -1942,6 +1972,7 @@ mod delta_writes;
 #[cfg(feature = "delta")]
 pub(crate) use delta_writes::{DeltaTarget, delta_source};
 
+pub(crate) mod ingest;
 mod merge;
 mod merge_checks;
 mod merge_source;

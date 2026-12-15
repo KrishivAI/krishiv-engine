@@ -46,7 +46,7 @@ use crate::session::{QueryEnv, Session, SessionState, sql_context};
 
 /// The namespace global temporary views live in (Spark's default
 /// `spark.sql.globalTempDatabase`).
-const GLOBAL_TEMP: &str = "global_temp";
+pub(crate) const GLOBAL_TEMP: &str = "global_temp";
 
 /// What a statement is and what it reads: the input of a read-only
 /// surface's allow-list (over [`Self::class`]) and of the analyze API.

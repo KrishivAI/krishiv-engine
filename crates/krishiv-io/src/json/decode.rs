@@ -21,10 +21,12 @@ use bytes::Bytes;
 use krishiv_common::error::{
     ErrorClass, InvalidJsonRootField, KrishivError, MalformedRecordInParsingWithoutSuggestion,
 };
-use krishiv_kernels::datetime_pattern::Purpose;
+use krishiv_kernels::datetime_pattern::{Purpose, is_parse_by_new_parser};
 
-use super::convert::{JsonConverter, NonString};
-use super::nested::{Fail, NVal, Shape, build, size_of};
+use super::convert::{Cause, JsonConverter, NonString};
+use super::count::{no_record, prefix_rows};
+use super::moved;
+use super::nested::{Fail, NVal, Shape, build, first, size_of};
 use super::options::{JsonOptions, Mode, Syntax};
 use super::replay;
 use super::utf8::Mark;
@@ -181,7 +183,7 @@ impl JVal {
 
     /// Whether the value holds a string whose closing quote the parser
     /// fails at a second time ([`Broken::Quote`] or [`Broken::ItemQuote`]).
-    fn quoted(&self) -> bool {
+    pub(super) fn quoted(&self) -> bool {
         self.stray_quote() || self.item_quote()
     }
 }
@@ -206,7 +208,7 @@ impl Span {
 pub(crate) const MAX_NESTING_DEPTH: usize = 1000;
 
 /// A JSON object of one record: field names in order with their values,
-/// duplicates included (the last one wins when the record is read).
+/// duplicates included (the last one that converts wins when the record is read).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct JObject {
     /// The members, their names keyed ([`keyed_name`]).
@@ -251,6 +253,8 @@ pub(crate) struct WholeText {
     marks: Vec<(usize, Mark)>,
     /// The value read last holds a string that cannot be decoded.
     failed: bool,
+    /// What the value read last held before its syntax error.
+    cut: Option<JVal>,
 }
 
 impl WholeText {
@@ -270,6 +274,7 @@ impl WholeText {
             malformed: false,
             marks,
             failed: false,
+            cut: None,
         }
     }
 
@@ -284,8 +289,8 @@ impl WholeText {
         })
     }
 
-    /// The bytes [`Self::line`] and the record's raw text (built when the
-    /// line has marks) hold beside `bytes`.
+    /// The bytes [`Self::line`], the record's raw text (built when the line
+    /// has marks) and the value tree parsed from it hold beside `bytes`.
     pub(crate) fn line_size(o: &JsonOptions, bytes: &[u8]) -> usize {
         let named_malformed = o.charset_named
             && match o.charset {
@@ -296,10 +301,13 @@ impl WholeText {
         if named_malformed {
             return Charset::Utf8.decoded_len(bytes);
         }
-        match Self::malformed_size(o, o.charset, bytes) {
-            Some(marked) => marked.saturating_add(Charset::Utf8.decoded_len(bytes)),
-            None => o.charset.decoded_len(bytes),
-        }
+        let (built, text) = match Self::malformed_size(o, o.charset, bytes) {
+            Some(marked) => (marked, Charset::Utf8.decoded_len(bytes)),
+            None => (0, o.charset.decoded_len(bytes)),
+        };
+        built
+            .saturating_add(text)
+            .saturating_add(super::tree_size::record_size(o, o.charset, bytes, text))
     }
 
     /// A line's `bytes`.
@@ -316,6 +324,7 @@ impl WholeText {
                 malformed,
                 marks: Vec::new(),
                 failed: false,
+                cut: None,
             };
         }
         Self::of(o, o.charset, bytes)
@@ -324,6 +333,13 @@ impl WholeText {
     /// The text.
     pub(crate) fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Whether its first value is an array.
+    pub(super) fn opens_array(&self, syntax: Syntax) -> bool {
+        let mut c = Cur::new(&self.text, 0, syntax);
+        c.skip_gap();
+        c.at() == Some(b'[')
     }
 
     /// The first value of a line.
@@ -337,6 +353,7 @@ impl WholeText {
         };
         let top = parse_top(&mut c, &self.text);
         self.failed = c.failed;
+        self.cut = c.cut;
         top
     }
 
@@ -353,6 +370,7 @@ impl WholeText {
         };
         let next = next_value(&mut c, &self.text);
         self.failed = c.failed;
+        self.cut = c.cut;
         next
     }
 }
@@ -378,6 +396,8 @@ struct Cur<'t> {
     broken: Option<Broken>,
     /// A string before the cursor cannot be decoded.
     failed: bool,
+    /// The object or array read up to a syntax error.
+    cut: Option<JVal>,
 }
 
 impl<'t> Cur<'t> {
@@ -392,6 +412,7 @@ impl<'t> Cur<'t> {
             lone: Vec::new(),
             broken: None,
             failed: false,
+            cut: None,
         }
     }
 }
@@ -849,7 +870,7 @@ fn parse_scalar(c: &mut Cur<'_>, text: &str) -> Result<JVal, Reason> {
 }
 
 /// An open container of [`parse_value`]'s explicit stack.
-enum Frame {
+pub(crate) enum Frame {
     /// An object: its start, its members so far and the (keyed) name of the
     /// member whose value is being parsed.
     Object {
@@ -883,6 +904,36 @@ fn member_name(c: &mut Cur<'_>, text: &str) -> Result<String, Reason> {
 /// [`MAX_NESTING_DEPTH`] is malformed (Jackson's limit).
 fn parse_value(c: &mut Cur<'_>, text: &str, outer: usize) -> Result<JVal, Reason> {
     let mut stack: Vec<Frame> = Vec::new();
+    let value = parse_frames(c, text, outer, &mut stack);
+    if value.is_err() {
+        let end = c.pos - c.base;
+        c.cut = stack.into_iter().rev().fold(None, |inner, frame| {
+            Some(match frame {
+                Frame::Object {
+                    start,
+                    mut fields,
+                    name,
+                } => {
+                    fields.extend(inner.map(|v| (name, v)));
+                    JVal::Object(fields, Span { start, end })
+                }
+                Frame::Array { start, mut items } => {
+                    items.extend(inner);
+                    JVal::Array(items, Span { start, end })
+                }
+            })
+        });
+    }
+    value
+}
+
+/// [`parse_value`], its open containers on `stack`.
+fn parse_frames(
+    c: &mut Cur<'_>,
+    text: &str,
+    outer: usize,
+    stack: &mut Vec<Frame>,
+) -> Result<JVal, Reason> {
     loop {
         c.skip_gap();
         // A value starts here: open a container or read a scalar.
@@ -1010,16 +1061,37 @@ fn parse_name(c: &mut Cur<'_>, text: &str) -> Result<String, Reason> {
 /// The members of the `{` at `c.pos` (the cursor is on `{`); ends after
 /// `}`.
 fn parse_members(c: &mut Cur<'_>, text: &str) -> Result<JObject, Reason> {
+    let start = c.pos - c.base;
+    let mut fields = Vec::new();
+    if let Err(reason) = parse_fields(c, text, &mut fields) {
+        let end = c.pos - c.base;
+        c.cut = Some(JVal::Object(fields, Span { start, end }));
+        return Err(reason);
+    }
+    Ok(JObject { fields })
+}
+
+/// [`parse_members`] into `fields`, with what a member held before its syntax error.
+fn parse_fields(
+    c: &mut Cur<'_>,
+    text: &str,
+    fields: &mut Vec<(String, JVal)>,
+) -> Result<(), Reason> {
     c.pos += 1;
-    let mut fields: Vec<(String, JVal)> = Vec::new();
     c.skip_gap();
     if c.at() == Some(b'}') {
         c.pos += 1;
-        return Ok(JObject { fields });
+        return Ok(());
     }
     loop {
         let name = member_name(c, text)?;
-        let mut value = parse_value(c, text, 1)?;
+        let mut value = match parse_value(c, text, 1) {
+            Ok(value) => value,
+            Err(reason) => {
+                fields.extend(c.cut.take().map(|v| (name, v)));
+                return Err(reason);
+            }
+        };
         c.skip_gap();
         // The closing quote of a member that failed at its last character:
         // Jackson fails there and reads on after it, so the replay decides
@@ -1036,7 +1108,7 @@ fn parse_members(c: &mut Cur<'_>, text: &str) -> Result<JObject, Reason> {
             Some(b',') => c.pos += 1,
             Some(b'}') => {
                 c.pos += 1;
-                return Ok(JObject { fields });
+                return Ok(());
             }
             Some(_) => return Err("expected a comma"),
             None => return Err("truncated object"),
@@ -1054,28 +1126,6 @@ fn parse_top(c: &mut Cur<'_>, text: &str) -> Result<Top, Reason> {
             JVal::Array(items, _) => Ok(Top::Array(items)),
             v => Ok(Top::Other(v)),
         },
-    }
-}
-
-/// Whether a line holds nothing but white space and, when allowed, closed comments: Spark's parser
-/// reads no token from it, so it gives no record. A block comment left open is a malformed record.
-pub(crate) fn no_record(line: &str, syntax: Syntax) -> bool {
-    let mut rest = line;
-    loop {
-        rest = rest.trim_start_matches([' ', '\t', '\r', '\n']);
-        if rest.is_empty() {
-            return true;
-        }
-        if !syntax.comments {
-            return false;
-        }
-        rest = if let Some(body) = rest.strip_prefix("//") {
-            body.find(['\n', '\r']).map_or("", |i| &body[i..])
-        } else if let Some((_, after)) = rest.strip_prefix("/*").and_then(|b| b.split_once("*/")) {
-            after
-        } else {
-            return false;
-        };
     }
 }
 
@@ -1107,28 +1157,6 @@ fn next_value(c: &mut Cur<'_>, text: &str) -> Result<Option<Top>, Reason> {
         return Ok(None);
     }
     parse_top(c, text).map(Some)
-}
-
-/// The rows a record of a line before the split counts, as the main loop
-/// counts them: one per element of a top-level array of objects (none for
-/// `[]`), else one (a record, malformed or not). The first value byte is
-/// found past comments too, when `allowComments` is on.
-fn prefix_rows(line: &mut WholeText, syntax: Syntax) -> i64 {
-    let mut c = Cur::new(&line.text, 0, syntax);
-    c.skip_gap();
-    if c.at() != Some(b'[') {
-        return 1;
-    }
-    match line.parse_line(syntax) {
-        Ok(Top::Array(items))
-            if items
-                .iter()
-                .all(|v| matches!(v, JVal::Object(..)) && !v.quoted()) =>
-        {
-            i64::try_from(items.len()).unwrap_or(i64::MAX)
-        }
-        _ => 1,
-    }
 }
 
 /// The cause Spark gives a top-level value that is not an object (or a
@@ -1163,8 +1191,8 @@ fn fail_fast(raw: &str, cause: Option<KrishivError>) -> FormatError {
 enum Out {
     /// The column of malformed records.
     Corrupt,
-    /// A value from the record's field `slot`.
-    Data { slot: usize, shape: Shape },
+    /// The value of the record's member of the column's name.
+    Data { shape: Shape },
     /// `_metadata.row_index`: the record's position among the file's rows.
     RowIndex,
 }
@@ -1211,22 +1239,22 @@ pub(crate) struct JsonDecoder {
     outs: Vec<Out>,
     columns: Vec<Builder>,
     schema: SchemaRef,
-    /// Names of the data columns, for field lookup.
-    data_names: Vec<String>,
-    /// Field name to data-column index.
+    /// Member name to the place of its column in `outs`.
     index: HashMap<String, usize>,
     /// How a string column reads what is not a string.
     text: NonString,
     /// The record being read holds a string that cannot be decoded.
     undecoded: bool,
+    /// What a malformed record held before its syntax error.
+    cut: Option<JVal>,
     /// Reads the lines before a split that starts after byte 0, to count
     /// the rows `_metadata.row_index` continues from (line mode only).
     prefix: Option<LineReader>,
     /// Rows accepted so far in the file, prefix included.
     row_no: i64,
-    /// Rows of a top-level array not yet in a batch, each with its
-    /// malformed cause (`Some`) when the array was partial.
-    pending: VecDeque<(Vec<NVal>, Option<Option<KrishivError>>)>,
+    /// Rows of a top-level array not yet in a batch, each with whether the
+    /// array was partial (never in `FAILFAST`, which failed at once).
+    pending: VecDeque<(Vec<NVal>, bool)>,
     /// The text of the array the pending rows came from.
     pending_raw: String,
     /// The approximate size of the pending rows.
@@ -1250,16 +1278,11 @@ impl JsonDecoder {
         o: &crate::options::FormatOptions,
     ) -> FormatResult<Self> {
         let m: TextMetadata = crate::text::downcast(m)?;
-        let opts = JsonOptions::new(o, false)?;
+        let mut opts = JsonOptions::new(o, false)?;
         let dt = Datetimes::new(o, Purpose::Parse)?;
         let schema = req.output_schema()?;
         let table = &req.table_schema;
-        let data: Vec<&str> = table
-            .fields()
-            .iter()
-            .map(|f| f.name().as_str())
-            .filter(|n| *n != opts.corrupt_column)
-            .collect();
+        let mut index = HashMap::with_capacity(schema.fields().len());
         let mut outs = Vec::with_capacity(schema.fields().len());
         let mut columns = Vec::with_capacity(schema.fields().len());
         for f in schema.fields() {
@@ -1268,27 +1291,23 @@ impl JsonDecoder {
             } else if f.name() == &opts.corrupt_column {
                 outs.push(Out::Corrupt);
             } else {
-                let slot = data
-                    .iter()
-                    .position(|n| *n == f.name())
-                    .ok_or_else(|| internal(format!("no column {}", f.name())))?;
+                if table.column_with_name(f.name()).is_none() {
+                    return Err(internal(format!("no column {}", f.name())).into());
+                }
                 let shape = Shape::of(f)?;
                 columns.push(if shape.is_leaf() {
                     Builder::Flat(Column::new(f.data_type())?)
                 } else {
                     Builder::Nested(Vec::new(), f.data_type().clone())
                 });
-                outs.push(Out::Data { slot, shape });
+                index.insert(f.name().clone(), outs.len());
+                outs.push(Out::Data { shape });
                 continue;
             }
             columns.push(Builder::Flat(Column::new(f.data_type())?));
         }
-        let data_names: Vec<String> = data.iter().map(|s| (*s).to_owned()).collect();
-        let index = data_names
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (n.clone(), i))
-            .collect();
+        opts.replays = crate::text::exception_parser(o)
+            && (outs.iter()).any(|o| matches!(o, Out::Data { shape, .. } if shape.dated()));
         let split = units.units.first().map_or(ByteRange::new(0, 0), |u| {
             ByteRange::new(u.bytes.start, u.bytes.end)
         });
@@ -1325,12 +1344,12 @@ impl JsonDecoder {
             outs,
             columns,
             schema,
-            data_names,
             index,
             source,
             prefix,
             row_no: 0,
             undecoded: false,
+            cut: None,
             text: if compact {
                 NonString::Compact
             } else {
@@ -1403,6 +1422,7 @@ impl JsonDecoder {
                             }
                             let parsed = line.parse_line(self.syntax);
                             self.undecoded = line.failed;
+                            self.cut = line.cut.take();
                             // The marks stand for other bytes than the text's.
                             let raw = (!line.marks.is_empty())
                                 .then(|| Charset::Utf8.decode(bytes).into_owned());
@@ -1433,7 +1453,8 @@ impl JsonDecoder {
                         let shown = self.o.mode == Mode::FailFast
                             || self.outs.iter().any(|o| matches!(o, Out::Corrupt));
                         // The decoded text (with the marks of a malformed
-                        // file) and the shown text are reserved before they
+                        // file), the shown text and the value tree parsed
+                        // from the text are reserved before they
                         // are built, beside the bytes: a step without ranges
                         // has the framework ask for them.
                         match planned {
@@ -1452,9 +1473,13 @@ impl JsonDecoder {
                                     } else {
                                         0
                                     };
+                                    let decoded = charset.decoded_len(body);
                                     malformed
-                                        .unwrap_or_else(|| charset.decoded_len(body))
+                                        .unwrap_or(decoded)
                                         .saturating_add(raw)
+                                        .saturating_add(super::tree_size::record_size(
+                                            &self.o, charset, body, decoded,
+                                        ))
                                 });
                                 if let Some(size) = size.filter(|s| *s > 0) {
                                     *planned = Plan::Asked(size);
@@ -1489,6 +1514,7 @@ impl JsonDecoder {
                     *done = true;
                     let record = t.record(self.syntax);
                     self.undecoded = t.failed;
+                    self.cut = t.cut.take();
                     return Ok(match record {
                         Ok(None) => Next::End,
                         Ok(Some(top)) => Next::Record(Ok(top), t.text, raw),
@@ -1504,6 +1530,7 @@ impl JsonDecoder {
     /// `text` is what `parsed` was parsed from, `raw` the record's text.
     fn add(&mut self, text: &str, raw: &str, parsed: &Result<Top, Reason>) -> FormatResult<()> {
         let Ok(top) = parsed else {
+            self.raise_before_cut(text)?;
             return self.malformed(raw, None);
         };
         match top {
@@ -1512,7 +1539,11 @@ impl JsonDecoder {
                     return self.malformed(raw, None);
                 };
                 match bad {
-                    Some(cause) => self.malformed_with(raw, cause, vals),
+                    Some(cause) => {
+                        let cause = cause.filter(|_| self.o.mode == Mode::FailFast);
+                        let cause = cause.map(|c| c.error(text));
+                        self.malformed_with(raw, cause, vals)
+                    }
                     None => {
                         self.accept(vals);
                         Ok(())
@@ -1525,7 +1556,7 @@ impl JsonDecoder {
                     return self.malformed(raw, None);
                 }
                 let mut rows = Vec::with_capacity(items.len());
-                let mut bad: Option<Option<KrishivError>> = None;
+                let mut bad: Option<Option<Cause<'_>>> = None;
                 for item in items {
                     // An element that is not an object makes the whole
                     // record malformed, with no rows; Spark's cause is
@@ -1543,20 +1574,23 @@ impl JsonDecoder {
                         // Spark passes an array's partial cause on
                         // unconverted: only a string that is not a float
                         // keeps its class.
-                        bad = Some(cause.filter(|c| {
-                            c.error_class()
-                                == ErrorClass::MalformedRecordInParsingCannotParseStringAsDatatype
-                        }));
+                        bad = Some(cause.filter(|c| matches!(c, Cause::NotAFloat(..))));
                     }
                     rows.push(vals);
+                }
+                if self.o.mode == Mode::FailFast
+                    && let Some(cause) = bad
+                {
+                    return Err(fail_fast(raw, cause.map(|c| c.error(text))));
                 }
                 // Every row of the array is kept (with the record's text when
                 // it is partial); the rows go out over later steps, a batch
                 // at a time.
+                let partial = bad.is_some();
                 self.pending_raw = raw.to_owned();
                 for vals in rows {
                     self.pending_held += vals.iter().map(size_of).sum::<usize>();
-                    self.pending.push_back((vals, bad.clone()));
+                    self.pending.push_back((vals, partial));
                 }
                 Ok(())
             }
@@ -1565,6 +1599,27 @@ impl JsonDecoder {
                 self.malformed(raw, cause)
             }
         }
+    }
+
+    /// The upgrade error of a value before a record's syntax error: Spark converts each value before its parser
+    /// reads on, so that error comes first (`tests/scripts/probe_time_parser_exception_9.scala`).
+    fn raise_before_cut(&mut self, text: &str) -> FormatResult<()> {
+        let cut = self.cut.take();
+        if !self.o.replays || self.undecoded {
+            return Ok(());
+        }
+        let rows = match &cut {
+            Some(JVal::Array(items, _)) => items,
+            Some(v) => std::slice::from_ref(v),
+            None => &[],
+        };
+        for row in rows {
+            let JVal::Object(fields, ..) = row else {
+                break;
+            };
+            self.row(fields, text)?;
+        }
+        Ok(())
     }
 
     /// The pending rows of a top-level array, until the batch is full.
@@ -1576,14 +1631,13 @@ impl JsonDecoder {
             self.pending_held = self
                 .pending_held
                 .saturating_sub(vals.iter().map(size_of).sum::<usize>());
-            match bad {
-                Some(cause) => {
-                    let raw = std::mem::take(&mut self.pending_raw);
-                    let r = self.malformed_with(&raw, cause, vals);
-                    self.pending_raw = raw;
-                    r?;
-                }
-                None => self.accept(vals),
+            if bad {
+                let raw = std::mem::take(&mut self.pending_raw);
+                let r = self.malformed_with(&raw, None, vals);
+                self.pending_raw = raw;
+                r?;
+            } else {
+                self.accept(vals);
             }
         }
         if self.pending.is_empty() {
@@ -1597,88 +1651,95 @@ impl JsonDecoder {
     /// did not convert (`Some(None)`: malformed without a cause). `None` when
     /// a string that cannot be decoded leaves the whole record null.
     #[expect(clippy::type_complexity, reason = "one private caller pair")]
-    fn row(
-        &self,
-        fields: &[(String, JVal)],
+    fn row<'r>(
+        &'r self,
+        fields: &'r [(String, JVal)],
         raw: &str,
-    ) -> FormatResult<Option<(Vec<NVal>, Option<Option<KrishivError>>)>> {
+    ) -> FormatResult<Option<(Vec<NVal>, Option<Option<Cause<'r>>>)>> {
         let conv = JsonConverter {
             dt: &self.dt,
             non_numeric: self.o.syntax.non_numeric,
             text: self.text,
             keyed_names: self.o.syntax.keyed_names(),
+            moved: std::cell::Cell::new(false),
         };
-        // Each record field to its data-column slot (later duplicates
-        // already won in the parser).
-        let mut slots: Vec<Option<&JVal>> = vec![None; self.data_names.len()];
-        let mut bad: Option<Option<KrishivError>> = None;
-        // Spark keeps a duplicate member's earlier failure: the record is
-        // malformed even when a later one converts.
-        let shape_of = |slot: Option<usize>| {
-            self.outs.iter().find_map(|o| match o {
-                Out::Data { slot: s, shape } if Some(*s) == slot => Some(shape),
-                _ => None,
-            })
+        let mut bad: Option<Option<Cause<'r>>> = None;
+        // The output column a member name gives, and its shape.
+        let column = |name: &str| {
+            let at = self.index.get(name).copied()?;
+            match self.outs.get(at)? {
+                Out::Data { shape } => Some((at, shape)),
+                Out::Corrupt | Out::RowIndex => None,
+            }
         };
         // A record with a string that cannot be decoded is kept or lost as
         // Spark's converters keep or lose it (`replay`).
         let replay = if self.undecoded && fields.iter().any(|(_, v)| v.broken(true)) {
-            let column = |name: &str| shape_of(self.index.get(name).copied());
             let converts = |kind: &Kind, target: &str, v: &JVal| {
-                conv.convert(kind, "", target, Some(v), raw).is_ok()
+                conv.convert(kind, None, target, Some(v), raw).is_ok()
             };
-            let Some(r) = replay::record(fields, column, &converts) else {
+            let Some(r) = replay::record(fields, |name| Some(column(name)?.1), &converts) else {
                 return Ok(None);
             };
             Some(r)
         } else {
             None
         };
+        // The values read in place may not be what Spark's one parser reads,
+        // so the walk below decides: the read met the upgrade error (the
+        // parser may have moved before it reaches that value: a map earlier in
+        // the document caught one from inside its value).
+        let mut walk = false;
+        // Each member converts in document order, as Spark's parser reaches
+        // it. Of a repeated member the last value that converts stays, and one
+        // that fails makes the record malformed
+        // (`REPEATED` in `tests/scripts/gen_json_nested_goldens.py`). The corrupt
+        // text and the row index are set later.
+        let mut vals = vec![NVal::Null; self.outs.len()];
         for (n, (name, v)) in fields.iter().enumerate() {
-            let slot = self.index.get(name).copied();
-            if let Some(r) = &replay {
-                match r.members.get(n) {
-                    Some(replay::Member::Read) => {}
-                    Some(replay::Member::Null) => {
-                        if let Some(i) = slot {
-                            slots[i] = None;
-                        }
-                        continue;
-                    }
-                    _ => continue,
-                }
+            let Some((at, shape)) = column(name) else {
+                continue;
+            };
+            if let Some(r) = &replay
+                && r.members.get(n) != Some(&replay::Member::Read)
+            {
+                continue;
             }
-            if let Some(i) = slot {
-                slots[i] = Some(v);
+            match conv.value(shape, Some(name), Some(v), raw) {
+                Ok(v) => vals[at] = v,
+                Err(Fail::Partial(v, cause)) => {
+                    vals[at] = v;
+                    first(&mut bad, cause);
+                }
+                Err(Fail::Whole(cause)) => first(&mut bad, cause),
+                // The upgrade error read in place does not end the record:
+                // the walk (`moved::record`) decides. So a later member's
+                // other fatal error returns first, not in Spark's document
+                // order; both fail the query.
+                Err(Fail::Fatal(e)) if replay.is_none() && is_parse_by_new_parser(&e) => {
+                    walk = true;
+                }
+                // A conversion that cannot be done at all (an unknown time
+                // zone) fails the scan even in PERMISSIVE.
+                Err(Fail::Fatal(e)) => return Err(FormatError::Other(e)),
             }
         }
-        let mut vals: Vec<NVal> = Vec::with_capacity(self.outs.len());
-        for out in &self.outs {
-            vals.push(match out {
-                // The corrupt text and the row index are set later.
-                Out::Corrupt | Out::RowIndex => NVal::Null,
-                Out::Data { slot, shape } => {
-                    match conv.value(shape, &self.data_names[*slot], slots[*slot], raw) {
-                        Ok(v) => v,
-                        Err(Fail::Partial(v, cause)) => {
-                            if bad.is_none() {
-                                bad = Some(cause);
-                            }
-                            v
-                        }
-                        Err(Fail::Whole(cause)) => {
-                            if bad.is_none() {
-                                bad = Some(cause);
-                            }
-                            NVal::Null
-                        }
-                        // A conversion that cannot be done at all (an
-                        // unknown time zone) fails the scan even in
-                        // PERMISSIVE.
-                        Err(Fail::Fatal(e)) => return Err(FormatError::Other(e)),
-                    }
-                }
-            });
+        // A map caught the upgrade error inside its value: Spark's parser
+        // stayed there, and the converters above read on from there. The
+        // walk is in document order and reads a record that did not move as
+        // the read in place does, so it also decides whether an upgrade error
+        // met in place is reached (it raises it) or skipped. A record that
+        // also needed a replay (an undecodable string) keeps the replay's
+        // read: the replay already reads the record token by token as
+        // Spark's parser does, so the moved re-read is not run over it.
+        if replay.is_none() && (conv.moved.get() || walk) {
+            let (read, failed) = moved::record(&conv, fields, &column, self.outs.len(), raw)
+                .map_err(FormatError::Other)?;
+            vals = read.into_iter().map(|v| v.unwrap_or(NVal::Null)).collect();
+            // The first pass's cause comes first (Spark's `badRecordException.orElse`).
+            if failed {
+                bad = Some(bad.flatten());
+            }
         }
         // A partial replay makes the record malformed; a column's own cause,
         // when one gave it, comes first (Spark's `badRecordException.orElse`).

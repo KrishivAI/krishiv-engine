@@ -27,7 +27,7 @@ use url::Url;
 use crate::iceberg_rest::{
     DelegationLimits, RestAuth, RestCaller, RestClient, RestConfig, SubjectToken,
 };
-use crate::location::RemoteLocationPolicy;
+use crate::location::{RemoteLocationPolicy, ServerLocations};
 
 /// Builds `iceberg-rest` catalogs over Krishiv's own REST client.
 #[derive(Debug, Default, Clone, Copy)]
@@ -41,19 +41,131 @@ fn unsupported(feature: String) -> KrishivError {
     KrishivUnsupportedFeature { feature }.into()
 }
 
-/// `option.write` of `decl` (default `false`: the catalog's tables are read-only; PR-36c part 2).
-fn writes(decl: &CatalogDecl) -> Result<bool, KrishivError> {
-    match decl.options.get("write").map(|v| v.trim()) {
+/// The boolean `option.<name>` of `decl`, `false` when unset.
+fn flag(decl: &CatalogDecl, name: &str) -> Result<bool, KrishivError> {
+    match decl.options.get(name).map(|v| v.trim()) {
         None => Ok(false),
         Some(v) if v.eq_ignore_ascii_case("true") => Ok(true),
         Some(v) if v.eq_ignore_ascii_case("false") => Ok(false),
         Some(v) => Err(KrishivInvalidConfigValue {
             value: format!("'{v}'"),
-            key: format!("\"{}\"", key_of(decl, "option.write")),
+            key: format!("\"{}\"", key_of(decl, &format!("option.{name}"))),
             reason: "expected true or false".to_owned(),
         }
         .into()),
     }
+}
+
+/// The REST authentication `decl` declares, the same for every REST catalog type; secrets are
+/// resolved only with `resolve`.
+fn rest_auth(
+    decl: &CatalogDecl,
+    deps: &CatalogDeps,
+    resolve: bool,
+) -> Result<RestAuth, KrishivError> {
+    let endpoint = |e: &str| -> Result<Url, KrishivError> {
+        Url::parse(e).map_err(|_| -> KrishivError {
+            KrishivInvalidConfigValue {
+                value: "(not shown)".to_owned(),
+                key: format!("\"{}\"", key_of(decl, "tokenEndpoint")),
+                reason: "it is not a URL".to_owned(),
+            }
+            .into()
+        })
+    };
+    let secret = |r: &krishiv_session::auth::SecretRef, field: &str| {
+        if resolve {
+            r.resolve(&key_of(decl, field))
+        } else {
+            Ok(krishiv_common::secret::SecretString::new(""))
+        }
+    };
+    Ok(match &decl.auth {
+        CatalogAuth::None => RestAuth::None,
+        // A token file is read again for every request, so a token its issuer rotates is used at
+        // once; it is read here too, so a missing or unreadable file still stops the start.
+        CatalogAuth::Token(r @ krishiv_session::auth::SecretRef::File(path)) => {
+            secret(r, "token")?;
+            let (r, key) = (r.clone(), key_of(decl, "token"));
+            // The reason goes to the log and, on a commit, into the user's error: the server's
+            // secret path is replaced, the reason (missing, not private, too long) kept.
+            let shown = format!("file:{}", path.display());
+            RestAuth::Reread(crate::iceberg_rest::TokenSource::new(move || {
+                r.resolve(&key)
+                    .map_err(|e| e.to_string().replace(&shown, "(the token file)"))
+            }))
+        }
+        CatalogAuth::Token(r) => RestAuth::Token(secret(r, "token")?),
+        CatalogAuth::ClientCredentials {
+            client_id,
+            client_secret,
+            token_endpoint,
+            scope,
+            audience,
+        } => RestAuth::ClientCredentials {
+            client_id: Some(client_id.clone()),
+            client_secret: secret(client_secret, "clientSecret")?,
+            token_endpoint: Some(endpoint(token_endpoint)?),
+            scope: scope.clone(),
+            extra: audience
+                .iter()
+                .map(|a| ("audience".to_owned(), a.clone()))
+                .collect(),
+        },
+        CatalogAuth::Delegated {
+            delegation,
+            audience,
+            token_endpoint,
+            scope,
+            actor,
+        } => RestAuth::Delegated {
+            forward: *delegation == Delegation::Forward,
+            audience: audience.clone(),
+            token_endpoint: token_endpoint.as_deref().map(endpoint).transpose()?,
+            scope: scope.clone(),
+            actor: match actor {
+                Some(a) => Some((
+                    a.client_id.clone(),
+                    secret(&a.client_secret, "clientSecret")?,
+                )),
+                None => None,
+            },
+            limits: DelegationLimits {
+                max_exchanges_per_minute: deps.max_exchanges_per_minute,
+                max_distinct_exchanges_per_minute: deps.max_distinct_exchanges_per_minute,
+            },
+        },
+    })
+}
+
+/// `option.write` of `decl` (default `false`: the catalog's tables are read-only; PR-36c part 2).
+fn writes(decl: &CatalogDecl) -> Result<bool, KrishivError> {
+    flag(decl, "write")
+}
+
+/// `option.actAsUser` of `decl` (default `false`): every request names the call's end user in
+/// `x-krishiv-act-as-user`, for a catalog (Krishiv Platform's) that takes the server's own token
+/// and decides by the user it acts for. Only with `auth = token`: a delegated catalog sends the
+/// user's own token instead, and a catalog without a token of the server's would take a bare name.
+/// The header carries the principal's name only (no kind, no tenant), and for a `SQL SECURITY
+/// DEFINER` view or a materialized-view refresh it is the definer's or owner's name, not the
+/// reader's: turn it on only for a catalog that binds each session's user itself, never for a
+/// multi-tenant server whose catalog takes bare names. With authentication off (embedded, or a
+/// loopback server with no auth, ADR 0046 §6) and in the server's own base session the name sent
+/// is the local OS user's (`Principal::local_user`), which nobody authenticated: the catalog must
+/// not hold a user of that name it would trust.
+fn acts_as_user(decl: &CatalogDecl) -> Result<bool, KrishivError> {
+    let on = flag(decl, "actAsUser")?;
+    if on && !matches!(decl.auth, CatalogAuth::Token(_)) {
+        return Err(KrishivInvalidConfigValue {
+            value: "'true'".to_owned(),
+            key: format!("\"{}\"", key_of(decl, "option.actAsUser")),
+            reason: "needs auth = token (the server's own token, beside the user's name)"
+                .to_owned(),
+        }
+        .into());
+    }
+    Ok(on)
 }
 
 impl IcebergRestFactory {
@@ -65,6 +177,7 @@ impl IcebergRestFactory {
         resolve: bool,
     ) -> Result<RestConfig, KrishivError> {
         writes(decl)?;
+        let act_as_user = acts_as_user(decl)?;
         if decl.options.contains_key("prefix") {
             // The client takes the prefix from the catalog's `/v1/config` only.
             return Err(unsupported(format!(
@@ -82,67 +195,9 @@ impl IcebergRestFactory {
         })?;
         let mut config = RestConfig::new(uri)?;
         config.warehouse.clone_from(&decl.warehouse);
-        let endpoint = |e: &str| -> Result<Url, KrishivError> {
-            Url::parse(e).map_err(|_| -> KrishivError {
-                KrishivInvalidConfigValue {
-                    value: "(not shown)".to_owned(),
-                    key: format!("\"{}\"", key_of(decl, "tokenEndpoint")),
-                    reason: "it is not a URL".to_owned(),
-                }
-                .into()
-            })
-        };
-        let secret = |r: &krishiv_session::auth::SecretRef, field: &str| {
-            if resolve {
-                r.resolve(&key_of(decl, field))
-            } else {
-                Ok(krishiv_common::secret::SecretString::new(""))
-            }
-        };
-        config.auth = match &decl.auth {
-            CatalogAuth::None => RestAuth::None,
-            CatalogAuth::Token(r) => RestAuth::Token(secret(r, "token")?),
-            CatalogAuth::ClientCredentials {
-                client_id,
-                client_secret,
-                token_endpoint,
-                scope,
-                audience,
-            } => RestAuth::ClientCredentials {
-                client_id: Some(client_id.clone()),
-                client_secret: secret(client_secret, "clientSecret")?,
-                token_endpoint: Some(endpoint(token_endpoint)?),
-                scope: scope.clone(),
-                extra: audience
-                    .iter()
-                    .map(|a| ("audience".to_owned(), a.clone()))
-                    .collect(),
-            },
-            CatalogAuth::Delegated {
-                delegation,
-                audience,
-                token_endpoint,
-                scope,
-                actor,
-            } => RestAuth::Delegated {
-                forward: *delegation == Delegation::Forward,
-                audience: audience.clone(),
-                token_endpoint: token_endpoint.as_deref().map(endpoint).transpose()?,
-                scope: scope.clone(),
-                actor: match actor {
-                    Some(a) => Some((
-                        a.client_id.clone(),
-                        secret(&a.client_secret, "clientSecret")?,
-                    )),
-                    None => None,
-                },
-                limits: DelegationLimits {
-                    max_exchanges_per_minute: deps.max_exchanges_per_minute,
-                    max_distinct_exchanges_per_minute: deps.max_distinct_exchanges_per_minute,
-                },
-            },
-        };
+        config.auth = rest_auth(decl, deps, resolve)?;
         config.vended_credentials = decl.storage == CatalogStorage::Vended;
+        config.act_as_user = act_as_user;
         // The declarations allow `http://` only in embedded mode or with `allowInsecure`.
         config.allow_http = decl.allow_insecure || uri.to_ascii_lowercase().starts_with("http://");
         config.limits.request_timeout = deps.request_timeout;
@@ -179,16 +234,23 @@ impl IcebergRestFactory {
     ) -> Result<Arc<dyn CallerCatalog>, KrishivError> {
         let config = Self::config(decl, deps, true)?;
         // Embedded use reads local tables too (as reads by path are not confined there); a
-        // server never reads its own disk for a catalog (`FileFromRemoteCatalog`).
+        // server reads its own disk for a catalog only under its allowed roots, and only for a
+        // catalog read with the server's I/O (`ServerLocations`; else `FileFromRemoteCatalog`).
         let policy: Arc<dyn crate::location::LocationPolicy + Send + Sync> =
             if deps.mode == DeclMode::Embedded {
                 Arc::new(table::EmbeddedLocations::default())
+            } else if decl.storage == CatalogStorage::AllowedPrefixes {
+                Arc::new(ServerLocations::new(deps.local_roots.clone()))
             } else {
                 Arc::new(RemoteLocationPolicy::default())
             };
+        // A catalog acting for the call's user answers per user, as a delegated one does: the
+        // metadata cache is kept per identity key.
+        let per_user = config.act_as_user || matches!(decl.auth, CatalogAuth::Delegated { .. });
         let client = RestClient::new(decl.name.clone(), config, policy)?;
         Ok(Arc::new(RestCatalog::new(
             decl,
+            per_user,
             Arc::new(client),
             ttl,
             writes(decl)?,
@@ -252,26 +314,59 @@ pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
             c.expires_at(),
         )
     });
-    RestCaller::user(
+    let user = RestCaller::user(
         encode_identity(&caller.identity),
         limit_key.clone(),
         caller.identity.delegated_by.clone(),
         caller.authenticated_with(),
         subject,
-    )
+    );
+    match &caller.identity.name {
+        Some(name) => user.with_act_as_user(name.clone()),
+        None => user,
+    }
 }
 
+#[cfg(feature = "sqlite")]
+mod sql;
 mod table;
+#[cfg(feature = "unity-session")]
+mod unity;
+#[cfg(feature = "unity-session")]
+mod unity_iceberg;
+#[cfg(feature = "unity-session")]
+mod unity_scan;
+#[cfg(feature = "unity-session")]
+mod unity_vended;
 mod vended;
 
+#[cfg(feature = "sqlite")]
+pub use sql::IcebergSqlFactory;
 pub(crate) use table::RestCatalog;
+#[cfg(feature = "unity-session")]
+pub use unity::UnityFactory;
 
+#[cfg(all(test, unix))]
+mod act_as_tests;
 #[cfg(test)]
 mod call_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod sql_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_iceberg_tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_read_tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_vended_read_tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_vended_tests;
 #[cfg(test)]
 mod vended_read_tests;
 #[cfg(test)]

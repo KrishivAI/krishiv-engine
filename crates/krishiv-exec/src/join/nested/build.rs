@@ -18,7 +18,7 @@ use crate::context::TaskContext;
 use crate::error::{Result, internal};
 use crate::operator::{GlobalState, LocalState, Sink, SinkStatus};
 use crate::operators::{global_ref, local_mut, owned_rows};
-use crate::output_spill::refused;
+use crate::output_spill::{is_refusal, refused};
 use crate::sync::{Mutex, lock};
 
 /// A spill writer's working memory, lent from the rows it writes: more than
@@ -175,8 +175,9 @@ pub(super) async fn write(
 }
 
 /// The most scratch one write of `batches` in [`write_sliced`] slices takes:
-/// the writer's 64 KiB buffer plus twice the largest slice it encodes (see
-/// [`SPILL_SCRATCH`], the bound for a full slice).
+/// [`SpillWriter::scratch_bound`](krishiv_memory::SpillWriter::scratch_bound)
+/// of the largest slice it encodes (see [`SPILL_SCRATCH`], the bound for a
+/// full slice).
 ///
 /// [`write_sliced`]: crate::join::grace::write_sliced
 /// [`SPILL_SCRATCH`]: crate::join::grace::SPILL_SCRATCH
@@ -187,7 +188,7 @@ fn write_scratch(batches: &[RecordBatch]) -> usize {
         .map(|b| krishiv_memory::SpillWriter::frame_bytes(&Batch::new(b.clone())).min(WRITE_SLICE))
         .max()
         .unwrap_or(0);
-    WRITE_SLICE + 2 * slice
+    krishiv_memory::SpillWriter::scratch_bound(slice)
 }
 
 /// Takes every in-memory segment out of `segments` as one: their batches in
@@ -331,10 +332,32 @@ impl Sink for BuildSink {
                 // lend its scratch. Written one by one, a small segment
                 // cannot fund its writer on a full pool while the others,
                 // which only this write frees, hold the rest.
+                //
+                // Refused even after arbitration (what holds the pool frees
+                // nothing: another task's finalized build kept for its probe
+                // phase), the rows stay in memory beside the files: they are
+                // reserved already, and become the block nested loop's first
+                // chunk (#1243). `write` restored their reservation.
                 let schema = Arc::clone(&self.0.spec.build_schema);
-                let file = write(ctx, scope, schema, batches, &mut reservation, true).await?;
-                self.0.counters.build_spills.fetch_add(1, Ordering::Relaxed);
-                segments.push(Segment::File(Arc::new(file)));
+                match write(ctx, scope, schema, batches.clone(), &mut reservation, true).await {
+                    Ok(file) => {
+                        self.0.counters.build_spills.fetch_add(1, Ordering::Relaxed);
+                        segments.push(Segment::File(Arc::new(file)));
+                    }
+                    Err(e) if is_refusal(&e) => {
+                        let held = reservation.size();
+                        tracing::debug!(
+                            held,
+                            error = %e,
+                            "nested-loop build rows kept in memory at finalize"
+                        );
+                        segments.push(Segment::Memory {
+                            batches,
+                            reservation,
+                        });
+                    }
+                    Err(e) => return Err(e),
+                }
             }
             let mut memory = Vec::new();
             let mut reservations = Vec::new();

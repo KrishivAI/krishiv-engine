@@ -81,7 +81,7 @@ case "$out" in *"releases/download/v0.3.1/"*) [ ! -e "$work/bin-dry" ] && echo "
 # verify (no `attestation` command, as in gh before 2.49, or not logged in) is reported and the checksum stands.
 fakegh() { # dir, exit of "attestation verify --help", exit of "auth status", exit of "attestation verify", help text
   mkdir -p "$1"
-  printf '#!/bin/sh\ncase "$*" in\n  "attestation verify --help") echo "%s"; exit %s ;;\n  "auth status"*) exit %s ;;\n  "attestation verify "*) printf "%%s\\n" "$*" >>"${0%%/*}/verify.args"; echo "fake gh: verify said %s" >&2; exit %s ;;\nesac\nexit 1\n' "${5:---signer-workflow}" "$2" "$3" "$4" "$4" >"$1/gh"
+  printf '#!/bin/sh\ncase "$*" in\n  "attestation verify --help") echo "%s"; exit %s ;;\n  "auth status"*) exit %s ;;\n  "attestation verify "*) printf "%%s\\n" "$*" >>"${0%%/*}/verify.args"; echo "fake gh: verify said %s" >&2; exit %s ;;\nesac\nexit 1\n' "${5:---cert-identity-regex}" "$2" "$3" "$4" "$4" >"$1/gh"
   chmod +x "$1/gh"
 }
 attest() { # name, fake gh dir, expected-exit, expected log text, extra env...
@@ -101,9 +101,28 @@ grep -q 'fake gh: verify said 1' "$work/log-attestation-refused" || { echo "FAIL
 attest attestation-ok "$work/gh-good" 0 'attestation ok'
 attest attestation-old-gh "$work/gh-old" 0 'attestation not checked'
 attest attestation-gh-not-logged-in "$work/gh-anon" 0 'attestation not checked'
-attest attestation-gh-without-signer-flag "$work/gh-noflag" 0 'attestation not checked'
-grep -q -- '--signer-workflow KrishivAI/krishiv-engine/.github/workflows/publish-release-assets.yml' "$work/gh-good/verify.args" \
-  && echo "ok attestation-signer" || { echo "FAIL attestation-signer"; fails=$((fails + 1)); }
+attest attestation-gh-without-identity-flag "$work/gh-noflag" 0 'attestation not checked'
+# The identity gh is told to require: either release workflow of this repository, run from a v* tag.
+id_re=$(sed -n 's/.*--cert-identity-regex \([^ ]*\).*/\1/p' "$work/gh-good/verify.args")
+grep -q -- '--repo KrishivAI/krishiv-engine ' "$work/gh-good/verify.args" \
+  && echo "ok attestation-repo" || { echo "FAIL attestation-repo"; fails=$((fails + 1)); }
+signer() { # expected (accept|refuse), certificate identity
+  got=refuse
+  printf '%s\n' "$2" | grep -Eq -- "${id_re:-no-identity-given}" && got=accept
+  if [ "$got" = "$1" ]; then echo "ok signer-$1 $2"; else echo "FAIL signer: $2 should $1 (regex: $id_re)"; fails=$((fails + 1)); fi
+}
+wf=https://github.com/KrishivAI/krishiv-engine/.github/workflows
+signer accept "$wf/release.yml@refs/tags/v0.3.1"
+signer accept "$wf/publish-release-assets.yml@refs/tags/v0.4.0-rc.1"
+signer refuse "$wf/release.yml@refs/heads/main"
+signer refuse "$wf/release.yml@refs/heads/release/0.3.1"
+signer refuse "$wf/release.yml@refs/tags/nightly"
+signer refuse "$wf/release.yml@refs/tags/v1/../../heads/main"
+signer refuse "$wf/ci.yml@refs/tags/v0.3.1"
+signer refuse "$wf/release.yml.evil.yml@refs/tags/v0.3.1"
+signer refuse "https://github.com/someone/krishiv-engine/.github/workflows/release.yml@refs/tags/v0.3.1"
+signer refuse "https://evil.example/$wf/release.yml@refs/tags/v0.3.1"
+signer refuse "https://githubXcom/KrishivAI/krishiv-engine/.github/workflows/release.yml@refs/tags/v0.3.1"
 attest attestation-skipped "$work/gh-bad" 0 'attestation not checked: KRISHIV_NO_ATTEST=1' KRISHIV_NO_ATTEST=1
 
 # Without `gh` at all, the script says that nothing checked the attestation.

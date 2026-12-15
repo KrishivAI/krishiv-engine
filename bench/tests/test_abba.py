@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import signal
 import stat
 import sys
 import textwrap
@@ -11,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from krishiv_bench import abba
+from krishiv_bench import abba, resources
 from krishiv_bench.adapters.base import Dataset, Engine, Query
 from krishiv_bench.adapters.krishiv import KrishivEngine, RunnerCrashed, RunnerError
 
@@ -71,6 +73,36 @@ def test_adapter_run_and_timed_run(engine: KrishivEngine):
     assert engine.build_info()["allocator"] == "unknown"
 
 
+def test_warm_harness_reads_a_parquet_file_before_any_query(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The first ``pq.read_table`` of a process is slow; ``warm_harness`` takes it, so the first harness-timed
+    ``run`` does not, and ``setup`` (timed as ``setup_s``) reads nothing."""
+    import pyarrow.parquet as pq
+
+    read: list[str] = []
+    real = pq.read_table
+
+    def recording(source, *args, **kwargs):
+        read.append(Path(source).name)
+        return real(source, *args, **kwargs)
+
+    monkeypatch.setattr(pq, "read_table", recording)
+    binary = tmp_path / "runner"
+    binary.write_text(FAKE_RUNNER)
+    binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
+    eng = KrishivEngine(binary=binary)
+    eng.timeout_s = 30
+    try:
+        eng.warm_harness()
+        assert read == ["warm.parquet"]
+        eng.setup(Dataset("tpch", 1, tmp_path, ["t"]))
+        assert read == ["warm.parquet"]  # setup itself reads no Parquet file
+        assert not (eng._tmp / "warm.parquet").exists()
+        assert eng.run(q("select 1")) == [(1, "x"), (2, "y")]
+        assert read == ["warm.parquet", "part-0.parquet"]
+    finally:
+        eng.teardown()
+
+
 def test_adapter_error_crash_and_restart(engine: KrishivEngine):
     with pytest.raises(RunnerError, match="planning failed"):
         engine.timed_run(q("boom"))
@@ -85,6 +117,46 @@ def test_adapter_error_crash_and_restart(engine: KrishivEngine):
     with pytest.raises(RunnerCrashed, match="no answer"):
         engine.timed_run(q("hang"))
     assert engine.timed_run(q("ok"))[0] == 2
+
+
+def _kill_runner(engine: KrishivEngine) -> None:
+    proc = engine._proc
+    assert proc is not None
+    os.kill(proc.pid, signal.SIGKILL)
+    os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)  # dead, and the adapter has not noticed
+
+
+def test_a_replaced_runner_gives_no_cpu_sample(engine: KrishivEngine):
+    def sample(sql: str) -> float | None:
+        before = engine.cpu_seconds_total()
+        engine.timed_run(q(sql))
+        return resources.cpu_spent(before, engine.cpu_seconds_total())
+
+    assert sample("ok") is not None
+    _kill_runner(engine)
+    assert sample("ok") is None  # no reading before the run; the one after it is the new runner's whole life
+    assert sample("ok") is not None
+    before = engine.cpu_seconds_total()
+    _kill_runner(engine)  # between the reading and the command
+    engine.timed_run(q("ok"))
+    assert resources.cpu_spent(before, engine.cpu_seconds_total()) is None
+
+
+def test_a_resource_window_covers_the_successor_of_a_dead_runner(engine: KrishivEngine):
+    engine.timed_run(q("ok"))
+    _kill_runner(engine)
+    engine.begin_measure()
+    assert engine._proc is not None
+    pid = engine._proc.pid
+    engine.timed_run(q("ok"))
+    assert engine._proc.pid == pid  # the window's process ran the query
+    assert engine.end_measure().peak_rss_bytes
+
+
+def test_the_cpu_sentence_says_what_duckdb_includes():
+    s = {"cpu_geomean": 1.5, "cpu_queries": 3}
+    assert "Python objects" in abba.cpu_lines(s, "Krishiv / DuckDB")[0]
+    assert "Python objects" not in abba.cpu_lines(s, "B/A")[0]
 
 
 def test_missing_binary(tmp_path: Path):
@@ -283,6 +355,10 @@ def test_run_abba_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ca
     result = json.loads(out.read_text())
     assert result["queries"]["q01"]["status"] == "ok"
     assert len(result["queries"]["q01"]["duckdb_s"]) == 4
+    for side in ("krishiv", "duckdb"):  # both engines' processes are read around every timed run
+        cpu = result["queries"]["q01"][f"{side}_cpu_s"]
+        assert len(cpu) == 4
+        assert all(c >= 0 for c in cpu)
     assert result["summary"]["queries_ok"] == 1
     assert "Geomean over 1/1" in capsys.readouterr().out
     assert abba.report_from_file(out).startswith("| query")
