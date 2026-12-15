@@ -292,9 +292,12 @@ impl Session {
                 .collect();
             table = Arc::new(self.spill_rows(&both).await?);
         }
-        self.state
-            .catalog
-            .put(&target.table, TempTable::Provider { columns, table });
+        let case_sensitive = self.query_env().analysis.conf.case_sensitive;
+        self.state.catalog.put(
+            &target.table,
+            TempTable::Provider { columns, table },
+            case_sensitive,
+        );
         self.state.cache.forget_table(&target.table);
         Ok(())
     }
