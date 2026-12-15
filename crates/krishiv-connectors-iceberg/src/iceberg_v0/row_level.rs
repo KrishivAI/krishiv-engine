@@ -50,6 +50,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use iceberg::spec::FormatVersion;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::planner::{
     CardinalityRule, RowIdScan, RowLevelCapabilities, RowLevelOperation, RowLevelTable,
@@ -59,7 +60,7 @@ use krishiv_exec::{ScanPushdown, Sink};
 
 use krishiv_io::PushdownExpr;
 
-use super::filter::{DeleteKey, Removals};
+use super::filter::{Compaction, DeleteKey, Removals};
 use super::provider::IcebergTableProvider;
 use super::scan::{partition_specs, schema_fields};
 use super::sink::{IcebergWriteSink, Overwrite};
@@ -288,7 +289,10 @@ impl RowLevelTable for IcebergRowLevel {
 
     /// The sink of one `rewrite_data_files` group (36e-2a): `request.touched` are the group's
     /// files, the rows are theirs unchanged. Validated as Java's `BaseRewriteFiles` (a concurrent
-    /// append is no conflict; a file removed or a delete added for a rewritten file is).
+    /// append is no conflict; a file removed or a delete added for a rewritten file is). Under
+    /// `use-starting-sequence-number` (the default) the new files keep the data sequence number of
+    /// the snapshot the group read, and a concurrent equality delete is no conflict: it still
+    /// applies to them.
     fn group_rewriter(&self, request: &RowLevelWrite) -> krishiv_exec::Result<Arc<dyn Sink>> {
         let target = Arc::clone(self.provider.write_target().ok_or_else(|| {
             KrishivError::from(krishiv_common::error::InternalError {
@@ -402,6 +406,16 @@ impl IcebergRowLevel {
                 content_size: d.entry.file.content_size_in_bytes,
             })
             .collect();
+        // v1 has no sequence numbers (and no delete files).
+        let data_sequence_number = target
+            .base
+            .current_snapshot()
+            .filter(|_| {
+                rewrite
+                    && target.base.format_version() != FormatVersion::V1
+                    && starting_sequence(&request.options)
+            })
+            .map(|s| s.sequence_number());
         let filter = request.read_filter_pushdown();
         let filter_text = filter
             .as_ref()
@@ -426,6 +440,7 @@ impl IcebergRowLevel {
                 BTreeSet::new()
             },
             replaced: touched.iter().map(|(e, _)| (**e).clone()).collect(),
+            ignore_equality_deletes: data_sequence_number.is_some(),
             max_intervening: target.max_intervening,
             ..Validation::none()
         };
@@ -433,6 +448,9 @@ impl IcebergRowLevel {
             removals: Removals {
                 data_files,
                 delete_files,
+                compaction: rewrite.then_some(Compaction {
+                    data_sequence_number,
+                }),
                 ..Removals::default()
             },
             validation,
@@ -456,4 +474,12 @@ impl IcebergRowLevel {
         }
         Ok(Arc::new(sink))
     }
+}
+
+/// `use-starting-sequence-number` of a group's write: true unless the call gives another value
+/// than "true" in any case (Java's `propertyAsBoolean`).
+fn starting_sequence(options: &std::collections::BTreeMap<String, String>) -> bool {
+    options
+        .get(krishiv_exec::planner::REWRITE_STARTING_SEQUENCE_OPTION)
+        .is_none_or(|v| v.eq_ignore_ascii_case("true"))
 }

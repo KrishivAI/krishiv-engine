@@ -25,7 +25,8 @@ use crate::plan::{
 };
 use crate::rest_commit::RestCommitTransport;
 use krishiv_common::config::{
-    CATALOG_MAX_METADATA_BYTES, Config, ConfigValue, ICEBERG_MANIFEST_CACHE_BYTES,
+    CATALOG_MAX_METADATA_BYTES, Config, ConfigValue, ICEBERG_COMMIT_MAX_INTERVENING,
+    ICEBERG_MANIFEST_CACHE_BYTES,
 };
 
 /// `krishiv.catalog.maxMetadataBytes`'s default (256 MiB).
@@ -33,6 +34,15 @@ const DEFAULT_MAX_METADATA_BYTES: u64 = 256 << 20;
 /// The default of `krishiv.iceberg.manifestCache.bytes`.
 const DEFAULT_MANIFEST_CACHE_BYTES: u64 = 64 << 20;
 use krishiv_io::PushdownExpr;
+
+/// `krishiv.iceberg.commit.maxIntervening` of `config`, else its default.
+pub(super) fn max_intervening(config: &Config) -> usize {
+    config
+        .get(&ICEBERG_COMMIT_MAX_INTERVENING)
+        .and_then(ConfigValue::as_int)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(super::validate::DEFAULT_MAX_INTERVENING)
+}
 
 /// `krishiv.catalog.maxMetadataBytes` of `config`, else its default.
 fn max_metadata_bytes(config: &Config) -> u64 {
@@ -103,6 +113,8 @@ pub struct IcebergTable {
     /// The catalog parse limit on each metadata file, manifest list and
     /// manifest (`krishiv.catalog.maxMetadataBytes`).
     pub(super) max_metadata_bytes: u64,
+    /// `krishiv.iceberg.commit.maxIntervening`, for the commits of maintenance procedures.
+    pub(super) max_intervening: usize,
     /// `krishiv.iceberg.manifestCache.bytes` (0: no manifest cache).
     pub(super) manifest_cache_bytes: u64,
     /// The catalog's commit endpoint, when the table was loaded through one
@@ -247,6 +259,7 @@ impl IcebergTable {
             table,
             registered,
             max_metadata_bytes: max_metadata_bytes(config),
+            max_intervening: max_intervening(config),
             manifest_cache_bytes,
             committer: None,
             clock: None,

@@ -686,7 +686,8 @@ fn foreign_deletes(
     let parent = m.current_snapshot().unwrap();
     let files: Vec<String> = iceberg_rust_files(env, &m, &catalog.location());
     let deletes = make(&files);
-    let id = 555;
+    // The first free one, so that a table can take several.
+    let id = (555..).find(|id| m.snapshot_by_id(*id).is_none()).unwrap();
     let seq = m.last_sequence_number() + 1;
     let snapshot = env.rt.block_on(async {
         let mut base =
@@ -695,7 +696,7 @@ fn foreign_deletes(
                 .unwrap();
         let mut w = manifest_writer(
             &io,
-            &env.at("rowdelta-m0.avro"),
+            &env.at(&format!("rowdelta-{id}-m0.avro")),
             &m,
             id,
             0,
@@ -732,7 +733,7 @@ fn foreign_deletes(
             base = kept;
         }
         base.push(w.write_manifest_file().await.unwrap());
-        let list = env.at("snap-rowdelta.avro");
+        let list = env.at(&format!("snap-rowdelta-{id}.avro"));
         let out = io.new_output(&list).unwrap().writer().await.unwrap();
         let mut lw = if m.format_version() == FormatVersion::V3 {
             ManifestListWriter::v3(

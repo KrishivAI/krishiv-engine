@@ -21,6 +21,9 @@ use krishiv_kernels::text::{
 /// the table property are both absent.
 pub(crate) const DEFAULT_TARGET_FILE_SIZE: i64 = 512 * 1024 * 1024;
 
+/// 64 MiB: `write.delete.target-file-size-bytes`'s default, the same for position deletes.
+const DEFAULT_DELETE_TARGET_FILE_SIZE: i64 = 64 * 1024 * 1024;
+
 const MIN_RATIO: f64 = 0.75;
 const MAX_RATIO: f64 = 1.8;
 
@@ -45,6 +48,22 @@ const KNOWN: &[&str] = &[
     "remove-dangling-deletes",
     "output-spec-id",
     "cache-delete-files",
+];
+
+/// Every name `rewrite_position_delete_files` accepts (`SizeBasedFileRewritePlanner`'s, the job
+/// order and the action's own three).
+const KNOWN_POSITION_DELETES: &[&str] = &[
+    "target-file-size-bytes",
+    "min-file-size-bytes",
+    "max-file-size-bytes",
+    "min-input-files",
+    "rewrite-all",
+    "max-file-group-size-bytes",
+    "max-file-group-input-files",
+    "rewrite-job-order",
+    "partial-progress.enabled",
+    "partial-progress.max-commits",
+    "max-concurrent-file-group-rewrites",
 ];
 
 /// `rewrite-job-order`: the order groups are rewritten in.
@@ -119,15 +138,12 @@ impl Reader<'_> {
 
     /// `sizeThresholds`: `0 <= min < target < max`, the target positive. The table property is
     /// read first, also when the option overrides it (Java's default argument).
-    fn sizes(&self, table_target: Option<&str>) -> Result<Sizes, KrishivError> {
+    fn sizes(&self, table_target: Option<&str>, default: i64) -> Result<Sizes, KrishivError> {
         const TARGET: &str = "target-file-size-bytes";
         const MIN: &str = "min-file-size-bytes";
         const MAX: &str = "max-file-size-bytes";
         let table_target = table_target.map(java_long).transpose()?;
-        let target = self
-            .long(TARGET)?
-            .or(table_target)
-            .unwrap_or(DEFAULT_TARGET_FILE_SIZE);
+        let target = self.long(TARGET)?.or(table_target).unwrap_or(default);
         let min = self.long(MIN)?.unwrap_or_else(|| ratio(target, MIN_RATIO));
         let max = self.long(MAX)?.unwrap_or_else(|| ratio(target, MAX_RATIO));
         require(target > 0, TARGET, target, "> 0")?;
@@ -202,20 +218,9 @@ impl RewriteOptions {
         table_target: Option<&str>,
         has_spec: &dyn Fn(i32) -> bool,
     ) -> Result<Self, KrishivError> {
-        let mut unknown: Vec<&str> = map
-            .keys()
-            .map(String::as_str)
-            .filter(|k| !KNOWN.contains(k))
-            .collect();
-        if !unknown.is_empty() {
-            unknown.sort_unstable();
-            return Err(bad(format!(
-                "Cannot use options [{}], they are not supported by the action or the rewriter BIN-PACK",
-                unknown.join(", ")
-            )));
-        }
+        refuse_unknown(map, KNOWN)?;
         let r = Reader { map };
-        let sizes = r.sizes(table_target)?;
+        let sizes = r.sizes(table_target, DEFAULT_TARGET_FILE_SIZE)?;
         let min_input_files = r.int("min-input-files")?.unwrap_or(5);
         require(
             min_input_files > 0,
@@ -254,18 +259,8 @@ impl RewriteOptions {
         let concurrent = r.int("max-concurrent-file-group-rewrites")?.unwrap_or(5);
         let commits = r.int("partial-progress.max-commits")?.unwrap_or(10);
         let failed = r.int("partial-progress.max-failed-commits")?;
-        if concurrent <= 0 {
-            return Err(bad(format!(
-                "Cannot set max-concurrent-file-group-rewrites to {concurrent}, the value must be positive."
-            )));
-        }
         let partial_progress = r.flag("partial-progress.enabled").unwrap_or(false);
-        // Without partial progress Java checks neither commit limit.
-        if partial_progress && commits <= 0 {
-            return Err(bad(format!(
-                "Cannot set partial-progress.max-commits to {commits}, the value must be positive when partial-progress.enabled is true"
-            )));
-        }
+        check_progress(concurrent, partial_progress, commits)?;
         if let Some(n) = failed
             && partial_progress
         {
@@ -293,6 +288,90 @@ impl RewriteOptions {
             output_spec_id,
         })
     }
+
+    /// The options of `rewrite_position_delete_files`, over `table_target`, the text of the
+    /// table's `write.delete.target-file-size-bytes` when it sets one. The thresholds only data
+    /// files have are off, so [`super::rewrite_plan::plan`] is Java's
+    /// `BinPackRewritePositionDeletePlanner`.
+    ///
+    /// # Errors
+    /// As [`Self::parse`], checked in Java's order.
+    pub(crate) fn parse_position_deletes(
+        map: &BTreeMap<String, String>,
+        table_target: Option<&str>,
+    ) -> Result<Self, KrishivError> {
+        refuse_unknown(map, KNOWN_POSITION_DELETES)?;
+        let r = Reader { map };
+        let sizes = r.sizes(table_target, DEFAULT_DELETE_TARGET_FILE_SIZE)?;
+        let min_input_files = r.int("min-input-files")?.unwrap_or(5);
+        require(
+            min_input_files > 0,
+            "min-input-files",
+            min_input_files,
+            "> 0",
+        )?;
+        let max_group_size =
+            r.positive_long("max-file-group-size-bytes", 100 * 1024 * 1024 * 1024)?;
+        let max_group_input_files = r.positive_long("max-file-group-input-files", i64::MAX)?;
+        let job_order = job_order(r.raw("rewrite-job-order"))?;
+        let concurrent = r.int("max-concurrent-file-group-rewrites")?.unwrap_or(5);
+        let commits = r.int("partial-progress.max-commits")?.unwrap_or(10);
+        let partial_progress = r.flag("partial-progress.enabled").unwrap_or(false);
+        check_progress(concurrent, partial_progress, commits)?;
+        Ok(Self {
+            target_file_size: sizes.target,
+            min_file_size: sizes.min,
+            max_file_size: sizes.max,
+            min_input_files: saturating(min_input_files.into()),
+            rewrite_all: r.flag("rewrite-all").unwrap_or(false),
+            max_group_size,
+            max_group_input_files: saturating(max_group_input_files),
+            delete_file_threshold: usize::MAX,
+            delete_ratio_threshold: 1.0,
+            max_files_to_rewrite: None,
+            job_order,
+            partial_progress,
+            max_commits: saturating(commits.into()),
+            // Java has no such limit here: failed commits are only logged.
+            max_failed_commits: usize::MAX,
+            max_concurrent_groups: saturating(concurrent.into()),
+            use_starting_sequence_number: false,
+            remove_dangling_deletes: false,
+            output_spec_id: None,
+        })
+    }
+}
+
+/// The action's checks of its concurrency and commit limits, in Java's order.
+fn check_progress(concurrent: i32, partial: bool, commits: i32) -> Result<(), KrishivError> {
+    if concurrent <= 0 {
+        return Err(bad(format!(
+            "Cannot set max-concurrent-file-group-rewrites to {concurrent}, the value must be positive."
+        )));
+    }
+    // Without partial progress Java does not check the commit limit.
+    if partial && commits <= 0 {
+        return Err(bad(format!(
+            "Cannot set partial-progress.max-commits to {commits}, the value must be positive when partial-progress.enabled is true"
+        )));
+    }
+    Ok(())
+}
+
+/// Java's refusal of the options of `map` that are not in `known`.
+fn refuse_unknown(map: &BTreeMap<String, String>, known: &[&str]) -> Result<(), KrishivError> {
+    let unknown: Vec<&str> = map
+        .keys()
+        .map(String::as_str)
+        .filter(|k| !known.contains(k))
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    Err(bad(format!(
+        "Cannot use options [{}], they are not supported by the action or the rewriter BIN-PACK",
+        unknown.join(", ")
+    )))
 }
 
 /// A count of an option's `n`: 0 below 0, `usize::MAX` above it.

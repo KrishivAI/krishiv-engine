@@ -181,11 +181,22 @@ fn lake_session(server: &Server, write: bool) -> Session {
     super::read_tests::session_with(DeclMode::Embedded, &pairs, &[])
 }
 
+/// The result columns of `sql`, each its name, its type and whether it is nullable.
+fn columns(s: &Session, sql: &str) -> Vec<(String, String, bool)> {
+    let batches = block_on(async { s.sql(sql).await?.collect().await }).unwrap();
+    batches[0]
+        .schema()
+        .fields()
+        .iter()
+        .map(|f| (f.name().clone(), f.data_type().to_string(), f.is_nullable()))
+        .collect()
+}
+
 /// The one result row of `sql`, by column name.
 fn result_row(s: &Session, sql: &str) -> Vec<(String, i64)> {
     use arrow_array::Array;
     use arrow_array::cast::AsArray;
-    use arrow_array::types::Int64Type;
+    use arrow_array::types::{Int32Type, Int64Type};
     let batches = block_on(async { s.sql(sql).await?.collect().await }).unwrap();
     let b = batches.iter().find(|b| b.num_rows() > 0).unwrap();
     assert_eq!(b.num_rows(), 1);
@@ -194,8 +205,11 @@ fn result_row(s: &Session, sql: &str) -> Vec<(String, i64)> {
         .iter()
         .zip(b.columns())
         .map(|(f, c)| {
-            let c = c.as_primitive::<Int64Type>();
-            (f.name().clone(), if c.is_null(0) { -1 } else { c.value(0) })
+            let v = match c.as_primitive_opt::<Int32Type>() {
+                Some(ints) => i64::from(ints.value(0)),
+                None => c.as_primitive::<Int64Type>().value(0),
+            };
+            (f.name().clone(), if c.is_null(0) { -1 } else { v })
         })
         .collect()
 }
@@ -393,6 +407,17 @@ fn proposal_ties_keep_spark_candidate_order() {
             "[`prefix_listing` `location` `stream_results`]",
         ),
         ("rewrite_manifests", "x", "[`table` `spec_id` `sort_by`]"),
+        // Spark 4.1.4 + Iceberg 1.12.0, 2026-12-14.
+        (
+            "rewrite_position_delete_files",
+            z.as_str(),
+            "[`table` `options` `where`]",
+        ),
+        (
+            "rewrite_position_delete_files",
+            "x",
+            "[`table` `where` `options`]",
+        ),
     ] {
         let e = call(
             &s,
@@ -802,6 +827,80 @@ fn rewrite_data_files_refuses_what_it_does_not_run_yet() {
     let e = call(
         &lake_session(&server, false),
         "CALL lake.system.rewrite_data_files(table => 'db.t')",
+    );
+    assert!(e.to_string().contains("read-only"), "{e}");
+}
+
+/// The result columns of the two file rewrites, as a Spark 4.1.4 + Iceberg 1.12.0 run prints
+/// their schemas (2026-12-14).
+#[test]
+fn the_file_rewrites_have_icebergs_result_types() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = krishiv_connectors_iceberg::testing::write_table(dir.path()).unwrap();
+    let (server, _) = super::write_tests::catalog(&table, &[]);
+    let s = lake_session(&server, true);
+    for (procedure, want) in [
+        (
+            "rewrite_data_files",
+            &[
+                ("rewritten_data_files_count", "Int32"),
+                ("added_data_files_count", "Int32"),
+                ("rewritten_bytes_count", "Int64"),
+                ("failed_data_files_count", "Int32"),
+                ("removed_delete_files_count", "Int32"),
+            ][..],
+        ),
+        (
+            "rewrite_position_delete_files",
+            &[
+                ("rewritten_delete_files_count", "Int32"),
+                ("added_delete_files_count", "Int32"),
+                ("rewritten_bytes_count", "Int64"),
+                ("added_bytes_count", "Int64"),
+            ],
+        ),
+    ] {
+        let want: Vec<_> = want
+            .iter()
+            .map(|(n, t)| ((*n).to_owned(), (*t).to_owned(), false))
+            .collect();
+        let sql = format!("CALL lake.system.{procedure}(table => 'db.t')");
+        assert_eq!(columns(&s, &sql), want);
+    }
+}
+
+/// `rewrite_position_delete_files` through the declared REST catalog on a table without deletes:
+/// a row of zeros and no commit, with or without options; `where` is refused by name, and so is
+/// a read-only catalog.
+#[test]
+fn rewrite_position_delete_files_runs_through_the_rest_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = krishiv_connectors_iceberg::testing::write_table(dir.path()).unwrap();
+    let (server, _) = super::write_tests::catalog(&table, &[]);
+    let s = lake_session(&server, true);
+    for options in ["", ", options => map('rewrite-all', 'true')"] {
+        let row = result_row(
+            &s,
+            &format!(
+                "CALL lake.system.rewrite_position_delete_files(table => 'lake.db.t'{options})"
+            ),
+        );
+        assert!(row.iter().all(|(_, v)| *v == 0), "{row:?}");
+    }
+    assert!(server.seen().iter().all(|r| r.method != "POST"));
+    let e = call(
+        &s,
+        "CALL lake.system.rewrite_position_delete_files(table => 'db.t', where => 'id > 1')",
+    );
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+    assert!(e.to_string().contains("where"), "{e}");
+    let e = call(
+        &lake_session(&server, false),
+        "CALL lake.system.rewrite_position_delete_files(table => 'db.t')",
     );
     assert!(e.to_string().contains("read-only"), "{e}");
 }

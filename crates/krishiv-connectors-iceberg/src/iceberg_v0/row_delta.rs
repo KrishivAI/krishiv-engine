@@ -474,7 +474,7 @@ impl MergeOnReadWrite {
 }
 
 /// A delete file's removal key, as `filter.rs` matches manifest entries.
-fn delete_key(d: &DeleteFileEntry) -> DeleteKey {
+pub(super) fn delete_key(d: &DeleteFileEntry) -> DeleteKey {
     let f = &d.entry.file;
     DeleteKey {
         path: f.path.clone(),
@@ -832,7 +832,7 @@ impl MorTask {
 
 /// Java's `ContentFileUtil.isFileScoped`: a DV, or a position delete file
 /// naming one data file (explicitly or by equal `file_path` bounds).
-fn file_scoped(d: &DeleteFileEntry) -> bool {
+pub(super) fn file_scoped(d: &DeleteFileEntry) -> bool {
     d.kind == DeleteKind::DeletionVector
         || (d.kind == DeleteKind::PositionDelete && referenced_data_file(d).is_some())
 }

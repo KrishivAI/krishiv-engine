@@ -21,7 +21,7 @@
 //!   waits for every task to finish its files and then tells each to keep
 //!   them or, if any failed, to delete them; a task whose `finalize` never
 //!   comes deletes them too.
-//! - **`finalize`** then writes the manifests ([`write_new_manifests`]) and
+//! - **`finalize`** then writes the manifests ([`write_manifests_at`]) and
 //!   commits ([`commit_append`]) against the table as the provider pinned it
 //!   when it was opened (design note §7.1, S0), with the request's `write_id`
 //!   as `krishiv.write-id` (a fresh UUID when the request has none) and the
@@ -77,6 +77,7 @@
 //! `Sink` contract commits once per pipeline run of one process, which is what
 //! this sink does.
 
+use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -97,7 +98,7 @@ use krishiv_exec::{GlobalState, LocalState, Sink, SinkStatus, TaskContext};
 use krishiv_types::batch::Batch;
 use tokio::sync::{mpsc, oneshot};
 
-use super::append::{WriteIds, write_new_manifests};
+use super::append::{WriteIds, write_manifests_at};
 use super::commit::{CommitClock, CommitContext, CommitTable, commit_append, commit_validated};
 use super::data_file::{WrittenDataFile, data_file};
 use super::filter::{Removals, partition_key};
@@ -487,10 +488,14 @@ impl IcebergWriteSink {
         }
         let snapshot_id = snapshot_id(&t.base);
         let commit_uuid = random_uuid();
-        let mut new = match write_new_manifests(
+        let mut new = match write_manifests_at(
             &t.file_io,
             &t.base,
             entries,
+            overwrite
+                .as_ref()
+                .and_then(|o| o.removals.data_sequence_number()),
+            &HashMap::new(),
             snapshot_id,
             &commit_uuid,
             // Each manifest's path is in the list before its file exists, so

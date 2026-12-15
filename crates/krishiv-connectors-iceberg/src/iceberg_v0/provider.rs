@@ -34,8 +34,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use arrow_schema::{FieldRef, SchemaRef};
 use krishiv_common::config::{
-    Config, ConfigValue, ICEBERG_COMMIT_MAX_INTERVENING, ICEBERG_WRITE_MAX_OPEN_FILES,
-    ICEBERG_WRITE_STATISTICS_ENABLED,
+    Config, ConfigValue, ICEBERG_WRITE_MAX_OPEN_FILES, ICEBERG_WRITE_STATISTICS_ENABLED,
 };
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::planner::{
@@ -139,11 +138,7 @@ impl IcebergTableProvider {
                 file_io: table.table.file_io().clone(),
                 max_metadata_bytes: table.max_metadata_bytes,
                 max_open_files,
-                max_intervening: config
-                    .get(&ICEBERG_COMMIT_MAX_INTERVENING)
-                    .and_then(ConfigValue::as_int)
-                    .and_then(|n| usize::try_from(n).ok())
-                    .unwrap_or(super::validate::DEFAULT_MAX_INTERVENING),
+                max_intervening: super::table::max_intervening(config),
             }));
         }
         Ok(provider)

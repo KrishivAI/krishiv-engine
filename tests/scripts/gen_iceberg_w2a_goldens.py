@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""W2a goldens (design ``0.4-W2-iceberg-v3.md`` section 9: G7, G8, G11, G12) from a real Spark 4.1 + Iceberg 1.12.0 run.
+"""W2a goldens (design ``0.4-W2-iceberg-v3.md`` section 9: G7, G8, G11, G12, G14), Spark 4.1 + Iceberg 1.12.0.
 
 ``rewrite_data_files`` with ``partial-progress.*``, ``max-concurrent-file-group-rewrites`` and
 ``remove-dangling-deletes``; ``rewrite_position_delete_files`` on v2 and on a v3 table upgraded from v2; and the
@@ -21,6 +21,7 @@ Run (no container needed; any writable warehouse directory):
 """
 
 import json
+import re
 import shutil
 import sys
 from typing import Any
@@ -285,6 +286,8 @@ def starting_sequence_number() -> dict:
         ("false_position_delete", 2, False, "pos"),
         ("true_v3_dv", 3, True, "pos"),
         ("false_v3_dv", 3, False, "pos"),
+        # The append makes the equality delete older than every data file the rewrite does not add.
+        ("true_equality_delete_then_append", 2, True, "eq+append"),
     ]
     for name, version, use_start, kind in cases:
         t = "ssn_" + name
@@ -298,8 +301,10 @@ def starting_sequence_number() -> dict:
         dst = src.replace(".parquet", "-rewritten.parquet")
         shutil.copy(src, dst)
         new = jvm.org.apache.iceberg.DataFiles.builder(tbl.spec()).copy(old).withPath("file:" + dst).build()
-        if kind == "eq":
+        if kind.startswith("eq"):
             eq_delete(t, None, [1])
+            if kind == "eq+append":
+                sql(f"INSERT INTO c.db.{t} VALUES (10),(11)")
         else:
             sql(f"DELETE FROM c.db.{t} WHERE id = 1")
         tbl.refresh()
@@ -310,9 +315,11 @@ def starting_sequence_number() -> dict:
         rec: dict[str, Any] = {
             "format_version": version,
             "use_starting_sequence_number": use_start,
-            "concurrent": "equality delete"
-            if kind == "eq"
-            else ("deletion vector" if version == 3 else "position delete"),
+            "concurrent": {
+                "eq": "equality delete",
+                "eq+append": "equality delete, then append",
+                "pos": "deletion vector" if version == 3 else "position delete",
+            }[kind],
         }
         try:
             rewrite.deleteFile(old).addFile(new).commit()
@@ -334,6 +341,138 @@ def starting_sequence_number() -> dict:
     return out
 
 
+def without_paths(err: dict) -> dict:
+    """``err`` with each file path of its message as ``<file>.parquet`` or ``<file>.puffin``: the names are random."""
+    return {**err, "message": re.sub(r"/wh/\S*?\.(parquet|puffin)", r"<file>.\1", err["message"])}
+
+
+def v3_race() -> dict:
+    """G14: a v2-to-DV conversion and a ``DELETE`` of the same data file, both started from one snapshot.
+
+    Each of the two is run once from the starting snapshot and rolled back, so its files are Iceberg's own; then one is
+    run again and the other's files are committed after it, through the API calls its Spark writer makes
+    (``RewritePositionDeletesCommitManager``; ``SparkPositionDeltaWrite`` for a serializable ``DELETE``).
+    ``file``: the v2 delete file covers one data file (the ``DELETE`` absorbs it); ``partition``: it covers two, so the
+    ``DELETE`` leaves it.
+    """
+    out: dict[str, Any] = {}
+    for granularity in ("file", "partition"):
+        for first in ("delete", "rewrite"):
+            t = f"race_{granularity}_{first}"
+            create(t, props=MOR + f", 'write.delete.granularity'='{granularity}'")
+            sql(f"INSERT INTO c.db.{t} VALUES (1,0),(2,0),(3,0),(4,0)")
+            sql(f"INSERT INTO c.db.{t} VALUES (11,0),(12,0),(13,0),(14,0)")
+            sql(f"DELETE FROM c.db.{t} WHERE id IN (1, 11)")
+            sql(f"ALTER TABLE c.db.{t} SET TBLPROPERTIES ('format-version'='3')")
+            tbl = jtable(t)
+            tbl.refresh()
+            start = tbl.currentSnapshot()
+            statements = {
+                "delete": f"DELETE FROM c.db.{t} WHERE id = 2",
+                "rewrite": rpdf(t, {"rewrite-all": "true"}),
+            }
+            second = "rewrite" if first == "delete" else "delete"
+            sql(statements[second])
+            tbl.refresh()
+            planned = tbl.currentSnapshot()
+            added = list(planned.addedDeleteFiles(tbl.io()))
+            removed = list(planned.removedDeleteFiles(tbl.io()))
+            sql(f"CALL c.system.rollback_to_snapshot('db.{t}', {start.snapshotId()})")
+            rec: dict[str, Any] = {"live_before": live(t), "first": first}
+            rec["first_statement"] = step(t, statements[first])
+            tbl.refresh()
+            n = snapshot_count(t)
+            if second == "rewrite":
+                op = tbl.newRewrite().validateFromSnapshot(start.snapshotId())
+                for f in removed:
+                    op = op.deleteFile(f)
+                sequence = max(f.dataSequenceNumber() for f in removed)
+                for f in added:
+                    op = op.addFile(f, sequence)
+            else:
+                op = tbl.newRowDelta().validateFromSnapshot(start.snapshotId())
+                references = jvm.java.util.ArrayList()
+                for f in added:
+                    op = op.addDeletes(f)
+                    references.add(f.referencedDataFile())
+                for f in removed:
+                    op = op.removeDeletes(f)
+                op = op.validateDataFilesExist(references)
+                op = op.conflictDetectionFilter(jvm.org.apache.iceberg.expressions.Expressions.alwaysTrue())
+                op = op.validateNoConflictingDataFiles()
+            rec["second"] = {"removes": len(removed), "adds": len(added)}
+            try:
+                op.commit()
+                rec["second"]["committed"] = True
+            except Exception as e:
+                rec["second"]["error"] = without_paths(error_text(e))
+            rec["snapshots_added"] = snapshots_since(t, n)
+            rec["live_files"] = live(t)
+            try:
+                rec["rows"] = table_rows(t)
+            except Exception as e:
+                rec["rows_error"] = without_paths(error_text(e))
+            out[f"{granularity}_{first}_first"] = rec
+    return out
+
+
+def v3_conversion() -> dict:
+    """G15: ``rewrite_position_delete_files`` on a v3 table with v2 position deletes, what it selects and counts.
+
+    Each case starts from v2 delete files that cover both data files, then a v3 ``DELETE`` leaves a DV for the first.
+    """
+    cases = {
+        "all": (1, {"rewrite-all": "true"}),
+        "defaults": (1, {}),
+        "only_the_v2_file": (
+            1,
+            {
+                "target-file-size-bytes": "500",
+                "min-file-size-bytes": "10",
+                "max-file-size-bytes": "900",
+                "min-input-files": "1",
+            },
+        ),
+        "a_dv_alone_is_not_a_group": (
+            1,
+            {
+                "target-file-size-bytes": "100000",
+                "min-file-size-bytes": "900",
+                "max-file-size-bytes": "200000",
+                "min-input-files": "1",
+            },
+        ),
+        "two_v2_files_one_group": (2, {"rewrite-all": "true"}),
+        "two_v2_files_two_groups": (2, {"rewrite-all": "true", "max-file-group-size-bytes": "1"}),
+    }
+    out: dict[str, Any] = {}
+    for name, (v2_files, options) in cases.items():
+        t = f"conv_{name}"
+        create(t, props=MOR + ", 'write.delete.granularity'='partition'")
+        sql(f"INSERT INTO c.db.{t} VALUES (1,0),(2,0),(3,0),(4,0)")
+        sql(f"INSERT INTO c.db.{t} VALUES (11,0),(12,0),(13,0),(14,0)")
+        sql(f"DELETE FROM c.db.{t} WHERE id IN (1, 11)")
+        if v2_files == 2:
+            sql(f"DELETE FROM c.db.{t} WHERE id IN (3, 13)")
+        sql(f"ALTER TABLE c.db.{t} SET TBLPROPERTIES ('format-version'='3')")
+        if v2_files == 1:
+            sql(f"DELETE FROM c.db.{t} WHERE id = 2")
+        rec: dict[str, Any] = {"options": options, "live_before": live(t), "rows_before": table_rows(t)}
+        n = snapshot_count(t)
+        try:
+            rec["call"] = step(t, rpdf(t, options))
+        except Exception as e:
+            rec["call_error"] = without_paths(error_text(e))
+        rec["snapshots_added"] = snapshots_since(t, n)
+        rec["live_files"] = live(t)
+        try:
+            rec["rows"] = table_rows(t)
+        except Exception as e:
+            rec["rows_error"] = without_paths(error_text(e))
+        out[name] = rec
+    return out
+
+
 goldens = {
     "spark": spark.version,
     "iceberg": str(jvm.org.apache.iceberg.IcebergBuild.version()),
@@ -341,6 +480,8 @@ goldens = {
     "rewrite_position_delete_files": position_deletes(),
     "remove_dangling_deletes": dangling(),
     "use_starting_sequence_number": starting_sequence_number(),
+    "v3_rewrite_position_delete_files_race": v3_race(),
+    "v3_position_delete_conversion": v3_conversion(),
 }
 with open(OUT, "w") as f:
     json.dump(goldens, f, indent=1, sort_keys=False, default=str)

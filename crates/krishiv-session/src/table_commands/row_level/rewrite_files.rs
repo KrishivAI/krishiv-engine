@@ -12,14 +12,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, Int64Array, RecordBatch};
+use arrow_array::{ArrayRef, Int32Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType as ArrowType, Field, Schema};
 use futures::StreamExt;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{
-    REWRITE_GROUP_OPTION, REWRITE_WRITE_MAX_OPTION, RewriteGroup, RowLevelOperation, RowLevelTable,
-    RowLevelWrite, TableProviderResolver as _,
+    REWRITE_GROUP_OPTION, REWRITE_STARTING_SEQUENCE_OPTION, REWRITE_WRITE_MAX_OPTION, RewriteGroup,
+    RowLevelOperation, RowLevelTable, RowLevelWrite, TableProviderResolver as _,
 };
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
 use krishiv_plan::analyzer::TableColumn;
@@ -66,7 +66,8 @@ fn refuse_unsupported(args: &RewriteArgs) -> Result<(), KrishivError> {
     Ok(())
 }
 
-/// A result of `names` and their values, one row.
+/// The result row, typed as Iceberg's procedure declares it (Spark 4.1.4 + Iceberg 1.12.0: the
+/// counts `int`, the bytes `bigint`, none nullable).
 fn result_row(values: [i64; 5]) -> Result<RecordBatch, KrishivError> {
     let names = [
         "rewritten_data_files_count",
@@ -75,17 +76,20 @@ fn result_row(values: [i64; 5]) -> Result<RecordBatch, KrishivError> {
         "failed_data_files_count",
         "removed_delete_files_count",
     ];
-    let schema = Arc::new(Schema::new(
-        names
-            .iter()
-            .map(|n| Field::new(*n, ArrowType::Int64, true))
-            .collect::<Vec<_>>(),
-    ));
-    let columns: Vec<ArrayRef> = values
-        .iter()
-        .map(|v| Arc::new(Int64Array::from(vec![*v])) as ArrayRef)
-        .collect();
-    RecordBatch::try_new(schema, columns)
+    let mut fields = Vec::with_capacity(names.len());
+    let mut columns: Vec<ArrayRef> = Vec::with_capacity(names.len());
+    for (name, v) in names.into_iter().zip(values) {
+        if name == "rewritten_bytes_count" {
+            fields.push(Field::new(name, ArrowType::Int64, false));
+            columns.push(Arc::new(Int64Array::from(vec![v])));
+        } else {
+            let n = i32::try_from(v)
+                .map_err(|_| internal(format!("{name} of {v} exceeds the int range")))?;
+            fields.push(Field::new(name, ArrowType::Int32, false));
+            columns.push(Arc::new(Int32Array::from(vec![n])));
+        }
+    }
+    RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)
         .map_err(|e| internal(format!("the rewrite_data_files result: {e}")))
 }
 
@@ -137,7 +141,8 @@ impl Session {
         for group in &groups {
             // The previous group's commit is this group's base.
             let (table, columns) = self.rewrite_target(quoted).await?;
-            self.rewrite_group(&table, quoted, &columns, group).await?;
+            self.rewrite_group(&table, quoted, &columns, group, &args.options)
+                .await?;
             rewritten += i64::try_from(group.files.len()).unwrap_or(i64::MAX);
             bytes += group.input_bytes;
         }
@@ -164,6 +169,7 @@ impl Session {
         quoted: &str,
         columns: &[TableColumn],
         group: &RewriteGroup,
+        options: &BTreeMap<String, String>,
     ) -> Result<(), KrishivError> {
         let mut with_row_id = columns.to_vec();
         with_row_id.push(TableColumn {
@@ -216,6 +222,11 @@ impl Session {
             REWRITE_WRITE_MAX_OPTION.to_owned(),
             group.write_max_file_size.to_string(),
         );
+        if let Some(v) = options.get("use-starting-sequence-number") {
+            request
+                .options
+                .insert(REWRITE_STARTING_SEQUENCE_OPTION.to_owned(), v.clone());
+        }
         let plan =
             physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
         let mut stream = self.run(&plan, &analysis.env).await?;

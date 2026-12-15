@@ -231,14 +231,39 @@ pub(super) async fn positions_of(
     Ok(out)
 }
 
+/// Every position of the v2 position delete file `d`, by data path, and the reservation of `mem`
+/// paying for them (a delete file rewrite reads whole files).
+///
+/// # Errors
+/// As [`load`].
+pub(super) async fn all_positions_of(
+    io: &IoContext,
+    locate: &(dyn Fn(&str) -> Result<FileRef, KrishivError> + Send + Sync),
+    mem: &Arc<ConsumerHandle>,
+    d: &DeleteFileEntry,
+) -> Result<(HashMap<String, Vec<u64>>, Reservation), KrishivError> {
+    read_positions(io, locate, mem, d, None).await
+}
+
 /// The positions of a v2 position delete file `d` that name one of `paths`,
 /// by data path, and the reservation of `mem` paying for them.
-async fn read_position_file(
+pub(super) async fn read_position_file(
     io: &IoContext,
     locate: &(dyn Fn(&str) -> Result<FileRef, KrishivError> + Send + Sync),
     mem: &Arc<ConsumerHandle>,
     d: &DeleteFileEntry,
     paths: &BTreeSet<String>,
+) -> Result<(HashMap<String, Vec<u64>>, Reservation), KrishivError> {
+    read_positions(io, locate, mem, d, Some(paths)).await
+}
+
+/// [`read_position_file`], of every data path when `paths` is `None`.
+async fn read_positions(
+    io: &IoContext,
+    locate: &(dyn Fn(&str) -> Result<FileRef, KrishivError> + Send + Sync),
+    mem: &Arc<ConsumerHandle>,
+    d: &DeleteFileEntry,
+    paths: Option<&BTreeSet<String>>,
 ) -> Result<(HashMap<String, Vec<u64>>, Reservation), KrishivError> {
     let f = &d.entry.file;
     if f.format != FileFormatKind::Parquet {
@@ -263,7 +288,7 @@ async fn read_position_file(
     req.mapping = FieldMapping::ByName {
         case_sensitive: true,
     };
-    if paths.len() <= MAX_PUSHED_PATHS {
+    if let Some(paths) = paths.filter(|p| p.len() <= MAX_PUSHED_PATHS) {
         req.predicate = Some(PushdownExpr::In {
             column: ColumnPath::new("file_path"),
             values: paths.iter().map(|p| ScalarValue::Utf8(p.clone())).collect(),
@@ -304,7 +329,7 @@ async fn read_position_file(
                 continue;
             }
             let name = names.value(row);
-            if !paths.contains(name) {
+            if paths.is_some_and(|p| !p.contains(name)) {
                 continue;
             }
             if pos.is_null(row) {

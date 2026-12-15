@@ -53,13 +53,14 @@
 //! Java may roll up to one Avro block later; Krishiv's manifests do reach the
 //! target size on disk.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytes::Bytes;
 use iceberg::io::FileIO;
 use iceberg::spec::{
     DataFile, FormatVersion, ManifestContentType, ManifestFile, ManifestWriter,
-    ManifestWriterBuilder, PartitionSpec, SchemaRef, UNASSIGNED_SEQUENCE_NUMBER,
+    ManifestWriterBuilder, PartitionSpec, SchemaRef,
 };
 use krishiv_common::error::KrishivError;
 
@@ -123,6 +124,12 @@ pub(crate) struct SpecManifests<'a> {
     /// Data or delete manifests (a row delta's delete files, PR-36c, rolled
     /// as Java's `writeDeleteManifests` rolls them).
     pub(crate) content: ManifestContentType,
+    /// The data sequence number every entry carries (Java's `dataSequenceNumber`, a
+    /// compaction's); `UNASSIGNED_SEQUENCE_NUMBER`: inherited from the snapshot.
+    pub(crate) data_sequence_number: i64,
+    /// The data sequence number of single files by location, before the one above (Java's
+    /// `RewriteFiles.addFile(DeleteFile, long)`: a position delete rewrite's groups differ).
+    pub(crate) file_sequences: &'a HashMap<String, i64>,
 }
 
 /// The names of a write's manifests and the paths written so far.
@@ -137,6 +144,14 @@ pub(crate) struct ManifestNames<'a> {
 }
 
 impl SpecManifests<'_> {
+    /// The data sequence number `f`'s entry carries.
+    fn sequence_of(&self, f: &DataFile) -> i64 {
+        self.file_sequences
+            .get(f.file_path())
+            .copied()
+            .unwrap_or(self.data_sequence_number)
+    }
+
     /// A writer of a manifest at `output`.
     fn writer(&self, output: iceberg::io::OutputFile) -> ManifestWriter {
         let builder = ManifestWriterBuilder::new(
@@ -268,7 +283,7 @@ impl SpecManifests<'_> {
         let mut writer = self.writer(scratch.new_output(PROBE).map_err(from_iceberg)?);
         for f in files {
             writer
-                .add_file(f.clone(), UNASSIGNED_SEQUENCE_NUMBER)
+                .add_file(f.clone(), self.sequence_of(f))
                 .map_err(from_iceberg)?;
         }
         let written = writer.write_manifest_file().await.map_err(from_iceberg);
@@ -309,9 +324,8 @@ impl SpecManifests<'_> {
     ) -> Result<ManifestFile, KrishivError> {
         let mut writer = self.writer(self.io.new_output(path).map_err(from_iceberg)?);
         for f in files {
-            writer
-                .add_file(f, UNASSIGNED_SEQUENCE_NUMBER)
-                .map_err(from_iceberg)?;
+            let sequence = self.sequence_of(&f);
+            writer.add_file(f, sequence).map_err(from_iceberg)?;
         }
         writer.write_manifest_file().await.map_err(from_iceberg)
     }

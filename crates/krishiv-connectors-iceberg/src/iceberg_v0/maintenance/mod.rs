@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The Iceberg maintenance procedures behind `CALL cat.system.<name>(..)` (design P3-T027
-//! PR-36e): [`procedure`] gives the four `system` procedures of the design, with Iceberg's
+//! PR-36e): [`procedure`] gives the five `system` procedures of the design, with Iceberg's
 //! parameter lists in Java's order; `expire_snapshots` (`expire.rs`), `remove_orphan_files` and
-//! `rewrite_manifests` (`rewrite_manifests.rs`) run here, `rewrite_data_files` in the session;
+//! `rewrite_manifests` (`rewrite_manifests.rs`) and `rewrite_position_delete_files`
+//! (`rewrite_position_deletes.rs`) run here, `rewrite_data_files` in the session;
 //! a name outside this build is refused.
 
 use std::fmt;
@@ -27,6 +28,7 @@ pub(crate) mod paths;
 pub(crate) mod rewrite_manifests;
 pub(crate) mod rewrite_options;
 pub(crate) mod rewrite_plan;
+pub(crate) mod rewrite_position_deletes;
 
 /// `(name, location)` of each other table of a namespace.
 pub type SiblingLocations = Vec<(String, String)>;
@@ -96,6 +98,11 @@ const REWRITE_DATA_FILES: &[ProcedureParameter] = &[
     opt("where", T::String),
     opt("branch", T::String),
 ];
+const REWRITE_POSITION_DELETE_FILES: &[ProcedureParameter] = &[
+    req("table", T::String),
+    opt("options", T::StringMap),
+    opt("where", T::String),
+];
 const REMOVE_ORPHAN_FILES: &[ProcedureParameter] = &[
     req("table", T::String),
     opt("older_than", T::Timestamp),
@@ -146,10 +153,11 @@ const REMOVE_ORPHAN_FILES_ORDER: &[&str] = &[
 ];
 
 /// The procedures of an Iceberg catalog's `system` namespace.
-const NAMES: [&str; 4] = [
+const NAMES: [&str; 5] = [
     "expire_snapshots",
     "rewrite_manifests",
     "rewrite_data_files",
+    "rewrite_position_delete_files",
     "remove_orphan_files",
 ];
 
@@ -211,6 +219,7 @@ impl Procedure for Maintenance {
             "expire_snapshots" => EXPIRE_SNAPSHOTS,
             "rewrite_manifests" => REWRITE_MANIFESTS,
             "rewrite_data_files" => REWRITE_DATA_FILES,
+            "rewrite_position_delete_files" => REWRITE_POSITION_DELETE_FILES,
             _ => REMOVE_ORPHAN_FILES,
         }
     }
@@ -259,6 +268,12 @@ impl Procedure for Maintenance {
                 "rewrite_manifests" => {
                     self.rewrite_manifests(table, &args, ctx.memory.as_ref())
                         .await
+                }
+                "rewrite_position_delete_files" => {
+                    // Boxed: its `Send` is proved here, on its own.
+                    let work: BoxFuture<'_, Result<RecordBatch, KrishivError>> =
+                        Box::pin(self.rewrite_position_deletes(table, &args, ctx.memory.as_ref()));
+                    work.await
                 }
                 "remove_orphan_files" => self.orphans(table, &args, ctx.memory.as_ref()).await,
                 other => Err(unsupported(other)),
@@ -309,6 +324,44 @@ impl Maintenance {
         )
         .await?;
         rewrite_manifests_row(done)
+    }
+
+    /// `rewrite_position_delete_files`: one row, the counts and sizes of the delete files
+    /// replaced and added.
+    async fn rewrite_position_deletes(
+        &self,
+        table: &str,
+        args: &[ProcedureValue],
+        memory: Option<&Arc<dyn krishiv_memory::MemoryPool>>,
+    ) -> Result<RecordBatch, KrishivError> {
+        // The parameters, in the order of `REWRITE_POSITION_DELETE_FILES`.
+        let options = match args.get(1) {
+            Some(ProcedureValue::StringMap(m)) => m.iter().cloned().collect(),
+            _ => std::collections::BTreeMap::new(),
+        };
+        if matches!(args.get(2), Some(ProcedureValue::String(_))) {
+            return Err(KrishivUnsupportedFeature {
+                feature: "rewrite_position_delete_files with where".to_owned(),
+            }
+            .into());
+        }
+        let t = self.tables.open(table).await?;
+        let (committer, _, clock) = t.maintenance_parts(io_clock)?;
+        let memory = memory.map_or_else(
+            || -> Arc<dyn krishiv_memory::MemoryPool> {
+                krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default())
+            },
+            Arc::clone,
+        );
+        let done = rewrite_position_deletes::rewrite_position_deletes(
+            &t,
+            committer.as_ref(),
+            clock.as_ref(),
+            &options,
+            &memory,
+        )
+        .await?;
+        rewrite_position_deletes_row(done)
     }
 
     /// `remove_orphan_files`: one row per orphan file (`orphan_file_location`).
@@ -485,6 +538,37 @@ fn rewrite_manifests_row(
     })
 }
 
+/// The row of `rewrite_position_delete_files` (`int`, `int`, `bigint`, `bigint`, not null).
+fn rewrite_position_deletes_row(
+    done: rewrite_position_deletes::DeletesRewritten,
+) -> Result<RecordBatch, KrishivError> {
+    let int = |n: usize| -> Result<ArrayRef, KrishivError> {
+        let n = i32::try_from(n).map_err(|_| krishiv_common::error::InternalError {
+            message: format!("a delete file count of {n} exceeds the int range"),
+        })?;
+        Ok(Arc::new(arrow_array::Int32Array::from(vec![n])))
+    };
+    let long = |n: i64| -> ArrayRef { Arc::new(Int64Array::from(vec![n])) };
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("rewritten_delete_files_count", DataType::Int32, false),
+        Field::new("added_delete_files_count", DataType::Int32, false),
+        Field::new("rewritten_bytes_count", DataType::Int64, false),
+        Field::new("added_bytes_count", DataType::Int64, false),
+    ]));
+    let columns = vec![
+        int(done.rewritten)?,
+        int(done.added)?,
+        long(done.rewritten_bytes),
+        long(done.added_bytes),
+    ];
+    RecordBatch::try_new(schema, columns).map_err(|e| {
+        krishiv_common::error::InternalError {
+            message: format!("the rewrite_position_delete_files result: {e}"),
+        }
+        .into()
+    })
+}
+
 #[cfg(test)]
 mod order_tests {
     use super::*;
@@ -506,5 +590,6 @@ mod order_tests {
         }
         // Four names or fewer: Scala's `Set1`..`Set4` keep insertion order, the default.
         assert!(REWRITE_MANIFESTS.len() <= 4);
+        assert!(REWRITE_POSITION_DELETE_FILES.len() <= 4);
     }
 }

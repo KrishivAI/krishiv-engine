@@ -261,6 +261,12 @@ result. Pending, not stubbed: MERGE through SQL. Concurrent writers: `race_k` (t
   which then fails with the partial-match error).
 - A row-level rewrite of a v3 table writes `_row_id` and `_last_updated_sequence_number` for every row it moves; a
   rewrite that does not carry them is refused, never new row ids for untouched rows (design note §8 item 3).
+- A compaction (`rewrite_data_files`, `Removals::compaction`) commits as operation `replace`, never `overwrite` (a
+  concurrent serializable statement would read its files as added rows). Under `use-starting-sequence-number` (default)
+  its files carry the starting snapshot's data sequence number, concurrent equality deletes are no conflict, and that
+  number counts in `dropDeleteFilesOlderThan`'s minimum. **Deliberate divergence from Java**, which leaves it out and so
+  loses an equality delete followed by an append, both committed during the rewrite: the deleted rows come back
+  (golden `true_equality_delete_then_append`; test `an_equality_delete_stays_for_the_compacted_file_after_a_later_append`).
 - Manifest merging (`merge.rs`) runs on a write's first attempt only; a merged manifest is derived from that
   attempt's base and never reused by a later attempt. Its merged manifests are cleaned up with the attempt's files
   (deleted when the committed list does not name them or the write fails with every outcome known, kept otherwise);
@@ -334,6 +340,14 @@ result. Pending, not stubbed: MERGE through SQL. Concurrent writers: `race_k` (t
 - A deletion vector is read at the length its manifest declares (`deletes.rs` `read_dv`) without the
   `krishiv.catalog.maxMetadataBytes` cap the metadata files get; its memory is charged to the query (the decode's transient copy aside; review of the
   PR-25b+c carry, 2026-11-16).
+
+- `maintenance/rewrite_position_deletes.rs` (W2a §4.5) `rewrite_position_delete_files`: position delete files packed per
+  spec and partition through `rewrite_plan.rs`'s planner (`RewriteOptions::parse_position_deletes`), one new file per live
+  data file, committed as `RewriteFiles` (the new files keep the group's highest data sequence number: `rolling.rs`
+  `file_sequences`); `where` is refused by name. On v3 the groups become DVs (`group_dvs`), one per data file: a
+  live DV is never merged with v2 positions, a data file without one absorbs every delete that applies to it, groups
+  sharing a data file are joined (`join_shared`), and each commit is validated from the planned snapshot. Java does none
+  of the three and can leave a table unreadable (goldens G14, G15). Tests `rewrite_position_deletes_tests.rs`.
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0014, 0028 (iceberg `skip-tree`, `anyhow` wrapper), 0029 (the bridge crate)
