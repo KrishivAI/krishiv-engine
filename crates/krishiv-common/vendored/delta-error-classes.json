@@ -257,6 +257,12 @@
     ],
     "sqlState" : "23502"
   },
+  "DELTA_PARSING_ILLEGAL_TABLE_NAME" : {
+    "message" : [
+      "Illegal table name `<tableName>`."
+    ],
+    "sqlState" : "KD009"
+  },
   "DELTA_PATH_EXISTS" : {
     "message" : [
       "Cannot write to already existent path <path> without setting OVERWRITE = 'true'."
@@ -287,6 +293,12 @@
       "Delta table <tableName> doesn't exist."
     ],
     "sqlState" : "42P01"
+  },
+  "DELTA_TABLE_ONLY_OPERATION" : {
+    "message" : [
+      "<tableName> is not a Delta table. <operation> is only supported for Delta tables."
+    ],
+    "sqlState" : "0AKDD"
   },
   "DELTA_TIMESTAMP_EARLIER_THAN_COMMIT_RETENTION" : {
     "message" : [

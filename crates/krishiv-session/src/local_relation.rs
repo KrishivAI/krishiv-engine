@@ -29,6 +29,27 @@ use crate::dataframe::DataFrame;
 use crate::session::{Session, internal};
 
 impl Session {
+    /// A frame over the rows `records` of `schema`, held once in the session's relation store: the
+    /// result of a command whose row count is the data's, not the statement's.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for records that do not have `schema`.
+    #[cfg(feature = "delta")]
+    pub(crate) fn rows_frame(
+        &self,
+        schema: &SchemaRef,
+        records: Vec<RecordBatch>,
+    ) -> Result<DataFrame, KrishivError> {
+        let (schema, records) = as_views(&canonical_schema(Arc::clone(schema)), records)?;
+        let relation = insert(&self.state.relations, schema, records)?;
+        Ok(DataFrame::new(
+            self.clone(),
+            Arc::new(LogicalPlan::new(PlanNode::Read(ReadSource::Local(
+                relation,
+            )))),
+        ))
+    }
+
     /// The relation of `data` (an Arrow IPC stream with its own schema) as a plan carrier, with
     /// `user_schema` applied eagerly when given (Spark Connect's `LocalRelation`):
     ///

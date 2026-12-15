@@ -214,6 +214,9 @@ pub enum Statement {
     Undrop(Undrop),
     /// `SHOW TABLES|SCHEMAS|CATALOGS DROPPED [IN name]` (a Krishiv extension).
     ShowDropped(ShowDropped),
+    /// delta-spark's `VACUUM`, `DESCRIBE HISTORY` and `DESCRIBE DETAIL`, read while
+    /// [`ParserOptions::delta_grammar`](crate::ParserOptions) is on.
+    DeltaCommand(DeltaCommand),
 }
 
 impl Statement {
@@ -856,3 +859,6 @@ pub use ddl_nodes::*;
 
 mod pipeline_nodes;
 pub use pipeline_nodes::*;
+
+mod delta_nodes;
+pub use delta_nodes::*;

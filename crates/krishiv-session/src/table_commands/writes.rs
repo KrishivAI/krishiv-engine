@@ -51,6 +51,7 @@ impl Session {
                             | "DELETE"
                             | "UPDATE TABLE"
                             | "MERGE INTO TABLE"
+                            | "VACUUM"
                     )
                 {
                     return Err(delta_write_refused(name.quoted(), operation));
