@@ -775,6 +775,7 @@ mod tests {
         PhysNode::Aggregate {
             input: Box::new(input),
             aggregate: AggregatePlan {
+                unsorted_map_keys_from: None,
                 group_by: vec![0],
                 aggregates: Vec::new(),
                 distinct: Vec::new(),

@@ -113,6 +113,7 @@ fn aggregate(input: &Arc<LogicalPlan>, id: FunctionId) -> Arc<LogicalPlan> {
         input: Arc::clone(input),
         grouping: Grouping::GroupBy(vec![column(&dk), column(&dname)]),
         aggregates: vec![column(&dk), column(&dname), count_of(&int(0, "fk"), id)],
+        unsorted_map_keys_from: None,
     }))
 }
 
@@ -281,6 +282,7 @@ fn absorbing(e: &Arc<LogicalPlan>) -> Arc<LogicalPlan> {
             column(&ename),
             count_of(&int(0, "fk"), registry_count()),
         ],
+        unsorted_map_keys_from: None,
     }))
 }
 
@@ -358,6 +360,7 @@ fn uniqueness_is_proven_through_a_shift() {
         input: j,
         grouping: Grouping::GroupBy(vec![column(&dk), column(&dname)]),
         aggregates: vec![column(&dk), column(&dname), count_of(&fk, registry_count())],
+        unsorted_map_keys_from: None,
     }));
     let notes = notes_of(agg);
     assert!(moved(&notes), "{notes:?}");
@@ -419,6 +422,7 @@ fn grouped(keys: &[BoundColumn], agg: Arc<Expr>) -> Arc<LogicalPlan> {
         input,
         grouping: Grouping::GroupBy(keys.iter().map(column).collect()),
         aggregates: outputs,
+        unsorted_map_keys_from: None,
     }))
 }
 

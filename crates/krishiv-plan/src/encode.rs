@@ -37,7 +37,10 @@
 //! encoded by order of first appearance in the encoding, as the normalized cache hash does, so two lowerings
 //! of one recursive query encode the same. The numbering is one-to-one within a plan, so distinct loops stay
 //! distinct. An unresolved call encodes its `sql_operator` (version 14): a SQL `a > b` and a Spark Connect
-//! function `>` analyze differently when an argument is a star. A scan encodes its variant requests (version 15).
+//! function `>` analyze differently when an argument is a star.
+//! An aggregate encodes its map-order boundary (`unsorted_map_keys_from`, version 15): where a distinct
+//! argument that holds a map keeps its entry order instead of being sorted.
+//! A scan encodes its variant requests (version 16).
 //!
 //! Plans and expressions can share subtrees through `Arc` (a DAG), so the
 //! encoding is a canonical DAG rather than an expanded tree: one record per
@@ -78,7 +81,7 @@ use crate::{
 };
 
 /// The version of the canonical encoding layout.
-pub const ENCODING_VERSION: u16 = 15;
+pub const ENCODING_VERSION: u16 = 16;
 
 /// The tag that starts a plan node's encoding: one per node kind, never
 /// reused (`plan_tags_are_unique`). A new kind takes the next number; a
@@ -958,6 +961,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
             PlanNode::Aggregate {
                 grouping,
                 aggregates,
+                unsorted_map_keys_from,
                 ..
             } => {
                 match grouping {
@@ -981,6 +985,13 @@ impl<'k, 'a> Encoder<'k, 'a> {
                     }
                 }
                 self.exprs(aggregates);
+                match unsorted_map_keys_from {
+                    None => self.u8(0),
+                    Some(n) => {
+                        self.u8(1);
+                        self.len(*n);
+                    }
+                }
             }
             PlanNode::Join {
                 kind, condition, ..

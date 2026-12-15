@@ -1,0 +1,14 @@
+{
+  "adr": "0023",
+  "category": "divergence-transform-scripts",
+  "format_version": 1,
+  "kind": "divergence",
+  "rules": [
+    {
+      "file": "^transform$",
+      "order": 2,
+      "query": "(?is)\\busing\\s+'"
+    }
+  ],
+  "summary": "TRANSFORM / MAP / REDUCE ... USING runs an external script on the executor; Krishiv refuses it for security. Owner decision 2026-11-29 (accepted exclusion)."
+}

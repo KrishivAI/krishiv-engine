@@ -182,7 +182,7 @@ impl Session {
         request.options = super::row_level::with_conf_user_metadata(options, &analysis.env.config);
         super::row_level::apply_idempotency_key(&analysis.env.config, &mut request.options)?;
         request.write_id = Some(crate::session::job_uuid());
-        let plan = physical.into_table_write(scan, TableWriteRequest::Write(request));
+        let plan = physical.map(|p| p.into_table_write(scan, TableWriteRequest::Write(request)));
         let mut stream = Box::pin(self.run(&plan, &analysis.env)).await?;
         while let Some(batch) = stream.next().await {
             batch?;

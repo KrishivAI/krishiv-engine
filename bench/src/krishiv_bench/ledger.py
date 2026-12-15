@@ -16,6 +16,9 @@
   build and probe by the row counts of its right (build) and left (probe) children. The median wall is shared in
   proportion to the operator timings.
 
+CPU time per query stands in a table of its own: user + system seconds of each engine's process, the mean over the
+plain process's 2nd and 3rd ``PROFILE`` runs and over DuckDB's three timed runs. The gaps stay wall time.
+
 Gap = Krishiv bucket seconds - DuckDB bucket seconds. The ledger ranks buckets by summed gap and gives, per
 bucket, the geomean of Krishiv/DuckDB over the queries if every query's positive gap in that bucket went to zero
 (K' = K - max(gap, 0)). Caveats: DuckDB's timings have no scheduler or idle term, so Krishiv's ``other`` bucket is
@@ -45,12 +48,13 @@ from typing import Any
 
 import duckdb
 
-from .abba import bench_lock, discover_tables, geomean, wait_idle
+from .abba import bench_lock, cpu_lines, discover_tables, geomean, wait_idle
 from .adapters import Dataset
 from .adapters.duckdb_engine import DuckDBEngine
 from .adapters.krishiv import KrishivEngine, RunnerCrashed, RunnerError
 from .errors import describe_error
 from .paths import data_root, dataset_dir, fmt_sf, results_dir
+from .resources import cpu_cell, cpu_pair_fields, cpu_spent, cpu_summary, ratio_cell
 from .runner import git_info, load_queries, machine_info
 
 BUCKETS = (
@@ -296,6 +300,7 @@ def summarize(queries: dict[str, dict[str, Any]]) -> dict[str, Any]:
         "duckdb_sum_s": sum(e["duckdb_s"] for e in ok.values()),
         "buckets": buckets,
         "ratios": ratios,
+        **cpu_summary(ok),
     }
 
 
@@ -313,6 +318,20 @@ def _same_measurement(record: dict[str, Any], previous: dict[str, Any] | None, e
     if previous is None or previous.get("method", 1) == record.get("method", 1):
         return True
     return entry.get("duckdb_text") == "shared"
+
+
+def cpu_table(queries: dict[str, dict[str, Any]], summary: dict[str, Any]) -> list[str]:
+    """CPU milliseconds per query and engine; nothing for a ledger without CPU readings (an older record)."""
+    rows = [
+        f"| {q} | {cpu_cell(e.get('krishiv_cpu_mean_s'))} | {cpu_cell(e.get('duckdb_cpu_mean_s'))} "
+        f"| {ratio_cell(e.get('cpu_ratio'))} |"
+        for q, e in queries.items()
+        if e.get("krishiv_cpu_mean_s") is not None or e.get("duckdb_cpu_mean_s") is not None
+    ]
+    if not rows:
+        return []
+    head = ["", "## CPU time per query", "", "| q | Krishiv CPU ms | DuckDB CPU ms | CPU ratio |", "|---|--:|--:|--:|"]
+    return [*head, *rows, "", *cpu_lines(summary, "Krishiv / DuckDB")]
 
 
 def render_markdown(record: dict[str, Any], previous: dict[str, Any] | None = None) -> str:
@@ -359,6 +378,7 @@ def render_markdown(record: dict[str, Any], previous: dict[str, Any] | None = No
             "",
             f"Geomean Krishiv/DuckDB **{s['geomean']:.2f}x** over {s['queries_ok']}/{s['queries_total']} queries.",
         ]
+    lines += cpu_table(record["queries"], s)
     lines += ["", "## Gap per bucket, ranked", ""]
     head = (
         f"| rank | bucket | Krishiv s | DuckDB s | gap s | share of gap | geomean if its positive gap goes to 0 "
@@ -452,9 +472,13 @@ def duckdb_profile(duck: DuckDBEngine, query) -> dict[str, Any]:
 def measure_krishiv(
     runner: str | None, ds: Dataset, query, threads: int, memory_limit: str, timeout_s: float, plain: KrishivEngine
 ) -> dict[str, Any]:
-    """Wall seconds (plain process, 2nd of 3 runs), the row count and the perf bucket split (fresh process, 2nd
-    of 2 runs)."""
-    runs = [plain.profile(query) for _ in range(3)]
+    """Wall seconds (plain process, 2nd of 3 runs), CPU seconds of its two warm runs, the row count and
+    the perf bucket split (fresh process, 2nd of 2 runs)."""
+    runs, cpu = [], []
+    for _ in range(3):
+        cpu0 = plain.cpu_seconds_total()
+        runs.append(plain.profile(query))
+        cpu.append(cpu_spent(cpu0, plain.cpu_seconds_total()))
     walls = [r["seconds"] for r in runs]
     wall = walls[1]
     tmp = Path(tempfile.mkdtemp(prefix="ledger-perf-"))
@@ -474,20 +498,22 @@ def measure_krishiv(
         if eng is not None:
             eng.cancel()
         shutil.rmtree(tmp, ignore_errors=True)
-    return {"seconds": wall, "runs": walls, "rows": runs[1]["rows"], "buckets": buckets}
+    return {"seconds": wall, "runs": walls, "cpu": cpu[1:], "rows": runs[1]["rows"], "buckets": buckets}
 
 
 def measure_duckdb(duck: DuckDBEngine, query, timeout_s: float) -> dict[str, Any]:
-    """Median of 3 warm runs, the row count and the operator-bucket split of one profiled run."""
+    """Median of 3 warm runs, their CPU seconds, the row count and the operator-bucket split of one profiled run."""
     rows = len(bounded(duck, timeout_s, lambda: duck.run(query)))  # warm-up
-    times = []
+    times, cpu = [], []
     for _ in range(3):
+        cpu0 = duck.cpu_seconds_total()
         t0 = time.perf_counter()
         bounded(duck, timeout_s, lambda: duck.run(query))
         times.append(time.perf_counter() - t0)
+        cpu.append(cpu_spent(cpu0, duck.cpu_seconds_total()))
     wall = statistics.median(times)
     profile = bounded(duck, timeout_s, lambda: duckdb_profile(duck, query))
-    return {"seconds": wall, "runs": times, "rows": rows, "buckets": duckdb_buckets(profile, wall)}
+    return {"seconds": wall, "runs": times, "cpu": cpu, "rows": rows, "buckets": duckdb_buckets(profile, wall)}
 
 
 def bounded(duck: DuckDBEngine, timeout_s: float, work: Callable[[], Any]) -> Any:
@@ -626,6 +652,9 @@ def _one_query(
         "duckdb_s": d["seconds"],
         "krishiv_runs_s": k["runs"],
         "duckdb_runs_s": d["runs"],
+        **cpu_pair_fields(
+            "krishiv", "duckdb", {"krishiv": k.get("cpu", []), "duckdb": d.get("cpu", [])}, num="krishiv", den="duckdb"
+        ),
         "krishiv_buckets": k["buckets"],
         "duckdb_buckets": d["buckets"],
         "gaps": gaps,

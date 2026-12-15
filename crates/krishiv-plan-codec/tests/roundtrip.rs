@@ -205,6 +205,7 @@ fn a_sorted_runs_key_round_trips_and_is_ignorable() {
                 output: AggregateOutput::Partial,
                 unique_keys: false,
                 sorted_key,
+                unsorted_map_keys_from: None,
             },
         })
     };
@@ -693,6 +694,8 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "table_write"
             | "table_write_by_filter"
             | "table_write_row_level"
+            | "table_write_base_iceberg"
+            | "table_write_base_delta"
             | "rust_udaf"
             | "nested_types"
             | "struct_field"
@@ -700,8 +703,10 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "map_key_dedup_policy"
             | "legacy_charset_switches"
             | "legacy_time_parser"
+            | "legacy_time_parser_files"
             | "binary_output_style"
             | "second_offsets"
+            | "exception_time_parser"
             | "spark_version"
             | "session_zone_name"
             | "aggregate_filter"
@@ -748,6 +753,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             }
             n if n.starts_with("hash_join_right") => POST_MIGRATION_READER_VERSION,
             "hash_join_existence"
+            | "distinct_map_order"
             | "fused_probe"
             | "join_filter_bound"
             | "spark_dpp_filter"
@@ -1555,6 +1561,7 @@ fn any_value_max_by_and_min_by_round_trip_in_aggregates_and_windows() {
         round_trips(&plan_of(PhysNode::Aggregate {
             input: Box::new(inventory::scan()),
             aggregate: AggregatePlan {
+                unsorted_map_keys_from: None,
                 group_by: vec![0],
                 aggregates: vec![e.clone()],
                 distinct: vec![false],
@@ -1685,6 +1692,37 @@ fn a_corrupt_table_write_is_refused() {
             }
         }),
         "an unknown row-level operation",
+    );
+    let on_row_level = |f: &dyn Fn(&mut pb::RowLevelWriteRequest)| {
+        edit("table_write_base_iceberg", &|t| {
+            if let Some(Request::RowLevel(r)) = &mut t.request {
+                f(r);
+            }
+        })
+    };
+    corrupt(
+        &on_row_level(&|r| {
+            if let Some(b) = &mut r.base {
+                b.isolation = 9;
+            }
+        }),
+        "an unknown isolation level",
+    );
+    corrupt(
+        &on_row_level(&|r| {
+            if let Some(b) = &mut r.base {
+                b.format_version = Some(256);
+            }
+        }),
+        "a format version out of range",
+    );
+    corrupt(
+        &on_row_level(&|r| {
+            if let Some(read) = &mut r.read {
+                read.files_known = false;
+            }
+        }),
+        "read files listed but marked unknown",
     );
 }
 

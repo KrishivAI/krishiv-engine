@@ -119,13 +119,15 @@ fn wide_aggs(s: &SchemaRef) -> Vec<AggregateExpr> {
 }
 
 /// What one run by hand returned.
-struct DiskRun {
+pub(super) struct DiskRun {
     /// Rows as `a|b|c`, sorted by row; each `collect_list` keeps its order.
     rows: Vec<String>,
     /// The output source's parallelism once finalized.
     parallel: usize,
     /// Rows in output order.
     ordered: Vec<String>,
+    /// The output itself (a row as text shows only the ends of a long list).
+    pub(super) batches: Vec<Batch>,
 }
 
 /// Runs `agg` by hand under a pool of `limit` bytes: `drivers` drivers sink
@@ -133,7 +135,7 @@ struct DiskRun {
 /// in memory is spilled (so the whole result goes through the disk phase),
 /// then the aggregate finalizes on `executor` and one reader reads it.
 /// Checks that nothing leaks.
-async fn disk_by_hand(
+pub(super) async fn disk_by_hand(
     agg: &Arc<HashAggregate>,
     s: &SchemaRef,
     b: &[Vec<ArrayRef>],
@@ -172,8 +174,12 @@ async fn disk_by_hand_in(
     };
     let sink_ctx = ctx(0, "agg");
     let g = Sink::global_state(&**agg, &sink_ctx).unwrap();
-    for part in b.chunks(b.len().div_ceil(3)) {
-        let mut l = Sink::local_state(&**agg, &sink_ctx, &g).unwrap();
+    for (driver, part) in (0..).zip(b.chunks(b.len().div_ceil(3))) {
+        // Each driver its own partition, as the runner numbers them: a spill
+        // writes the driver's table before the ones combined earlier, and
+        // only the number puts those runs back in order.
+        let driver_ctx = ctx(0, "agg").with_partition(driver);
+        let mut l = Sink::local_state(&**agg, &driver_ctx, &g).unwrap();
         for cols in part {
             let batch = Batch::new(RecordBatch::try_new(Arc::clone(s), cols.clone()).unwrap());
             let mut spills = 0;
@@ -182,7 +188,7 @@ async fn disk_by_hand_in(
             {
                 spills += 1;
                 assert!(spills <= MAX_SPILLS, "a batch never fits under {limit} B");
-                let freed = bounded("spill", agg.spill(&mut l, 0, &sink_ctx))
+                let freed = bounded("spill", agg.spill(&mut l, 0, &driver_ctx))
                     .await
                     .unwrap();
                 assert!(freed > 0, "nothing to spill under {limit} B");
@@ -215,6 +221,7 @@ async fn disk_by_hand_in(
         rows: rows(&out),
         parallel,
         ordered: ordered_rows(&out),
+        batches: out,
     }
 }
 
@@ -977,17 +984,20 @@ async fn level_0_runs_at_6_bits_are_64_wide_and_give_the_unspilled_rows() {
 /// `0.4-agg-disk-overpartition` §3).
 #[tokio::test]
 async fn a_64_wide_level_0_splits_a_partition_that_does_not_fit() {
-    let (s, b) = wide_input(160_000, 40_000);
+    let (s, b) = wide_input(320_000, 40_000);
     let canonical = |rows: &[String]| {
         let mut v: Vec<String> = rows.iter().map(|r| without_list(r).to_owned()).collect();
         v.sort();
         v
     };
-    let mut expected: Vec<String> = (0..40_000).map(|k| format!("{k}|4")).collect();
+    let mut expected: Vec<String> = (0..40_000).map(|k| format!("{k}|8")).collect();
     expected.sort();
-    // 1 MiB: 12 to 15 of the 64 partitions split (smaller limits split
-    // all 64 and take minutes in a debug build).
-    let limit = 1 << 20;
+    // Eight spill headrooms (1 MiB when a headroom was 128 KiB): the
+    // phase runs a second task beside the first only while the pool is
+    // empty (`disk.rs` `roomy`), so tasks share the pool and some of the
+    // 64 partitions split (smaller limits split all 64 and take minutes in
+    // a debug build; a larger one runs the tasks alone, and none splits).
+    let limit = 8 * HEADROOM_FOR_TESTS;
     for layout in [false, true] {
         // The window off: each file's forced writeback and sync at finish
         // would make this test's time the disk's, not the splits'.

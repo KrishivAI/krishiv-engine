@@ -43,7 +43,7 @@ use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction, AggregateOutput,
 use krishiv_exec::physical::{
     HashScheme, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan, TableWriteRequest,
 };
-use krishiv_exec::planner::WriteMode;
+use krishiv_exec::planner::{TableBase, TableVersion, WriteMode};
 use krishiv_exec::window::{FrameBound, WindowFrame, WindowFunction};
 use krishiv_plan::{Expr, ExprNode, FunctionId, Literal, ResolvedExpr};
 use krishiv_types::DataType;
@@ -135,6 +135,8 @@ registry! {
     (collated_strings, CollatedStrings, POST_MIGRATION_READER_VERSION, Semantic, "STRING types with a collation other than UTF8_BINARY, by canonical name."),
     (collect_aggregates, CollectAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The collect and vector aggregates (`collect_list`, `collect_set`, `vector_sum`, `vector_avg`)."),
     (count_min_sketch_aggregate, CountMinSketchAggregate, POST_MIGRATION_READER_VERSION, Semantic, "The `count_min_sketch` aggregate with its folded depth, width and seed: a count-min sketch per group."),
+    (distinct_map_order, DistinctMapOrder, POST_MIGRATION_READER_VERSION, Semantic, "The map-order boundary of a `DISTINCT` aggregate's phases (`AggregatePlan.unsorted_map_keys_from`): the distinct arguments keep their map entry order, so `map('a',1,'b',2)` and `map('b',2,'a',1)` are two values. A reader without it would sort them and count one."),
+    (exception_time_parser, ExceptionTimeParser, POST_MIGRATION_READER_VERSION, Semantic, "A call of `from_json`, `from_csv` or `from_xml`, or a scan of JSON or CSV files or of a catalog table, under `spark.sql.legacy.timeParserPolicy = EXCEPTION` (the 3.5 profile default): a datetime text the new parser refuses and the legacy one reads fails the query with `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER`. A reader without the feature would read NULL there."),
     (exchange_filters, ExchangeFilters, POST_MIGRATION_READER_VERSION, Optimization, "Runtime filters an exchange collects from the rows it writes, for scans of other stages (`ExchangePlan.filters`, distributed stages); without them the fragmenter drops the filters, which never changes rows."),
     (exchange_source, ExchangeSource, POST_MIGRATION_READER_VERSION, Semantic, "The `ExchangeSource` node: a plan fragment's read of an exchange another stage wrote (distributed stages)."),
     (existence_join, ExistenceJoin, POST_MIGRATION_READER_VERSION, Semantic, "The `Existence` join type (Spark's `ExistenceJoin`: `EXISTS` and `IN` outside a filter conjunct), hash or nested loop."),
@@ -160,6 +162,7 @@ registry! {
     (legacy_charset_switches, LegacyCharsetSwitches, POST_MIGRATION_READER_VERSION, Semantic, "The session's `encode`/`decode` switches (`spark.sql.legacy.javaCharsets`, `spark.sql.legacy.codingErrorAction`); without them a worker would refuse the charset or raise on malformed input."),
     (legacy_statistical_aggregate, LegacyStatisticalAggregate, POST_MIGRATION_READER_VERSION, Semantic, "The `legacy_statistical_aggregate` expression environment flag (`spark.sql.legacy.statisticalAggregate`): the sample moment aggregates give NaN instead of NULL where Spark divides by zero."),
     (legacy_time_parser, LegacyTimeParser, POST_MIGRATION_READER_VERSION, Semantic, "The `legacy_time_parser` expression environment flag (`spark.sql.legacy.timeParserPolicy=LEGACY`): the datetime pattern functions use `SimpleDateFormat`, and the JSON, CSV and XML functions the lenient `FastDateFormat`."),
+    (legacy_time_parser_files, LegacyTimeParserFiles, POST_MIGRATION_READER_VERSION, Semantic, "A scan of JSON or CSV files or of a catalog table, or a write of JSON or CSV files or into a table, under `spark.sql.legacy.timeParserPolicy = LEGACY`: dates and timestamps read and write with `FastDateFormat` patterns and the lenient fallback. The policy travels as a scan or write option, which a reader without the feature (0.3.0) ignores, reading and writing as `CORRECTED`."),
     (limit_offset, LimitOffset, 3, Semantic, "A `Limit` that skips leading rows (a nonzero offset)."),
     (local_relation_source, LocalRelationSource, POST_MIGRATION_READER_VERSION, Semantic, "A read of Arrow data held in the session's relation store (`ReadSource::Local`, Spark's `LocalRelation`), named by content hash; the data is not in the plan. A reader without it has no way to read the relation."),
     (map_key_dedup_policy, MapKeyDedupPolicy, POST_MIGRATION_READER_VERSION, Semantic, "The session's map-key dedup policy (`LAST_WIN`); without it a worker keeps the first value on duplicate map keys."),
@@ -188,6 +191,7 @@ registry! {
     (spark_version, SparkVersion, POST_MIGRATION_READER_VERSION, Semantic, "The `spark_version` expression environment setting (the session's Spark profile when it is not 4.2, which every default 0.3 session sets as 4.3; absent is 4.2, what plans written before the feature ran, so a 0.2 writer's plan keeps its meaning on a 0.3 reader): the kernels and function bindings reproduce that release, e.g. a Spark 4.2 `from_json`/`from_csv`/`from_xml` `TIME(p)` read keeps six fraction digits whatever `p`, and Spark 4.3 cuts a string cast to `TIME(p)` to `p` digits."),
     (struct_field, StructField, POST_MIGRATION_READER_VERSION, Semantic, "A struct field access (`GetStructField`: the analyzer-resolved field of a struct)."),
     (table_write, TableWrite, POST_MIGRATION_READER_VERSION, Semantic, "The `TableWrite` node: rows written into a table provider's sink (its writer, or the rewriter of its row-level table), resolved at instantiation; design P3-PR-DML §7."),
+    (table_write_base, TableWriteBase, POST_MIGRATION_READER_VERSION, Semantic, "A `TableWrite` request's pinned table state and read context (`WriteRequest`/`RowLevelWrite` `base` and `read`, design 0.4-commit-protocol §4): the version, ids and isolation level the write was planned against, and what the statement read of its own target, for the commit's conflict check. A reader without it would commit against the table's head with no validation; a sink must read them in the same step that has the session pin a base."),
     (tail, Tail, POST_MIGRATION_READER_VERSION, Semantic, "The `Tail` node (the last rows of the input in plan order, Spark's `Dataset.tail`)."),
     (theta_sketch_aggregates, ThetaSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches Theta aggregates (`theta_sketch_agg` and `theta_union_agg` with their folded lgNomEntries, `theta_intersection_agg`): a sketch per group."),
     (time_precision_nanos, TimePrecisionNanos, POST_MIGRATION_READER_VERSION, Semantic, "A `TIME(p)` type with p in 7..9 (Spark 4.3's nanosecond `TIME`), alone or inside an array, map, struct or user-defined type: a reader that knows only `time_type` (p <= 6) would refuse it as corrupt. Such a type contributes this feature alone, not `time_type`; a `TIME(p <= 6)` elsewhere in the plan still adds `time_type` beside it."),
@@ -292,6 +296,8 @@ pub enum Construct<'a> {
     NestedLiteralType,
     /// The schema a file read declares (`ReadSource::Files.schema`).
     FileSourceSchema,
+    /// A table write's pinned base (a version other than absent, or any id) or read context.
+    TableWriteBase,
     /// A scan of a local relation (`ReadSource::Local`).
     LocalRelationSource,
     /// A declared schema's struct type, written as one nested type (so
@@ -304,6 +310,9 @@ pub enum Construct<'a> {
     /// A hash join's runtime filter collected as a bound from a build
     /// column (`JoinFilterPlan::column`, a one-sided range).
     JoinFilterBound,
+    /// An aggregate's map-order boundary
+    /// (`AggregatePlan::unsorted_map_keys_from`).
+    DistinctMapOrder,
     /// A scan's runtime filter marked as Spark's dynamic partition pruning
     /// filter (`ScanRuntimeFilter::spark_dpp`).
     SparkDppFilter,
@@ -660,9 +669,11 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::WriteColumnTypes => Some(Feature::WriteColumnTypes),
         Construct::NestedLiteralType | Construct::SchemaType => Some(Feature::NestedTypes),
         Construct::FileSourceSchema => Some(Feature::FileSourceSchema),
+        Construct::TableWriteBase => Some(Feature::TableWriteBase),
         Construct::LocalRelationSource => Some(Feature::LocalRelationSource),
         Construct::ProbeSelect => Some(Feature::FusedProbe),
         Construct::JoinFilterBound => Some(Feature::JoinFilterBound),
+        Construct::DistinctMapOrder => Some(Feature::DistinctMapOrder),
         Construct::SparkDppFilter => Some(Feature::SparkDppFilter),
         Construct::VariantScanRequest => Some(Feature::VariantScanRequest),
         // The scalar kinds came with `python_udf`; every other kind is newer.
@@ -879,6 +890,9 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
             }
         }
         PhysNode::Aggregate { aggregate, .. } => {
+            if aggregate.unsorted_map_keys_from.is_some() {
+                f(Construct::DistinctMapOrder);
+            }
             if aggregate.unique_keys {
                 f(Construct::FinalizeState);
             }
@@ -932,6 +946,9 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
         // scan's is.
         PhysNode::TableWrite { request, table, .. } => {
             visit_read_source(&table.source, f);
+            if request.read().is_some() || *request.base() != TableBase::new(TableVersion::Absent) {
+                f(Construct::TableWriteBase);
+            }
             request
                 .input_schema()
                 .fields()
@@ -1217,14 +1234,17 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
             );
         }
         PhysNode::NestedLoopJoin(j) => roots.extend(j.residual.iter().flat_map(|r| &r.conjuncts)),
-        PhysNode::TableWrite { request, .. } => match request {
-            TableWriteRequest::Write(w) => {
-                if let WriteMode::OverwriteByFilter(filter) = &w.mode {
-                    roots.push(filter);
+        PhysNode::TableWrite { request, .. } => {
+            match request {
+                TableWriteRequest::Write(w) => {
+                    if let WriteMode::OverwriteByFilter(filter) = &w.mode {
+                        roots.push(filter);
+                    }
                 }
+                TableWriteRequest::RowLevel(r) => roots.extend(r.read_filter.iter()),
             }
-            TableWriteRequest::RowLevel(r) => roots.extend(r.read_filter.iter()),
-        },
+            roots.extend(request.read().and_then(|r| r.filter.as_ref()));
+        }
         PhysNode::OneRow
         | PhysNode::SharedRead { .. }
         | PhysNode::LateFetch { .. }
@@ -1283,12 +1303,65 @@ fn functions_in<'a>(e: &'a Arc<Expr>, f: &mut impl FnMut(Construct<'a>)) {
 /// Whether a plan under `roots` calls `to_json`, `to_csv` or `to_xml`: the functions whose
 /// default `timestampFormat` the `second_offsets` setting picks.
 pub(crate) fn formats_offsets<'a>(roots: impl IntoIterator<Item = &'a PhysNode>) -> bool {
+    calls_any(roots, &["to_json", "to_csv", "to_xml"])
+}
+
+/// Whether a plan under `roots` scans JSON or CSV files, or a catalog table (whose format the
+/// plan does not name): reads `timeParserPolicy=EXCEPTION` fails and `LEGACY` reads leniently,
+/// which a worker without the `exception_time_parser` or `legacy_time_parser_files` feature would
+/// read as `CORRECTED`.
+fn reads_text_tables<'a>(roots: impl IntoIterator<Item = &'a PhysNode>) -> bool {
+    let mut stack: Vec<&PhysNode> = roots.into_iter().collect();
+    while let Some(node) = stack.pop() {
+        if let PhysNode::Scan(s) | PhysNode::LateFetch { scan: s, .. } = node {
+            match &s.scan.source {
+                krishiv_plan::ReadSource::Files { format, .. }
+                    if format.eq_ignore_ascii_case("json")
+                        || format.eq_ignore_ascii_case("csv") =>
+                {
+                    return true;
+                }
+                krishiv_plan::ReadSource::Table { .. } => return true,
+                _ => {}
+            }
+        }
+        stack.extend(node.children());
+        stack.extend(node.measure());
+    }
+    false
+}
+
+/// Whether a plan under `roots` writes JSON or CSV files, or into a catalog table (whose format
+/// the plan does not name): writes under `timeParserPolicy=LEGACY` format dates and timestamps
+/// with `FastDateFormat` rules, which a worker without the `legacy_time_parser_files` feature
+/// would not.
+fn writes_text_tables<'a>(roots: impl IntoIterator<Item = &'a PhysNode>) -> bool {
+    let mut stack: Vec<&PhysNode> = roots.into_iter().collect();
+    while let Some(node) = stack.pop() {
+        match node {
+            PhysNode::WriteFiles { write: Some(w), .. }
+                if w.format.eq_ignore_ascii_case("json")
+                    || w.format.eq_ignore_ascii_case("csv") =>
+            {
+                return true;
+            }
+            PhysNode::TableWrite { .. } => return true,
+            _ => {}
+        }
+        stack.extend(node.children());
+        stack.extend(node.measure());
+    }
+    false
+}
+
+/// Whether a plan under `roots` calls a registry function named in `names`.
+fn calls_any<'a>(roots: impl IntoIterator<Item = &'a PhysNode>, names: &[&str]) -> bool {
     let mut found = false;
     let mut stack: Vec<&PhysNode> = roots.into_iter().collect();
     while let Some(node) = stack.pop() {
         constructs_of(node, &mut |c| {
             if let Construct::Function(FunctionId::Registry { name, .. }) = c
-                && matches!(name.as_str(), "to_json" | "to_csv" | "to_xml")
+                && names.contains(&name.as_str())
             {
                 found = true;
             }
@@ -1320,6 +1393,15 @@ pub fn plan_features(plan: &PhysicalPlan) -> BTreeSet<Feature> {
     }
     if plan.env().legacy_time_parser {
         out.insert(Feature::LegacyTimeParser);
+        if reads_text_tables(plan.roots()) || writes_text_tables(plan.roots()) {
+            out.insert(Feature::LegacyTimeParserFiles);
+        }
+    }
+    if plan.env().exception_time_parser
+        && (calls_any(plan.roots(), &["from_json", "from_csv", "from_xml"])
+            || reads_text_tables(plan.roots()))
+    {
+        out.insert(Feature::ExceptionTimeParser);
     }
     if !plan.env().no_second_offsets && formats_offsets(plan.roots()) {
         out.insert(Feature::SecondOffsets);
