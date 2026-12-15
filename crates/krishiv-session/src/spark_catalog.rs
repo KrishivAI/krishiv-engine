@@ -182,6 +182,25 @@ pub struct Catalog<'a> {
 }
 
 impl Session {
+    /// Drops the cached relations behind `name` for `uncache_table`: a temporary view (also
+    /// `global_temp.<view>`) by its case-keyed name, any other table by its plain name.
+    pub(crate) fn forget_cached_relation(&self, name: &str) {
+        let case_sensitive = self.query_env().analysis.conf.case_sensitive;
+        // `global_temp.<view>` names a global temporary view.
+        let global = name
+            .split_once('.')
+            .filter(|(ns, _)| ns.eq_ignore_ascii_case(GLOBAL_NAMESPACE))
+            .map(|(_, view)| view)
+            .filter(|view| self.state.catalog.exists(&global_key(view), case_sensitive));
+        if let Some(view) = global {
+            self.state.cache.forget_view(view, case_sensitive); // the cache holds the bare name
+        } else if self.state.catalog.exists(name, case_sensitive) {
+            self.state.cache.forget_view(name, case_sensitive);
+        } else {
+            self.state.cache.forget_table(name);
+        }
+    }
+
     /// Spark's `spark.catalog`.
     ///
     /// ```
