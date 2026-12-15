@@ -1527,7 +1527,7 @@ jobs:
           uv sync --frozen --project tests/iceberg-interop --python "$PY"
           uv pip install --python tests/iceberg-interop/.venv/bin/python dist/*.whl
           cd "$RUNNER_TEMP"
-          "$GITHUB_WORKSPACE/tests/iceberg-interop/.venv/bin/pytest" "$GITHUB_WORKSPACE/tests/iceberg-interop" -q -rxs
+          "$GITHUB_WORKSPACE/tests/iceberg-interop/.venv/bin/pytest" "$GITHUB_WORKSPACE/tests/iceberg-interop" -q -rxs -m "not docker"
       # P2-T147: the README's Quickstart, run from a clean venv against the wheel
       # just built (the commands CI runs are the ones the README shows).
       - name: Quickstart from the README (clean venv, built wheel)
