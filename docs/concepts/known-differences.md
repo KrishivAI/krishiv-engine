@@ -156,9 +156,13 @@ profile: see below). Krishiv refuses, by name (`KRISHIV_UNSUPPORTED_FEATURE`), w
 - A range option whose value is a secret.
 
 `table_changes` takes an `INT`, `BIGINT`, string or `TIMESTAMP` argument; any other literal type is
-`DELTA_UNSUPPORTED_EXPRESSION`, as in delta-spark. A `TIMESTAMP` argument is cut to milliseconds. A read of a catalog
-table with both `startingVersion` and `startingTimestamp` (or both ending keys) is `DELTA_MULTIPLE_CDC_BOUNDARY`; a
-read by path takes the version.
+`DELTA_UNSUPPORTED_EXPRESSION`, as in delta-spark (a bare `TIMESTAMP` literal under `spark.sql.timestampType =
+TIMESTAMP_NTZ` is the no-zone type, so it is refused too). A `TIMESTAMP` argument is cut to milliseconds; the special
+values `TIMESTAMP'epoch'`, `'now'`, `'today'`, `'yesterday'` and `'tomorrow'` are refused by name. A read of a catalog
+table or of ``delta.`path` `` in SQL with both `startingVersion` and `startingTimestamp` (or both ending keys) is
+`DELTA_MULTIPLE_CDC_BOUNDARY`; only `spark.read.format("delta").load(path)` takes the version over the timestamp.
+Calls and feed reads work inside views (permanent and temporary), CTEs and subquery expressions; a name a `WITH`
+defines is no table read.
 
 Under the Spark 3.5 profile (delta-spark 3.2.0) Krishiv gives the delta-spark 4.4.1 answer, so these differ there:
 a start version past the latest commit, `startingVersion = latest` and an end timestamp after the latest commit are

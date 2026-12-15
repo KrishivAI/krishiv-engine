@@ -318,3 +318,43 @@ fn a_declared_schema_on_a_delta_read_is_refused_by_name() {
     );
     assert!(e.to_string().contains("user-specified schema"), "{e}");
 }
+
+/// A range option read from a secret is refused by name, whichever of the four it is.
+#[test]
+fn a_secret_range_option_is_refused_by_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, _land) = two_commits(tmp.path());
+    for key in [
+        "startingVersion",
+        "startingTimestamp",
+        "endingVersion",
+        "endingTimestamp",
+    ] {
+        let mut source = read(&dir.to_string_lossy());
+        let ReadSource::Files { options, .. } = &mut source else {
+            unreachable!("a read of files");
+        };
+        options.insert(
+            "readChangeFeed".to_owned(),
+            OptionValue::from_user("readChangeFeed", "true"),
+        );
+        options.insert(
+            "startingVersion".to_owned(),
+            OptionValue::from_user("startingVersion", "0"),
+        );
+        options.insert(key.to_owned(), OptionValue::reference("scope", "key"));
+        let df = crate::dataframe::DataFrame::new(
+            Session::new().unwrap(),
+            Arc::new(krishiv_plan::LogicalPlan::new(
+                krishiv_plan::PlanNode::Read(source),
+            )),
+        );
+        let e = block_on(df.collect()).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            krishiv_common::error::ErrorClass::KrishivUnsupportedFeature,
+            "{key}: {e}"
+        );
+        assert!(e.to_string().contains("from a secret"), "{key}: {e}");
+    }
+}

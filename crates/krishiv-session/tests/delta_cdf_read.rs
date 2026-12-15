@@ -427,21 +427,36 @@ fn sql_error(s: &Session, text: &str) -> KrishivError {
     block_on(async { s.sql(text).await?.collect().await }).unwrap_err()
 }
 
-/// delta-spark refuses both starting keys (or both ending keys) on a table read; a read by
-/// path lets the version win.
+/// delta-spark refuses both starting keys (or both ending keys) on a table read, a catalog
+/// table or ``delta.`path` `` (a V2 relation); `format("delta").load(path)` lets the version win.
+/// The error names which pair it was, so swapping `starting` and `ending` fails.
 #[test]
 fn delta_cdf_both_range_keys_on_a_table_read() {
     let t = Table::copy("basic");
     let s = session_with_table(&t);
-    for options in [
-        "'startingVersion' = '0', 'startingTimestamp' = '2020-01-01'",
-        "'startingVersion' = '0', 'endingVersion' = '1', 'endingTimestamp' = '2030-01-01'",
+    let path = t.path();
+    for (options, which) in [
+        (
+            "'startingVersion' = '0', 'startingTimestamp' = '2020-01-01'",
+            "starting",
+        ),
+        (
+            "'startingVersion' = '0', 'endingVersion' = '1', 'endingTimestamp' = '2030-01-01'",
+            "ending",
+        ),
     ] {
-        let e = sql_error(
-            &s,
-            &format!("SELECT * FROM t WITH ('readChangeFeed' = 'true', {options})"),
-        );
-        assert_eq!(e.error_class().name(), "DELTA_MULTIPLE_CDC_BOUNDARY", "{e}");
+        for from in ["t".to_owned(), format!("delta.`{path}`")] {
+            let e = sql_error(
+                &s,
+                &format!("SELECT * FROM {from} WITH ('readChangeFeed' = 'true', {options})"),
+            );
+            assert_eq!(e.error_class().name(), "DELTA_MULTIPLE_CDC_BOUNDARY", "{e}");
+            assert!(
+                e.message_parameters().iter().any(|(_, v)| v == which),
+                "{which}: {e} {:?}",
+                e.message_parameters()
+            );
+        }
     }
 }
 
@@ -459,4 +474,207 @@ fn delta_cdf_refused_bound_types() {
     );
     let e = sql_error(&s, "SELECT * FROM table_changes('t', rand())");
     assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+}
+
+fn register(s: &Session, name: &str, t: &Table) {
+    block_on(async {
+        s.sql(&format!(
+            "CREATE TABLE {name} USING delta LOCATION '{}'",
+            t.path()
+        ))
+        .await?
+        .collect()
+        .await
+    })
+    .unwrap();
+}
+
+fn run(s: &Session, text: &str) -> Vec<RecordBatch> {
+    block_on(async { s.sql(text).await?.collect().await }).unwrap_or_else(|e| panic!("{text}: {e}"))
+}
+
+fn count(s: &Session, text: &str) -> i64 {
+    run(s, text)[0]
+        .column(0)
+        .as_primitive::<Int64Type>()
+        .value(0)
+}
+
+/// A view over the functions is read as any other: the calls in its text are rewritten before
+/// they are qualified (a permanent view, a temporary one, one over another).
+#[test]
+fn delta_cdf_views_over_table_changes() {
+    let t = Table::copy("basic");
+    let s = session_with_table(&t);
+    let direct = count(&s, "SELECT count(*) FROM table_changes('t', 0)");
+    assert!(direct > 0);
+    run(&s, "CREATE VIEW pv AS SELECT * FROM table_changes('t', 0)");
+    run(
+        &s,
+        "CREATE TEMPORARY VIEW tv AS SELECT * FROM table_changes('t', 0)",
+    );
+    run(&s, "CREATE VIEW nested AS SELECT * FROM pv");
+    run(
+        &s,
+        "CREATE TEMPORARY VIEW sv AS SELECT * FROM t WITH ('readChangeFeed' = 'true', 'startingVersion' = '0')",
+    );
+    for view in ["pv", "tv", "nested", "sv"] {
+        assert_eq!(
+            count(&s, &format!("SELECT count(*) FROM {view}")),
+            direct,
+            "{view}"
+        );
+    }
+}
+
+/// A call or a feed read inside a subquery expression (`IN`, `EXISTS`, scalar) is the read it
+/// stands for; a table read both ways across the query is the documented refusal.
+#[test]
+fn delta_cdf_in_subqueries() {
+    let (a, b) = (Table::copy("basic"), Table::copy("basic"));
+    let s = session_with_table(&a);
+    register(&s, "u", &b);
+    let all = count(&s, "SELECT count(*) FROM u");
+    let feed = count(&s, "SELECT count(*) FROM table_changes('t', 0)");
+    assert_eq!(
+        count(
+            &s,
+            "SELECT count(*) FROM u WHERE id IN (SELECT id FROM table_changes('t', 0))"
+        ),
+        all
+    );
+    assert_eq!(
+        count(
+            &s,
+            "SELECT count(*) FROM u WHERE EXISTS (SELECT 1 FROM table_changes('t', 0))"
+        ),
+        all
+    );
+    assert_eq!(
+        count(&s, "SELECT (SELECT count(*) FROM table_changes('t', 0))"),
+        feed
+    );
+    assert_eq!(
+        count(
+            &s,
+            "SELECT (SELECT count(*) FROM t WITH ('readChangeFeed' = 'true', 'startingVersion' = '0'))"
+        ),
+        feed
+    );
+    // The same table as a feed and as a table: refused by name, not as a changed schema.
+    for text in [
+        "SELECT id FROM table_changes('t', 0) WHERE id IN (SELECT id FROM t)",
+        "SELECT id FROM t WHERE id IN (SELECT id FROM table_changes('t', 0))",
+    ] {
+        let e = sql_error(&s, text);
+        assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+        assert!(e.to_string().contains("as a change feed and again"), "{e}");
+    }
+}
+
+/// A name a `WITH` defines is no table read: a CTE named as the table it reads the feed of.
+#[test]
+fn delta_cdf_cte_named_as_the_table() {
+    let t = Table::copy("basic");
+    let s = session_with_table(&t);
+    let feed = count(&s, "SELECT count(*) FROM table_changes('t', 0)");
+    for name in ["t", "default.t"] {
+        let text =
+            format!("WITH t AS (SELECT * FROM table_changes('{name}', 0)) SELECT count(*) FROM t");
+        assert_eq!(count(&s, &text), feed, "{text}");
+    }
+}
+
+/// `table_changes('default.t', ..)` beside another namespace's `t` are two tables.
+#[test]
+fn delta_cdf_two_namespaces() {
+    let (a, b) = (Table::copy("basic"), Table::copy("basic"));
+    let s = session_with_table(&a);
+    run(&s, "CREATE DATABASE db2");
+    register(&s, "db2.t", &b);
+    let n = count(
+        &s,
+        "SELECT count(*) FROM table_changes('default.t', 0) a JOIN db2.t b USING (id)",
+    );
+    assert!(n > 0);
+}
+
+/// `TIMESTAMP` bounds: the no-zone type under `spark.sql.timestampType`, the special words, and
+/// the millisecond cut (`providedTimestamp` of the error shows the cut value).
+#[test]
+fn delta_cdf_timestamp_bounds() {
+    let t = Table::copy("basic");
+    let s = session_with_table(&t);
+    let e = sql_error(
+        &s,
+        "SELECT * FROM table_changes('t', 0, TIMESTAMP'2030-01-01 00:00:00.123456')",
+    );
+    // An end timestamp after the latest commit.
+    let shown: Vec<&String> = e.message_parameters().iter().map(|(_, v)| v).collect();
+    assert!(
+        shown
+            .iter()
+            .any(|v| v.contains("2030-01-01 00:00:00.123") && !v.contains("123456")),
+        "{e} {shown:?}"
+    );
+    for word in ["now", "today", "yesterday", "tomorrow", "epoch"] {
+        let e = sql_error(
+            &s,
+            &format!("SELECT * FROM table_changes('t', 0, TIMESTAMP'{word}')"),
+        );
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_UNSUPPORTED_FEATURE",
+            "{word}: {e}"
+        );
+    }
+    s.conf()
+        .set("spark.sql.timestampType", "TIMESTAMP_NTZ")
+        .unwrap();
+    let e = sql_error(
+        &s,
+        "SELECT * FROM table_changes('t', TIMESTAMP'2020-01-01 00:00:00')",
+    );
+    assert_eq!(
+        e.error_class().name(),
+        "DELTA_UNSUPPORTED_EXPRESSION",
+        "{e}"
+    );
+    assert!(
+        e.message_parameters()
+            .iter()
+            .any(|(_, v)| v == "TimestampNTZType"),
+        "{e}"
+    );
+}
+
+/// Each type delta-spark refuses, with the parameters it prints.
+#[test]
+fn delta_cdf_refused_bound_types_by_type() {
+    let t = Table::copy("basic");
+    let s = session_with_table(&t);
+    for (literal, scala) in [
+        ("DATE'2020-01-01'", "DateType"),
+        ("TIMESTAMP_NTZ'2020-01-01 00:00:00'", "TimestampNTZType"),
+        ("1Y", "ByteType"),
+        ("1S", "ShortType"),
+    ] {
+        let e = sql_error(&s, &format!("SELECT * FROM table_changes('t', {literal})"));
+        assert_eq!(
+            e.error_class().name(),
+            "DELTA_UNSUPPORTED_EXPRESSION",
+            "{literal}: {e}"
+        );
+        let shown: Vec<&str> = e
+            .message_parameters()
+            .iter()
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert!(shown.contains(&scala), "{literal}: {shown:?}");
+        assert!(shown.contains(&"starting option"), "{literal}: {shown:?}");
+        assert!(
+            shown.contains(&"IntegerType,LongType,StringType,TimestampType"),
+            "{literal}: {shown:?}"
+        );
+    }
 }

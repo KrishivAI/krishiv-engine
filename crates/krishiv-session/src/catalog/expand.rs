@@ -408,7 +408,14 @@ impl Expander<'_> {
                 // A view's definitions are its own: outer `WITH` names do not
                 // reach into it.
                 let outer = std::mem::replace(&mut self.binding, binding.clone());
-                let input = self.go(Arc::clone(definition), &mut Vec::new());
+                #[cfg(feature = "delta")]
+                let definition = match self.stored {
+                    Some(s) => crate::delta::rewrite_table_changes(definition, &s.parser)?,
+                    None => Arc::clone(definition),
+                };
+                #[cfg(not(feature = "delta"))]
+                let definition = Arc::clone(definition);
+                let input = self.go(definition, &mut Vec::new());
                 self.binding = outer;
                 self.path.pop();
                 let input = input?;
@@ -785,6 +792,9 @@ impl Expander<'_> {
             stored.cte_precedence,
             self.case_sensitive,
         )?;
+        // Its `table_changes` calls are the reads they stand for before they are qualified.
+        #[cfg(feature = "delta")]
+        let text = crate::delta::rewrite_table_changes(&text, &parser)?;
         let name = vec![
             CATALOG.to_owned(),
             namespace.to_owned(),
