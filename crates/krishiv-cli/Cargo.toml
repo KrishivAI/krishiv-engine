@@ -38,6 +38,8 @@ krishiv-udf-pool = { path = "../krishiv-udf-pool", version = "=0.3.0", optional 
 # Declared `iceberg-rest` catalogs in `krishiv server` (feature `catalog-iceberg-rest`, design P3-T067 §2.3).
 krishiv-catalogs = { path = "../krishiv-catalogs", version = "=0.3.0", optional = true }
 axum = { workspace = true, optional = true }
+# `tonic::service::Routes` carries the statement API and Flight SQL on the Connect listener (feature `server`).
+tonic = { workspace = true, features = ["router"], optional = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread"], optional = true }
 serde_json = { workspace = true }
 # `krishiv health` and the container entrypoint (feature `server`).
@@ -95,6 +97,7 @@ server = [
     "dep:getrandom",
     "dep:jiff",
     "dep:axum",
+    "dep:tonic",
     "dep:tokio",
     "tokio/net",
     "tokio/signal",

@@ -853,7 +853,9 @@ async fn run_listeners(
         println!("krishiv server: Arrow Flight SQL on the same port");
     }
     if statements.is_some() {
-        println!("krishiv server: the SQL statement API on the same port under {STATEMENT_PREFIX}");
+        println!(
+            "krishiv server: the SQL statement API on the same port under {STATEMENT_PREFIX}/"
+        );
     }
     println!("krishiv server: admin on {http}://{admin_bound}");
     let ui = flag(config, &UI_ENABLED, true) && cfg!(feature = "ui");
