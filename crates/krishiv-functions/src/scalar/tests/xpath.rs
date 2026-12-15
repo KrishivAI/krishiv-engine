@@ -347,16 +347,20 @@ fn namespace_nodes_are_charged_to_a_budget() {
 
 #[test]
 fn many_declarations_and_defaults_do_not_take_quadratic_time() {
-    let start = std::time::Instant::now();
-    let decls: String = (0..30_000)
+    // Sizes at which a quadratic form would take minutes; the test timeout is the guard.
+    let decls: String = (0..200_000)
         .map(|i| format!(" xmlns:p{i}=\"u{i}\""))
         .collect();
-    let doc = format!("<r{decls}>{}</r>", "<a/>".repeat(30_000));
-    assert_eq!(text_of(&doc, "count(/r/a)").unwrap(), "30000");
-    let attlist: String = (0..30_000).map(|i| format!(" a{i} CDATA \"\"")).collect();
+    let doc = format!("<r{decls}>{}</r>", "<a/>".repeat(200_000));
+    assert_eq!(text_of(&doc, "count(/r/a)").unwrap(), "200000");
+    let attlist: String = (0..200_000).map(|i| format!(" a{i} CDATA \"\"")).collect();
     let doc = format!("<!DOCTYPE r [<!ATTLIST r{attlist}>]><r/>");
-    assert_eq!(text_of(&doc, "count(/r/@*)").unwrap(), "30000");
-    assert!(start.elapsed().as_secs() < 20);
+    assert_eq!(text_of(&doc, "count(/r/@*)").unwrap(), "200000");
+    // Declarations that undeclare (`xmlns:p=""`) hold no entry, so the scope code is not quadratic either:
+    // the `namespace` axis builds a scope per element.
+    let empties: String = (0..100_000).map(|i| format!(" xmlns:p{i}=\"\"")).collect();
+    let doc = format!("<r{empties}>{}</r>", "<a xmlns:q=\"\"/>".repeat(100_000));
+    assert_eq!(text_of(&doc, "count(//a/namespace::*)").unwrap(), "100000");
 }
 
 #[test]
@@ -448,4 +452,54 @@ fn translate_over_long_strings_is_linear() {
     let doc = format!("<r><a>{}</a></r>", "ab".repeat(500_000));
     let out = text_of(&doc, "string-length(translate(/r/a, /r/a, ''))").unwrap();
     assert_eq!(out, "0");
+}
+
+#[test]
+fn string_values_are_charged_where_they_are_copied() {
+    // 200 nested elements around 8 MiB of text: a string-value per element copies 1.6 GiB, past the bound
+    // whichever function converts them.
+    let nested = format!(
+        "{}{}{}",
+        "<a>".repeat(200),
+        "9".repeat(8 << 20),
+        "</a>".repeat(200)
+    );
+    let doc = format!("<r>{nested}</r>");
+    for path in [
+        "sum(//a)",
+        "//a = 1",
+        "//a < 'x'",
+        "//a != //x",
+        "//a < //a",
+    ] {
+        assert!(text_of(&doc, path).is_err(), "{path}");
+    }
+}
+
+#[test]
+fn relational_comparison_converts_each_node_once() {
+    // 20 nested `<a>` around 1 MiB of digits against 3,000 small nodes: 60,000 pairs, which parsed
+    // per pair is 60 GB of digits.
+    let doc = format!(
+        "<r>{}{}{}{}</r>",
+        "<a>".repeat(20),
+        "1".repeat(1 << 20),
+        "</a>".repeat(20),
+        "<b>1</b>".repeat(3_000)
+    );
+    assert_eq!(text_of(&doc, "//a < //b").unwrap(), "false");
+    assert_eq!(text_of(&doc, "//b < //a").unwrap(), "true");
+    assert_eq!(text_of(&doc, "//b < string(/r)").unwrap(), "true");
+}
+
+#[test]
+fn a_long_path_of_descendant_steps_compiles_in_linear_time_or_is_refused() {
+    let path = "//a".repeat(300_000);
+    assert!(text_of("<r><a/></r>", &format!("count({path})")).is_err());
+    // Within the bound the folded path still evaluates.
+    let path = "//a".repeat(50);
+    assert_eq!(
+        text_of("<r><a><a/></a></r>", &format!("count({path})")).unwrap(),
+        "0"
+    );
 }

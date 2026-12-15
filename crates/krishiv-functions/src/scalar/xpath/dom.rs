@@ -389,7 +389,7 @@ fn char_ref(n: &str) -> Parsed<char> {
             u32::from_str_radix(h, 16)
         }
         None if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => n.parse::<u32>(),
-        _ => "x".parse::<u32>(),
+        _ => return Err("A character reference is not a number.".to_owned()),
     }
     .map_err(|_| "A character reference is not a number.".to_owned())?;
     char::from_u32(code)
@@ -507,6 +507,8 @@ struct Builder {
     scopes: Vec<Rc<Scope>>,
     /// Default attributes per element name, read as attribute values the first time an element uses them.
     resolved: HashMap<String, Defaulted>,
+    /// The most nodes the document may hold ([`MAX_NODES`]; a parameter so a test can use a small one).
+    max_nodes: usize,
 }
 
 type Scope = Vec<(String, String)>;
@@ -515,7 +517,7 @@ type Defaulted = Rc<[(String, String)]>;
 
 impl Builder {
     fn push(&mut self, kind: Kind, name: String, value: String, parent: NodeId) -> Parsed<NodeId> {
-        if self.nodes.len() >= MAX_NODES {
+        if self.nodes.len() >= self.max_nodes {
             return Err("The document has too many nodes.".to_owned());
         }
         self.nodes.push(Node {
@@ -618,15 +620,12 @@ impl Builder {
         }
         let scope = if self.want_ns {
             let scope = self.next_scope(decls);
-            self.budget.charge_ns(XML_NS.len() + 3)?;
             let xml = self.push(Kind::Namespace, "xml".to_owned(), XML_NS.to_owned(), el)?;
             self.nodes[el].namespaces.push(xml);
             for (p, u) in scope.iter() {
-                if !u.is_empty() {
-                    self.budget.charge_ns(p.len() + u.len())?;
-                    let id = self.push(Kind::Namespace, p.clone(), u.clone(), el)?;
-                    self.nodes[el].namespaces.push(id);
-                }
+                self.budget.charge_ns(p.len() + u.len())?;
+                let id = self.push(Kind::Namespace, p.clone(), u.clone(), el)?;
+                self.nodes[el].namespaces.push(id);
             }
             Some(scope)
         } else {
@@ -653,7 +652,9 @@ impl Builder {
             .filter(|(p, _)| !declared.contains(p.as_str()))
             .cloned()
             .collect();
-        scope.extend(decls);
+        // `xmlns:p=""` undeclares the prefix: it holds no entry, so every entry in a scope is a namespace
+        // node (charged per element).
+        scope.extend(decls.into_iter().filter(|(_, u)| !u.is_empty()));
         Rc::new(scope)
     }
 
@@ -735,7 +736,13 @@ fn utf8(b: &[u8]) -> Parsed<String> {
 /// Reads `text` as a document; `want_ns` also builds the namespace nodes (only the `namespace` axis reads
 /// them). `Err` is the reason it is not a well-formed document.
 pub(super) fn parse(text: &str, want_ns: bool) -> Parsed<Dom> {
+    parse_with(text, want_ns, MAX_NODES)
+}
+
+/// [`parse`] with a limit of `max_nodes` nodes.
+pub(super) fn parse_with(text: &str, want_ns: bool, max_nodes: usize) -> Parsed<Dom> {
     let mut b = Builder {
+        max_nodes,
         nodes: vec![Node {
             kind: Kind::Document,
             name: String::new(),

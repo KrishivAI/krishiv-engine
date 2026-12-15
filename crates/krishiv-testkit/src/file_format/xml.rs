@@ -44,6 +44,10 @@ impl FormatFixture for XmlFixture {
         true
     }
 
+    fn holds_nul(&self) -> bool {
+        false
+    }
+
     fn supports(&self, dt: &DataType) -> bool {
         // Nested values and binary have no flat round trip here, and a void
         // column is refused on read (`from_xml` with a field of type Null).

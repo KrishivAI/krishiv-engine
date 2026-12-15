@@ -164,6 +164,8 @@ const MAX_EXPR_DEPTH: usize = 100;
 /// Binary and union operators in one expression: a chain `1+1+...` builds a tree as deep as it is long, and
 /// compile, evaluation and drop recurse over that tree.
 const MAX_EXPR_OPS: usize = 256;
+/// Location steps in one expression (`//a//a//a...` is one step per name; compile and evaluation walk them).
+const MAX_EXPR_STEPS: usize = 4096;
 
 #[derive(Clone, PartialEq, Debug)]
 enum Tok {
@@ -379,6 +381,7 @@ struct Parser {
     at: usize,
     depth: usize,
     ops: usize,
+    steps: usize,
 }
 
 /// A compiled path.
@@ -396,6 +399,7 @@ pub(super) fn compile(src: &str) -> Result<Compiled, String> {
         at: 0,
         depth: 0,
         ops: 0,
+        steps: 0,
     };
     let mut expr = p.or()?;
     fold_descendants(&mut expr);
@@ -428,23 +432,31 @@ fn fold_descendants(e: &mut Expr) {
             for s in steps.iter_mut() {
                 s.preds.iter_mut().for_each(fold_descendants);
             }
-            let mut i = 0;
-            while i + 1 < steps.len() {
-                let fold = steps[i].axis == Axis::DescendantOrSelf
-                    && steps[i].test == Test::Node
-                    && steps[i].preds.is_empty()
-                    && steps[i + 1].axis == Axis::Child
-                    && steps[i + 1].preds.is_empty()
-                    && matches!(steps[i + 1].test, Test::Name(_));
-                if fold {
-                    steps.remove(i);
-                    steps[i].axis = Axis::Descendant;
-                    if let Test::Name(n) = steps[i].test.clone() {
-                        steps[i].test = Test::Exact(n);
+            // One pass: `//name` is `descendant-or-self::node()/child::name`, folded into one step.
+            let old = std::mem::take(steps);
+            let mut folded: Vec<Step> = Vec::with_capacity(old.len());
+            let mut it = old.into_iter().peekable();
+            while let Some(s) = it.next() {
+                let fold = s.axis == Axis::DescendantOrSelf
+                    && s.test == Test::Node
+                    && s.preds.is_empty()
+                    && it.peek().is_some_and(|n| {
+                        n.axis == Axis::Child
+                            && n.preds.is_empty()
+                            && matches!(n.test, Test::Name(_))
+                    });
+                match it.next_if(|_| fold) {
+                    Some(mut n) => {
+                        n.axis = Axis::Descendant;
+                        if let Test::Name(name) = n.test.clone() {
+                            n.test = Test::Exact(name);
+                        }
+                        folded.push(n);
                     }
+                    None => folded.push(s),
                 }
-                i += 1;
             }
+            *steps = folded;
             for s in steps.iter_mut() {
                 if let (Axis::Descendant, Test::Name(n)) = (s.axis, s.test.clone()) {
                     s.test = Test::Exact(n);
@@ -689,6 +701,10 @@ impl Parser {
     }
 
     fn step(&mut self) -> Result<Step, String> {
+        self.steps += 1;
+        if self.steps > MAX_EXPR_STEPS {
+            return Err("The XPath expression has too many steps.".to_owned());
+        }
         if self.eat(&Tok::Dot) {
             return Ok(Step {
                 axis: Axis::This,

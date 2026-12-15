@@ -7,52 +7,94 @@ use std::sync::Arc;
 use arrow_schema::{Field, Schema, SchemaRef};
 use futures::future::BoxFuture;
 
-use super::options::XmlOptions;
+use super::charset;
+use super::env::env;
+use super::options::{Mode, XmlOptions};
 use super::records::split_records;
-use crate::error::{FormatError, FormatResult};
-use crate::io::{FileRef, IoContext};
+use crate::error::{FormatError, FormatResult, internal};
+use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::FormatOptions;
 
-/// The schema of `files`.
+/// The whole bytes of `file`, decompressed when its suffix names a codec.
+async fn read_file(io: &IoContext, file: &FileRef, o: &FormatOptions) -> FormatResult<Vec<u8>> {
+    let m = crate::text::TextMetadata::of(file, o).map_err(FormatError::Other)?;
+    let mut r = crate::text::reader::WholeReader::new(file.size, ByteRange::whole(file.size))
+        .compressed(m.codec);
+    loop {
+        if let Some(need) = r.need() {
+            let got = io.get_ranges(file, std::slice::from_ref(&need)).await?;
+            let bytes = got
+                .into_iter()
+                .next()
+                .ok_or_else(|| FormatError::Other(internal("no bytes for a range")))?;
+            r.push(&need, &bytes)
+                .map_err(|e| e.at(&file.display_path()))?;
+            continue;
+        }
+        return Ok(r.take().unwrap_or_default());
+    }
+}
+
+/// The schema of `files`: each file is read, its records merged into the
+/// type and the file dropped before the next.
 pub(crate) fn infer<'a>(
     io: &'a IoContext,
     files: &'a [FileRef],
     o: &'a FormatOptions,
 ) -> BoxFuture<'a, FormatResult<SchemaRef>> {
     Box::pin(async move {
-        let opts = XmlOptions::new(o)?;
+        let opts = XmlOptions::new(o, false)?;
         let legacy = crate::text::legacy_parser(o);
+        // Inference reads `inferSchema` itself; the parse mode is this
+        // function's (the kernel's inference has none).
         let pairs: Vec<(String, String)> = opts
             .pairs
             .iter()
             .filter(|(k, _)| k != "mode" && k != "columnNameOfCorruptRecord")
             .cloned()
             .collect();
-        let mut texts: Vec<String> = Vec::new();
+        let charset = crate::text::file_charset(o, "XML").map_err(FormatError::Other)?;
+        // The session's zone and policies are validated as a read validates them.
+        env(o)?;
+        let mut acc = crate::xml::InferAcc::new(&pairs, legacy, &opts.corrupt_column)
+            .map_err(FormatError::Other)?;
         for f in files {
-            let mut got = io
-                .get_ranges(
-                    f,
-                    &[std::ops::Range {
-                        start: 0,
-                        end: f.size,
-                    }],
-                )
-                .await?;
-            let bytes = got.pop().unwrap_or_default();
-            let text = String::from_utf8(bytes.to_vec())
-                .unwrap_or_else(|e| crate::text::Charset::Utf8.decode(e.as_bytes()).into_owned());
-            let (ranges, _) = split_records(&text, &opts.row_tag);
-            texts.extend(ranges.into_iter().map(|r| text[r].to_owned()));
+            let bytes = read_file(io, f, o).await?;
+            let text = charset::decode(bytes, charset)?;
+            for r in split_records(&text, &opts.row_tag, opts.ignore_namespace) {
+                if r.broken {
+                    match opts.mode {
+                        Mode::Permissive => acc.add_malformed(),
+                        Mode::DropMalformed => {}
+                        Mode::FailFast => {
+                            return Err(FormatError::Failed(
+                                krishiv_kernels::error::KernelError::malformed_record(
+                                    0,
+                                    &text[r.range],
+                                )
+                                .error()
+                                .clone(),
+                            ));
+                        }
+                    }
+                } else if !acc.add(&text[r.range.clone()]) {
+                    match opts.mode {
+                        Mode::Permissive | Mode::DropMalformed => {}
+                        Mode::FailFast => {
+                            return Err(FormatError::Failed(
+                                krishiv_kernels::error::KernelError::malformed_record(
+                                    0,
+                                    &text[r.range],
+                                )
+                                .error()
+                                .clone(),
+                            ));
+                        }
+                    }
+                }
+            }
         }
-        // `inferSchema=false` is read by the inference itself (every leaf a string).
-        let ddl = crate::xml::infer_rows_ddl(
-            texts.iter().map(String::as_str),
-            &pairs,
-            legacy,
-            &opts.corrupt_column,
-        )
-        .map_err(FormatError::Other)?;
+        let ddl = acc.finish(opts.mode == Mode::Permissive);
         let fields = fields_of(&ddl)?;
         Ok(Arc::new(Schema::new(fields)))
     })

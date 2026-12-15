@@ -10,9 +10,10 @@ use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchOptions, StringArray}
 use arrow_schema::{DataType, Field, Fields, SchemaRef};
 use bytes::Bytes;
 
+use super::charset;
 use super::env::env;
-use super::options::XmlOptions;
-use super::records::split_records;
+use super::options::{Mode, XmlOptions};
+use super::records::{Record, split_records};
 use crate::error::{FormatError, FormatResult, internal};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
@@ -25,12 +26,16 @@ use crate::xml::XmlReader;
 pub(crate) struct XmlDecoder {
     source: WholeReader,
     reader: XmlReader,
-    /// The index of the column that marks a malformed record in `fields`,
-    /// when it is only there to drop rows.
-    hidden_corrupt: Option<usize>,
+    /// The column that marks a malformed record, under `DROPMALFORMED`:
+    /// The index of that column, and whether it is only there to drop rows.
+    marker: Option<(usize, bool)>,
     schema: SchemaRef,
     text: Option<String>,
-    ranges: Vec<Range<usize>>,
+    ranges: Vec<Record>,
+    charset: crate::text::Charset,
+    /// Bytes the batch being built holds beyond the file's text.
+    batch_bytes: usize,
+    ignore_namespace: bool,
     next: usize,
     done: bool,
     metrics: ScanUnitMetrics,
@@ -46,22 +51,38 @@ impl XmlDecoder {
         o: &FormatOptions,
     ) -> FormatResult<Self> {
         let m: TextMetadata = crate::text::downcast(m)?;
-        let opts = XmlOptions::new(o)?;
+        let opts = XmlOptions::new(o, false)?;
         let schema = req.output_schema()?;
-        let mut fields: Vec<Arc<Field>> = req.table_schema.fields().iter().cloned().collect();
-        let mut hidden_corrupt = None;
-        if opts.drop_malformed && !fields.iter().any(|f| f.name() == &opts.corrupt_column) {
-            hidden_corrupt = Some(fields.len());
-            fields.push(Arc::new(Field::new(
-                opts.corrupt_column.clone(),
-                DataType::Utf8,
-                true,
-            )));
+        // Only the columns the query reads are converted (the file's index and
+        // the corrupt-record marker aside), so a bad value in a column that is
+        // not read changes nothing.
+        let mut fields: Vec<Arc<Field>> = schema
+            .fields()
+            .iter()
+            .filter(|f| f.name() != ROW_INDEX_COLUMN)
+            .cloned()
+            .collect();
+        let mut marker = None;
+        if opts.mode == Mode::DropMalformed {
+            marker = Some(
+                match fields.iter().position(|f| f.name() == &opts.corrupt_column) {
+                    Some(i) => (i, false),
+                    None => {
+                        fields.push(Arc::new(Field::new(
+                            opts.corrupt_column.clone(),
+                            DataType::Utf8,
+                            true,
+                        )));
+                        (fields.len() - 1, true)
+                    }
+                },
+            );
         }
         let fields = Fields::from(fields);
         let reader = XmlReader::new("from_xml", fields, &opts.read_pairs(), &env(o)?)
             .map_err(FormatError::Other)?;
         reader.check_types().map_err(FormatError::Other)?;
+        let charset = crate::text::file_charset(o, "XML").map_err(FormatError::Other)?;
         let split = units.units.first().map_or(ByteRange::new(0, 0), |u| {
             ByteRange::new(u.bytes.start, u.bytes.end)
         });
@@ -70,9 +91,9 @@ impl XmlDecoder {
             ..ScanUnitMetrics::default()
         };
         Ok(Self {
-            source: WholeReader::new(m.size, split),
+            source: WholeReader::new(m.size, split).compressed(m.codec),
             reader,
-            hidden_corrupt,
+            marker,
             schema,
             text: None,
             ranges: Vec::new(),
@@ -80,6 +101,9 @@ impl XmlDecoder {
             done: units.units.is_empty(),
             metrics,
             held: 0,
+            charset,
+            batch_bytes: 0,
+            ignore_namespace: opts.ignore_namespace,
             row_tag: opts.row_tag,
         })
     }
@@ -88,9 +112,29 @@ impl XmlDecoder {
         let Some(text) = self.text.as_deref() else {
             return Err(FormatError::Other(internal("an XML file is not loaded")));
         };
-        let end = (self.next + BATCH_ROWS).min(self.ranges.len());
+        // A batch holds a copy of the file's text for each bad row (Spark's
+        // corrupt record is the text it parsed), and its records in one string
+        // array: bound both, so a file of bad records never builds gigabytes.
+        let cap = (MAX_BATCH_BYTES / text.len().max(1)).clamp(1, BATCH_ROWS);
+        let mut end = self.next;
+        let mut bytes = 0usize;
+        while end < self.ranges.len() && end - self.next < cap {
+            let n = self.ranges[end].range.len();
+            if end > self.next && bytes + n > MAX_BATCH_BYTES {
+                break;
+            }
+            bytes += n;
+            end += 1;
+        }
+        if bytes > i32::MAX as usize {
+            return Err(FormatError::Corrupt(
+                "an XML record is larger than 2 GiB".to_owned(),
+            ));
+        }
         let docs = StringArray::from_iter_values(
-            self.ranges[self.next..end].iter().map(|r| &text[r.clone()]),
+            self.ranges[self.next..end]
+                .iter()
+                .map(|r| &text[r.range.clone()]),
         );
         let first = self.next;
         self.next = end;
@@ -98,11 +142,12 @@ impl XmlDecoder {
         let rows = read.as_struct().clone();
         let corrupt_name = self.reader.corrupt_column().to_owned();
         // Rows whose corrupt column is set are dropped under DROPMALFORMED.
-        let keep = self.hidden_corrupt.map(|c| {
+        let keep = self.marker.map(|(c, _)| {
             let col = rows.column(c);
             arrow_array::BooleanArray::from_iter((0..rows.len()).map(|i| Some(col.is_null(i))))
         });
         let mut arrays: Vec<ArrayRef> = Vec::with_capacity(self.schema.fields().len());
+        let mut copies = 0usize;
         for f in self.schema.fields() {
             if f.name() == ROW_INDEX_COLUMN {
                 // `_metadata.row_index`: the record's place among the file's records.
@@ -115,13 +160,23 @@ impl XmlDecoder {
             let col = rows
                 .column_by_name(f.name())
                 .ok_or_else(|| FormatError::Other(internal(format!("no column {}", f.name()))))?;
-            if f.name() == &corrupt_name && col.null_count() < col.len() {
+            let set = col.len() - col.null_count();
+            if f.name() == &corrupt_name && set > 0 {
                 // Spark's corrupt record is the text it parsed from: the whole file.
+                if text.len().saturating_mul(set) > i32::MAX as usize
+                    && matches!(col.data_type(), DataType::Utf8)
+                {
+                    return Err(FormatError::Corrupt(
+                        "the corrupt records of a batch are larger than 2 GiB".to_owned(),
+                    ));
+                }
+                copies += text.len() * set;
                 arrays.push(whole_text(col, text));
             } else {
                 arrays.push(Arc::clone(col));
             }
         }
+        self.batch_bytes = bytes + copies;
         let mut n = rows.len();
         let mut batch = RecordBatch::try_new_with_options(
             Arc::clone(&self.schema),
@@ -139,6 +194,9 @@ impl XmlDecoder {
     }
 }
 
+/// The most bytes of records, and of corrupt-record copies, one batch builds.
+const MAX_BATCH_BYTES: usize = 256 << 20;
+
 impl Decoder for XmlDecoder {
     fn step(&mut self) -> FormatResult<Step> {
         if self.done {
@@ -152,9 +210,8 @@ impl Decoder for XmlDecoder {
                 self.done = true;
                 return Ok(Step::Done);
             };
-            let text = String::from_utf8(bytes)
-                .unwrap_or_else(|e| crate::text::Charset::Utf8.decode(e.as_bytes()).into_owned());
-            let (ranges, _truncated) = split_records(&text, &self.row_tag);
+            let text = charset::decode(bytes, self.charset)?;
+            let ranges = split_records(&text, &self.row_tag, self.ignore_namespace);
             self.held = text.len();
             self.ranges = ranges;
             self.text = Some(text);
@@ -181,7 +238,10 @@ impl Decoder for XmlDecoder {
     }
 
     fn buffered_bytes(&self) -> usize {
-        self.source.buffered_bytes() + self.held + self.ranges.len() * 16
+        self.source.buffered_bytes()
+            + self.held
+            + self.batch_bytes
+            + self.ranges.len() * std::mem::size_of::<Record>()
     }
 
     fn metrics(&self) -> ScanUnitMetrics {

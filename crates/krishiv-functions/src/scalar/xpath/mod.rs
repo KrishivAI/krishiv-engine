@@ -254,3 +254,19 @@ fn java_long(d: f64) -> i64 {
 fn java_float(d: f64) -> f32 {
     d as f32
 }
+
+#[cfg(test)]
+mod limits_tests {
+    use super::dom::parse_with;
+
+    #[test]
+    fn the_node_bound_is_an_error_just_past_it_and_not_before() {
+        // The document node, `r` and two `a` elements.
+        let doc = "<r><a/><a/></r>";
+        assert!(parse_with(doc, false, 4).is_ok());
+        assert!(parse_with(doc, false, 3).is_err());
+        // The namespace axis adds the `xml` node of each element.
+        assert!(parse_with(doc, true, 7).is_ok());
+        assert!(parse_with(doc, true, 6).is_err());
+    }
+}

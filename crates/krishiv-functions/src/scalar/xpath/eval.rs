@@ -112,17 +112,22 @@ impl<'a> Eval<'a> {
         Ok(())
     }
 
-    /// Counts the text a string-value of `id` copies. The conversions cannot fail, so the bound is read at the
-    /// next [`Eval::spend`] and at the end of the run.
+    /// Counts the text a string-value of `id` copies.
     fn charge_text(&self, id: NodeId) {
         let n = self.dom.string_len(id).saturating_add(1);
         self.copied.set(self.copied.get().saturating_add(n));
     }
 
-    /// The string-value of `id`, charged to the copy bound.
-    fn sv(&self, id: NodeId) -> String {
+    /// The string-value of `id`, charged to the copy bound, which is read before the copy is made.
+    fn sv(&self, id: NodeId) -> Res<String> {
         self.charge_text(id);
-        self.dom.string_value(id)
+        self.check_copied()?;
+        Ok(self.dom.string_value(id))
+    }
+
+    /// The number of the string-value of `id` (one conversion; the text is copied once and charged).
+    fn num_of(&self, id: NodeId) -> Res<f64> {
+        Ok(str_to_num(&self.sv(id)?))
     }
 
     /// Evaluates `e` with the document node as the context.
@@ -147,7 +152,11 @@ impl<'a> Eval<'a> {
             Val::Str(s) => s.clone(),
             Val::Num(n) => num_to_str(*n),
             Val::Bool(b) => b.to_string(),
-            Val::Nodes(n) => n.first().map_or_else(String::new, |id| self.sv(*id)),
+            // A string-value past the copy bound is empty here; the bound stays exceeded and the run fails
+            // at its next check.
+            Val::Nodes(n) => n
+                .first()
+                .map_or_else(String::new, |id| self.sv(*id).unwrap_or_default()),
         }
     }
 
@@ -280,18 +289,30 @@ impl<'a> Eval<'a> {
                 if held > MAX_HELD {
                     return Err("The XPath comparison holds too much text.".to_owned());
                 }
-                let bs: Vec<String> = b.iter().map(|n| self.sv(*n)).collect();
-                for n in a {
-                    let s = self.sv(*n);
-                    for t in &bs {
-                        let hit = if eq_like {
-                            if op == Op::Eq { s == *t } else { s != *t }
-                        } else {
-                            rel(op, str_to_num(&s), str_to_num(t))
-                        };
-                        if hit {
-                            return Ok(true);
+                if eq_like {
+                    let bs: Vec<String> = b
+                        .iter()
+                        .map(|n| self.sv(*n))
+                        .collect::<Res<Vec<String>>>()?;
+                    for n in a {
+                        let s = self.sv(*n)?;
+                        for t in &bs {
+                            if (op == Op::Eq) == (s == *t) {
+                                return Ok(true);
+                            }
                         }
+                    }
+                    return Ok(false);
+                }
+                // Each side is converted to a number once, not once per pair.
+                let bn: Vec<f64> = b
+                    .iter()
+                    .map(|n| self.num_of(*n))
+                    .collect::<Res<Vec<f64>>>()?;
+                for n in a {
+                    let l = self.num_of(*n)?;
+                    if bn.iter().any(|r| rel(op, l, *r)) {
+                        return Ok(true);
                     }
                 }
                 Ok(false)
@@ -307,6 +328,12 @@ impl<'a> Eval<'a> {
                     });
                 }
                 self.spend(a.len())?;
+                // A string operand compared by order is converted once.
+                let k = match other {
+                    Val::Num(k) => *k,
+                    Val::Str(t) if !eq_like => str_to_num(t),
+                    _ => f64::NAN,
+                };
                 for n in a {
                     if let Val::Str(t) = other
                         && eq_like
@@ -318,29 +345,14 @@ impl<'a> Eval<'a> {
                         }
                         continue;
                     }
-                    let s = self.sv(*n);
-                    let hit = match other {
-                        Val::Num(k) => {
-                            let v = str_to_num(&s);
-                            if swapped {
-                                rel(op, *k, v)
-                            } else {
-                                rel(op, v, *k)
-                            }
-                        }
-                        Val::Str(t) => {
-                            if eq_like {
-                                if op == Op::Eq { s == *t } else { s != *t }
-                            } else {
-                                let (v, k) = (str_to_num(&s), str_to_num(t));
-                                if swapped {
-                                    rel(op, k, v)
-                                } else {
-                                    rel(op, v, k)
-                                }
-                            }
-                        }
-                        _ => false,
+                    if !matches!(other, Val::Num(_) | Val::Str(_)) {
+                        return Ok(false);
+                    }
+                    let v = self.num_of(*n)?;
+                    let hit = if swapped {
+                        rel(op, k, v)
+                    } else {
+                        rel(op, v, k)
                     };
                     if hit {
                         return Ok(true);
@@ -382,7 +394,7 @@ impl<'a> Eval<'a> {
         Ok(out)
     }
 
-    /// Keeps the nodes of `list` (in axis order, or document order when `reversed` is false) that satisfy `p`.
+    /// Keeps the nodes of `list` (in axis order) that satisfy `p`.
     fn filter(&mut self, list: Vec<NodeId>, p: &Expr) -> Res<Vec<NodeId>> {
         let size = i64::try_from(list.len()).unwrap_or(i64::MAX);
         let mut out = Vec::new();
@@ -520,7 +532,7 @@ impl<'a> Eval<'a> {
 
     fn str_arg(&mut self, args: &[Expr], i: usize, cx: Ctx) -> Res<String> {
         match args.get(i) {
-            None => Ok(self.sv(cx.node)),
+            None => self.sv(cx.node),
             Some(a) => {
                 let v = self.eval(a, cx)?;
                 Ok(self.to_str(&v))
@@ -530,7 +542,7 @@ impl<'a> Eval<'a> {
 
     fn num_arg(&mut self, args: &[Expr], i: usize, cx: Ctx) -> Res<f64> {
         match args.get(i) {
-            None => Ok(str_to_num(&self.sv(cx.node))),
+            None => self.num_of(cx.node),
             Some(a) => {
                 let v = self.eval(a, cx)?;
                 Ok(self.to_num(&v))
@@ -663,7 +675,11 @@ impl<'a> Eval<'a> {
             Func::Number => Val::Num(self.num_arg(args, 0, cx)?),
             Func::Sum => {
                 let nodes = self.nodes_arg(args, 0, cx)?;
-                Val::Num(nodes.iter().map(|n| str_to_num(&self.sv(*n))).sum())
+                let mut total = 0.0;
+                for n in &nodes {
+                    total += self.num_of(*n)?;
+                }
+                Val::Num(total)
             }
             Func::Floor => Val::Num(self.num_arg(args, 0, cx)?.floor()),
             Func::Ceiling => Val::Num(self.num_arg(args, 0, cx)?.ceil()),

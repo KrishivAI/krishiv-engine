@@ -196,8 +196,9 @@ fn check_write(s: &Session, case: &Value) -> String {
                 .filter(|p| p.extension().is_some_and(|x| x == "xml"))
                 .collect();
             parts.sort();
+            assert_eq!(parts.len(), 1, "{name}: one part file, got {parts:?}");
             let text = std::fs::read_to_string(&parts[0]).unwrap();
-            // Spark's part file starts with a header comment line and ends with a newline.
+            // Spark's part file ends with a newline.
             let text = text.trim_end().to_owned();
             let want = case["output"].as_str().unwrap().trim_end();
             if text != want {

@@ -13,66 +13,105 @@ use crate::error::{FormatError, FormatResult};
 use crate::format::{Encoder, WrittenFile};
 use crate::options::FormatOptions;
 use crate::stats::{FileStatistics, Precision};
+use crate::text::Charset;
 use crate::xml::XmlWriter;
-
-const DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
 
 pub(crate) struct XmlEncoder {
     writer: XmlWriter,
-    root: String,
+    /// The root element's start and end tags.
+    root_start: String,
+    root_end: String,
     declaration: Option<String>,
+    charset: Charset,
+    /// Whether rows are separated by a line break of their own (no indent).
+    flat: bool,
     out: Vec<u8>,
     taken: u64,
     started: bool,
 }
 
+/// `text` with the characters XML escapes in an attribute value.
+fn attribute(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('"', "&quot;")
+}
+
 impl XmlEncoder {
     pub(crate) fn new(o: &FormatOptions) -> FormatResult<Self> {
-        let opts = XmlOptions::new(o)?;
-        let writer = XmlWriter::new("to_xml", &opts.pairs, &env(o)?).map_err(FormatError::Other)?;
+        let opts = XmlOptions::new(o, true)?;
+        let charset = crate::text::file_charset(o, "XML").map_err(FormatError::Other)?;
+        if !charset.ascii_compatible() {
+            return Err(FormatError::Other(crate::error::unsupported(
+                "writing an XML file in a UTF-16 or UTF-32 charset",
+            )));
+        }
+        let writer =
+            XmlWriter::new("to_xml", &opts.write_pairs(), &env(o)?).map_err(FormatError::Other)?;
+        let name = o
+            .str("encoding")
+            .or_else(|| o.str("charset"))
+            .unwrap_or("UTF-8");
         let declaration = match o.str("declaration") {
-            None => Some(DECLARATION.to_owned()),
+            None => Some(format!(
+                "<?xml version=\"1.0\" encoding=\"{name}\" standalone=\"yes\"?>"
+            )),
             Some("") => None,
             Some(d) => Some(format!("<?xml {d}?>")),
         };
+        let mut root_start = format!("<{}", opts.root_tag);
+        for (k, v) in &opts.root_attributes {
+            root_start.push_str(&format!(" {k}=\"{}\"", attribute(v)));
+        }
+        root_start.push('>');
         Ok(Self {
+            flat: !writer.indented(),
             writer,
-            root: opts.root_tag,
+            root_start,
+            root_end: format!("</{}>", opts.root_tag),
             declaration,
+            charset,
             out: Vec::new(),
             taken: 0,
             started: false,
         })
     }
 
+    fn put(&mut self, text: &str) {
+        self.charset.encode(text, &mut self.out);
+    }
+
+    /// The declaration and the root element's start, once, before the first row.
     fn start(&mut self) {
         if self.started {
             return;
         }
         self.started = true;
-        if let Some(d) = &self.declaration {
-            self.out.extend_from_slice(d.as_bytes());
-            self.out.push(b'\n');
+        if let Some(d) = self.declaration.clone() {
+            self.put(&d);
+            self.put("\n");
         }
-        self.out
-            .extend_from_slice(format!("<{}>", self.root).as_bytes());
+        let start = self.root_start.clone();
+        self.put(&start);
     }
 }
 
 impl Encoder for XmlEncoder {
     fn write(&mut self, batch: &RecordBatch) -> FormatResult<()> {
-        self.start();
         let rows = StructArray::from(batch.clone());
-        let docs = self.writer.write(&rows).map_err(FormatError::Other)?;
+        // Each row is written one level down, with its own line break and
+        // indent, so a value that holds a line break is left as it is.
+        let docs = self.writer.write_at(&rows, 1).map_err(FormatError::Other)?;
         let docs = docs.as_string::<i32>();
         for i in 0..docs.len() {
             if docs.is_null(i) {
                 continue;
             }
-            for line in docs.value(i).trim_end_matches('\n').split('\n') {
-                self.out.extend_from_slice(b"\n    ");
-                self.out.extend_from_slice(line.as_bytes());
+            self.start();
+            if self.flat {
+                self.put("\n");
             }
+            self.put(docs.value(i));
         }
         Ok(())
     }
@@ -84,9 +123,11 @@ impl Encoder for XmlEncoder {
     }
 
     fn finish(mut self: Box<Self>) -> FormatResult<WrittenFile> {
-        self.start();
-        self.out
-            .extend_from_slice(format!("\n</{}>", self.root).as_bytes());
+        // A file with no row is empty, as Spark's part file is.
+        if self.started {
+            let end = format!("\n{}", self.root_end);
+            self.put(&end);
+        }
         let size = self.taken + self.out.len() as u64;
         Ok(WrittenFile::new(
             Bytes::from(self.out),

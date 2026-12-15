@@ -34,6 +34,7 @@
 //!   and `encoding`, which only matter when files are written.
 //! * A DTD is never read: a custom entity makes the document malformed.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::builder::{
@@ -332,6 +333,11 @@ const MAX_ELEMENTS: usize = 4_000_000;
 /// The root element of `text`, or `None` when it is not a well-formed
 /// document with an element.
 fn parse_document(text: &str) -> Option<Elem> {
+    parse_document_with(text, MAX_ELEMENTS)
+}
+
+/// [`parse_document`] with a limit of `max_elements` elements.
+fn parse_document_with(text: &str, max_elements: usize) -> Option<Elem> {
     let mut reader = Reader::from_str(text);
     reader.config_mut().trim_text(false);
     let mut stack: Vec<(Elem, usize)> = Vec::new();
@@ -343,7 +349,7 @@ fn parse_document(text: &str) -> Option<Elem> {
         let after = usize::try_from(reader.buffer_position()).ok()?;
         if matches!(event, Event::Start(_) | Event::Empty(_)) {
             elements += 1;
-            if elements > MAX_ELEMENTS {
+            if elements > max_elements {
                 return None;
             }
         }
@@ -482,6 +488,17 @@ struct Reading<'a> {
     binary: krishiv_kernels::binary_style::BinaryStyle,
     /// Spark 4.1+ reads a `BINARY` field back; 4.0.x has no such case (every text is a miss).
     binary_readable: bool,
+    /// The lower-cased name index of each wide struct (by where its fields are), built once per reader.
+    names: std::cell::RefCell<HashMap<usize, std::rc::Rc<HashMap<String, usize>>>>,
+}
+
+/// `name` in ASCII lower case, borrowed when it already is.
+fn lower(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(name.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(name)
+    }
 }
 
 impl Reading<'_> {
@@ -712,17 +729,20 @@ impl Reading<'_> {
             }
         };
         // A wide struct looks names up in a map built once per record, not by a scan per attribute and child.
-        let by_name: Option<std::collections::HashMap<String, usize>> =
-            (fields.len() > 8).then(|| {
-                let mut m = std::collections::HashMap::with_capacity(fields.len());
+        let by_name: Option<std::rc::Rc<HashMap<String, usize>>> = (fields.len() > 8).then(|| {
+            let key = fields.as_ptr() as usize;
+            let mut cache = self.names.borrow_mut();
+            std::rc::Rc::clone(cache.entry(key).or_insert_with(|| {
+                let mut m = HashMap::with_capacity(fields.len());
                 for (i, f) in fields.iter().enumerate() {
                     m.entry(f.name().to_ascii_lowercase()).or_insert(i);
                 }
-                m
-            });
+                std::rc::Rc::new(m)
+            }))
+        });
         let find = |name: &str| {
             match &by_name {
-                Some(m) => m.get(&name.to_ascii_lowercase()).copied(),
+                Some(m) => m.get(lower(name).as_ref()).copied(),
                 None => fields
                     .iter()
                     .position(|f| f.name().eq_ignore_ascii_case(name)),
@@ -900,8 +920,13 @@ fn build(dt: &DataType, vals: &[V]) -> Result<ArrayRef, KrishivError> {
                 .map(|(f, c)| build(f.data_type(), c))
                 .collect::<Result<Vec<_>, _>>()?;
             Arc::new(
-                StructArray::try_new(fields.clone(), arrays, Some(NullBuffer::from(valid)))
-                    .map_err(|e| internal(e.to_string()))?,
+                StructArray::try_new_with_length(
+                    fields.clone(),
+                    arrays,
+                    Some(NullBuffer::from(valid)),
+                    vals.len(),
+                )
+                .map_err(|e| internal(e.to_string()))?,
             )
         }
         DataType::List(item) => {
@@ -1547,7 +1572,7 @@ fn infer_elem(e: &Elem, o: &Opts, root: bool) -> T {
     for c in &e.children {
         let t = infer_elem(c, o, false);
         let name = local(&c.name);
-        let key = name.to_lowercase();
+        let key = name.to_ascii_lowercase();
         match index.get(&key) {
             Some(&i) => {
                 let old = std::mem::replace(&mut seen[i].1, T::Null);
@@ -1621,10 +1646,86 @@ pub fn schema_of_xml_ddl(
     })
 }
 
+/// The schema the XML data source infers from records, one at a time (so a
+/// directory of files is never held at once): every record read as
+/// `schema_of_xml` reads a document, the types merged across records. A text
+/// that is not a document adds `corrupt_column` as a string.
+pub struct InferAcc {
+    opts: Opts,
+    merged: Option<T>,
+    malformed: bool,
+    corrupt_column: String,
+}
+
+impl std::fmt::Debug for InferAcc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InferAcc")
+            .field("malformed", &self.malformed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl InferAcc {
+    /// An accumulator under the options `pairs`.
+    ///
+    /// # Errors
+    /// As [`schema_of_xml_ddl`].
+    pub fn new(
+        pairs: &[(String, String)],
+        legacy_time_parser: bool,
+        corrupt_column: &str,
+    ) -> Result<Self, KrishivError> {
+        Ok(Self {
+            opts: Opts::parse(pairs, "schema_of_xml", legacy_time_parser)?,
+            merged: None,
+            malformed: false,
+            corrupt_column: corrupt_column.to_owned(),
+        })
+    }
+
+    /// Adds one record; `false` when it is not a document (it adds only the
+    /// corrupt-record column, and only if [`Self::finish`] is not told to leave it out).
+    pub fn add(&mut self, row: &str) -> bool {
+        let Some(root) = parse_document(row) else {
+            self.malformed = true;
+            return false;
+        };
+        let t = infer_elem(&root, &self.opts, true);
+        self.merged = Some(match self.merged.take() {
+            Some(m) => merge(m, t, &self.opts.value_tag),
+            None => t,
+        });
+        true
+    }
+
+    /// Notes that a record was not a document (one the file's markup broke).
+    pub fn add_malformed(&mut self) {
+        self.malformed = true;
+    }
+
+    /// The DDL of the merged type; with `corrupt` and a malformed record
+    /// seen, the corrupt-record column too. With no record, `STRUCT<>`.
+    #[must_use]
+    pub fn finish(mut self, corrupt: bool) -> String {
+        // A record that is not well-formed adds the corrupt-record column, as in `schema_of_xml`.
+        if self.malformed && corrupt {
+            let extra = T::Struct(merge_fields(
+                Rec::default(),
+                vec![(self.corrupt_column.clone(), T::Str)],
+                &self.opts.value_tag,
+            ));
+            self.merged = Some(match self.merged.take() {
+                Some(m) => merge(m, extra, &self.opts.value_tag),
+                None => extra,
+            });
+        }
+        self.merged
+            .map_or_else(|| "STRUCT<>".to_owned(), |t| ddl(&t))
+    }
+}
+
 /// The DDL of the schema the XML data source infers from `rows`, the text of
-/// each record element: every record read as `schema_of_xml` reads a
-/// document, the types merged across records. A text that is not a document
-/// adds `corrupt_column` as a string; with no record, `STRUCT<>`.
+/// each record element (see [`InferAcc`]).
 ///
 /// # Errors
 /// As [`schema_of_xml_ddl`].
@@ -1634,33 +1735,11 @@ pub fn infer_rows_ddl<'a>(
     legacy_time_parser: bool,
     corrupt_column: &str,
 ) -> Result<String, KrishivError> {
-    let opts = Opts::parse(pairs, "schema_of_xml", legacy_time_parser)?;
-    let mut merged: Option<T> = None;
-    let mut malformed = false;
+    let mut acc = InferAcc::new(pairs, legacy_time_parser, corrupt_column)?;
     for row in rows {
-        let Some(root) = parse_document(row) else {
-            malformed = true;
-            continue;
-        };
-        let t = infer_elem(&root, &opts, true);
-        merged = Some(match merged {
-            Some(m) => merge(m, t, &opts.value_tag),
-            None => t,
-        });
+        acc.add(row);
     }
-    // A record that is not well-formed adds the corrupt-record column, as in `schema_of_xml`.
-    if malformed {
-        let extra = T::Struct(merge_fields(
-            Rec::default(),
-            vec![(corrupt_column.to_owned(), T::Str)],
-            &opts.value_tag,
-        ));
-        merged = Some(match merged {
-            Some(m) => merge(m, extra, &opts.value_tag),
-            None => extra,
-        });
-    }
-    Ok(merged.map_or_else(|| "STRUCT<>".to_owned(), |t| ddl(&t)))
+    Ok(acc.finish(true))
 }
 
 // ---------------------------------------------------------------------------
@@ -1793,6 +1872,7 @@ impl XmlReader {
             today: self.today,
             binary: self.binary,
             binary_readable: self.binary_readable,
+            names: std::cell::RefCell::new(HashMap::new()),
         };
         let mut rows: Vec<V> = Vec::with_capacity(docs.len());
         for i in 0..docs.len() {
@@ -1899,6 +1979,23 @@ impl XmlWriter {
     /// # Errors
     /// A name or character XML cannot hold, or a result past the string offsets.
     pub fn write(&self, rows: &StructArray) -> Result<ArrayRef, KrishivError> {
+        self.write_at(rows, 0)
+    }
+
+    /// Whether the elements are indented (the `indent` option is not empty).
+    #[must_use]
+    pub fn indented(&self) -> bool {
+        self.parsed.indent.as_deref() != Some("")
+    }
+
+    /// As [`Self::write`], each row's element starting at nesting `depth`:
+    /// with a depth above 0 a document begins with the line break and the
+    /// indent of its level (none without indentation) and has no final line
+    /// feed, so a file's root element can hold the documents as they are.
+    ///
+    /// # Errors
+    /// As [`Self::write`].
+    pub fn write_at(&self, rows: &StructArray, depth: usize) -> Result<ArrayRef, KrishivError> {
         let parsed = &self.parsed;
         let writing = Writing {
             o: parsed,
@@ -1918,9 +2015,9 @@ impl XmlWriter {
                 continue;
             }
             let mut text = String::new();
-            writing.struct_element(&mut text, &parsed.row_tag, rows, i, 0)?;
+            writing.struct_element(&mut text, &parsed.row_tag, rows, i, depth)?;
             // Without pretty-printing the document ends with a line feed.
-            if writing.indent().is_none() {
+            if depth == 0 && writing.indent().is_none() {
                 text.push('\n');
             }
             // The builder's offsets are i32: report instead of panicking.
@@ -1958,21 +2055,27 @@ impl std::fmt::Debug for XmlWriter {
 
 #[cfg(test)]
 mod tests {
-    use super::{infer_rows_ddl, schema_of_xml_ddl};
+    use super::{infer_rows_ddl, parse_document_with, schema_of_xml_ddl};
+
+    #[test]
+    fn the_element_bound_is_a_malformed_record_just_past_it() {
+        let doc = "<r><a/><a/></r>";
+        assert!(parse_document_with(doc, 3).is_some());
+        assert!(parse_document_with(doc, 2).is_none());
+    }
 
     #[test]
     fn a_record_with_many_distinct_names_infers_in_linear_time() {
-        let start = std::time::Instant::now();
-        let kids: String = (0..60_000).map(|i| format!("<a{i}>1</a{i}>")).collect();
+        // Sizes at which a quadratic merge would take minutes; the test timeout is the guard.
+        let kids: String = (0..200_000).map(|i| format!("<a{i}>1</a{i}>")).collect();
         let ddl = schema_of_xml_ddl(&format!("<r>{kids}</r>"), &[], false).unwrap();
         assert!(ddl.starts_with("STRUCT<"));
         // Records that each add a new name merge into one running struct.
-        let rows: Vec<String> = (0..20_000)
+        let rows: Vec<String> = (0..100_000)
             .map(|i| format!("<r><n{i}>1</n{i}></r>"))
             .collect();
         let ddl = infer_rows_ddl(rows.iter().map(String::as_str), &[], false, "_c").unwrap();
-        assert!(ddl.contains("n19999: BIGINT"));
-        assert!(start.elapsed().as_secs() < 20);
+        assert!(ddl.contains("n99999: BIGINT"));
     }
 
     #[test]

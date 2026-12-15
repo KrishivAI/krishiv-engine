@@ -104,7 +104,7 @@ query; `IdentityKey::limit_key` is the principal without groups, for per-princip
 
 ## Writers (Spark 4.0 `DataFrameWriter` is the reference)
 - `saveAsTable` modes: `errorifexists` fails on an existing table, `ignore` leaves it, `append` adds by column name (a view, another format (the writer's default is `spark.sql.sources.default`), another column count or names, partitioning or bucketing are Spark's `_LEGACY_ERROR_TEMP_1158`, `1159`, `1161`-`1164`, checked in that order; bucketing is compared as options, so no `bucketBy` into a bucketed table is 1164), `overwrite` drops and recreates. `insertInto` is by position: `append`, `ignore` and `errorifexists` all append, `overwrite` is `INSERT OVERWRITE`. The format defaults to `spark.sql.sources.default` when `format()` was not called.
-- The file formats the engine writes are Parquet, CSV, JSON, Avro and text (one string column); `orc` writes are `KRISHIV_UNSUPPORTED_FEATURE`.
+- The file formats the engine writes are Parquet, CSV, JSON, Avro, XML (`read.xml`, `format("xml")`; `rowTag` required, `XML_ROW_TAG_MISSING` otherwise) and text (one string column); `orc` writes are `KRISHIV_UNSUPPORTED_FEATURE`.
 
 ## Extension points
 - New DataFrame action: an async method in `src/dataframe.rs` running on the session executor; transformations only build IR.

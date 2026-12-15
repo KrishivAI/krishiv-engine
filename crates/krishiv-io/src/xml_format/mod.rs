@@ -4,12 +4,15 @@
 //! [`crate::xml::XmlReader`], so a file reads as `from_xml` reads each record.
 //! A DTD is never fetched.
 
+mod charset;
 mod decode;
 mod encode;
 mod env;
 mod infer;
 mod options;
 mod records;
+#[cfg(test)]
+mod tests;
 
 use std::sync::Arc;
 
@@ -54,8 +57,8 @@ impl FileFormat for XmlFormat {
         )
     }
 
-    fn file_suffix(&self, _o: &FormatOptions) -> String {
-        ".xml".to_owned()
+    fn file_suffix(&self, o: &FormatOptions) -> String {
+        crate::text::output_suffix(".xml", o)
     }
 
     fn infer_schema<'a>(
@@ -110,15 +113,20 @@ impl FileFormat for XmlFormat {
     fn writer<'a>(
         &'a self,
         _io: &'a IoContext,
-        _schema: SchemaRef,
+        schema: SchemaRef,
         o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Box<dyn crate::format::Encoder>>> {
         Box::pin(std::future::ready(
-            encode::XmlEncoder::new(o).map(|e| Box::new(e) as Box<dyn crate::format::Encoder>),
+            crate::text::refuse_time_without_gate(&schema, o)
+                .map_err(FormatError::Other)
+                .and_then(|()| encode::XmlEncoder::new(o))
+                .and_then(|e| crate::text::compress_output(Box::new(e), o)),
         ))
     }
 
-    fn check_write(&self, _schema: &SchemaRef, o: &FormatOptions) -> FormatResult<()> {
+    fn check_write(&self, schema: &SchemaRef, o: &FormatOptions) -> FormatResult<()> {
+        crate::text::refuse_time_without_gate(schema, o).map_err(FormatError::Other)?;
+        crate::text::write_codec(o).map_err(FormatError::Other)?;
         encode::XmlEncoder::new(o).map(drop)
     }
 }
