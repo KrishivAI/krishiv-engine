@@ -156,7 +156,7 @@ fn key(
             })?;
             Some(Arc::new(TransformKey {
                 transform: t,
-                source: source.ty.clone(),
+                source: source.ty,
                 path: column[1..].to_vec(),
                 values,
             }))
@@ -277,7 +277,7 @@ impl RewriteTransform for TransformKey {
                         .map_err(|e| internal(format!("a truncated decimal sort key: {e}")))?,
                 )
             }
-            other => return Err(internal(format!("sort keys of type {other}")).into()),
+            other => return Err(internal(format!("sort keys of type {other}"))),
         })
     }
 }
@@ -435,6 +435,7 @@ fn struct_text(s: &StructType) -> String {
                 ty(&m.key_field.field_type),
                 ty(&m.value_field.field_type)
             ),
+            Type::Variant(_) => "variant".to_owned(),
         }
     }
     let fields: Vec<String> = s

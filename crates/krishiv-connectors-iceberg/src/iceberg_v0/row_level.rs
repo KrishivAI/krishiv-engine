@@ -227,12 +227,7 @@ impl RowLevelTable for IcebergRowLevel {
                 message: "a rewritten Iceberg table without a write target".to_owned(),
             })
         })?;
-        Ok(super::maintenance::sort_order::resolve(
-            &target.base,
-            table,
-            strategy,
-            sort_order,
-        )?)
+        super::maintenance::sort_order::resolve(&target.base, table, strategy, sort_order)
     }
 
     fn plan_rewrite(

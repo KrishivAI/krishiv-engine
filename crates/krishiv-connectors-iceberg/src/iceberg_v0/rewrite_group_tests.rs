@@ -118,9 +118,10 @@ fn files_below_min_input_files_plan_no_group() {
     let dml = Dml::open(&env, &catalog, RowLevelOperation::Delete);
     // The default `min-input-files` is 5.
     assert!(
-        dml.table.plan_rewrite(&options(&[])).unwrap().is_empty(),
-        &RewriteOrder::default(),
-        None
+        dml.table
+            .plan_rewrite(&options(&[]), &RewriteOrder::default(), None)
+            .unwrap()
+            .is_empty()
     );
 }
 
@@ -132,9 +133,9 @@ fn an_unknown_option_is_refused() {
     append(&env, &catalog, range(0, 5));
     let dml = Dml::open(&env, &catalog, RowLevelOperation::Delete);
     assert!(
-        dml.table.plan_rewrite(&options(&[("bogus", "1")])).is_err(),
-        &RewriteOrder::default(),
-        None
+        dml.table
+            .plan_rewrite(&options(&[("bogus", "1")]), &RewriteOrder::default(), None)
+            .is_err()
     );
 }
 
@@ -147,9 +148,10 @@ fn a_table_without_a_snapshot_reads_no_option() {
     let dml = Dml::open(&env, &catalog, RowLevelOperation::Delete);
     for bad in [("bogus", "1"), ("min-input-files", "0")] {
         assert!(
-            dml.table.plan_rewrite(&options(&[bad])).unwrap().is_empty(),
-            &RewriteOrder::default(),
-            None
+            dml.table
+                .plan_rewrite(&options(&[bad]), &RewriteOrder::default(), None)
+                .unwrap()
+                .is_empty()
         );
     }
 }
