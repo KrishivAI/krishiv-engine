@@ -1,0 +1,1 @@
+Iceberg: the procedures `fast_forward`, `set_current_snapshot`, `rollback_to_snapshot`, `rollback_to_timestamp` and `ancestors_of`, through `CALL <catalog>.system.<procedure>(...)` on a declared catalog with writes enabled.
