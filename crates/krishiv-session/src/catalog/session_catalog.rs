@@ -290,6 +290,35 @@ impl SessionCatalog {
         (catalog.to_owned(), namespace.to_owned())
     }
 
+    /// The current catalog's canonical name and its namespace as parts, read together: none for
+    /// `system`, the current database for `spark_catalog`, and for a declared catalog the
+    /// namespace `USE` named in it (none after `USE <catalog>`, as Spark 4.1 shows `''`).
+    pub(crate) fn position_parts(&self) -> (String, Vec<String>) {
+        let p = self.position.read().unwrap_or_else(PoisonError::into_inner);
+        if p.0.is_empty() || p.0 == CATALOG {
+            let namespace = if p.1.is_empty() { NAMESPACE } else { &p.1 };
+            (CATALOG.to_owned(), vec![namespace.to_owned()])
+        } else if crate::system::is_system(&p.0) {
+            (p.0.clone(), Vec::new())
+        } else {
+            (p.0.clone(), p.2.clone())
+        }
+    }
+
+    /// [`Self::position_pair`] and the declared namespace's parts (none unless the current
+    /// catalog is a declared one), read together so a concurrent `USE` cannot split them.
+    pub(crate) fn position_with_declared(&self) -> (String, String, Vec<String>) {
+        let p = self.position.read().unwrap_or_else(PoisonError::into_inner);
+        let catalog = if p.0.is_empty() { CATALOG } else { &p.0 };
+        let namespace = if p.1.is_empty() { NAMESPACE } else { &p.1 };
+        let declared = if catalog == CATALOG || crate::system::is_system(&p.0) {
+            Vec::new()
+        } else {
+            p.2.clone()
+        };
+        (catalog.to_owned(), namespace.to_owned(), declared)
+    }
+
     /// The stored path entries, `None` for the default.
     pub(crate) fn stored_path(&self) -> Option<Vec<crate::sql_path::Entry>> {
         self.path
@@ -317,12 +346,8 @@ impl SessionCatalog {
     /// The current catalog and namespace as path parts: `[spark_catalog,
     /// db]`, or `[system]`.
     pub(crate) fn current_position(&self) -> Vec<String> {
-        let (catalog, namespace) = self.position_pair();
-        if crate::system::is_system(&catalog) {
-            vec![catalog]
-        } else {
-            vec![catalog, namespace]
-        }
+        let (catalog, namespace) = self.position_parts();
+        std::iter::once(catalog).chain(namespace).collect()
     }
 
     /// The current catalog's canonical name.
@@ -346,7 +371,7 @@ impl SessionCatalog {
             if current == catalog {
                 return;
             }
-            *p = (catalog.to_owned(), String::new());
+            *p = (catalog.to_owned(), String::new(), Vec::new());
         }
         self.epoch.fetch_add(1, Ordering::AcqRel);
     }

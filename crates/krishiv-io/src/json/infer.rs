@@ -17,7 +17,8 @@ use krishiv_kernels::json::decimal::{
 use krishiv_kernels::text::java_parse_long;
 use krishiv_memory::Reservation;
 
-use super::decode::{JVal, Lone, Reason, Top, WholeText, no_record};
+use super::count::no_record;
+use super::decode::{JVal, Lone, Reason, Top, WholeText};
 use super::options::{JsonOptions, sampling_ratio};
 use super::options::{Mode, Syntax};
 use crate::csv::sampling::Sampler;

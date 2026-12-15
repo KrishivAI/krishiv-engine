@@ -109,14 +109,14 @@ impl Translator<'_> {
             RelType::SetOp(s) => self.set_op(s, origin_of(rel))?,
             // The rest in a function of its own: a frame per arm here is a frame per level of
             // a deep `Filter`/`Project` chain (`deep_relations_translate_on_a_small_stack`).
-            other => self.relation_more(other)?,
+            other => self.relation_more(other, rel.common.as_ref().and_then(|c| c.plan_id))?,
         };
         Ok(Arc::new(LogicalPlan::new(node).with_origin(origin_of(rel))))
     }
 
     /// The relations [`Self::relation_inner`] does not dispatch itself.
     #[inline(never)]
-    fn relation_more(&mut self, kind: &RelType) -> Result<PlanNode> {
+    fn relation_more(&mut self, kind: &RelType, plan_id: Option<i64>) -> Result<PlanNode> {
         Ok(match kind {
             RelType::LateralJoin(j) => self.lateral_join(j)?,
             RelType::MapPartitions(m) => self.map_partitions(m)?,
@@ -137,10 +137,23 @@ impl Translator<'_> {
                 })?))
             }
             RelType::Catalog(c) => {
-                let call = super::catalog::catalog_call(c)?;
-                PlanNode::Read(ReadSource::Local(
-                    self.local_relation(|| Ok(super::LocalRequest::Catalog(call)))?,
-                ))
+                let mut call = super::catalog::catalog_call(c)?;
+                // `createTable` answers the table itself, read lazily by name: the host creates it
+                // while the plan is prepared (Spark's `transformCreateTable` returns a table read).
+                let created = if let super::CatalogCall::CreateTable(t) = &mut call {
+                    t.plan_id = plan_id;
+                    Some(parse_multipart_identifier(&t.table)?)
+                } else {
+                    None
+                };
+                let local = self.local_relation(|| Ok(super::LocalRequest::Catalog(call)))?;
+                match created {
+                    Some(name) => PlanNode::Read(ReadSource::Table {
+                        name,
+                        options: BTreeMap::new(),
+                    }),
+                    None => PlanNode::Read(ReadSource::Local(local)),
+                }
             }
             RelType::Describe(d) => self.statistics(
                 "StatDescribe",
@@ -385,6 +398,7 @@ impl Translator<'_> {
             input,
             grouping: Grouping::GroupBy(Vec::new()),
             aggregates: vec![Arc::new(value)],
+            unsorted_map_keys_from: None,
         })
     }
 
@@ -1135,6 +1149,7 @@ impl Translator<'_> {
             input,
             grouping,
             aggregates: keys.into_iter().chain(aggregates).collect(),
+            unsorted_map_keys_from: None,
         })
     }
 

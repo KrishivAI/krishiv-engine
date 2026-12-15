@@ -1320,3 +1320,160 @@ fn a_spilling_aggregate_matches_under_seed_2_at_4_mib() {
 fn a_spilling_aggregate_matches_under_seed_3_at_2_mib() {
     a_spilling_aggregate_matches(3, 2 << 20);
 }
+
+/// `Setup` that also keeps each host's I/O context and the bytes it had read once its tables were
+/// open (their footers), so a test can tell what each host read after.
+struct Observed {
+    store: Arc<dyn ObjectStore>,
+    hosts: Arc<Mutex<Vec<(IoContext, u64)>>>,
+}
+
+impl HostSetup for Observed {
+    fn worker(&self) -> BoxFuture<'static, Result<WorkerContext, KrishivError>> {
+        let store = Arc::clone(&self.store);
+        let hosts = Arc::clone(&self.hosts);
+        Box::pin(async move {
+            let tpch = open(store).await?;
+            let opened = krishiv_io::IoCounters::get(&tpch.io.counters().bytes_read);
+            hosts.lock().unwrap().push((tpch.io.clone(), opened));
+            Ok(WorkerContext::new(tpch.tables as _)
+                .with_io(tpch.io)
+                .with_formats(Arc::new(FormatRegistry::with_defaults()))
+                .with_config(tpch.config))
+        })
+    }
+}
+
+/// `plan` through `scheduler` with a read budget of `limit` bytes that cancels the query with
+/// `KRISHIV_QUERY_SCAN_LIMIT`, as the session's `krishiv.query.maxScanBytes` does: the outcome and
+/// the bytes the budget was charged.
+async fn scan_limited(
+    seed: u64,
+    scheduler: &dyn Scheduler,
+    plan: &PhysicalPlan,
+    worker: &WorkerContext,
+    pool: &Arc<dyn MemoryPool>,
+    (id, limit): (u64, u64),
+) -> (Result<Vec<RecordBatch>, KrishivError>, u64) {
+    let query = QueryContext::new(
+        QueryId(id),
+        WorkloadClass::Interactive,
+        ExecConfig {
+            seed: Some(seed),
+            ..ExecConfig::default()
+        },
+        pool.child(&format!("q{id}"), None),
+    );
+    let weak = Arc::downgrade(&query);
+    let budget = krishiv_io::ReadBudget::new(
+        limit,
+        Box::new(move |read| {
+            if let Some(q) = weak.upgrade() {
+                q.cancel_with(
+                    krishiv_common::error::KrishivQueryScanLimit {
+                        query_id: id.to_string(),
+                        bytes_read: read.to_string(),
+                        limit: limit.to_string(),
+                    }
+                    .into(),
+                );
+            }
+        }),
+    );
+    assert!(query.set_read_budget(Arc::clone(&budget)));
+    // A submission refused before its root stage started ran no driver of this context, so there
+    // is no end to wait for; a stream's drivers end before `finished`.
+    let outcome = match scheduler
+        .submit(plan.clone(), worker.clone(), Arc::clone(&query))
+        .await
+    {
+        Ok(mut stream) => {
+            let mut out = Vec::new();
+            let mut failed = None;
+            while let Some(b) = stream.next().await {
+                match b {
+                    Ok(b) => out.push(b.into_parts().0),
+                    Err(e) => {
+                        failed = Some(e);
+                        break;
+                    }
+                }
+            }
+            drop(stream);
+            query.finished().await;
+            failed.map_or(Ok(out), Err)
+        }
+        Err(e) => Err(e),
+    };
+    (outcome, budget.used())
+}
+
+/// AGN2: the map tasks on every worker report the bytes they read, and the coordinator charges
+/// them to the query's one budget: unlimited, it holds exactly what the workers read for the
+/// query; at a quarter of that, the query fails with `KRISHIV_QUERY_SCAN_LIMIT` before its root
+/// stage returns rows.
+#[test]
+fn the_scan_limit_sums_the_reads_of_every_workers_tasks() {
+    let store = store();
+    let config = ClusterConfig {
+        sim: SimConfig::with_seed(7),
+        workers: 2,
+        partitions: 4,
+        slots: 2,
+        fault: None,
+    };
+    let hosts = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(None));
+    let out = Arc::clone(&seen);
+    let observed = Arc::clone(&hosts);
+    let client_store = Arc::clone(&store);
+    simulate(
+        config,
+        Arc::new(Observed {
+            store,
+            hosts: Arc::clone(&hosts),
+        }),
+        move |coordinator: Coordinator, worker: WorkerContext| async move {
+            let tpch = open(client_store).await?;
+            coordinator.deal_scans(dealer(&tpch, 256 << 10));
+            let pool: Arc<dyn MemoryPool> =
+                TreePool::with_clock(&MemoryConfig::default(), Arc::new(TokioClock));
+            // q06 reads only lineitem, in several splits on each worker.
+            let plan = tpch.plan(6).await?;
+            let (rows, total) =
+                scan_limited(7, &coordinator, &plan, &worker, &pool, (1, u64::MAX)).await;
+            let rows = rows?;
+            let read_by_hosts: u64 = observed
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(io, opened)| krishiv_io::IoCounters::get(&io.counters().bytes_read) - opened)
+                .sum();
+            let tasks_on: Vec<bool> = ["worker-0", "worker-1"]
+                .iter()
+                .map(|w| coordinator.trace().iter().any(|e| e.contains(w)))
+                .collect();
+            let (limited, charged) =
+                scan_limited(7, &coordinator, &plan, &worker, &pool, (2, total / 4)).await;
+            *out.lock().unwrap() = Some((
+                rows.len(),
+                total,
+                read_by_hosts,
+                tasks_on,
+                limited.map(|r| r.len()),
+                charged,
+            ));
+            Ok(())
+        },
+    )
+    .unwrap();
+    let (rows, total, read_by_hosts, tasks_on, limited, charged) =
+        seen.lock().unwrap().take().unwrap();
+    assert_eq!(rows, 1, "q06 is one row");
+    assert_eq!(tasks_on, [true, true], "both workers ran map tasks");
+    assert!(total > 0, "the workers' reads reached the budget");
+    assert_eq!(total, read_by_hosts, "the budget is every worker's reads");
+    let e = limited.expect_err("a quarter of the reads is past the limit");
+    assert_eq!(e.error_class().name(), "KRISHIV_QUERY_SCAN_LIMIT", "{e}");
+    assert!(charged > total / 4, "{charged} of {total}");
+}

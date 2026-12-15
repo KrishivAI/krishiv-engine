@@ -1254,14 +1254,36 @@ fn security_workflows_are_wired() {
         "typing-extensions",
         "wcwidth",
     ];
+    // A fifth: what every dbt adapter installs (the owner allowed these two by name, 2026-12-13).
+    // Also exact, and each must be in the adapter's lock file.
+    const DBT_PYPI: [&str; 2] = ["sqlparse", "text-unidecode"];
+    // A sixth: test-only packages of the PyIceberg interop suite, which ship in no artifact
+    // (the owner allowed mmh3 by name, 2026-12-14). Exact, and each must be in the suite's lock.
+    const INTEROP_PYPI: [&str; 1] = ["mmh3"];
     let pypi: Vec<&str> = purls
         .iter()
         .filter_map(|p| p.strip_prefix("pkg:pypi/"))
         .collect();
+    let mut allowed = [&EXAMPLE_PYPI[..], &DBT_PYPI[..], &INTEROP_PYPI[..]].concat();
+    allowed.sort_unstable();
     assert_eq!(
-        pypi, EXAMPLE_PYPI,
-        "pkg:pypi purls must be the Jupyter example's"
+        pypi, allowed,
+        "pkg:pypi purls must be the Jupyter example's, dbt's and the Iceberg interop suite's"
     );
+    let interop_lock = read("tests/iceberg-interop/uv.lock");
+    for name in INTEROP_PYPI {
+        assert!(
+            interop_lock.contains(&format!("\nname = \"{name}\"\n")),
+            "{name} is a license exception but tests/iceberg-interop does not lock it"
+        );
+    }
+    let dbt_lock = read("integrations/dbt-krishiv/uv.lock");
+    for name in DBT_PYPI {
+        assert!(
+            dbt_lock.contains(&format!("\nname = \"{name}\"\n")),
+            "{name} is a license exception but dbt-krishiv does not lock it"
+        );
+    }
     let requirements = read("examples/docker-compose/jupyter/requirements.txt");
     for name in EXAMPLE_PYPI {
         assert!(

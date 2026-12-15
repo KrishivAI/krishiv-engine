@@ -180,6 +180,7 @@ fn env(env: &ExprEnv, formats_offsets: bool) -> Result<pb::ExprEnv> {
         legacy_java_charsets: env.legacy_java_charsets.then_some(true),
         legacy_coding_error_action: env.legacy_coding_error_action.then_some(true),
         legacy_time_parser: env.legacy_time_parser.then_some(true),
+        exception_time_parser: env.exception_time_parser.then_some(true),
         // True only where it matters and is listed as a feature; false always, so a 3.5-profile
         // plan decodes as it was written (absent is true for a plan without the calls).
         second_offsets: if env.no_second_offsets {
@@ -594,6 +595,14 @@ impl Encoder {
     }
 
     fn aggregate(&self, input: &PhysNode, plan: &AggregatePlan) -> Result<pb::AggregateNode> {
+        if plan
+            .unsorted_map_keys_from
+            .is_some_and(|k| k > plan.group_by.len())
+        {
+            return Err(CodecError::Unsupported(
+                "an aggregate whose map-order boundary is past its keys".to_owned(),
+            ));
+        }
         Ok(pb::AggregateNode {
             input: self.node_index(input)?,
             group_by: indexes(&plan.group_by),
@@ -603,6 +612,7 @@ impl Encoder {
                 .map(|a| aggregate_expr(a, &self.nested))
                 .collect::<Result<_>>()?,
             distinct: plan.distinct.clone(),
+            unsorted_map_keys_from: plan.unsorted_map_keys_from.map(|k| k as u64),
             output: match plan.output {
                 AggregateOutput::Final => pb::AggregateOutput::Final,
                 AggregateOutput::Partial => pb::AggregateOutput::Partial,
