@@ -295,7 +295,7 @@ struct Keyed {
 impl Keyed {
     fn add(&self, batch: Batch) -> krishiv_exec::Result<Batch> {
         if !batch.is_unweighted() {
-            return Err(internal("a rewrite reads rows of weight 1".to_owned()).into());
+            return Err(internal("a rewrite reads rows of weight 1".to_owned()));
         }
         let split = batch.split();
         let (data, _) = batch.into_parts();
