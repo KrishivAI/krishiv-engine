@@ -316,10 +316,7 @@ where
     });
     match task.await {
         Ok(Ok(done)) => done,
-        Ok(Err(_)) => Err(failed(format!(
-            "{what} did not finish within {} s",
-            budget.as_secs()
-        ))),
+        Ok(Err(_)) => Err(failed(format!("{what} did not finish within {budget:?}"))),
         Err(e) => Err(failed(format!("{what} did not finish: {e}"))),
     }
 }
