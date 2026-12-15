@@ -898,10 +898,27 @@ impl Session {
             .and_then(krishiv_common::config::ConfigValue::as_duration)
             // Zero is no limit, as unset is.
             .filter(|d| !d.is_zero());
-        let limit = [configured, self.deadline, fixed]
-            .into_iter()
-            .flatten()
-            .min();
+        use crate::cancel::{
+            SETTING_GROUP_TIME, SETTING_SESSION_TIME, SETTING_STATEMENT_DEADLINE, TimeLimit,
+        };
+        // The group's limit first: on a tie it is the one only an administrator can raise.
+        let limit = [
+            fixed.map(|after| TimeLimit {
+                after,
+                setting: SETTING_GROUP_TIME,
+            }),
+            self.deadline.map(|after| TimeLimit {
+                after,
+                setting: SETTING_STATEMENT_DEADLINE,
+            }),
+            configured.map(|after| TimeLimit {
+                after,
+                setting: SETTING_SESSION_TIME,
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .min_by_key(|l| l.after);
         let runtime = &self.state.runtime;
         match runtime.attach(query.id().0, query, limit) {
             Attached::Run => Ok(()),

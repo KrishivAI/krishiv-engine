@@ -1156,3 +1156,76 @@ fn a_residual_bound_crossing_stages_bounds_its_own_column() {
     assert_eq!(got, want);
     assert_eq!(root.reserved(), 0);
 }
+
+/// `plan` (several map tasks and an exchange) through `stages` with a read budget of `limit`
+/// bytes that cancels the query with `KRISHIV_QUERY_SCAN_LIMIT`, as the session's
+/// `krishiv.query.maxScanBytes` does: the outcome and the bytes the budget was charged.
+fn scan_limited(
+    stages: &StageRunner,
+    plan: &PhysicalPlan,
+    worker: &WorkerContext,
+    root: &Arc<dyn MemoryPool>,
+    (id, limit): (u64, u64),
+) -> (Result<usize, KrishivError>, u64) {
+    let query = QueryContext::new(
+        QueryId(id),
+        WorkloadClass::Interactive,
+        ExecConfig::default(),
+        root.child(&format!("q{id}"), None),
+    );
+    let weak = Arc::downgrade(&query);
+    let budget = krishiv_io::ReadBudget::new(
+        limit,
+        Box::new(move |read| {
+            if let Some(q) = weak.upgrade() {
+                q.cancel_with(
+                    krishiv_common::error::KrishivQueryScanLimit {
+                        query_id: id.to_string(),
+                        bytes_read: read.to_string(),
+                        limit: limit.to_string(),
+                        setting: "krishiv.query.maxScanBytes".to_owned(),
+                        advice: String::new(),
+                    }
+                    .into(),
+                );
+            }
+        }),
+    );
+    assert!(query.set_read_budget(Arc::clone(&budget)));
+    let outcome = submit_and_drain(stages, plan, worker, &query, || {});
+    (outcome, budget.used())
+}
+
+/// A staged query's map tasks charge the query's read budget: unlimited, it holds the bytes the
+/// tasks read; at a quarter of that, the query ends with `KRISHIV_QUERY_SCAN_LIMIT` (before, the
+/// tasks' scans charged nothing and a staged query read past `krishiv.query.maxScanBytes`).
+#[test]
+fn a_staged_query_charges_its_map_tasks_reads_to_the_scan_limit() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let tpch = tpch(&rt);
+    let executor = TokioExecutor::new(&ExecutorConfig::default()).unwrap();
+    let stages = StageRunner::new(Arc::clone(&executor) as _, 4)
+        .unwrap()
+        .with_splits(Arc::new(dealer(&tpch.files)));
+    let root: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let worker = WorkerContext::new(Arc::clone(&tpch.tables) as _);
+    // Q1: an aggregate over `lineitem`, so an exchange and more than one map task.
+    let plan = tpch.plan(1).unwrap();
+
+    let (all, read) = scan_limited(&stages, &plan, &worker, &root, (11, u64::MAX));
+    all.unwrap();
+    assert!(read > 0, "the map tasks' scans charged nothing");
+
+    let limit = read / 4;
+    let (limited, charged) = scan_limited(&stages, &plan, &worker, &root, (12, limit));
+    let e = limited.unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_QUERY_SCAN_LIMIT", "{e}");
+    assert!(
+        charged > limit,
+        "{charged} bytes against a limit of {limit}"
+    );
+    assert_eq!(root.reserved(), 0);
+}

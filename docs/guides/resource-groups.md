@@ -61,11 +61,18 @@ What each field controls:
 The four `perQuery*Limit` fields other than memory are limits a session cannot raise. A group that leaves one out takes
 its parent's, so a parent can hold the defaults and a subgroup can set numbers of its own. A session's own
 `krishiv.query.maxExecutionTime` or `krishiv.query.maxScanBytes` still applies when it is lower than the group's.
-Each limit must be at least 1; leave a field out for no limit. A reload of the file applies to the next query of
+Each limit must be at least 1; leave a field out for no limit. `perQueryScanLimit` and
+`perQueryResultBytesLimit` take whole numbers of bytes only (`1000000`, not `1g`), unlike `perQueryMemoryLimit` and the
+session's `krishiv.query.maxScanBytes`, which take sizes. The error of a scan limit or a time limit names the setting
+that fixed the limit it hit, and says whether the session or only an administrator can raise it. A reload of the file applies to the next query of
 every open session. A query that reads only `system` tables is not admitted through a group, so these limits do
 not apply to it. Each statement of a SQL script takes its group's limits, but the script as a whole is timed only by
 the session's `krishiv.query.maxExecutionTime`. A query answered from the result cache (`krishiv.resultCache.*`,
-off by default) is not counted against a result cap.
+off by default) is not counted against a result cap. A cached result is replayed to the principal that produced it
+(the principal is part of the cache key), so a hit gives back what that principal was allowed to produce; two gaps
+follow: a cap lowered by a reload does not reach a cached result until its entry expires (`krishiv.resultCache.ttl`),
+and a principal that selectors route to two groups (by `source` or `clientTags`) can get from the cache what the
+other group would have refused.
 
 If the file is missing or does not parse, the server does not start. The error is
 `KRISHIV_RESOURCE_GROUP_CONFIG_INVALID`, and it names the problem.

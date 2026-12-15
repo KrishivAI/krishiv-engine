@@ -59,6 +59,41 @@ pub enum CancelReason {
     ResultLimit,
 }
 
+/// A query's time limit and the setting that fixed it: the error names the setting and words its
+/// advice from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TimeLimit {
+    /// How long the query may run.
+    pub(crate) after: Duration,
+    /// Which setting holds it: one of the `SETTING_*` names.
+    pub(crate) setting: &'static str,
+}
+
+/// The session's own time limit.
+pub(crate) const SETTING_SESSION_TIME: &str = "krishiv.query.maxExecutionTime";
+/// A statement's own deadline ([`crate::QueryOptions::deadline`]).
+pub(crate) const SETTING_STATEMENT_DEADLINE: &str = "the statement's deadline";
+/// A resource group's time limit.
+pub(crate) const SETTING_GROUP_TIME: &str = "perQueryExecutionTimeLimit";
+/// The session's own scan limit.
+pub(crate) const SETTING_SESSION_SCAN: &str = "krishiv.query.maxScanBytes";
+/// A resource group's scan limit.
+pub(crate) const SETTING_GROUP_SCAN: &str = "perQueryScanLimit";
+
+/// What to do about a limit `setting` holds: a limit a resource group fixes only an administrator
+/// can raise, the session's own the session can.
+fn advice(setting: &str, make_cheaper: &str) -> String {
+    match setting {
+        SETTING_GROUP_TIME | SETTING_GROUP_SCAN => format!(
+            "The resource group fixes this limit and only an administrator can raise it; {make_cheaper}."
+        ),
+        SETTING_STATEMENT_DEADLINE => {
+            format!("Give the statement a longer deadline, or {make_cheaper}.")
+        }
+        _ => format!("Raise it for this session (0 is no limit), or {make_cheaper}."),
+    }
+}
+
 impl CancelReason {
     /// The reason as `system.queries.cancel_reason` shows it.
     #[must_use]
@@ -77,7 +112,7 @@ impl CancelReason {
 
     /// The error the query's stream ends with for this reason. `limit` is
     /// the time limit a timeout passed.
-    pub(crate) fn error(self, query_id: &str, limit: Option<Duration>) -> KrishivError {
+    pub(crate) fn error(self, query_id: &str, limit: Option<TimeLimit>) -> KrishivError {
         let killed = |why: &str| -> KrishivError {
             KrishivQueryKilled {
                 query_id: query_id.to_owned(),
@@ -89,7 +124,10 @@ impl CancelReason {
             Self::User | Self::ClientGone => OperationCanceled {}.into(),
             Self::Timeout => KrishivQueryTimeout {
                 query_id: query_id.to_owned(),
-                limit: limit.map_or_else(|| "its time limit".to_owned(), |d| format!("{d:?}")),
+                limit: limit
+                    .map_or_else(|| "its time limit".to_owned(), |l| format!("{:?}", l.after)),
+                setting: limit.map_or("its time limit", |l| l.setting).to_owned(),
+                advice: advice(limit.map_or("", |l| l.setting), "make the query cheaper"),
             }
             .into(),
             Self::Admin => killed("an operator cancelled it"),
@@ -116,14 +154,14 @@ impl fmt::Display for CancelReason {
 pub(crate) fn apply(
     query: &QueryContext,
     reason: CancelReason,
-    limit: Option<Duration>,
+    limit: Option<TimeLimit>,
     history: &QueryHistory,
     session: &str,
     id: &str,
 ) -> bool {
     let error = match (reason, query.read_budget()) {
         (CancelReason::ScanLimit, Some(budget)) if budget.is_exceeded() => {
-            scan_limit_error(id, budget.used(), budget.limit())
+            scan_limit_error(id, budget.used(), budget.limit(), SETTING_SESSION_SCAN)
         }
         _ => reason.error(id, limit),
     };
@@ -131,11 +169,16 @@ pub(crate) fn apply(
 }
 
 /// `KRISHIV_QUERY_SCAN_LIMIT` for query `id`, which read `read` bytes past its `limit`.
-fn scan_limit_error(id: &str, read: u64, limit: u64) -> KrishivError {
+fn scan_limit_error(id: &str, read: u64, limit: u64, setting: &str) -> KrishivError {
     KrishivQueryScanLimit {
         query_id: id.to_owned(),
         bytes_read: read.to_string(),
         limit: limit.to_string(),
+        setting: setting.to_owned(),
+        advice: advice(
+            setting,
+            "make the query read less: filter on partition columns, or select fewer columns",
+        ),
     }
     .into()
 }
@@ -201,15 +244,20 @@ pub(crate) fn cap_result(
                 setting: setting.to_owned(),
             }
             .into();
-            apply_error(
+            // Another reason may have cancelled the query first: the stream then ends with that
+            // one, as the row shows it.
+            if apply_error(
                 &query,
                 CancelReason::ResultLimit,
                 error.clone(),
                 &history,
                 &session,
                 &id,
-            );
-            Err(error)
+            ) {
+                Err(error)
+            } else {
+                Err(query.error().unwrap_or(error))
+            }
         });
         std::future::ready(Some(out))
     }))
@@ -312,7 +360,14 @@ pub(crate) fn watch_scan_bytes(
     session: &str,
     id: &str,
 ) {
-    let Some(limit) = [scan_limit(config), fixed].into_iter().flatten().min() else {
+    // The group's limit first: on a tie it is the one only an administrator can raise.
+    let Some((limit, setting)) = [
+        fixed.map(|n| (n, SETTING_GROUP_SCAN)),
+        scan_limit(config).map(|n| (n, SETTING_SESSION_SCAN)),
+    ]
+    .into_iter()
+    .flatten()
+    .min_by_key(|(n, _)| *n) else {
         return;
     };
     let (weak_query, weak_history) = (Arc::downgrade(query), Arc::downgrade(history));
@@ -324,7 +379,7 @@ pub(crate) fn watch_scan_bytes(
             else {
                 return;
             };
-            let error = scan_limit_error(&id, read, limit);
+            let error = scan_limit_error(&id, read, limit, setting);
             apply_error(
                 &query,
                 CancelReason::ScanLimit,
@@ -344,7 +399,7 @@ struct Deadline {
     /// Insertion order: equal instants keep their order.
     seq: u64,
     query: Weak<QueryContext>,
-    limit: Duration,
+    limit: TimeLimit,
     session: Arc<str>,
     id: Arc<str>,
 }
@@ -423,8 +478,8 @@ impl Deadlines {
 
     /// Cancels `query` with `KRISHIV_QUERY_TIMEOUT` once `limit` has passed
     /// from now, unless it ended first.
-    pub(crate) fn add(&self, query: &Arc<QueryContext>, limit: Duration, session: &str, id: &str) {
-        let at = TokioClock.now() + limit;
+    pub(crate) fn add(&self, query: &Arc<QueryContext>, limit: TimeLimit, session: &str, id: &str) {
+        let at = TokioClock.now() + limit.after;
         let seq = self.shared.seq.fetch_add(1, Ordering::Relaxed);
         let deadline = Deadline {
             at,

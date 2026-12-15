@@ -624,7 +624,7 @@ The query <queryId> returned more than its limit of <limit> <unit>, and was canc
 SQLSTATE `HY008`.
 
 ~~~text
-The query <queryId> read <bytesRead> bytes from storage, past its limit of <limit> bytes, and was cancelled. Raise "krishiv.query.maxScanBytes" (0 is no limit; a limit its resource group fixes, "perQueryScanLimit", only an administrator can raise), or make the query read less: filter on partition columns, or select fewer columns.
+The query <queryId> read <bytesRead> bytes from storage, past its limit of <limit> bytes, set by <setting>, and was cancelled. <advice>
 ~~~
 
 ## KRISHIV_QUERY_TIMEOUT
@@ -632,7 +632,7 @@ The query <queryId> read <bytesRead> bytes from storage, past its limit of <limi
 SQLSTATE `HY008`.
 
 ~~~text
-The query <queryId> ran longer than its limit of <limit> and was cancelled. Raise "krishiv.query.maxExecutionTime" (a limit its resource group fixes, "perQueryExecutionTimeLimit", only an administrator can raise), or make the query cheaper.
+The query <queryId> ran longer than its limit of <limit>, set by <setting>, and was cancelled. <advice>
 ~~~
 
 ## KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED

@@ -121,12 +121,20 @@ fn a_session_cannot_raise_its_groups_scan_limit_but_can_lower_it() {
     let e = ended_by(&s, &query).expect("past the group's limit");
     assert_eq!(class(&e), "KRISHIV_QUERY_SCAN_LIMIT", "{e}");
     assert!(e.to_string().contains("limit of 65536 bytes"), "{e}");
+    // The limit in force is the group's: the advice says only an administrator can raise it.
+    assert!(e.to_string().contains("set by perQueryScanLimit"), "{e}");
+    assert!(e.to_string().contains("only an administrator"), "{e}");
     assert_eq!(settled(&s, &query), ["cancelled|scan_limit"]);
 
     // A smaller session limit is the one in force.
     s.conf().set("krishiv.query.maxScanBytes", "1000").unwrap();
     let e = ended_by(&s, &query).expect("past the session's limit");
     assert!(e.to_string().contains("limit of 1000 bytes"), "{e}");
+    assert!(
+        e.to_string().contains("set by krishiv.query.maxScanBytes"),
+        "{e}"
+    );
+    assert!(e.to_string().contains("Raise it for this session"), "{e}");
 }
 
 #[test]
@@ -139,6 +147,11 @@ fn a_session_cannot_raise_its_groups_time_limit() {
     let e = ended_by(&s, long).expect("past the group's limit");
     assert_eq!(class(&e), "KRISHIV_QUERY_TIMEOUT", "{e}");
     assert!(e.to_string().contains("limit of 1s"), "{e}");
+    assert!(
+        e.to_string().contains("set by perQueryExecutionTimeLimit"),
+        "{e}"
+    );
+    assert!(e.to_string().contains("only an administrator"), "{e}");
     assert_eq!(settled(&s, long), ["cancelled|timeout"]);
 }
 
