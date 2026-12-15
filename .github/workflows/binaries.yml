@@ -84,7 +84,7 @@ jobs:
     # (amd64v3). Its own ld.so faults under the QEMU step whatever we build, and a
     # compat binary should not be linked on a v3 system.
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -130,6 +130,17 @@ jobs:
             *) echo "cargo xtask pgo use printed: $flags" >&2; exit 1 ;;
           esac
           echo "PGO_FLAGS=$flags" >> "$GITHUB_ENV"
+      # The fat-LTO link with line tables kept (CARGO_PROFILE_DIST_DEBUG below) needs more memory than this
+      # runner has: without swap the runner is shut down (exit 143) about 30 minutes into the build, as the
+      # image jobs' fat-LTO link was (docker.yml, publish-docker.yml: same step).
+      - name: Add swap for the release link
+        run: |
+          sudo fallocate -l 16G /swap-link
+          sudo chmod 600 /swap-link
+          sudo mkswap /swap-link
+          sudo swapon /swap-link
+          free -h
+          df -h /
       - name: Build
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
