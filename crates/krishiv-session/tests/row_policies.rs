@@ -334,8 +334,8 @@ fn a_cached_filtered_table_is_still_never_written() {
     );
 }
 
-/// A Delta `MERGE` copies its source before it writes, and `DELETE` and `UPDATE` read a subquery's
-/// table: none of them writes when what it reads is filtered.
+/// A Delta `MERGE` copies its source before it writes, and an `UPDATE` reads a subquery's table:
+/// neither writes when what it reads is filtered, nor does an `INSERT` or a `CREATE TABLE AS`.
 #[cfg(feature = "delta")]
 #[test]
 fn row_level_statements_reading_a_filtered_table_write_nothing() {
@@ -350,14 +350,17 @@ fn row_level_statements_reading_a_filtered_table_write_nothing() {
     for sql in [
         "MERGE INTO d USING t ON d.a = t.a WHEN MATCHED THEN UPDATE SET b = t.b",
         "MERGE INTO d USING t ON d.a = t.a WHEN NOT MATCHED THEN INSERT (a, b) VALUES (t.a, t.b)",
-        "DELETE FROM d WHERE a IN (SELECT a FROM t)",
         "UPDATE d SET b = (SELECT max(b) FROM t)",
         "INSERT INTO d SELECT * FROM t",
         "CREATE TABLE d2 USING delta AS SELECT * FROM t",
         "CREATE OR REPLACE TABLE d USING delta AS SELECT * FROM t",
     ] {
-        assert_eq!(class(run(&s, sql)), DENIED, "{sql}");
+        let e = run(&s, sql).unwrap_err();
+        assert_eq!(e.error_class().name(), DENIED, "{sql}: {e}");
     }
+    // Delta takes no subquery in a condition, whoever asks (`PreprocessTableDelete.scala`).
+    let e = run(&s, "DELETE FROM d WHERE a IN (SELECT a FROM t)").unwrap_err();
+    assert_eq!(e.error_class().name(), "DELTA_UNSUPPORTED_SUBQUERY", "{e}");
     // Nothing changed, and an unfiltered statement still writes.
     assert_eq!(ints(&run(&s, "SELECT b FROM d").unwrap()), [0]);
     run(&s, "UPDATE d SET b = 5").unwrap();
@@ -404,6 +407,44 @@ fn analyze_table_of_a_filtered_table_is_refused() {
             "{sql}: {e}"
         );
     }
+}
+
+/// Partition values, whether a partition exists, column statistics and the history are the table's
+/// data: none is shown of a filtered table, also where the statement names only the schema.
+#[test]
+fn what_describes_the_data_of_a_filtered_table_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = dir.path().join("wh");
+    let s = session_with(
+        policy(Some("a > 1"), &[]),
+        Session::builder().config("spark.sql.warehouse.dir", warehouse.to_str().unwrap()),
+    );
+    run(
+        &s,
+        "CREATE TABLE u (a INT, p STRING) USING parquet PARTITIONED BY (p)",
+    )
+    .unwrap();
+    run(&s, "ALTER TABLE u ADD PARTITION (p = 'x')").unwrap();
+    for sql in [
+        "SHOW PARTITIONS u",
+        "SHOW TABLE EXTENDED LIKE 'u' PARTITION (p = 'x')",
+        // The answer for a partition that does not exist is the same.
+        "SHOW TABLE EXTENDED LIKE 'u' PARTITION (p = 'y')",
+        "SHOW TABLE EXTENDED IN default LIKE 'u' PARTITION (p = 'x')",
+        "DESCRIBE TABLE u PARTITION (p = 'x')",
+        "DESCRIBE EXTENDED u a",
+        "DESCRIBE EXTENDED u",
+        "DESCRIBE HISTORY u",
+    ] {
+        let e = run(&s, sql).unwrap_err();
+        assert!(
+            e.to_string().contains("row filters and column masks"),
+            "{sql}: {e}"
+        );
+    }
+    // What needs only `Browse` still answers.
+    run(&s, "DESCRIBE TABLE u").unwrap();
+    run(&s, "SHOW TABLE EXTENDED LIKE 'u'").unwrap();
 }
 
 /// P5-T045 bypass matrix: a filter on a column the query does not project, a window over a masked
