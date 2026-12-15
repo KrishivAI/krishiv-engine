@@ -5,8 +5,12 @@ name: Publish to crates.io
 # release (RELEASING.md). Publishing is a hard stop that needs the owner's explicit go.
 #
 # Gates: the `crates-io` environment (required reviewers; main and `v*` tags only) and the ref
-# check below. The token is the `crates-io` environment secret CARGO_REGISTRY_TOKEN (crates.io has
-# no trusted publishing for this repository); only the `publish` job sees it.
+# check below. Trusted publishing (owner decision 2026-12-14 09:29): the `publish` job trades its GitHub
+# OIDC token for a short-lived crates.io token (rust-lang/crates-io-auth-action; each crate has this
+# workflow and the `crates-io` environment registered as its trusted publisher). The token lives 30 min:
+# a run that outlasts it (rate-limit waits) stops, and dispatching again resumes. The `crates-io`
+# secret CARGO_REGISTRY_TOKEN is only the fallback for a crate that has no trusted publisher yet (a
+# new crate's first publish) and goes away once the owner deletes it after 0.4.
 #
 # The crates go out in the order of .github/scripts/publish-crates.txt (dependencies first), the
 # list publish-dry-run.sh checks. A crate whose version is already on crates.io is skipped, so a
@@ -46,6 +50,7 @@ jobs:
       url: https://crates.io/crates/krishiv
     permissions:
       contents: read
+      id-token: write
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -60,9 +65,13 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: Check the crate list and package every crate (no upload)
         run: .github/scripts/publish-dry-run.sh --package-only
+      - name: Trade the OIDC token for a short-lived crates.io token
+        id: auth
+        continue-on-error: true # a crate without a trusted publisher yet falls back to the scoped secret
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       - name: Publish in dependency order
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
         run: | # zizmor: ignore[use-trusted-publishing] scoped token in the gated crates-io environment
           version=$(cargo metadata --no-deps --format-version 1 | python3 -I -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "krishiv"))')
           while read -r crate; do

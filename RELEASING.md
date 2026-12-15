@@ -158,9 +158,11 @@ only). It attaches `krishiv-linux-x86_64`, `krishiv-compat-linux-x86_64`, `krish
   them, and `cargo xtask release-check` checks that each workflow writes them. Attach the binaries' notices to the
   GitHub Release with the binaries.
 - **PyPI:** trusted publishing over OIDC, no token (`publish-pypi.yml`, `publish-testpypi.yml`).
-- **crates.io:** still a scoped token in the `crates-io` environment. crates.io supports trusted publishing
-  (`rust-lang/crates-io-auth-action`); moving to it means registering the workflow on each crate and editing the
-  publish guard, so it is a reviewed change by the maintainer after 0.2.0, not part of the dry run.
+- **crates.io:** trusted publishing from 0.4 (owner decision 2026-12-14): `publish-crates.yml` trades its OIDC token for a
+  30-minute crates.io token (`rust-lang/crates-io-auth-action`); the owner registers the workflow and the `crates-io`
+  environment as trusted publisher on every crate first. The `crates-io` secret `CARGO_REGISTRY_TOKEN` stays only as the
+  fallback for a new crate's first publish and is deleted after 0.4 publishes this way. A run that outlasts the token
+  stops; dispatch it again and it resumes.
 - **Signed tags:** the owner creates the release tag signed, `git tag -s v0.2.0 -m "krishiv 0.2.0"`, and checks it with
   `git verify-tag v0.2.0` before pushing it. Agents never tag.
 

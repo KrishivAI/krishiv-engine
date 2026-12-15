@@ -1528,7 +1528,13 @@ fn release_publishing_is_manual_and_gated() {
                 assert!(
                     publish.contains("secrets.CARGO_REGISTRY_TOKEN")
                         && publish.matches("secrets.").count() == 1,
-                    "{file}: the publish job reads exactly CARGO_REGISTRY_TOKEN"
+                    "{file}: the publish job reads exactly CARGO_REGISTRY_TOKEN (the fallback)"
+                );
+                assert!(
+                    publish.contains("id-token: write")
+                        && publish.contains("rust-lang/crates-io-auth-action@")
+                        && publish.contains("steps.auth.outputs.token"),
+                    "{file}: crates.io trusted publishing (OIDC token, auth action, its output first)"
                 );
                 assert!(
                     publish.contains("publish-crates.txt"),
