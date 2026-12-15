@@ -82,6 +82,13 @@ Paths are relative to this crate.
   refusal `KRISHIV_AUTH_IMPERSONATION_DENIED`, `PERMISSION_DENIED`; `tests/impersonation.rs` (its `signed` module, feature `oidc`: assertions against a loopback JWK set, metadata beside them that disagrees refused). `check_rpc` / `check_command`: the §3b class of every RPC and `Command` arm,
   no wildcard arm (a new proto arm fails to compile); `enforce` asks the session's policy for a
   `Check::Privilege` (`Session::authorize_privilege`, one `krishiv::audit` record per denial); `tests/auth.rs`
+- `src/cors.rs` (HQ-E3, ADR 0067 §1, review `review-p2-t8-router-edb10bd04` finding 1) `AllowedOrigins` (the list of
+  `krishiv.statement.allowedOriginsFile`, one origin per line, shared by clones; `reload` swaps it whole and keeps the
+  last good list on a bad file; `krishiv-cli` reads it at start and on SIGHUP) and `CorsLayer`, the tower layer the
+  statement router is wrapped in, keyed by a path prefix (`STATEMENT_PREFIX`, `/api/sql/v1/`): a listed origin's
+  preflight is answered `204` here without a token; another response names a listed origin only when the request
+  carries `Authorization`; never `Allow-Credentials`; `Vary: Origin` on every response under the prefix; nothing
+  outside it (Connect, Flight SQL) gets a cross-origin header; `src/cors_tests.rs`
 - `src/operation.rs` `Operation` (one per `ExecutePlan`: id, plan digest, tags, reattachable, its `Replay`, one
   atomic state: running, then finished, failed or cancelled by compare-and-swap, plus `ended` once its encoder
   stopped; `state()` for GetStatus: cancelled and not ended is `Terminating`; `close` = Spark's `ExecuteHolder.close`)

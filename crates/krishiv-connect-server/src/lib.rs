@@ -21,6 +21,7 @@ pub mod auth;
 mod cache;
 pub mod codec;
 pub mod config;
+pub mod cors;
 pub mod errors;
 pub mod execute;
 #[cfg(feature = "function-catalog")]
@@ -44,6 +45,7 @@ pub use auth::{
     ACT_AS_GROUPS, ACT_AS_TENANT, ACT_AS_TOKEN, ACT_AS_USER, AuthLayer, Check, ConnectAuth,
     ExtraProvider, Rpc, SessionOwner, check_command, check_rpc, provider_sessions, role_sessions,
 };
+pub use cors::{AllowedOrigins, CorsLayer};
 pub use errors::SessionErrors;
 pub use local::LocalServer;
 pub use manager::{
