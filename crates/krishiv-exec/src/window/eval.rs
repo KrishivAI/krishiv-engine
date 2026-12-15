@@ -699,12 +699,13 @@ pub(super) fn picks_bytes(a: &AggregateExpr) -> bool {
 
 /// The heap a running frame's snapshots of a growing state hold: each row
 /// of a partition copies the whole state so far, which is quadratic in the
-/// partition's rows (`collect_list`, `collect_set`, `mode`, `listagg`).
+/// partition's rows (`collect_list`, `collect_set`, `listagg`; a `mode`
+/// snapshot is its winner, see [`mode_bytes`]).
 /// `snapshot_bytes` is the bytes all snapshots hold (see [`snapshot_slots`]
 /// and [`snapshot_width`]), an upper bound for any partition sizes
 /// (distinct keys and peer groups snapshot less).
 fn snapshot_heap(a: &AggregateExpr, shape: Shape, snapshot_bytes: usize) -> usize {
-    if snapshots_grow(a, shape) {
+    if snapshots_grow(a, shape) && !snapshots_pick(a) {
         snapshot_bytes
     } else {
         0
@@ -736,11 +737,47 @@ pub(super) fn snapshot_width(plan: &WindowPlan, batch: &RecordBatch) -> usize {
         for &i in &a.args {
             if let Some(col) = batch.columns().get(i) {
                 let per = crate::aggregate::kept_bytes(col).div_ceil(rows);
-                width = width.max(if keyed { per.saturating_mul(2) } else { per });
+                // The encoded key: its value's size, but more for an array.
+                let key = |per: usize| {
+                    let whole = crate::aggregate::Kept::whole(col, false, true);
+                    per.max(whole.encoded.div_ceil(rows))
+                };
+                width = width.max(if keyed {
+                    per.saturating_add(key(per))
+                } else {
+                    per
+                });
             }
         }
     }
     width
+}
+
+/// Whether a snapshot of `a`'s growing state keeps one value of it, not all
+/// (`mode`).
+fn snapshots_pick(a: &AggregateExpr) -> bool {
+    use AggregateFunction as F;
+    matches!(a.function, F::Mode | F::ModeMin | F::ModeMax)
+}
+
+/// The bytes the running `mode` functions of `plan` hold for `rows` rows: one
+/// state a partition with its snapshots' winners, linear in the rows. `width`
+/// is the batch's [`snapshot_width`].
+pub(super) fn mode_bytes(plan: &WindowPlan, rows: usize, width: usize) -> usize {
+    let running = |f: &&super::WindowFunctionPlan| match &f.function {
+        WindowFunction::Aggregate(a) => {
+            snapshots_pick(a) && f.shape().is_ok_and(|s| snapshots_grow(a, s))
+        }
+        _ => false,
+    };
+    plan.functions
+        .iter()
+        .filter(running)
+        .count()
+        .saturating_mul(
+            rows.saturating_mul(crate::aggregate::running_row_bytes(width))
+                .saturating_add(crate::aggregate::RUNNING_BYTES),
+        )
 }
 
 /// Whether a running frame of `a` snapshots a state that grows with the

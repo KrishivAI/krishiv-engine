@@ -39,7 +39,10 @@ cloud = ["krishiv-session/cloud"]
 # The web console of a session, served in-process by `krishiv.ui()` (ADR 0024). In every wheel.
 ui = ["dep:krishiv-server"]
 # Declared `iceberg-rest` catalogs on the session builder (`krishiv.catalog.<name>.*`, design P3-T067 §2.3). In every wheel.
-catalog-iceberg-rest = ["dep:krishiv-catalogs", "krishiv-catalogs/session"]
+catalog-iceberg-rest = ["dep:krishiv-catalogs", "krishiv-catalogs/session", "catalog-sql"]
+# Declared `sql` catalogs (Iceberg's JDBC catalog on a SQLite file, the one PyIceberg's `SqlCatalog` opens; IF-2a),
+# brought by `catalog-iceberg-rest`, so in every wheel. A C build (bundled SQLite).
+catalog-sql = ["dep:krishiv-catalogs", "krishiv-catalogs/session", "krishiv-catalogs/sqlite"]
 # Delta tables (`USING delta`, `format("delta")`, DML, MERGE, the idempotency key) in every wheel: without it
 # every Delta statement fails with DATA_SOURCE_NOT_FOUND. A wheel smoke test pins it.
 delta = ["krishiv-session/delta"]
@@ -57,7 +60,7 @@ krishiv-io = { path = "../krishiv-io" }
 krishiv-memory = { path = "../krishiv-memory" }
 krishiv-plan = { path = "../krishiv-plan" }
 krishiv-server = { path = "../krishiv-server", features = ["session"], optional = true }
-krishiv-session = { path = "../krishiv-session" }
+krishiv-session = { path = "../krishiv-session", features = ["unstable-ir"] }
 krishiv-sql = { path = "../krishiv-sql" }
 krishiv-types = { path = "../krishiv-types" }
 futures = { workspace = true, features = ["executor"] }

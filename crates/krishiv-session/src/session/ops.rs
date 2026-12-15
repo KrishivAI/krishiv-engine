@@ -4,6 +4,23 @@
 use super::*;
 
 impl Session {
+    /// Charges every byte `query` reads from now on to `krishiv.query.maxScanBytes`
+    /// ([`crate::cancel::watch_scan_bytes`]), with this session's history row `row_id`.
+    pub(crate) fn watch_scan_bytes(
+        &self,
+        query: &Arc<QueryContext>,
+        config: &Config,
+        row_id: &str,
+    ) {
+        crate::cancel::watch_scan_bytes(
+            query,
+            config,
+            &self.state.runtime.history,
+            self.state.queries.session_id(),
+            row_id,
+        );
+    }
+
     /// The object stores one query's declared-catalog reads use: its configuration snapshot
     /// `config`, the runtime's scheduler and the session's working directory.
     pub(crate) fn declared_stores(
@@ -53,7 +70,16 @@ impl Session {
 
     /// [`Self::sql`] and whether the statement was a command (not a query).
     pub(crate) async fn sql_kind(&self, query: &str) -> Result<(DataFrame, bool), KrishivError> {
-        self.sql_ran(query, false)
+        self.sql_kind_with(query, super::Substitution::Due).await
+    }
+
+    /// [`Self::sql_kind`] for text whose `${name}` references are already substituted or not.
+    pub(crate) async fn sql_kind_with(
+        &self,
+        query: &str,
+        substitution: super::Substitution,
+    ) -> Result<(DataFrame, bool), KrishivError> {
+        self.sql_ran(query, false, substitution)
             .await
             .and_then(super::Ran::into_frame)
     }
@@ -64,6 +90,7 @@ impl Session {
         &self,
         query: &str,
         queries_only: bool,
+        substitution: super::Substitution,
     ) -> Result<super::Ran, KrishivError> {
         self.check_open()?;
         let (session, text) = (self.clone(), query.to_owned());
@@ -78,7 +105,7 @@ impl Session {
                 let trace = crate::telemetry::QueryTrace::of(seq, &text);
                 let span = trace.prepare_span(&crate::telemetry::Who::of(&session));
                 session
-                    .sql_here_marked(&text, marker, &class, queries_only)
+                    .sql_here_marked(&text, marker, &class, queries_only, substitution)
                     .instrument(span)
                     .await
                     .map(|ran| match ran {
@@ -378,7 +405,7 @@ impl Session {
     /// written).
     pub(crate) async fn write_files(
         &self,
-        physical: PhysicalPlan,
+        physical: Planned,
         env: &QueryEnv,
         target: WriteTarget,
         types: &[DataType],
@@ -584,22 +611,24 @@ impl Session {
                 &options,
             ))
             .await?;
-            let plan = physical.into_write(WritePlan {
-                format: format.name().to_owned(),
-                // The session's conf fallbacks travel with the plan: a
-                // worker parses these options against its own config.
-                options: format.options().with_conf_fallbacks(
-                    &format.options().without_session_confs(&options),
-                    &env.config,
-                ),
-                store: store.key().to_owned(),
-                dir: at.path.as_ref().to_owned(),
-                job_uuid: job,
-                max_records_per_file: max_records,
-                target_file_bytes: 0,
-                partition_by: partitions.iter().map(|(i, _)| *i).collect(),
-                column_types,
-                bucket: bucket_write,
+            let plan = physical.try_map(|p| {
+                p.into_write(WritePlan {
+                    format: format.name().to_owned(),
+                    // The session's conf fallbacks travel with the plan: a
+                    // worker parses these options against its own config.
+                    options: format.options().with_conf_fallbacks(
+                        &format.options().without_session_confs(&options),
+                        &env.config,
+                    ),
+                    store: store.key().to_owned(),
+                    dir: at.path.as_ref().to_owned(),
+                    job_uuid: job,
+                    max_records_per_file: max_records,
+                    target_file_bytes: 0,
+                    partition_by: partitions.iter().map(|(i, _)| *i).collect(),
+                    column_types,
+                    bucket: bucket_write,
+                })
             })?;
             let worker = self.worker(env);
             let (rows, _, row_id) = self

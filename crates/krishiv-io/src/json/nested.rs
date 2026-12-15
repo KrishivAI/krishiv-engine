@@ -6,8 +6,9 @@
 //! Spark's `JacksonParser` rules, read at tag `v4.2.0` and checked against
 //! `tests/fixtures/spark-4.2.0/json-nested.json`:
 //! - a struct (`convertObject`) takes the members it names (exact names; of
-//!   duplicate keys the last), ignores the others; a member that does not
-//!   convert is null, and the struct is kept as a partial result;
+//!   duplicate keys the last that converts), ignores the others; a member
+//!   that does not convert is null or keeps its earlier value, and the struct
+//!   is kept as a partial result;
 //! - an array (`convertArray`) keeps a partial element (a struct or array
 //!   with a bad part), but any element that fails outright fails the whole
 //!   array;
@@ -27,8 +28,10 @@ use arrow_array::{ArrayRef, LargeListArray, ListArray, MapArray, StructArray, ne
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Field, Fields};
 use krishiv_common::error::KrishivError;
+use krishiv_common::names::{NameRule, quote_if_needed};
+use krishiv_kernels::datetime_pattern::is_parse_by_new_parser;
 
-use super::convert::{JsonConverter, kind_of};
+use super::convert::{Cause, JsonConverter, kind_of};
 use super::decode::{JVal, shown_name};
 use crate::csv::convert::{Column, Conv, Kind, Val};
 use crate::error::{internal, unsupported};
@@ -37,7 +40,7 @@ use crate::text::spark_type_name;
 /// What a column (or a part of one) converts to.
 #[derive(Debug)]
 pub(crate) enum Shape {
-    /// A scalar: its kind and its Spark type name (for errors).
+    /// A scalar: its kind and its type's SQL name (for errors).
     Leaf(Kind, String),
     /// A struct: its fields, and each name's position (the first field of a
     /// name).
@@ -49,6 +52,22 @@ pub(crate) enum Shape {
 }
 
 impl Shape {
+    /// Whether a date or timestamp is read anywhere in it.
+    pub(crate) fn dated(&self) -> bool {
+        match self {
+            Self::Leaf(kind, _) => matches!(
+                kind,
+                Kind::Date
+                    | Kind::Timestamp
+                    | Kind::TimestampNtz
+                    | Kind::TimestampNanos(_)
+                    | Kind::TimestampNtzNanos(_)
+            ),
+            Self::Struct(fields, _) => fields.iter().any(|(_, s)| s.dated()),
+            Self::List(inner) | Self::Map(inner) => inner.dated(),
+        }
+    }
+
     /// The shape of a column of `f`'s type.
     ///
     /// # Errors
@@ -93,8 +112,27 @@ impl Shape {
                     _ => return Err(refused(f)),
                 }
             }
-            _ => Self::Leaf(kind_of(f)?, spark_type_name(f.data_type())),
+            _ => {
+                let name = spark.map_or_else(|| f.data_type().to_string(), |t| t.sql());
+                Self::Leaf(kind_of(f)?, name)
+            }
         })
+    }
+
+    /// The type's SQL name, for errors.
+    pub(crate) fn sql(&self) -> String {
+        match self {
+            Self::Leaf(_, name) => name.clone(),
+            Self::Struct(fields, _) => {
+                let fields: Vec<String> = fields
+                    .iter()
+                    .map(|(n, s)| format!("{}: {}", quote_if_needed(n, NameRule::Spark4), s.sql()))
+                    .collect();
+                format!("STRUCT<{}>", fields.join(", "))
+            }
+            Self::List(element) => format!("ARRAY<{}>", element.sql()),
+            Self::Map(value) => format!("MAP<STRING, {}>", value.sql()),
+        }
     }
 
     /// Whether the shape is a scalar (built by the flat column builders).
@@ -122,18 +160,43 @@ pub(crate) enum NVal {
 
 /// Why a value did not convert.
 #[derive(Debug)]
-pub(crate) enum Fail {
+pub(crate) enum Fail<'r> {
     /// Kept with its bad parts null; the record is malformed (the error is
     /// the first cause, for FAILFAST).
-    Partial(NVal, Option<KrishivError>),
+    Partial(NVal, Option<Cause<'r>>),
     /// Not kept: the value is null and the record malformed.
-    Whole(Option<KrishivError>),
+    Whole(Option<Cause<'r>>),
     /// The scan fails (an unsupported conversion, a region time zone).
     Fatal(KrishivError),
 }
 
+impl From<KrishivError> for Fail<'_> {
+    fn from(e: KrishivError) -> Self {
+        // `JacksonParser.parse` lets a `SparkUpgradeException` through
+        // whatever the parse mode (`timeParserPolicy=EXCEPTION`).
+        if matches!(
+            e.error_class().name(),
+            "KRISHIV_UNSUPPORTED_FEATURE" | "INVALID_TIMEZONE"
+        ) || is_parse_by_new_parser(&e)
+        {
+            Self::Fatal(e)
+        } else {
+            Self::Whole(Some(Cause::Raised(Box::new(e))))
+        }
+    }
+}
+
+impl From<Conv> for Fail<'_> {
+    fn from(c: Conv) -> Self {
+        match c {
+            Conv::Malformed => Self::Whole(None),
+            Conv::Fatal(e) => e.into(),
+        }
+    }
+}
+
 /// The first cause seen in a value.
-fn first(bad: &mut Option<Option<KrishivError>>, cause: Option<KrishivError>) {
+pub(crate) fn first<'r>(bad: &mut Option<Option<Cause<'r>>>, cause: Option<Cause<'r>>) {
     if bad.is_none() {
         *bad = Some(cause);
     }
@@ -141,17 +204,17 @@ fn first(bad: &mut Option<Option<KrishivError>>, cause: Option<KrishivError>) {
 
 impl JsonConverter<'_> {
     /// `v` (absent when the member is missing) as a value of `shape`, for
-    /// the member `name` of a record whose text is `record`.
+    /// the member `name` (`None` in an array) of a record whose text is `record`.
     ///
     /// # Errors
     /// [`Fail`], as the module docs describe.
-    pub(crate) fn value(
+    pub(crate) fn value<'r>(
         &self,
-        shape: &Shape,
-        name: &str,
-        v: Option<&JVal>,
+        shape: &'r Shape,
+        name: Option<&'r str>,
+        v: Option<&'r JVal>,
         record: &str,
-    ) -> Result<NVal, Fail> {
+    ) -> Result<NVal, Fail<'r>> {
         let Some(v) = v else {
             return Ok(NVal::Null);
         };
@@ -160,20 +223,9 @@ impl JsonConverter<'_> {
         }
         match (shape, v) {
             (Shape::Leaf(kind, target), _) => {
-                match self.convert(kind, name, target, Some(v), record) {
-                    Ok(Val::Null) => Ok(NVal::Null),
-                    Ok(val) => Ok(NVal::Leaf(val)),
-                    Err(Conv::Malformed) => Err(Fail::Whole(None)),
-                    Err(Conv::Fatal(e)) => {
-                        if matches!(
-                            e.error_class().name(),
-                            "KRISHIV_UNSUPPORTED_FEATURE" | "INVALID_TIMEZONE"
-                        ) {
-                            Err(Fail::Fatal(e))
-                        } else {
-                            Err(Fail::Whole(Some(e)))
-                        }
-                    }
+                match self.convert(kind, name, target, Some(v), record)? {
+                    Val::Null => Ok(NVal::Null),
+                    val => Ok(NVal::Leaf(val)),
                 }
             }
             (Shape::Struct(fields, index), JVal::Object(members, ..)) => {
@@ -183,7 +235,7 @@ impl JsonConverter<'_> {
                 let mut out = Vec::with_capacity(items.len());
                 let mut bad = None;
                 for item in items {
-                    match self.value(element, name, Some(item), record) {
+                    match self.value(element, None, Some(item), record) {
                         Ok(x) => out.push(x),
                         Err(Fail::Partial(x, cause)) => {
                             out.push(x);
@@ -203,11 +255,32 @@ impl JsonConverter<'_> {
                 for (k, item) in members {
                     // A key shows a lone surrogate as `?`, as Spark's UTF-8 string does.
                     let key = || shown_name(k, self.keyed_names).into_owned();
-                    match self.value(value, k, Some(item), record) {
+                    match self.value(value, Some(k), Some(item), record) {
                         Ok(x) => out.push((key(), x)),
                         Err(Fail::Partial(x, cause)) => {
                             out.push((key(), x));
                             first(&mut bad, cause);
+                        }
+                        // A value that fails fails the map, with the count
+                        // check's error (below): no class.
+                        Err(Fail::Whole(_)) => return Err(Fail::Whole(None)),
+                        // `JacksonParser.convertMap` catches every `NonFatal` value error under
+                        // `spark.sql.json.enablePartialResults` (always on here), the upgrade
+                        // error of `timeParserPolicy=EXCEPTION` too, and skips the value; the
+                        // map's `ArrayBasedMapData` then fails its key and value count check,
+                        // which the enclosing field reads as a bad value: NULL, the record
+                        // malformed (Spark 4.3.0 and 3.5.7 runs; `from_json` alike). When the
+                        // value is a struct or array and the error comes
+                        // from inside it, Jackson stays inside the value and the converters
+                        // above read on from there, so later members of the enclosing objects
+                        // read NULL or another object's value (Spark 4.3.0 run of
+                        // `tests/scripts/probe_time_parser_exception_5.scala`): the decoder
+                        // reads such a record again (`super::moved`).
+                        Err(Fail::Fatal(e)) if is_parse_by_new_parser(&e) => {
+                            if !value.is_leaf() {
+                                self.moved.set(true);
+                            }
+                            return Err(Fail::Whole(None));
                         }
                         Err(e) => return Err(e),
                     }
@@ -217,36 +290,36 @@ impl JsonConverter<'_> {
                     None => Ok(NVal::Map(out)),
                 }
             }
+            (_, JVal::Broken(_)) => Err(Fail::Whole(None)),
             // The wrong JSON kind for a struct, array or map.
-            _ => Err(Fail::Whole(None)),
+            _ => Err(Fail::Whole(Some(Cause::Nested(name, shape, v)))),
         }
     }
 
     /// An object's members as a struct of `fields`: a member that fails
-    /// outright is null, and the struct is then partial.
-    pub(crate) fn object(
+    /// outright is null (or keeps the earlier value of a repeated one), and
+    /// the struct is then partial.
+    pub(crate) fn object<'r>(
         &self,
-        fields: &[(String, Shape)],
+        fields: &'r [(String, Shape)],
         index: &HashMap<String, usize>,
-        members: &[(String, JVal)],
+        members: &'r [(String, JVal)],
         record: &str,
-    ) -> Result<NVal, Fail> {
+    ) -> Result<NVal, Fail<'r>> {
         let mut out = vec![NVal::Null; fields.len()];
         let mut bad = None;
         for (k, v) in members {
             let Some(&i) = index.get(k) else {
                 continue;
             };
-            match self.value(&fields[i].1, k, Some(v), record) {
+            match self.value(&fields[i].1, Some(k), Some(v), record) {
                 Ok(x) => out[i] = x,
                 Err(Fail::Partial(x, cause)) => {
                     out[i] = x;
                     first(&mut bad, cause);
                 }
-                Err(Fail::Whole(cause)) => {
-                    out[i] = NVal::Null;
-                    first(&mut bad, cause);
-                }
+                // An earlier value of a repeated member stays.
+                Err(Fail::Whole(cause)) => first(&mut bad, cause),
                 Err(e @ Fail::Fatal(_)) => return Err(e),
             }
         }

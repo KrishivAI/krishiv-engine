@@ -1,10 +1,10 @@
 ---
-description: "Install the krishiv npm package and run SQL from JavaScript or TypeScript, embedded in Node or against a server."
+description: "Install the @krishivai/krishiv npm package and run SQL from JavaScript or TypeScript, embedded in Node or against a server."
 ---
 
 # JavaScript and TypeScript
 
-The `krishiv` npm package runs SQL and DataFrames and returns Apache Arrow data. It works in two modes with the same
+The `@krishivai/krishiv` npm package runs SQL and DataFrames and returns Apache Arrow data. It works in two modes with the same
 API: **embedded**, where the engine runs inside your process, and **remote**, where it talks to `krishiv server`.
 
 In 0.3 the JavaScript package is SQL first: its DataFrame methods build SQL text and cover a small part of the
@@ -14,7 +14,7 @@ available through `spark.sql`.
 ## Install
 
 ```bash
-npm install krishiv apache-arrow
+npm install @krishivai/krishiv apache-arrow
 ```
 
 The package needs Node 22 or newer. `apache-arrow` (version 15 to 21) is a peer dependency: `toArrow()` returns its
@@ -25,7 +25,7 @@ tables.
 Save this as `first.mjs` and run `node first.mjs`:
 
 ```js
-import { Session, col, count } from "krishiv";
+import { Session, col, count } from "@krishivai/krishiv";
 
 const spark = await Session.builder().getOrCreate();
 
@@ -48,7 +48,7 @@ such as `CREATE VIEW` also runs only then, so write `await spark.sql("CREATE TEM
 
 ### Platforms for embedded mode
 
-npm installs the engine binary for your machine as one optional package, at the same version as `krishiv`:
+npm installs the engine binary for your machine as one optional package, at the same version as `@krishivai/krishiv`:
 
 | Platform | Package |
 |---|---|
@@ -101,7 +101,7 @@ Engine failures are `KrishivError` values with `errorClass` and `sqlState`, the 
 [error classes](../reference/errors/index.md) as Apache Spark:
 
 ```js
-import { KrishivError } from "krishiv";
+import { KrishivError } from "@krishivai/krishiv";
 
 await spark.conf.set("spark.sql.ansi.enabled", true);
 try {

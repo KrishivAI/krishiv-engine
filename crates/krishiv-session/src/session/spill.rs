@@ -129,14 +129,18 @@ impl BucketTarget {
             .iter()
             .map(|c| format!("`{}`", c.replace('`', "``")))
             .collect();
-        df.select_expr([
-            "*".to_owned(),
-            format!(
-                "pmod(hash({}), {}) AS `{name}`",
-                quoted.join(", "),
-                self.buckets
-            ),
-        ])
+        // Generated from the column names: a name such as `${x}` is not a variable reference.
+        df.select_expr_substituting(
+            [
+                "*".to_owned(),
+                format!(
+                    "pmod(hash({}), {}) AS `{name}`",
+                    quoted.join(", "),
+                    self.buckets
+                ),
+            ],
+            false,
+        )
     }
 }
 

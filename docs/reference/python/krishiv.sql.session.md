@@ -166,10 +166,8 @@ The databases, filtered by the `|`-separated glob `pattern`.
 def listFunctions(self, dbName: str | None=None, pattern: str | None=None) -> list[Function]
 ```
 
-The functions, filtered by `pattern`.
-
-.. note:: Functions live in no database here; a `dbName` must name an existing database and
-    does not narrow the list.
+The built-in and temporary functions and the stored ones of `dbName` (the current
+database when omitted), filtered by `pattern`.
 
 ### `listTables`
 
@@ -538,10 +536,28 @@ Not supported: Krishiv has no SparkContext or RDDs; use the DataFrame API.
 ### `sql`
 
 ```python
-def sql(self, sqlQuery: str, args: Any=None, **kwargs: Any) -> DataFrame
+def sql(self, sqlQuery: str, args: dict[str, Any] | list[Any] | None=None, **kwargs: Any) -> DataFrame
 ```
 
 Parses and analyzes `sqlQuery` now.
+
+`args` binds parameter markers: a `dict` the named ones (`:name`), a `list` the positional ones
+(`?`). Each value is a literal, or a Column of literals and `array`/`map`/`struct` calls.
+Keyword arguments fill the replacement fields of the text first: a DataFrame (a temporary view for
+this call), a plain column (its name), a `str` (a quoted literal), any other value as `str.format`
+writes it.
+
+**Examples**
+
+```python
+>>> spark.sql("select :a + id as x from {t}", args={"a": 10}, t=spark.range(2)).show()
++---+
+|  x|
++---+
+| 10|
+| 11|
++---+
+```
 
 ### `stop`
 

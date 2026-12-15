@@ -434,7 +434,15 @@ fn randstr_matches_spark_single_partition() {
     );
     let e = error(&s, "SELECT randstr(10, 0, 1) AS result");
     assert_eq!(e.error_class(), ErrorClass::WrongNumArgsWithoutSuggestion);
+    // Spark 4.3 refuses a negative literal length at analysis; 4.2 fails
+    // when a row reaches the call.
     let e = error(&s, "SELECT randstr(-1, 0) AS result");
+    assert_eq!(e.error_class(), ErrorClass::DatatypeMismatchValueOutOfRange);
+    let v42 = Session::builder()
+        .profile(krishiv_plan::analyzer::SparkProfile::V4_2)
+        .build()
+        .unwrap();
+    let e = error(&v42, "SELECT randstr(-1, 0) AS result");
     assert_eq!(e.error_class(), ErrorClass::InvalidParameterValueLength);
     // A string seed is neither an `int` nor a `bigint`.
     let e = error(&s, "SELECT randstr(10, 'a') AS result");

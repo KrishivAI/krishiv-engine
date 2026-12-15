@@ -775,6 +775,35 @@ fn hash_all(arrays: &[&dyn Array], counts: &[usize]) -> Result<Vec<i32>, KernelE
     Ok(out)
 }
 
+/// A float or double key column as Spark's `ArrayBasedMapBuilder` stores it: every `-0.0` is
+/// `0.0` and every NaN the canonical NaN; other columns as they are.
+pub fn zero_normalised(a: &ArrayRef) -> ArrayRef {
+    use arrow_array::types::{Float32Type, Float64Type};
+    if let Some(f) = a.as_primitive_opt::<Float64Type>() {
+        return Arc::new(f.unary::<_, Float64Type>(|v| {
+            if v == 0.0 {
+                0.0
+            } else if v.is_nan() {
+                f64::NAN
+            } else {
+                v
+            }
+        }));
+    }
+    if let Some(f) = a.as_primitive_opt::<Float32Type>() {
+        return Arc::new(f.unary::<_, Float32Type>(|v| {
+            if v == 0.0 {
+                0.0
+            } else if v.is_nan() {
+                f32::NAN
+            } else {
+                v
+            }
+        }));
+    }
+    Arc::clone(a)
+}
+
 /// `map(k1, v1, ...)`: one entry per key/value column pair per row.
 /// `keys[i]` pairs with `values[i]`; every column has `rows` values and all
 /// keys share the Arrow type, as do all values.
@@ -793,6 +822,9 @@ pub fn create_map(
             return Err(internal("a map column of the wrong length"));
         }
     }
+    // Spark stores a float map key with `-0.0` normalised to `0.0`.
+    let keys: Vec<ArrayRef> = keys.iter().map(zero_normalised).collect();
+    let keys = keys.as_slice();
     let key_refs: Vec<&dyn Array> = keys.iter().map(AsRef::as_ref).collect();
     // Column-major hashes: pair `i`, row `r` hashed at `i * rows + r`.
     let hash = hash_all(&key_refs, &vec![rows; keys.len()])?;
@@ -838,8 +870,9 @@ pub fn concat(
             Ok(m.clone())
         })
         .collect::<Result<_, _>>()?;
-    let key_refs: Vec<&dyn Array> = marrays.iter().map(|m| m.keys().as_ref()).collect();
-    let counts: Vec<usize> = marrays.iter().map(|m| m.keys().len()).collect();
+    let mkeys: Vec<ArrayRef> = marrays.iter().map(|m| zero_normalised(m.keys())).collect();
+    let key_refs: Vec<&dyn Array> = mkeys.iter().map(AsRef::as_ref).collect();
+    let counts: Vec<usize> = mkeys.iter().map(Array::len).collect();
     let hash = hash_all(&key_refs, &counts)?;
     // The whole-array hash of map `mi` starts at `base[mi]`.
     let mut base = Vec::with_capacity(marrays.len());
@@ -869,7 +902,10 @@ pub fn concat(
                 let h = hash_at(&hash, base_at.saturating_add(p))?;
                 ordered.push(h);
                 row.push(Entry {
-                    keys: m.keys().as_ref(),
+                    keys: mkeys
+                        .get(mi)
+                        .map(AsRef::as_ref)
+                        .ok_or_else(|| internal("map entries past their keys"))?,
                     key: p,
                     values: m.values().as_ref(),
                     value: p,
@@ -1004,7 +1040,8 @@ pub fn from_arrays(
         (x, y) => return Err(internal(format!("map_from_arrays over {x} and {y}"))),
     };
     let (kr, vr) = (list_rows(k, rows)?, list_rows(v, rows)?);
-    let hash = hash_all(&[k.values().as_ref()], &[k.values().len()])?;
+    let kvals = zero_normalised(k.values());
+    let hash = hash_all(&[kvals.as_ref()], &[kvals.len()])?;
     let mut nulls = NullBufferBuilder::new(rows);
     let mut per_row = Vec::with_capacity(rows);
     let mut ordered = Vec::new();
@@ -1026,7 +1063,7 @@ pub fn from_arrays(
         for (p, q) in (kf..kt).zip(vf..vt) {
             ordered.push(hash_at(&hash, p)?);
             row.push(Entry {
-                keys: k.values().as_ref(),
+                keys: kvals.as_ref(),
                 key: p,
                 values: v.values().as_ref(),
                 value: q,
@@ -1057,7 +1094,10 @@ pub fn from_entries(
     let (keys, values) = match list.values().data_type() {
         DataType::Struct(fs) if fs.len() == 2 => {
             let s = list.values().as_struct();
-            (Arc::clone(&s.columns()[0]), Arc::clone(&s.columns()[1]))
+            (
+                zero_normalised(&s.columns()[0]),
+                Arc::clone(&s.columns()[1]),
+            )
         }
         t => return Err(internal(format!("map_from_entries over entries of {t}"))),
     };

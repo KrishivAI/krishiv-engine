@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+query T
+SELECT hex('Spark SQL');
+----
+537061726B2053514C
+
+query T
+SELECT hex(CAST(1234 AS INT));
+----
+4D2
+
+query T
+SELECT hex(a) from VALUES (CAST(1234 AS INT)), (NULL), (CAST(456 AS INT)) AS t(a);
+----
+4D2
+NULL
+1C8
+
+query T
+SELECT hex(a) from VALUES ('foo'), (NULL), ('foobarbaz') AS t(a);
+----
+666F6F
+NULL
+666F6F62617262617A
+
+statement ok
+CREATE TABLE t_utf8view as VALUES (CAST('foo' AS STRING)), (NULL), (CAST('foobarbaz' AS STRING));
+
+query T
+SELECT hex(column1) FROM t_utf8view;
+----
+666F6F
+NULL
+666F6F62617262617A
+
+query T
+SELECT hex(column1) FROM VALUES (arrow_cast('hello', 'LargeBinary')), (NULL), (arrow_cast('world', 'LargeBinary'));
+----
+68656C6C6F
+NULL
+776F726C64
+
+statement error Function 'hex' expects 1 arguments but received 2
+SELECT hex(1, 2);
+
+query T
+SELECT hex(arrow_cast('test', 'LargeBinary')) as lar_b;
+----
+74657374
+
+statement ok
+CREATE TABLE t_dict_binary AS
+SELECT arrow_cast(column1, 'Dictionary(Int32, Binary)') as dict_col
+FROM VALUES ('foo'), ('bar'), ('foo'), (NULL), ('baz'), ('bar');
+
+query T
+SELECT hex(dict_col) FROM t_dict_binary;
+----
+666F6F
+626172
+666F6F
+NULL
+62617A
+626172
+
+query T
+SELECT arrow_typeof(hex(dict_col)) FROM t_dict_binary LIMIT 1;
+----
+Dictionary(Int32, Utf8)
