@@ -76,10 +76,10 @@ fn a_table_the_catalog_does_not_know_is_krishiv_iceberg_procedure_table_not_foun
     );
 }
 
-/// Allows everything but `MODIFY` on a table.
-struct NoTableWrites;
+/// Allows everything but one privilege on tables.
+struct Without(Privilege);
 
-impl AccessPolicy for NoTableWrites {
+impl AccessPolicy for Without {
     fn version(&self) -> PolicyVersion {
         PolicyVersion(1)
     }
@@ -90,10 +90,9 @@ impl AccessPolicy for NoTableWrites {
         securable: &'a Securable,
         privilege: Privilege,
     ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
-        let decision = if matches!(securable, Securable::Table(_)) && privilege == Privilege::Modify
-        {
+        let decision = if matches!(securable, Securable::Table(_)) && privilege == self.0 {
             AccessDecision::Deny {
-                reason: "no table writes".to_owned(),
+                reason: "not on tables".to_owned(),
             }
         } else {
             AccessDecision::Allow
@@ -104,31 +103,53 @@ impl AccessPolicy for NoTableWrites {
 
 /// `MANAGE` on the cluster is not enough to expire a table's snapshots: the write privilege on
 /// the table is asked first, before the catalog is asked for the table (so the refusal comes
-/// before the table's absence would).
+/// before the table's absence would). `ancestors_of` changes nothing and needs the read one.
 #[test]
-fn a_procedure_on_a_table_needs_the_write_privilege_on_it() {
+fn a_procedure_on_a_table_needs_a_privilege_on_it() {
     let server = empty();
-    let setup = CatalogSetup::new(DeclMode::Embedded)
-        .factory(Arc::new(IcebergRestFactory))
-        .setting("krishiv.catalog.lake.type", "iceberg-rest")
-        .setting("krishiv.catalog.lake.uri", server.base.as_str())
-        .setting("krishiv.catalog.lake.storage", "allowed-prefixes");
-    let s = Session::builder()
-        .runtime(EngineRuntime::builder().catalogs(setup).build().unwrap())
-        .access_policy(Arc::new(NoTableWrites))
-        .build()
-        .unwrap();
+    let session = |policy| {
+        let setup = CatalogSetup::new(DeclMode::Embedded)
+            .factory(Arc::new(IcebergRestFactory))
+            .setting("krishiv.catalog.lake.type", "iceberg-rest")
+            .setting("krishiv.catalog.lake.uri", server.base.as_str())
+            .setting("krishiv.catalog.lake.storage", "allowed-prefixes");
+        Session::builder()
+            .runtime(EngineRuntime::builder().catalogs(setup).build().unwrap())
+            .access_policy(Arc::new(policy))
+            .build()
+            .unwrap()
+    };
+    let no_writes = session(Without(Privilege::Modify));
+    let no_reads = session(Without(Privilege::Select));
     for sql in [
         "CALL lake.system.expire_snapshots(table => 'db.missing')",
         "CALL lake.system.expire_snapshots(table => 'lake.db.missing')",
+        "CALL lake.system.fast_forward('db.missing', 'main', 'b')",
+        "CALL lake.system.set_current_snapshot('db.missing', 1)",
+        "CALL lake.system.rollback_to_snapshot('db.missing', 1)",
+        "CALL lake.system.rollback_to_timestamp('db.missing', TIMESTAMP '2026-01-01 00:00:00')",
     ] {
-        let e = call(&s, sql);
+        let e = call(&no_writes, sql);
         assert_eq!(
             e.error_class(),
             ErrorClass::KrishivInsufficientPermissions,
             "{sql}: {e}"
         );
     }
+    let sql = "CALL lake.system.ancestors_of('db.missing')";
+    let e = call(&no_reads, sql);
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivInsufficientPermissions,
+        "{e}"
+    );
+    // Allowed to read it, the call gets as far as the catalog.
+    let e = call(&no_writes, sql);
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivIcebergProcedureTableNotFound,
+        "{e}"
+    );
 }
 
 /// Arguments are cast in ANSI mode whatever the session says: a bad timestamp fails before the
