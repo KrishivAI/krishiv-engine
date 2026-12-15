@@ -107,6 +107,7 @@ impl SessionGuard {
             let mut credentials = Credentials::new(peer, surface);
             credentials.malformed = request.malformed;
             credentials.peer_leaf = request.peer_leaf.as_deref();
+            credentials.peer_intermediates = request.peer_intermediates.as_deref();
             if let Some(token) = request.token {
                 credentials = credentials.with_bearer(token);
             }

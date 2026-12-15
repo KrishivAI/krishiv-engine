@@ -45,6 +45,8 @@ mod mtls;
 mod oidc;
 mod oidc_config;
 mod principals;
+#[cfg(feature = "tls")]
+mod program;
 mod roles;
 mod secret_ref;
 mod server;
@@ -241,6 +243,11 @@ pub struct Credentials<'a> {
     /// The client's leaf certificate (DER), which the TLS layer verified against the client
     /// CA at the handshake. Only the verified leaf may be passed here.
     pub peer_leaf: Option<&'a [u8]>,
+    /// The other certificates the client sent with its leaf (DER, in order; empty when it sent
+    /// only the leaf), or `None` when the transport does not know them. With a program CA set
+    /// (`krishiv.auth.program.clientCa`) a leaf without them is refused: whether it is a program's
+    /// cannot be told.
+    pub peer_intermediates: Option<&'a [std::sync::Arc<[u8]>]>,
     /// The peer's address (the throttle's key).
     pub peer: SocketAddr,
     /// The listener.
@@ -262,6 +269,7 @@ impl<'a> Credentials<'a> {
         Self {
             bearer: None,
             peer_leaf: None,
+            peer_intermediates: None,
             peer,
             surface,
             malformed: false,

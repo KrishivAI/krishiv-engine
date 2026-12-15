@@ -55,6 +55,18 @@ fn fixture(name: &str) -> PathBuf {
         .join(format!("../krishiv-session/tests/fixtures/tls/{name}"))
 }
 
+/// The fixture `name` as a client sends it: a program's leaf comes with its intermediate.
+fn chain(name: &str) -> Vec<CertificateDer<'static>> {
+    let mut files = vec![format!("{name}.pem")];
+    if name.starts_with("program") {
+        files.push("program-int.pem".to_owned());
+    }
+    files
+        .iter()
+        .map(|f| CertificateDer::from_pem_file(fixture(f)).expect("cert"))
+        .collect()
+}
+
 /// `src` copied into `dir` with mode 0600 (git keeps no modes), as a path string.
 fn private_copy(dir: &Path, src: &Path, name: &str) -> String {
     let path = dir.join(name);
@@ -81,6 +93,7 @@ async fn start_with(policy: UiPolicy) -> (SocketAddr, tempfile::TempDir) {
     let cert = fixture("server.pem");
     let key = private_copy(dir.path(), &fixture("server.key"), "server.key");
     let ca = format!("file:{}", fixture("ca.pem").display());
+    let program_ca = format!("file:{}", fixture("program-ca.pem").display());
     let secret_ref = format!("file:{secret}");
     let settings = [
         ("krishiv.auth.tokens.prom.secret", secret_ref.as_str()),
@@ -91,6 +104,7 @@ async fn start_with(policy: UiPolicy) -> (SocketAddr, tempfile::TempDir) {
         ("krishiv.auth.tokens.console.role", "operator"),
         ("krishiv.auth.clientCertificates", "optional"),
         ("krishiv.auth.clientCa", ca.as_str()),
+        ("krishiv.auth.program.clientCa", program_ca.as_str()),
         ("krishiv.auth.mtls.principalFrom", "cn"),
         ("krishiv.auth.roles.operator", "etl-job"),
         ("krishiv.server.tls.certFile", cert.to_str().expect("utf-8")),
@@ -142,11 +156,9 @@ fn client(identity: Option<&str>) -> TlsConnector {
     let config = match identity {
         None => builder.with_no_client_auth(),
         Some(name) => {
-            let chain =
-                vec![CertificateDer::from_pem_file(fixture(&format!("{name}.pem"))).expect("cert")];
             let key = PrivateKeyDer::from_pem_file(fixture(&format!("{name}.key"))).expect("key");
             builder
-                .with_client_auth_cert(chain, key)
+                .with_client_auth_cert(chain(name), key)
                 .expect("client auth")
         }
     };
@@ -214,6 +226,28 @@ async fn a_client_certificate_authenticates_with_its_listed_role() {
     assert_eq!(
         status(&get(addr, "/metrics", Some("nosan"), None).await),
         "403"
+    );
+}
+
+/// The program's certificate carries the operator's name (`etl-job`): the handshake accepts it, and
+/// no route takes it for the operator, with or without a good token.
+#[tokio::test]
+async fn a_program_certificate_is_not_the_principal_it_names() {
+    let (addr, _dir) = start().await;
+    for path in ["/api/internal/queries", "/metrics"] {
+        for token in [None, Some(OPERATOR)] {
+            assert_eq!(
+                status(&get(addr, path, Some("program"), token).await),
+                "401",
+                "{path} {}",
+                token.is_some()
+            );
+        }
+    }
+    // Liveness needs no caller.
+    assert_eq!(
+        status(&get(addr, "/healthz", Some("program"), None).await),
+        "200"
     );
 }
 

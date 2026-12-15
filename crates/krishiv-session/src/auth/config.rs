@@ -16,6 +16,7 @@
 //! krishiv.auth.failureThrottle.blockFor    = 60s
 //! krishiv.auth.clientCertificates      = off | optional | required (default off)
 //! krishiv.auth.clientCa                = file:/path               (PEM; with client certificates)
+//! krishiv.auth.program.clientCa        = file:/path               (PEM; programs only, another CA than clientCa)
 //! krishiv.auth.mtls.principalFrom      = san-uri | san-dns | cn   (default san-uri)
 //! krishiv.auth.mtls.userPrincipals     = alice, bob               (certificate principals that are users)
 //! krishiv.auth.roles.{viewer,operator,admin} = a, b               (certificate principal names; ADR 0046 §6)

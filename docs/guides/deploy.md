@@ -67,6 +67,11 @@ read by the server itself and never become session configuration):
   release binary and the Docker image up to 0.3.2 were built without it and refuse these settings at start-up.
 - **Client certificates:** `krishiv.auth.clientCertificates` (`optional` or `required`), `krishiv.auth.clientCa`,
   `krishiv.auth.mtls.principalFrom`, and the role lists `krishiv.auth.roles.*`.
+- **Program certificates:** `krishiv.auth.program.clientCa` (`file:/path`, with client certificates on) names a second
+  CA for programs that act for people. A certificate it signed is never a user or a service principal, whatever names
+  it carries, and opens no session by itself: in this release the server refuses it. The two CAs must differ in name
+  and key, or the server does not start. With this key set, a certificate that expires while its connection is open is
+  refused from then on.
 
 A viewer sees metadata and its own queries and sessions, an operator also reads data and acts on others' running
 work, an admin may also write, create, drop and change the cluster. A caller with no role is refused.

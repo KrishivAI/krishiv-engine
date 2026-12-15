@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use futures::future::{BoxFuture, FutureExt};
+use krishiv_common::principal::PrincipalKey;
 use krishiv_session::auth::{Authenticated, DeniedCounts, Role, RolePolicy, Surface};
 use krishiv_session::{
     CancelReason, EngineRuntime, PolicyVersion, Principal, PrincipalKind, Privilege, QueryId,
@@ -392,11 +393,8 @@ impl AdminApi for SessionAdmin {
     }
 
     fn idempotency_scope(&self, call: &Call) -> String {
-        let p = Who::of(call).principal;
-        format!(
-            "{:?}|{:?}|{}|{:?}",
-            p.kind, p.tenant, p.name, p.delegated_by
-        )
+        // The actor included: one agent never gets the answer another agent's key stored.
+        PrincipalKey::of(&Who::of(call).principal).to_string()
     }
 
     fn get_version(&self, _: &Call) -> BoxFuture<'_, AdminResult<GetVersionResponse>> {

@@ -15,6 +15,11 @@ use krishiv_common::principal::PrincipalKind;
 use super::der::CertNames;
 use super::secret_ref::invalid;
 
+/// `krishiv.auth.clientCa`.
+pub(super) const CLIENT_CA_KEY: &str = "krishiv.auth.clientCa";
+/// `krishiv.auth.program.clientCa`.
+pub(super) const PROGRAM_CA_KEY: &str = "krishiv.auth.program.clientCa";
+
 /// `krishiv.auth.clientCertificates`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -83,8 +88,8 @@ impl PrincipalFrom {
     }
 }
 
-/// The `krishiv.auth.clientCertificates`, `krishiv.auth.clientCa` and `krishiv.auth.mtls.*`
-/// settings.
+/// The `krishiv.auth.clientCertificates`, `krishiv.auth.clientCa`,
+/// `krishiv.auth.program.clientCa` and `krishiv.auth.mtls.*` settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MtlsConfig {
@@ -92,6 +97,10 @@ pub struct MtlsConfig {
     pub client_certificates: ClientCertificates,
     /// The PEM file of the CA certificates that sign client certificates (`file:/path`).
     pub client_ca: Option<PathBuf>,
+    /// The PEM file of the CA certificates that sign programs' certificates (`file:/path`,
+    /// MCP-E3). A certificate that chains to one is a program, never a user or a service
+    /// principal: it has no rights of its own, whatever names it carries.
+    pub program_ca: Option<PathBuf>,
     /// The field that names the principal.
     pub principal_from: PrincipalFrom,
     /// Certificate principals that are users; every other one is a service.
@@ -104,13 +113,8 @@ impl MtlsConfig {
     pub(crate) fn apply(&mut self, key: &str, rest: &str, raw: &str) -> Result<bool, KrishivError> {
         match rest {
             "clientCertificates" => self.client_certificates = ClientCertificates::parse(key, raw)?,
-            "clientCa" => {
-                let path = raw
-                    .strip_prefix("file:")
-                    .filter(|p| !p.is_empty())
-                    .ok_or_else(|| invalid(key, raw, "expected file:/path of a PEM file"))?;
-                self.client_ca = Some(PathBuf::from(path));
-            }
+            "clientCa" => self.client_ca = Some(pem_path(key, raw)?),
+            "program.clientCa" => self.program_ca = Some(pem_path(key, raw)?),
             "mtls.principalFrom" => self.principal_from = PrincipalFrom::parse(key, raw)?,
             "mtls.userPrincipals" => {
                 self.user_principals = raw
@@ -131,16 +135,29 @@ impl MtlsConfig {
         self.client_certificates != ClientCertificates::Off
     }
 
-    /// Startup checks that need no other setting: a client CA exactly when certificates are on.
+    /// Startup checks that need no other setting: a client CA exactly when certificates are on,
+    /// a program CA only then and only in a build that can verify against it.
     pub(crate) fn validate(&self) -> Result<(), KrishivError> {
+        if self.program_ca.is_some() {
+            if !self.is_on() {
+                return Err(invalid(
+                    PROGRAM_CA_KEY,
+                    "",
+                    "set, but krishiv.auth.clientCertificates is off",
+                ));
+            }
+            if !cfg!(feature = "tls") {
+                return Err(invalid(PROGRAM_CA_KEY, "", "this build has no TLS"));
+            }
+        }
         match (self.is_on(), &self.client_ca) {
             (true, None) => Err(invalid(
-                "krishiv.auth.clientCa",
+                CLIENT_CA_KEY,
                 "",
                 "required when krishiv.auth.clientCertificates is optional or required",
             )),
             (false, Some(_)) => Err(invalid(
-                "krishiv.auth.clientCa",
+                CLIENT_CA_KEY,
                 "",
                 "set, but krishiv.auth.clientCertificates is off",
             )),
@@ -173,4 +190,12 @@ impl MtlsConfig {
         };
         Some((name, kind))
     }
+}
+
+/// The path of a `file:/path` value.
+fn pem_path(key: &str, raw: &str) -> Result<PathBuf, KrishivError> {
+    raw.strip_prefix("file:")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| invalid(key, raw, "expected file:/path of a PEM file"))
 }

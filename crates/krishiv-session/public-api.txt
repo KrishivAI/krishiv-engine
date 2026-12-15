@@ -507,6 +507,7 @@ pub krishiv_session::auth::Credentials::basic_user: core::option::Option<&'a str
 pub krishiv_session::auth::Credentials::bearer: core::option::Option<&'a str>
 pub krishiv_session::auth::Credentials::malformed: bool
 pub krishiv_session::auth::Credentials::peer: core::net::socket_addr::SocketAddr
+pub krishiv_session::auth::Credentials::peer_intermediates: core::option::Option<&'a [alloc::sync::Arc<[u8]>]>
 pub krishiv_session::auth::Credentials::peer_leaf: core::option::Option<&'a [u8]>
 pub krishiv_session::auth::Credentials::surface: krishiv_session::auth::Surface
 impl<'a> krishiv_session::auth::Credentials<'a>
@@ -625,6 +626,7 @@ impl core::marker::StructuralPartialEq for krishiv_session::auth::InboundCredent
 pub krishiv_session::auth::MtlsConfig::client_ca: core::option::Option<std::path::PathBuf>
 pub krishiv_session::auth::MtlsConfig::client_certificates: krishiv_session::auth::ClientCertificates
 pub krishiv_session::auth::MtlsConfig::principal_from: krishiv_session::auth::PrincipalFrom
+pub krishiv_session::auth::MtlsConfig::program_ca: core::option::Option<std::path::PathBuf>
 pub krishiv_session::auth::MtlsConfig::user_principals: alloc::collections::btree::set::BTreeSet<alloc::string::String>
 impl krishiv_session::auth::MtlsConfig
 pub fn krishiv_session::auth::MtlsConfig::is_on(&self) -> bool

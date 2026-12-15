@@ -26,6 +26,7 @@ async fn pair(lingering: &Lingering) -> (CappedStream, TcpStream) {
         info: PeerInfo {
             remote: Some(remote),
             leaf: None,
+            intermediates: None,
         },
         held: Some(Held {
             _permit: permit,
@@ -161,6 +162,7 @@ async fn a_dropped_tls_connection_sends_close_notify_and_lingers() {
         info: PeerInfo {
             remote: Some(remote),
             leaf: None,
+            intermediates: None,
         },
         held: Some(Held {
             _permit: permit,

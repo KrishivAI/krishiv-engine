@@ -103,12 +103,14 @@ where
         let mut inner = std::mem::replace(&mut self.inner, clone);
         let auth = Arc::clone(&self.auth);
         Box::pin(async move {
-            let info = request.extensions().get::<PeerInfo>().cloned();
-            let peer = info.as_ref().and_then(|i| i.remote);
-            let leaf = info.as_ref().and_then(|i| i.leaf.as_deref());
+            let info = request
+                .extensions()
+                .get::<PeerInfo>()
+                .cloned()
+                .unwrap_or_default();
             let surface = surface_of_path(request.uri().path());
             match auth
-                .authenticate(request.headers(), peer, leaf, surface)
+                .authenticate_peer(request.headers(), &info, surface)
                 .await
             {
                 Ok(caller) => {

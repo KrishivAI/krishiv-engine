@@ -73,8 +73,13 @@ impl Guard for Roles {
             name.clone_into(&mut caller.principal);
             caller.role = Some(role.as_str().to_owned());
             caller.method = "token".to_owned();
+            // `<user>@<actor>`: the user driven by the agent `actor`.
+            let principal = match name.split_once('@') {
+                Some((user, actor)) => Principal::new(user, PrincipalKind::User).with_actor(actor),
+                None => Principal::new(name, PrincipalKind::User),
+            };
             caller.identity = Some(Arc::new(Authenticated::new(
-                Principal::new(name, PrincipalKind::User),
+                principal,
                 Some(role),
                 Method::Token,
             )));
@@ -455,6 +460,11 @@ async fn a_repeated_request_id_replays_and_a_reused_one_is_refused() {
     // The query is gone now, yet the same request id replays the first answer.
     let (second, _) = f.call("alice:viewer", "POST", &path, Some(body)).await;
     assert_eq!(second, StatusCode::OK);
+    // An agent acting for alice does not get her stored answer: its request runs, and the query
+    // is gone (MCP-E3).
+    let agent = "alice@agent-1:viewer";
+    let (replayed, _) = f.call(agent, "POST", &path, Some(body)).await;
+    assert_eq!(replayed, StatusCode::NOT_FOUND);
     // The same id for a different request is not a replay.
     let other = format!("/queries/{}:cancel", qid(2));
     let (third, body) = f.call("alice:viewer", "POST", &other, Some(body)).await;

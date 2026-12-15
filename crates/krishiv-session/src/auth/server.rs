@@ -52,6 +52,9 @@ pub struct FailureCount {
 pub struct ServerAuth {
     tokens: StaticTokens,
     mtls: MtlsConfig,
+    /// Tells programs' certificates from ordinary ones, with a program CA.
+    #[cfg(feature = "tls")]
+    programs: Option<super::program::ProgramTrust>,
     roles: RoleLists,
     throttle: FailureThrottle,
     /// The OIDC verifier, when configured.
@@ -108,8 +111,8 @@ impl ServerAuth {
     /// `spark.connect.authenticate.token` is in use.
     ///
     /// # Errors
-    /// `KRISHIV_INVALID_CONFIG_VALUE` from [`StaticTokens::build`], or when the OIDC thread
-    /// cannot start.
+    /// `KRISHIV_INVALID_CONFIG_VALUE` from [`StaticTokens::build`], when the OIDC thread cannot
+    /// start, or when the program CA cannot be read or shares a CA with the client CA.
     pub fn new(config: &AuthConfig) -> Result<Self, KrishivError> {
         #[cfg(feature = "oidc")]
         let oidc = if config.oidc.is_on() {
@@ -197,6 +200,8 @@ impl ServerAuth {
         Ok(Self {
             tokens,
             mtls: config.mtls.clone(),
+            #[cfg(feature = "tls")]
+            programs: super::program::ProgramTrust::new(&config.mtls)?,
             roles: config.roles.clone(),
             throttle: FailureThrottle::new(config.throttle),
             #[cfg(feature = "oidc")]
@@ -358,6 +363,8 @@ impl ServerAuth {
         leaf: &[u8],
         now: Instant,
     ) -> Result<Authenticated, AuthFailure> {
+        #[cfg(feature = "tls")]
+        self.refuse_programs(credentials, leaf)?;
         let Some((name, kind)) = self.mtls.principal_of(leaf) else {
             self.record_failure(credentials, now);
             return Err(self.fail(credentials, Method::Mtls, AuthFailure::Invalid));
@@ -377,6 +384,38 @@ impl ServerAuth {
             }
             Err(failure) => Err(self.fail(credentials, Method::Oidc, failure)),
         }
+    }
+
+    /// With a program CA, refuses every certificate that is not an ordinary one (MCP-E3, design
+    /// note §4 rule 1). A program opens a session only for the person `platformd` confirms, and
+    /// this build cannot ask it yet. Not counted toward the throttle: the certificate is
+    /// verified, so this is no guess, and one program's connections carry many people.
+    #[cfg(feature = "tls")]
+    fn refuse_programs(
+        &self,
+        credentials: &Credentials<'_>,
+        leaf: &[u8],
+    ) -> Result<(), AuthFailure> {
+        use super::program::CertificateClass;
+        let Some(programs) = &self.programs else {
+            return Ok(());
+        };
+        let reason = match credentials.peer_intermediates {
+            None => "the listener did not pass the client's certificate chain on",
+            Some(chain) => match programs.classify(leaf, chain) {
+                CertificateClass::Ordinary => return Ok(()),
+                CertificateClass::Program => "a program certificate opens no session by itself",
+                CertificateClass::Unclear => "the certificate is no longer valid or is damaged",
+            },
+        };
+        tracing::warn!(
+            target: "krishiv::auth",
+            peer = %credentials.peer.ip(),
+            surface = credentials.surface.as_str(),
+            reason,
+            "refused a client certificate"
+        );
+        Err(self.fail(credentials, Method::Mtls, AuthFailure::Invalid))
     }
 
     /// Whether the bearer token sent next to a certificate names `name` (no token agrees). An

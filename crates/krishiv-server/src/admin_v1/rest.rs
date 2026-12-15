@@ -17,7 +17,10 @@ use super::core::Core;
 use super::{
     AdminError, AdminResult, Call, ErrorKind, Privilege, REST_PREFIX, descriptor_pool, routes,
 };
-use crate::guard::{Access, Guard, GuardRequest, GuardSurface, Refusal, peer_leaf_of, peer_of};
+use crate::guard::{
+    Access, Guard, GuardRequest, GuardSurface, Refusal, peer_intermediates_of, peer_leaf_of,
+    peer_of,
+};
 
 /// A request body over this is refused (design §6.2; a group document is the largest request).
 pub(super) const MAX_BODY: usize = 1 << 20;
@@ -169,7 +172,8 @@ impl Rest {
             .with_token(token.as_deref())
             .with_malformed(malformed)
             .with_peer(peer_of(req.extensions()))
-            .with_peer_leaf(peer_leaf_of(req.extensions()));
+            .with_peer_leaf(peer_leaf_of(req.extensions()))
+            .with_peer_intermediates(peer_intermediates_of(req.extensions()));
         let caller = self
             .guard
             .authenticate(guard_request)
@@ -419,7 +423,8 @@ pub(super) async fn guard_version_alias(
         .with_token(token.as_deref())
         .with_malformed(malformed)
         .with_peer(peer_of(req.extensions()))
-        .with_peer_leaf(peer_leaf_of(req.extensions()));
+        .with_peer_leaf(peer_leaf_of(req.extensions()))
+        .with_peer_intermediates(peer_intermediates_of(req.extensions()));
     match guard.check(request).await {
         Ok(()) => next.run(req).await,
         Err(refusal) => error_response(&refusal_error(refusal), &request_id_of(&req)),

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use futures::executor::block_on;
 use krishiv_session::events::{EngineEvent, EventKindTag, EventSink, QueryEvent, QueryEventKind};
-use krishiv_session::{EngineRuntime, Session};
+use krishiv_session::{EngineRuntime, Principal, PrincipalKind, Session};
 
 #[derive(Default)]
 struct Collect(Mutex<Vec<QueryEvent>>);
@@ -90,6 +90,36 @@ fn a_finished_query_yields_submitted_started_finished() {
     // MODES-2: the planning time is in the usage record, as in the row.
     assert!(f.usage.planning_ns.is_some_and(|p| p > 0), "{f:?}");
     assert_eq!(events[0].query.compute_id, rt.compute_id());
+}
+
+/// MCP-E3 (TM10): the agent that drove a program's session is on every event and on the usage record,
+/// in the JSON a sink writes too.
+#[test]
+fn a_programs_query_names_its_agent_in_every_event() {
+    let (rt, sink) = runtime(&[]);
+    let s = Session::builder()
+        .runtime(Arc::clone(&rt))
+        .principal(
+            Principal::new("ana", PrincipalKind::User)
+                .with_delegator("mcp")
+                .with_actor("agent-1"),
+        )
+        .build()
+        .unwrap();
+    block_on(block_on(s.sql("SELECT 1")).unwrap().collect()).unwrap();
+    let events = sink.wait_for_end();
+    let kinds: Vec<_> = events.iter().map(|e| e.kind.tag().name()).collect();
+    assert_eq!(kinds, ["submitted", "started", "finished"]);
+    for e in &events {
+        assert_eq!(e.query.actor.as_deref(), Some("agent-1"), "{e:?}");
+        assert_eq!(e.to_json()["query"]["actor"], "agent-1");
+    }
+    let end = events.last().unwrap();
+    let QueryEventKind::Finished(f) = &end.kind else {
+        panic!("not finished");
+    };
+    assert_eq!(f.usage.actor.as_deref(), Some("agent-1"));
+    assert_eq!(end.to_json()["usage"]["actor"], "agent-1");
 }
 
 #[test]

@@ -64,6 +64,9 @@ pub struct GuardRequest<'a> {
     pub peer: Option<SocketAddr>,
     /// The client certificate rustls verified at the TLS handshake, if any.
     pub peer_leaf: Option<Arc<[u8]>>,
+    /// The certificates the client sent with that one (DER, in order), when the listener
+    /// records them.
+    pub peer_intermediates: Option<Arc<[Arc<[u8]>]>>,
     /// The surface.
     pub surface: GuardSurface,
     /// What the route needs.
@@ -79,6 +82,7 @@ impl<'a> GuardRequest<'a> {
             malformed: false,
             peer: None,
             peer_leaf: None,
+            peer_intermediates: None,
             surface,
             access,
         }
@@ -109,6 +113,13 @@ impl<'a> GuardRequest<'a> {
     #[must_use]
     pub fn with_peer_leaf(mut self, leaf: Option<Arc<[u8]>>) -> Self {
         self.peer_leaf = leaf;
+        self
+    }
+
+    /// The same request with the certificates the client sent with its leaf.
+    #[must_use]
+    pub fn with_peer_intermediates(mut self, intermediates: Option<Arc<[Arc<[u8]>]>>) -> Self {
+        self.peer_intermediates = intermediates;
         self
     }
 }
@@ -289,13 +300,20 @@ pub struct PeerAddr {
     /// The verified client leaf certificate (DER), if the connection is TLS and the client
     /// sent one.
     pub leaf: Option<Arc<[u8]>>,
+    /// The certificates the client sent with its leaf (DER, in order; empty when it sent only
+    /// the leaf). `None` without a leaf.
+    pub intermediates: Option<Arc<[Arc<[u8]>]>>,
 }
 
 impl PeerAddr {
     /// A peer at `addr` with no client certificate.
     #[must_use]
     pub fn new(addr: SocketAddr) -> Self {
-        Self { addr, leaf: None }
+        Self {
+            addr,
+            leaf: None,
+            intermediates: None,
+        }
     }
 }
 
@@ -311,6 +329,7 @@ impl Connected<IncomingStream<'_, crate::tls::TlsCappedListener>> for PeerAddr {
         Self {
             addr: *stream.remote_addr(),
             leaf: stream.io().peer_leaf(),
+            intermediates: stream.io().peer_intermediates(),
         }
     }
 }
@@ -335,6 +354,14 @@ pub fn peer_leaf_of(extensions: &axum::http::Extensions) -> Option<Arc<[u8]>> {
     extensions
         .get::<axum::extract::ConnectInfo<PeerAddr>>()
         .and_then(|c| c.0.leaf.clone())
+}
+
+/// The certificates sent with [`peer_leaf_of`]'s, if the connection carried one.
+#[must_use]
+pub fn peer_intermediates_of(extensions: &axum::http::Extensions) -> Option<Arc<[Arc<[u8]>]>> {
+    extensions
+        .get::<axum::extract::ConnectInfo<PeerAddr>>()
+        .and_then(|c| c.0.intermediates.clone())
 }
 
 #[cfg(test)]

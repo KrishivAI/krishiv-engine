@@ -538,11 +538,11 @@ async fn accept_loop(
                     _ => return None,
                 }
                 Some(match tls {
-                    None => (Conn::Plain(stream), None),
+                    None => (Conn::Plain(stream), None, None),
                     Some(acceptor) => match acceptor.accept(stream).await {
                         Ok(tls) => {
-                            let leaf = verified_leaf(&tls);
-                            (Conn::Tls(Box::new(tls)), leaf)
+                            let (leaf, intermediates) = verified_chain(&tls);
+                            (Conn::Tls(Box::new(tls)), leaf, intermediates)
                         }
                         Err(e) => {
                             tracing::debug!(
@@ -564,13 +564,14 @@ async fn accept_loop(
                 tokio::time::timeout(handshake, opened).await
             };
             // Silent, closed, failed or a failed handshake: drop it and its permit.
-            if let Ok(Some((inner, leaf))) = opened {
+            if let Ok(Some((inner, leaf, intermediates))) = opened {
                 let _ = sender
                     .send(Ok(CappedStream {
                         inner,
                         info: PeerInfo {
                             remote: Some(remote),
                             leaf,
+                            intermediates,
                         },
                         held: Some(Held {
                             _permit: permit,
@@ -586,14 +587,20 @@ async fn accept_loop(
     }
 }
 
+/// The certificates a client sent after its leaf (DER, in order).
+type Intermediates = Arc<[Arc<[u8]>]>;
+
 /// The verified client leaf certificate of a TLS connection (rustls checked
-/// its chain against the client CA at the handshake), if the client sent one.
-fn verified_leaf(tls: &TlsStream<TcpStream>) -> Option<Arc<[u8]>> {
-    tls.get_ref()
-        .1
-        .peer_certificates()
-        .and_then(<[_]>::first)
-        .map(|c| Arc::from(c.as_ref()))
+/// its chain against the client CAs at the handshake) and the certificates
+/// sent with it, if the client sent one.
+fn verified_chain(tls: &TlsStream<TcpStream>) -> (Option<Arc<[u8]>>, Option<Intermediates>) {
+    match tls.get_ref().1.peer_certificates() {
+        Some([leaf, rest @ ..]) => (
+            Some(Arc::from(leaf.as_ref())),
+            Some(rest.iter().map(|c| Arc::from(c.as_ref())).collect()),
+        ),
+        _ => (None, None),
+    }
 }
 
 /// What a connection tells the authenticator: the peer's address (the
@@ -604,6 +611,9 @@ pub struct PeerInfo {
     pub remote: Option<SocketAddr>,
     /// The verified client leaf certificate (DER), if the client sent one.
     pub leaf: Option<Arc<[u8]>>,
+    /// The certificates the client sent with its leaf (DER, in order; empty
+    /// when it sent only the leaf). `None` without a leaf.
+    pub intermediates: Option<Arc<[Arc<[u8]>]>>,
 }
 
 /// A plain or TLS connection.

@@ -57,10 +57,12 @@ pub struct Principal {
     /// for it is never reused for the definer itself.
     pub definer_for: Option<String>,
     /// The agent principal or OAuth client that drove this session through a program (MCP-E3,
-    /// TM10): `platformd` names it when it confirms a certificate session open, and the audit,
-    /// query events and `system.sessions` / `system.queries` show it. `None` for any other
-    /// session. Like [`Self::delegated_by`] it never enters [`Self::id`]: what a query may read is
-    /// the end user's, whichever agent asked for it.
+    /// TM10): `platformd` names it when it confirms a certificate session open. The audit records
+    /// of a refused statement and of a refused session or operation id, the query events and
+    /// `system.sessions` / `system.queries` show it. `None` for any other session. Like
+    /// [`Self::delegated_by`] it never enters [`Self::id`] (what a query may read is the end user's,
+    /// whichever agent asked for it), and [`Self::definer`] has none: the records take it from the
+    /// session's own principal.
     pub actor: Option<String>,
 }
 

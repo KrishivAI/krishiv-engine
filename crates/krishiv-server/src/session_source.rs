@@ -13,7 +13,7 @@ use arrow_array::cast::AsArray;
 use arrow_array::{Array, RecordBatch};
 use arrow_schema::{DataType, TimeUnit};
 use krishiv_common::error::KrishivError;
-use krishiv_common::principal::{Principal, PrincipalKind};
+use krishiv_common::principal::{Principal, PrincipalKey, PrincipalKind};
 use krishiv_session::{CancelReason, EngineRuntime, QueryId, Session};
 use serde_json::{Number, Value};
 
@@ -948,15 +948,13 @@ impl SessionSource {
 
     fn owner_key(&self, caller: &Caller) -> Option<String> {
         let who = authenticated(caller)?;
-        // What a Connect session is bound to (`SessionOwner`): the method, the principal's kind, tenant and name, so
-        // a static token and an OIDC subject of the same name share neither a session nor a run.
+        // What a Connect session is bound to (`SessionOwner`): the method and the principal's key, so a static
+        // token and an OIDC subject of the same name, or two agents acting for one user, share neither a session
+        // nor a run.
         Some(format!(
-            "{:?}/{:?}/{:?}/{}/{:?}",
+            "{:?}/{}",
             who.method,
-            who.principal.kind,
-            who.principal.tenant,
-            who.principal.name,
-            who.principal.delegated_by
+            PrincipalKey::of(&who.principal)
         ))
     }
 }

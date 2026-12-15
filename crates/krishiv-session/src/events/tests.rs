@@ -269,9 +269,12 @@ fn json_has_the_v1_shape_for_every_kind() {
         assert_eq!(doc["schema"], SCHEMA_NAME);
         assert_eq!(doc["minor"], 2);
         assert!(
-            doc["query"]["actor"].is_null(),
+            doc["query"].get("actor").is_some_and(Value::is_null),
             "minor 2 always writes `actor`"
         );
+        if let Some(usage) = doc.get("usage") {
+            assert!(usage.get("actor").is_some_and(Value::is_null), "{usage}");
+        }
         assert_eq!(doc["query"]["query_id"], "q");
         assert_eq!(doc["query"]["tags"]["k"], "v");
         assert!(doc["kind"].is_string() && doc["seq"].is_u64());

@@ -159,6 +159,35 @@ fn each_denial_leaves_one_audit_record() {
     );
 }
 
+/// MCP-E3 (TM10): the denial of a query an agent drove names the agent.
+#[test]
+fn a_denial_names_the_agent_that_drove_the_session() {
+    let _ = tracing::subscriber::set_global_default(Capture);
+    let s = Session::builder()
+        .principal(
+            Principal::new("mia", PrincipalKind::User)
+                .with_delegator("mcp")
+                .with_actor("agent-1"),
+        )
+        .access_policy(Arc::new(DenyAll))
+        .build()
+        .unwrap();
+    block_on(s.sql("DROP TABLE t")).unwrap_err();
+    let records: Vec<String> = RECORDS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.contains("principal=mia "))
+        .cloned()
+        .collect();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert!(
+        records[0].contains("delegated_by=mcp ") && records[0].contains("actor=agent-1 "),
+        "{}",
+        records[0]
+    );
+}
+
 /// `Browse` only: a viewer.
 struct BrowseOnly;
 

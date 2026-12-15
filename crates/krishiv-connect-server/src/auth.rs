@@ -25,6 +25,7 @@
 //!   principal (groups included) of the caller that created it. An impersonated principal's
 //!   owner also holds its delegator and its groups (P3-T061 note A4, §4.2 rule 5): the end user
 //!   through one front end is its own owner, and a changed act-as identity finds no session.
+//!   The agent driving a program's session (MCP-E3) is part of the owner too.
 //! - Act-as metadata (`x-krishiv-act-as-*`) is decided in the layer too, per RPC, by the
 //!   server's `ServerAuth` ([`ConnectAuth::with_impersonation`]; `act_as` module).
 //! - [`check_rpc`] and [`check_command`] give every RPC and every `Command` arm its ADR 0046
@@ -63,6 +64,7 @@ pub use act_as::{ACT_AS_GROUPS, ACT_AS_TENANT, ACT_AS_TOKEN, ACT_AS_USER};
 pub use layer::{AuthLayer, AuthService, surface_of_path};
 
 use crate::manager::SessionFactory;
+use crate::server::PeerInfo;
 use crate::status::status_of;
 
 /// The `system` securable a principal needs `Usage` on to send code the server runs (ADR
@@ -150,8 +152,29 @@ impl ConnectAuth {
         Authenticated::new(self.local.clone(), None, Method::None)
     }
 
-    /// Authenticates one request from its `headers`, `peer` address and, over TLS, the client
-    /// certificate rustls verified (`peer_leaf`) ([`AuthLayer`] calls
+    /// [`Self::authenticate_peer`] for a caller that knows only the client's leaf certificate,
+    /// not the ones sent with it: a server with a program CA (`krishiv.auth.program.clientCa`)
+    /// refuses every certificate that comes this way.
+    ///
+    /// # Errors
+    /// As [`Self::authenticate_peer`].
+    pub async fn authenticate(
+        &self,
+        headers: &HeaderMap,
+        peer: Option<SocketAddr>,
+        peer_leaf: Option<&[u8]>,
+        surface: Surface,
+    ) -> Result<Authenticated, Status> {
+        let info = PeerInfo {
+            remote: peer,
+            leaf: peer_leaf.map(Arc::from),
+            intermediates: None,
+        };
+        self.authenticate_peer(headers, &info, surface).await
+    }
+
+    /// Authenticates one request from its `headers` and what its connection told (`peer`: the
+    /// address and, over TLS, the client certificate rustls verified) ([`AuthLayer`] calls
     /// it before the body is read). `surface` is the service the request is for
     /// ([`AuthLayer`] reads it from the path: `Connect` or `FlightSql`, P3-T101 §2 H2): the
     /// credentials, the failure, no-role and impersonation records and the denial counter carry it.
@@ -161,18 +184,15 @@ impl ConnectAuth {
     /// request without a peer address); `UNAVAILABLE` for a throttled peer or a credential that
     /// cannot be checked now; `PERMISSION_DENIED` (`KRISHIV_INSUFFICIENT_PERMISSIONS`) for a
     /// caller with no role.
-    pub async fn authenticate(
+    pub async fn authenticate_peer(
         &self,
         headers: &HeaderMap,
-        peer: Option<SocketAddr>,
-        peer_leaf: Option<&[u8]>,
+        peer: &PeerInfo,
         surface: Surface,
     ) -> Result<Authenticated, Status> {
         // The caller first, so a request with no credentials is unauthenticated whatever its
         // headers say, and counted as such.
-        let caller = self
-            .authenticate_caller(headers, peer, peer_leaf, surface)
-            .await?;
+        let caller = self.authenticate_caller(headers, peer, surface).await?;
         let read_only = match read_only::asks(headers) {
             read_only::Asked::Absent => false,
             read_only::Asked::ReadOnly => true,
@@ -190,14 +210,14 @@ impl ConnectAuth {
         Ok(caller.with_read_only(read_only))
     }
 
-    /// [`Self::authenticate`] before the read-only header is applied.
+    /// [`Self::authenticate_peer`] before the read-only header is applied.
     async fn authenticate_caller(
         &self,
         headers: &HeaderMap,
-        peer: Option<SocketAddr>,
-        peer_leaf: Option<&[u8]>,
+        info: &PeerInfo,
         surface: Surface,
     ) -> Result<Authenticated, Status> {
+        let peer = info.remote;
         let Some(authenticator) = &self.authenticator else {
             if act_as::asks(headers) {
                 return Err(self.no_impersonation(&self.local(), peer, surface));
@@ -228,7 +248,8 @@ impl ConnectAuth {
             _ => BasicHeader::NotBasic,
         };
         let mut credentials = Credentials::new(peer, surface);
-        credentials.peer_leaf = peer_leaf;
+        credentials.peer_leaf = info.leaf.as_deref();
+        credentials.peer_intermediates = info.intermediates.as_deref();
         match (header, &basic) {
             (Ok(None), _) => {}
             (Err(()), _) | (Ok(Some(_)), BasicHeader::Malformed) => credentials.malformed = true,
@@ -435,6 +456,10 @@ pub struct SessionOwner {
     /// The service acting for the principal (P3-T061 note A4): a front end acting for alice
     /// and alice herself, or two front ends acting for her, never share a session.
     delegated_by: Option<String>,
+    /// The agent driving the principal's sessions through a program (`Principal::actor`, MCP-E3):
+    /// two agents acting for one user through one program never share a session, so each one's
+    /// queries are recorded under its own name and neither reads the other's session state.
+    actor: Option<String>,
     /// An impersonated principal's groups, sorted and without repeats (the act-as identity
     /// pinned per session, P3-T061 §4.2 rule 5); empty for a principal that authenticated
     /// itself, whose groups may change between two tokens.
@@ -454,6 +479,7 @@ impl SessionOwner {
             tenant: caller.principal.tenant.clone(),
             name: caller.principal.name.clone(),
             delegated_by: caller.principal.delegated_by.clone(),
+            actor: caller.principal.actor.clone(),
             act_as_groups: if caller.principal.delegated_by.is_some() {
                 let mut groups = caller.principal.groups.clone();
                 groups.sort_unstable();
@@ -470,10 +496,12 @@ impl SessionOwner {
     /// act-as groups, which are the front end's own claim (review m1), so one front end acting
     /// for one user has one cap whatever groups it sends. Flight SQL's per-principal handle caps
     /// count under it too (P3-T101 §2 H6, §4.1). The read-only flag is dropped too: a caller's
-    /// read-only and writable sessions count under one cap.
+    /// read-only and writable sessions count under one cap. So is the actor: the cap is per user
+    /// and program, so a user's agents share it and more agents give no more sessions.
     #[must_use]
     pub fn cap_key(&self) -> Self {
         Self {
+            actor: None,
             act_as_groups: Vec::new(),
             read_only: false,
             ..self.clone()

@@ -579,7 +579,7 @@ mod tls {
     use super::{CLIENT, fixture, mtls};
 
     /// The server's certificate and key copied to `dir` (key mode 0600), as settings.
-    fn server_files(dir: &Path, which: &str) -> (PathBuf, PathBuf) {
+    pub(super) fn server_files(dir: &Path, which: &str) -> (PathBuf, PathBuf) {
         let cert = dir.join("server.pem");
         let key = dir.join("server.key");
         std::fs::copy(fixture(&format!("{which}.pem")), &cert).unwrap();
@@ -592,7 +592,7 @@ mod tls {
         (cert, key)
     }
 
-    fn tls_config(cert: &Path, key: &Path) -> TlsConfig {
+    pub(super) fn tls_config(cert: &Path, key: &Path) -> TlsConfig {
         TlsConfig {
             cert_file: Some(cert.to_owned()),
             key_file: Some(key.to_owned()),
@@ -787,5 +787,172 @@ mod tls {
             .with_root_certificates(roots)
             .with_no_client_auth();
         assert!(handshake(&server, Arc::new(old)).is_err());
+    }
+}
+
+/// The program CA (MCP-E3): which certificates are programs, and what startup refuses.
+#[cfg(feature = "tls")]
+mod program {
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use krishiv_common::error::KrishivError;
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject as _;
+
+    use super::super::{
+        AuthConfig, AuthFailure, Authenticated, Credentials, Method, MtlsConfig, Role, ServerAuth,
+        ServerTls, Surface, TlsConfig,
+    };
+    use super::{CLIENT, config, fixture, invalid_config, peer};
+
+    fn settings(client_ca: &str, program_ca: &str) -> Result<AuthConfig, KrishivError> {
+        config(&[
+            ("krishiv.auth.clientCertificates", "required"),
+            (
+                "krishiv.auth.clientCa",
+                &format!("file:{}", fixture(client_ca)),
+            ),
+            (
+                "krishiv.auth.program.clientCa",
+                &format!("file:{}", fixture(program_ca)),
+            ),
+            ("krishiv.auth.mtls.principalFrom", "cn"),
+            ("krishiv.auth.roles.operator", "etl-job"),
+        ])
+    }
+
+    fn server() -> ServerAuth {
+        ServerAuth::new(&settings("ca.pem", "program-ca.pem").unwrap()).unwrap()
+    }
+
+    fn der(name: &str) -> Arc<[u8]> {
+        Arc::from(
+            CertificateDer::from_pem_file(fixture(name))
+                .unwrap()
+                .as_ref(),
+        )
+    }
+
+    fn present(
+        auth: &ServerAuth,
+        leaf: &[u8],
+        intermediates: Option<&[Arc<[u8]>]>,
+    ) -> Result<Authenticated, AuthFailure> {
+        let mut c = Credentials::new(peer(), Surface::Connect);
+        c.peer_leaf = Some(leaf);
+        c.peer_intermediates = intermediates;
+        auth.authenticate_at(&c, Instant::now())
+    }
+
+    #[test]
+    fn an_ordinary_certificate_keeps_its_principal() {
+        let a = present(&server(), CLIENT, Some(&[])).unwrap();
+        assert_eq!(
+            (a.principal.name.as_str(), a.role, a.method),
+            ("etl-job", Some(Role::Operator), Method::Mtls)
+        );
+    }
+
+    /// The program's leaf has the operator's names: only its chain tells it apart.
+    #[test]
+    fn a_program_is_never_the_principal_its_certificate_names() {
+        let auth = server();
+        let (leaf, int) = (der("program.pem"), der("program-int.pem"));
+        let names = settings("ca.pem", "program-ca.pem").unwrap().mtls;
+        assert_eq!(names.principal_of(&leaf).unwrap().0, "etl-job");
+        for _ in 0..50 {
+            assert_eq!(
+                present(&auth, &leaf, Some(&[Arc::clone(&int)])).unwrap_err(),
+                AuthFailure::Invalid
+            );
+        }
+        let refused = auth
+            .failure_counts()
+            .into_iter()
+            .find(|f| f.surface == Surface::Connect && f.method == Method::Mtls)
+            .unwrap();
+        assert_eq!(refused.count, 50);
+        // More refusals than the throttle allows failures (20): the address is not blocked, so
+        // other callers behind the same proxy still get in.
+        present(&auth, CLIENT, Some(&[])).unwrap();
+    }
+
+    /// Anything that cannot be told apart is refused: no chain passed on, and a program's
+    /// certificate that expired while its connection stayed open.
+    #[test]
+    fn an_unclear_certificate_is_refused() {
+        let auth = server();
+        assert_eq!(
+            present(&auth, CLIENT, None).unwrap_err(),
+            AuthFailure::Invalid
+        );
+        assert_eq!(
+            present(&auth, &der("program.pem"), None).unwrap_err(),
+            AuthFailure::Invalid
+        );
+        let int = der("program-int.pem");
+        assert_eq!(
+            present(&auth, &der("program-expired.pem"), Some(&[int])).unwrap_err(),
+            AuthFailure::Invalid
+        );
+        assert_eq!(
+            present(&auth, &CLIENT[..40], Some(&[])).unwrap_err(),
+            AuthFailure::Invalid
+        );
+    }
+
+    /// Without a program CA nothing changes: a listener that passes only the leaf still works.
+    #[test]
+    fn no_program_ca_needs_no_chain() {
+        let auth = ServerAuth::new(&super::mtls("required", "cn")).unwrap();
+        assert!(present(&auth, CLIENT, None).is_ok());
+    }
+
+    /// One CA in both files, also reissued, renamed or with another key: refused by both
+    /// builders, so neither the listener nor the authenticator starts without the check.
+    #[test]
+    fn a_ca_in_both_files_is_refused_at_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cert, key) = super::tls::server_files(dir.path(), "server");
+        let tls: TlsConfig = super::tls::tls_config(&cert, &key);
+        for client_ca in [
+            "program-ca.pem",
+            "program-ca-reissued.pem",
+            "program-ca-renamed.pem",
+            "program-ca-same-name.pem",
+        ] {
+            let c = settings(client_ca, "program-ca.pem").unwrap();
+            for e in [
+                ServerAuth::new(&c).unwrap_err(),
+                ServerTls::new(&tls, &c.mtls).unwrap_err(),
+            ] {
+                assert!(
+                    invalid_config(&e) && e.to_string().contains("shares a CA"),
+                    "{client_ca}: {e}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_program_ca_is_checked_at_startup() {
+        let ca = format!("file:{}", fixture("program-ca.pem"));
+        let e = config(&[("krishiv.auth.program.clientCa", &ca)]).unwrap_err();
+        assert!(
+            invalid_config(&e) && e.to_string().contains("is off"),
+            "{e}"
+        );
+        let e = config(&[("krishiv.auth.program.clientCa", "/no/file/prefix")]).unwrap_err();
+        assert!(invalid_config(&e), "{e}");
+        // A missing file, and one with no certificate.
+        for file in ["no-such-file.pem", "README.md"] {
+            let e = ServerAuth::new(&settings("ca.pem", file).unwrap()).unwrap_err();
+            assert!(
+                invalid_config(&e) && e.to_string().contains("program.clientCa"),
+                "{e}"
+            );
+        }
+        assert_eq!(MtlsConfig::default().program_ca, None);
     }
 }

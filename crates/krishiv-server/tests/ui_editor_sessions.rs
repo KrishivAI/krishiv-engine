@@ -106,6 +106,29 @@ async fn a_static_token_and_an_oidc_subject_of_one_name_do_not_share_runs() {
 }
 
 #[tokio::test]
+async fn two_agents_of_one_user_do_not_share_runs() {
+    let s = source(None);
+    let agent = |actor: &str| {
+        let mut c = caller("ann", Role::Operator, Method::Mtls);
+        let principal = Principal::new("ann", PrincipalKind::User)
+            .with_delegator("mcp")
+            .with_actor(actor);
+        c.identity = Some(Arc::new(Authenticated::new(
+            principal,
+            Some(Role::Operator),
+            Method::Mtls,
+        )));
+        c
+    };
+    let (one, two) = (agent("agent-1"), agent("agent-2"));
+    let id = s.sql_start(SLOW, Some(&one)).await.unwrap();
+    assert!(s.sql_status(&id, Some(&one)).await.unwrap().is_some());
+    assert!(s.sql_status(&id, Some(&two)).await.unwrap().is_none());
+    assert!(!s.sql_cancel(&id, Some(&two)).await.unwrap());
+    assert!(s.sql_cancel(&id, Some(&one)).await.unwrap());
+}
+
+#[tokio::test]
 async fn too_many_running_statements_are_refused_with_busy() {
     let s = source(None);
     let ann = caller("ann", Role::Operator, Method::Token);

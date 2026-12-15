@@ -117,6 +117,19 @@ fn foreign_ids_are_answered_as_unknown_and_recorded() {
         assert!(!r.contains("alice"), "the owner is never named: {r}");
     }
 
+    // Another agent of alice's is refused as anyone else, and the record names it (MCP-E3).
+    let mut agent = user("alice");
+    agent.principal.delegated_by = Some("mcp".to_owned());
+    agent.principal.actor = Some("agent-1".to_owned());
+    m.get(&agent, ID, None).unwrap_err();
+    let records = take();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert!(
+        records[0].contains("delegated_by=mcp ") && records[0].contains("actor=agent-1 "),
+        "{}",
+        records[0]
+    );
+
     // Alice's own operation, from her own session: nothing.
     m.audit_foreign_operation(&alice, OP);
     assert!(take().is_empty());

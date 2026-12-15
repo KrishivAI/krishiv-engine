@@ -22,7 +22,8 @@ use krishiv_exec::{MetricsSnapshot, prometheus};
 #[cfg(test)]
 use crate::guard::same_secret;
 use crate::guard::{
-    Access, Guard, GuardRequest, GuardSurface, Refusal, TokenGuard, peer_leaf_of, peer_of,
+    Access, Guard, GuardRequest, GuardSurface, Refusal, TokenGuard, peer_intermediates_of,
+    peer_leaf_of, peer_of,
 };
 
 /// Provides the snapshot a scrape renders: called once per `GET
@@ -158,7 +159,8 @@ pub fn metrics_route_guarded(
                         .with_token(token)
                         .with_malformed(malformed)
                         .with_peer(peer_of(request.extensions()))
-                        .with_peer_leaf(peer_leaf_of(request.extensions()));
+                        .with_peer_leaf(peer_leaf_of(request.extensions()))
+                        .with_peer_intermediates(peer_intermediates_of(request.extensions()));
                     if let Err(refusal) = guard.check(check).await {
                         return refused(refusal);
                     }

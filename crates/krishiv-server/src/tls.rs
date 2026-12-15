@@ -95,15 +95,17 @@ async fn accept_loop(
         tokio::spawn(async move {
             match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
                 Ok(Ok(tls)) => {
-                    let leaf = tls
-                        .get_ref()
-                        .1
-                        .peer_certificates()
-                        .and_then(<[_]>::first)
-                        .map(|c| Arc::from(c.as_ref()));
+                    let (leaf, intermediates) = match tls.get_ref().1.peer_certificates() {
+                        Some([leaf, rest @ ..]) => (
+                            Some(Arc::from(leaf.as_ref())),
+                            Some(rest.iter().map(|c| Arc::from(c.as_ref())).collect()),
+                        ),
+                        _ => (None, None),
+                    };
                     let stream = TlsCappedStream {
                         inner: Box::new(tls),
                         leaf,
+                        intermediates,
                         _permit: permit,
                     };
                     let _ = sender.send((stream, addr)).await;
@@ -167,6 +169,7 @@ impl axum::serve::Listener for TlsCappedListener {
 pub struct TlsCappedStream {
     inner: Box<TlsStream<TcpStream>>,
     leaf: Option<Arc<[u8]>>,
+    intermediates: Option<Arc<[Arc<[u8]>]>>,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -175,6 +178,12 @@ impl TlsCappedStream {
     #[must_use]
     pub fn peer_leaf(&self) -> Option<Arc<[u8]>> {
         self.leaf.clone()
+    }
+
+    /// The certificates the client sent with its leaf (DER, in order), if it sent a leaf.
+    #[must_use]
+    pub fn peer_intermediates(&self) -> Option<Arc<[Arc<[u8]>]>> {
+        self.intermediates.clone()
     }
 }
 

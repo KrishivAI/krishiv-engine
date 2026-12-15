@@ -28,7 +28,9 @@ use super::{
     ValidateResourceGroupConfigResponse,
 };
 use super::{GRPC_PREFIX, Privilege, routes};
-use crate::guard::{Access, Caller, Guard, GuardRequest, GuardSurface, peer_leaf_of, peer_of};
+use crate::guard::{
+    Access, Caller, Guard, GuardRequest, GuardSurface, peer_intermediates_of, peer_leaf_of, peer_of,
+};
 
 struct Service {
     core: Arc<Core>,
@@ -277,7 +279,8 @@ async fn authorize(State(guard): State<Arc<dyn Guard>>, req: Request, next: Next
         .with_token(token.as_deref())
         .with_malformed(malformed)
         .with_peer(peer_of(req.extensions()))
-        .with_peer_leaf(peer_leaf_of(req.extensions()));
+        .with_peer_leaf(peer_leaf_of(req.extensions()))
+        .with_peer_intermediates(peer_intermediates_of(req.extensions()));
     match guard.authenticate(request).await {
         Ok(caller) => {
             let mut req = req;

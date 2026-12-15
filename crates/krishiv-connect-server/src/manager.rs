@@ -9,9 +9,9 @@
 //! authenticated caller instead (ADR 0046 §5, threat model T-A8): the
 //! client's `user_id` is recorded, unverified, and never decides anything.
 //! The key is the caller's [`SessionOwner`] (method, principal kind, tenant,
-//! name and delegator; groups only for an impersonated principal, whose
+//! name, delegator and actor; groups only for an impersonated principal, whose
 //! act-as identity they pin, P3-T061). `maxSessionsPerPrincipal` counts
-//! without those groups (`SessionOwner::cap_key`). A session id another owner holds is refused as
+//! without those groups and the actor (`SessionOwner::cap_key`). A session id another owner holds is refused as
 //! unknown (`INVALID_HANDLE.SESSION_NOT_FOUND`), the answer a lookup of an
 //! unknown id gets, and writes a `krishiv::audit` denial record (ADR 0046
 //! §3b: no existence oracle, but the denial is recorded); so does a release
@@ -1306,6 +1306,7 @@ fn write_foreign_record(caller: &Authenticated, handle: &'static str, surface: S
         method = caller.method.as_str(),
         role = caller.role.map_or("none", Role::as_str),
         delegated_by = caller.principal.delegated_by.as_deref(),
+        actor = caller.principal.actor.as_deref(),
         surface = surface.as_str(),
         handle,
         "refused an id another principal holds, answered as unknown"

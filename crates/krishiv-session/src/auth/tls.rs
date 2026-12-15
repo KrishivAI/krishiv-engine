@@ -5,7 +5,8 @@
 //! - `krishiv.server.tls.certFile` / `keyFile`: PEM files; the key file must not be readable by
 //!   group or others. `krishiv.server.tls.minVersion`: `1.2` (default) or `1.3`.
 //! - Client certificates ([`MtlsConfig`]): rustls checks the chain against the client CA and
-//!   the validity dates at the handshake; with `optional` a client may present none.
+//!   the validity dates at the handshake; with `optional` a client may present none. A program's
+//!   certificate may chain to the program CA instead (`program.rs`).
 //! - [`ServerTls::reload`] re-reads the certificate and key (the binary calls it on `SIGHUP`):
 //!   new handshakes get the new material, connections already up keep theirs, and material that
 //!   fails to load leaves the old one serving.
@@ -14,19 +15,20 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use krishiv_common::error::KrishivError;
+use rustls::ServerConfig;
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert, WebPkiClientVerifier};
 use rustls::sign::CertifiedKey;
-use rustls::{RootCertStore, ServerConfig};
 
-use super::mtls::{ClientCertificates, MtlsConfig};
+use super::mtls::{CLIENT_CA_KEY, ClientCertificates, MtlsConfig};
+use super::program::client_roots;
 use super::secret_ref::{invalid, read_private_file, read_public_file};
 use super::tls_config::{CERT_KEY, KEY_KEY, MIN_VERSION_KEY, TlsConfig};
 
 /// The longest certificate chain or CA file read.
-const MAX_CERT_FILE_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_CERT_FILE_BYTES: usize = 1024 * 1024;
 
 /// The longest private key file read (a PEM RSA-8192 key is about 6.3 KiB).
 const MAX_KEY_FILE_BYTES: usize = 64 * 1024;
@@ -64,8 +66,8 @@ impl ServerTls {
     ///
     /// # Errors
     /// `KRISHIV_INVALID_CONFIG_VALUE` when a file cannot be read or parsed, the key file is
-    /// readable by group or others, the key does not match the certificate, or the client CA
-    /// holds no usable certificate.
+    /// readable by group or others, the key does not match the certificate, or the client CA or
+    /// the program CA holds no usable certificate, or they share a CA.
     pub fn new(tls: &TlsConfig, mtls: &MtlsConfig) -> Result<Option<Self>, KrishivError> {
         let (Some(cert_file), Some(key_file)) = (&tls.cert_file, &tls.key_file) else {
             return Ok(None);
@@ -82,20 +84,26 @@ impl ServerTls {
         let builder = ServerConfig::builder_with_provider(Arc::clone(&provider))
             .with_protocol_versions(versions)
             .map_err(|e| invalid(MIN_VERSION_KEY, "", &e.to_string()))?;
-        let builder = match (mtls.client_certificates, &mtls.client_ca) {
+        let roots = if mtls.is_on() {
+            client_roots(mtls)?
+        } else {
+            None
+        };
+        let builder = match (mtls.client_certificates, roots) {
             (ClientCertificates::Off, _) => builder.with_no_client_auth(),
             (_, None) => {
                 // `MtlsConfig::validate` refuses this; never serve without the verifier asked for.
                 return Err(invalid(
-                    "krishiv.auth.clientCa",
+                    CLIENT_CA_KEY,
                     "",
                     "required when krishiv.auth.clientCertificates is optional or required",
                 ));
             }
-            (mode, Some(ca)) => {
-                let roots = Arc::new(client_roots(ca)?);
-                let verifier =
-                    WebPkiClientVerifier::builder_with_provider(roots, Arc::clone(&provider));
+            (mode, Some(roots)) => {
+                let verifier = WebPkiClientVerifier::builder_with_provider(
+                    Arc::new(roots),
+                    Arc::clone(&provider),
+                );
                 let verifier = if mode == ClientCertificates::Optional {
                     verifier.allow_unauthenticated()
                 } else {
@@ -103,7 +111,7 @@ impl ServerTls {
                 };
                 let verifier = verifier
                     .build()
-                    .map_err(|e| invalid("krishiv.auth.clientCa", &shown(ca), &e.to_string()))?;
+                    .map_err(|e| invalid(CLIENT_CA_KEY, "", &e.to_string()))?;
                 builder.with_client_cert_verifier(verifier)
             }
         };
@@ -171,25 +179,4 @@ fn load_key(
             &format!("does not match the certificate or is not supported: {e}"),
         )
     })
-}
-
-/// The client CA certificates.
-fn client_roots(ca: &Path) -> Result<RootCertStore, KrishivError> {
-    let key = "krishiv.auth.clientCa";
-    let pem = read_public_file(key, ca, MAX_CERT_FILE_BYTES)?;
-    let mut roots = RootCertStore::empty();
-    for cert in CertificateDer::pem_slice_iter(&pem) {
-        let cert = cert.map_err(|_| invalid(key, &shown(ca), "not a PEM certificate file"))?;
-        roots.add(cert).map_err(|e| {
-            invalid(
-                key,
-                &shown(ca),
-                &format!("not a usable CA certificate: {e}"),
-            )
-        })?;
-    }
-    if roots.is_empty() {
-        return Err(invalid(key, &shown(ca), "holds no certificate"));
-    }
-    Ok(roots)
 }

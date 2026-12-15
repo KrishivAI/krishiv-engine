@@ -27,7 +27,8 @@ use axum::routing::{get, post};
 use serde_json::{Map, Value, json};
 
 use crate::guard::{
-    Access, Caller, Guard, GuardRequest, GuardSurface, Refusal, TokenGuard, peer_leaf_of, peer_of,
+    Access, Caller, Guard, GuardRequest, GuardSurface, Refusal, TokenGuard, peer_intermediates_of,
+    peer_leaf_of, peer_of,
 };
 
 /// One system-table row as JSON (column name to value).
@@ -593,7 +594,8 @@ async fn require_token(
         .with_token(token.as_deref())
         .with_malformed(malformed)
         .with_peer(peer_of(req.extensions()))
-        .with_peer_leaf(peer_leaf_of(req.extensions()));
+        .with_peer_leaf(peer_leaf_of(req.extensions()))
+        .with_peer_intermediates(peer_intermediates_of(req.extensions()));
     match s.guard.authenticate(request).await {
         Ok(caller) => {
             let mut req = req;

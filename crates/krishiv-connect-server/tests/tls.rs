@@ -39,6 +39,18 @@ fn fixture(name: &str) -> PathBuf {
         .join(format!("../krishiv-session/tests/fixtures/tls/{name}"))
 }
 
+/// The fixture `name` as a client sends it: a program's leaf comes with its intermediate.
+fn chain(name: &str) -> Vec<CertificateDer<'static>> {
+    let mut files = vec![format!("{name}.pem")];
+    if name.starts_with("program") {
+        files.push("program-int.pem".to_owned());
+    }
+    files
+        .iter()
+        .map(|f| CertificateDer::from_pem_file(fixture(f)).expect("cert"))
+        .collect()
+}
+
 /// `src` copied into `dir` with mode 0600 (git keeps no modes).
 fn private_copy(dir: &Path, src: &Path, name: &str) -> String {
     let path = dir.join(name);
@@ -57,12 +69,14 @@ async fn start() -> (SocketAddr, oneshot::Sender<()>, tempfile::TempDir) {
     let key = private_copy(dir.path(), &fixture("server.key"), "server.key");
     let cert = fixture("server.pem");
     let ca = format!("file:{}", fixture("ca.pem").display());
+    let program_ca = format!("file:{}", fixture("program-ca.pem").display());
     let settings = [
         ("krishiv.auth.tokens.v.secret", secret.as_str()),
         ("krishiv.auth.tokens.v.principal", "carol"),
         ("krishiv.auth.tokens.v.role", "viewer"),
         ("krishiv.auth.clientCertificates", "optional"),
         ("krishiv.auth.clientCa", ca.as_str()),
+        ("krishiv.auth.program.clientCa", program_ca.as_str()),
         ("krishiv.auth.mtls.principalFrom", "cn"),
         ("krishiv.auth.roles.operator", "etl-job"),
         ("krishiv.server.tls.certFile", cert.to_str().expect("utf-8")),
@@ -108,7 +122,7 @@ async fn tls_channel(addr: SocketAddr, identity: Option<&str>) -> Channel {
         None => builder.with_no_client_auth(),
         Some(name) => builder
             .with_client_auth_cert(
-                vec![CertificateDer::from_pem_file(fixture(&format!("{name}.pem"))).expect("cert")],
+                chain(name),
                 PrivateKeyDer::from_pem_file(fixture(&format!("{name}.key"))).expect("key"),
             )
             .expect("client auth"),
@@ -168,6 +182,18 @@ async fn a_token_and_a_certificate_authenticate_over_tls() {
     // The certificate alone: `etl-job` holds the operator role.
     let with_cert = tls_channel(addr, Some("client")).await;
     release(&with_cert, None).await.expect("certificate");
+}
+
+/// The program's certificate carries the operator's name (`etl-job`): the handshake accepts it, and
+/// the RPC is refused, with or without a good token.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_program_certificate_opens_nothing_by_itself() {
+    let (addr, _stop, _dir) = start().await;
+    let program = tls_channel(addr, Some("program")).await;
+    for token in [None, Some(VIEWER)] {
+        let s = release(&program, token).await.expect_err("a program");
+        assert_eq!(s.code(), Code::Unauthenticated, "{}", token.is_some());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

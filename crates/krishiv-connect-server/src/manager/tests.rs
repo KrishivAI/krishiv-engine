@@ -438,6 +438,39 @@ async fn a_clone_counts_against_an_impersonated_principals_cap() {
     assert_eq!(class(&e), "KRISHIV_SESSION_LIMIT");
 }
 
+/// MCP-E3 (TM10): a second agent of the same user, program and groups that sends the first one's
+/// session id finds no session; the user's agents share the program's session cap.
+#[test]
+fn two_agents_of_one_user_never_share_a_session_but_share_the_cap() {
+    let m = manager(SessionLimits {
+        max_sessions_per_principal: 2,
+        ..SessionLimits::default()
+    });
+    let agent = |actor: Option<&str>| {
+        let mut caller = with_groups(alice(), &["bi"]);
+        caller.principal.delegated_by = Some("mcp".to_owned());
+        caller.principal.actor = actor.map(str::to_owned);
+        caller
+    };
+    let (one, two) = (agent(Some("agent-1")), agent(Some("agent-2")));
+    let first = m.get_or_create(&one, ID, None, "u").expect("create");
+    for other in [&two, &agent(None)] {
+        for e in [
+            m.get(other, ID, None).unwrap_err(),
+            m.get_or_create(other, ID, None, "u").unwrap_err(),
+        ] {
+            assert_eq!(class(&e), "INVALID_HANDLE.SESSION_NOT_FOUND");
+        }
+        assert_eq!(m.release(other, ID, false), None);
+    }
+    let again = m.get(&one, ID, None).expect("its own session");
+    assert!(Arc::ptr_eq(&first, &again));
+    // One cap for both agents.
+    m.get_or_create(&two, ID2, None, "u").expect("second");
+    let e = m.get_or_create(&two, ID3, None, "u").unwrap_err();
+    assert_eq!(class(&e), "KRISHIV_SESSION_LIMIT");
+}
+
 #[test]
 fn the_method_separates_owners_with_the_same_name() {
     // A static token and an OIDC subject both named `alice` are two owners: neither reaches
