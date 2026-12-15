@@ -149,15 +149,19 @@ async fn start(
     record.set_running();
     let s = &session.session;
     let conf = s.conf();
+    // A setting with a bad value (`spark.sql.session.timeZone: "Mars/X"`) is applied as a Connect
+    // `SET` is: the statement is admitted and ends `failed` with the config's error class. ADR
+    // 0067 §6's `400` is for the request's own shape (unknown fields, a reserved key, size).
     for (k, v) in &request.settings {
         conf.set(k, v)?;
     }
-    // Spark's `USE`: `USE cat.ns` sets both, `USE cat` a catalog (when one has that name), `USE ns`
-    // a namespace of the current catalog.
+    // Spark's `USE`: `USE cat.ns` sets both, `USE cat` a catalog (when one has that name); a schema
+    // alone is `USE NAMESPACE ns`, a namespace of the current catalog even when a catalog has its
+    // name (an unkeyworded `USE ns` would pick that catalog).
     let target = match (&request.catalog, &request.schema) {
         (Some(c), Some(n)) => Some(format!("{}.{}", quote(c), quote(n))),
         (Some(c), None) => Some(quote(c)),
-        (None, Some(n)) => Some(quote(n)),
+        (None, Some(n)) => Some(format!("NAMESPACE {}", quote(n))),
         (None, None) => None,
     };
     if let Some(target) = target {
@@ -176,17 +180,18 @@ async fn start(
         .fields()
         .iter()
         .map(|f| {
-            let spark = SparkType::from_arrow_field(f).ok();
-            Column {
+            // Every result column has a Spark type; an Arrow type name never reaches the
+            // manifest (it would be an engine bug, answered `failed` with an internal error).
+            let spark = SparkType::from_arrow_field(f)
+                .map_err(|e| internal(&format!("the Spark type of column {}", f.name()), &e))?;
+            Ok(Column {
                 name: f.name().clone(),
-                type_name: spark
-                    .as_ref()
-                    .map_or_else(|| f.data_type().to_string(), SparkType::simple_string),
+                type_name: spark.simple_string(),
                 nullable: f.is_nullable(),
-                spark,
-            }
+                spark: Some(spark),
+            })
         })
-        .collect();
+        .collect::<Result<_, KrishivError>>()?;
     let stream = guarded(record, client, frame.execute_stream()).await?;
     // The query is registered now: a cancel that landed while it started ends it here, whatever
     // the interrupt it sent found running.
@@ -206,6 +211,25 @@ async fn start(
 
 fn cancelled() -> KrishivError {
     krishiv_common::error::OperationCanceled {}.into()
+}
+
+/// Cancels `record` and ends it `cancelled` now, as the run task would on seeing the cancel, so
+/// the caller reads `cancelled` at once whatever the statement's task is doing (ADR 0067 §2,
+/// "every step ... ends at once"). The task stops at its next step and its own outcome is then
+/// ignored (its result, if it got that far, removed): see [`Finisher::finish`].
+pub(super) fn cancel_now(inner: &Arc<StatementInner>, record: &Record) {
+    record.cancel();
+    if record.snapshot().state.is_final() {
+        return;
+    }
+    let removals = inner.registry.finish(
+        record,
+        State::Cancelled,
+        Some(ErrorBody::failed(&cancelled())),
+        None,
+        0,
+    );
+    remove_results(inner, removals);
 }
 
 /// The state and error a failure ends the statement in: `cancelled` when a cancel was asked.
@@ -264,10 +288,15 @@ impl Finisher {
         bytes: u64,
     ) {
         self.done = true;
-        let removals = self
-            .inner
-            .registry
-            .finish(&self.record, state, error, manifest, bytes);
+        let kept = manifest.is_some().then(|| (self.record.id.clone(), bytes));
+        let (taken, mut removals) =
+            self.inner
+                .registry
+                .finish_taken(&self.record, state, error, manifest, bytes);
+        // Ended before (the cancel route): the result just written is nobody's.
+        if !taken && let Some(result) = kept {
+            removals.push(result);
+        }
         remove_results(&self.inner, removals);
     }
 }
@@ -425,8 +454,10 @@ pub(super) fn run_stream(
                 return;
             }
         };
-        let _ = began_tx.send(StreamStart::Body);
-        let outcome = stream_out(&record, started, &tx, idle_timeout).await;
+        // `Body` only once the schema message is in the channel: a statement that ends before it
+        // (cancelled, failed) is answered with its statement object, not an empty Arrow body.
+        let mut began = Some(began_tx);
+        let outcome = stream_out(&record, started, &tx, idle_timeout, &mut began).await;
         match outcome {
             Ok(()) => {
                 complete.store(true, Ordering::Release);
@@ -437,6 +468,9 @@ pub(super) fn run_stream(
                 let (state, error) = failure(&record, &e);
                 finisher.finish(state, error, None, 0);
             }
+        }
+        if let Some(began) = began {
+            let _ = began.send(StreamStart::Ended);
         }
         drop(tx);
     });
@@ -469,6 +503,7 @@ async fn stream_out(
     started: Started,
     tx: &BodySender,
     idle_timeout: Duration,
+    began: &mut Option<oneshot::Sender<StreamStart>>,
 ) -> Result<(), KrishivError> {
     let Started {
         session,
@@ -483,6 +518,9 @@ async fn stream_out(
         StreamWriter::try_new(Vec::new(), &shaped).map_err(|e| internal("stream schema", &e))?;
     let bytes = std::mem::take(w.get_mut());
     send(record, tx, bytes, idle_timeout).await?;
+    if let Some(began) = began.take() {
+        let _ = began.send(StreamStart::Body);
+    }
     while let Some(batch) = guarded(record, Some(tx), async { Ok(stream.next().await) }).await? {
         let batch = spark_batch(&batch?, time_zone.as_ref())?;
         w.write(&batch).map_err(|e| internal("stream batch", &e))?;

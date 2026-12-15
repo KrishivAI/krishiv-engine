@@ -12,6 +12,7 @@
 //! - `model`: request parsing and the statement object;
 //! - `registry`: records, states, the per-caller limit, waiting, the age sweep;
 //! - `store`: the kept results on disk;
+//! - `reads`: the bound on result reads in progress per caller;
 //! - `run`: running a statement (kept or streamed);
 //! - `json`: JSON rows of a small result;
 //! - `routes`: the axum routes.
@@ -32,6 +33,7 @@ use crate::manager::SessionManager;
 
 mod json;
 mod model;
+mod reads;
 mod registry;
 mod routes;
 mod run;
@@ -65,7 +67,15 @@ pub struct StatementConfig {
     pub max_active_per_caller: usize,
     /// How long a streamed result may go unread.
     pub stream_idle_timeout: Duration,
+    /// The most result reads (a chunk, or a JSON answer with rows) one caller may have in
+    /// progress; one more answers `429 KRISHIV_STATEMENT_TOO_MANY_READS`. Not a config key:
+    /// [`DEFAULT_MAX_READS_PER_CALLER`] unless a host sets it.
+    pub max_reads_per_caller: usize,
 }
+
+/// The default of [`StatementConfig::max_reads_per_caller`]: a client reads chunks a few at a
+/// time; each read in progress holds one open file and one piece of it.
+pub const DEFAULT_MAX_READS_PER_CALLER: usize = 8;
 
 impl StatementConfig {
     /// The settings of `config`; `default_dir` is the result store's root when
@@ -97,6 +107,7 @@ impl StatementConfig {
             max_active_per_caller: max_active,
             stream_idle_timeout: duration(&STATEMENT_STREAM_IDLE_TIMEOUT)
                 .unwrap_or(Duration::from_secs(300)),
+            max_reads_per_caller: DEFAULT_MAX_READS_PER_CALLER,
         }
     }
 }
@@ -108,6 +119,7 @@ pub(crate) struct StatementInner {
     auth: Arc<ConnectAuth>,
     registry: Registry,
     store: Arc<ResultStore>,
+    reads: reads::Reads,
     config: StatementConfig,
     draining: Arc<AtomicBool>,
 }
@@ -149,6 +161,7 @@ impl StatementApi {
                 auth,
                 registry: Registry::new(config.max_active_per_caller),
                 store: Arc::new(store),
+                reads: reads::Reads::new(config.max_reads_per_caller),
                 config,
                 draining,
             }),
@@ -161,17 +174,16 @@ impl StatementApi {
     }
 
     /// One pass of the age sweep: results past `krishiv.statement.resultTtl` are removed and their
-    /// statements read `closed`; statements finished a day ago are forgotten.
+    /// statements read `closed`; statements finished a day ago are forgotten; removals that
+    /// failed before are tried again.
     pub async fn sweep(&self) {
         let expired = self
             .inner
             .registry
             .sweep(tokio::time::Instant::now(), self.inner.config.result_ttl);
-        if expired.is_empty() {
-            return;
-        }
         let store = Arc::clone(&self.inner.store);
         let _ = tokio::task::spawn_blocking(move || {
+            store.retry_removals();
             for (id, bytes) in expired {
                 store.remove(&id, bytes);
             }
@@ -201,8 +213,14 @@ impl StatementApi {
     /// Stops the API at shutdown (ADR 0067 §4, "when the process stops"; HQ-E7 calls it after the
     /// listener stopped accepting): cancels every unfinished statement, waits at most `grace` for
     /// them to end, then removes every kept result from the store, so a stopped server leaves none
-    /// on disk. Every statement then reads `closed` (succeeded ones) or its final state.
+    /// on disk. What finished within `grace` then reads `closed` (succeeded ones) or its final
+    /// state; a statement still running after it can no longer create or commit a result (the
+    /// store is closed) and ends `failed`, so nothing it writes outlives the shutdown. One that
+    /// committed its result just before the store closed may read `succeeded`; its result is gone
+    /// (`410`).
     pub async fn shutdown(&self, grace: Duration) {
+        // First, so a submit whose body was still arriving is refused, never left running.
+        self.inner.registry.close();
         self.cancel_all();
         let deadline = tokio::time::Instant::now() + grace;
         for r in self.inner.registry.unfinished() {
@@ -221,5 +239,60 @@ impl StatementApi {
     #[must_use]
     pub fn stored_bytes(&self) -> u64 {
         self.inner.store.used_bytes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use krishiv_common::config::Config;
+
+    use super::StatementConfig;
+
+    #[test]
+    fn the_statement_keys_are_read_and_default_as_documented() {
+        let d = StatementConfig::from_config(&Config::new(), PathBuf::from("/d"));
+        assert_eq!(d.result_dir, PathBuf::from("/d"));
+        assert_eq!(d.chunk_bytes, 16 * 1024 * 1024);
+        assert_eq!(d.result_ttl, Duration::from_secs(3600));
+        assert_eq!(d.max_store_bytes, 50 << 30);
+        assert_eq!(d.max_active_per_caller, 20);
+        assert_eq!(d.stream_idle_timeout, Duration::from_secs(300));
+
+        let mut c = Config::new();
+        for (k, v) in [
+            ("krishiv.statement.resultDir", "/kept"),
+            ("krishiv.statement.chunkBytes", "2m"),
+            ("krishiv.statement.resultTtl", "90s"),
+            ("krishiv.statement.maxStoreBytes", "3g"),
+            ("krishiv.statement.maxActivePerCaller", "7"),
+            ("krishiv.statement.streamIdleTimeout", "45s"),
+        ] {
+            c.set(k, v).unwrap();
+        }
+        for bad in ["0", "-3"] {
+            assert!(
+                Config::new()
+                    .set("krishiv.statement.maxActivePerCaller", bad)
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        let mut blank = Config::new();
+        blank.set("krishiv.statement.resultDir", "  ").unwrap();
+        assert_eq!(
+            StatementConfig::from_config(&blank, PathBuf::from("/d")).result_dir,
+            PathBuf::from("/d"),
+            "a blank resultDir is the default directory"
+        );
+        let s = StatementConfig::from_config(&c, PathBuf::from("/d"));
+        assert_eq!(s.result_dir, PathBuf::from("/kept"));
+        assert_eq!(s.chunk_bytes, 2 * 1024 * 1024);
+        assert_eq!(s.result_ttl, Duration::from_secs(90));
+        assert_eq!(s.max_store_bytes, 3 << 30);
+        assert_eq!(s.max_active_per_caller, 7);
+        assert_eq!(s.stream_idle_timeout, Duration::from_secs(45));
     }
 }

@@ -12,7 +12,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
-use krishiv_common::error::{KrishivError, KrishivStatementTooMany};
+use krishiv_common::error::{KrishivError, KrishivServerDraining, KrishivStatementTooMany};
 use krishiv_session::Session;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -158,7 +158,12 @@ impl Record {
             _ => Value::Null,
         };
         let expires_at = match s.state {
-            State::Succeeded => s.finished_at.map(|f| rfc3339(f + ttl)),
+            // The sweep forgets (and so closes) a statement [`FORGET_AFTER`] after its finish
+            // whatever the TTL, so that bounds the expiry and a `Duration::MAX` TTL cannot overflow.
+            State::Succeeded => s
+                .finished_at
+                .and_then(|f| f.checked_add(ttl.min(FORGET_AFTER)))
+                .map(rfc3339),
             _ => None,
         };
         let result = match (s.state, rows) {
@@ -209,6 +214,8 @@ struct Inner {
     active: HashMap<SessionOwner, usize>,
     /// Each caller's finished statements, oldest first.
     finished: HashMap<SessionOwner, VecDeque<String>>,
+    /// Set at shutdown ([`Registry::close`]): nothing more is admitted.
+    closed: bool,
 }
 
 /// Every statement of the process.
@@ -248,6 +255,11 @@ impl Registry {
         let id = new_id()?;
         let key = owner.cap_key();
         let mut inner = lock(&self.inner);
+        // Under the map's lock: a statement is either admitted before the shutdown closed the
+        // registry (and so cancelled and waited for by it) or refused.
+        if inner.closed {
+            return Err(KrishivServerDraining {}.into());
+        }
         let active = inner.active.get(&key).copied().unwrap_or(0);
         if active >= self.max_active {
             return Err(KrishivStatementTooMany {
@@ -289,48 +301,78 @@ impl Registry {
         manifest: Option<Manifest>,
         result_bytes: u64,
     ) -> Vec<Removal> {
-        let mut first = false;
-        record.update(|s| {
-            if !s.state.is_final() {
-                first = true;
-                s.state = state;
-                s.finished_at = Some(SystemTime::now());
-                s.finished = Some(Instant::now());
-                s.error = error;
-                s.manifest = manifest.map(Arc::new);
-                s.result_bytes = result_bytes;
-            }
-        });
-        record.detach_session();
-        if !first {
-            return Vec::new();
-        }
+        self.finish_taken(record, state, error, manifest, result_bytes)
+            .1
+    }
+
+    /// [`Self::finish`], also saying whether this call ended the statement (`false`: it had
+    /// already ended, for example cancelled by the cancel route, and `manifest`'s result is the
+    /// caller's to remove).
+    #[must_use]
+    pub(crate) fn finish_taken(
+        &self,
+        record: &Record,
+        state: State,
+        error: Option<ErrorBody>,
+        manifest: Option<Manifest>,
+        result_bytes: u64,
+    ) -> (bool, Vec<Removal>) {
         let key = record.owner.cap_key();
         let mut forgotten = Vec::new();
-        {
+        let first = {
+            // The map's lock is held while the final state is published (lock order: map, then
+            // record), so a caller that sees the statement end also finds its slot free.
             let mut inner = lock(&self.inner);
-            if let Some(n) = inner.active.get_mut(&key) {
-                *n = n.saturating_sub(1);
-                if *n == 0 {
-                    inner.active.remove(&key);
+            let mut first = false;
+            record.update(|s| {
+                if !s.state.is_final() {
+                    first = true;
+                    s.state = state;
+                    s.finished_at = Some(SystemTime::now());
+                    s.finished = Some(Instant::now());
+                    s.error = error;
+                    s.manifest = manifest.map(Arc::new);
+                    s.result_bytes = result_bytes;
+                }
+            });
+            if first {
+                if let Some(n) = inner.active.get_mut(&key) {
+                    *n = n.saturating_sub(1);
+                    if *n == 0 {
+                        inner.active.remove(&key);
+                    }
+                }
+                let done = inner.finished.entry(key).or_default();
+                done.push_back(record.id.clone());
+                let mut out = Vec::new();
+                while done.len() > self.finished_kept {
+                    if let Some(id) = done.pop_front() {
+                        out.push(id);
+                    }
+                }
+                for id in out {
+                    if let Some(r) = inner.records.remove(&id) {
+                        forgotten.push(r);
+                    }
                 }
             }
-            let done = inner.finished.entry(key).or_default();
-            done.push_back(record.id.clone());
-            let mut out = Vec::new();
-            while done.len() > self.finished_kept {
-                if let Some(id) = done.pop_front() {
-                    out.push(id);
-                }
-            }
-            for id in out {
-                if let Some(r) = inner.records.remove(&id) {
-                    forgotten.push(r);
-                }
-            }
+            first
+        };
+        record.detach_session();
+        if !first {
+            return (false, Vec::new());
         }
         // Outside the map's lock (lock order: map, then record).
-        forgotten.iter().filter_map(|r| r.close_result()).collect()
+        (
+            true,
+            forgotten.iter().filter_map(|r| r.close_result()).collect(),
+        )
+    }
+
+    /// Admits nothing more (`KRISHIV_SERVER_DRAINING`), at shutdown: every statement admitted
+    /// before is in [`Self::unfinished`] or finished.
+    pub(crate) fn close(&self) {
+        lock(&self.inner).closed = true;
     }
 
     /// `owner`'s statement `id`; `None` for an unknown id or another caller's (one answer).
@@ -346,7 +388,8 @@ impl Registry {
 
     /// One sweep at `now`: succeeded statements older than `ttl` become `closed` and their results
     /// are handed back for removal `(id, bytes)`; statements finished more than [`FORGET_AFTER`]
-    /// ago are forgotten.
+    /// ago are forgotten, and closed first: a `ttl` above [`FORGET_AFTER`] never leaves a result
+    /// on disk, counted against the store, after its statement is gone.
     pub(crate) fn sweep(&self, now: Instant, ttl: Duration) -> Vec<Removal> {
         let records: Vec<Arc<Record>> = lock(&self.inner).records.values().cloned().collect();
         let mut expired = Vec::new();
@@ -356,12 +399,13 @@ impl Registry {
                 continue;
             };
             let age = now.saturating_duration_since(finished);
-            if age >= ttl
+            let forgotten = age >= FORGET_AFTER;
+            if (age >= ttl || forgotten)
                 && let Some(removal) = r.close_result()
             {
                 expired.push(removal);
             }
-            if age >= FORGET_AFTER {
+            if forgotten {
                 forget.push(r);
             }
         }
@@ -491,6 +535,36 @@ mod tests {
         tokio::time::advance(FORGET_AFTER).await;
         r.sweep(Instant::now(), ttl);
         assert!(r.get(&a.id, &owner("alice")).is_none());
+    }
+
+    /// A `resultTtl` above [`FORGET_AFTER`]: the statement is forgotten at [`FORGET_AFTER`] and its
+    /// result is handed back for removal then, not left on disk (rev-f1 round 2, finding 1).
+    #[tokio::test(start_paused = true)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#[tokio::test] blocks on its own runtime"
+    )]
+    async fn a_forgotten_statement_hands_back_its_result_whatever_the_ttl() {
+        let r = Registry::new(2);
+        let a = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+        assert!(r.finish(&a, State::Succeeded, None, None, 42).is_empty());
+        let ttl = FORGET_AFTER * 2;
+        tokio::time::advance(FORGET_AFTER - Duration::from_secs(1)).await;
+        assert!(r.sweep(Instant::now(), ttl).is_empty());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(r.sweep(Instant::now(), ttl), [(a.id.clone(), 42)]);
+        assert_eq!(a.snapshot().state, State::Closed);
+        assert!(r.get(&a.id, &owner("alice")).is_none());
+        // Its `expires_at` says when that is, and a TTL past what a time holds does not overflow.
+        let finished = a.snapshot().finished_at.unwrap();
+        for ttl in [FORGET_AFTER * 2, Duration::MAX] {
+            let mut s = a.snapshot();
+            s.state = State::Succeeded;
+            assert_eq!(
+                a.to_json(&s, ttl, None)["expires_at"],
+                rfc3339(finished + FORGET_AFTER)
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]

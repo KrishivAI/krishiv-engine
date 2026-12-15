@@ -5,7 +5,11 @@
 //! with `Z` for `timestamp`, no offset for `timestamp_ntz`; a year past 9999 written `+10000` and
 //! one before year 0 `-0001`, as Spark's string cast), binary as base64, arrays and maps
 //! (`[[k, v], ...]`) and structs (objects; a struct whose field names repeat is an array of its
-//! values) by the same rules, and intervals and `time` as Spark's string cast. Batches are in the
+//! values) by the same rules, intervals and `time` as Spark's string cast, a `variant` column as
+//! Spark's string cast (an object or array as JSON text, a string as itself, a JSON `null` as
+//! `null`) and a variant nested in a struct, array or map as its JSON text (as Spark's string cast
+//! of the container), timestamps inside a variant in UTC, and `geometry` / `geography` as
+//! `{"srid": n, "wkb": "<base64>"}` (Spark has no string cast of them). Batches are in the
 //! shapes the Arrow answer has (`execute::arrow::spark_batch`, which drops the interval fields'
 //! metadata), so each column's Spark type is passed in from the statement's schema.
 
@@ -53,12 +57,30 @@ pub(crate) fn rows(
                 .columns()
                 .iter()
                 .enumerate()
-                .map(|(i, c)| cell(c, row, types.get(i).and_then(Option::as_ref)))
+                .map(|(i, c)| top_cell(c, row, types.get(i).and_then(Option::as_ref)))
                 .collect::<Result<Vec<_>, _>>()?;
             out.push(Value::Array(cells));
         }
     }
     Ok(out)
+}
+
+/// A column's value: a `variant` column as Spark's `cast(v AS STRING)` (a JSON `null` inside it
+/// is SQL `NULL`), anything else by [`cell`].
+fn top_cell(
+    column: &ArrayRef,
+    row: usize,
+    spark: Option<&SparkType>,
+) -> Result<Value, KrishivError> {
+    if let Some(SparkType::Variant) = spark
+        && !column.is_null(row)
+    {
+        return Ok(
+            krishiv_connect::arrow::variant_text(column.as_ref(), row, true)?
+                .map_or(Value::Null, Value::String),
+        );
+    }
+    cell(column, row, spark)
 }
 
 fn float(v: f64) -> Value {
@@ -178,6 +200,14 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 fn cell(column: &ArrayRef, row: usize, spark: Option<&SparkType>) -> Result<Value, KrishivError> {
     if column.is_null(row) {
         return Ok(Value::Null);
+    }
+    if let Some(SparkType::Variant) = spark {
+        // Nested in a struct, array or map: its JSON text, as Spark's string cast of the
+        // container writes it; never its value/metadata bytes.
+        return Ok(
+            krishiv_connect::arrow::variant_text(column.as_ref(), row, false)?
+                .map_or(Value::Null, Value::String),
+        );
     }
     Ok(match column.data_type() {
         DataType::Null => Value::Null,

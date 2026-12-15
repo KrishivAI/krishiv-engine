@@ -27,9 +27,10 @@ pub static STATEMENT_RESULT_DIR: ConfigEntry = ConfigEntry {
     value_type: ValueType::String,
     default: None,
     doc: "Directory where the statement API keeps results (Arrow IPC files, one directory a \
-          statement). It is created private to the server's user and emptied at start-up: \
-          results do not survive a restart. Unset: `krishiv server` uses a `statement-results-<port>` directory (the \
-          Spark Connect port) inside the spill directory (`krishiv.spill.dir`). Prefer a local disk.",
+          statement). It is created private to the server's user (0700); an existing \
+          directory others may read, write or enter is refused at start. It is emptied at \
+          start-up: results do not survive a restart. Unset: `krishiv server` uses a `statement-results-<port>` \
+          directory (the Spark Connect port) inside the spill directory (`krishiv.spill.dir`). Prefer a local disk.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.3.3",
@@ -80,11 +81,11 @@ pub static STATEMENT_MAX_STORE_BYTES: ConfigEntry = ConfigEntry {
 /// The most statements one caller may have pending or running.
 pub static STATEMENT_MAX_ACTIVE_PER_CALLER: ConfigEntry = ConfigEntry {
     key: "krishiv.statement.maxActivePerCaller",
-    value_type: ValueType::Int,
+    value_type: ValueType::PositiveInt,
     default: Some(ConfigValue::Int(20)),
     doc: "The most statements of the statement API one caller (the token's subject and tenant) \
           may have pending or running at once. One more answers 429 \
-          `KRISHIV_STATEMENT_TOO_MANY` with `Retry-After`. Must be at least 1.",
+          `KRISHIV_STATEMENT_TOO_MANY` with `Retry-After`. At least 1: 0 or less is refused at start-up.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.3.3",
