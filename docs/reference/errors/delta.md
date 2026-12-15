@@ -327,6 +327,14 @@ SQLSTATE `23502`.
 NOT NULL constraint violated for column: <columnName>.
 ~~~
 
+## DELTA_OPERATION_NOT_ALLOWED
+
+SQLSTATE `0AKDC`.
+
+~~~text
+Operation not allowed: `<operation>` is not supported for Delta tables
+~~~
+
 ## DELTA_PATH_EXISTS
 
 SQLSTATE `42K04`.

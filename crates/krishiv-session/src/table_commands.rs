@@ -1324,6 +1324,12 @@ impl Session {
             }
         }
         let (name, table) = self.altered_table(a, &env)?;
+        #[cfg(feature = "delta")]
+        if is_delta_table(&table) {
+            return self
+                .alter_delta_table(a, &name, &table, original, &env)
+                .await;
+        }
         let mut changed = (*table).clone();
         match &a.action {
             AlterTableAction::AddColumns(defs, positions) => {
@@ -1707,6 +1713,19 @@ impl Session {
         } else {
             "ALTER TABLE"
         };
+        // A Delta table takes the metadata DDL of `delta_alter` (the rest it refuses by name).
+        #[cfg(feature = "delta")]
+        if delta_alter::delta_alter_action(&a.action)
+            && self
+                .state
+                .catalog
+                .store
+                .table(&name.namespace, &name.name)
+                .is_some_and(|t| is_delta_table(&t))
+        {
+            let table = self.table_for_read_command(&name, operation, env)?;
+            return Ok((name, table));
+        }
         let table = self.table_for_write(&name, operation, env)?;
         Ok((name, table))
     }
@@ -1965,6 +1984,8 @@ mod delta;
 mod metric_view;
 #[cfg(feature = "delta")]
 pub(crate) use delta::{delta_write_refused, is_delta_table};
+#[cfg(feature = "delta")]
+mod delta_alter;
 #[cfg(feature = "delta")]
 mod delta_options;
 #[cfg(feature = "delta")]

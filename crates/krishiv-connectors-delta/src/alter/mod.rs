@@ -1,0 +1,509 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Metadata-only DDL on a Delta table (DBT-E3): the table comment, column comments, `ADD COLUMNS`
+//! (top level and nested, with `FIRST` and `AFTER`) and the nullability of a column.
+//!
+//! Each statement is one commit at `readVersion + 1` holding a `commitInfo` and the table's new
+//! `metaData`, as delta-spark writes it (`tests/fixtures/delta-4.4.1/DDL.json`): the operation
+//! name and `operationParameters` of `ALTER TABLE ... ADD COLUMNS` (`ADD COLUMNS`), of a column
+//! change (`CHANGE COLUMN`) and of the comment (`SET TBLPROPERTIES`, `UNSET TBLPROPERTIES`).
+//! The names a statement writes are resolved as Spark's analyzer resolves them, with its errors.
+//!
+//! Not here: a column-mapped table's `ADD COLUMNS` (the new column needs a physical name and
+//! an id), a new column whose type needs a table feature the table does not have, in-commit
+//! timestamps, and every other `ALTER`: all refused by name.
+
+mod tree;
+
+#[cfg(test)]
+mod tests;
+
+use arrow_schema::Field;
+use delta_kernel::schema::{MetadataValue, StructType};
+use delta_kernel::table_features::ColumnMappingMode;
+use krishiv_common::error::{
+    DeltaOperationNotAllowed, FieldAlreadyExists, FieldNotFound, InvalidFieldName, KrishivError,
+    LegacyErrorTemp2330, UnresolvedColumnWithSuggestion, UnsupportedFeatureTableOperation,
+};
+use krishiv_common::names::{check_column_name_duplication, quote_parts};
+use serde_json::{Map, Value};
+
+use self::tree::{
+    CHAR_VARCHAR, COMMENT, Failure, Fld, Ty, field_at, find, locate, of_struct, sql_fields,
+    struct_at, to_struct, ty_at, type_name,
+};
+use crate::commit::metadata::{MetadataCommit, commit_metadata};
+use crate::engine::schema::to_kernel_field;
+use crate::error::from_kernel;
+use crate::features::{WriteProtocol, check_write};
+use crate::table::DeltaTable;
+
+/// Where a new column goes among its siblings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Position {
+    /// `FIRST`.
+    First,
+    /// `AFTER name`.
+    After(String),
+}
+
+/// A column to add.
+#[derive(Debug, Clone)]
+pub struct NewColumn {
+    /// The path of the struct it joins as written (`s` for `s.z`), empty for a top-level
+    /// column; an array's element or a map's value is named `element` or `value`.
+    pub parent: Vec<String>,
+    /// The column: its name, type, comment (the field metadata `comment`) and
+    /// `CHAR`/`VARCHAR` type (`__CHAR_VARCHAR_TYPE_STRING`).
+    pub field: Field,
+    /// Where it goes; at the end when `None`.
+    pub position: Option<Position>,
+}
+
+/// A change of one column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ColumnChange {
+    /// `ALTER COLUMN .. COMMENT 'text'`.
+    Comment(String),
+    /// `ALTER COLUMN .. SET NOT NULL`.
+    SetNotNull,
+    /// `ALTER COLUMN .. DROP NOT NULL`.
+    DropNotNull,
+}
+
+/// What an [`AlterRequest`] changes.
+#[derive(Debug, Clone)]
+pub enum AlterAction {
+    /// `COMMENT ON TABLE .. IS 'text'`, `SET TBLPROPERTIES ('comment' = 'text')`: the log's
+    /// `description`.
+    SetDescription(String),
+    /// `UNSET TBLPROPERTIES ('comment')`: the log has no `description`.
+    UnsetDescription,
+    /// `ADD COLUMNS (..)`.
+    AddColumns(Vec<NewColumn>),
+    /// `ALTER COLUMN path ..`, with the path as written.
+    ChangeColumn {
+        /// The column path as written, one entry per part.
+        path: Vec<String>,
+        /// What to change.
+        change: ColumnChange,
+    },
+}
+
+/// A metadata-only change of a table.
+#[derive(Debug, Clone)]
+pub struct AlterRequest {
+    /// What to change.
+    pub action: AlterAction,
+    /// The table as errors name it (quoted).
+    pub table: String,
+    /// Whether names resolve case-sensitively (`spark.sql.caseSensitive`).
+    pub case_sensitive: bool,
+    /// The commit's `userMetadata` (`spark.databricks.delta.commitInfo.userMetadata`).
+    pub user_metadata: Option<String>,
+}
+
+/// What the table's log gets: the commit's operation and parameters, and the new metadata.
+struct Plan {
+    operation: &'static str,
+    parameters: Map<String, Value>,
+    description: Option<Option<String>>,
+    schema: Option<StructType>,
+}
+
+impl DeltaTable {
+    /// Commits `request` to the table's log at the version after this snapshot's and returns
+    /// that version. A winner that changed the table's metadata or protocol fails the statement
+    /// (`DELTA_METADATA_CHANGED`, `DELTA_PROTOCOL_CHANGED`); one that only wrote data does not
+    /// (the commit is made again after it).
+    ///
+    /// # Errors
+    /// The writer allow-list's refusals; Spark's analysis errors for a name that does not
+    /// resolve or already exists; `DELTA_OPERATION_NOT_ALLOWED` for a `NOT NULL` column added;
+    /// the refusals by name above; a conflict's class; storage errors.
+    pub async fn alter(&self, request: &AlterRequest) -> Result<u64, KrishivError> {
+        let snapshot = self.snapshot();
+        let table = request.table.as_str();
+        check_write(table, &WriteProtocol::of(snapshot))?;
+        let refuse = |what: &str| -> KrishivError {
+            UnsupportedFeatureTableOperation {
+                table_name: table.to_owned(),
+                operation: what.to_owned(),
+            }
+            .into()
+        };
+        if snapshot.table_properties().enable_in_commit_timestamps == Some(true) {
+            return Err(refuse(
+                "ALTER TABLE on a Delta table with in-commit timestamps",
+            ));
+        }
+        let column_mapped =
+            snapshot.table_configuration().column_mapping_mode() != ColumnMappingMode::None;
+        let plan = plan(request, snapshot, column_mapped)?;
+        let tc = snapshot.table_configuration();
+        let mut metadata = serde_json::to_value(tc.metadata())
+            .map_err(|e| from_kernel(&delta_kernel::KernelError::generic(e.to_string()), table))?;
+        let Some(body) = metadata.as_object_mut() else {
+            return Err(from_kernel(
+                &delta_kernel::KernelError::generic("the table's metadata is not an object"),
+                table,
+            ));
+        };
+        body.retain(|_, v| !v.is_null());
+        if let Some(description) = &plan.description {
+            match description {
+                Some(text) => body.insert("description".to_owned(), Value::from(text.clone())),
+                None => body.remove("description"),
+            };
+        }
+        if let Some(schema) = &plan.schema {
+            let text = serde_json::to_string(schema).map_err(|e| {
+                from_kernel(&delta_kernel::KernelError::generic(e.to_string()), table)
+            })?;
+            body.insert("schemaString".to_owned(), Value::from(text));
+        }
+        let committed = commit_metadata(
+            self.engine(),
+            snapshot,
+            MetadataCommit {
+                table: table.to_owned(),
+                operation: plan.operation.to_owned(),
+                parameters: plan.parameters,
+                metadata,
+                user_metadata: request.user_metadata.clone(),
+            },
+            self.retry_limits(),
+        )
+        .await?;
+        Ok(committed.version)
+    }
+}
+
+/// What `request` changes in the table of `snapshot`.
+fn plan(
+    request: &AlterRequest,
+    snapshot: &delta_kernel::Snapshot,
+    column_mapped: bool,
+) -> Result<Plan, KrishivError> {
+    match &request.action {
+        AlterAction::SetDescription(text) => {
+            let mut parameters = Map::new();
+            parameters.insert(
+                "properties".to_owned(),
+                Value::from(format!("{{\"comment\":{}}}", json_string(text))),
+            );
+            Ok(Plan {
+                operation: "SET TBLPROPERTIES",
+                parameters,
+                description: Some(Some(text.clone())),
+                schema: None,
+            })
+        }
+        AlterAction::UnsetDescription => {
+            let mut parameters = Map::new();
+            parameters.insert("ifExists".to_owned(), Value::Bool(true));
+            parameters.insert("properties".to_owned(), Value::from("[\"comment\"]"));
+            Ok(Plan {
+                operation: "UNSET TBLPROPERTIES",
+                parameters,
+                description: Some(None),
+                schema: None,
+            })
+        }
+        AlterAction::AddColumns(columns) => {
+            if column_mapped {
+                return Err(UnsupportedFeatureTableOperation {
+                    table_name: request.table.clone(),
+                    operation: "ALTER TABLE ... ADD COLUMNS on a Delta table with column mapping"
+                        .to_owned(),
+                }
+                .into());
+            }
+            let writer_features = WriteProtocol::of(snapshot).read.writer_features;
+            let mut fields = of_struct(&snapshot.schema());
+            let parameters = add_columns(
+                &mut fields,
+                columns,
+                request,
+                writer_features.as_deref().unwrap_or_default(),
+            )?;
+            finish("ADD COLUMNS", parameters, &fields, &request.table)
+        }
+        AlterAction::ChangeColumn { path, change } => {
+            let mut fields = of_struct(&snapshot.schema());
+            let parameters = change_column(&mut fields, path, change, request)?;
+            finish("CHANGE COLUMN", parameters, &fields, &request.table)
+        }
+    }
+}
+
+fn finish(
+    operation: &'static str,
+    parameters: Map<String, Value>,
+    fields: &[Fld],
+    table: &str,
+) -> Result<Plan, KrishivError> {
+    let schema = to_struct(fields).map_err(|e| from_kernel(&e, table))?;
+    Ok(Plan {
+        operation,
+        parameters,
+        description: None,
+        schema: Some(schema),
+    })
+}
+
+/// `s` as a JSON string literal.
+fn json_string(s: &str) -> String {
+    Value::from(s).to_string()
+}
+
+/// The top-level column names, quoted, as the `proposal` of `UNRESOLVED_COLUMN`.
+fn proposal(fields: &[Fld]) -> String {
+    fields
+        .iter()
+        .map(|f| quote_parts(std::slice::from_ref(&f.name)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn unresolved(fields: &[Fld], parts: &[String]) -> KrishivError {
+    UnresolvedColumnWithSuggestion {
+        object_name: quote_parts(parts),
+        proposal: proposal(fields),
+    }
+    .into()
+}
+
+/// The text of a column's `operationParameters` entry: its name (the path as the schema spells
+/// it), type name, nullability and metadata.
+fn column_json(path: &str, ty: &Ty, nullable: bool, metadata: &[(String, String)]) -> String {
+    let metadata = metadata
+        .iter()
+        .map(|(k, v)| format!("{}:{v}", json_string(k)))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"name\":{},\"type\":{},\"nullable\":{nullable},\"metadata\":{{{metadata}}}}}",
+        json_string(path),
+        json_string(&type_name(ty)),
+    )
+}
+
+/// A field's metadata as sorted key and JSON-value pairs.
+fn metadata_pairs(
+    metadata: &std::collections::HashMap<String, MetadataValue>,
+) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = metadata
+        .iter()
+        .map(|(k, v)| (k.clone(), serde_json::to_string(v).unwrap_or_default()))
+        .collect();
+    pairs.sort();
+    pairs
+}
+
+/// Adds `columns` to `fields` one after another, each seeing the ones before it; returns the
+/// commit's `operationParameters`.
+fn add_columns(
+    fields: &mut Vec<Fld>,
+    columns: &[NewColumn],
+    request: &AlterRequest,
+    writer_features: &[String],
+) -> Result<Map<String, Value>, KrishivError> {
+    let cs = request.case_sensitive;
+    let table = request.table.as_str();
+    let full = |c: &NewColumn| -> Vec<String> {
+        let mut path = c.parent.clone();
+        path.push(c.field.name().clone());
+        path
+    };
+    if columns.iter().any(|c| !c.field.is_nullable()) {
+        return Err(DeltaOperationNotAllowed {
+            operation: "NOT NULL in ALTER TABLE ADD COLUMNS".to_owned(),
+        }
+        .into());
+    }
+    // Spark's `checkColumnNameDuplication` of the columns added together.
+    let written: Vec<String> = columns.iter().map(|c| full(c).join(".")).collect();
+    check_column_name_duplication(written.iter().map(String::as_str), cs)?;
+    let mut entries = Vec::with_capacity(columns.len());
+    for c in columns {
+        let path = full(c);
+        let parent = &c.parent;
+        let located = match locate(fields, parent, cs) {
+            Ok(l) => l,
+            Err(Failure::Missing(i)) => return Err(unresolved(fields, &parent[..=i])),
+            Err(Failure::NotStruct(i)) => {
+                return Err(InvalidFieldName {
+                    field_name: quote_parts(&path),
+                    path: quote_parts(&parent[..i]),
+                }
+                .into());
+            }
+        };
+        let snapshot_text = format!("\"STRUCT<{}>\"", sql_fields(fields));
+        let Some(target) = struct_at(fields, &located.hops) else {
+            return Err(InvalidFieldName {
+                field_name: quote_parts(&path),
+                path: quote_parts(parent),
+            }
+            .into());
+        };
+        if find(target, c.field.name(), cs).is_some() {
+            return Err(FieldAlreadyExists {
+                op: "add".to_owned(),
+                field_names: quote_parts(&path),
+                r#struct: snapshot_text,
+            }
+            .into());
+        }
+        let kernel = to_kernel_field(&c.field).map_err(|e| from_kernel(&e, table))?;
+        let added = tree::of_field(&kernel);
+        for feature in needed_features(&added.ty) {
+            if !writer_features.iter().any(|f| f == feature) {
+                return Err(UnsupportedFeatureTableOperation {
+                    table_name: table.to_owned(),
+                    operation: format!(
+                        "ALTER TABLE ... ADD COLUMNS of a column that needs the table feature \
+                         {feature}, which this table does not have"
+                    ),
+                }
+                .into());
+            }
+        }
+        let at = match &c.position {
+            None => target.len(),
+            Some(Position::First) => 0,
+            Some(Position::After(after)) => match find(target, after, cs) {
+                Some(i) => i + 1,
+                None => {
+                    return Err(FieldNotFound {
+                        field_name: quote_parts(std::slice::from_ref(c.field.name())),
+                        fields: target
+                            .iter()
+                            .map(|f| f.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    }
+                    .into());
+                }
+            },
+        };
+        let position = match (&c.position, at) {
+            (None, _) => None,
+            (Some(Position::First), _) => Some("FIRST".to_owned()),
+            (Some(Position::After(_)), i) => Some(format!("AFTER {}", target[i - 1].name)),
+        };
+        // The column as Spark has it before the table's `CHAR`/`VARCHAR` become strings.
+        let declared = c.field.metadata().get(CHAR_VARCHAR);
+        let ty_name = match declared {
+            Some(d) => json_string(d),
+            None => json_string(&type_name(&added.ty)),
+        };
+        let metadata = metadata_pairs(
+            &added
+                .metadata
+                .iter()
+                .filter(|(k, _)| k.as_str() != CHAR_VARCHAR)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        )
+        .iter()
+        .map(|(k, v)| format!("{}:{v}", json_string(k)))
+        .collect::<Vec<_>>()
+        .join(",");
+        let mut entry = format!(
+            "{{\"column\":{{\"name\":{},\"type\":{ty_name},\"nullable\":true,\"metadata\":{{{metadata}}}}}",
+            json_string(&path.join(".")),
+        );
+        if let Some(p) = position {
+            entry.push_str(&format!(",\"position\":{}", json_string(&p)));
+        }
+        entry.push('}');
+        entries.push(entry);
+        target.insert(at, added);
+    }
+    let mut parameters = Map::new();
+    parameters.insert(
+        "columns".to_owned(),
+        Value::from(format!("[{}]", entries.join(","))),
+    );
+    Ok(parameters)
+}
+
+/// The table features the column type `ty` needs.
+fn needed_features(ty: &Ty) -> Vec<&'static str> {
+    use delta_kernel::schema::{DataType, PrimitiveType};
+    match ty {
+        Ty::Leaf(DataType::Primitive(PrimitiveType::TimestampNtz)) => vec!["timestampNtz"],
+        Ty::Leaf(DataType::Variant(_)) => vec!["variantType"],
+        Ty::Leaf(_) => Vec::new(),
+        Ty::Struct(fields) => fields.iter().flat_map(|f| needed_features(&f.ty)).collect(),
+        Ty::Array(e, _) => needed_features(e),
+        Ty::Map(k, v, _) => needed_features(k)
+            .into_iter()
+            .chain(needed_features(v))
+            .collect(),
+    }
+}
+
+/// Changes the column `path` of `fields`; returns the commit's `operationParameters`.
+fn change_column(
+    fields: &mut Vec<Fld>,
+    path: &[String],
+    change: &ColumnChange,
+    request: &AlterRequest,
+) -> Result<Map<String, Value>, KrishivError> {
+    let cs = request.case_sensitive;
+    let located = match locate(fields, path, cs) {
+        Ok(l) => l,
+        Err(Failure::Missing(i) | Failure::NotStruct(i)) => {
+            return Err(unresolved(fields, &path[..=i]));
+        }
+    };
+    let written = path.join(".");
+    let refused = |what: &str| -> KrishivError {
+        UnsupportedFeatureTableOperation {
+            table_name: request.table.clone(),
+            operation: format!(
+                "ALTER COLUMN ... {what} of an array element or a map key or value on a Delta \
+                 table"
+            ),
+        }
+        .into()
+    };
+    match change {
+        ColumnChange::SetNotNull => {
+            let Some((_, nullable)) = ty_at(fields, &located.hops) else {
+                return Err(unresolved(fields, path));
+            };
+            // delta-spark 4.4.1 never turns a nullable column into a NOT NULL one (the oracle
+            // run: even an empty table); a NOT NULL column is committed again as it is.
+            if nullable {
+                return Err(LegacyErrorTemp2330 {
+                    field_name: written,
+                }
+                .into());
+            }
+        }
+        ColumnChange::DropNotNull => {
+            let field = field_at(fields, &located.hops).ok_or_else(|| refused("DROP NOT NULL"))?;
+            field.nullable = true;
+        }
+        ColumnChange::Comment(text) => {
+            let field = field_at(fields, &located.hops).ok_or_else(|| refused("COMMENT"))?;
+            field
+                .metadata
+                .insert(COMMENT.to_owned(), MetadataValue::String(text.clone()));
+        }
+    }
+    let name = located.names.join(".");
+    let column = match field_at(fields, &located.hops) {
+        Some(f) => column_json(&name, &f.ty, f.nullable, &metadata_pairs(&f.metadata)),
+        None => match ty_at(fields, &located.hops) {
+            Some((ty, nullable)) => column_json(&name, ty, nullable, &[]),
+            None => return Err(unresolved(fields, path)),
+        },
+    };
+    let mut parameters = Map::new();
+    parameters.insert("column".to_owned(), Value::from(column));
+    Ok(parameters)
+}

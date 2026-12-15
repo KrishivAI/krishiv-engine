@@ -83,7 +83,7 @@ fn absolute(path: &str) -> bool {
 /// (a decimal on `Decimal128`, as the log's `decimal(p,s)` reads back; the engine's narrower
 /// decimal carriers have no Delta type), its comment and its `CHAR`/`VARCHAR` type as Spark's
 /// field metadata (`comment`, `__CHAR_VARCHAR_TYPE_STRING`).
-fn log_field(c: &StoreColumn) -> arrow_schema::Field {
+pub(super) fn log_field(c: &StoreColumn) -> arrow_schema::Field {
     let field = c.data_type.to_arrow_field(&c.name, c.nullable);
     let data_type = krishiv_types::arrow::client_arrow_type(field.data_type());
     let mut metadata = field.metadata().clone();
@@ -365,14 +365,6 @@ impl Session {
                 "CREATE TABLE without columns where there is no Delta table",
             ));
         }
-        // delta-spark writes the comment as the log's `description`; the kernel's create writes
-        // none (delta_kernel 0.30.1), so it is refused rather than kept in the catalog alone.
-        if table.comment.is_some() {
-            return Err(delta_write_refused(
-                name.quoted(),
-                "CREATE TABLE ... COMMENT on a new Delta table",
-            ));
-        }
         self.authorize_path(&table.location, &[Privilege::Create], StatementClass::Ddl)
             .await?;
         let fields: Vec<_> = specified.iter().map(log_field).collect();
@@ -380,13 +372,18 @@ impl Session {
         let source =
             super::delta_source(&self.qualify_path(&table.location.display().to_string())?);
         let env = self.query_env();
-        let new = env.catalog.delta.new_table(
-            &source,
-            &schema,
-            partition_names.to_vec(),
-            table.properties.clone(),
-            Some(format!("{}.{}", name.namespace, name.name)),
-        )?;
+        let new = env
+            .catalog
+            .delta
+            .new_table(
+                &source,
+                &schema,
+                partition_names.to_vec(),
+                table.properties.clone(),
+                Some(format!("{}.{}", name.namespace, name.name)),
+            )?
+            // delta-spark writes the comment as the log's `description`.
+            .with_description(table.comment.clone());
         super::delta_writes::create_local_root(&source).await?;
         let user_metadata = crate::conf::get(&env.config, super::row_level::USER_METADATA_CONF);
         new.create_empty(&crate::session::job_uuid(), user_metadata.as_deref())
@@ -469,12 +466,6 @@ impl Session {
         if t.bucket.is_some() {
             return Err(delta_write_refused(quoted, "CREATE TABLE ... CLUSTERED BY"));
         }
-        if table.comment.is_some() {
-            return Err(delta_write_refused(
-                quoted,
-                "CREATE TABLE ... COMMENT on a new Delta table",
-            ));
-        }
         self.authorize_path(&table.location, &[Privilege::Modify], StatementClass::Ddl)
             .await?;
         let fields: Vec<_> = specified.iter().map(log_field).collect();
@@ -494,6 +485,7 @@ impl Session {
                 table.properties.clone(),
                 label,
             )?
+            .with_description(table.comment.clone())
             .replacing((*old).clone(), replaced.or_create, table.managed);
         let user_metadata = crate::conf::get(&env.config, super::row_level::USER_METADATA_CONF);
         new.create_empty(&crate::session::job_uuid(), user_metadata.as_deref())
