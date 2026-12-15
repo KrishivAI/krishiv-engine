@@ -63,7 +63,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `samplingRatio` | string | unset | — | The fraction of records inference reads (default 1.0). |
 | `sortKeys` | boolean | `false` | — | Write: sort the fields of a record by name (refused when on: not implemented). |
 | `spark.sql.legacy.javaCharsets` | boolean | `false` | `spark.sql.legacy.javaCharsets` | The session's switch for Java charset names (`spark.sql.legacy.javaCharsets`, or `krishiv.io.text.javaCharsets` from its Spark profile): `encoding` takes any alias, as Spark 3.5 does. |
-| `spark.sql.legacy.timeParserPolicy` | string | `EXCEPTION` | `spark.sql.legacy.timeParserPolicy` | The session's `spark.sql.legacy.timeParserPolicy`: `LEGACY` reads dates and timestamps with `FastDateFormat` patterns and the lenient fallback. |
+| `spark.sql.legacy.timeParserPolicy` | string | `CORRECTED` | `spark.sql.legacy.timeParserPolicy` | The session's `spark.sql.legacy.timeParserPolicy`: `LEGACY` reads dates and timestamps with `FastDateFormat` patterns and the lenient fallback. |
 | `spark.sql.timestampType` | string | `TIMESTAMP_LTZ` | `spark.sql.timestampType` | The session's `spark.sql.timestampType`: with `TIMESTAMP_NTZ`, `inferTimestamp` infers a zone-less timestamp text as `TIMESTAMP_NTZ`. |
 | `spark.sql.timeType.enabled` | boolean | `false` | `spark.sql.timeType.enabled` | The session's `spark.sql.timeType.enabled`: inference may give `TIME`. |
 | `timeFormat` | string | unset | — | The pattern of TIME values (default: Spark's TIME grammar to read, the value's own digits to write). |

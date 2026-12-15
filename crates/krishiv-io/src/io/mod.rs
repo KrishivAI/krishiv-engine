@@ -27,6 +27,7 @@ pub mod beneath;
 pub mod block_cache;
 pub mod cache;
 mod coalesce;
+mod directories;
 pub mod distinct_samples;
 pub mod fault;
 pub mod inferred;
@@ -36,7 +37,9 @@ pub mod local_dirs;
 #[cfg(unix)]
 pub mod local_listing;
 mod pace;
+pub mod pins;
 mod query_memory;
+mod read_budget;
 pub mod staging;
 pub mod stores;
 pub mod upload;
@@ -74,14 +77,17 @@ pub use self::block_cache::{
 };
 pub use self::cache::{CacheKey, CacheStats, MetadataCache};
 pub use self::coalesce::{Coalesced, Waste, coalesce, coalesce_with};
+use self::directories::without_markers;
 pub use self::distinct_samples::{DistinctSample, DistinctSamples, SampleKey};
 pub use self::fault::{FaultStats, FaultStore, ScheduledRequest, TransientError};
 pub use self::inferred::{InferKey, InferredSchemas, infer_schema_cached};
 pub use self::key_facts::{KeyFact, KeyFactKey, KeyFacts};
 pub use self::latency::{LATENCY_BUCKETS, LatencyHistogram};
 use self::pace::{Direction, Pacer};
+pub use self::pins::MetadataPins;
 use self::query_memory::MemorySlot;
 pub use self::query_memory::QueryIoMemory;
+pub use self::read_budget::{OnExceeded, ReadBudget};
 pub use self::staging::{StagingDoomed, StagingSweep};
 pub use self::stores::{
     AZURE_ACCOUNT_KEY, AZURE_ACCOUNT_NAME, AZURE_ENDPOINT, AZURE_SAS, GCS_ENDPOINT, GCS_KEY,
@@ -426,6 +432,8 @@ pub struct IoScheduler {
     /// The stores that can delete the upload-staging files they hide from listings.
     sweepers: RwLock<HashMap<StoreId, Arc<dyn staging::StagingSweep>>>,
     cache: MetadataCache,
+    /// Bytes of metadata pinned for scans ([`pins`]).
+    pinned: pins::PinnedBytes,
     /// The distinct-value samples the planner took of file columns (P2-T164 U6).
     distinct_samples: DistinctSamples,
     /// The key facts the planner counted of file tables (design P2b A5).
@@ -497,6 +505,7 @@ impl IoScheduler {
         Arc::new(Self {
             block_cache,
             cache: MetadataCache::new(config.metadata_cache_bytes),
+            pinned: pins::PinnedBytes::default(),
             distinct_samples: DistinctSamples::default(),
             key_facts: KeyFacts::default(),
             inferred: InferredSchemas::default(),
@@ -634,6 +643,7 @@ impl IoScheduler {
             secrets: Arc::new(CachedSecrets::new(Arc::new(NoSecrets))),
             principal: Arc::new(Principal::unset()),
             memory: Arc::default(),
+            read_budget: None,
         }
     }
 
@@ -866,6 +876,9 @@ pub struct IoContext {
     /// The consumer for metadata reads ([`Held`] bytes), shared by the clones of the
     /// context: the session's while a statement is planned, the query's while it runs.
     memory: Arc<MemorySlot>,
+    /// The read budget (`krishiv.query.maxScanBytes`) of the one query execution this context is a
+    /// fork for ([`IoContext::charging`]); `None` on a shared context, which charges nobody.
+    read_budget: Option<Arc<ReadBudget>>,
 }
 
 /// Secrets resolved once per query: a later request for the same reference
@@ -1012,6 +1025,19 @@ impl IoContext {
     /// can abort a running query of the same session.
     pub fn bind_query_memory(&self, pool: Arc<dyn MemoryPool>) -> QueryIoMemory {
         self.memory.bind(pool)
+    }
+
+    /// A clone of this context whose reads from storage charge `budget` (one running query
+    /// execution's `krishiv.query.maxScanBytes`) and no other: an operator of that execution reads
+    /// through it, so two executions of one analyzed frame running at once are charged each for
+    /// its own reads. Everything else (counters, caches, memory, secrets) is shared with this
+    /// context. `None` gives a clone that charges nobody.
+    #[must_use]
+    pub fn charging(&self, budget: Option<&Arc<ReadBudget>>) -> IoContext {
+        IoContext {
+            read_budget: budget.cloned(),
+            ..self.clone()
+        }
     }
 
     /// The pool this context reserves metadata reads from now, when it has one
@@ -1311,6 +1337,9 @@ impl IoContext {
                         return Err(read_failed(&file.display_path(), "short read"));
                     }
                     self.count(|c| &c.bytes_read, bytes.len() as u64);
+                    if let Some(budget) = &self.read_budget {
+                        budget.charge(bytes.len() as u64);
+                    }
                     return Ok(bytes);
                 }
                 Ok(Err(e)) => match classify(&e, file) {
@@ -1636,18 +1665,25 @@ impl IoContext {
         .await
     }
 
-    /// Every object under the directory `prefix` of `store`, at any depth.
+    /// Every object under the directory `prefix` of `store`, at any depth. The markers an object
+    /// store keeps for directories (empty `dir/` objects) are not among them.
     ///
     /// # Errors
     /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
     pub async fn list(&self, store: &StoreId, prefix: &Path) -> Result<Vec<ObjectMeta>> {
-        self.list_after(store, prefix, None).await
+        let listed = self.list_after(store, prefix, None).await?;
+        Ok(if store.is_remote() {
+            without_markers(prefix, listed)
+        } else {
+            listed
+        })
     }
 
     /// Every object under the directory `prefix` of `store`, at any depth,
     /// whose path sorts strictly after `offset` (UTF-8 byte order), sorted
     /// by path: object_store's `list_with_offset`, the listing a Delta log
     /// replay starts from. Stores that do not list in order are sorted here.
+    /// Unlike [`Self::list`], it keeps the markers of directories: a log has none.
     ///
     /// # Errors
     /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
@@ -1739,28 +1775,6 @@ impl IoContext {
             }
         })
         .await
-    }
-
-    /// Whether the store lists `path` as a directory of its parent: the
-    /// only way to see an empty directory of a file system (object stores
-    /// have none).
-    ///
-    /// # Errors
-    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
-    pub async fn is_directory(&self, store: &StoreId, path: &Path) -> Result<bool> {
-        let (s, lane) = self.sched.store(store)?;
-        let mut parts: Vec<_> = path.parts().collect();
-        if parts.pop().is_none() {
-            // The root always exists.
-            return Ok(true);
-        }
-        let parent = Path::from_iter(parts);
-        let listed = self
-            .metadata_request(&lane, store, &parent, || {
-                s.list_with_delimiter((parent.as_ref() != "").then_some(&parent))
-            })
-            .await?;
-        Ok(listed.common_prefixes.iter().any(|p| p == path))
     }
 
     /// A listing or `HEAD` request, admitted, counted and retried as reads

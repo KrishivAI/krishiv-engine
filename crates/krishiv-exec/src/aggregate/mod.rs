@@ -65,6 +65,7 @@
 
 mod accumulator;
 mod bitmap;
+mod chained;
 mod chunks;
 mod collect;
 mod count_min;
@@ -73,6 +74,7 @@ mod finalize;
 mod histogram;
 mod hll;
 mod hll_sketch;
+mod kept;
 mod kll_sketch;
 mod listagg;
 mod merge_index;
@@ -114,6 +116,8 @@ pub(crate) use accumulator::{Accumulator, Running, avg_decimal_wide, wide_sum_va
 pub(crate) use collect::{collect_set_supported, kept_bytes};
 pub(crate) use finalize::{FinalizeCall, FinalizeItem, FinalizeProject};
 pub(crate) use hll::precision_for;
+pub(crate) use kept::Kept;
+pub(crate) use mode::{RUNNING_BYTES, running_row_bytes};
 pub use moments::MomentRules;
 pub(crate) use moments::arity;
 pub(crate) use node::distinct_count_at_merge;
