@@ -356,6 +356,35 @@ async fn a_variant_in_json_rows_is_its_string_cast() {
     );
 }
 
+/// A variant in an array or a map is its JSON text, a timestamp inside one in UTC whatever the
+/// session's zone; `geometry` is its SRID and base64 WKB (ADR 0067 section 4).
+#[tokio::test(flavor = "multi_thread")]
+async fn nested_variants_and_geometry_in_json_rows() {
+    let api = api();
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT array(parse_json('\"s\"'), parse_json('null')) AS a, \
+                             map('k', parse_json('{\"b\":2}')) AS m, \
+                             array(CAST(TIMESTAMP'2024-01-02 10:00:00+02:00' AS VARIANT)) AS t, \
+                             ST_GeomFromWKB(X'0101000000000000000000F03F0000000000000040') AS g",
+               "settings": {"spark.sql.session.timeZone": "Asia/Tokyo"}, "format": "json"}),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "succeeded", "{s}");
+    assert_eq!(
+        s["result"],
+        json!({"rows": [[
+            ["\"s\"", "null"],
+            [["k", "{\"b\":2}"]],
+            ["\"2024-01-02 08:00:00+00:00\""],
+            {"srid": 0, "wkb": "AQEAAAAAAAAAAADwPwAAAAAAAABA"}
+        ]]}),
+        "{s}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_empty_result_is_one_chunk_with_the_schema() {
     let api = api();
@@ -619,7 +648,8 @@ async fn a_cancel_while_the_query_runs_answers_cancelled_at_once() {
     .json();
     let id = s["statement_id"].as_str().expect("id").to_owned();
     // Let the query start: running, and some time inside the count.
-    for _ in 0..100 {
+    let mut running = false;
+    for _ in 0..1000 {
         let s = call(
             &api,
             "GET",
@@ -630,11 +660,13 @@ async fn a_cancel_while_the_query_runs_answers_cancelled_at_once() {
         )
         .await
         .json();
-        if s["state"] == "running" {
+        running = s["state"] == "running";
+        if running {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    assert!(running, "the statement did not start in 20 s");
     tokio::time::sleep(Duration::from_millis(300)).await;
     let c = call(
         &api,
