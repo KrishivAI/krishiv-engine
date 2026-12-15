@@ -13,7 +13,8 @@ In server mode, who can read or change what is decided by an **access-policy pro
 | `external` | data objects, by your policy service (`krishiv.access.external.endpoint`); the role matrix still decides the server's own objects, so a `viewer` may write if the service allows it |
 | `roles+external` | both must allow |
 
-`external` and `roles+external` need authentication. The policy service can only allow or deny.
+`external` and `roles+external` need authentication. The policy service answers allow, deny, or allow with a
+[row filter and column masks](#row-filters-and-column-masks).
 
 **While the policy service does not answer, everything it decides is denied**, and a client gets the same
 `KRISHIV_INSUFFICIENT_PERMISSIONS` as for a missing privilege. `krishiv server` tells the two apart on standard error:
@@ -24,9 +25,6 @@ a `krishiv::access` log record.
 **`krishiv server` does not apply object grants.** A provider list that names `grants` is refused at startup, and
 `GRANT`, `REVOKE`, `SHOW GRANTS` and role statements are refused. `GRANT` works only in a
 [library session](#grants-in-a-library-session).
-
-**Row filters and column masks are planned and cannot be used yet.** No SQL statement or policy-service field declares
-one, and a provider decision that carries one is refused with `KRISHIV_UNSUPPORTED_FEATURE`.
 
 Without authentication a session has no access policy at all: it allows everything. Configure authentication before you
 rely on any provider.
@@ -46,6 +44,39 @@ confine paths. `catalog` is refused for now.
 A principal with no role is denied everything. The matrix has no per-table rules: for allow or deny per object on a
 server, use the `external` provider. For authentication and token roles see
 [Securing a single-node server](single-node-server-security.md).
+
+## Row filters and column masks
+
+A policy service can let a principal read a table only in part. It answers a table or view read with
+`DECISION_ALLOW_WITH` and, for that item, a row filter, column masks or both
+([`access.proto`](https://github.com/KrishivAI/krishiv-engine/blob/main/proto/krishiv/access/v1/access.proto)):
+
+| Field | Is |
+|---|---|
+| `row_filter` | a boolean Spark SQL expression over the table's columns, such as `region = 'EU'`; empty for no filter |
+| `column_masks` | for each masked column, the Spark SQL expression read in its place, such as `concat('***', right(card, 4))` |
+
+Every read of the table then sees only the admitted rows and the masked values: SQL, DataFrames, joins, views and
+cached tables. No SQL statement declares a filter or a mask; they come only from the service.
+
+The service combines its own rules first and sends one answer per table. Under `roles+external` both must still allow.
+
+**What an expression may use.** The table's own columns, literals and built-in deterministic functions, `current_user()`
+included. Subqueries, aggregates, window functions and user-defined functions are refused. A mask keeps its column's
+type. The expressions need a Spark 4.2 or later profile.
+
+**What is refused**, with `KRISHIV_INSUFFICIENT_PERMISSIONS` and no text of the policy:
+
+- reading the table when the policy cannot be applied as written: it does not parse, names a column the table does not
+  have, changes a column's type, or uses something from the list above;
+- any write by a statement that reads a filtered or masked table: `INSERT`, `CREATE TABLE AS SELECT`, `MERGE`, a
+  DataFrame write, a checkpoint;
+- a query in which the filter or a mask raises an error, such as a failed cast. The error can hold a value of a hidden
+  row, so it goes to the audit log (`krishiv::audit`) only. An error of your own expression is shown as usual. Write
+  policies with `try_cast` and `try_divide` so one bad row does not refuse every read.
+
+**What you see of such a query.** `EXPLAIN` prints `SecurityBarrier [<table>]` and nothing below it, and
+`system.queries` and the query profile hold no operators or byte counts for it.
 
 ## Read-only sessions
 

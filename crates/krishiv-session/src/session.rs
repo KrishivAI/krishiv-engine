@@ -1843,10 +1843,13 @@ impl Session {
             self.state.runtime.metrics.query_begin(query.class());
         }
         let row_id = log_id.clone();
-        // A definer's plan the principal may not see stays out of its profile (review M2).
+        // A definer's plan the principal may not see stays out of its profile (review M2), and so
+        // does a read through a row filter or column mask (E14): its counters and totals count
+        // the rows the policy hides.
         let withheld = env
             .withhold_profile
-            .load(std::sync::atomic::Ordering::Acquire);
+            .load(std::sync::atomic::Ordering::Acquire)
+            || !physical.guarded().is_empty();
         let mut pending = PendingFold(
             Some(QueryFold {
                 query: Arc::clone(&query),

@@ -36,6 +36,13 @@ impl fmt::Display for Span {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SourceId(pub u32);
 
+impl SourceId {
+    /// The text of an access policy's row filter or column mask (E14): no statement's text. An
+    /// expression of this source never shows its own error to the reader (the executor raises a
+    /// permission refusal in its place).
+    pub const POLICY: Self = Self(u32::MAX - 1);
+}
+
 /// A DataFrame plan identifier: Spark Connect's `RelationCommon.plan_id`, or
 /// the identifier the native Python and Rust APIs give each DataFrame.
 ///
