@@ -80,6 +80,7 @@ mod error;
 pub mod features;
 /// The generated protobuf types of `krishiv.plan.v1`.
 pub mod proto;
+mod write_base;
 
 pub use decode::{PlanFeatures, decode, decode_with, features_of, from_message};
 pub use encode::{encode, to_message};

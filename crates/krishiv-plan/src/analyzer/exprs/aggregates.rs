@@ -3,16 +3,6 @@
 
 use super::*;
 
-/// Whether `t` is or contains a map at any depth.
-fn has_map(t: &DataType) -> bool {
-    match t {
-        DataType::Map(_) => true,
-        DataType::Array(a) => has_map(a.element_type()),
-        DataType::Struct(s) => s.fields().iter().any(|f| has_map(f.data_type())),
-        _ => false,
-    }
-}
-
 impl Resolver<'_> {
     /// `collect_union(x)` (Spark 4.3): the distinct non-NULL elements of the arrays of `x`, an aggregate over
     /// `collect_list` shown under its own name: `array_distinct(array_compact(flatten(collect_list(x))))`.
@@ -70,7 +60,7 @@ impl Resolver<'_> {
             ));
         }
         if let Some(t) = &kids[0].ty.data_type
-            && (t.contains_collation() || has_map(t))
+            && (t.contains_collation() || crate::analyzer::holds_map(t))
         {
             return Err(AnalysisError::new(
                 krishiv_common::error::DatatypeMismatchUnsupportedInputType {
