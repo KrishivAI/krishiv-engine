@@ -28,7 +28,12 @@ use arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
 
 use super::convert::display;
 use super::options::ExcelOptions;
-use super::workbook::{Grid, Value};
+use super::workbook::{Grid, Value, too_wide_apart};
+use crate::error::FormatResult;
+
+/// How many cells, empty ones included, a frame may hold for each one
+/// `krishiv.excel.maxCells` allows.
+pub(crate) const EMPTY_FACTOR: u64 = 100;
 
 /// The data rectangle of a read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -42,7 +47,21 @@ pub(crate) struct Frame {
 
 impl Frame {
     /// The frame of `grid` read with `o` (see the module docs).
-    pub(crate) fn of(grid: &Grid, o: &ExcelOptions) -> Self {
+    ///
+    /// # Errors
+    /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` (`krishiv.excel.maxCells`) when
+    /// the frame holds more than [`EMPTY_FACTOR`] times that many cells: two
+    /// cells far apart would otherwise read as billions of NULLs.
+    pub(crate) fn of(grid: &Grid, o: &ExcelOptions) -> FormatResult<Self> {
+        let frame = Self::unchecked(grid, o);
+        let area = u64::from(frame.end_row - frame.first_row) * u64::from(frame.width);
+        if area > (o.max_cells as u64).saturating_mul(EMPTY_FACTOR) {
+            return Err(too_wide_apart(o.max_cells, area));
+        }
+        Ok(frame)
+    }
+
+    fn unchecked(grid: &Grid, o: &ExcelOptions) -> Self {
         match (&o.region, grid.used()) {
             (Some(r), used) => Self {
                 first_row: r.first_row,
@@ -145,8 +164,11 @@ pub(crate) struct Columns {
 
 impl Columns {
     /// The columns of `grid` read with `o`.
-    pub(crate) fn of(grid: &Grid, o: &ExcelOptions) -> Self {
-        let frame = Frame::of(grid, o);
+    ///
+    /// # Errors
+    /// As [`Frame::of`].
+    pub(crate) fn of(grid: &Grid, o: &ExcelOptions) -> FormatResult<Self> {
+        let frame = Frame::of(grid, o)?;
         let width = frame.width as usize;
         let start = frame.data_start(o.header_rows);
         let mut parts: Vec<Vec<String>> = vec![Vec::new(); width];
@@ -177,10 +199,10 @@ impl Columns {
                 }
             })
             .collect();
-        Self {
+        Ok(Self {
             names: dedupe(names),
             types,
-        }
+        })
     }
 
     /// Adds the columns of another file: types widen by position, names

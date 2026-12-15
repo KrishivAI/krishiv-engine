@@ -3,7 +3,11 @@
 //! reader uses.
 //!
 //! The names follow the Excel reader of Databricks Runtime 17.1 (see the
-//! module docs of [`super`]): `dataAddress`, `headerRows`, `operation`,
+//! module docs of [`super`]), as its documentation lists them:
+//! <https://docs.databricks.com/aws/en/query/formats/excel> (last updated
+//! 2026-09-11) and the Excel table of
+//! <https://docs.databricks.com/aws/en/spark/api-options> (last updated
+//! 2026-12-10), both read on 2026-12-14: `dataAddress`, `headerRows`, `operation`,
 //! `ignoreMissingSheet`, `includePhoneticRuns`, `dateFormat`,
 //! `timestampNTZFormat`. Krishiv extensions: `headerRows` above 1 (the
 //! header cells of a column joined with `_`), `sheetIndex` (a sheet by
@@ -122,7 +126,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
             default: OptionDefault::Int(DEFAULT_MAX_CELLS),
             conf_fallback: None,
             metadata_key: false,
-            doc: "The most non-empty cells read from one sheet (and, for .xls, the most cells of the workbook's sheets); a larger sheet fails the read instead of using the memory.",
+            doc: "The most non-empty cells read from one sheet; a larger sheet fails the read instead of using the memory. For .xls the limit counts the rectangles around the used cells of every sheet of the workbook, values and formulas apart and empty cells included, since all of them are read at once. A read may span at most 100 times as many cells when empty ones are counted.",
         },
     ]
 });

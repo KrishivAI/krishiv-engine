@@ -11,16 +11,20 @@
 //! Files carry no schema: inference reads every file and widens the types
 //! by column position (`infer.rs`); a user schema is matched by position.
 //! Memory: the file's bytes and what calamine and the reader build are
-//! reserved from the query's pool before they are held (`workbook.rs`), and
-//! a crafted package cannot inflate past what it declares (`zip_guard.rs`).
+//! reserved from the query's pool before they are held (`workbook.rs`), and a
+//! pool without room fails the read (`decode.rs`). What opening a workbook
+//! takes is measured on the file first, so a crafted one cannot build more
+//! than was reserved (`zip_guard.rs`, `markup.rs`, `xls_cost.rs`).
 //! Read only: writing Excel is `KRISHIV_UNSUPPORTED_FEATURE`.
 
 mod address;
 mod convert;
 mod decode;
 mod infer;
+mod markup;
 mod options;
 mod workbook;
+mod xls_cost;
 mod zip_guard;
 
 #[cfg(test)]
@@ -107,6 +111,10 @@ async fn columns_of(
 ) -> FormatResult<Option<Columns>> {
     let mut held = io.reservation();
     let bytes = whole_file(io, file, &mut held).await?;
+    let check = Prepared::check_budget(&bytes)?;
+    io.resize_reservation(&mut held, bytes.len().saturating_add(check))
+        .await
+        .map_err(FormatError::Other)?;
     let prepared = Prepared::of(&bytes)?;
     let mut budget = prepared.first_budget();
     loop {
@@ -115,7 +123,7 @@ async fn columns_of(
             .map_err(FormatError::Other)?;
         match read_sheet(&bytes, &prepared, o, budget)? {
             Outcome::NeedMemory(n) => budget = n,
-            Outcome::Sheet(grid) => return Ok(Some(Columns::of(&grid, o))),
+            Outcome::Sheet(grid) => return Ok(Some(Columns::of(&grid, o)?)),
             Outcome::Missing if o.ignore_missing_sheet => return Ok(None),
             Outcome::Missing | Outcome::Names(_) => {
                 return Err(FormatError::Other(crate::text::invalid_option(
@@ -210,7 +218,7 @@ impl FileFormat for ExcelFormat {
 
     fn open<'a>(
         &'a self,
-        _io: &'a IoContext,
+        io: &'a IoContext,
         m: Arc<dyn FileMetadata>,
         units: UnitPlan,
         req: &'a ScanRequest,
@@ -221,7 +229,7 @@ impl FileFormat for ExcelFormat {
             let m = any
                 .downcast::<ExcelMetadata>()
                 .map_err(|_| FormatError::Corrupt("not Excel metadata".to_owned()))?;
-            let d = decode::ExcelDecoder::new(m.size, &units, req, o)?;
+            let d = decode::ExcelDecoder::new(m.size, &units, req, o, io.reservation())?;
             Ok(Box::new(d) as Box<dyn Decoder>)
         })
     }

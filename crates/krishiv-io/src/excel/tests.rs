@@ -7,7 +7,6 @@
 //! No Spark oracle applies: `spark.read.excel` is a Databricks Runtime API,
 //! not Apache Spark's; the option names and forms follow its documentation.
 
-use std::io::Write as _;
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
@@ -30,6 +29,11 @@ use crate::io::{ByteRange, FileRef, IoConfig, IoContext, IoScheduler, StoreId};
 use crate::options::FormatOptions;
 use crate::request::{ColumnPath, ScanRequest};
 use crate::{ScanOptions, ScanStream};
+
+mod bounds;
+mod build;
+
+use build::*;
 
 const STORE: &str = "memory://excel";
 
@@ -122,6 +126,47 @@ impl Env {
             }
             Ok(out)
         })
+    }
+
+    /// Scans as the engine does: the units' memory is a [`crate::ScanGate`]
+    /// share, and the context reserves from the query's pool. Returns the
+    /// pool's peak too.
+    fn scan_gated(
+        &self,
+        file: &FileRef,
+        req: &ScanRequest,
+        o: &FormatOptions,
+        limit: Option<usize>,
+    ) -> (Result<Vec<RecordBatch>, KrishivError>, usize) {
+        let config = krishiv_memory::MemoryConfig {
+            limit,
+            ..krishiv_memory::MemoryConfig::default()
+        };
+        let pool: Arc<dyn krishiv_memory::MemoryPool> = krishiv_memory::TreePool::new(&config);
+        let io = self.io.clone().with_memory(Arc::clone(&pool));
+        let got = self.rt.block_on(async {
+            let gate = Arc::new(crate::ScanGate::new(&pool, 64 << 20));
+            let id = pool.register("scan", None);
+            let mut s = ScanStream::open(
+                &io,
+                &ExcelFormat,
+                file.clone(),
+                ByteRange::whole(file.size),
+                req,
+                o,
+                krishiv_memory::Reservation::new(Arc::clone(&pool), id),
+                ScanOptions::default(),
+            )
+            .await?
+            .with_gate(gate);
+            let mut out = Vec::new();
+            while let Some(b) = s.next_batch().await? {
+                out.push(b);
+            }
+            Ok(out)
+        });
+        assert_eq!(pool.reserved(), 0, "everything is released");
+        (got, pool.peak_reserved())
     }
 
     /// Infers, then reads every column.
@@ -242,187 +287,6 @@ fn d(y: i32, m: u32, dd: u32) -> Option<String> {
 
 fn t(y: i32, mo: u32, dd: u32, h: i64, mi: i64, sec: i64) -> Option<String> {
     s(&format!("t{}", micros(y, mo, dd, h, mi, sec)))
-}
-
-// --- building packages -------------------------------------------------------
-
-/// One zip entry.
-struct Part {
-    name: String,
-    data: Vec<u8>,
-    deflate: bool,
-    /// A declared inflated size other than the real one.
-    declared: Option<u32>,
-    encrypted: bool,
-}
-
-fn part(name: &str, data: impl Into<Vec<u8>>) -> Part {
-    Part {
-        name: name.to_owned(),
-        data: data.into(),
-        deflate: false,
-        declared: None,
-        encrypted: false,
-    }
-}
-
-fn le16(out: &mut Vec<u8>, values: &[u16]) {
-    for v in values {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-}
-
-fn le32(out: &mut Vec<u8>, values: &[u32]) {
-    for v in values {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-}
-
-/// A zip archive of `parts`.
-fn zip(parts: &[Part]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut central = Vec::new();
-    for p in parts {
-        let mut crc = flate2::Crc::new();
-        crc.update(&p.data);
-        let body = if p.deflate {
-            let mut e = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
-            e.write_all(&p.data).unwrap();
-            e.finish().unwrap()
-        } else {
-            p.data.clone()
-        };
-        let method: u16 = if p.deflate { 8 } else { 0 };
-        let flags = u16::from(p.encrypted);
-        let inflated = p
-            .declared
-            .unwrap_or_else(|| u32::try_from(p.data.len()).unwrap());
-        let compressed = u32::try_from(body.len()).unwrap();
-        let offset = u32::try_from(out.len()).unwrap();
-        let name = p.name.as_bytes();
-        let name_len = u16::try_from(name.len()).unwrap();
-        le32(&mut out, &[0x0403_4b50]);
-        le16(&mut out, &[20, flags, method, 0, 0]);
-        le32(&mut out, &[crc.sum(), compressed, inflated]);
-        le16(&mut out, &[name_len, 0]);
-        out.extend_from_slice(name);
-        out.extend_from_slice(&body);
-        le32(&mut central, &[0x0201_4b50]);
-        le16(&mut central, &[20, 20, flags, method, 0, 0]);
-        le32(&mut central, &[crc.sum(), compressed, inflated]);
-        le16(&mut central, &[name_len, 0, 0, 0, 0]);
-        le32(&mut central, &[0, offset]);
-        central.extend_from_slice(name);
-    }
-    let cd_offset = u32::try_from(out.len()).unwrap();
-    let count = u16::try_from(parts.len()).unwrap();
-    out.extend_from_slice(&central);
-    le32(&mut out, &[0x0605_4b50]);
-    le16(&mut out, &[0, 0, count, count]);
-    le32(
-        &mut out,
-        &[u32::try_from(central.len()).unwrap(), cd_offset],
-    );
-    le16(&mut out, &[0]);
-    out
-}
-
-const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-const REL_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
-const DOC_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-
-/// The parts of a workbook with `sheets` (name, `sheetData` rows) and
-/// `strings` shared. Style 1 is a date, style 2 a date-time.
-fn workbook_parts(sheets: &[(&str, &str)], strings: &[&str]) -> Vec<Part> {
-    let mut parts = vec![
-        part(
-            "[Content_Types].xml",
-            r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>"#,
-        ),
-        part(
-            "_rels/.rels",
-            format!(
-                r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="{REL_NS}"><Relationship Id="rId1" Type="{DOC_REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
-            ),
-        ),
-        part(
-            "xl/styles.xml",
-            format!(
-                r#"<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="{MAIN_NS}"><cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="14" applyNumberFormat="1"/><xf numFmtId="22" applyNumberFormat="1"/></cellXfs></styleSheet>"#
-            ),
-        ),
-    ];
-    let mut book = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="{MAIN_NS}" xmlns:r="{DOC_REL}"><sheets>"#
-    );
-    let mut rels =
-        format!(r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="{REL_NS}">"#);
-    for (i, (name, rows)) in sheets.iter().enumerate() {
-        let n = i + 1;
-        book.push_str(&format!(
-            r#"<sheet name="{name}" sheetId="{n}" r:id="rId{n}"/>"#
-        ));
-        rels.push_str(&format!(
-            r#"<Relationship Id="rId{n}" Type="{DOC_REL}/worksheet" Target="worksheets/sheet{n}.xml"/>"#
-        ));
-        parts.push(part(
-            &format!("xl/worksheets/sheet{n}.xml"),
-            format!(
-                r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="{MAIN_NS}"><sheetData>{rows}</sheetData></worksheet>"#
-            ),
-        ));
-    }
-    book.push_str("</sheets></workbook>");
-    let k = sheets.len() + 1;
-    rels.push_str(&format!(
-        r#"<Relationship Id="rId{k}" Type="{DOC_REL}/sharedStrings" Target="sharedStrings.xml"/><Relationship Id="rId{}" Type="{DOC_REL}/styles" Target="styles.xml"/></Relationships>"#,
-        k + 1
-    ));
-    parts.push(part("xl/workbook.xml", book));
-    parts.push(part("xl/_rels/workbook.xml.rels", rels));
-    let mut sst = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><sst xmlns="{MAIN_NS}" count="{0}" uniqueCount="{0}">"#,
-        strings.len()
-    );
-    for t in strings {
-        sst.push_str(&format!("<si><t>{t}</t></si>"));
-    }
-    sst.push_str("</sst>");
-    parts.push(part("xl/sharedStrings.xml", sst));
-    parts
-}
-
-fn xlsx(sheets: &[(&str, &str)], strings: &[&str]) -> Vec<u8> {
-    zip(&workbook_parts(sheets, strings))
-}
-
-/// Row `r` (1-based) of `cells`.
-fn row(r: u32, cells: &[String]) -> String {
-    format!(r#"<row r="{r}">{}</row>"#, cells.concat())
-}
-
-fn num(at: &str, v: &str) -> String {
-    format!(r#"<c r="{at}"><v>{v}</v></c>"#)
-}
-
-fn shared(at: &str, i: usize) -> String {
-    format!(r#"<c r="{at}" t="s"><v>{i}</v></c>"#)
-}
-
-fn inline(at: &str, t: &str) -> String {
-    format!(r#"<c r="{at}" t="inlineStr"><is><t>{t}</t></is></c>"#)
-}
-
-fn boolean(at: &str, b: bool) -> String {
-    format!(r#"<c r="{at}" t="b"><v>{}</v></c>"#, u8::from(b))
-}
-
-fn error(at: &str, e: &str) -> String {
-    format!(r#"<c r="{at}" t="e"><v>{e}</v></c>"#)
-}
-
-fn styled(at: &str, style: u8, v: &str) -> String {
-    format!(r#"<c r="{at}" s="{style}"><v>{v}</v></c>"#)
 }
 
 // --- reading -------------------------------------------------------------------
@@ -903,6 +767,9 @@ fn reads_retry_with_more_memory() {
     }
 }
 
+/// Without a gate: the failure is the stream's own reservation
+/// (`ScanStream::gather` grows `mem` for a step without ranges), so this says
+/// nothing about the engine's scans. `bounds.rs` has the same with a gate.
 #[test]
 fn a_small_memory_limit_fails_the_scan() {
     let env = Env::new();

@@ -12,9 +12,13 @@
 //! let alone run.
 //!
 //! Every read takes a byte budget: what the caller reserved beyond the file
-//! itself. A read that would pass it stops with [`Outcome::NeedMemory`],
-//! saying how much to reserve before trying again; nothing it built is
-//! kept.
+//! itself. What opening the workbook takes is worked out before
+//! ([`zip_guard`], [`xls_cost`]); the cells are charged as they are kept. A
+//! read that would pass its budget stops with [`Outcome::NeedMemory`], saying
+//! how much to reserve before trying again; nothing it built is kept. So
+//! each such round opens the workbook again and reads from its first cell;
+//! the budget at least doubles, so the rounds together read at most twice
+//! the cells of the last one.
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -24,8 +28,9 @@ use chrono::Datelike;
 use calamine::{Data, DataRef, ExcelDateTime, Reader, Xls, XlsError, XlsOptions, Xlsx, XlsxError};
 
 use super::address::Region;
-use super::options::{ExcelOptions, Sheet};
-use super::zip_guard;
+use super::infer::EMPTY_FACTOR;
+use super::options::{ExcelOptions, MAX_COLUMNS, MAX_ROWS, Sheet};
+use super::{xls_cost, zip_guard};
 use crate::error::{FormatError, FormatResult};
 use crate::text::invalid_option;
 
@@ -136,49 +141,61 @@ fn kind(bytes: &[u8]) -> FormatResult<Kind> {
     }
 }
 
-/// A workbook's kind and, for a package, its checked parts: worked out
-/// once per file, before any read.
+pub(super) fn corrupt(why: impl std::fmt::Display) -> FormatError {
+    FormatError::CorruptFooter(format!("not a readable Excel workbook: {why}"))
+}
+
+/// The buffers checking a package takes: one for the inflated bytes, and
+/// the inflater's window.
+const PACKAGE_CHECK_BYTES: usize = 256 << 10;
+
+/// The copies of a cell's text that live at once while calamine reads it:
+/// its event buffers and strings, which double as they grow.
+const CELL_TEXT_COPIES: u64 = 6;
+
+/// A workbook's kind and what opening it takes: worked out once per file,
+/// before any read.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Prepared {
     kind: Kind,
-    package: zip_guard::Package,
-    file: usize,
+    /// What any read holds beyond the cells it keeps.
+    fixed: usize,
 }
 
 impl Prepared {
-    /// Checks the workbook in `bytes` (for a package, [`zip_guard::check`]).
+    /// The bytes beyond the file [`of`](Self::of) needs.
+    ///
+    /// # Errors
+    /// For bytes that are no workbook.
+    pub(crate) fn check_budget(bytes: &[u8]) -> FormatResult<usize> {
+        Ok(match kind(bytes)? {
+            Kind::Package => PACKAGE_CHECK_BYTES,
+            Kind::Compound => xls_cost::own_bytes(bytes.len()),
+        })
+    }
+
+    /// Checks the workbook in `bytes` ([`zip_guard::check`],
+    /// [`xls_cost::opening`]).
     ///
     /// # Errors
     /// As [`read_sheet`].
     pub(crate) fn of(bytes: &[u8]) -> FormatResult<Self> {
         let kind = kind(bytes)?;
-        let package = match kind {
-            Kind::Package => zip_guard::check(bytes)?,
-            Kind::Compound => zip_guard::Package::default(),
-        };
-        Ok(Self {
-            kind,
-            package,
-            file: bytes.len(),
-        })
-    }
-
-    /// What any read holds beyond its cells: for a package calamine's copy
-    /// of its whole parts and the strings kept from them; for an `.xls`
-    /// calamine's copy of the workbook stream and its parsed cells.
-    fn fixed(&self) -> usize {
-        match self.kind {
+        let fixed = match kind {
             Kind::Package => {
-                usize::try_from(self.package.whole_parts.saturating_mul(2)).unwrap_or(usize::MAX)
+                let p = zip_guard::check(bytes)?;
+                let cell = p.longest_cell.saturating_mul(CELL_TEXT_COPIES);
+                usize::try_from(p.opened.saturating_add(cell)).unwrap_or(usize::MAX)
             }
-            Kind::Compound => self.file.saturating_mul(2),
-        }
+            Kind::Compound => xls_cost::opening(bytes)?,
+        };
+        Ok(Self { kind, fixed })
     }
 
     /// The budget the first read should have, so a small workbook reads in
     /// one pass.
     pub(crate) fn first_budget(&self) -> usize {
-        self.fixed().saturating_add(FIRST_CELL_BUDGET)
+        self.fixed.saturating_add(FIRST_CELL_BUDGET)
     }
 }
 
@@ -187,7 +204,7 @@ fn xlsx_error(e: XlsxError) -> FormatError {
         XlsxError::Password => FormatError::Other(crate::error::unsupported(
             "an encrypted (password-protected) Excel workbook",
         )),
-        other => FormatError::CorruptFooter(format!("not a readable Excel workbook: {other}")),
+        other => corrupt(other),
     }
 }
 
@@ -196,7 +213,7 @@ fn xls_error(e: XlsError) -> FormatError {
         XlsError::Password => FormatError::Other(crate::error::unsupported(
             "an encrypted (password-protected) Excel workbook",
         )),
-        other => FormatError::CorruptFooter(format!("not a readable Excel workbook: {other}")),
+        other => corrupt(other),
     }
 }
 
@@ -208,6 +225,28 @@ pub(crate) fn too_many_cells(max: usize, what: &str) -> FormatError {
         &max.to_string(),
         &format!("{what} holds more cells than that; raise the limit or narrow dataAddress"),
     ))
+}
+
+/// The error of a frame of `area` cells, far more than it holds values.
+pub(super) fn too_wide_apart(max: usize, area: u64) -> FormatError {
+    FormatError::Other(invalid_option(
+        "excel",
+        "krishiv.excel.maxCells",
+        &max.to_string(),
+        &format!(
+            "the cells to read span {area} cells, most of them empty, and at most {EMPTY_FACTOR} times the limit are read; raise the limit or narrow dataAddress"
+        ),
+    ))
+}
+
+/// What a [`Stop::Limit`] or [`Stop::Outside`] fails the read with.
+fn stopped(stop: &Stop, o: &ExcelOptions, sheet: &str) -> FormatError {
+    match stop {
+        Stop::Outside => corrupt(format!(
+            "sheet '{sheet}' has a cell outside the {MAX_ROWS} rows and {MAX_COLUMNS} columns of a sheet"
+        )),
+        Stop::Limit | Stop::Budget => too_many_cells(o.max_cells, &format!("sheet '{sheet}'")),
+    }
 }
 
 /// The names of the sheets of the workbook in `bytes`, in workbook order
@@ -223,7 +262,7 @@ pub(crate) fn read_names(
 ) -> FormatResult<Outcome> {
     match p.kind {
         Kind::Package => {
-            let fixed = p.fixed();
+            let fixed = p.fixed;
             if budget < fixed {
                 return Ok(Outcome::NeedMemory(fixed));
             }
@@ -246,7 +285,7 @@ fn open_compound<'b>(
     o: &ExcelOptions,
     budget: usize,
 ) -> FormatResult<Result<Xls<Cursor<&'b [u8]>>, usize>> {
-    let fixed = p.fixed();
+    let fixed = p.fixed;
     if budget < fixed.saturating_add(FIRST_CELL_BUDGET) {
         return Ok(Err(fixed.saturating_add(FIRST_CELL_BUDGET)));
     }
@@ -319,9 +358,12 @@ struct Collect<'o> {
 }
 
 /// Why a cell was not added.
+#[derive(Debug, PartialEq, Eq)]
 enum Stop {
     Budget,
     Limit,
+    /// A position no sheet has.
+    Outside,
 }
 
 impl<'o> Collect<'o> {
@@ -343,6 +385,11 @@ impl<'o> Collect<'o> {
     }
 
     fn push(&mut self, row: u32, col: u32, value: Value) -> Result<(), Stop> {
+        // calamine checks the positions a file states, and counts on from
+        // them for cells without one.
+        if row >= MAX_ROWS || col >= MAX_COLUMNS {
+            return Err(Stop::Outside);
+        }
         if let Some(r) = &self.o.region
             && !r.contains(row, col)
         {
@@ -383,6 +430,8 @@ impl<'o> Collect<'o> {
                 };
                 Value::Shared(index)
             }
+            // Exact: the whole numbers calamine makes come from 30-bit
+            // values (`Rk`), and an .xlsx number is always a float.
             DataRef::Int(i) => Value::Number(i as f64),
             DataRef::Float(f) => Value::Number(f),
             DataRef::String(s) | DataRef::DurationIso(s) => Value::Text(s.into()),
@@ -441,7 +490,7 @@ pub(crate) fn read_sheet(
 }
 
 fn read_xlsx(bytes: &[u8], p: &Prepared, o: &ExcelOptions, budget: usize) -> FormatResult<Outcome> {
-    let fixed = p.fixed();
+    let fixed = p.fixed;
     if budget < p.first_budget() {
         return Ok(Outcome::NeedMemory(p.first_budget()));
     }
@@ -460,9 +509,7 @@ fn read_xlsx(bytes: &[u8], p: &Prepared, o: &ExcelOptions, budget: usize) -> For
                     fixed.saturating_add(more(budget - fixed)),
                 ));
             }
-            Err(Stop::Limit) => {
-                return Err(too_many_cells(o.max_cells, &format!("sheet '{name}'")));
-            }
+            Err(stop) => return Err(stopped(&stop, o, &name)),
         }
     }
     Ok(Outcome::Sheet(collect.finish()))
@@ -473,7 +520,7 @@ fn read_xls(bytes: &[u8], p: &Prepared, o: &ExcelOptions, budget: usize) -> Form
         Ok(wb) => wb,
         Err(need) => return Ok(Outcome::NeedMemory(need)),
     };
-    let fixed = p.fixed();
+    let fixed = p.fixed;
     let room = budget - fixed;
     let Some(name) = resolve(&wb.sheet_names(), &o.sheet) else {
         return Ok(Outcome::Missing);
@@ -488,12 +535,10 @@ fn read_xls(bytes: &[u8], p: &Prepared, o: &ExcelOptions, budget: usize) -> Form
         let (Ok(r), Ok(c)) = (u32::try_from(r), u32::try_from(c)) else {
             continue;
         };
-        match collect.push_data(row0 + r, col0 + c, v) {
+        match collect.push_data(row0.saturating_add(r), col0.saturating_add(c), v) {
             Ok(()) => {}
             Err(Stop::Budget) => return Ok(Outcome::NeedMemory(fixed.saturating_add(more(room)))),
-            Err(Stop::Limit) => {
-                return Err(too_many_cells(o.max_cells, &format!("sheet '{name}'")));
-            }
+            Err(stop) => return Err(stopped(&stop, o, &name)),
         }
     }
     Ok(Outcome::Sheet(collect.finish()))
