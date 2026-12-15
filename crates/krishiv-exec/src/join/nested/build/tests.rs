@@ -26,7 +26,7 @@ use crate::join::nested::{NestedLoopJoin, NestedLoopSpec};
 )]
 async fn finalize_writes_small_memory_segments_on_a_full_pool() {
     // Seven batches in memory, 16 KiB of the scratch floor left.
-    let (memory, file_rows) = finalize_on_full_pool(7, 16 << 10).await;
+    let (memory, file_rows, _) = finalize_on_full_pool(7, 16 << 10).await;
     assert_eq!(memory, 0, "rows kept in memory beside files");
     assert_eq!(file_rows, 40_000);
 }
@@ -45,17 +45,21 @@ async fn finalize_writes_small_memory_segments_on_a_full_pool() {
 async fn finalize_keeps_unwritable_memory_rows_on_a_full_pool() {
     // One batch (about 40 KB) in memory, nothing left: its write's scratch
     // (about 233 KiB) cannot be had.
-    let (memory, file_rows) = finalize_on_full_pool(1, 0).await;
+    let (memory, file_rows, (before, after)) = finalize_on_full_pool(1, 0).await;
     assert_eq!(memory, 1, "the unwritable batch is not kept in memory");
     assert_eq!(file_rows, 5_000);
+    // The refused write gave back every byte it lent: the kept rows are
+    // reserved in full, neither short of their batch nor over it.
+    assert_eq!(after, before, "the kept rows' reservation changed");
 }
 
 /// Builds a nested-loop build whose finalizing driver spilled one batch and
 /// holds one, beside `in_memory - 1` other drivers' combined batches; fills
 /// the query pool with an unspillable holder, leaving `left` bytes of the
 /// spill-scratch floor; finalizes. Returns the finalized build's in-memory
-/// batches and file rows, after checking the query pool ends empty.
-async fn finalize_on_full_pool(in_memory: u32, left: usize) -> (usize, u64) {
+/// batches, file rows and the query pool's reserved bytes just before and
+/// just after `finalize`, after checking the query pool ends empty.
+async fn finalize_on_full_pool(in_memory: u32, left: usize) -> (usize, u64, (usize, usize)) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let manager = SpillManager::open(&SpillConfig {
         dir: dir.path().join("spill"),
@@ -133,9 +137,11 @@ async fn finalize_on_full_pool(in_memory: u32, left: usize) -> (usize, u64) {
     let mut scratch = holder.consumer().reservation().for_spill_scratch();
     while scratch.try_grow(4 << 10).is_ok() {}
     scratch.shrink(left);
+    let before = query.pool().reserved();
     sink.finalize(&g, &finalizer)
         .await
         .unwrap_or_else(|e| panic!("finalize on a full pool: {e}"));
+    let after = query.pool().reserved();
     let ready = super::ready(&g).unwrap_or_else(|e| panic!("{e}"));
     let memory = ready.memory.len();
     let rows: u64 = ready.files.iter().map(|(f, _)| f.num_rows()).sum();
@@ -144,5 +150,5 @@ async fn finalize_on_full_pool(in_memory: u32, left: usize) -> (usize, u64) {
     ));
     assert_eq!(query.pool().reserved(), 0, "the query pool is not empty");
     drop(manager);
-    (memory, rows)
+    (memory, rows, (before, after))
 }

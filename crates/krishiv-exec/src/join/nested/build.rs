@@ -323,7 +323,9 @@ impl Sink for BuildSink {
             let mut segments = std::mem::take(&mut *lock(&g.collect));
             // Once part of the build is on disk, so is the rest: batches kept
             // in memory would stay reserved through the whole flush phase,
-            // beside every driver's chunk and spill readers.
+            // beside every driver's chunk and spill readers. One exception:
+            // rows whose write is refused on a full pool stay in memory (see
+            // the refusal arm below, #1243).
             if let Some(scope) = &self.0.spec.spill
                 && segments.iter().any(|s| matches!(s, Segment::File(_)))
                 && let Some((batches, mut reservation)) = merged_memory(ctx, &mut segments)?
