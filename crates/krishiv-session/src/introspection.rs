@@ -10,7 +10,7 @@ use krishiv_common::error::{
     ExpectPermanentViewNotTemp, KrishivError, KrishivUnsupportedFeature, SchemaNotFound,
     ShowColumnsWithConflictNamespace, UnresolvedColumnWithSuggestion,
 };
-use krishiv_plan::analyzer::Privilege;
+use krishiv_plan::analyzer::{Privilege, Securable, TableIdent};
 use krishiv_sql::ast::{
     DdlName, Describe, DescribeKind, PartitionSpec, Show, ShowKind, ShowPattern,
 };
@@ -817,12 +817,24 @@ impl Session {
             // `EXPECT_TABLE_NOT_VIEW.NO_ALTERNATIVE`. Only the bare form can name a temporary
             // view, which prints as written; a permanent view prints with its catalog and namespace.
             let temp = namespace.is_none() && self.temp_entry_of(&name, &env);
-            let permanent = self
-                .state
-                .catalog
-                .store
-                .table(&name.namespace, &name.name)
-                .is_some_and(|t| t.view.is_some());
+            let stored = self.state.catalog.store.table(&name.namespace, &name.name);
+            if !temp {
+                // The statement was checked on the namespace. Whether a partition exists is the
+                // table's data, so it needs `Select` on the table, as `SHOW PARTITIONS` does, and
+                // a row filter refuses it (E14).
+                let shown = stored.as_deref().map_or_else(
+                    || {
+                        Securable::Table(TableIdent {
+                            catalog: crate::catalog::CATALOG.to_owned(),
+                            namespace: vec![name.namespace.clone()],
+                            name: name.name.clone(),
+                        })
+                    },
+                    Self::relation_securable,
+                );
+                self.authorize_shown(&shown, Privilege::Select).await?;
+            }
+            let permanent = stored.is_some_and(|t| t.view.is_some());
             if temp || permanent {
                 return Err(krishiv_common::error::ExpectTableNotViewNoAlternative {
                     operation: "SHOW TABLE EXTENDED ... PARTITION ...".to_owned(),

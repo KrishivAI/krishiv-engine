@@ -620,10 +620,11 @@ impl Session {
                 }
                 let r = match class {
                     // The table is then read by name through the analyzer, which places the
-                    // barrier (E14): what is cached is what this principal may see.
+                    // barrier (E14): what is cached is what this principal may see, and a
+                    // `MERGE` whose source is filtered is refused by `refuse_guarded_write`.
                     Some(_)
                         if target.privilege == Privilege::Select
-                            && matches!(statement, Statement::Cache(_)) =>
+                            && matches!(statement, Statement::Cache(_) | Statement::Merge(_)) =>
                     {
                         krishiv_plan::analyzer::authorize_read(
                             &*self.state.policy,
@@ -1072,7 +1073,6 @@ impl Session {
         privilege: Privilege,
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
-        self.fresh_access_stage().await;
         let parts = [
             crate::catalog::CATALOG.to_owned(),
             namespace.to_owned(),
@@ -1080,13 +1080,18 @@ impl Session {
         ];
         let ident = table_ident(&*env.analysis.catalogs, &parts)
             .ok_or_else(|| unplaceable("an empty name"))?;
-        let r = authorize(
-            &*self.state.policy,
-            &self.state.principal,
-            &Securable::View(ident),
-            privilege,
-        )
-        .await;
+        self.authorize_shown(&Securable::View(ident), privilege)
+            .await
+    }
+
+    /// `privilege` on a relation whose data or definition a statement shows, a denial audited.
+    pub(crate) async fn authorize_shown(
+        &self,
+        shown: &Securable,
+        privilege: Privilege,
+    ) -> Result<(), KrishivError> {
+        self.fresh_access_stage().await;
+        let r = authorize(&*self.state.policy, &self.state.principal, shown, privilege).await;
         audit(self, StatementClass::Read, r)
     }
 
