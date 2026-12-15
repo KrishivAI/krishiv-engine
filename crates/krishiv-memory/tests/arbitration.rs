@@ -925,6 +925,90 @@ async fn last_resort_victims_are_asked_before_an_abort() {
     assert!(qa.check_aborted().is_ok() && qb.check_aborted().is_ok());
 }
 
+/// A consumer of `bytes` that offers them but frees nothing when asked. The
+/// pool keeps only a weak reference to the spiller: the caller holds it.
+fn liar(pool: &Arc<dyn MemoryPool>, bytes: usize) -> (Arc<FreesNothing>, Reservation) {
+    let spill = Arc::new(FreesNothing);
+    let id = pool.register("join", Some(Arc::clone(&spill) as Arc<dyn Spillable>));
+    let mut r = Reservation::new(Arc::clone(pool), id);
+    r.try_grow(bytes).unwrap();
+    (spill, r)
+}
+
+/// The largest victim frees nothing: the round asks the next one instead of
+/// aborting a query.
+#[tokio::test(start_paused = true)]
+async fn a_victim_that_frees_nothing_does_not_end_the_spilling() {
+    let root = new_root(7 * MIB);
+    let qa = root.child("query-a", None);
+    let qb = root.child("query-b", None);
+    let _join = liar(&qa, 4 * MIB);
+    let (stop, driver) = Spiller::new(&qa, "sort", 3 * MIB).spawn(COOPERATIVE);
+    let mut b = holder(&qb, "hash-build", 0);
+    let start = Instant::now();
+    b.grow(2 * MIB).await.unwrap();
+    assert!(start.elapsed() < TIMEOUT, "{:?}", start.elapsed());
+    stop.store(true, Ordering::Release);
+    assert_eq!(driver.await.unwrap().unwrap(), 2 * MIB, "the sort spilled");
+    assert_eq!(root.stats(), stats(0, 2, 1));
+    assert!(qa.check_aborted().is_ok() && qb.check_aborted().is_ok());
+}
+
+/// Victims that never begin cost one timeout together; then all the others
+/// are asked at once, the last-resort ones still after them.
+#[tokio::test(start_paused = true)]
+async fn the_other_victims_are_asked_after_one_that_never_begins() {
+    let root = new_root(12 * MIB);
+    let qa = root.child("query-a", None);
+    let qb = root.child("query-b", None);
+    let (_s, _d) = Spiller::new(&qa, "stuck", 4 * MIB).spawn(NO_SPILL);
+    let _join = liar(&qa, 3 * MIB);
+    let (stop, driver) = Spiller::new(&qa, "sort", 2 * MIB).spawn(COOPERATIVE);
+    let decode = Revocable::new(&qa, 3 * MIB);
+    let mut b = holder(&qb, "hash-build", 0);
+    let start = Instant::now();
+    b.grow(2 * MIB).await.unwrap();
+    let took = start.elapsed();
+    assert!(took >= TIMEOUT && took < 2 * TIMEOUT, "{took:?}");
+    stop.store(true, Ordering::Release);
+    assert_eq!(driver.await.unwrap().unwrap(), 2 * MIB, "the sort spilled");
+    assert_eq!(decode.revoked(), 0);
+    assert_eq!(root.stats(), stats(0, 3, 1));
+}
+
+/// When no victim frees anything, each is asked once and the request fails
+/// without waiting.
+#[tokio::test(start_paused = true)]
+async fn victims_that_free_nothing_are_each_asked_once() {
+    let root = new_root(6 * MIB);
+    let qa = root.child("query-a", None);
+    let qb = root.child("query-b", None);
+    let _joins: Vec<_> = (0..3).map(|_| liar(&qa, 2 * MIB)).collect();
+    let mut b = holder(&qb, "merge", 0);
+    let start = Instant::now();
+    b.grow_without_abort(2 * MIB).await.unwrap_err();
+    assert!(start.elapsed() < TIMEOUT, "{:?}", start.elapsed());
+    assert_eq!(root.stats(), stats(0, 3, 1));
+}
+
+/// Victims that never begin cost two timeouts (the shared one and the last
+/// pass's), not one each, before the request fails.
+#[tokio::test(start_paused = true)]
+async fn victims_that_never_begin_share_the_wait() {
+    let root = new_root(8 * MIB);
+    let qa = root.child("query-a", None);
+    let qb = root.child("query-b", None);
+    let _stuck: Vec<_> = (0..4)
+        .map(|_| Spiller::new(&qa, "stuck", 2 * MIB).spawn(NO_SPILL))
+        .collect();
+    let mut b = holder(&qb, "merge", 0);
+    let start = Instant::now();
+    b.grow_without_abort(2 * MIB).await.unwrap_err();
+    let took = start.elapsed();
+    assert!(took >= 2 * TIMEOUT && took < 3 * TIMEOUT, "{took:?}");
+    assert_eq!(root.stats(), stats(0, 4, 1));
+}
+
 /// Consumers sharing one `SpillStats` (the drivers of one operator) report the
 /// most they held together, not the sum of their own peaks.
 #[test]

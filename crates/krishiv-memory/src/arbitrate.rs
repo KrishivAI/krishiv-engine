@@ -21,8 +21,11 @@
 //!    is trimmed so its exact freed bytes count, and the request is retried
 //!    on every release. `spillWaitTimeout` bounds the wait for a victim to
 //!    *begin* its spill; a spill in progress is awaited to its end.
-//!    Last-resort victims not reached by then (a pass that freed nothing
-//!    ends the spilling) are asked once more before anything else.
+//!    A pass that freed nothing (a victim was refused its write scratch, or
+//!    ended) moves on to the victims not asked yet. Such passes share one
+//!    `spillWaitTimeout`; once it is over, one more pass asks all the other
+//!    victims left together. Last-resort victims not reached by then are
+//!    asked before anything else.
 //! 3. **Abort.** While pending releases cover the shortfall, wait for them
 //!    (no new abort). The same while they and other drivers' unsettled grants
 //!    ([`crate::GrantCredit::unsettled`]: granted for a retry that has not
@@ -70,9 +73,20 @@ use std::time::Instant;
 use crate::sync::{AtomicBool, Ordering};
 use crate::{ConsumerId, MemoryError};
 
-/// Spill requests a round sends while each pass frees memory, before it
+/// Passes of spill requests that free memory a round makes before it
 /// escalates.
 const MAX_SPILL_PASSES: usize = 8;
+
+/// Which victims [`Round::request_spills`] asks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    /// As many as cover the shortfall, in rank order.
+    Enough,
+    /// Every victim that is not a last resort, each for up to the shortfall.
+    Every,
+    /// Last-resort victims only, as many as cover the shortfall.
+    LastResort,
+}
 
 /// How far a round may go to make room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -609,7 +623,13 @@ impl Round {
         // return to the pool, where other consumers' fast path may take
         // them before this request does: while spills keep freeing memory,
         // ask again rather than escalate (a bounded number of times).
-        for _ in 0..MAX_SPILL_PASSES {
+        let mut productive = 0;
+        // Victims asked since memory was last freed: they freed nothing.
+        // Each pass without progress adds at least one, and all such passes
+        // in a row share `deadline`, so they end.
+        let mut asked: Vec<ConsumerId> = Vec::new();
+        let mut deadline: Option<Instant> = None;
+        while productive < MAX_SPILL_PASSES {
             let (binding, need) = match self.step(slot)? {
                 Step::Short(b, need) => (b, need),
                 s => return Ok(Some(s)),
@@ -619,23 +639,38 @@ impl Round {
             let shortfall = binding
                 .shortfall(need, self.class())
                 .saturating_sub(plan.pending);
-            let tickets = self.request_spills(&consumers, &plan, shortfall, false);
+            let now = shared.clock.now();
+            // The time for victims to begin is over: ask all the others
+            // together, with one last wait.
+            let last = deadline.is_some_and(|d| now >= d);
+            let ask = if last { Ask::Every } else { Ask::Enough };
+            let tickets = self.request_spills(&consumers, &plan, shortfall, ask, &asked);
             if tickets.is_empty() {
                 break;
             }
-            let all: Vec<SpillTicket> = tickets.iter().map(|(t, ..)| t.clone()).collect();
-            let deadline = shared.clock.now() + shared.spill_wait_timeout;
-            if let Waited::Step(s) = self.wait(slot, deadline, tickets, Until::Tickets).await? {
+            let pass: Vec<(ConsumerId, SpillTicket)> =
+                tickets.iter().map(|(t, c, _)| (c.id, t.clone())).collect();
+            let until = deadline
+                .filter(|_| !last)
+                .unwrap_or_else(|| now + shared.spill_wait_timeout);
+            if let Waited::Step(s) = self.wait(slot, until, tickets, Until::Tickets).await? {
                 return Ok(Some(s));
             }
-            if all.iter().filter_map(SpillTicket::try_get).sum::<usize>() == 0 {
+            if pass.iter().any(|(_, t)| t.try_get().is_some_and(|b| b > 0)) {
+                productive += 1;
+                asked.clear();
+                deadline = None;
+                continue;
+            }
+            asked.extend(pass.iter().map(|(id, _)| *id));
+            if last {
                 break;
             }
+            deadline = Some(until);
         }
 
-        // A pass ends when spills freed nothing, which can come before the
-        // last-resort victims were reached: ask them now, before failing or
-        // aborting anything.
+        // The passes can end before the last-resort victims were reached: ask
+        // them now, before failing or aborting anything.
         let (binding, need) = match self.step(slot)? {
             Step::Short(b, need) => (b, need),
             s => return Ok(Some(s)),
@@ -645,7 +680,7 @@ impl Round {
         let shortfall = binding
             .shortfall(need, self.class())
             .saturating_sub(plan.pending);
-        let tickets = self.request_spills(&consumers, &plan, shortfall, true);
+        let tickets = self.request_spills(&consumers, &plan, shortfall, Ask::LastResort, &asked);
         if !tickets.is_empty() {
             let deadline = shared.clock.now() + shared.spill_wait_timeout;
             if let Waited::Step(s) = self.wait(slot, deadline, tickets, Until::Tickets).await? {
@@ -681,21 +716,25 @@ impl Round {
             .cloned()
     }
 
+    /// Asks victims to spill, best first, leaving out the consumers in `skip`.
     fn request_spills(
         &self,
         consumers: &[(Arc<Consumer>, Arc<Node>)],
         plan: &Plan,
         shortfall: usize,
-        last_resort_only: bool,
+        ask: Ask,
+        skip: &[ConsumerId],
     ) -> Vec<(SpillTicket, Arc<Consumer>, Arc<Node>)> {
         let me = &self.consumer;
         let mut victims: Vec<_> = consumers
             .iter()
-            .filter(|(c, n)| c.id != me.id && !aborted(n))
+            .filter(|(c, n)| c.id != me.id && !aborted(n) && !skip.contains(&c.id))
             .filter_map(|(c, n)| {
-                let spill = c
-                    .spillable()
-                    .filter(|s| !last_resort_only || s.last_resort())?;
+                let spill = c.spillable().filter(|s| match ask {
+                    Ask::Enough => true,
+                    Ask::Every => !s.last_resort(),
+                    Ask::LastResort => s.last_resort(),
+                })?;
                 let bytes = spill.spillable_bytes().min(c.used());
                 let excess = plan.excess(n.group_node().as_ref());
                 // The requester's own driver services requests while it
@@ -718,7 +757,9 @@ impl Round {
                 break;
             }
             let target = bytes.min(remaining);
-            remaining -= target;
+            if ask != Ask::Every {
+                remaining -= target;
+            }
             self.node
                 .shared
                 .stats
