@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `rewrite_data_files` over the row-level table (36e-2a): the planned groups of small files,
 //! each one commit of the group's rows through [`RowLevelTable::group_rewriter`], driven as the
-//! session's `CALL` path drives them (`scan_files` of the group into the sink).
+//! session's `CALL` path drives them (`scan_files` of the group into the sink). Sorted rewrites
+//! and `where` run through the session: krishiv-catalogs' `declared/rewrite_sort_tests.rs`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -10,11 +11,13 @@ use arrow_array::RecordBatch;
 use iceberg::spec::{Transform, UnboundPartitionSpec};
 use krishiv_common::error::ErrorClass;
 use krishiv_exec::planner::{
-    REWRITE_GROUP_OPTION, REWRITE_WRITE_MAX_OPTION, RewriteGroup, RowLevelOperation, RowLevelWrite,
+    REWRITE_GROUP_OPTION, REWRITE_WRITE_MAX_OPTION, RewriteGroup, RewriteOrder, RowLevelOperation,
+    RowLevelWrite,
 };
 
 use super::cow_tests::{Dml, append, create};
 use super::maintenance_tests::{edit, make_current};
+use super::mor_tests::Mor;
 use super::provider_tests::env;
 use super::sink_tests::{Catalog, PerDriver, expected, range, read_back, run};
 
@@ -78,7 +81,11 @@ fn small_files_are_compacted_into_one_and_no_row_changes() {
     assert_eq!(dml.table.live_data_files().unwrap(), 4);
     let groups = dml
         .table
-        .plan_rewrite(&options(&[("min-input-files", "2")]))
+        .plan_rewrite(
+            &options(&[("min-input-files", "2")]),
+            &RewriteOrder::default(),
+            None,
+        )
         .unwrap();
     assert_eq!(groups.len(), 1);
     assert_eq!(groups[0].files.len(), 4);
@@ -91,7 +98,11 @@ fn small_files_are_compacted_into_one_and_no_row_changes() {
     assert!(
         after
             .table
-            .plan_rewrite(&options(&[("min-input-files", "2")]))
+            .plan_rewrite(
+                &options(&[("min-input-files", "2")]),
+                &RewriteOrder::default(),
+                None
+            )
             .unwrap()
             .is_empty()
     );
@@ -106,7 +117,11 @@ fn files_below_min_input_files_plan_no_group() {
     append(&env, &catalog, range(5, 10));
     let dml = Dml::open(&env, &catalog, RowLevelOperation::Delete);
     // The default `min-input-files` is 5.
-    assert!(dml.table.plan_rewrite(&options(&[])).unwrap().is_empty());
+    assert!(
+        dml.table.plan_rewrite(&options(&[])).unwrap().is_empty(),
+        &RewriteOrder::default(),
+        None
+    );
 }
 
 #[test]
@@ -116,7 +131,11 @@ fn an_unknown_option_is_refused() {
     let catalog = Catalog::new(&t);
     append(&env, &catalog, range(0, 5));
     let dml = Dml::open(&env, &catalog, RowLevelOperation::Delete);
-    assert!(dml.table.plan_rewrite(&options(&[("bogus", "1")])).is_err());
+    assert!(
+        dml.table.plan_rewrite(&options(&[("bogus", "1")])).is_err(),
+        &RewriteOrder::default(),
+        None
+    );
 }
 
 #[test]
@@ -127,7 +146,11 @@ fn a_table_without_a_snapshot_reads_no_option() {
     let catalog = Catalog::new(&t);
     let dml = Dml::open(&env, &catalog, RowLevelOperation::Delete);
     for bad in [("bogus", "1"), ("min-input-files", "0")] {
-        assert!(dml.table.plan_rewrite(&options(&[bad])).unwrap().is_empty());
+        assert!(
+            dml.table.plan_rewrite(&options(&[bad])).unwrap().is_empty(),
+            &RewriteOrder::default(),
+            None
+        );
     }
 }
 
@@ -140,14 +163,22 @@ fn a_spec_id_the_table_lacks_is_refused() {
     let dml = Dml::open(&env, &catalog, RowLevelOperation::Delete);
     let e = dml
         .table
-        .plan_rewrite(&options(&[("output-spec-id", "7")]))
+        .plan_rewrite(
+            &options(&[("output-spec-id", "7")]),
+            &RewriteOrder::default(),
+            None,
+        )
         .unwrap_err()
         .to_string();
     assert!(e.contains("Cannot use output spec id 7"), "{e}");
     // The current spec is accepted.
     assert!(
         dml.table
-            .plan_rewrite(&options(&[("output-spec-id", "0")]))
+            .plan_rewrite(
+                &options(&[("output-spec-id", "0")]),
+                &RewriteOrder::default(),
+                None
+            )
             .unwrap()
             .is_empty()
     );
@@ -176,7 +207,11 @@ fn an_older_spec_id_is_refused_as_unsupported() {
     let dml = Dml::open(&env, &catalog, RowLevelOperation::Delete);
     let e = dml
         .table
-        .plan_rewrite(&options(&[("output-spec-id", "0")]))
+        .plan_rewrite(
+            &options(&[("output-spec-id", "0")]),
+            &RewriteOrder::default(),
+            None,
+        )
         .unwrap_err();
     assert_eq!(
         e.error_class(),
@@ -185,7 +220,11 @@ fn an_older_spec_id_is_refused_as_unsupported() {
     );
     assert!(
         dml.table
-            .plan_rewrite(&options(&[("output-spec-id", "1")]))
+            .plan_rewrite(
+                &options(&[("output-spec-id", "1")]),
+                &RewriteOrder::default(),
+                None
+            )
             .is_ok()
     );
 }
@@ -209,8 +248,41 @@ fn a_target_property_that_does_not_parse_fails_the_call() {
     let dml = Dml::open(&env, &catalog, RowLevelOperation::Delete);
     let e = dml
         .table
-        .plan_rewrite(&options(&[("target-file-size-bytes", "100")]))
+        .plan_rewrite(
+            &options(&[("target-file-size-bytes", "100")]),
+            &RewriteOrder::default(),
+            None,
+        )
         .unwrap_err()
         .to_string();
     assert!(e.contains("For input string: \"x\""), "{e}");
+}
+
+/// A v2 position delete file names its data file by equal path bounds only, with
+/// `referenced_data_file` unset (Spark's and Krishiv's writers): its rows count towards
+/// `delete-ratio-threshold`, as in Java's `ContentFileUtil.isFileScoped`.
+#[test]
+fn position_deletes_scoped_by_their_bounds_count_in_the_delete_ratio() {
+    let env = env();
+    let t = create(&env, 2, false, &[]);
+    let catalog = Catalog::new(&t);
+    append(&env, &catalog, range(0, 10));
+    let picked = |ratio: &str| {
+        Dml::open(&env, &catalog, RowLevelOperation::Delete)
+            .table
+            .plan_rewrite(
+                &options(&[("delete-ratio-threshold", ratio)]),
+                &RewriteOrder::default(),
+                None,
+            )
+            .unwrap()
+            .len()
+    };
+    // One file is below `min-input-files`: only its deletes can select it.
+    assert_eq!(picked("0.1"), 0);
+    Mor::open(&env, &catalog, RowLevelOperation::Delete)
+        .delete("id IN (1, 2)")
+        .unwrap();
+    assert_eq!(picked("0.2"), 1);
+    assert_eq!(picked("0.3"), 0);
 }

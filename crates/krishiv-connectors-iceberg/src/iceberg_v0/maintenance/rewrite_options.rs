@@ -47,6 +47,11 @@ const KNOWN: &[&str] = &[
     "cache-delete-files",
 ];
 
+/// The options only the sort strategy takes (`SparkShufflingFileRewriteRunner`). Both size Spark's
+/// shuffle; Krishiv writes a sorted group from one ordered stream, so they are checked and have
+/// no effect.
+const SORT_ONLY: &[&str] = &["compression-factor", "shuffle-partitions-per-file"];
+
 /// `rewrite-job-order`: the order groups are rewritten in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum JobOrder {
@@ -145,22 +150,39 @@ impl Reader<'_> {
         Ok(Sizes { target, min, max })
     }
 
-    /// `delete-ratio-threshold`, in `(0, 1]`.
-    fn delete_ratio(&self) -> Result<f64, KrishivError> {
-        const NAME: &str = "delete-ratio-threshold";
-        let Some(text) = self.raw(NAME) else {
-            return Ok(0.3);
+    /// An option Java reads with `propertyAsDouble`, or `default`.
+    fn double(&self, name: &str, default: f64) -> Result<f64, KrishivError> {
+        let Some(text) = self.raw(name) else {
+            return Ok(default);
         };
-        let v = java_parse_double(text).ok_or_else(|| {
+        java_parse_double(text).ok_or_else(|| {
             // `Double.parseDouble` trims first and has its own text for nothing left.
             match text.trim_matches(|c: char| c <= ' ') {
                 "" => bad("empty String".to_owned()),
                 trimmed => unparsed(trimmed),
             }
-        })?;
+        })
+    }
+
+    /// `delete-ratio-threshold`, in `(0, 1]`.
+    fn delete_ratio(&self) -> Result<f64, KrishivError> {
+        const NAME: &str = "delete-ratio-threshold";
+        let v = self.double(NAME, 0.3)?;
         require(v > 0.0, NAME, java_double_string(v), "> 0")?;
         require(v <= 1.0, NAME, java_double_string(v), "<= 1")?;
         Ok(v)
+    }
+
+    /// The sort strategy's own options, checked (absent for bin-packing: refused as unknown).
+    fn sort_only(&self) -> Result<(), KrishivError> {
+        const FACTOR: &str = "compression-factor";
+        const PARTITIONS: &str = "shuffle-partitions-per-file";
+        if self.raw(FACTOR).is_some() {
+            let v = self.double(FACTOR, 1.0)?;
+            require(v > 0.0, FACTOR, java_double_string(v), "> 0")?;
+        }
+        let n = self.int(PARTITIONS)?.unwrap_or(1);
+        require(n > 0, PARTITIONS, n, "> 0")
     }
 
     /// Java's `Boolean.parseBoolean`: "true" in any case is true, every other value false.
@@ -187,7 +209,7 @@ fn unparsed(v: &str) -> KrishivError {
 }
 
 impl RewriteOptions {
-    /// The options of `map` over `table_target`, the text of the table's
+    /// The options of `map` for the `sort` strategy or bin-packing over `table_target`, the text of the table's
     /// `write.target-file-size-bytes` when it sets one; `has_spec` says whether the table has a partition spec id.
     ///
     /// The checks run in Java's order: the planner's (sizes, group limits, spec id, delete
@@ -199,19 +221,21 @@ impl RewriteOptions {
     /// or a value that does not parse (Java's texts).
     pub(crate) fn parse(
         map: &BTreeMap<String, String>,
+        sort: bool,
         table_target: Option<&str>,
         has_spec: &dyn Fn(i32) -> bool,
     ) -> Result<Self, KrishivError> {
         let mut unknown: Vec<&str> = map
             .keys()
             .map(String::as_str)
-            .filter(|k| !KNOWN.contains(k))
+            .filter(|k| !KNOWN.contains(k) && !(sort && SORT_ONLY.contains(k)))
             .collect();
         if !unknown.is_empty() {
             unknown.sort_unstable();
             return Err(bad(format!(
-                "Cannot use options [{}], they are not supported by the action or the rewriter BIN-PACK",
-                unknown.join(", ")
+                "Cannot use options [{}], they are not supported by the action or the rewriter {}",
+                unknown.join(", "),
+                if sort { "SORT" } else { "BIN-PACK" }
             )));
         }
         let r = Reader { map };
@@ -251,6 +275,7 @@ impl RewriteOptions {
             }
             n => n.map(|n| saturating(n.into())),
         };
+        r.sort_only()?;
         let concurrent = r.int("max-concurrent-file-group-rewrites")?.unwrap_or(5);
         let commits = r.int("partial-progress.max-commits")?.unwrap_or(10);
         let failed = r.int("partial-progress.max-failed-commits")?;
@@ -351,7 +376,7 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
-        RewriteOptions::parse(&m, None, &|id| id == 0)
+        RewriteOptions::parse(&m, false, None, &|id| id == 0)
     }
 
     #[test]
@@ -375,7 +400,7 @@ mod tests {
         let o = opts(&[("target-file-size-bytes", "1000")]).unwrap();
         assert_eq!((o.min_file_size, o.max_file_size), (750, 1800));
         let m = BTreeMap::new();
-        let o = RewriteOptions::parse(&m, Some("2000"), &|_| false).unwrap();
+        let o = RewriteOptions::parse(&m, false, Some("2000"), &|_| false).unwrap();
         assert_eq!(o.target_file_size, 2000);
         let o = opts(&[
             ("min-file-size-bytes", "1"),
@@ -461,7 +486,7 @@ mod tests {
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect();
-            match RewriteOptions::parse(&map, table_target, &|id| id == 0) {
+            match RewriteOptions::parse(&map, false, table_target, &|id| id == 0) {
                 Ok(_) => assert_eq!(answer, "ok", "{pairs:?}"),
                 Err(e) => assert_eq!(
                     e.to_string(),

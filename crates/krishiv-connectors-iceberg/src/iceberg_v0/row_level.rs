@@ -216,9 +216,30 @@ impl RowLevelTable for IcebergRowLevel {
         self.cow_sink(request, target, false)
     }
 
+    fn rewrite_order(
+        &self,
+        table: &str,
+        strategy: Option<&str>,
+        sort_order: Option<&str>,
+    ) -> krishiv_exec::Result<krishiv_exec::planner::RewriteOrder> {
+        let target = self.provider.write_target().ok_or_else(|| {
+            KrishivError::from(krishiv_common::error::InternalError {
+                message: "a rewritten Iceberg table without a write target".to_owned(),
+            })
+        })?;
+        Ok(super::maintenance::sort_order::resolve(
+            &target.base,
+            table,
+            strategy,
+            sort_order,
+        )?)
+    }
+
     fn plan_rewrite(
         &self,
         options: &std::collections::BTreeMap<String, String>,
+        order: &krishiv_exec::planner::RewriteOrder,
+        filter: Option<&PushdownExpr>,
     ) -> krishiv_exec::Result<Vec<krishiv_exec::planner::RewriteGroup>> {
         use super::maintenance::{rewrite_options::RewriteOptions, rewrite_plan};
         let target = self.provider.write_target().ok_or_else(|| {
@@ -226,6 +247,15 @@ impl RowLevelTable for IcebergRowLevel {
                 message: "a rewritten Iceberg table without a write target".to_owned(),
             })
         })?;
+        if let Some(filter) = filter {
+            let fields = schema_fields(target.base.current_schema());
+            if let Some(part) = Pred::from_spark(filter).unsupported(&fields) {
+                return Err(krishiv_common::error::KrishivIcebergProcedureArgument {
+                    message: format!("Cannot convert Spark filter to Iceberg expression: {part}"),
+                }
+                .into());
+            }
+        }
         // Java answers a table without a snapshot before it reads any option.
         if target.base.current_snapshot_id().is_none() {
             return Ok(Vec::new());
@@ -235,7 +265,7 @@ impl RowLevelTable for IcebergRowLevel {
             .properties()
             .get(super::write::TARGET_FILE_SIZE)
             .map(String::as_str);
-        let opts = RewriteOptions::parse(options, table_target, &|id| {
+        let opts = RewriteOptions::parse(options, order.sort, table_target, &|id| {
             target.base.partition_spec_by_id(id).is_some()
         })?;
         // The rewrite writes with the current spec; another one is not silently ignored.
@@ -250,7 +280,7 @@ impl RowLevelTable for IcebergRowLevel {
         }
         let (candidates, keys): (Vec<_>, Vec<_>) = self
             .provider
-            .rewrite_candidates(target.base.default_partition_spec_id())?
+            .rewrite_candidates(target.base.default_partition_spec_id(), filter)?
             .into_iter()
             .unzip();
         let by_path: std::collections::HashMap<String, Vec<u8>> = candidates
@@ -258,10 +288,21 @@ impl RowLevelTable for IcebergRowLevel {
             .map(|c| c.path.clone())
             .zip(keys)
             .collect();
+        // Only a sorted rewrite is clustered: an unsorted group is written as it is read.
+        let cluster = if order.keys.is_empty() {
+            Vec::new()
+        } else {
+            super::maintenance::sort_order::partition_keys(&target.base)?
+        };
         Ok(rewrite_plan::plan(candidates, &opts)
             .groups
             .into_iter()
             .map(|g| krishiv_exec::planner::RewriteGroup {
+                cluster: if g.files.iter().all(|f| f.default_spec) {
+                    Vec::new()
+                } else {
+                    cluster.clone()
+                },
                 input_bytes: g.input_bytes(),
                 write_max_file_size: g.write_max_file_size,
                 expected_output_files: g.expected_output_files,
@@ -282,7 +323,7 @@ impl RowLevelTable for IcebergRowLevel {
         })?;
         Ok(self
             .provider
-            .rewrite_candidates(target.base.default_partition_spec_id())?
+            .rewrite_candidates(target.base.default_partition_spec_id(), None)?
             .len())
     }
 
@@ -453,6 +494,14 @@ impl IcebergRowLevel {
                 .and_then(|v| v.parse::<u64>().ok())
         {
             sink = sink.with_target_file_bytes(bytes);
+        }
+        if rewrite
+            && let Some(id) = request
+                .options
+                .get(krishiv_exec::planner::REWRITE_SORT_ORDER_OPTION)
+                .and_then(|v| v.parse::<i32>().ok())
+        {
+            sink = sink.with_sort_order_id(id);
         }
         Ok(Arc::new(sink))
     }
