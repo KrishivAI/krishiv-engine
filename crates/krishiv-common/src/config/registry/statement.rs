@@ -6,6 +6,21 @@ use std::time::Duration;
 use super::MIB;
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 
+/// Whether the statement API is served on the Spark Connect listener.
+pub static STATEMENT_ENABLED: ConfigEntry = ConfigEntry {
+    key: "krishiv.statement.enabled",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether the SQL statement API (`/api/sql/v1/statements`: run a statement over HTTP and \
+          read its result as Arrow or JSON) is served on the Spark Connect listener. Every \
+          request needs the same bearer token a Spark Connect client sends. False leaves the \
+          API's paths unserved: they answer as any other unknown path of the listener.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.3.3",
+    spark_alias: None,
+};
+
 /// The directory of the statement API's kept results.
 pub static STATEMENT_RESULT_DIR: ConfigEntry = ConfigEntry {
     key: "krishiv.statement.resultDir",
@@ -14,8 +29,8 @@ pub static STATEMENT_RESULT_DIR: ConfigEntry = ConfigEntry {
     doc: "Directory where the statement API keeps results (Arrow IPC files, one directory a \
           statement). It is created private to the server's user (0700); an existing \
           directory others may read, write or enter is refused at start. It is emptied at \
-          start-up: results do not survive a restart. Unset: a `statement-results` directory inside the \
-          process's spill directory (`krishiv.spill.dir`). Prefer a local disk.",
+          start-up: results do not survive a restart. Unset: `krishiv server` uses a `statement-results-<port>` \
+          directory (the Spark Connect port) inside the spill directory (`krishiv.spill.dir`). Prefer a local disk.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.3.3",
