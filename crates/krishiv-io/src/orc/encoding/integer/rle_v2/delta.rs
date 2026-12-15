@@ -114,7 +114,9 @@ pub(crate) fn read_delta_values<N: NInt, R: Read, S: EncodingSign>(
         })?;
         out_ints.push(second_value);
         // Run length includes base value and first delta, so skip them
-        let length = length - 2;
+        let length = length.checked_sub(2).context(OutOfSpecSnafu {
+            msg: "delta run with a delta width needs a length of at least 2",
+        })?;
 
         // Unpack the delta values
         read_ints(deltas, length, delta_bit_width, reader)?;
@@ -212,6 +214,21 @@ mod tests {
     use super::*;
 
     // TODO: figure out how to write proptests for these
+
+    #[test]
+    fn length_one_run_with_a_delta_width_is_an_error_not_a_panic() {
+        // Delta, width 2, run length 1: `length - 2` underflowed.
+        let bytes = [0x00, 0x00, 0x02];
+        let mut out: Vec<i64> = vec![];
+        let mut deltas = vec![];
+        let r = read_delta_values::<i64, _, UnsignedEncoding>(
+            &mut Cursor::new(&bytes[..]),
+            &mut out,
+            &mut deltas,
+            0xC2,
+        );
+        assert!(r.is_err());
+    }
 
     #[test]
     fn test_fixed_delta_positive() {

@@ -49,6 +49,11 @@ impl std::fmt::Display for Compression {
 }
 
 impl Compression {
+    #[cfg(test)]
+    pub(crate) fn max_block_size(&self) -> usize {
+        self.max_decompressed_block_size
+    }
+
     pub(crate) fn compression_type(&self) -> CompressionType {
         self.compression_type
     }
@@ -57,13 +62,15 @@ impl Compression {
         kind: proto::CompressionKind,
         compression_block_size: Option<u64>,
     ) -> Option<Self> {
-        // Krishiv: the footer's block size is file input; Java's reader holds it in an `int`.
+        // Krishiv: the footer's block size is file input. A chunk header carries a 23-bit
+        // length, so no writer emits an original chunk over `MAX_CHUNK_SIZE`; a larger declared
+        // size is clamped to it, so a crafted file cannot make a reader size buffers by it.
         let max_decompressed_block_size = usize::try_from(
             compression_block_size
                 .unwrap_or(DEFAULT_COMPRESSION_BLOCK_SIZE)
-                .min(i32::MAX as u64),
+                .min(MAX_CHUNK_SIZE as u64),
         )
-        .unwrap_or(i32::MAX as usize);
+        .unwrap_or(MAX_CHUNK_SIZE);
         match kind {
             CompressionKind::None => None,
             CompressionKind::Zlib => Some(Self {
@@ -89,6 +96,9 @@ impl Compression {
         }
     }
 }
+
+/// 2^23 - 1: the 23-bit length of an ORC chunk header.
+const MAX_CHUNK_SIZE: usize = (1 << 23) - 1;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum CompressionType {
@@ -232,7 +242,13 @@ impl DecompressorVariant for Lzo {
 impl DecompressorVariant for Lz4 {
     fn decompress_block(&self, compressed_bytes: &[u8], scratch: &mut Vec<u8>) -> Result<()> {
         scratch.clear();
-        scratch.resize(self.max_decompressed_block_size, 0);
+        // LZ4's ratio is at most ~255x: size the output from the input, not the declared maximum.
+        let bound = compressed_bytes
+            .len()
+            .saturating_mul(255)
+            .saturating_add(16)
+            .min(self.max_decompressed_block_size);
+        scratch.resize(bound, 0);
         let written = lz4_flex::block::decompress_into(compressed_bytes, scratch)
             .context(error::BuildLz4DecoderSnafu)?;
         scratch.truncate(written);
@@ -499,5 +515,19 @@ mod tests {
             read_all(&stream, Some(compression(CompressionType::Lz4, 1000))).unwrap(),
             data
         );
+    }
+
+    #[test]
+    fn declared_block_size_is_clamped_to_the_chunk_limit() {
+        for kind in [proto::CompressionKind::Lz4, proto::CompressionKind::Zlib] {
+            let c = Compression::from_proto(kind, Some(i32::MAX as u64)).unwrap();
+            assert_eq!(c.max_block_size(), (1 << 23) - 1);
+        }
+        let data = vec![9u8; 4000];
+        let lz4 = lz4_flex::block::compress(&data);
+        let mut stream = header(lz4.len(), false).to_vec();
+        stream.extend_from_slice(&lz4);
+        let c = Compression::from_proto(proto::CompressionKind::Lz4, Some(i32::MAX as u64));
+        assert_eq!(read_all(&stream, c).unwrap(), data);
     }
 }

@@ -57,6 +57,12 @@ pub(crate) fn read_patched_base<N: NInt, R: Read, S: EncodingSign>(
     let encoded_bit_width = (header >> 1) & 0x1F;
     let value_bit_width = rle_v2_decode_bit_width(encoded_bit_width);
     // At most 64 (from a 5-bit code above).
+    if N::BYTE_SIZE * 8 < value_bit_width {
+        return OutOfSpecSnafu {
+            msg: "bit width of patched base encoding exceeds the size of the integer being decoded to",
+        }
+        .fail();
+    }
     let value_bit_width_u32 = u32::try_from(value_bit_width).unwrap_or(64);
 
     let second_byte = read_u8(reader)?;
@@ -459,5 +465,25 @@ mod tests {
         let result =
             read_patched_base::<i64, _, SignedEncoding>(&mut Cursor::new(&bytes), &mut out, 0x80);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn value_width_over_the_integer_type_is_an_error_not_a_panic() {
+        // Patched base, run of 1, value width 32 (i16) or 64 (i32): panicked in `read_big_endian`.
+        let bytes = [0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00];
+        let mut out: Vec<i16> = vec![];
+        let r = read_patched_base::<i16, _, SignedEncoding>(
+            &mut Cursor::new(&bytes[..]),
+            &mut out,
+            0xB6,
+        );
+        assert!(r.is_err());
+        let mut out: Vec<i32> = vec![];
+        let r = read_patched_base::<i32, _, SignedEncoding>(
+            &mut Cursor::new(&bytes[..]),
+            &mut out,
+            0xBE,
+        );
+        assert!(r.is_err());
     }
 }

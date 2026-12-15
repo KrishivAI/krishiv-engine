@@ -55,10 +55,13 @@ pub(crate) fn read_ints<N: NInt>(
     bit_size: usize,
     r: &mut impl Read,
 ) -> Result<()> {
-    debug_assert!(
-        (1..=64).contains(&bit_size),
-        "bit_size must be in range [1, 64]"
-    );
+    // File input: a width over the target integer would underflow the byte-slice arithmetic below.
+    if !(1..=64).contains(&bit_size) || bit_size > N::BYTE_SIZE * 8 {
+        return crate::orc::error::OutOfSpecSnafu {
+            msg: "bit width of a packed integer run exceeds the integer type being decoded to",
+        }
+        .fail();
+    }
     match bit_size {
         1 => unrolled_unpack_1(buffer, expected_no_of_ints, r),
         2 => unrolled_unpack_2(buffer, expected_no_of_ints, r),
