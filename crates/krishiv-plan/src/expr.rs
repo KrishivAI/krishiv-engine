@@ -1134,6 +1134,23 @@ pub(crate) fn negated(e: &Expr) -> Option<&Arc<Expr>> {
     }
 }
 
+impl Expr {
+    /// Whether any part of it is an access policy's ([`SourceId::POLICY`](crate::SourceId::POLICY);
+    /// a planner may have built the root around it).
+    #[must_use]
+    pub fn is_of_policy(&self) -> bool {
+        crate::walk::visit_distinct(Node::Expr(self), |n| match n {
+            Node::Expr(x)
+                if matches!(x.origin.sql, Some((source, _)) if source == crate::SourceId::POLICY) =>
+            {
+                std::ops::ControlFlow::Break(())
+            }
+            _ => std::ops::ControlFlow::Continue(()),
+        })
+        .is_break()
+    }
+}
+
 impl PartialEq for Expr {
     fn eq(&self, other: &Self) -> bool {
         dag::eq(Node::Expr(self), Node::Expr(other), || {

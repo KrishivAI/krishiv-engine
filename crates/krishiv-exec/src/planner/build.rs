@@ -561,7 +561,7 @@ impl<'a> Planner<'a> {
                 let input = self.plan(input)?;
                 self.sort(input, order, *global)
             }
-            PlanNode::SecurityBarrier { input, .. } => self.barrier(input),
+            PlanNode::SecurityBarrier { input, policy } => self.barrier(input, policy),
             PlanNode::JoinHint { input, strategy } => {
                 if !self.consumed_hints.contains(&(Arc::as_ptr(p) as usize)) {
                     self.warnings.push(format!(
@@ -848,7 +848,12 @@ impl<'a> Planner<'a> {
         self.shared.push(SharedPlan {
             id,
             plan: planned.node,
-            explain: planned.explain,
+            // First planned inside a barrier: its tree is the policy's.
+            explain: if self.barriers > 0 {
+                ExplainNode::barrier("")
+            } else {
+                planned.explain
+            },
             deterministic: krishiv_optimizer::plan_is_deterministic(&def),
             ordered,
         });
