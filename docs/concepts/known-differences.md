@@ -1383,7 +1383,7 @@ Each line names what does not work and what to use instead.
 - **Python spatial functions** (`st_asbinary`, `st_geomfromwkb`, `st_srid` and the other `st_*` functions) are not
   available. Keep geometries as WKB in a `BINARY` column.
 
-## `UNDROP`, `SHOW .. DROPPED` and `DESCRIBE HISTORY` (Krishiv extensions)
+## `UNDROP` and `SHOW .. DROPPED` (Krishiv extensions)
 
 Spark has no soft delete. Krishiv parses Databricks' forms (`UNDROP TABLE|SCHEMA|CATALOG { name | WITH ID 'id' }`,
 `SHOW TABLES|SCHEMAS|CATALOGS DROPPED [{ FROM | IN } name] [LIMIT n]`); only a catalog that keeps dropped objects
@@ -1392,11 +1392,24 @@ answers them, every other catalog `KRISHIV_CATALOG_SOFT_DELETE_UNSUPPORTED`. `SH
 `schemaName`, `tableName`, `tableId`, `tableType`, `deletedAt`, ...). `SHOW TABLES DROPPED` without `IN` lists the
 current schema, as Databricks does.
 
-`DESCRIBE HISTORY name [LIMIT n]` is Delta's statement. When it is the whole statement it is the history of `name`:
-`DESCRIBE history c` is the history of the table `c`, where Spark describes the column `c` of the table `history`
-(`DESCRIBE history`, `DESCRIBE history PARTITION (..)`, `DESCRIBE EXTENDED history AS JSON` and `DESCRIBE history.t` still
-describe the table). `DESCRIBE HISTORY '<path>'` (Delta's path form) is a syntax error.
-
 `Catalog.createTable` over Spark Connect answers a lazy read of the table by the name given. A client that keeps the
 result and runs it again after a `USE` that changes the current schema reads the table of that name in the new schema;
 Spark keeps the table it created.
+
+## Delta Lake's SQL (`VACUUM`, `DESCRIBE HISTORY`, `DESCRIBE DETAIL`)
+
+In a build with Delta, Krishiv reads delta-spark's own statements as a Spark session with
+`spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension` does: delta-spark's grammar is tried first on every
+statement, and a statement it does not match to the end is Spark's (its result and error, position included). This is
+on while `spark.sql.extensions` is unset (Krishiv's default) or names that class, and off when the key is set to
+anything else, the empty string included; off, every statement is plain Spark's.
+
+With it on, two statements change meaning against plain Spark with the key unset: `DESCRIBE history c` and
+`DESC detail c` are Delta's history and detail of the table `c`, where plain Spark describes the column `c` of a table
+named `history` / `detail`. `DESCRIBE history`, `DESCRIBE history.t` and `DESCRIBE history c d` are still Spark's.
+`VACUUM` and `DESCRIBE HISTORY t` parse here and fail to parse in plain Spark.
+
+A number delta-spark's visitor cannot convert (`VACUUM t RETAIN 10L HOURS`, `DESCRIBE HISTORY t LIMIT 99999999999`) is
+`PARSE_SYNTAX_ERROR` at the number here until a Spark run shows what delta-spark surfaces (a Java
+`NumberFormatException` there). Parsing only, for now: the commands themselves are `KRISHIV_UNSUPPORTED_FEATURE`
+until a later release runs them.
