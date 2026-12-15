@@ -36,12 +36,6 @@ tests = [
 waits_for = "CREATE TABLE .. SHALLOW CLONE on a Delta table"
 tests = ["dbt_clone/test_dbt_clone.py::TestSparkClonePossible::test_can_clone_true"]
 
-[[expected_failure]]
-waits_for = "INSERT OVERWRITE with partitionOverwriteMode=DYNAMIC of a partitioned table that the query reads"
-tests = [
-    "incremental/test_incremental_on_schema_change.py::TestInsertOverwriteOnSchemaChange::test_run_incremental_ignore",
-]
-
 # `not_applicable`: the test is about another connection or product, and is not run.
 
 [[not_applicable]]
