@@ -176,6 +176,8 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 snap = { version = "1", default-features = false }
 bzip2 = { version = "0.6", default-features = true }
 zstd = { version = "0.14", default-features = false }
+# The version parquet decompresses with: krishiv-io measures a page with it before arrow-rs trusts its size.
+brotli = { version = "9", default-features = false, features = ["std"] }
 regex = { version = "1.13", default-features = false }
 regex-automata = { version = "0.4", default-features = false }
 regex-syntax = { version = "0.8", default-features = false }

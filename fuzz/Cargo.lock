@@ -2079,6 +2079,7 @@ dependencies = [
  "arrow-schema",
  "arrow-select",
  "async-trait",
+ "brotli",
  "bytes",
  "bzip2",
  "chrono",
@@ -2134,6 +2135,7 @@ version = "0.3.0"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
+ "arrow-data",
  "arrow-ipc",
  "arrow-schema",
  "krishiv-common",

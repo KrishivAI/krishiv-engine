@@ -797,51 +797,77 @@ fn binary_as_string() {
     assert!(matches!(written, Some(Ok(_))));
 }
 
-/// A fuzzer-found file (nightly 2026-12-13, 33 KB) whose first page header
-/// declares 1,922,591,308 uncompressed bytes: arrow-rs allocated and zeroed
-/// them before decompressing. The scan's error does not say why (the reason
-/// is logged), so the page guard is also asked about the file's own chunks:
-/// it is what refuses the page, before anything is allocated for it.
-#[test]
-fn a_page_size_past_what_its_bytes_decompress_to_is_an_error() {
-    let env = Env::new();
-    let bytes = std::fs::read(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/parquet/corrupt/page-size-past-codec.parquet"),
-    )
-    .unwrap();
-    let footer = parquet::file::metadata::ParquetMetaDataReader::new()
-        .parse_and_finish(&bytes::Bytes::from(bytes.clone()))
-        .unwrap();
-    let refused = footer
-        .row_groups()
-        .iter()
-        .flat_map(parquet::file::metadata::RowGroupMetaData::columns)
-        .filter_map(|c| {
-            let start = usize::try_from(c.dictionary_page_offset().unwrap_or(c.data_page_offset()));
-            let start = start.ok()?;
-            let end = start.checked_add(usize::try_from(c.compressed_size()).ok()?)?;
-            super::thrift_guard::check_pages(bytes.get(start..end)?, c.compression()).err()
-        })
-        .collect::<Vec<_>>();
-    assert!(
-        refused.contains(&"a page larger than its compressed bytes can decompress to"),
-        "{refused:?}"
-    );
-
-    let file = env.put("bomb.parquet", bytes);
+/// Runs a decoder over all of `file` until it fails, and returns it with the
+/// failure (`None` when it decodes every batch).
+fn decode_until_failure(
+    env: &Env,
+    file: &FileRef,
+) -> (super::decode::ParquetDecoder, Option<crate::FormatError>) {
     let o = env.options(&[]);
     let meta = env
         .rt
         .block_on(
             env.io
-                .read_metadata(&ParquetFormat, &file, MetadataNeeds::default(), &o),
+                .read_metadata(&ParquetFormat, file, MetadataNeeds::default(), &o),
         )
         .unwrap();
-    let e = env
-        .scan(&file, &ScanRequest::all(meta.schema()), &o)
-        .unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint);
+    let req = ScanRequest::all(meta.schema());
+    let units = ParquetFormat
+        .plan_units(meta.as_ref(), &ByteRange::whole(file.size), &req)
+        .unwrap();
+    let pm = super::downcast(Arc::clone(&meta)).unwrap();
+    let mut d = super::decode::ParquetDecoder::new(&pm, &units, &req, &o).unwrap();
+    loop {
+        let failed = match crate::Decoder::step(&mut d) {
+            Ok(crate::Step::NeedData(ranges)) => {
+                let data = env.rt.block_on(env.io.get_ranges(file, &ranges)).unwrap();
+                crate::Decoder::push(&mut d, ranges.into_iter().zip(data).collect()).err()
+            }
+            Ok(crate::Step::Done) => return (d, None),
+            Ok(_) => None,
+            Err(e) => Some(e),
+        };
+        if failed.is_some() {
+            return (d, failed);
+        }
+    }
+}
+
+/// A fuzzer-found file (nightly 2026-12-13, 33 KB) whose first page header
+/// declares 1,922,591,308 uncompressed bytes: arrow-rs allocated and zeroed
+/// them before decompressing. The same file with its chunks said to be
+/// Brotli or Zstandard does it too. The decoder must refuse the page before
+/// arrow-rs sees it: arrow-rs fails as well, but only after it allocated, so
+/// the reason is what tells the two apart.
+#[test]
+fn a_page_size_past_what_its_bytes_decompress_to_is_an_error() {
+    let env = Env::new();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for name in [
+        "tests/fixtures/parquet/corrupt/page-size-past-codec.parquet",
+        "fuzz/regressions/parquet_read/hand-page-size-brotli",
+        "fuzz/regressions/parquet_read/hand-page-size-zstd",
+    ] {
+        let file = env.put("bomb.parquet", std::fs::read(root.join(name)).unwrap());
+        let (_, failed) = decode_until_failure(&env, &file);
+        let why = failed.map(|e| e.to_string()).unwrap_or_default();
+        assert!(
+            why.contains("a page larger than its compressed bytes can decompress to"),
+            "{name}: {why:?}"
+        );
+        let o = env.options(&[]);
+        let meta = env
+            .rt
+            .block_on(
+                env.io
+                    .read_metadata(&ParquetFormat, &file, MetadataNeeds::default(), &o),
+            )
+            .unwrap();
+        let e = env
+            .scan(&file, &ScanRequest::all(meta.schema()), &o)
+            .unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{name}");
+    }
 }
 
 /// A fuzzer-found file whose dictionary index points past its dictionary
@@ -868,37 +894,9 @@ fn an_out_of_range_dictionary_index_is_an_error() {
         .unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint);
     // The decoder is not used again after a contained failure.
-    let units = ParquetFormat
-        .plan_units(
-            meta.as_ref(),
-            &ByteRange::whole(file.size),
-            &ScanRequest::all(meta.schema()),
-        )
-        .unwrap();
-    let pm = super::downcast(Arc::clone(&meta)).unwrap();
-    let mut d =
-        super::decode::ParquetDecoder::new(&pm, &units, &ScanRequest::all(meta.schema()), &o)
-            .unwrap();
+    let (mut d, failed) = decode_until_failure(&env, &file);
     assert!(format!("{d:?}").contains("ParquetDecoder"));
-    let mut failed = false;
-    for _ in 0..64 {
-        match crate::Decoder::step(&mut d) {
-            Ok(crate::Step::NeedData(ranges)) => {
-                let data = env.rt.block_on(env.io.get_ranges(&file, &ranges)).unwrap();
-                if crate::Decoder::push(&mut d, ranges.into_iter().zip(data).collect()).is_err() {
-                    failed = true;
-                    break;
-                }
-            }
-            Ok(crate::Step::Done) => break,
-            Ok(_) => {}
-            Err(_) => {
-                failed = true;
-                break;
-            }
-        }
-    }
-    assert!(failed);
+    assert!(failed.is_some());
     assert!(
         crate::Decoder::step(&mut d).is_err(),
         "a failed decoder is not reused"

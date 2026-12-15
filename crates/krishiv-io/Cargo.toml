@@ -21,6 +21,8 @@ arrow-buffer.workspace = true
 arrow-schema.workspace = true
 arrow-select.workspace = true
 async-trait.workspace = true
+# A page whose size its bytes may not explain is measured before parquet decompresses it.
+brotli.workspace = true
 bytes.workspace = true
 bzip2.workspace = true
 flate2.workspace = true

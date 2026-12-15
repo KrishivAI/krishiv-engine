@@ -359,6 +359,45 @@ fn a_hostile_page_header_inside_a_sparse_range_is_rejected() {
     assert!(sparse_pages(&page[1..], at + 1, 1000, &many, Compression::UNCOMPRESSED).is_ok());
 }
 
+/// Pages read through an attached offset index, and the dictionary page
+/// before them, are held to their codec as a whole chunk's are.
+#[test]
+fn a_sparse_page_larger_than_its_codec_makes_is_rejected() {
+    // Four Snappy bytes make at most 88.
+    let page = |declared: i64| {
+        let mut out = vec![0x15, 0x00, 0x15];
+        out.extend(zigzag(declared));
+        out.push(0x15);
+        out.extend(zigzag(4));
+        out.push(0x00);
+        out.extend([0; 4]);
+        out
+    };
+    let check = |bytes: &[u8], at: u64, first: &[u8]| {
+        let location = PageLocation {
+            offset: i64::try_from(at).expect("small"),
+            compressed_page_size: i32::try_from(bytes.len() - first.len()).expect("small"),
+            first_row_index: 0,
+        };
+        sparse_pages(bytes, 1000, 1000, &[location], Compression::SNAPPY)
+    };
+    assert_eq!(check(&page(88), 1000, &[]), Ok(()));
+    let refused = Err(Rejected::from(
+        "a page larger than its compressed bytes can decompress to",
+    ));
+    assert_eq!(check(&page(89), 1000, &[]), refused);
+    // The dictionary page, before the first page the index lists.
+    for (declared, expected) in [(88, Ok(())), (89, refused)] {
+        let dictionary = page(declared);
+        let mut bytes = dictionary.clone();
+        bytes.extend(page(88));
+        assert_eq!(
+            check(&bytes, 1000 + dictionary.len() as u64, &dictionary),
+            expected
+        );
+    }
+}
+
 /// A `ColumnIndex` of two INT64 pages whose `nan_counts` list has one
 /// element: arrow-rs indexes it by page, so the guard must refuse it.
 #[test]
