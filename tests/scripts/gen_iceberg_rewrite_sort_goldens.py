@@ -110,7 +110,7 @@ CASES: list[tuple[str, bool, str | None, str]] = [
     ("where.two-files", False, None, f"where => 'id >= 8', {ALL}"),
     ("where.partition", True, None, f"where => 'p = \"x\"', {ALL}"),
     ("where.partition-and-column", True, None, f"where => 'p = \"x\" AND id = 9', {ALL}"),
-    ("where.in", True, None, f"where => 'p IN (\"y\", \"z\")', {ALL}"),
+    ("where.in", True, None, f'where => \'p IN ("y", "z")\', {ALL}'),
     ("where.starts-with", False, None, f"where => 's LIKE \"e%\"', {ALL}"),
     ("where.like", False, None, f"where => 's LIKE \"%e\"', {ALL}"),
     ("where.not", False, None, f"where => 'NOT (id < 8)', {ALL}"),
@@ -141,7 +141,9 @@ CASES: list[tuple[str, bool, str | None, str]] = [
 
 
 def rows(sql: str) -> list[list[Any]]:
-    return [[v if v is None or isinstance(v, (bool, int, str)) else str(v) for v in r] for r in spark.sql(sql).collect()]
+    return [
+        [v if v is None or isinstance(v, (bool, int, str)) else str(v) for v in r] for r in spark.sql(sql).collect()
+    ]
 
 
 def run(index: int, name: str, partitioned: bool, alter: str | None, args: str) -> dict[str, Any]:
@@ -165,9 +167,7 @@ def run(index: int, name: str, partitioned: bool, alter: str | None, args: str) 
             "message": str(java.getMessage() if java is not None else e).split("\n")[0],
         }
     names = [r[0] for r in rows(f"SELECT file_path FROM c.db.{table}.files ORDER BY file_path")]
-    live = {
-        f: rows(f"SELECT id, s, p, d FROM c.db.{table} WHERE _file = '{f}' ORDER BY _pos") for f in names
-    }
+    live = {f: rows(f"SELECT id, s, p, d FROM c.db.{table} WHERE _file = '{f}' ORDER BY _pos") for f in names}
     meta = rows(f"SELECT file_path, record_count, sort_order_id FROM c.db.{table}.files")
     case["files"] = sorted(
         ({"records": n, "sort_order_id": order, "rows": live[f]} for f, n, order in meta),
