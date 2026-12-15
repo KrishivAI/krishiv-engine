@@ -2,6 +2,7 @@
 //! Tests of the HyperLogLog accumulator.
 
 use arrow_array::Int64Array;
+use arrow_array::builder::{Float64Builder, Int32Builder, MapBuilder};
 
 use super::*;
 use crate::aggregate::{Accumulator, AggInput, AggregateExpr, AggregateFunction};
@@ -73,4 +74,46 @@ fn reserved_group_slots_are_counted() {
     assert_eq!(h.projected(10), h.size() + 10 * 512);
     let fresh = HllAcc::new(9);
     assert!(fresh.projected(10) >= fresh.size() + 10 * (512 + std::mem::size_of::<Vec<u8>>()));
+}
+
+/// A nested value is hashed whole: a map's entry order counts, `-0.0` is
+/// `0.0` and a NULL row is skipped (Spark 4.3.0 run).
+#[test]
+fn nested_values_are_counted() {
+    let mut maps = MapBuilder::new(None, Float64Builder::new(), Int32Builder::new());
+    for row in [
+        Some(vec![(1.0, 1), (2.0, 2)]),
+        Some(vec![(2.0, 2), (1.0, 1)]),
+        Some(vec![(1.0, 1), (2.0, 2)]),
+        Some(vec![(-0.0, 1)]),
+        Some(vec![(0.0, 1)]),
+        None,
+    ] {
+        let valid = row.is_some();
+        for (k, v) in row.into_iter().flatten() {
+            maps.keys().append_value(k);
+            maps.values().append_value(v);
+        }
+        maps.append(valid).unwrap();
+    }
+    let column: ArrayRef = Arc::new(maps.finish());
+    assert!(hll_supported(column.data_type()));
+    let e = AggregateExpr {
+        function: AggregateFunction::ApproxCountDistinct { p: 9 },
+        args: vec![0],
+        input: AggInput::Raw,
+        arg_type: column.data_type().clone(),
+        name: "h".to_owned(),
+        mask: None,
+        element: None,
+    };
+    let mut a = Accumulator::new(&e, true).unwrap();
+    a.resize(1);
+    a.update(&[0; 6], &[column], &krishiv_types::batch::Weights::Const(1))
+        .unwrap();
+    let out = a.evaluate(&[0]).unwrap();
+    assert_eq!(
+        out.as_any().downcast_ref::<Int64Array>().unwrap().value(0),
+        3
+    );
 }

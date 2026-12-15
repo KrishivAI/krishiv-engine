@@ -361,6 +361,11 @@ impl IcebergTableProvider {
         self.write.as_ref()
     }
 
+    /// The pinned snapshot's live data files, as its scan plans them.
+    pub(super) fn pinned_files(&self) -> impl Iterator<Item = &crate::plan::ContentFile> {
+        self.scan.entries.iter().map(|e| &e.file)
+    }
+
     /// The columns read from the manifests' identity-partition values instead
     /// of the files.
     #[must_use]
@@ -1044,6 +1049,7 @@ impl ScanPushdown for IcebergScan {
                 projection,
                 mem,
                 gate,
+                reads,
             } = take;
             if let Some(c) = projection.iter().find(|c| !self.takes(c.root())) {
                 return Err(unsupported(format!(
@@ -1060,7 +1066,7 @@ impl ScanPushdown for IcebergScan {
             );
             let stream = krishiv_io::take(
                 &ParquetFormat,
-                &self.parts.io,
+                &self.parts.io.charging(reads.as_ref()),
                 request,
                 &self.parts.format_options,
                 mem,

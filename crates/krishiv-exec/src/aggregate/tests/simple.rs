@@ -706,7 +706,7 @@ fn projected_size_bounds_the_size_after_an_update() {
         let mut a = Accumulator::new(&expr, true).unwrap();
         let v: Vec<Option<i64>> = (0..200).map(Some).collect();
         let (x, y) = (typed(&tx, &v), typed(&ty, &v));
-        let projected = a.projected(200, Some(&x), Some(&y), false);
+        let projected = a.projected(200, &|n| [&x, &y].get(n).copied(), false);
         a.reserve(200);
         a.resize(200);
         let groups: Vec<u32> = (0..200).collect();
@@ -719,7 +719,7 @@ fn projected_size_bounds_the_size_after_an_update() {
         // Replacing every value by a longer one stays within the bound too.
         let longer: Vec<Option<i64>> = (1000..1200).map(Some).collect();
         let (x, y) = (typed(&tx, &longer), typed(&ty, &longer));
-        let projected = a.projected(0, Some(&x), Some(&y), false);
+        let projected = a.projected(0, &|n| [&x, &y].get(n).copied(), false);
         a.update(&groups, &[x, y], &Weights::Const(1)).unwrap();
         assert!(
             a.size() <= projected,
@@ -861,4 +861,25 @@ async fn quantile_aggregates_merge_their_partial_states() {
     let partial = PartialAggregate::new(first, BypassPolicy::default(), Some(7)).unwrap();
     let plan = node(PartialNode::new(scan(&s, halves), partial), second);
     assert_eq!(run_one(plan).await, expected, "two phases");
+}
+
+/// `mode` of distinct doubles, so every one ties: Spark 4.2.0's pick of a
+/// `GROUP BY` (26.5), where a window over the same rows picks 40.0, in one
+/// plan and in two phases.
+#[tokio::test]
+async fn a_grouped_mode_breaks_ties_as_spark_s_two_phases_do() {
+    let s = schema(vec![("k", DataType::Int64), ("v", DataType::Float64)]);
+    let v: Vec<_> = (0..89_u32)
+        .map(|i| Some(f64::from(i * 160 % 1_009) / 8.0))
+        .collect();
+    let batch = vec![i64s(&vec![Some(1); v.len()]), f64s(&v)];
+    let sp = spec(&s, vec![0], vec![agg(&AggregateFunction::Mode, 1, &s)]);
+    let single = node(scan(&s, vec![batch.clone()]), sp.clone());
+    assert_eq!(run_one(single).await, ["1|26.5"]);
+    let mut first = sp;
+    first.output = AggregateOutput::Partial;
+    let second = second_phase(&first, None);
+    let partial = PartialAggregate::new(first, BypassPolicy::default(), Some(7)).unwrap();
+    let plan = node(PartialNode::new(scan(&s, vec![batch]), partial), second);
+    assert_eq!(run_one(plan).await, ["1|26.5"], "two phases");
 }

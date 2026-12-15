@@ -45,7 +45,7 @@ impl CommandColumn {
     }
 
     /// A nullable column.
-    const fn nullable(name: &'static str) -> Self {
+    pub(crate) const fn nullable(name: &'static str) -> Self {
         Self {
             name,
             nullable: true,

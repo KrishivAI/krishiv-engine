@@ -714,12 +714,12 @@ impl Session {
                     // `ShowCreateTableCommand` refuses a metric view; `AS SERDE` reaches Hive's
                     // printer, which throws a plain `IllegalArgumentException` (4.2.1 golden).
                     if *serde {
-                        return Err(krishiv_common::error::InternalError {
+                        return Err(KrishivError::from(krishiv_common::error::InternalError {
                             message: "Unknown table type is found at showCreateHiveTable: \
                                       CatalogTableType(METRIC_VIEW)"
                                 .to_owned(),
-                        }
-                        .into());
+                        })
+                        .reproducing_spark_internal());
                     }
                     return Err(
                         krishiv_common::error::UnsupportedShowCreateTableOnMetricView {
@@ -1406,6 +1406,12 @@ impl Session {
                 self.ordered_frame(cols::DESCRIBE_NAMESPACE, &[], rows)
                     .await
             }
+            // Delta's commit history: the D1 bundle reads it; until then the statement parses as
+            // what it is and says so, instead of looking for a table named HISTORY.
+            DescribeKind::History { .. } => Err(krishiv_common::error::KrishivUnsupportedFeature {
+                feature: "DESCRIBE HISTORY".to_owned(),
+            }
+            .into()),
             DescribeKind::Function { extended, name, .. } => {
                 let parts = crate::access::ddl_parts(name, &env)?;
                 self.describe_function(&parts, *extended).await

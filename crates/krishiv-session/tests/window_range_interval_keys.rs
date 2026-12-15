@@ -371,12 +371,23 @@ fn a_minimum_preceding_bound_over_an_interval_key() {
                     format!("SELECT sum(i) OVER (ORDER BY {key} RANGE BETWEEN {frame}) FROM t");
                 assert_eq!(class(&s, &sql), "ARITHMETIC_OVERFLOW", "{sql}");
             } else {
-                // The bound stays negative, so the frame starts past the current row.
-                assert_eq!(
-                    sums(&s, "(SELECT * FROM t WHERE i = 1)", key, &frame),
-                    "1",
-                    "{frame}"
-                );
+                // The bound stays negative, so the frame starts before the current row.
+                let one = "(SELECT * FROM t WHERE i = 1)";
+                assert_eq!(sums(&s, one, key, &frame), "1", "{frame}");
+                // DESC negates the bound again, which the year-month minimum does not survive.
+                if key == "ym" {
+                    let sql = format!(
+                        "SELECT sum(i) OVER (ORDER BY {key} DESC RANGE BETWEEN {frame}) FROM {one}"
+                    );
+                    assert_eq!(
+                        class(&s, &sql),
+                        "INTERVAL_ARITHMETIC_OVERFLOW.WITHOUT_SUGGESTION",
+                        "{sql}"
+                    );
+                } else {
+                    let desc = format!("{key} DESC");
+                    assert_eq!(sums(&s, one, &desc, &frame), "1", "{frame} DESC");
+                }
             }
         }
     }

@@ -202,6 +202,7 @@ impl LateFetch {
                     projection: self.projection.clone(),
                     mem: l.consumer.reservation(),
                     gate: Arc::clone(&l.gate),
+                    reads: l.reads.clone(),
                 })
                 .await?;
             l.stream = Some((l.next - 1, stream));
@@ -280,6 +281,8 @@ struct FetchSource {
     batch_rows: usize,
     consumer: Arc<ConsumerHandle>,
     gate: Arc<ScanGate>,
+    /// The query's read budget, charged by the takes.
+    reads: Option<Arc<krishiv_io::ReadBudget>>,
 }
 
 impl FetchSource {
@@ -373,6 +376,7 @@ impl Source for LateFetch {
             batch_rows: ctx.query().config().batch_size.max(1),
             consumer: Arc::clone(ctx.consumer().consumer()),
             gate: Arc::clone(ctx.query().scan_gate()),
+            reads: ctx.query().read_budget().cloned(),
         }))
     }
 

@@ -99,6 +99,7 @@ mod partitions;
 mod plan_round_trip;
 mod profile;
 mod profile_history;
+mod undrop;
 pub use profile_history::{StoredProfile, read_history as read_profile_history};
 mod information_schema;
 mod python_udfs;
@@ -113,9 +114,12 @@ mod session;
 mod sessions;
 pub mod spark_catalog;
 mod sql_functions;
+#[cfg(feature = "unstable-ir")]
+mod sql_over;
 mod sql_path;
 mod store;
 mod store_catalog;
+mod streams;
 mod system;
 mod system_catalogs;
 mod system_groups;
@@ -139,6 +143,7 @@ pub use admission::{AdmissionController, Permit, QueryRequest, Unlimited};
 pub use analyze::{Analysis, AnalysisWarning, OutputColumn};
 pub use config_defaults::{ConfigListing, ConfigSource};
 pub use sessions::Transport;
+pub use streams::{DeliveryGuarantee, StreamInfo, StreamRegistry, StreamState};
 pub use system::{capabilities, register_build_features, register_surface};
 
 pub mod agent;

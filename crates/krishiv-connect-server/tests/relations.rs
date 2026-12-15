@@ -2093,6 +2093,131 @@ async fn a_crosstab_over_its_cells_is_refused() {
         status.message().contains("100000 distinct values"),
         "{status:?}"
     );
+    // Few cells, but 65 keys of a mebibyte each.
+    let pairs = "SELECT concat(repeat('x', 1048576), id) AS k, 1 AS v FROM range(65)";
+    let status = run(&server, crosstab(sql(pairs), "k", "v"))
+        .await
+        .expect_err("refused");
+    assert!(status.message().contains("67108864 bytes"), "{status:?}");
+}
+
+/// The column names of `AnalyzePlan(Schema)` over `rel`.
+async fn schema_names(run: &Running, rel: pb::Relation) -> Result<Vec<String>, tonic::Status> {
+    use pb::analyze_plan_request::{Analyze, Schema};
+    use pb::analyze_plan_response::Result as Answer;
+    let request = pb::AnalyzePlanRequest {
+        session_id: SESSION.to_owned(),
+        user_context: Some(pb::UserContext {
+            user_id: "someone".to_owned(),
+            ..Default::default()
+        }),
+        analyze: Some(Analyze::Schema(Box::new(Schema {
+            plan: Some(pb::Plan {
+                op_type: Some(OpType::Root(Box::new(rel))),
+            }),
+        }))),
+        ..Default::default()
+    };
+    let mut grpc = tonic::client::Grpc::new(run.channel.clone());
+    grpc.ready().await.expect("ready");
+    let response = grpc
+        .unary(
+            tonic::Request::new(request),
+            "/spark.connect.SparkConnectService/AnalyzePlan"
+                .parse()
+                .expect("path"),
+            tonic_prost::ProstCodec::<pb::AnalyzePlanRequest, pb::AnalyzePlanResponse>::default(),
+        )
+        .await?
+        .into_inner();
+    let answer = response.result.and_then(|result| match result {
+        Answer::Schema(s) => s.schema.and_then(|s| s.kind),
+        _ => None,
+    });
+    let columns = answer.and_then(|kind| match kind {
+        pb::data_type::Kind::Struct(columns) => Some(columns),
+        _ => None,
+    });
+    let columns = columns.expect("a struct schema");
+    Ok(columns.fields.into_iter().map(|f| f.name).collect())
+}
+
+/// Spark 4.2.0 builds `describe` and `summary` lazily: their schema is answered over rows that
+/// fail to evaluate, and the failure belongs to the execution.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schema_request_does_not_run_the_statistics() {
+    let server = start_with(Some(("spark.sql.ansi.enabled", "true"))).await;
+    let bad = "SELECT CAST(IF(id = 1, 'x', '1') AS INT) AS v, id FROM range(3)";
+    for rel in [
+        describe(sql(bad), &[]),
+        summary(sql(bad), &["count", "50%"]),
+        describe(describe(sql(bad), &[]), &["v"]),
+    ] {
+        let names = schema_names(&server, rel.clone()).await.expect("analyzes");
+        assert_eq!(names.first().map(String::as_str), Some("summary"));
+        assert_eq!(names.get(1).map(String::as_str), Some("v"));
+        let status = run(&server, rel).await.expect_err("runs the cast");
+        assert_eq!(error_class(&status), "CAST_INVALID_INPUT");
+    }
+    // The checks that come before the rows are looked at still fail the schema request.
+    let status = schema_names(&server, summary(sql(bad), &["foo"]))
+        .await
+        .expect_err("refused");
+    assert_eq!(error_class(&status), "UNRECOGNIZED_STATISTIC");
+    // `crosstab` names its columns after the values, so it is eager, as in Spark; the
+    // statistics it reads are computed for it.
+    let names = schema_names(
+        &server,
+        crosstab(describe(sql(VALUES), &["id"]), "summary", "id"),
+    )
+    .await
+    .expect("analyzes");
+    assert_eq!(names.len(), 6, "{names:?}");
+    let status = schema_names(&server, crosstab(sql(bad), "v", "id"))
+        .await
+        .expect_err("runs the cast");
+    assert_eq!(error_class(&status), "CAST_INVALID_INPUT");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_describes_compute_each_layer_once() {
+    let server = start().await;
+    let rows: usize = run_batches(&server, nested_describes(8))
+        .await
+        .expect("runs")
+        .iter()
+        .map(RecordBatch::num_rows)
+        .sum();
+    assert_eq!(rows, 5);
+    // Deeper than the worker's stack holds: refused, not a crash.
+    for layers in [9, 40] {
+        let status = run(&server, nested_describes(layers))
+            .await
+            .expect_err("refused");
+        assert_eq!(error_class(&status), "KRISHIV_UNSUPPORTED_FEATURE");
+        assert!(
+            status.message().contains("inside one another"),
+            "{status:?}"
+        );
+    }
+}
+
+/// `layers` calls of `describe`, each over the renamed result of the one below.
+fn nested_describes(layers: usize) -> pb::Relation {
+    let mut input = sql("SELECT id FROM range(3)");
+    let mut names = vec!["id".to_owned()];
+    for layer in 0..layers {
+        let described = relation(RelType::Describe(Box::new(pb::StatDescribe {
+            input: Some(Box::new(input)),
+            cols: Vec::new(),
+        })));
+        names.insert(0, format!("c{layer}"));
+        input = relation(RelType::ToDf(Box::new(pb::ToDf {
+            input: Some(Box::new(described)),
+            column_names: names.clone(),
+        })));
+    }
+    input
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2153,4 +2278,103 @@ async fn sql_reads_the_data_frames_it_is_given() {
         .await
         .expect_err("refused");
     assert_eq!(error_class(&status), "UNRESOLVED_COLUMN.WITH_SUGGESTION");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sql_command_runs_with_the_data_frames_it_is_given() {
+    let server = start().await;
+    let with_frames = |query: &str, frames: &[(&str, &str)]| pb::SqlCommand {
+        input: Some(relation(RelType::WithRelations(Box::new(
+            pb::WithRelations {
+                root: Some(Box::new(
+                    parameterised(query, &[], &[]).input.expect("input"),
+                )),
+                references: frames
+                    .iter()
+                    .map(|(alias, query)| {
+                        relation(RelType::SubqueryAlias(Box::new(pb::SubqueryAlias {
+                            input: Some(Box::new(sql(query))),
+                            alias: (*alias).to_owned(),
+                            qualifier: Vec::new(),
+                        })))
+                    })
+                    .collect(),
+            },
+        )))),
+        ..Default::default()
+    };
+    let with_frame = |query: &str| with_frames(query, &[("frame_0", "SELECT id FROM range(3)")]);
+    // As Spark 4.2.0: the command runs at `sql()`, once.
+    sql_command(
+        &server,
+        with_frame("CREATE TEMP VIEW kept AS SELECT * FROM frame_0"),
+    )
+    .await
+    .expect("runs");
+    // The argument is gone afterwards, so the view over it cannot be read.
+    for query in ["SELECT * FROM kept", "SELECT * FROM frame_0"] {
+        let status = run(&server, sql(query)).await.expect_err("dropped");
+        assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND", "{query}");
+    }
+    sql_command(
+        &server,
+        with_frame("CACHE TABLE held AS SELECT * FROM frame_0"),
+    )
+    .await
+    .expect("runs");
+    // The command ran: `held` exists, and reading it fails on the argument it was made from (the
+    // error names `frame_0`, not `held`).
+    let status = run(&server, sql("SELECT * FROM held"))
+        .await
+        .expect_err("reads the dropped argument");
+    assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND");
+    // The error names the argument `held` was made from, so `held` itself exists (a command that
+    // returned success without running would say `held` is not found).
+    assert!(status.message().contains("frame_0"), "{}", status.message());
+    assert!(!status.message().contains("`held`"), "{}", status.message());
+    assert!(status.message().contains("`frame_0`"), "{status:?}");
+    // As Spark 4.2.0 (a run): an argument replaces a view of the client's under its alias, and
+    // the name is gone afterwards, so a view over it cannot be read either.
+    sql_command(
+        &server,
+        parameterised("CREATE TEMP VIEW frame_0 AS SELECT 7 AS id", &[], &[]),
+    )
+    .await
+    .expect("creates");
+    sql_command(
+        &server,
+        with_frame("CREATE TEMP VIEW other AS SELECT * FROM frame_0"),
+    )
+    .await
+    .expect("replaces");
+    for query in ["SELECT id FROM frame_0", "SELECT * FROM other"] {
+        let status = run(&server, sql(query)).await.expect_err("dropped");
+        assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND", "{query}");
+    }
+    // Two arguments under one alias: the later one is read (Spark 4.2.0 inserts 5).
+    sql_command(
+        &server,
+        parameterised("CREATE TABLE t_dup (n BIGINT) USING parquet", &[], &[]),
+    )
+    .await
+    .expect("creates");
+    sql_command(
+        &server,
+        with_frames(
+            "INSERT INTO t_dup SELECT count(*) FROM f",
+            &[("f", "SELECT 1 AS id"), ("f", "SELECT id FROM range(5)")],
+        ),
+    )
+    .await
+    .expect("inserts");
+    assert_eq!(
+        run(&server, sql("SELECT n FROM t_dup"))
+            .await
+            .expect("reads"),
+        strings(&[&["5"]])
+    );
+    let status = run(&server, sql("SELECT * FROM f"))
+        .await
+        .expect_err("dropped");
+    assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND");
 }

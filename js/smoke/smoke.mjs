@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-// The installed-package smoke of publish-js.yml: run from a scratch project where the packed `krishiv` and one
+// The installed-package smoke of publish-js.yml: run from a scratch project where the packed `@krishivai/krishiv` and one
 // `@krishivai/engine-<platform>` tarball are installed, under Node, Bun or Deno. It checks that the loader finds the
 // platform package with no override, that SQL runs in the embedded engine, and that a failure carries its Spark error
 // class. Exits non-zero on any failure.
-import { KrishivError, Session } from "krishiv";
+import { KrishivError, Session } from "@krishivai/krishiv";
 
 function check(ok, what) {
   if (!ok) throw new Error(`smoke: ${what}`);

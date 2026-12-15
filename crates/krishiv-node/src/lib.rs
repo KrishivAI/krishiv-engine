@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The embedded engine of the npm package `krishiv` (design/node-engine-napi.md): a
+//! The embedded engine of the npm package `@krishivai/krishiv` (design/node-engine-napi.md): a
 //! Node-API addon built with napi-rs. `js/src/embedded.ts` wraps it as the package's
 //! embedded backend; nothing here is public npm API.
 //!
