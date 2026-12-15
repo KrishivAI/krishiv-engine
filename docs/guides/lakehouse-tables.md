@@ -90,9 +90,14 @@ krishiv.catalog.default            = lake
 The catalog types Krishiv serves are `iceberg-rest` and `sql` ([an Iceberg SQL catalog on a SQLite
 file](#share-a-sqlite-catalog-with-pyiceberg)), in every wheel, release binary and container image (a binary built
 with the `catalog-iceberg-rest` feature has both). The other values (`hive`, `unity`, `glue`, `memory`) are recognised
-in a declaration but a server refuses to start with one. Catalog storage must be `allowed-prefixes`: `vended` credentials
-are not supported yet, and a table of a catalog that is left on the default `vended` fails with
-`KRISHIV_UNSUPPORTED_FEATURE`.
+in a declaration but a server refuses to start with one.
+
+With `storage = vended`, the default for `iceberg-rest`, a table's files are read only with the short-lived credentials
+the catalog hands out for it, renewed while a query runs; a table the catalog gives none for fails with
+`KRISHIV_CATALOG_LOCATION_REFUSED`. A maintenance procedure (`CALL lake.system.rewrite_data_files(...)`) asks the
+catalog for credentials that write, so it fails before it reads a file when the caller may not write the table. With
+`storage = allowed-prefixes` the server's own store credentials are used, under the configured roots. Tables that ask
+for remote signing are refused.
 
 | Key | Meaning |
 |---|---|
@@ -100,7 +105,7 @@ are not supported yet, and a table of a catalog that is left on the default `ven
 | `auth` | `none` (default), `token`, `client-credentials` or `delegated` |
 | `token`, `clientSecret` | a secret by reference: `env:NAME` or `file:/path`, never the value |
 | `delegation` | with `auth = delegated`: `exchange` (RFC 8693 token exchange, default) or `forward` (the caller's own token); needs `audience` |
-| `storage` | `allowed-prefixes` (set it); `vended` (the catalog hands out credentials) is not supported yet |
+| `storage` | `vended` (default: the catalog hands out credentials) or `allowed-prefixes` (the server's own) |
 | `tenants` | the tenants that may use the catalog; absent means every tenant |
 | `allowInsecure` | allows an `http://` uri, server mode only |
 

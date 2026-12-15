@@ -917,6 +917,7 @@ fn a_419_for_the_table_token_falls_back_to_the_caller_s_token() {
             &mut table_token,
             &ns(&["db"]),
             "t",
+            false,
         )
         .unwrap()
         .unwrap();
