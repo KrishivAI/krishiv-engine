@@ -65,6 +65,8 @@ read by the server itself and never become session configuration):
   one admin token.
 - **OIDC:** `krishiv.auth.oidc.issuer`, `audience` and the role lists `krishiv.auth.oidc.roles.*`. The
   release binary and the Docker image up to 0.3.2 were built without it and refuse these settings at start-up.
+  With `krishiv.compute.id` set, a token whose audience is `krishiv:cmp:<that id>` is accepted too (a token bound
+  to this compute); the `audience` setting itself may not start with `krishiv:cmp:`.
 - **Client certificates:** `krishiv.auth.clientCertificates` (`optional` or `required`), `krishiv.auth.clientCa`,
   `krishiv.auth.mtls.principalFrom`, and the role lists `krishiv.auth.roles.*`.
 
