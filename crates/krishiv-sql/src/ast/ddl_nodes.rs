@@ -50,6 +50,22 @@ pub enum ColumnName {
     Path(Vec<Ident>),
 }
 
+impl ColumnName {
+    /// The name as written, the parts of a path joined by dots; empty for `IDENTIFIER(..)`.
+    #[must_use]
+    pub fn plain_label(&self) -> String {
+        match self {
+            Self::Ident(i) => i.value.clone(),
+            Self::Path(parts) => parts
+                .iter()
+                .map(|p| p.value.as_str())
+                .collect::<Vec<_>>()
+                .join("."),
+            Self::Dynamic(_) => String::new(),
+        }
+    }
+}
+
 /// `CREATE [OR REPLACE] [TEMPORARY] [EXTERNAL] TABLE [IF NOT EXISTS] name
 /// [(elements)] [USING provider] [clauses] [AS query]`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

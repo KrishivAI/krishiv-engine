@@ -52,6 +52,27 @@ pub(super) fn delta_alter_action(action: &AlterTableAction) -> bool {
 }
 
 impl Session {
+    /// The Delta table `name` when it is one and `a` is metadata DDL it takes: opened as a read
+    /// command is (every other `ALTER` on it is refused by name, as before).
+    pub(super) fn delta_alterable(
+        &self,
+        a: &AlterTable,
+        name: &TableName,
+        operation: &str,
+        env: &QueryEnv,
+    ) -> Result<Option<Arc<CatalogTable>>, KrishivError> {
+        let delta = delta_alter_action(&a.action)
+            && self
+                .state
+                .catalog
+                .store
+                .table(&name.namespace, &name.name)
+                .is_some_and(|t| is_delta_table(&t));
+        delta
+            .then(|| self.table_for_read_command(name, operation, env))
+            .transpose()
+    }
+
     /// `a` on the Delta table `table`, named `name`.
     ///
     /// # Errors

@@ -1280,12 +1280,6 @@ impl Checker<'_> {
     /// string of `IDENTIFIER('name')`, or else the expression's text.
     fn column_label(&self, name: &ColumnName) -> String {
         match name {
-            ColumnName::Ident(i) => i.value.clone(),
-            ColumnName::Path(parts) => parts
-                .iter()
-                .map(|p| p.value.as_str())
-                .collect::<Vec<_>>()
-                .join("."),
             ColumnName::Dynamic(d) => match &d.expr.kind {
                 ExprKind::Literal(Literal::String(s)) => s.clone(),
                 _ => self
@@ -1294,6 +1288,7 @@ impl Checker<'_> {
                     .unwrap_or_default()
                     .to_owned(),
             },
+            other => other.plain_label(),
         }
     }
 

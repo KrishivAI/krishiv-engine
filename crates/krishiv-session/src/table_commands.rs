@@ -1336,12 +1336,7 @@ impl Session {
                 let mut added = Vec::with_capacity(defs.len());
                 for def in defs {
                     let ColumnName::Ident(ident) = &def.name else {
-                        return Err(unsupported(match &def.name {
-                            ColumnName::Path(_) => {
-                                "a nested column name in ALTER TABLE ADD COLUMNS"
-                            }
-                            _ => "IDENTIFIER() column names",
-                        }));
+                        return Err(unsupported_column_name(&def.name));
                     };
                     added.push(ident);
                 }
@@ -1718,17 +1713,8 @@ impl Session {
         } else {
             "ALTER TABLE"
         };
-        // A Delta table takes the metadata DDL of `delta_alter` (the rest it refuses by name).
         #[cfg(feature = "delta")]
-        if delta_alter::delta_alter_action(&a.action)
-            && self
-                .state
-                .catalog
-                .store
-                .table(&name.namespace, &name.name)
-                .is_some_and(|t| is_delta_table(&t))
-        {
-            let table = self.table_for_read_command(&name, operation, env)?;
+        if let Some(table) = self.delta_alterable(a, &name, operation, env)? {
             return Ok((name, table));
         }
         let table = self.table_for_write(&name, operation, env)?;
@@ -1950,7 +1936,7 @@ mod resolve_column;
 use crate::catalog::TempRename;
 use partition_fields::partition_fields;
 use rename::written_view_target;
-use resolve_column::resolve_column;
+use resolve_column::{resolve_column, unsupported_column_name};
 mod provider;
 pub(crate) use provider::short_provider;
 mod assign;
