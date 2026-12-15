@@ -177,7 +177,7 @@ Paths are relative to this crate.
 - All memory through krishiv-memory reservations; every spill path tested with tiny-memory tests.
 - Only the driver yields, awaits memory, spills or checks cancellation; `execute`/`sink` stay sync and bounded.
   Exception: a breaker's finished in-memory result, owned by no driver, spills on a task of its own
-  (`output_spill.rs`: aggregate and sort results, an aggregate's combined driver tables until `finalize` (`aggregate/sink/combined.rs`), and a hash join build's finished tables until the first probe driver
+  (`output_spill.rs`: aggregate and sort results, an aggregate's combined driver tables until `finalize` (`aggregate/sink/combined.rs`), a nested-loop build's combined rows until `finalize` (`join/nested/build/combined.rs`), and a hash join build's finished tables until the first probe driver
   reads them, `join/build.rs` `IdleBuild`); the coordinator drops a finalized state after its last reader.
 - At query end (success, error, cancel) the query pool is empty: tests assert it.
 - Cancellation-safe, no blocking in async; metrics feed EXPLAIN ANALYZE. Exception: the idle round's closures (`idle.rs`) wait up to 5 ms on a worker for their peers, only while no query runs, and end within 1 ms of a query start.
