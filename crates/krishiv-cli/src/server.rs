@@ -36,12 +36,13 @@ use krishiv_common::config::{
     CONNECT_ADDRESS, CONNECT_PORT, CONNECT_SPARK_PROFILE, Config, ConfigValue,
     IO_EGRESS_PRIVATE_ADDRESSES, METRICS_ENABLED, SERVER_ALLOW_CORE_DUMPS, SERVER_METRICS_PUBLIC,
     SERVER_READINESS_FAILURE_THRESHOLD, SERVER_READINESS_INTERVAL, SERVER_READINESS_REQUIRED,
-    SERVER_READINESS_TIMEOUT, SERVER_ROLE, SERVER_SHUTDOWN_TIMEOUT, UI_ALLOWED_HOSTS,
-    UI_ALLOWED_ORIGINS, UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL, UI_ENABLED,
+    SERVER_READINESS_TIMEOUT, SERVER_ROLE, SERVER_SHUTDOWN_TIMEOUT, STATEMENT_ENABLED,
+    UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS, UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL, UI_ENABLED,
 };
+use krishiv_connect_server::statement::PREFIX as STATEMENT_PREFIX;
 use krishiv_connect_server::{
     ConnectAuth, ConnectServer, ConnectServerConfig, ExtraProvider, ProfileChoice, SessionFactory,
-    SessionLimits, SessionManager, host, provider_sessions,
+    SessionLimits, SessionManager, StatementApi, StatementConfig, host, provider_sessions,
 };
 use krishiv_server::guard::{Guard, TokenGuard};
 use krishiv_server::session_guard::SessionGuard;
@@ -550,6 +551,35 @@ fn flight_sql(
     Ok(Some((flight, sweeper)))
 }
 
+/// The SQL statement API for `connect`'s listener and its sweep task, unless
+/// `krishiv.statement.enabled` is off (ADR 0067, HQ-E7). Kept results go to
+/// `krishiv.statement.resultDir`, else to `statement-results-<port>` inside the spill directory:
+/// the store empties its directory at start, and the bound port keeps two servers of one host
+/// apart while a restart on the same port removes what its predecessor left.
+fn statement_api(
+    config: &Config,
+    manager: &Arc<SessionManager>,
+    connect: &ConnectServer,
+    auth: ConnectAuth,
+    bound: SocketAddr,
+) -> Result<Option<(StatementApi, tokio::task::JoinHandle<()>)>, String> {
+    if !flag(config, &STATEMENT_ENABLED, true) {
+        return Ok(None);
+    }
+    let default_dir = krishiv_memory::SpillConfig::from_config(config)
+        .dir
+        .join(format!("statement-results-{}", bound.port()));
+    let api = StatementApi::new(
+        Arc::clone(manager),
+        Arc::new(auth),
+        connect.draining(),
+        StatementConfig::from_config(config, default_dir),
+    )
+    .map_err(|e| format!("cannot open the statement API's result directory: {e}"))?;
+    let sweeper = api.spawn_sweeper();
+    Ok(Some((api, sweeper)))
+}
+
 /// Refuses `krishiv.server.role` values other than `standalone`: `coordinator` and `worker` are
 /// reserved for distributed mode (design P2-T171), so a deployment that names one fails at start
 /// instead of running every query in one process unnoticed.
@@ -747,9 +777,27 @@ async fn run_listeners(
     }
     #[cfg(feature = "flight-sql")]
     let flight = flight_sql(config, &manager, &connect, connect_auth())?;
+    // The routes beside Spark Connect on its listener: the statement API (ADR 0067, HQ-E7) and,
+    // when compiled in, Flight SQL; one `Routes`, as `with_routes` replaces an earlier call's.
+    let statements = statement_api(config, &manager, &connect, connect_auth(), connect_bound)?;
+    // Built on tonic's routes, whose fallback answers an unknown gRPC path `UNIMPLEMENTED`; the
+    // statement router has no router-wide fallback of its own (axum allows only one per merge).
+    #[cfg(feature = "flight-sql")]
+    let base = flight
+        .as_ref()
+        .map_or_else(tonic::service::Routes::default, |(f, _)| f.routes());
+    #[cfg(not(feature = "flight-sql"))]
+    let base = tonic::service::Routes::default();
+    let mut extra = base.into_axum_router();
+    if let Some((api, _)) = &statements {
+        extra = extra.merge(api.router());
+    }
+    connect = connect.with_routes(tonic::service::Routes::from(extra));
+    if statements.is_some() {
+        connect = connect.with_http1();
+    }
     #[cfg(feature = "flight-sql")]
     if let Some((flight, _)) = &flight {
-        connect = connect.with_routes(flight.routes());
         // `krishiv.flight_sql.requests` in the scrape (design §7, review m6).
         let counted = flight.clone();
         let _ = late_metrics.set(Box::new(move || counted.metrics()));
@@ -804,6 +852,9 @@ async fn run_listeners(
     if flight.is_some() {
         println!("krishiv server: Arrow Flight SQL on the same port");
     }
+    if statements.is_some() {
+        println!("krishiv server: the SQL statement API on the same port under {STATEMENT_PREFIX}");
+    }
     println!("krishiv server: admin on {http}://{admin_bound}");
     let ui = flag(config, &UI_ENABLED, true) && cfg!(feature = "ui");
     if authenticated {
@@ -830,6 +881,12 @@ async fn run_listeners(
     if let Some((flight, sweeper)) = flight {
         flight.close_all();
         drop(sweeper);
+    }
+    // `serve` stopped accepting and closed every session: unfinished statements are cancelled and
+    // every kept result is removed (ADR 0067 §4), so a stopped server leaves none on disk.
+    if let Some((api, sweeper)) = statements {
+        sweeper.abort();
+        api.shutdown(grace).await;
     }
     signals.abort();
     if let Some(checker) = checker {
