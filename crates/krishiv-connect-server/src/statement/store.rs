@@ -9,13 +9,15 @@
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
 
 use arrow_array::RecordBatch;
 use arrow_ipc::writer::StreamWriter;
 use arrow_schema::SchemaRef;
-use krishiv_common::error::{InternalError, KrishivError, KrishivStatementResultTooLarge};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivStatementResultTooLarge, KrishivStatementUnavailable,
+};
 
 use super::model::Chunk;
 
@@ -38,6 +40,12 @@ pub(crate) struct StoreConfig {
 pub(crate) struct ResultStore {
     config: StoreConfig,
     used: AtomicU64,
+    /// Set by [`Self::remove_all`] (shutdown). Creating a statement directory or a chunk, and
+    /// committing a result, hold the read side and refuse once it is set, so nothing is created
+    /// or committed after the store was emptied.
+    closed: RwLock<bool>,
+    /// Results whose removal failed `(id, bytes)`: their bytes stay counted until it succeeds.
+    pending: Mutex<Vec<(String, u64)>>,
 }
 
 fn internal(what: &str, e: &dyn std::fmt::Display) -> KrishivError {
@@ -57,13 +65,15 @@ fn is_statement_dir(name: &str) -> bool {
 }
 
 impl ResultStore {
-    /// Opens the store at `config.dir`: creates it private to this user (0700 on Unix) and removes
-    /// the statement directories an earlier process left (nothing else in it is touched).
+    /// Opens the store at `config.dir`: creates it private to this user (0700 on Unix), refuses an
+    /// existing one others may use, and removes the statement directories an earlier process left
+    /// (nothing else in it is touched).
     ///
     /// # Errors
     /// The I/O error that stopped it.
     pub(crate) fn open(config: StoreConfig) -> io::Result<Self> {
         create_private_dir(&config.dir)?;
+        check_private_root(&config.dir)?;
         for entry in fs::read_dir(&config.dir)? {
             let entry = entry?;
             if entry.file_name().to_str().is_some_and(is_statement_dir)
@@ -79,6 +89,8 @@ impl ResultStore {
         Ok(Self {
             config,
             used: AtomicU64::new(0),
+            closed: RwLock::new(false),
+            pending: Mutex::new(Vec::new()),
         })
     }
 
@@ -86,6 +98,21 @@ impl ResultStore {
     #[must_use]
     pub(crate) fn used_bytes(&self) -> u64 {
         self.used.load(Ordering::Acquire)
+    }
+
+    /// The read side of [`Self::closed`], held while files are created or a result is committed.
+    ///
+    /// # Errors
+    /// `KRISHIV_STATEMENT_UNAVAILABLE` once the store was emptied at shutdown.
+    fn creating(&self) -> Result<RwLockReadGuard<'_, bool>, KrishivError> {
+        let closed = self.closed.read().unwrap_or_else(PoisonError::into_inner);
+        if *closed {
+            return Err(KrishivStatementUnavailable {
+                reason: "the server is stopping".to_owned(),
+            }
+            .into());
+        }
+        Ok(closed)
     }
 
     fn statement_dir(&self, id: &str) -> PathBuf {
@@ -104,13 +131,16 @@ impl ResultStore {
                 used.checked_add(bytes).filter(|total| *total <= max)
             })
             .map(drop)
-            .map_err(|_| {
-                KrishivStatementResultTooLarge {
-                    limit_bytes: max.to_string(),
-                    limit_key: STORE_LIMIT_KEY.to_owned(),
-                }
-                .into()
-            })
+            .map_err(|_| self.too_large())
+    }
+
+    /// `KRISHIV_STATEMENT_RESULT_TOO_LARGE`: the store's limit is reached.
+    fn too_large(&self) -> KrishivError {
+        KrishivStatementResultTooLarge {
+            limit_bytes: self.config.max_bytes.to_string(),
+            limit_key: STORE_LIMIT_KEY.to_owned(),
+        }
+        .into()
     }
 
     fn release(&self, bytes: u64) {
@@ -131,16 +161,21 @@ impl ResultStore {
         id: &str,
         schema: SchemaRef,
     ) -> Result<ChunkWriter, KrishivError> {
+        let _open = self.creating()?;
         let dir = self.statement_dir(id);
         create_private_dir(&dir).map_err(|e| internal("a statement directory", &e))?;
         Ok(ChunkWriter {
             store: Arc::clone(self),
+            ledger: Arc::new(Ledger {
+                store: Arc::clone(self),
+                reserved: AtomicU64::new(0),
+                refused: AtomicBool::new(false),
+            }),
             id: id.to_owned(),
             schema,
             open: None,
             chunks: Vec::new(),
             rows_before: 0,
-            reserved: 0,
             committed: false,
         })
     }
@@ -157,7 +192,24 @@ impl ResultStore {
         fs::read(self.chunk_path(id, index))
     }
 
-    /// Removes statement `id`'s result, which took `bytes` (blocking). A result already gone is fine.
+    /// Chunk `index` of statement `id`'s result, opened, with its length (blocking). The open
+    /// file stays readable when the sweep removes the result, so a read in progress completes.
+    ///
+    /// # Errors
+    /// The I/O error, `NotFound` when the result or chunk is gone.
+    pub(crate) fn open_chunk(&self, id: &str, index: usize) -> io::Result<(File, u64)> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "callers run it on the blocking pool"
+        )]
+        let file = File::open(self.chunk_path(id, index))?;
+        let len = file.metadata()?.len();
+        Ok((file, len))
+    }
+
+    /// Removes statement `id`'s result, which took `bytes` (blocking). A result already gone is
+    /// fine. One that could not be removed keeps its bytes counted (they are still on disk) and is
+    /// tried again by [`Self::retry_removals`].
     pub(crate) fn remove(&self, id: &str, bytes: u64) {
         #[expect(
             clippy::disallowed_methods,
@@ -165,24 +217,42 @@ impl ResultStore {
         )]
         let removed = fs::remove_dir_all(self.statement_dir(id));
         match removed {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => tracing::warn!(
-                target: "krishiv::statement",
-                statement = id,
-                error = %e,
-                "could not remove a kept result"
-            ),
+            Ok(()) => self.release(bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => self.release(bytes),
+            Err(e) => {
+                tracing::warn!(
+                    target: "krishiv::statement",
+                    statement = id,
+                    error = %e,
+                    "could not remove a kept result; it is tried again at the next sweep"
+                );
+                self.pending
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((id.to_owned(), bytes));
+            }
         }
-        self.release(bytes);
+    }
+
+    /// Tries again the removals that failed (blocking; the age sweep calls it).
+    pub(crate) fn retry_removals(&self) {
+        let pending =
+            std::mem::take(&mut *self.pending.lock().unwrap_or_else(PoisonError::into_inner));
+        for (id, bytes) in pending {
+            self.remove(&id, bytes);
+        }
     }
 }
 
 impl ResultStore {
-    /// Removes every statement directory under the root and counts nothing as used (blocking; at
-    /// shutdown). A writer still open after it removes nothing more of its own and releases what
-    /// it holds without going below zero. Nothing else in the root is touched.
+    /// Closes the store and removes every statement directory under the root, counting nothing as
+    /// used (blocking; at shutdown). Closing waits for a file being created or a result being
+    /// committed; after it no writer creates a file or commits (`KRISHIV_STATEMENT_UNAVAILABLE`),
+    /// so a statement still running then ends `failed`, never `succeeded` without its files. A
+    /// writer still open removes nothing more of its own and releases what it holds without going
+    /// below zero. Nothing else in the root is touched.
     pub(crate) fn remove_all(&self) {
+        *self.closed.write().unwrap_or_else(PoisonError::into_inner) = true;
         let entries = match fs::read_dir(&self.config.dir) {
             Ok(e) => e,
             Err(e) => {
@@ -210,6 +280,10 @@ impl ResultStore {
                 }
             }
         }
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.used.store(0, Ordering::Release);
     }
 }
@@ -225,17 +299,76 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
     builder.create(dir)
 }
 
-/// A file writer that counts what passes through it.
+/// Checks that the store's root, made or found by [`create_private_dir`], is a directory no one
+/// else may read, write or enter (no group or other bits on Unix): `DirBuilder` sets the mode only
+/// on what it creates, so a root that already existed is checked here.
+///
+/// # Errors
+/// `PermissionDenied` for a root others may use; `Other` when it is not a directory.
+fn check_private_root(dir: &Path) -> io::Result<()> {
+    let meta = fs::metadata(dir)?;
+    if !meta.is_dir() {
+        return Err(io::Error::other(format!(
+            "the statement result directory {} is not a directory",
+            dir.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "the statement result directory {} has mode {mode:o}: kept results need a \
+                     directory only this user may use (0700)",
+                    dir.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// What one result's writer holds against the store, shared with its chunk files' writers.
+#[derive(Debug)]
+struct Ledger {
+    store: Arc<ResultStore>,
+    /// Bytes reserved, each before it was accepted for a file.
+    reserved: AtomicU64,
+    /// The store refused bytes: the write failed for the limit, not for I/O.
+    refused: AtomicBool,
+}
+
+/// A chunk file writer that reserves bytes against the store before it accepts them, so
+/// `maxStoreBytes` bounds what reaches the disk, not only what is accepted.
 struct Counting {
     inner: BufWriter<File>,
+    ledger: Arc<Ledger>,
     written: u64,
 }
 
 impl Write for Counting {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let n = self.inner.write(buf)?;
-        self.written += n as u64;
-        Ok(n)
+        let want = buf.len() as u64;
+        if self.ledger.store.reserve(want).is_err() {
+            self.ledger.refused.store(true, Ordering::Release);
+            return Err(io::Error::other("the statement result store is full"));
+        }
+        match self.inner.write(buf) {
+            Ok(n) => {
+                let n = n as u64;
+                self.ledger.store.release(want - n);
+                self.ledger.reserved.fetch_add(n, Ordering::AcqRel);
+                self.written += n;
+                Ok(n as usize)
+            }
+            Err(e) => {
+                self.ledger.store.release(want);
+                Err(e)
+            }
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -253,12 +386,12 @@ struct OpenChunk {
 /// succeeded, it removes what it wrote and returns its bytes to the store.
 pub(crate) struct ChunkWriter {
     store: Arc<ResultStore>,
+    ledger: Arc<Ledger>,
     id: String,
     schema: SchemaRef,
     open: Option<OpenChunk>,
     chunks: Vec<Chunk>,
     rows_before: u64,
-    reserved: u64,
     committed: bool,
 }
 
@@ -267,38 +400,37 @@ impl std::fmt::Debug for ChunkWriter {
         f.debug_struct("ChunkWriter")
             .field("id", &self.id)
             .field("chunks", &self.chunks.len())
-            .field("reserved", &self.reserved)
+            .field("reserved", &self.ledger.reserved.load(Ordering::Acquire))
             .finish_non_exhaustive()
     }
 }
 
 impl ChunkWriter {
     fn open_chunk(&mut self) -> Result<(), KrishivError> {
+        let store = Arc::clone(&self.store);
+        let _open = store.creating()?;
         let path = self.store.chunk_path(&self.id, self.chunks.len());
         #[expect(clippy::disallowed_methods, reason = "writes run on the blocking pool")]
         let file = File::create(&path).map_err(|e| internal("a chunk file", &e))?;
         let counting = Counting {
             inner: BufWriter::new(file),
+            ledger: Arc::clone(&self.ledger),
             written: 0,
         };
         let writer = StreamWriter::try_new(counting, &self.schema)
-            .map_err(|e| internal("a chunk's schema", &e))?;
+            .map_err(|e| self.failure("a chunk's schema", &e))?;
         self.open = Some(OpenChunk { writer, rows: 0 });
-        self.account()
+        Ok(())
     }
 
-    /// Counts the open chunk's bytes so far against the store.
-    fn account(&mut self) -> Result<(), KrishivError> {
-        let Some(open) = &self.open else {
-            return Ok(());
-        };
-        let total: u64 =
-            self.chunks.iter().map(|c| c.bytes).sum::<u64>() + open.writer.get_ref().written;
-        if total > self.reserved {
-            self.store.reserve(total - self.reserved)?;
-            self.reserved = total;
+    /// A failed write's error: `KRISHIV_STATEMENT_RESULT_TOO_LARGE` when the store refused its
+    /// bytes, else `INTERNAL_ERROR` for the I/O failure.
+    fn failure(&self, what: &str, e: &dyn std::fmt::Display) -> KrishivError {
+        if self.ledger.refused.load(Ordering::Acquire) {
+            self.store.too_large()
+        } else {
+            internal(what, e)
         }
-        Ok(())
     }
 
     fn close_chunk(&mut self) -> Result<(), KrishivError> {
@@ -307,12 +439,12 @@ impl ChunkWriter {
         };
         open.writer
             .finish()
-            .map_err(|e| internal("the end of a chunk", &e))?;
+            .map_err(|e| self.failure("the end of a chunk", &e))?;
         let bytes = open.writer.get_ref().written;
         let mut counting = open
             .writer
             .into_inner()
-            .map_err(|e| internal("a chunk file", &e))?;
+            .map_err(|e| self.failure("a chunk file", &e))?;
         counting.flush().map_err(|e| internal("a chunk file", &e))?;
         self.chunks.push(Chunk {
             index: self.chunks.len(),
@@ -321,11 +453,6 @@ impl ChunkWriter {
             bytes,
         });
         self.rows_before += open.rows;
-        let total: u64 = self.chunks.iter().map(|c| c.bytes).sum();
-        if total > self.reserved {
-            self.store.reserve(total - self.reserved)?;
-            self.reserved = total;
-        }
         Ok(())
     }
 
@@ -342,12 +469,12 @@ impl ChunkWriter {
             self.open_chunk()?;
         }
         if let Some(open) = &mut self.open {
-            open.writer
-                .write(batch)
-                .map_err(|e| internal("a result batch", &e))?;
+            let written = open.writer.write(batch);
+            if let Err(e) = written {
+                return Err(self.failure("a result batch", &e));
+            }
             open.rows += batch.num_rows() as u64;
         }
-        self.account()?;
         let full = self
             .open
             .as_ref()
@@ -367,19 +494,25 @@ impl ChunkWriter {
         if self.chunks.is_empty() && self.open.is_none() {
             self.open_chunk()?;
         }
+        let store = Arc::clone(&self.store);
+        let _open = store.creating()?;
         self.close_chunk()?;
         self.committed = true;
-        Ok((std::mem::take(&mut self.chunks), self.reserved))
+        Ok((
+            std::mem::take(&mut self.chunks),
+            self.ledger.reserved.load(Ordering::Acquire),
+        ))
     }
 }
 
 impl Drop for ChunkWriter {
     fn drop(&mut self) {
         if !self.committed {
+            // Dropping the open chunk flushes its buffer: bytes reserved when they were accepted.
             self.open = None;
             let store = Arc::clone(&self.store);
             let id = std::mem::take(&mut self.id);
-            let bytes = self.reserved;
+            let bytes = self.ledger.reserved.load(Ordering::Acquire);
             match tokio::runtime::Handle::try_current() {
                 Ok(handle) => drop(handle.spawn_blocking(move || store.remove(&id, bytes))),
                 Err(_) => store.remove(&id, bytes),
@@ -527,6 +660,22 @@ mod tests {
     }
 
     #[test]
+    fn after_remove_all_no_writer_creates_or_commits() {
+        const OTHER: &str = "fedcba9876543210fedcba9876543210";
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), 1 << 20, 1 << 30);
+        let mut w = s.writer(ID, schema()).unwrap();
+        w.write(&batch(0, 3)).unwrap();
+        s.remove_all();
+        let e = w.finish().unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::KrishivStatementUnavailable);
+        let e = s.writer(OTHER, schema()).unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::KrishivStatementUnavailable);
+        assert!(!s.statement_dir(OTHER).exists());
+        assert_eq!(s.used_bytes(), 0);
+    }
+
+    #[test]
     fn remove_all_empties_the_store_and_keeps_other_files() {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
@@ -566,9 +715,63 @@ mod tests {
         fs::create_dir_all(root.join(ID)).unwrap();
         fs::create_dir_all(root.join("keep-me")).unwrap();
         fs::write(root.join("note.txt"), "x").unwrap();
+        private(&root);
         let _s = store(dir.path(), 1, u64::MAX);
         assert!(!root.join(ID).exists());
         assert!(root.join("keep-me").exists());
         assert!(root.join("note.txt").exists());
+    }
+
+    /// The root as `DirBuilder` would make it.
+    fn private(root: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        #[cfg(not(unix))]
+        let _ = root;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_existing_root_others_may_use_is_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("results");
+        fs::create_dir_all(root.join(ID)).unwrap();
+        for mode in [0o775, 0o750, 0o701] {
+            fs::set_permissions(&root, fs::Permissions::from_mode(mode)).unwrap();
+            let e = ResultStore::open(StoreConfig {
+                dir: root.clone(),
+                chunk_bytes: 1,
+                max_bytes: u64::MAX,
+            })
+            .unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{mode:o}");
+            assert!(
+                root.join(ID).exists(),
+                "nothing is removed from a refused root"
+            );
+        }
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            ResultStore::open(StoreConfig {
+                dir: root.clone(),
+                chunk_bytes: 1,
+                max_bytes: u64::MAX,
+            })
+            .is_ok()
+        );
+        let file = dir.path().join("file");
+        fs::write(&file, "x").unwrap();
+        assert!(
+            ResultStore::open(StoreConfig {
+                dir: file,
+                chunk_bytes: 1,
+                max_bytes: u64::MAX,
+            })
+            .is_err()
+        );
     }
 }

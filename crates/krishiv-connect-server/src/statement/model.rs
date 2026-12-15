@@ -222,6 +222,12 @@ pub(crate) fn parse_submit(body: &[u8]) -> Result<SubmitRequest, RequestError> {
         Some("json") => Format::Json,
         _ => return Err(invalid("format must be arrow_stream or json")),
     };
+    // A stream is Arrow only (ADR 0067 §5): a JSON stream is refused, not answered in Arrow.
+    if disposition == Disposition::Stream && format == Format::Json {
+        return Err(invalid(
+            "a stream is arrow_stream only; format json needs disposition kept",
+        ));
+    }
     Ok(SubmitRequest {
         statement,
         catalog: string_field(&body, "catalog")?,
@@ -433,7 +439,7 @@ mod tests {
         let r = parse_submit(
             br#"{"statement": "SELECT 1", "catalog": "c", "schema": "s", "tags": ["a"],
                  "settings": {"spark.sql.ansi.enabled": false, "spark.sql.shuffle.partitions": 4},
-                 "wait_timeout": 0, "on_wait_timeout": "cancel", "disposition": "stream",
+                 "wait_timeout": 0, "on_wait_timeout": "cancel", "disposition": "kept",
                  "format": "json"}"#,
         )
         .unwrap();
@@ -444,8 +450,13 @@ mod tests {
         assert_eq!(r.settings["spark.sql.shuffle.partitions"], "4");
         assert_eq!(r.wait, Duration::ZERO);
         assert_eq!(r.on_wait_timeout, OnWaitTimeout::Cancel);
-        assert_eq!(r.disposition, Disposition::Stream);
+        assert_eq!(r.disposition, Disposition::Kept);
         assert_eq!(r.format, Format::Json);
+        let r = parse_submit(br#"{"statement": "SELECT 1", "disposition": "stream"}"#).unwrap();
+        assert_eq!(
+            (r.disposition, r.format),
+            (Disposition::Stream, Format::ArrowStream)
+        );
     }
 
     #[test]
@@ -468,6 +479,10 @@ mod tests {
             refused(r#"{"statement": "x", "disposition": "files"}"#).contains("kept or stream")
         );
         assert!(refused(r#"{"statement": "x", "format": "csv"}"#).contains("arrow_stream or json"));
+        assert!(
+            refused(r#"{"statement": "x", "disposition": "stream", "format": "json"}"#)
+                .contains("arrow_stream only")
+        );
         assert!(
             refused(r#"{"statement": "x", "settings": {"spark.sql.x": "1"}}"#)
                 .contains("cannot be set")
