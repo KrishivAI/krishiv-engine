@@ -19,10 +19,10 @@ enum Ask {
     /// The comment of the table.
     Comment(Option<String>),
     /// New columns, each with its position.
-    Add(Vec<(StoreColumn, Option<Position>)>),
-    /// A change of the top-level column named `column`.
+    Add(Vec<(Vec<String>, StoreColumn, Option<Position>)>),
+    /// A change of the column at `path` (one part for a top-level column).
     Column {
-        column: String,
+        path: Vec<String>,
         change: ColumnChange,
     },
 }
@@ -102,7 +102,7 @@ impl Session {
                     _ => ColumnChange::DropNotNull,
                 };
                 Ask::Column {
-                    column: ident_of(column)?,
+                    path: path_of(column)?,
                     change,
                 }
             }
@@ -117,7 +117,7 @@ impl Session {
                     _ => ColumnChange::DropNotNull,
                 };
                 Ask::Column {
-                    column: ident_of(column)?,
+                    path: path_of(column)?,
                     change,
                 }
             }
@@ -130,15 +130,15 @@ impl Session {
                 Ask::Add(columns) => AlterAction::AddColumns(
                     columns
                         .iter()
-                        .map(|(c, position)| NewColumn {
-                            parent: Vec::new(),
+                        .map(|(parent, c, position)| NewColumn {
+                            parent: parent.clone(),
                             field: log_field(c),
                             position: position.clone(),
                         })
                         .collect(),
                 ),
-                Ask::Column { column, change } => AlterAction::ChangeColumn {
-                    path: vec![column.clone()],
+                Ask::Column { path, change } => AlterAction::ChangeColumn {
+                    path: path.clone(),
                     change: change.clone(),
                 },
             },
@@ -168,7 +168,11 @@ impl Session {
                         let mut column = match (
                             table.columns.iter().find(known),
                             match &ask {
-                                Ask::Add(added) => added.iter().map(|(c, _)| c).find(known),
+                                Ask::Add(added) => added
+                                    .iter()
+                                    .filter(|(parent, _, _)| parent.is_empty())
+                                    .map(|(_, c, _)| c)
+                                    .find(known),
                                 _ => None,
                             },
                         ) {
@@ -184,9 +188,10 @@ impl Session {
                     })
                     .collect();
                 if let Ask::Column {
-                    column,
+                    path,
                     change: ColumnChange::Comment(text),
                 } = &ask
+                    && let [column] = path.as_slice()
                     && let Some(c) = changed
                         .columns
                         .iter_mut()
@@ -224,12 +229,10 @@ impl Session {
                     "ALTER TABLE ... ADD COLUMNS with DEFAULT, GENERATED or a constraint",
                 ));
             }
-            let mut column = StoreColumn::declared(
-                ident_of(&def.name)?,
-                &def.data_type,
-                None,
-                def.comment.clone(),
-            )?;
+            let mut path = path_of(&def.name)?;
+            let leaf = path.pop().unwrap_or_default();
+            let mut column =
+                StoreColumn::declared(leaf, &def.data_type, None, def.comment.clone())?;
             column.nullable = !def.not_null;
             let position = match position {
                 None => None,
@@ -237,17 +240,26 @@ impl Session {
                 Some(ChangeColumnAction::After(after)) => Some(Position::After(ident_of(&after)?)),
                 Some(_) => return Err(refused("ALTER TABLE ... ADD COLUMNS")),
             };
-            added.push((column, position));
+            added.push((path, column, position));
         }
         Ok(Ask::Add(added))
     }
 }
 
-/// The name a statement writes for a column.
-fn ident_of(column: &ColumnName) -> Result<String, KrishivError> {
+/// The name a statement writes for a column: one part, or the parts of a dotted path.
+fn path_of(column: &ColumnName) -> Result<Vec<String>, KrishivError> {
     match column {
-        ColumnName::Ident(i) => Ok(i.value.clone()),
+        ColumnName::Ident(i) => Ok(vec![i.value.clone()]),
+        ColumnName::Path(parts) => Ok(parts.iter().map(|p| p.value.clone()).collect()),
         _ => Err(unsupported("IDENTIFIER() column names")),
+    }
+}
+
+/// The name `AFTER` writes: a sibling, one part.
+fn ident_of(column: &ColumnName) -> Result<String, KrishivError> {
+    match path_of(column)?.as_slice() {
+        [one] => Ok(one.clone()),
+        _ => Err(unsupported("a dotted name after AFTER")),
     }
 }
 

@@ -142,12 +142,9 @@ fn oracle_columns(v: &Value) -> Vec<Vec<Option<String>>> {
         .collect()
 }
 
-/// A statement the session does not take yet, or Spark 4.2.0 does not parse.
+/// A statement Spark 4.2.0 does not parse (`COMMENT ON COLUMN` is Spark 4.3's).
 fn skipped(sql: &str) -> bool {
     sql.contains("COMMENT ON COLUMN")
-        || ["s.", "arr.element", "m.value", "m.key", "name.x", "nope.x"]
-            .iter()
-            .any(|p| sql.contains(&format!(" {p}")) || sql.contains(&format!("({p}")))
 }
 
 /// `exact`: the version and the schema are the oracle's too (no earlier statement was left out).
@@ -283,7 +280,7 @@ fn table_and_column_comments_match_delta_spark() {
 
 #[test]
 fn add_columns_match_delta_spark() {
-    replay(&["add_columns", "add_columns_positions"]);
+    replay(&["add_columns", "add_columns_positions", "add_columns_nested"]);
 }
 
 #[test]
@@ -294,4 +291,97 @@ fn not_null_changes_match_delta_spark() {
         "set_not_null_after_delete",
         "not_null_declared",
     ]);
+}
+
+/// The statements dbt-spark's macros send for a Delta model (`dbt/include/spark/macros/adapters.sql`,
+/// dbt-adapters main): `create or replace table .. using delta comment '..' as select`
+/// (`spark__create_table_as` with `comment_clause`), `alter table .. change column .. comment '..'`
+/// (`spark__alter_column_comment`, the comment's quotes escaped with a backslash) and the
+/// unparenthesized `alter table .. add columns `a` int, `b` string`
+/// (`spark__alter_relation_add_remove_columns`), then a second run's `create or replace`.
+#[test]
+fn dbt_spark_persist_docs_and_on_schema_change_statements() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    let dir = tmp.path().join("orders");
+    let comment_of_table = || state(&s, "orders").1;
+    run(
+        &s,
+        "create or replace table `default`.`orders` using delta comment 'it\\'s a model' \
+         as select 1 as id, 'a' as name",
+    )
+    .unwrap();
+    assert_eq!(comment_of_table().as_deref(), Some("it's a model"));
+    run(
+        &s,
+        "alter table `default`.`orders` change column\n id\n comment 'the \\'id\\'';",
+    )
+    .unwrap();
+    run(
+        &s,
+        "alter table `default`.`orders` change column `name` comment 'display name'",
+    )
+    .unwrap();
+    run(
+        &s,
+        "alter table `default`.`orders` add columns\n `extra` int,\n `note` string",
+    )
+    .unwrap();
+    let (columns, comment) = state(&s, "orders");
+    assert_eq!(comment.as_deref(), Some("it's a model"));
+    let column = |name: &str| {
+        columns
+            .iter()
+            .find(|c| c[0].as_deref() == Some(name))
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(column("id")[3].as_deref(), Some("the 'id'"));
+    assert_eq!(column("name")[3].as_deref(), Some("display name"));
+    assert_eq!(column("extra")[1].as_deref(), Some("int"));
+    assert_eq!(column("note")[1].as_deref(), Some("string"));
+    let operations: Vec<String> = log(&dir)
+        .iter()
+        .map(|(_, actions)| {
+            action(actions, "commitInfo").unwrap()["operation"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        operations[1..],
+        ["CHANGE COLUMN", "CHANGE COLUMN", "ADD COLUMNS"]
+    );
+    // The old rows read NULL in the new columns, and a later insert fills them.
+    run(
+        &s,
+        "insert into `default`.`orders` (id, name, extra) values (2, 'b', 7)",
+    )
+    .unwrap();
+    let rows = rows(
+        &run(
+            &s,
+            "select cast(id as string), cast(extra as string), note from `default`.`orders` order by id",
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        rows,
+        [
+            vec![Some("1".to_owned()), None, None],
+            vec![Some("2".to_owned()), Some("7".to_owned()), None],
+        ]
+    );
+    // The next run replaces the table in place; the comment is the new statement's.
+    run(
+        &s,
+        "create or replace table `default`.`orders` using delta comment 'second run' \
+         as select 3 as id, 'c' as name",
+    )
+    .unwrap();
+    assert_eq!(comment_of_table().as_deref(), Some("second run"));
 }

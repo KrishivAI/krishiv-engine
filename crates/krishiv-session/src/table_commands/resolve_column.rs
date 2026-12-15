@@ -11,7 +11,10 @@ pub(super) fn resolve_column(
     env: &QueryEnv,
 ) -> Result<usize, KrishivError> {
     let ColumnName::Ident(ident) = column else {
-        return Err(unsupported("IDENTIFIER() column names"));
+        return Err(unsupported(match column {
+            ColumnName::Path(_) => "a nested column name in ALTER TABLE",
+            _ => "IDENTIFIER() column names",
+        }));
     };
     let case_sensitive = env.analysis.conf.case_sensitive;
     table

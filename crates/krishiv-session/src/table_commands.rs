@@ -1336,7 +1336,12 @@ impl Session {
                 let mut added = Vec::with_capacity(defs.len());
                 for def in defs {
                     let ColumnName::Ident(ident) = &def.name else {
-                        return Err(unsupported("IDENTIFIER() column names"));
+                        return Err(unsupported(match &def.name {
+                            ColumnName::Path(_) => {
+                                "a nested column name in ALTER TABLE ADD COLUMNS"
+                            }
+                            _ => "IDENTIFIER() column names",
+                        }));
                     };
                     added.push(ident);
                 }

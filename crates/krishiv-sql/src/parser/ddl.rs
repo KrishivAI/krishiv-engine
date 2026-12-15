@@ -403,7 +403,7 @@ impl<'s> Parser<'s> {
             // `CHANGE [COLUMN] name ...`: a bare name is
             // `_LEGACY_ERROR_TEMP_0035`, as in Spark.
             self.eat_kw("COLUMN");
-            let name = self.column_name()?;
+            let name = self.column_path()?;
             if self.eat_kw("TYPE") {
                 let data_type = self.data_type()?;
                 return Ok(AlterTableAction::ChangeColumn {
@@ -460,7 +460,7 @@ impl<'s> Parser<'s> {
         if self.eat_kw("ALTER") {
             // `ALTER [COLUMN] name ...`.
             self.eat_kw("COLUMN");
-            let name = self.column_name()?;
+            let name = self.column_path()?;
             if self.eat_kw("COMMENT") {
                 let comment = self.string_after()?;
                 return Ok(AlterTableAction::AlterColumn {
@@ -571,12 +571,13 @@ impl<'s> Parser<'s> {
         self.fail()
     }
 
-    /// `ADD [COLUMN|COLUMNS]` columns: one column or a parenthesized list.
+    /// `ADD [COLUMN|COLUMNS]` columns: a parenthesized list, or the columns separated by commas
+    /// (`qualifiedColTypeWithPositionList`, which dbt-spark sends as `add columns a int, b string`).
     fn alter_add_columns(&mut self) -> PR<AlterTableAction> {
         let columns = if self.sym_at(0, Sym::LParen) {
             self.paren_list(Self::positioned_column)?
         } else {
-            vec![self.positioned_column()?]
+            self.comma_sep(Self::positioned_column)?
         };
         let (defs, positions) = columns.into_iter().unzip();
         Ok(AlterTableAction::AddColumns(defs, positions))

@@ -1281,6 +1281,11 @@ impl Checker<'_> {
     fn column_label(&self, name: &ColumnName) -> String {
         match name {
             ColumnName::Ident(i) => i.value.clone(),
+            ColumnName::Path(parts) => parts
+                .iter()
+                .map(|p| p.value.as_str())
+                .collect::<Vec<_>>()
+                .join("."),
             ColumnName::Dynamic(d) => match &d.expr.kind {
                 ExprKind::Literal(Literal::String(s)) => s.clone(),
                 _ => self

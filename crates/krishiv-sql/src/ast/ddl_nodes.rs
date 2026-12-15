@@ -44,6 +44,10 @@ pub enum ColumnName {
     Ident(Ident),
     /// `IDENTIFIER('name')`, kept as written.
     Dynamic(DynamicName),
+    /// A dotted name of a nested field (`s.x`, `arr.element.a`), two parts or more: the name of a
+    /// column in `ALTER TABLE ... ADD COLUMNS`, `ALTER COLUMN` and `CHANGE COLUMN`, where Spark's
+    /// grammar takes a multipart identifier.
+    Path(Vec<Ident>),
 }
 
 /// `CREATE [OR REPLACE] [TEMPORARY] [EXTERNAL] TABLE [IF NOT EXISTS] name
