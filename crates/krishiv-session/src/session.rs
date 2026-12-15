@@ -529,15 +529,23 @@ impl Session {
     }
 
     /// Runs `query` on the calling task as `sql` would, for text the session built from a
-    /// statement it already substituted (`CACHE TABLE t AS query`): `spans` are the substituted
-    /// names in `query`, kept while substituting again leaves the text as it is.
+    /// statement it already substituted (`CACHE TABLE t AS query`): `query` is not substituted again,
+    /// and `spans` are the substituted names in it.
     pub(crate) async fn sql_here_spanned(
         &self,
         query: &str,
         spans: Vec<krishiv_sql::ast::Span>,
     ) -> Result<DataFrame, KrishivError> {
         // Boxed: one more nested future level overflows the compiler's query depth in the binaries.
-        Box::pin(self.sql_here_inner(query, Arc::default(), spans, None, false))
+        let inner = self.sql_here_inner(
+            query,
+            Arc::default(),
+            spans,
+            None,
+            false,
+            Substitution::Done,
+        );
+        Box::pin(inner)
             .await
             .and_then(Ran::into_frame)
             .map(|(df, _)| df)
@@ -664,6 +672,8 @@ impl Session {
                 Box::pin(self.exec_insert_directory(&d, &env.identifier_spans)).await
             }
             Statement::AccessControl(a) => Box::pin(self.exec_access_control(&a, &env)).await,
+            Statement::Undrop(u) => Box::pin(self.exec_undrop(&u, &env)).await,
+            Statement::ShowDropped(s) => Box::pin(self.exec_show_dropped(&s, &env)).await,
             Statement::AddResource(_) => Err(unsupported_statement("ADD JAR | FILE | ARCHIVE")),
             Statement::ListResource(_) => Err(unsupported_statement("LIST JAR | FILE | ARCHIVE")),
             Statement::Delete(d) => {
@@ -804,7 +814,7 @@ impl Session {
     /// for constructs the IR lacks.
     pub fn expr(&self, text: &str) -> Result<Column, KrishivError> {
         let lowered = krishiv_sql::parse_and_lower_named_expression(
-            text,
+            &self.substituted(text),
             &self.parser_options(),
             SourceId(0),
         )
@@ -1092,7 +1102,7 @@ impl Session {
                         }
                     }
                 }
-                let root = root.transform_down(&mut |node| {
+                let root = root.transform_up(&mut |node| {
                     let PlanNode::Read(ReadSource::Table { name, .. }) = &node.node else {
                         return Ok::<_, std::convert::Infallible>(node);
                     };
@@ -1864,6 +1874,8 @@ impl Session {
         // Closed after `check_open`: the pending fold cancels the query
         // and records it as it drops.
         self.attach(&query, &row_id, &env.config)?;
+        // Before any task reads: every byte from here on counts toward `maxScanBytes`.
+        self.watch_scan_bytes(&query, &env.config, &row_id);
         // A plan the wire format cannot carry fails as a submit failure does:
         // its row records the error.
         let submitted = match crate::plan_round_trip::round_trip(physical, &env.config) {
@@ -1968,6 +1980,7 @@ mod ops;
 use ops::AbortOnDrop;
 
 mod planning;
+pub(crate) use planning::Planned;
 
 #[cfg(feature = "unstable-ir")]
 mod plan_frames;
@@ -1978,6 +1991,6 @@ mod definer;
 mod ran;
 mod search_path;
 pub(crate) use ran::{
-    Ran, as_evaluation, as_listed_script_statement, as_script_statement, command_statement,
-    evaluation_failed,
+    Ran, Substitution, as_evaluation, as_listed_script_statement, as_script_statement,
+    command_statement, evaluation_failed,
 };

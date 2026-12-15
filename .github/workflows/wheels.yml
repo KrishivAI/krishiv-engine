@@ -547,7 +547,9 @@ jobs:
           OUT_DIR: ${{ runner.temp }}/wheel-sizes-main
           WAIT_SECS: 600
         run: |
-          if [ "$EVENT" = push ] || [ "$MAIN_MEASURE" = true ]; then
+          # A scheduled run measures main's head: the main measurement of that very commit starts minutes after it and
+          # takes over an hour, so the target is chosen as for a push: the previous measurement (nightly 2026-12-13).
+          if [ "$EVENT" = push ] || [ "$EVENT" = schedule ] || [ "$MAIN_MEASURE" = true ]; then
             TARGET_SHA=$(git rev-parse HEAD^1)
           else
             TARGET_SHA=$(git merge-base HEAD origin/main)

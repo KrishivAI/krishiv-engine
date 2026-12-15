@@ -64,7 +64,9 @@ pub use data::{PlanData, assert_plan_data};
 #[cfg(test)]
 mod shared_tests;
 
+mod plan_walks;
 mod union_columns;
+use plan_walks::{check_shared_reads, next_exchange_id};
 pub(crate) use union_columns::{same_columns, union_mismatch};
 
 #[cfg(test)]
@@ -89,7 +91,10 @@ use crate::aggregate::{AggregateExpr, AggregateOutput};
 use crate::error::Result;
 use crate::join::JoinType;
 use crate::operators::{FetchSlot, RowStageSettings, SortKey};
-use crate::planner::{ExplainNode, RowLevelOperation, RowLevelWrite, WriteMode, WriteRequest};
+use crate::planner::{
+    ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, RowLevelWrite, TableBase,
+    TableVersion, WriteMode, WriteRequest,
+};
 use crate::window::{GroupLimitPlan, WindowPlan};
 
 /// A scan of a plan, numbered by the planner.
@@ -374,6 +379,9 @@ pub struct ExprEnv {
     /// functions use the `SimpleDateFormat` parser. A plan that sets it
     /// needs the `legacy_time_parser` codec feature.
     pub legacy_time_parser: bool,
+    /// `spark.sql.legacy.timeParserPolicy = EXCEPTION`: `from_json`, `from_csv` and `from_xml`
+    /// fail on a datetime text only the legacy parser reads (codec feature `exception_time_parser`).
+    pub exception_time_parser: bool,
     /// `spark.sql.files.supportSecondOffsetFormat = false` (`krishiv.io.text.secondOffsets`, off
     /// under the 3.5 profile): the default `timestampFormat` of `to_json`, `to_csv` and `to_xml`
     /// drops the seconds of a zone offset. A plan that leaves it off and calls one of them needs
@@ -956,6 +964,10 @@ pub struct AggregatePlan {
     pub distinct: Vec<bool>,
     /// Final results or partial states.
     pub output: AggregateOutput,
+    /// [`AggregateSpec::unsorted_map_keys_from`](crate::aggregate::AggregateSpec):
+    /// set on the phases of a `DISTINCT` aggregate whose arguments hold a map
+    /// and are grouped by; `None` sorts every key's maps.
+    pub unsorted_map_keys_from: Option<usize>,
     /// One output row per key over the whole input (a merged partial
     /// aggregate, design F-C2b): set by the planner on the plan that emits
     /// the merged rows. Only a [`HashAggregate`](crate::aggregate::HashAggregate)
@@ -1247,6 +1259,7 @@ plan_data!(struct ExprEnv {
     legacy_java_charsets,
     legacy_coding_error_action,
     legacy_time_parser,
+    exception_time_parser,
     no_second_offsets,
     binary_output_style,
     spark_version
@@ -1279,6 +1292,24 @@ impl TableWriteRequest {
             Self::RowLevel(r) => &r.table_name,
         }
     }
+
+    /// The table as the planner pinned it.
+    #[must_use]
+    pub fn base(&self) -> &TableBase {
+        match self {
+            Self::Write(w) => &w.base,
+            Self::RowLevel(r) => &r.base,
+        }
+    }
+
+    /// What the statement read from its own target.
+    #[must_use]
+    pub fn read(&self) -> Option<&ReadContext> {
+        match self {
+            Self::Write(w) => w.read.as_ref(),
+            Self::RowLevel(r) => r.read.as_ref(),
+        }
+    }
 }
 
 plan_data!(
@@ -1295,7 +1326,28 @@ plan_data!(
         OverwriteDynamic,
     }
 );
-plan_data!(struct WriteRequest { mode, table_name, input_schema, options, write_id });
+plan_data!(
+    enum TableVersion {
+        Absent,
+        Iceberg { table_uuid, ref_name, snapshot_id },
+        Delta { version },
+    }
+);
+plan_data!(
+    enum Isolation {
+        Serializable,
+        Snapshot,
+    }
+);
+plan_data!(struct TableBase { version, schema_id, spec_id, format_version, metadata_id, isolation });
+plan_data!(
+    enum ReadFiles {
+        Exact(files),
+        Unknown,
+    }
+);
+plan_data!(struct ReadContext { filter, files });
+plan_data!(struct WriteRequest { mode, table_name, input_schema, options, write_id, base, read });
 plan_data!(
     enum RowLevelOperation {
         Delete,
@@ -1303,7 +1355,9 @@ plan_data!(
         Merge,
     }
 );
-plan_data!(struct RowLevelWrite { op, table_name, input_schema, touched, read_filter, options, write_id });
+plan_data!(
+    struct RowLevelWrite { op, table_name, input_schema, touched, read_filter, options, write_id, base, read }
+);
 
 plan_data!(enum PhysNode {
     Scan(scan),
@@ -1383,7 +1437,9 @@ plan_data!(
     }
 );
 plan_data!(struct SubqueryPlan { id, kind, data_type, plan });
-plan_data!(struct AggregatePlan { group_by, aggregates, distinct, output, unique_keys, sorted_key });
+plan_data!(struct AggregatePlan {
+    group_by, aggregates, distinct, output, unique_keys, unsorted_map_keys_from, sorted_key
+});
 plan_data!(struct Residual { layout, conjuncts });
 plan_data!(struct HashJoinPlan {
     probe, build, join_type, probe_keys, build_keys, null_safe, residual, single_match,
@@ -1954,23 +2010,6 @@ impl fmt::Display for PhysicalPlan {
     }
 }
 
-/// An exchange id no exchange of `root` or `shared` uses.
-fn next_exchange_id(root: &PhysNode, shared: &[SharedPlan]) -> ExchangeId {
-    let mut next = 0_u64;
-    let mut stack: Vec<&PhysNode> = std::iter::once(root)
-        .chain(shared.iter().map(|s| &s.plan))
-        .collect();
-    while let Some(n) = stack.pop() {
-        match n {
-            PhysNode::Exchange(e) => next = next.max(e.id.0.saturating_add(1)),
-            PhysNode::ExchangeSource { id, .. } => next = next.max(id.0.saturating_add(1)),
-            _ => {}
-        }
-        stack.extend(n.children());
-    }
-    ExchangeId(next)
-}
-
 /// The node [`PhysicalPlan::explain_all`] prints above a plan with shared
 /// plans.
 pub(crate) const WITH_SHARED: &str = "WithShared";
@@ -1979,21 +2018,4 @@ pub(crate) const SHARED_PLAN: &str = "SharedPlan";
 
 fn shared_explain(id: SharedId, body: ExplainNode) -> ExplainNode {
     ExplainNode::new(SHARED_PLAN, format!("#{}", id.0), vec![body])
-}
-
-/// Every [`PhysNode::SharedRead`] under `node` reads a plan in `known`.
-fn check_shared_reads(node: &PhysNode, known: &std::collections::HashSet<SharedId>) -> Result<()> {
-    let mut stack = vec![node];
-    while let Some(n) = stack.pop() {
-        if let PhysNode::SharedRead { id, .. } = n
-            && !known.contains(id)
-        {
-            return Err(crate::error::internal(format!(
-                "a read of shared plan {}, which is not listed before it",
-                id.0
-            )));
-        }
-        stack.extend(n.children());
-    }
-    Ok(())
 }

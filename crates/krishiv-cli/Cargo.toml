@@ -49,6 +49,8 @@ mimalloc = { workspace = true, optional = true }
 
 [dev-dependencies]
 arrow-array.workspace = true
+# Signs the OIDC token of `tests/server.rs`.
+aws-lc-rs.workspace = true
 arrow-flight = { workspace = true, features = ["flight-sql"] }
 arrow-schema.workspace = true
 futures = { workspace = true, features = ["std"] }
@@ -65,18 +67,14 @@ workspace = true
 # The binary links mimalloc by default (P2-T012); libraries never do.
 default = ["mimalloc", "collations-icu"]
 # Strictly additive (ADR 0027); each forwards to the facade crate.
-kafka = ["krishiv/kafka"]
 iceberg = ["krishiv/iceberg"]
 delta = ["krishiv/delta"]
-cdc = ["krishiv/cdc"]
 # The Connect server hosts the Python UDF worker pool; the binary runs its sandbox trampoline (P3-T014).
 connect = ["krishiv/connect", "dep:krishiv-udf-pool"]
 # Arrow Flight SQL on the Spark Connect port of `krishiv server` (P3-T101); implies `server`.
 flight-sql = ["krishiv/flight-sql", "server", "dep:krishiv-flight-sql"]
 mcp = ["krishiv/mcp", "dep:krishiv-mcp", "dep:tokio"]
-python = ["krishiv/python"]
 collations-icu = ["krishiv/collations-icu"]
-wasm-udf = ["krishiv/wasm-udf"]
 # `krishiv server`: Spark Connect (gRPC) and the admin server (healthz, readyz, metrics).
 server = [
     "dep:krishiv-server",
@@ -87,6 +85,8 @@ server = [
     "krishiv-server/access-external",
     "dep:krishiv-session",
     "krishiv-session/tls",
+    # OIDC access tokens and signed act-as assertions (`krishiv.auth.oidc.*`, `krishiv.auth.impersonation.assertion.*`).
+    "krishiv-session/oidc",
     "dep:krishiv-connect-server",
     # The Connect server hosts the Python UDF worker pool; the binary runs its sandbox trampoline.
     "dep:krishiv-udf-pool",
@@ -105,13 +105,18 @@ server = [
 # The web UI on the admin server.
 ui = ["krishiv/ui", "server"]
 # `krishiv server` builds declared `iceberg-rest` catalogs (krishiv.catalog.<name>.type = iceberg-rest);
-# without it such a declaration fails startup naming the type.
-catalog-iceberg-rest = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/session"]
+# without it such a declaration fails startup naming the type. It brings `catalog-sql`, so every artifact built
+# with it has both.
+catalog-iceberg-rest = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/session", "catalog-sql"]
+# `krishiv server` builds declared `sql` catalogs: Iceberg's JDBC catalog on a SQLite file, shared with PyIceberg's
+# `SqlCatalog` (IF-2a). A C build (bundled SQLite).
+catalog-sql = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/session", "krishiv-catalogs/sqlite"]
+# `krishiv server` builds declared `unity` catalogs (Delta and unpartitioned Parquet scans).
+catalog-unity = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 # `krishiv server` keeps persisted Python UDFs in a SQLite catalog file (`krishiv.connect.pythonFunctions.catalog`, P3-T072c);
 # a C build (bundled SQLite). Without it the setting fails startup naming the feature.
 python-function-catalog = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/sqlite", "krishiv-connect-server/function-catalog"]
-celeborn = ["krishiv/celeborn"]
-mimalloc = ["krishiv/mimalloc", "dep:mimalloc", "dep:krishiv-alloc"]
+mimalloc = ["dep:mimalloc", "dep:krishiv-alloc"]
 # Live async-task diagnostics over `tokio-console` (P2-T129): off by default;
 # needs `RUSTFLAGS="--cfg tokio_unstable"` for the task names.
 tokio-console = ["krishiv/tokio-console"]

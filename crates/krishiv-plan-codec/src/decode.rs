@@ -42,6 +42,7 @@ use crate::decode_sketch::ThetaKind;
 use crate::error::{CodecError, Result, corrupt};
 use crate::features::{Feature, ReaderFeatures, legacy_level, plan_features};
 use crate::proto as pb;
+use crate::write_base::{decode_base, decode_read};
 use crate::{EPOCH, FORMAT_VERSION, Limits};
 use krishiv_exec::aggregate::KllType;
 
@@ -340,6 +341,7 @@ fn plan(m: &pb::PhysicalPlan, limits: &Limits) -> Result<PhysicalPlan> {
         legacy_java_charsets: env.legacy_java_charsets.unwrap_or(false),
         legacy_coding_error_action: env.legacy_coding_error_action.unwrap_or(false),
         legacy_time_parser: env.legacy_time_parser.unwrap_or(false),
+        exception_time_parser: env.exception_time_parser.unwrap_or(false),
         // Absent: a plan written before the field, whose calls dropped an offset's seconds (or a
         // plan without the calls, where the flag changes nothing and false round-trips).
         no_second_offsets: !env.second_offsets.unwrap_or_else(|| {
@@ -793,6 +795,8 @@ impl Decoder {
                     WriteRequest::new(mode, w.table_name.clone(), schema_from(&w.input_schema)?);
                 request.options = options(&w.options);
                 request.write_id.clone_from(&w.write_id);
+                request.base = decode_base(w.base.as_ref())?;
+                request.read = decode_read(w.read.as_ref(), |i| self.expr_ref(i))?;
                 TableWriteRequest::Write(request)
             }
             Request::RowLevel(r) => {
@@ -810,6 +814,8 @@ impl Decoder {
                 );
                 request.options = options(&r.options);
                 request.write_id.clone_from(&r.write_id);
+                request.base = decode_base(r.base.as_ref())?;
+                request.read = decode_read(r.read.as_ref(), |i| self.expr_ref(i))?;
                 TableWriteRequest::RowLevel(request)
             }
         };
@@ -1221,6 +1227,7 @@ fn aggregate(a: &pb::AggregateNode) -> Result<AggregatePlan> {
         ));
     }
     Ok(AggregatePlan {
+        unsorted_map_keys_from: crate::decode_aggregate::map_order_boundary(a)?,
         group_by,
         aggregates: a
             .aggregates

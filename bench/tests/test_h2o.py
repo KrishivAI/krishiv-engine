@@ -569,8 +569,25 @@ def test_render_lists_failures_and_ratios():
     assert "| q02 | 200.0 | FAIL | - |" in md
     assert "- `q02` **krishiv**: checksum [1] != reference [2]" in md
     assert "Geomean krishiv: **0.50x** over 1 questions" in md
+    assert "CPU time" not in md  # nothing was measured
     with pytest.raises(SystemExit, match="no results"):
         h2o.render({})
+
+
+def test_render_gives_cpu_time_per_question():
+    def res(name, cpu):
+        return {
+            "suite": "h2o-groupby",
+            "iterations": 3,
+            "warmup": 1,
+            "dataset": {"name": "G1_1e7_1e2_0_0", "content_sha256": "ab" * 32, "generator": "g"},
+            "engine": {"name": name, "version": "1"},
+            "queries": {"q01": {"p50_s": 1.0, "cpu_seconds_median": cpu}},
+            "_file": f"{name}.json",
+        }
+
+    md = h2o.render({"duckdb": res("duckdb", 4.0), "krishiv": res("krishiv", 3.0)}, "duckdb")
+    assert "| q01 | 4000 | 3000 | 0.75x |" in md
 
 
 def test_render_lists_a_missing_question_as_skipped_not_all_agree():

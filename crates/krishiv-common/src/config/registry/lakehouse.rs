@@ -147,7 +147,10 @@ pub static CATALOG_DELEGATION_MAX_EXCHANGES_PER_MINUTE: ConfigEntry = ConfigEntr
           one principal and one set of exchange claims (scope, audience, groups). An exchanged \
           token is reused until it expires, so a client that sends a fresh token with the same \
           claims on every call costs one exchange per exchanged-token lifetime. Past the limit a \
-          catalog call fails with `KRISHIV_CATALOG_LIMIT_EXCEEDED` until the minute is over.",
+          catalog call fails with `KRISHIV_CATALOG_LIMIT_EXCEEDED` until the minute is over. A \
+          declared `unity` catalog keeps two token sources (its own client and the one for its \
+          Iceberg tables), each with this limit, so a query on a Unity Iceberg table can cost two \
+          exchanges and the catalog's ceiling is twice the value.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.2.0",
@@ -163,7 +166,8 @@ pub static CATALOG_DELEGATION_MAX_DISTINCT_EXCHANGES_PER_MINUTE: ConfigEntry = C
           `auth = delegated` exchanges tokens for in one minute for one principal: the ceiling a \
           client meets that varies its claims to get past \
           `krishiv.catalog.delegation.maxExchangesPerMinute`. Past it a catalog call fails with \
-          `KRISHIV_CATALOG_LIMIT_EXCEEDED` until the minute is over.",
+          `KRISHIV_CATALOG_LIMIT_EXCEEDED` until the minute is over. As for that key, a declared \
+          `unity` catalog applies the ceiling to each of its two token sources.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.2.0",

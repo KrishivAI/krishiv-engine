@@ -213,6 +213,10 @@ fn an_undeclared_private_address_is_refused_before_sending() {
     .unwrap();
     let catalog: Arc<dyn CallerCatalog> = Arc::new(super::RestCatalog::new(
         &d,
+        matches!(
+            d.auth,
+            krishiv_session::catalog_decl::CatalogAuth::Delegated { .. }
+        ),
         Arc::new(client),
         super::table::METADATA_TTL,
         false,
@@ -339,7 +343,7 @@ fn delegated_catalog(server: &Server) -> Arc<dyn CallerCatalog> {
     IcebergRestFactory.build(&d, &deps).unwrap()
 }
 
-fn oidc_caller(name: &str, token: &str) -> CatalogCaller {
+pub(super) fn oidc_caller(name: &str, token: &str) -> CatalogCaller {
     use krishiv_common::principal::{Principal, PrincipalKind};
     use krishiv_session::auth::{CredentialKind, ExchangeClaims, InboundCredential, Method};
     use krishiv_session::catalog_registry::IdentityKey;

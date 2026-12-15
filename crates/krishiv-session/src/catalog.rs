@@ -255,10 +255,11 @@ pub(crate) struct SessionCatalog {
     pub(crate) store: Arc<InMemoryCatalogStore>,
     /// Where managed tables live (the runtime's).
     pub(crate) warehouse: Arc<Warehouse>,
-    /// The current catalog (`USE system`; empty is `spark_catalog`) and the namespace bare
-    /// table names resolve in (`USE`; empty is the default), under one lock so a reader never
-    /// sees half of a `USE`.
-    position: RwLock<(String, String)>,
+    /// The current catalog (`USE system`; empty is `spark_catalog`), the session catalog's
+    /// namespace bare table names resolve in (`USE`; empty is the default) and, when the current
+    /// catalog is a declared one, its namespace as parts (`USE ice.db.inner`; empty is none),
+    /// under one lock so a reader never sees half of a `USE`.
+    position: RwLock<(String, String, Vec<String>)>,
     /// The entries `SET PATH` stored; `None` is the default path.
     path: RwLock<Option<Vec<crate::sql_path::Entry>>>,
     /// Held while a bulk load reads a temporary table and puts it again, so two appends to one
@@ -413,12 +414,7 @@ impl QueryCatalog {
     ) -> Self {
         let epoch = session.epoch();
         // One read of the position, so the snapshot never mixes two `USE`s.
-        let (catalog, current_namespace) = session.position_pair();
-        let namespace = if crate::system::is_system(&catalog) {
-            Vec::new()
-        } else {
-            vec![current_namespace]
-        };
+        let (catalog, namespace) = session.position_parts();
         let path = session.sql_path_in(default_path, &catalog, &namespace);
         Self {
             session,
@@ -584,6 +580,16 @@ impl QueryCatalog {
             .iter()
             .find(|(k, _)| k == key)
             .map(|(_, t)| Arc::clone(t))
+    }
+
+    /// Takes the footers of the opened tables ([`FileTable::take_footers`]): this catalog lives as
+    /// long as the frame it analyzed, and must not keep them.
+    pub(crate) fn take_footers(&self) -> Vec<Arc<krishiv_io::MetadataPins>> {
+        let tables = self.opened_tables();
+        tables
+            .iter()
+            .filter_map(|(_, t)| t.take_footers())
+            .collect()
     }
 
     /// The file table of `key`, opened by [`Self::open_files`].

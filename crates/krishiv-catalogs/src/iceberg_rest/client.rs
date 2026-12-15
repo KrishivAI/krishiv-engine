@@ -88,6 +88,10 @@ const NO_SUCH_TABLE: &[&str] = &["NoSuchTableException", "NoSuchNamespaceExcepti
 /// The `absent` kinds that make every 404 of the route itself absence, whatever its error model.
 const ANY_404: &[&str] = &["*"];
 
+/// The header naming the end user a catalog with `option.actAsUser` is called for (the name Krishiv's Connect
+/// listener reads for plain act-as).
+pub const ACT_AS_USER: &str = "x-krishiv-act-as-user";
+
 /// The longest `next-page-token` accepted; a token is an opaque cursor, not a payload.
 const MAX_PAGE_TOKEN_BYTES: usize = 4096;
 
@@ -277,17 +281,55 @@ impl RestClient {
         config: RestConfig,
         policy: Arc<dyn LocationPolicy + Send + Sync>,
     ) -> Result<Self, KrishivError> {
-        let name = name.into();
+        Self::with_default_scope(name.into(), config, policy, super::config::DEFAULT_SCOPE)
+    }
+
+    /// The client of Unity Catalog's Iceberg REST endpoint (design `0.4-unity.md` §0.2): a grant that names no
+    /// scope asks for Unity's. A token exchange takes Unity Catalog's own form only when `own_exchange` (the server's
+    /// own control-plane route, `UnityConfig::own_exchange`); a declared `tokenEndpoint` keeps RFC 8693's form
+    /// (design §2 v3, review 58e797d8d F3).
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    #[cfg(feature = "unity-session")]
+    pub(crate) fn for_unity(
+        name: String,
+        config: RestConfig,
+        policy: Arc<dyn LocationPolicy + Send + Sync>,
+        own_exchange: bool,
+    ) -> Result<Self, KrishivError> {
+        let mut client =
+            Self::with_default_scope(name, config, policy, crate::unity::config::DEFAULT_SCOPE)?;
+        if own_exchange {
+            client
+                .tokens
+                .set_exchange_form(crate::auth::delegated::ExchangeForm::UnityControl);
+        }
+        Ok(client)
+    }
+
+    fn with_default_scope(
+        name: String,
+        config: RestConfig,
+        policy: Arc<dyn LocationPolicy + Send + Sync>,
+        default_scope: &str,
+    ) -> Result<Self, KrishivError> {
         config.validate()?;
         let start = || -> Result<(Transport, Tokens), RestError> {
             let http = Transport::start(
+                "krishiv-iceberg-rest",
                 &config.connector(),
                 config.allow_http,
                 config.limits.request_timeout,
                 config.limits.max_response_bytes,
             )?;
-            let mut tokens =
-                Tokens::new(&name, &config.auth, &config.uri, config.limits.max_depth)?;
+            let mut tokens = Tokens::new(
+                &name,
+                &config.auth,
+                &|| join(&config.uri, &["v1", "oauth", "tokens"]),
+                default_scope,
+                config.limits.max_depth,
+            )?;
             tokens.set_actor_timeout(config.limits.request_timeout);
             Ok((http, tokens))
         };
@@ -366,6 +408,7 @@ impl RestClient {
         loop {
             let mut request = Request::get(url.clone());
             request.headers = headers.to_vec();
+            request.headers.extend(self.act_as(caller)?);
             let bearer = match *table_token {
                 Some(t) => Some(t.clone()),
                 None => tokens.token(caller, &self.http, deadline)?,
@@ -380,7 +423,10 @@ impl RestClient {
                     wipe_bytes(&mut response.body);
                     continue;
                 }
-                401 if !retried && tokens.refreshable() => {
+                401 if !retried
+                    && tokens.refreshable()
+                    && bearer.as_ref().is_none_or(|b| tokens.worth_retry(b)) =>
+                {
                     if let Some(refused) = &bearer {
                         tokens.invalidate(refused);
                     }
@@ -421,6 +467,13 @@ impl RestClient {
                 // Refused by the token source before anything is sent.
                 _ => caller.identity.clone(),
             }
+        } else if self.config.act_as_user {
+            // A catalog acting for the call's user may answer per user, so one user's answer
+            // never serves another.
+            caller
+                .act_as_user
+                .as_ref()
+                .map(|u| format!("act-as:{}:{u}", u.len()))
         } else {
             None
         };
@@ -483,10 +536,11 @@ impl RestClient {
         Ok(slot().insert(key, fetched))
     }
 
-    /// The server's merged configuration (after the first call).
+    /// The server's merged configuration (after the first call), as the catalog itself sees it.
     ///
     /// # Errors
-    /// The `/v1/config` call failed.
+    /// The `/v1/config` call failed. On an `actAsUser` catalog it always fails with no request
+    /// sent: this call names no end user, and such a catalog sends nothing that names none.
     pub fn catalog_config(&self) -> Result<CatalogConfig, KrishivError> {
         Ok(self
             .server(&RestCaller::server(), self.deadline())?
@@ -673,6 +727,7 @@ impl RestClient {
 
     /// [`load_table_as`](Self::load_table_as), sent with the catalog-supplied `table_token` of this table when given
     /// (design P3-T067 §4.1; a 401 or 419 for it falls back to the caller's token and sets `table_token` to `None`).
+    #[cfg(feature = "session")]
     pub(crate) fn load_table_for(
         &self,
         caller: &RestCaller,
@@ -745,6 +800,22 @@ impl RestClient {
     }
 
     /// `X-Iceberg-Access-Delegation` as `loadTable` and a commit send it.
+    /// `x-krishiv-act-as-user` naming `caller`'s end user (percent-encoded, as Krishiv's Connect listener reads
+    /// it) when the catalog acts for its users (`option.actAsUser`); nothing otherwise.
+    ///
+    /// # Errors
+    /// [`RestError::NoActAsUser`] when the catalog acts for its users and `caller` names none: the call would
+    /// otherwise reach the catalog as the server itself.
+    fn act_as(&self, caller: &RestCaller) -> Result<Option<(&'static str, String)>, RestError> {
+        if !self.config.act_as_user {
+            return Ok(None);
+        }
+        match caller.act_as_user.as_deref() {
+            Some(name) if !name.is_empty() => Ok(Some((ACT_AS_USER, path_segment(name)))),
+            _ => Err(RestError::NoActAsUser),
+        }
+    }
+
     fn delegation_headers(&self) -> Vec<(&'static str, String)> {
         if self.config.vended_credentials {
             vec![(
@@ -797,13 +868,17 @@ impl RestClient {
                 self.url(&server, &["namespaces", &ns, "tables", &name])
             })
             .map_err(|e| unsent(e.detail()))?;
-        let headers = self.delegation_headers();
+        let mut headers = self.delegation_headers();
+        headers.extend(
+            self.act_as(caller)
+                .map_err(|e| unsent(format!("no end user: {}", e.detail())))?,
+        );
         let mut retried = false;
         loop {
             let bearer = self
                 .tokens
                 .token(caller, &self.http, deadline)
-                .map_err(|e| unsent(format!("no token: {}", e.detail())))?;
+                .map_err(|e| unsent(format!("no token: {}", RestError::from(e).detail())))?;
             let mut request = Request::get(url.clone());
             request.post = true;
             request.json = Some(body.to_vec());
@@ -812,21 +887,26 @@ impl RestClient {
             let response = match self.http.call_tracked(request, deadline) {
                 Ok(r) => r,
                 Err(f) => {
+                    let detail = RestError::from(f.error).detail();
                     tracing::warn!(
                         target: "krishiv::catalog",
                         catalog = self.name.as_str(),
                         table = what.as_str(),
                         sent = f.sent,
-                        detail = f.error.detail().as_str(),
+                        detail = detail.as_str(),
                         "an Iceberg REST commit request got no answer"
                     );
                     return Err(CommitFailure {
                         sent: f.sent,
-                        reason: f.error.detail(),
+                        reason: detail,
                     });
                 }
             };
-            if response.status == 401 && !retried && self.tokens.refreshable() {
+            if response.status == 401
+                && !retried
+                && self.tokens.refreshable()
+                && bearer.as_ref().is_none_or(|b| self.tokens.worth_retry(b))
+            {
                 if let Some(refused) = &bearer {
                     self.tokens.invalidate(refused);
                 }
