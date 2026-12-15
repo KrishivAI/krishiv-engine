@@ -547,7 +547,10 @@ impl Expander<'_> {
         }
         if let Some(catalog) = binding.declared_catalog() {
             let read = ReadSource::Table {
-                name: vec![catalog.to_owned(), binding.namespace.clone(), bare.clone()],
+                name: std::iter::once(catalog.to_owned())
+                    .chain(binding.declared_namespace.iter().cloned())
+                    .chain(std::iter::once(bare.clone()))
+                    .collect(),
                 options: options.clone(),
                 time_travel: time_travel.clone(),
             };
