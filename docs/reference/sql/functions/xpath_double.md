@@ -33,7 +33,7 @@ xpath_double(xml, xpath)
 ```sql
 -- xpath_double, example 1
 > SELECT xpath_double('<a><b>1</b><b>2</b></a>', 'sum(a/b)');
-Error: KRISHIV_UNSUPPORTED_FEATURE
+3.0
 ```
 
 ## Version history

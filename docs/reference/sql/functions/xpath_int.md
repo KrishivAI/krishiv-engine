@@ -33,7 +33,7 @@ xpath_int(xml, xpath)
 ```sql
 -- xpath_int, example 1
 > SELECT xpath_int('<a><b>1</b><b>2</b></a>', 'sum(a/b)');
-Error: KRISHIV_UNSUPPORTED_FEATURE
+3
 ```
 
 ## Version history

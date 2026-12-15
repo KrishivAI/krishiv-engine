@@ -33,7 +33,7 @@ xpath_long(xml, xpath)
 ```sql
 -- xpath_long, example 1
 > SELECT xpath_long('<a><b>1</b><b>2</b></a>', 'sum(a/b)');
-Error: KRISHIV_UNSUPPORTED_FEATURE
+3
 ```
 
 ## Version history

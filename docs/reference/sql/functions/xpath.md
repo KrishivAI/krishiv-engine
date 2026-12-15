@@ -33,13 +33,13 @@ xpath(xml, xpath)
 ```sql
 -- xpath, example 1
 > SELECT xpath('<a><b>b1</b><b>b2</b><b>b3</b><c>c1</c><c>c2</c></a>','a/b/text()');
-Error: KRISHIV_UNSUPPORTED_FEATURE
+["b1","b2","b3"]
 ```
 
 ```sql
 -- xpath, example 2
 > SELECT xpath('<a><b>b1</b><b>b2</b><b>b3</b><c>c1</c><c>c2</c></a>','a/b');
-Error: KRISHIV_UNSUPPORTED_FEATURE
+[null,null,null]
 ```
 
 ## Version history

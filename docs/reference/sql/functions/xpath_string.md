@@ -33,7 +33,7 @@ xpath_string(xml, xpath)
 ```sql
 -- xpath_string, example 1
 > SELECT xpath_string('<a><b>b</b><c>cc</c></a>','a/c');
-Error: KRISHIV_UNSUPPORTED_FEATURE
+cc
 ```
 
 ## Version history

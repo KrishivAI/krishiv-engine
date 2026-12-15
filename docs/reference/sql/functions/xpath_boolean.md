@@ -33,7 +33,7 @@ xpath_boolean(xml, xpath)
 ```sql
 -- xpath_boolean, example 1
 > SELECT xpath_boolean('<a><b>1</b></a>','a/b');
-Error: KRISHIV_UNSUPPORTED_FEATURE
+true
 ```
 
 ## Version history
