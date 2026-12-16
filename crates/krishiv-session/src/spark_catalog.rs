@@ -1237,7 +1237,9 @@ impl Catalog<'_> {
         }
         let catalog = &self.session.state.catalog;
         let key = global_key(name);
-        if !catalog.exists(&key, self.case_sensitive()) {
+        // Read once: a concurrent `conf().set` must not make the steps use different keys.
+        let case_sensitive = self.case_sensitive();
+        if !catalog.exists(&key, case_sensitive) {
             return Ok(false);
         }
         self.authorize_as(&format!(
@@ -1245,11 +1247,8 @@ impl Catalog<'_> {
             quote(name)
         ))
         .await?;
-        let dropped = catalog.drop_table(&key, self.case_sensitive());
-        self.session
-            .state
-            .cache
-            .forget_view(name, self.case_sensitive());
+        let dropped = catalog.drop_table(&key, case_sensitive);
+        self.session.state.cache.forget_view(name, case_sensitive);
         Ok(dropped)
     }
 

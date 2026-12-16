@@ -211,11 +211,12 @@ fn a_temporary_view_resolves_a_two_part_name_in_its_creation_catalog() {
     let rt = runtime(DeclMode::Server, &LAKE);
     let s = session_as(&rt, None, Role::Admin);
     run(&s, "CREATE TABLE default.n (y INT) USING parquet").unwrap();
+    run(&s, "INSERT INTO default.n VALUES (7)").unwrap();
     run(&s, "CREATE TEMPORARY VIEW here AS SELECT * FROM default.n").unwrap();
     run(&s, "USE lake").unwrap();
     run(&s, "CREATE TEMPORARY VIEW there AS SELECT * FROM db.t").unwrap();
     assert_eq!(schema_of(&s, "SELECT * FROM here").unwrap(), ["y"]);
-    run(&s, "SELECT * FROM here").unwrap();
+    assert_eq!(strings(&s, "SELECT CAST(y AS STRING) FROM here", 0), ["7"]);
     run(&s, "USE spark_catalog").unwrap();
     assert_eq!(schema_of(&s, "SELECT * FROM there").unwrap(), ["x"]);
     assert_eq!(schema_of(&s, "SELECT * FROM here").unwrap(), ["y"]);

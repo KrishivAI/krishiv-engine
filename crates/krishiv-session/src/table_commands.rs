@@ -990,7 +990,9 @@ impl Session {
             env.analysis.conf.case_sensitive,
         );
         // A replaced view must not keep serving the rows of the old one.
-        self.state.cache.invalidate_table(name);
+        self.state
+            .cache
+            .forget_view(name, env.analysis.conf.case_sensitive);
         self.empty_frame().await
     }
 

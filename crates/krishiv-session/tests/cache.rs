@@ -1584,7 +1584,10 @@ fn an_unfilled_cache_over_a_source_without_statistics_explains_as_a_plain_scan()
     // of the file included; the cache must print the same guess, not a measured count.
     let cost = explain(&s, "SELECT * FROM c", krishiv_session::ExplainMode::Cost);
     let plain = explain(&s, "SELECT * FROM f", krishiv_session::ExplainMode::Cost);
-    let count = |text: &str| text.split("rowCount=").nth(1).map(|t| t[..8].to_owned());
+    let count = |text: &str| {
+        let (_, after) = text.split_once("rowCount=").expect(text);
+        after[..8].to_owned()
+    };
     assert_eq!(count(&cost), count(&plain), "{cost}\n{plain}");
     let before = joins(&explain(&s, join, krishiv_session::ExplainMode::Simple));
     run_sql(&s, "SELECT count(*) FROM c");

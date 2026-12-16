@@ -185,11 +185,15 @@ impl Session {
         // Refused before the rows are read: access first, so a refusal tells nothing of the table.
         // The privilege asked is the one of the arm that will run: INSERT for an append to a table
         // that exists, CREATE for a new or replaced one.
+        let case_sensitive = self.query_env().analysis.conf.case_sensitive;
         let present = if target.temporary {
             if is_reserved_view_name(&target.table) {
                 return Err(reserved_temp_view_name(&target.table));
             }
-            self.state.catalog.get(&target.table, false).is_some()
+            self.state
+                .catalog
+                .get(&target.table, case_sensitive)
+                .is_some()
         } else {
             let env = self.query_env();
             let name = self.writer_table_name(&target.quoted(), &env)?;
@@ -231,9 +235,13 @@ impl Session {
         if target.temporary {
             // Read, union and put under one lock: a concurrent append would lose rows.
             let _held = self.state.catalog.temp_loads.lock().await;
-            let present = self.state.catalog.get(&target.table, false).is_some();
+            let present = self
+                .state
+                .catalog
+                .get(&target.table, case_sensitive)
+                .is_some();
             target.admits(present, self)?;
-            self.keep_temporary(&target, columns, table, present)
+            self.keep_temporary(&target, columns, table, present, case_sensitive)
                 .await?;
         } else {
             self.write_loaded(&target, columns, table, present).await?;
@@ -271,6 +279,7 @@ impl Session {
         columns: Vec<TableColumn>,
         table: SpilledTable,
         present: bool,
+        case_sensitive: bool,
     ) -> Result<(), KrishivError> {
         let mut table: Arc<dyn TableProvider> = Arc::new(table);
         let mut columns = columns;
@@ -292,13 +301,12 @@ impl Session {
                 .collect();
             table = Arc::new(self.spill_rows(&both).await?);
         }
-        let case_sensitive = self.query_env().analysis.conf.case_sensitive;
         self.state.catalog.put(
             &target.table,
             TempTable::Provider { columns, table },
             case_sensitive,
         );
-        self.state.cache.forget_table(&target.table);
+        self.state.cache.forget_view(&target.table, case_sensitive);
         Ok(())
     }
 }

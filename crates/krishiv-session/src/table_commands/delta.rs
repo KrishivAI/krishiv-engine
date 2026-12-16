@@ -717,7 +717,9 @@ impl Session {
             },
             env.analysis.conf.case_sensitive,
         );
-        self.state.cache.invalidate_table(name);
+        self.state
+            .cache
+            .forget_view(name, env.analysis.conf.case_sensitive);
         Ok(())
     }
 }

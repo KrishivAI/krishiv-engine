@@ -5,10 +5,13 @@
 //! expectations are a Spark 4.2.0 run.
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int32Type;
-use arrow_schema::DataType;
-use krishiv_session::Session;
+use arrow_array::{Int32Array, RecordBatch};
+use arrow_schema::{DataType, Field, Schema};
+use krishiv_session::{IfTableExists, IfTableMissing, IngestTarget, Session};
 
 async fn run(s: &Session, sql: &str) {
     s.sql(sql)
@@ -308,4 +311,76 @@ async fn drop_table_of_a_temporary_view_keeps_the_cache_of_one_that_differs_in_c
     run(&s, "CACHE TABLE low").await;
     run(&s, "DROP TABLE LOW").await;
     assert!(s.catalog().is_cached("low").await.expect("isCached"));
+}
+
+fn one_int(value: i32) -> (arrow_schema::SchemaRef, arrow_array::RecordBatch) {
+    let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
+    let column = Arc::new(Int32Array::from(vec![value]));
+    let batch = RecordBatch::try_new(Arc::clone(&schema), vec![column]).expect("batch");
+    (schema, batch)
+}
+
+fn register(s: &Session, name: &str, value: i32) {
+    let (schema, batch) = one_int(value);
+    s.register_batches(name, schema, vec![batch])
+        .expect("register");
+}
+
+#[tokio::test]
+async fn one_query_never_reads_one_of_two_views_that_differ_in_case_for_both() {
+    let s = Session::builder().build().expect("session");
+    case_sensitive(&s, true).await;
+    register(&s, "Foo", 1);
+    register(&s, "foo", 2);
+    assert_eq!(ints(&s, "SELECT * FROM Foo").await, [1]);
+    assert_eq!(ints(&s, "SELECT * FROM foo").await, [2]);
+    for sql in [
+        "SELECT * FROM Foo UNION ALL SELECT * FROM foo",
+        "SELECT a.a + b.a * 10 FROM foo a, Foo b",
+    ] {
+        assert_eq!(fails(&s, sql).await, "KRISHIV_CATALOG_FAILURE", "{sql}");
+    }
+    assert_eq!(
+        ints(&s, "SELECT * FROM foo UNION ALL SELECT * FROM foo").await,
+        [2, 2]
+    );
+}
+
+#[tokio::test]
+async fn a_second_bulk_load_appends_to_a_temporary_table_with_capitals() {
+    let s = Session::builder().build().expect("session");
+    case_sensitive(&s, true).await;
+    for value in [1, 2] {
+        let (schema, batch) = one_int(value);
+        let target = IngestTarget {
+            catalog: None,
+            schema: None,
+            table: "UP".to_owned(),
+            temporary: true,
+            if_missing: IfTableMissing::Create,
+            if_exists: IfTableExists::Append,
+        };
+        s.ingest(target, schema, futures::stream::iter(vec![Ok(batch)]))
+            .await
+            .expect("ingest");
+    }
+    assert_eq!(ints(&s, "SELECT a FROM UP ORDER BY a").await, [1, 2]);
+}
+
+#[tokio::test]
+async fn replacing_a_file_view_keeps_the_cache_of_one_that_differs_in_case() {
+    let s = Session::builder().build().expect("session");
+    case_sensitive(&s, true).await;
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("f.csv");
+    std::fs::write(&path, "3\n").expect("write");
+    run(&s, "CREATE TEMPORARY VIEW low AS SELECT 2 a").await;
+    run(&s, "CACHE TABLE low").await;
+    let view = format!(
+        "CREATE OR REPLACE TEMPORARY VIEW LOW (a INT) USING csv OPTIONS (path '{}')",
+        path.display()
+    );
+    run(&s, &view).await;
+    assert!(s.catalog().is_cached("low").await.expect("isCached"));
+    assert_eq!(ints(&s, "SELECT * FROM LOW").await, [3]);
 }
