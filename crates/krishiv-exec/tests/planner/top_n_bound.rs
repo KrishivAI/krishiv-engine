@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use krishiv_exec::ExecutorConfig;
 use krishiv_memory::{MemoryConfig, TreePool};
 
 use super::Runnable;
@@ -17,22 +18,14 @@ use super::runtime_filters::{table, write};
 use super::tpch::{parquet_files, rows};
 
 /// The rows in output order and the rows the plan's `TopN` operators
-/// received.
-fn run(plan: &Runnable) -> (Vec<String>, u64) {
+/// received, run on `threads` compute threads (`None`: the machine's).
+fn run(plan: &Runnable, threads: Option<usize>) -> (Vec<String>, u64) {
     let root = TreePool::new(&MemoryConfig {
         limit: Some(1 << 30),
         ..MemoryConfig::default()
     });
-    // Four compute threads, whatever the machine: the rows are shared among the drivers, and on
-    // a big host each reads too few batches for the bound of its first ones to meet its later
-    // ones, so the `TopN` is offered more rows than the test's half.
-    let executor = krishiv_exec::ExecutorConfig {
-        compute_threads: 4,
-        io_threads: 1,
-        blocking_threads: 2,
-        io_blocking_threads: 2,
-        release_when_idle: true,
-    };
+    let mut executor = ExecutorConfig::default();
+    executor.compute_threads = threads.unwrap_or(executor.compute_threads);
     let (out, query) = super::run_on(plan, &root, &executor);
     let out = out.unwrap_or_else(|e| panic!("{e}\n{plan}"));
     let ranked = query
@@ -157,10 +150,11 @@ fn top_n_results_do_not_depend_on_the_bound_on_the_aggregate() {
     off.set("krishiv.exec.agg.topNBound", "false").unwrap();
     let off = Arc::new(off);
     for (q, applies) in cases {
-        let (want, off_in) = run(&t
+        let unbounded = t
             .plan_sql(q)
             .unwrap()
-            .with_worker(|w| w.with_config(Arc::clone(&off))));
+            .with_worker(|w| w.with_config(Arc::clone(&off)));
+        let (want, off_in) = run(&unbounded, None);
         let plan = t.plan_sql(q).unwrap();
         if q.starts_with("SELECT 1 AS one") {
             // The literal is computed between the top-N and the aggregate.
@@ -172,10 +166,14 @@ fn top_n_results_do_not_depend_on_the_bound_on_the_aggregate() {
                 "{text}"
             );
         }
-        let (got, on_in) = run(&plan);
+        let (got, on_in) = run(&plan, None);
         assert_eq!(got, want, "{q}\n{plan}");
         assert_eq!(want.is_empty(), q.ends_with("LIMIT 0"), "{q}");
         if applies {
+            // Counted on one thread: with more, how many groups the other drivers emit before
+            // the first bound is published depends on how the machine schedules them.
+            let (got, on_in) = run(&plan, Some(1));
+            assert_eq!(got, want, "one thread: {q}\n{plan}");
             assert!(on_in < off_in / 2, "{q}: {on_in} of {off_in}\n{plan}");
         } else {
             assert_eq!(on_in, off_in, "{q}\n{plan}");

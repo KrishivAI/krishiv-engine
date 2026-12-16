@@ -458,9 +458,10 @@ res = spark.range(300).repartition(1).groupBy("id").applyInPandas(slow, "id long
 start = time.monotonic()
 try:
     res.collect()
-    raise AssertionError("the query ran past its time limit")
 except Exception as e:
     assert "KRISHIV_QUERY_TIMEOUT" in str(e), str(e)
+else:
+    raise AssertionError("the query ran past its time limit")
 assert time.monotonic() - start < 30, "the query did not stop at its time limit"
 spark.conf.set("krishiv.query.maxExecutionTime", "0")
 ok = spark.range(5).mapInPandas(lambda it: it, "id long").collect()
