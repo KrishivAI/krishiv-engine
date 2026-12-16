@@ -227,9 +227,6 @@ impl Session {
         if let Some(grants) = &session.state.grants {
             grants.bind_catalog(&session.state.catalog.store);
         }
-        if let Some(managed) = &session.state.managed {
-            managed.bind(&session.state.catalog.store);
-        }
         session
             .state
             .runtime
@@ -400,7 +397,7 @@ impl Session {
             return self.new_read_only_session_with_profile(profile);
         }
         let runtime = Arc::clone(&state.runtime);
-        let managed = Arc::new(crate::grants::ManagedDirs::default());
+        let managed = Arc::new(crate::grants::ManagedDirs);
         let parts = SessionParts {
             profile,
             principal: Arc::clone(&state.principal),
@@ -431,7 +428,7 @@ impl Session {
         if self.state.mode.reads_only() {
             return self.new_read_only_session_as_with_profile(principal, policy, profile);
         }
-        let managed = Arc::new(crate::grants::ManagedDirs::default());
+        let managed = Arc::new(crate::grants::ManagedDirs);
         let policy = Arc::new(crate::ReadOnlyPolicy::for_no_paths_session(
             policy,
             Arc::clone(&managed),

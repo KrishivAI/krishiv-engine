@@ -193,3 +193,55 @@ fn writes_follow_the_principals_grants() {
     let p = dir.path().to_str().unwrap();
     refused(&ana, &format!("SELECT * FROM parquet.`{p}/x`"));
 }
+
+/// Review P1 (rev-o1 at 21a219ab9): a table's grants never let a no-paths session reach its
+/// directory by path, whatever the privilege: not a read, not a directory write, not a `LOCATION`.
+#[test]
+fn a_granted_tables_directory_is_not_reachable_by_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = EngineRuntime::builder()
+        .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    let grants = Grants::new(Arc::new(MemoryGrantStore::new()));
+    let session = |name: &str, admin: bool| {
+        let policy = Arc::new(GrantsPolicy::new(
+            Arc::clone(&grants),
+            Arc::new(AllowAll),
+            admin,
+        ));
+        Session::builder()
+            .runtime(Arc::clone(&rt))
+            .principal(Principal::new(name, PrincipalKind::User))
+            .access_policy(Arc::clone(&policy) as Arc<dyn AccessPolicy>)
+            .grants(policy)
+            .build()
+            .unwrap()
+    };
+    let root = session("root", true);
+    for sql in [
+        "CREATE TABLE granted (a INT) USING parquet",
+        "INSERT INTO granted VALUES (1), (2)",
+        "GRANT USAGE ON CATALOG spark_catalog TO user:ana",
+        "GRANT USAGE ON SCHEMA default TO user:ana",
+        "GRANT SELECT ON TABLE granted TO user:ana",
+        "GRANT MODIFY ON TABLE granted TO user:ana",
+        "GRANT CREATE ON SCHEMA default TO user:ana",
+    ] {
+        run(&root, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    let ana = session("ana", false);
+    let ana = ana.new_no_paths_session_with_profile(ana.spark_profile());
+    // The table itself still works for ana.
+    assert_eq!(rows(&ana, "SELECT * FROM granted"), 2);
+    let p = dir.path().to_str().unwrap();
+    for sql in [
+        format!("SELECT * FROM parquet.`{p}/granted`"),
+        format!("SELECT * FROM parquet.`{p}/granted/*`"),
+        format!("INSERT OVERWRITE DIRECTORY '{p}/granted' USING parquet SELECT 99 AS a"),
+        format!("CREATE TABLE inside (a INT) USING parquet LOCATION '{p}/granted/inside'"),
+    ] {
+        refused(&ana, &sql);
+    }
+    assert_eq!(rows(&root, "SELECT * FROM granted"), 2, "data untouched");
+}

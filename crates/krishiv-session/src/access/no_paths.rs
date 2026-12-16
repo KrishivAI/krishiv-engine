@@ -71,7 +71,10 @@ impl Session {
         let warehouse = self.warehouse_path();
         let mut dirs = Vec::new();
         for target in required_targets(statement, &env.parser) {
-            if !matches!(target.privilege, Privilege::Create | Privilege::Modify) {
+            if !matches!(
+                target.privilege,
+                Privilege::Create | Privilege::Modify | Privilege::Drop
+            ) {
                 continue;
             }
             // `CREATE TABLE` asks `Create` on the namespace that will hold the table: its table is

@@ -44,7 +44,7 @@ use krishiv_plan::analyzer::{
 
 pub use store::{FileGrantStore, GrantStateHandle, GrantStore, MemoryGrantStore};
 
-use model::ObjectKey;
+pub(crate) use model::ObjectKey;
 
 /// The privileges the counters keep, in label order.
 const COUNTED: [Privilege; 10] = [
