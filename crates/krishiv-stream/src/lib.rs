@@ -16,6 +16,7 @@ pub mod manifest;
 pub mod operator;
 pub mod sink;
 pub mod source;
+pub mod task;
 
 pub use ack::{BarrierAck, EventTimeStats};
 pub use context::StreamTaskContext;
