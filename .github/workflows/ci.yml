@@ -123,7 +123,7 @@ jobs:
         run: |
           python=true
           if { [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "merge_group" ]; } && ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
-            | grep -qE '^(crates/krishiv-python/|python/|bench/queries/|xtask/|pyproject\.toml$|\.github/workflows/(ci|wheels)\.yml$|\.github/scripts/(wheel-test|approval-label)\.sh$|\.github/scripts/third_party_notices\.py$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|budgets\.json$)'; then
+            | grep -qE '^(crates/krishiv-python/|python/|tests/iceberg-interop/|bench/queries/|xtask/|pyproject\.toml$|\.github/workflows/(ci|wheels)\.yml$|\.github/scripts/(wheel-test|approval-label)\.sh$|\.github/scripts/third_party_notices\.py$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|budgets\.json$)'; then
             python=false
           fi
           echo "python=$python" >> "$GITHUB_OUTPUT"
@@ -1519,6 +1519,17 @@ jobs:
           else
             "$RUNNER_TEMP/venv/bin/pytest" "$GITHUB_WORKSPACE/python/tests" -q
           fi
+      # IF-2a: PyIceberg's SqlCatalog and the wheel's declared `sql` catalog on one SQLite file, PyIceberg pinned in
+      # tests/iceberg-interop/uv.lock (tests/iceberg-interop/README.md).
+      - name: Iceberg interop (PyIceberg SqlCatalog, built wheel)
+        if: matrix.coverage
+        env:
+          PY: ${{ matrix.python }}
+        run: |
+          uv sync --frozen --project tests/iceberg-interop --python "$PY"
+          uv pip install --python tests/iceberg-interop/.venv/bin/python dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$GITHUB_WORKSPACE/tests/iceberg-interop/.venv/bin/pytest" "$GITHUB_WORKSPACE/tests/iceberg-interop" -q -rxs -m "not docker"
       # P2-T147: the README's Quickstart, run from a clean venv against the wheel
       # just built (the commands CI runs are the ones the README shows).
       - name: Quickstart from the README (clean venv, built wheel)
