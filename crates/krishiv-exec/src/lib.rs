@@ -91,6 +91,7 @@ mod loops;
 mod map_keys;
 mod metrics;
 mod morsel;
+pub mod mv_table;
 mod numbering;
 mod operator;
 mod operators;
