@@ -3053,6 +3053,7 @@ dependencies = [
  "krishiv-catalogs",
  "krishiv-common",
  "krishiv-connect-server",
+ "krishiv-connector-sdk",
  "krishiv-exec",
  "krishiv-flight-sql",
  "krishiv-mcp",
