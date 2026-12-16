@@ -343,11 +343,18 @@ def test_orc_and_unsupported_readers_and_writers(spark: SparkSession, df, tmp_pa
     with pytest.raises(errors.UnsupportedOperationException, match=refused):
         spark.read.format("orc").load(str(tmp_path))
     with pytest.raises(errors.UnsupportedOperationException, match="KRISHIV_UNSUPPORTED_FEATURE"):
-        df.write.xml(str(tmp_path / "x"))
-    with pytest.raises(errors.UnsupportedOperationException, match="KRISHIV_UNSUPPORTED_FEATURE"):
         df.write.clusterBy("a").parquet(str(tmp_path / "p"))
     with pytest.raises(errors.PySparkTypeError):
         df.write.clusterBy(1)
+
+
+def test_xml_writer_round_trips(spark: SparkSession, df, tmp_path) -> None:
+    out = str(tmp_path / "x")
+    df.write.xml(out, rowTag="row")
+    back = spark.read.option("rowTag", "row").xml(out)
+    assert sorted(back.collect()) == sorted(df.collect())
+    with pytest.raises(errors.AnalysisException, match="rowTag"):
+        df.write.xml(str(tmp_path / "y"))
 
 
 # session (PY-035) ------------------------------------------------------------------------------------

@@ -422,10 +422,6 @@ class DataFrameWriter:
         """Not supported: the engine writes no ORC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
         raise unsupported_feature("writing the orc format")
 
-    def xml(self, path: str, **options: object) -> None:
-        """Not supported: the engine writes no XML (``KRISHIV_UNSUPPORTED_FEATURE``)."""
-        raise unsupported_feature("writing the xml format")
-
     def jdbc(self, *args: object, **kwargs: object) -> None:
         """Not supported: there is no JDBC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
         raise unsupported_feature("writing to JDBC")
@@ -456,6 +452,16 @@ class DataFrameWriter:
         **options: object,
     ) -> None:
         self.save(path, format="json", mode=mode, partitionBy=partitionBy, **options)
+
+    def xml(
+        self,
+        path: str,
+        mode: str | None = None,
+        partitionBy: str | list[str] | tuple[str, ...] | None = None,
+        **options: object,
+    ) -> None:
+        """Writes the rows as XML files; ``rowTag`` is required, as in Spark."""
+        self.save(path, format="xml", mode=mode, partitionBy=partitionBy, **options)
 
     def text(
         self,
