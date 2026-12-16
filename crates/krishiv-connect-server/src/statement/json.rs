@@ -552,6 +552,23 @@ mod tests {
         );
     }
 
+    /// `geometry` / `geography` arrive as a struct of `srid` and `wkb` (Spark's result shape):
+    /// `{"srid": n, "wkb": "<base64>"}`.
+    #[test]
+    fn geometry_is_its_srid_and_base64_wkb() {
+        let g = StructArray::from(vec![
+            (
+                Arc::new(Field::new("srid", arrow_schema::DataType::Int32, true)),
+                Arc::new(Int32Array::from(vec![4326])) as ArrayRef,
+            ),
+            (
+                Arc::new(Field::new("wkb", arrow_schema::DataType::Binary, true)),
+                Arc::new(BinaryArray::from_vec(vec![&[1u8, 2, 3][..]])) as ArrayRef,
+            ),
+        ]);
+        assert_eq!(one(Arc::new(g)), [json!({"srid": 4326, "wkb": "AQID"})]);
+    }
+
     #[test]
     fn a_struct_with_repeated_names_keeps_every_value() {
         let s = StructArray::from(vec![

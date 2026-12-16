@@ -356,6 +356,33 @@ async fn a_variant_in_json_rows_is_its_string_cast() {
     );
 }
 
+/// A variant nested in an array or a map is its JSON text, as Spark's string cast of the
+/// container writes it, and a timestamp inside a variant is written in UTC
+/// (#1299 nits).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nested_variant_is_json_text_and_a_variant_timestamp_is_utc() {
+    let api = api();
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT array(parse_json('{\"a\":1}'), parse_json('\"s\"')) AS a, \
+                             map('k', parse_json('[1,2]')) AS m, \
+                             to_variant_object(named_struct('t', timestamp'2024-01-02 03:04:05+00:00')) AS ts",
+               "format": "json"}),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "succeeded", "{s}");
+    let row = &s["result"]["rows"][0];
+    assert_eq!(row[0], json!(["{\"a\":1}", "\"s\""]), "{s}");
+    assert_eq!(row[1], json!([["k", "[1,2]"]]), "{s}");
+    assert_eq!(
+        row[2],
+        json!("{\"t\":\"2024-01-02 03:04:05+00:00\"}"),
+        "{s}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_empty_result_is_one_chunk_with_the_schema() {
     let api = api();
@@ -619,6 +646,7 @@ async fn a_cancel_while_the_query_runs_answers_cancelled_at_once() {
     .json();
     let id = s["statement_id"].as_str().expect("id").to_owned();
     // Let the query start: running, and some time inside the count.
+    let mut saw_running = false;
     for _ in 0..100 {
         let s = call(
             &api,
@@ -631,10 +659,12 @@ async fn a_cancel_while_the_query_runs_answers_cancelled_at_once() {
         .await
         .json();
         if s["state"] == "running" {
+            saw_running = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    assert!(saw_running, "the statement never reached running");
     tokio::time::sleep(Duration::from_millis(300)).await;
     let c = call(
         &api,
