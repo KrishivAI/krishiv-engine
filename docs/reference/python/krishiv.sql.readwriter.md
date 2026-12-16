@@ -283,10 +283,10 @@ Writes the rows as text files: one string column, as in Spark.
 ### `xml`
 
 ```python
-def xml(self, path: str, **options: object) -> None
+def xml(self, path: str, mode: str | None=None, partitionBy: str | list[str] | tuple[str, ...] | None=None, **options: object) -> None
 ```
 
-Not supported: the engine writes no XML (`KRISHIV_UNSUPPORTED_FEATURE`).
+Writes the rows as XML files; `rowTag` is required, as in Spark.
 
 ## `DataFrameWriterV2`
 
