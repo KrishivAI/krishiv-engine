@@ -19,7 +19,11 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 - `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
   `Delivery` (S0 §6.2).
-- `task/` (S3): `config.rs` `channel_config` (the channel budget from the run's confs, `krishiv.stream.*`).
+- `task/` (S3): `run.rs` `StreamTask` (the long-running loop: `FrameInput` -> `FrameStep` -> `FrameOutput`; it sends
+  before it reads again, so backpressure reaches the sources through the awaits; every wait races the query's
+  cancellation; `TaskMeter` times reads as idle, the step as busy and sends as backpressured on the executor's
+  `Clock`, ST-8(a); `PassThrough` until S2's barrier step), `config.rs` `channel_config` (the channel budget from
+  the run's confs, `krishiv.stream.*`), `tests.rs`.
 - `checkpoint_file.rs`: the file form of every checkpoint file (header line: kind, format version, length, CRC32C).
 - `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2); its JSON form lives only in the private `wire` module.
 
