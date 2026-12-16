@@ -4,6 +4,18 @@
 use super::*;
 
 impl Session {
+    /// As [`Self::run`] for a query the engine runs for itself: its rows go to the engine, not to
+    /// a caller, so the result caps of its resource group do not apply (`QueryEnv::internal`).
+    pub(crate) async fn run_internal(
+        &self,
+        physical: &krishiv_exec::planner::PhysicalPlan,
+        env: &super::QueryEnv,
+    ) -> Result<super::RecordBatchStream, krishiv_common::error::KrishivError> {
+        let mut env = env.clone();
+        env.internal = true;
+        self.run(physical, &env).await
+    }
+
     /// Charges every byte `query` reads from now on to `krishiv.query.maxScanBytes`, or to
     /// `fixed` (a resource group's limit) when that is smaller
     /// ([`crate::cancel::watch_scan_bytes`]), with this session's history row `row_id`.

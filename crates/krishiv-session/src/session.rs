@@ -1668,18 +1668,6 @@ impl Session {
         Ok(self.run_with_query(physical, env).await?.0)
     }
 
-    /// As [`Self::run`] for a query the engine runs for itself: its rows go to the engine, not to
-    /// a caller, so the result caps of its resource group do not apply (`QueryEnv::internal`).
-    pub(crate) async fn run_internal(
-        &self,
-        physical: &PhysicalPlan,
-        env: &QueryEnv,
-    ) -> Result<RecordBatchStream, KrishivError> {
-        let mut env = env.clone();
-        env.internal = true;
-        self.run(physical, &env).await
-    }
-
     /// As [`Self::run`], also returning the query's context: its metrics
     /// are complete once the stream has ended.
     pub(crate) async fn run_with_query(
