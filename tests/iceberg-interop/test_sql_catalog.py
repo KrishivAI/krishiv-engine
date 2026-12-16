@@ -155,8 +155,7 @@ def test_b_pyiceberg_reads_a_partitioned_table_krishiv_wrote(
     s = session_on
     s.sql("CREATE NAMESPACE lake.kdb")
     s.sql(
-        "CREATE TABLE lake.kdb.events (id BIGINT, name STRING, category STRING) USING iceberg "
-        "PARTITIONED BY (category)"
+        "CREATE TABLE lake.kdb.events (id BIGINT, name STRING, category STRING) USING iceberg PARTITIONED BY (category)"
     )
     s.sql("INSERT INTO lake.kdb.events VALUES (1, 'a', 'x'), (2, 'b', 'y')")
     s.createDataFrame([(3, "c", "x"), (4, "d's", "z")], "id BIGINT, name STRING, category STRING").writeTo(

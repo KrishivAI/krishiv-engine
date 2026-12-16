@@ -210,7 +210,7 @@ def test_remote_signing_is_refused(lakekeeper):
         "lks", uri=uri, warehouse="swh",
         **{"s3.endpoint": endpoint, "s3.access-key-id": KEY, "s3.secret-access-key": KEY, "s3.path-style-access": "true"},
     )  # fmt: skip
-    # An empty table: signing needs `s3fs`, and the refusal comes from the loadTable answer, not a file.
+    # An empty table: the refusal comes from the loadTable answer, not a file (signing a write needs s3fs).
     _table(signing, "s", "t")
     with pytest.raises(Exception, match=r"(?i)remote signing|UNSUPPORTED_FEATURE"):
         _session(lakekeeper, "swh").sql("SELECT * FROM lake.s.t").collect()
