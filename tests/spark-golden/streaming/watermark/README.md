@@ -73,6 +73,12 @@ docker run --rm -u root -v "$PWD:/w" -w /w --entrypoint bash apache/spark:4.2.0@
     dropped even in batch 0, and an operator whose own value is negative still filters with 0 (runs
     `pre-1970-event-time`, `all-pre-1970`: the global watermark stays `1970-01-01T00:00:00.000Z`).
 
+12. **A restart keeps only the global value.** Each step of a run is a restart (one `availableNow` run). Spark
+    builds a new `WatermarkTracker` with every operator's value unset and sets only the checkpointed global value
+    (`runtime/MicroBatchExecution.scala:766-767`). So under `min` the watermark stays put after a restart until every
+    input has seen rows again: run `union-policy-min` keeps `1970-01-01T00:00:00.000Z` after step 1 although stream 0
+    had data at step 0, then moves to 35 s when both inputs have data at step 2.
+
 ## Regenerating
 
 The output must not change between runs (each step's files are read by one `availableNow` run, so batch
