@@ -629,6 +629,62 @@ async fn functions_are_listed_got_and_checked() {
 }
 
 #[tokio::test]
+async fn an_explicit_database_is_not_builtin_or_session() {
+    // Spark 4.2.0: an explicit database is a database of `spark_catalog`, so `builtin` and `session`
+    // name no function or view namespace; `global_temp` stays reachable for `tableExists` only.
+    let r = start().await;
+    ddl(&r, "CREATE TEMPORARY VIEW v AS SELECT 1 AS a").await;
+    ddl(&r, "CREATE GLOBAL TEMPORARY VIEW gv AS SELECT 1 AS a").await;
+    let function_exists = |db: &str, f: &str| {
+        cat(CatType::FunctionExists(pb::FunctionExists {
+            function_name: f.to_owned(),
+            db_name: Some(db.to_owned()),
+        }))
+    };
+    for db in ["builtin", "session"] {
+        assert_eq!(
+            bools(&ok(&r, function_exists(db, "abs")).await, "value"),
+            [false],
+            "functionExists({db}, abs)"
+        );
+    }
+    assert_eq!(
+        bools(&ok(&r, table_exists(Some("session"), "v")).await, "value"),
+        [false]
+    );
+    assert_eq!(
+        bools(
+            &ok(&r, table_exists(Some("global_temp"), "gv")).await,
+            "value"
+        ),
+        [true]
+    );
+    assert_eq!(
+        bools(&ok(&r, table_exists(None, "v")).await, "value"),
+        [true]
+    );
+    let columns = |db: &str, t: &str| {
+        cat(CatType::ListColumns(pb::ListColumns {
+            table_name: t.to_owned(),
+            db_name: Some(db.to_owned()),
+        }))
+    };
+    let got = ok(
+        &r,
+        cat(CatType::GetTable(pb::GetTable {
+            table_name: "gv".to_owned(),
+            db_name: Some("global_temp".to_owned()),
+        })),
+    )
+    .await;
+    assert_eq!(names(&got, "name"), ["gv"]);
+    for (db, t) in [("session", "v"), ("global_temp", "gv")] {
+        let e = run(&r, columns(db, t)).await.expect_err("listColumns");
+        assert_eq!(error_class(&e), "TABLE_OR_VIEW_NOT_FOUND", "{db}.{t}");
+    }
+}
+
+#[tokio::test]
 async fn catalogs_list_by_pattern_and_switch() {
     let r = start().await;
     let b = ok(
@@ -862,4 +918,38 @@ async fn a_schema_that_is_not_a_struct_is_an_assertion_failure() {
         .await
         .expect_err("not a struct");
     assert_eq!(error_class(&e), "CONNECT_INVALID_PLAN.ASSERTION_FAILURE");
+}
+
+#[tokio::test]
+async fn function_and_table_exists_read_an_explicit_database_as_spark_catalogs() {
+    let r = start().await;
+    ddl(&r, "CREATE TEMPORARY VIEW v AS SELECT 1 AS one").await;
+    ddl(&r, "CREATE GLOBAL TEMPORARY VIEW gv AS SELECT 1 AS one").await;
+    let function = |db: Option<&str>| {
+        cat(CatType::FunctionExists(pb::FunctionExists {
+            function_name: "abs".to_owned(),
+            db_name: db.map(str::to_owned),
+        }))
+    };
+    let mut got = Vec::new();
+    for (what, rel) in [
+        ("functionExists(abs)", function(None)),
+        ("functionExists(abs, builtin)", function(Some("builtin"))),
+        ("tableExists(v)", table_exists(None, "v")),
+        (
+            "tableExists(v, session)",
+            table_exists(Some("session"), "v"),
+        ),
+        (
+            "tableExists(gv, global_temp)",
+            table_exists(Some("global_temp"), "gv"),
+        ),
+    ] {
+        got.push((what, bools(&ok(&r, rel).await, "value")[0]));
+    }
+    assert_eq!(
+        got.iter().map(|g| g.1).collect::<Vec<_>>(),
+        [true, false, true, false, true],
+        "{got:?}"
+    );
 }

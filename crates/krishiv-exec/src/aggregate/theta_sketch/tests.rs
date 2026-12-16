@@ -293,8 +293,8 @@ fn a_raw_sketch_column_is_projected_by_its_bytes_for_union_and_intersection() {
         let expr = AggregateExpr::new(function.clone(), 0, DataType::Binary, "t".to_owned());
         let mut acc = Accumulator::new(&expr, false).unwrap();
         acc.resize(1);
-        let projected = acc.projected(0, Some(&col), None, false);
-        let overhead_only = acc.projected(0, None, None, false);
+        let projected = acc.projected(0, &|n| (n == 0).then_some(&col), false);
+        let overhead_only = acc.projected(0, &|_| None, false);
         assert!(
             projected > 10 * overhead_only,
             "{function:?}: the sketch bytes are not charged ({projected} vs {overhead_only})"

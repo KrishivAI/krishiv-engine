@@ -236,8 +236,8 @@ fn kll_and_tuple_merges_charge_their_sketch_column() {
             );
         }
         let acc = Accumulator::new(&core.spec.aggregates[0], true).unwrap();
-        let with = acc.projected(1, Some(&sk), None, true);
-        let without = acc.projected(1, None, None, true);
+        let with = acc.projected(1, &|n| (n == 0).then_some(&sk), true);
+        let without = acc.projected(1, &|_| None, true);
         assert!(
             with >= without + bytes.len(),
             "{function:?}: {with} against {without}"
