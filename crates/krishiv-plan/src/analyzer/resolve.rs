@@ -1279,8 +1279,11 @@ impl Resolver<'_> {
             }
             PlanNode::Read(ReadSource::Local(l)) => self.local(p, l),
             // Resolved through the session's connector registry (IE-11d E-3).
-            PlanNode::Read(ReadSource::Connector { .. }) => {
-                Err(unsupported("reading through a connector", o))
+            PlanNode::Read(source @ ReadSource::Connector { .. }) => {
+                match self.b.connectors.iter().position(|c| c.source == *source) {
+                    Some(i) => Ok(self.connector(p, i)),
+                    None => Err(unsupported("reading through a connector", o)),
+                }
             }
             PlanNode::Sql { .. } => {
                 let root = self.b.sql.get(&addr(&**p)).cloned();

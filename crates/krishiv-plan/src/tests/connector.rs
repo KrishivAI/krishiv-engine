@@ -96,3 +96,81 @@ fn with_schema_declares_the_schema_of_a_connector_read() {
         ReadSource::Connector { user_schema: Some(s), .. } if s == schema
     ));
 }
+
+mod analysis {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use krishiv_common::error::{ErrorClass, KrishivError};
+    use krishiv_common::secret::OptionValue;
+    use krishiv_types::{DataType, StructType};
+
+    use super::{options, plan, read};
+    use crate::analyzer::testing::{block_on, context};
+    use crate::analyzer::{
+        AnalyzedPlan, Analyzer as _, BoxFuture, ConnectorResolver, DefaultAnalyzer, MemoryCatalog,
+        ResolutionConf, TableColumn,
+    };
+    use crate::{PlanNode, ReadSource};
+
+    /// Reports `id: bigint` and `name: string`, or refuses.
+    struct Stub(bool);
+
+    impl ConnectorResolver for Stub {
+        fn schema<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a BTreeMap<String, OptionValue>,
+            _: Option<&'a StructType>,
+        ) -> BoxFuture<'a, Result<Vec<TableColumn>, KrishivError>> {
+            let refuse = self.0;
+            Box::pin(async move {
+                if refuse {
+                    return Err(krishiv_common::error::KrishivExperimentalFeatureDisabled {
+                        feature: "the connector SDK".to_owned(),
+                        key: "krishiv.experimental.connectorSdk".to_owned(),
+                    }
+                    .into());
+                }
+                Ok(vec![
+                    TableColumn::new("id", DataType::Long, false),
+                    TableColumn::new("name", DataType::String, true),
+                ])
+            })
+        }
+    }
+
+    fn analyze(resolver: Option<Arc<dyn ConnectorResolver>>) -> Result<AnalyzedPlan, KrishivError> {
+        let mut ctx = context(MemoryCatalog::default(), ResolutionConf::default());
+        ctx.connectors = resolver;
+        let p = plan(read("range", options(&[("rows", "10")])));
+        block_on(DefaultAnalyzer.analyze(&p, &ctx)).map_err(|e| e.error)
+    }
+
+    #[test]
+    fn a_connector_read_resolves_to_the_reported_columns() {
+        let a = analyze(Some(Arc::new(Stub(false)))).unwrap();
+        let names: Vec<_> = a.output.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["id", "name"]);
+        assert!(!a.output[0].nullable && a.output[1].nullable);
+        // Depends on what the connector reports: never served from a cache.
+        assert!(a.reads_files);
+        assert!(matches!(&a.plan.root().node, PlanNode::Scan(s)
+            if matches!(s.source, ReadSource::Connector { .. })));
+    }
+
+    #[test]
+    fn without_a_resolver_a_connector_read_is_unsupported() {
+        let e = analyze(None).unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    }
+
+    #[test]
+    fn the_resolvers_refusal_is_the_analysis_error() {
+        let e = analyze(Some(Arc::new(Stub(true)))).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivExperimentalFeatureDisabled
+        );
+    }
+}
