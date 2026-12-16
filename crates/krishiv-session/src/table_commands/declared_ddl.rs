@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `CREATE|DROP SCHEMA` and `CREATE|DROP TABLE` in a declared catalog (U2 / UC-8 step 3, design
+//! `0.4-unity-uc8-ddl`): the statement's name has a declared catalog as its first part (or the
+//! catalog is current, for a table), and the catalog's write half ([`CatalogWrite`]) makes the
+//! change under the session's principal. A catalog without `option.write` refuses by name.
+//!
+//! Not here, refused by name: `CREATE OR REPLACE`, a CTAS, `CREATE TABLE LIKE`, `ALTER` and
+//! `RENAME` (the catalog refuses them), `TEMPORARY`, and the clauses a catalog table cannot hold.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use krishiv_common::error::KrishivError;
+use krishiv_plan::analyzer::{Catalog, CreateMode, NamespaceInfo, TableColumn, TableIdent};
+use krishiv_sql::ast::{CreateNamespace, CreateTable, DropBehavior, DropNamespace, DropTable};
+
+use super::{options_of, unsupported};
+use crate::catalog::CATALOG;
+use crate::dataframe::DataFrame;
+use crate::session::Session;
+
+/// A declared catalog, its canonical name and the namespace parts a statement names.
+type NamespaceTarget = (Arc<dyn Catalog>, String, Vec<String>);
+
+impl Session {
+    /// The declared catalog (canonical name) and the namespace parts a `CREATE|DROP SCHEMA` names
+    /// with a declared catalog first, or `None` for a session-catalog namespace.
+    fn declared_namespace_target(
+        &self,
+        name: &krishiv_sql::ast::DdlName,
+    ) -> Result<Option<NamespaceTarget>, KrishivError> {
+        let env = self.query_env();
+        let parts = crate::access::ddl_parts(name, &env)?;
+        let [first, rest @ ..] = parts.as_slice() else {
+            return Ok(None);
+        };
+        if rest.is_empty() || first.eq_ignore_ascii_case(CATALOG) {
+            return Ok(None);
+        }
+        let declared = self.declared_catalogs();
+        let (Some(canonical), Some(catalog)) = (declared.canonical(first), declared.catalog(first))
+        else {
+            return Ok(None);
+        };
+        Ok(Some((catalog, canonical, rest.to_vec())))
+    }
+
+    /// `CREATE SCHEMA` in a declared catalog; `None` when the name is not one.
+    pub(crate) async fn declared_create_namespace(
+        &self,
+        n: &CreateNamespace,
+        original: &str,
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        let Some((catalog, canonical, namespace)) = self.declared_namespace_target(&n.name)? else {
+            return Ok(None);
+        };
+        if n.collation.is_some() {
+            return Err(unsupported(
+                "a DEFAULT COLLATION on a declared catalog's schema",
+            ));
+        }
+        let Some(write) = catalog.as_write() else {
+            return Err(refused(&canonical, "CREATE SCHEMA"));
+        };
+        let mut info = NamespaceInfo::default();
+        info.comment.clone_from(&n.comment);
+        info.location.clone_from(&n.location);
+        info.properties = options_of(&n.properties, original);
+        match write.create_namespace(&namespace, info).await {
+            Ok(()) => {}
+            Err(e) if n.if_not_exists && e.error_class().name() == "SCHEMA_ALREADY_EXISTS" => {}
+            Err(e) => return Err(e),
+        }
+        Ok(Some(self.empty_frame().await?))
+    }
+
+    /// `DROP SCHEMA` in a declared catalog; `None` when the name is not one.
+    pub(crate) async fn declared_drop_namespace(
+        &self,
+        n: &DropNamespace,
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        let Some((catalog, canonical, namespace)) = self.declared_namespace_target(&n.name)? else {
+            return Ok(None);
+        };
+        let Some(write) = catalog.as_write() else {
+            return Err(refused(&canonical, "DROP SCHEMA"));
+        };
+        let cascade = matches!(n.behavior, Some(DropBehavior::Cascade));
+        match write.drop_namespace(&namespace, cascade).await {
+            Ok(()) => {}
+            Err(e) if n.if_exists && e.error_class().name() == "SCHEMA_NOT_FOUND" => {}
+            Err(e) => return Err(e),
+        }
+        Ok(Some(self.empty_frame().await?))
+    }
+
+    /// `CREATE TABLE` (columns, `USING`, `LOCATION`, `COMMENT`) in a declared catalog; `None`
+    /// when the name is no declared catalog's.
+    pub(crate) async fn declared_create_table(
+        &self,
+        t: &CreateTable,
+        original: &str,
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        let env = self.query_env();
+        let Some(parts) = self.declared_write_parts(&t.name, &env)? else {
+            return Ok(None);
+        };
+        let Some(id) = ident(&parts) else {
+            return Ok(None);
+        };
+        let Some(catalog) = self.declared_catalogs().catalog(&id.catalog) else {
+            return Ok(None);
+        };
+        let Some(write) = catalog.as_write() else {
+            return Err(refused(&id.catalog, "CREATE TABLE"));
+        };
+        if t.or_replace || t.replace_only {
+            return Err(unsupported("CREATE OR REPLACE TABLE in a declared catalog"));
+        }
+        if t.temporary {
+            return Err(unsupported("CREATE TEMPORARY TABLE"));
+        }
+        if t.as_query.is_some() {
+            return Err(unsupported(
+                "CREATE TABLE ... AS SELECT in a declared catalog",
+            ));
+        }
+        let (partitions, typed) = super::partition_fields(&t.partitioned_by)?;
+        if !typed.is_empty() {
+            return Err(unsupported("partition column types in CREATE TABLE"));
+        }
+        let columns: Vec<TableColumn> = self
+            .columns_of(t, original)?
+            .into_iter()
+            .map(|c| TableColumn {
+                name: c.name,
+                data_type: c.data_type,
+                nullable: c.nullable,
+                char_varchar: c.char_varchar,
+            })
+            .collect();
+        let mut properties: BTreeMap<String, String> = options_of(&t.tblproperties, original);
+        if let Some(using) = &t.using {
+            let provider = using
+                .parts
+                .iter()
+                .map(|p| p.value.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            properties.insert("provider".to_owned(), provider);
+        }
+        let mut info = krishiv_plan::analyzer::TableInfo::new(id, columns);
+        info.comment.clone_from(&t.comment);
+        info.location.clone_from(&t.location);
+        info.properties = properties;
+        info.partition_columns = partitions;
+        let mode = if t.if_not_exists {
+            CreateMode::IgnoreIfExists
+        } else {
+            CreateMode::ErrorIfExists
+        };
+        write.create_table(info, mode).await?;
+        Ok(Some(self.empty_frame().await?))
+    }
+
+    /// `DROP TABLE` in a declared catalog; `None` when the name is no declared catalog's.
+    pub(crate) async fn declared_drop_table(
+        &self,
+        d: &DropTable,
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        let env = self.query_env();
+        let Some(parts) = self.declared_write_parts(&d.name, &env)? else {
+            return Ok(None);
+        };
+        let Some(id) = ident(&parts) else {
+            return Ok(None);
+        };
+        let Some(catalog) = self.declared_catalogs().catalog(&id.catalog) else {
+            return Ok(None);
+        };
+        let Some(write) = catalog.as_write() else {
+            return Err(refused(&id.catalog, "DROP TABLE"));
+        };
+        let dropped = write.drop_table(&id, d.purge).await?;
+        if !dropped && !d.if_exists {
+            return Err(krishiv_common::error::TableOrViewNotFound {
+                relation_name: krishiv_common::names::quote_parts(&parts),
+                search_path: self.search_path(),
+            }
+            .into());
+        }
+        Ok(Some(self.empty_frame().await?))
+    }
+}
+
+/// The table `parts` (catalog first); `None` for a name with no namespace.
+fn ident(parts: &[String]) -> Option<TableIdent> {
+    match parts {
+        [catalog, namespace @ .., name] if !namespace.is_empty() => Some(TableIdent {
+            catalog: catalog.clone(),
+            namespace: namespace.to_vec(),
+            name: name.clone(),
+        }),
+        _ => None,
+    }
+}
+
+/// A catalog without a write half refuses the statement by name.
+fn refused(catalog: &str, operation: &str) -> KrishivError {
+    unsupported(&format!(
+        "{operation} in the catalog `{catalog}` (it has no `option.write`)"
+    ))
+}

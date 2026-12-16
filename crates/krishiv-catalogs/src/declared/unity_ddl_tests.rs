@@ -307,3 +307,38 @@ fn drop_table_deletes_only_external_tables() {
     assert_eq!(writes(&server).len(), 1);
     assert_eq!(c.epoch(), after);
 }
+
+/// SQL DDL through a session reaches the declared catalog's write half: each statement is one request.
+#[test]
+fn sql_ddl_through_a_session_creates_and_drops_on_the_server() {
+    use futures::executor::block_on;
+    use krishiv_session::catalog_registry::CatalogSetup;
+    use krishiv_session::{EngineRuntime, Session};
+
+    let server = uc();
+    let setup = CatalogSetup::new(DeclMode::Embedded)
+        .factory(Arc::new(UnityFactory))
+        .setting("krishiv.catalog.lake.type", "unity")
+        .setting("krishiv.catalog.lake.uri", server.base.as_str())
+        .setting("krishiv.catalog.lake.storage", "allowed-prefixes")
+        .setting("krishiv.catalog.lake.option.write", "true");
+    let runtime = EngineRuntime::builder().catalogs(setup).build().unwrap();
+    let s = Session::builder().runtime(runtime).build().unwrap();
+    let run = |sql: &str| block_on(async { s.sql(sql).await?.collect().await });
+
+    run("CREATE SCHEMA lake.fresh").unwrap();
+    run("CREATE TABLE lake.fresh.t (id BIGINT, name STRING) USING delta LOCATION 's3://b/fresh/t'")
+        .unwrap();
+    run("DROP TABLE lake.db.ext").unwrap();
+    // A managed table is refused by name and nothing is deleted.
+    assert!(run("DROP TABLE lake.db.man").is_err());
+
+    let seen = server.seen();
+    let posts: Vec<_> = seen.iter().filter(|r| r.method == "POST").collect();
+    assert_eq!(posts.len(), 2, "{seen:?}");
+    assert!(posts[0].target.ends_with("/schemas"));
+    assert!(posts[1].target.ends_with("/tables"));
+    let deletes: Vec<_> = seen.iter().filter(|r| r.method == "DELETE").collect();
+    assert_eq!(deletes.len(), 1, "{seen:?}");
+    assert!(deletes[0].target.ends_with("/tables/lake.db.ext"));
+}

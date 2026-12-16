@@ -304,6 +304,9 @@ impl Session {
         n: &CreateNamespace,
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_create_namespace(n, original).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = self.namespace_name(&n.name, &env)?;
         check_new_name(&name)?;
@@ -389,6 +392,9 @@ impl Session {
         &self,
         n: &DropNamespace,
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_drop_namespace(n).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = self.database_name(&n.name, &env)?;
         let written = written_namespace(&n.name, &env)?;
@@ -1953,6 +1959,7 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 #[cfg(test)]
 mod owned_directory_tests;
 
+mod declared_ddl;
 mod declared_writes;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
