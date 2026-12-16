@@ -25,14 +25,14 @@ use krishiv_store::{ObjectScheme, ParsedUrl, ScopedCredential, parse_object_url}
 
 use super::types::StorageCredential;
 
-const S3_KEY_ID: &str = "s3.access-key-id";
-const S3_SECRET: &str = "s3.secret-access-key";
-const S3_TOKEN: &str = "s3.session-token";
-const S3_EXPIRES: &str = "s3.session-token-expires-at-ms";
-const GCS_TOKEN: &str = "gcs.oauth2.token";
-const GCS_EXPIRES: &str = "gcs.oauth2.token-expires-at";
-const ADLS_SAS: &str = "adls.sas-token.";
-const ADLS_EXPIRES: &str = "adls.sas-token-expires-at-ms.";
+pub(crate) const S3_KEY_ID: &str = "s3.access-key-id";
+pub(crate) const S3_SECRET: &str = "s3.secret-access-key";
+pub(crate) const S3_TOKEN: &str = "s3.session-token";
+pub(crate) const S3_EXPIRES: &str = "s3.session-token-expires-at-ms";
+pub(crate) const GCS_TOKEN: &str = "gcs.oauth2.token";
+pub(crate) const GCS_EXPIRES: &str = "gcs.oauth2.token-expires-at";
+pub(crate) const ADLS_SAS: &str = "adls.sas-token.";
+pub(crate) const ADLS_EXPIRES: &str = "adls.sas-token-expires-at-ms.";
 
 /// Why a vended answer cannot be read with: a catalog fault, its detail for the log only (keys, never values).
 #[derive(Debug, Clone, PartialEq, Eq)]

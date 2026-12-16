@@ -484,6 +484,12 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_PYTHON_WORKER_MODULE_MISSING" : {
+    "message" : [
+      "Python UDFs cannot run on this server: no interpreter for UDF workers has <modules> installed. Install pyspark-client (Spark 4.0 and later) or pyspark (3.5), of the clients' version, and pyarrow in an interpreter listed in \"krishiv.python.worker.executables\"."
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_QUERY_ABORTED_OUT_OF_MEMORY" : {
     "message" : [
       "The query was aborted to free memory for other work: it held <heldBytes> bytes, the most of any query, and spilling did not free enough memory in time. Increase \"krishiv.memory.limit\" or run fewer concurrent queries."
@@ -493,6 +499,12 @@
   "KRISHIV_QUERY_KILLED" : {
     "message" : [
       "The query <queryId> was stopped by the engine: <reason>."
+    ],
+    "sqlState" : "HY008"
+  },
+  "KRISHIV_QUERY_SCAN_LIMIT" : {
+    "message" : [
+      "The query <queryId> read <bytesRead> bytes from storage, past its limit of <limit> bytes, and was cancelled. Raise \"krishiv.query.maxScanBytes\" (0 is no limit), or make the query read less: filter on partition columns, or select fewer columns."
     ],
     "sqlState" : "HY008"
   },

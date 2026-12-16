@@ -520,6 +520,8 @@ pub(crate) fn feature_states() -> Vec<(&'static str, bool)> {
             "catalog-iceberg-rest",
             cfg!(feature = "catalog-iceberg-rest"),
         ),
+        ("catalog-sql", cfg!(feature = "catalog-sql")),
+        ("catalog-unity", cfg!(feature = "catalog-unity")),
         (
             "python-function-catalog",
             cfg!(feature = "python-function-catalog"),
