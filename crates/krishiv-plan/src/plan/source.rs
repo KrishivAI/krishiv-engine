@@ -45,6 +45,19 @@ pub enum ReadSource {
     /// `LocalRelation`). Built only from a lease; the analyzer resolves it
     /// to a [`Scan`] with the Arrow schema's columns.
     Local(crate::LocalRelation),
+    /// A table read through a connector registered with the experimental
+    /// connector SDK (`krishiv-connector-sdk`, `krishiv.experimental.connectorSdk`).
+    /// Local only in 0.4: the plan codec refuses it
+    /// (`KRISHIV_CONNECTOR_UNAVAILABLE`).
+    #[non_exhaustive]
+    Connector {
+        /// The name the connector was registered under (lower case).
+        name: String,
+        /// Options handed to the connector, typed like a file read's.
+        options: BTreeMap<String, OptionValue>,
+        /// The schema the user declared; `None` lets the connector report it.
+        user_schema: Option<krishiv_types::StructType>,
+    },
 }
 
 impl ReadSource {
@@ -63,6 +76,17 @@ impl ReadSource {
         }
     }
 
+    /// A read through the connector registered as `name`, with its schema
+    /// left to the connector.
+    #[must_use]
+    pub fn connector(name: impl Into<String>, options: BTreeMap<String, OptionValue>) -> Self {
+        Self::Connector {
+            name: name.into(),
+            options,
+            user_schema: None,
+        }
+    }
+
     /// This read with the user-declared `schema`; a table read is returned
     /// unchanged (Spark's `NamedTable` has no schema).
     #[must_use]
@@ -78,6 +102,11 @@ impl ReadSource {
                 paths,
                 options,
                 schema: Some(schema),
+            },
+            Self::Connector { name, options, .. } => Self::Connector {
+                name,
+                options,
+                user_schema: Some(schema),
             },
             other @ (Self::Table { .. } | Self::Local(_)) => other,
         }

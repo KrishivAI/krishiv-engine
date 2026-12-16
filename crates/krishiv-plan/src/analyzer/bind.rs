@@ -318,7 +318,9 @@ fn visit<'a>(
                     source @ ReadSource::Files { .. } => {
                         found.push(Found::FileScan(source, &s.output, p.origin));
                     }
-                    ReadSource::Local(_) => {}
+                    // The session's connector registry checks the experimental key
+                    // and resolves a connector read (E-3); no securable to ask here.
+                    ReadSource::Local(_) | ReadSource::Connector { .. } => {}
                 },
                 PlanNode::WithCte { input, ctes } => {
                     p.for_each_expr(&mut |e| next.push((Node::Expr(e), Arc::clone(env))));

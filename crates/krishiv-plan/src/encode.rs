@@ -1444,6 +1444,19 @@ impl<'k, 'a> Encoder<'k, 'a> {
                     self.lossless_type(&krishiv_types::DataType::Struct(schema.clone()));
                 }
             }
+            ReadSource::Connector {
+                name,
+                options,
+                user_schema,
+            } => {
+                self.u8(5);
+                self.str(name);
+                self.options(options);
+                self.bool(user_schema.is_some());
+                if let Some(schema) = user_schema {
+                    self.lossless_type(&krishiv_types::DataType::Struct(schema.clone()));
+                }
+            }
         }
     }
 

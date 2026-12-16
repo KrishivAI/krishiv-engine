@@ -316,6 +316,23 @@ impl Encoder {
                     self.debug(schema);
                 }
             }
+            ReadSource::Connector {
+                name,
+                options,
+                user_schema,
+            } => {
+                self.tag("connector");
+                self.text(name);
+                self.num(options.len() as u64);
+                for (key, value) in options {
+                    self.text(key);
+                    self.option_value(value);
+                }
+                if let Some(schema) = user_schema {
+                    self.tag("schema");
+                    self.debug(schema);
+                }
+            }
         }
     }
 
