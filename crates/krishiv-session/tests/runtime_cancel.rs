@@ -149,7 +149,7 @@ fn a_statement_deadline_tightens_the_session_limit_and_never_loosens_it() {
     assert_eq!(class, "KRISHIV_QUERY_TIMEOUT");
     assert!(message.contains("its limit of 200ms, "), "{message}");
     assert!(
-        message.contains("set by the statement's deadline"),
+        message.contains("set by \"the statement's deadline\""),
         "{message}"
     );
     // A longer statement deadline does not lift a shorter session limit.
@@ -164,7 +164,7 @@ fn a_statement_deadline_tightens_the_session_limit_and_never_loosens_it() {
     assert_eq!(class, "KRISHIV_QUERY_TIMEOUT");
     assert!(message.contains("its limit of 200ms, "), "{message}");
     assert!(
-        message.contains("set by krishiv.query.maxExecutionTime"),
+        message.contains("set by \"krishiv.query.maxExecutionTime\""),
         "{message}"
     );
 }
