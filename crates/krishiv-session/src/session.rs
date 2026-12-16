@@ -3,7 +3,6 @@
 //! action runs: analyze → optimize → physical plan → run.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fmt;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -225,15 +224,6 @@ pub struct SessionBuilder {
     runtime: Option<Arc<EngineRuntime>>,
     admission: Option<Arc<dyn AdmissionController>>,
     source: Option<String>,
-}
-
-impl fmt::Debug for SessionBuilder {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SessionBuilder")
-            .field("config", &self.pairs.len())
-            .field("profile", &self.profile)
-            .finish_non_exhaustive()
-    }
 }
 
 impl SessionBuilder {
@@ -1793,6 +1783,8 @@ impl Session {
         detailed: bool,
         admitted: Option<Admitted>,
     ) -> Result<(RecordBatchStream, Arc<QueryContext>, String), KrishivError> {
+        // A refused or cancelled admission clears what planning held for the scans.
+        let held = env.io.clear_held_unless_bound();
         self.check_open()?;
         // The history row and the permit first (unless the caller took them already, before it
         // changed anything): the row's id names the query's memory pool, so
@@ -1851,7 +1843,7 @@ impl Session {
             Some(QueryFold {
                 query: Arc::clone(&query),
                 state: Arc::clone(&self.state),
-                start: QueryStart::capture(&self.state, &env.io),
+                start: QueryStart::capture(&self.state, &env.io, &env.planning),
                 _io_memory: Some(env.io.bind_query_memory(Arc::clone(query.pool()))),
                 metrics_on,
                 log_id,
@@ -1871,6 +1863,7 @@ impl Session {
             }),
             None,
         );
+        held.bound();
         // Closed after `check_open`: the pending fold cancels the query
         // and records it as it drops.
         self.attach(&query, &row_id, &env.config)?;
@@ -1963,6 +1956,8 @@ impl Session {
     }
 }
 
+#[cfg(test)]
+mod store_requests_tests;
 #[cfg(test)]
 mod tests;
 
