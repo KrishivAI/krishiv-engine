@@ -1,0 +1,127 @@
+shape: (120, 2)
+┌─────┬────────────────────────────────────────────────────────────────┐
+│ k   ┆ s                                                              │
+│ --- ┆ ---                                                            │
+│ i64 ┆ str                                                            │
+╞═════╪════════════════════════════════════════════════════════════════╡
+│ 0   ┆                                                                │
+│ 1   ┆ url|with|bars http://example.com/x                             │
+│ 2   ┆ url|with|bars http://example.com/xx                            │
+│ 3   ┆ url|with|bars http://example.com/xxx                           │
+│ 4   ┆ url|with|bars http://example.com/xxxx                          │
+│ 5   ┆ url|with|bars http://example.com/xxxxx                         │
+│ 6   ┆ url|with|bars http://example.com/xxxxxx                        │
+│ 7   ┆                                                                │
+│ 8   ┆ url|with|bars http://example.com/xxxxxxxx                      │
+│ 9   ┆ url|with|bars http://example.com/xxxxxxxxx                     │
+│ 10  ┆ url|with|bars http://example.com/xxxxxxxxxx                    │
+│ 11  ┆ url|with|bars http://example.com/xxxxxxxxxxx                   │
+│ 12  ┆ url|with|bars http://example.com/xxxxxxxxxxxx                  │
+│ 13  ┆ url|with|bars http://example.com/xxxxxxxxxxxxx                 │
+│ 14  ┆                                                                │
+│ 15  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxx               │
+│ 16  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxx              │
+│ 17  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxx             │
+│ 18  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxx            │
+│ 19  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxx           │
+│ 20  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxx          │
+│ 21  ┆                                                                │
+│ 22  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxx        │
+│ 23  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxx       │
+│ 24  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxx      │
+│ 25  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxxx     │
+│ 26  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxxxx    │
+│ 27  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxxxxx   │
+│ 28  ┆                                                                │
+│ 29  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxxxxxxx │
+│ 30  ┆ url|with|bars http://example.com/                              │
+│ 31  ┆ url|with|bars http://example.com/x                             │
+│ 32  ┆ url|with|bars http://example.com/xx                            │
+│ 33  ┆ url|with|bars http://example.com/xxx                           │
+│ 34  ┆ url|with|bars http://example.com/xxxx                          │
+│ 35  ┆                                                                │
+│ 36  ┆ url|with|bars http://example.com/xxxxxx                        │
+│ 37  ┆ url|with|bars http://example.com/xxxxxxx                       │
+│ 38  ┆ url|with|bars http://example.com/xxxxxxxx                      │
+│ 39  ┆ url|with|bars http://example.com/xxxxxxxxx                     │
+│ 40  ┆ url|with|bars http://example.com/xxxxxxxxxx                    │
+│ 41  ┆ url|with|bars http://example.com/xxxxxxxxxxx                   │
+│ 42  ┆                                                                │
+│ 43  ┆ url|with|bars http://example.com/xxxxxxxxxxxxx                 │
+│ 44  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxx                │
+│ 45  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxx               │
+│ 46  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxx              │
+│ 47  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxx             │
+│ 48  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxx            │
+│ 49  ┆                                                                │
+│ 50  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxx          │
+│ 51  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxx         │
+│ 52  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxx        │
+│ 53  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxx       │
+│ 54  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxx      │
+│ 55  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxxx     │
+│ 56  ┆                                                                │
+│ 57  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxxxxx   │
+│ 58  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxxxxxx  │
+│ 59  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxxxxxxx │
+│ 60  ┆ url|with|bars http://example.com/                              │
+│ 61  ┆ url|with|bars http://example.com/x                             │
+│ 62  ┆ url|with|bars http://example.com/xx                            │
+│ 63  ┆                                                                │
+│ 64  ┆ url|with|bars http://example.com/xxxx                          │
+│ 65  ┆ url|with|bars http://example.com/xxxxx                         │
+│ 66  ┆ url|with|bars http://example.com/xxxxxx                        │
+│ 67  ┆ url|with|bars http://example.com/xxxxxxx                       │
+│ 68  ┆ url|with|bars http://example.com/xxxxxxxx                      │
+│ 69  ┆ url|with|bars http://example.com/xxxxxxxxx                     │
+│ 70  ┆                                                                │
+│ 71  ┆ url|with|bars http://example.com/xxxxxxxxxxx                   │
+│ 72  ┆ url|with|bars http://example.com/xxxxxxxxxxxx                  │
+│ 73  ┆ url|with|bars http://example.com/xxxxxxxxxxxxx                 │
+│ 74  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxx                │
+│ 75  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxx               │
+│ 76  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxx              │
+│ 77  ┆                                                                │
+│ 78  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxx            │
+│ 79  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxx           │
+│ 80  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxx          │
+│ 81  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxx         │
+│ 82  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxx        │
+│ 83  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxx       │
+│ 84  ┆                                                                │
+│ 85  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxxx     │
+│ 86  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxxxx    │
+│ 87  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxxxxx   │
+│ 88  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxxxxxx  │
+│ 89  ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxxxxxxx │
+│ 90  ┆ url|with|bars http://example.com/                              │
+│ 91  ┆                                                                │
+│ 92  ┆ url|with|bars http://example.com/xx                            │
+│ 93  ┆ url|with|bars http://example.com/xxx                           │
+│ 94  ┆ url|with|bars http://example.com/xxxx                          │
+│ 95  ┆ url|with|bars http://example.com/xxxxx                         │
+│ 96  ┆ url|with|bars http://example.com/xxxxxx                        │
+│ 97  ┆ url|with|bars http://example.com/xxxxxxx                       │
+│ 98  ┆                                                                │
+│ 99  ┆ url|with|bars http://example.com/xxxxxxxxx                     │
+│ 100 ┆ url|with|bars http://example.com/xxxxxxxxxx                    │
+│ 101 ┆ url|with|bars http://example.com/xxxxxxxxxxx                   │
+│ 102 ┆ url|with|bars http://example.com/xxxxxxxxxxxx                  │
+│ 103 ┆ url|with|bars http://example.com/xxxxxxxxxxxxx                 │
+│ 104 ┆ url|with|bars http://example.com/xxxxxxxxxxxxxx                │
+│ 105 ┆                                                                │
+│ 106 ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxx              │
+│ 107 ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxx             │
+│ 108 ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxx            │
+│ 109 ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxx           │
+│ 110 ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxx          │
+│ 111 ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxx         │
+│ 112 ┆                                                                │
+│ 113 ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxx       │
+│ 114 ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxx      │
+│ 115 ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxxx     │
+│ 116 ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxxxx    │
+│ 117 ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxxxxx   │
+│ 118 ┆ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxxxxxx  │
+│ 119 ┆                                                                │
+└─────┴────────────────────────────────────────────────────────────────┘
