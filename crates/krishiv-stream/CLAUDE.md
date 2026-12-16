@@ -20,6 +20,8 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
   `Delivery` (S0 §6.2).
 - `checkpoint_file.rs`: the file form of every checkpoint file (header line: kind, format version, length, CRC32C).
+- `watermark.rs` (+ `watermark/tests.rs`): `WatermarkTracker`, `WatermarkPolicy`, `floor_to_ms` (S5 step A; Spark's
+  `WatermarkTracker`, tested against `tests/spark-golden/streaming/watermark/`).
 - `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2); its JSON form lives only in the private `wire` module.
 
 ## ADRs (in `../krishiv-internal/adr/`)

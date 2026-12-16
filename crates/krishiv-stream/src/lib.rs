@@ -16,6 +16,7 @@ pub mod manifest;
 pub mod operator;
 pub mod sink;
 pub mod source;
+pub mod watermark;
 
 pub use ack::{BarrierAck, EventTimeStats};
 pub use context::StreamTaskContext;
@@ -26,3 +27,4 @@ pub use sink::{
     TxnPayload,
 };
 pub use source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
+pub use watermark::{START_WATERMARK_US, WatermarkPolicy, WatermarkTracker, floor_to_ms};

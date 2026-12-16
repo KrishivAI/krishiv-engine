@@ -22,3 +22,6 @@ krishiv-types = { path = "../krishiv-types" }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
 thiserror.workspace = true
+
+[dev-dependencies]
+proptest = { workspace = true, features = ["std"] }
