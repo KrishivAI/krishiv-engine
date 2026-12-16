@@ -15,6 +15,7 @@ pub(crate) mod maintenance;
 pub(crate) mod manifest_cache;
 pub(crate) mod merge;
 pub(crate) mod mor_sink;
+pub(crate) mod mv;
 pub(crate) mod overwrite;
 pub(crate) mod provider;
 pub(crate) mod puffin_stats;
@@ -70,6 +71,8 @@ mod mor_fault_tests;
 mod mor_sink_tests;
 #[cfg(test)]
 mod mor_tests;
+#[cfg(test)]
+mod mv_tests;
 // The fixtures name `file:/wh/...`, a rooted path that on Windows is on the working drive, not under the fixture directory.
 #[cfg(test)]
 mod delete_where_tests;
