@@ -254,6 +254,10 @@ pub struct DataFrame {
     statement_spans: bool,
     /// Owns what the plan reads by a name no SQL spells (a script result's table), as long as it lives.
     pub(crate) keep: Vec<Arc<dyn std::any::Any + Send + Sync>>,
+    /// Whether the engine runs this frame for itself (a cache fill, a checkpoint's snapshot, a
+    /// row-level command's find query, a script's intermediate result): its rows never reach a
+    /// caller, so a resource group's result caps do not apply ([`Self::internal`]).
+    internal: bool,
 }
 
 impl fmt::Debug for DataFrame {
@@ -284,7 +288,23 @@ impl DataFrame {
             statement: None,
             statement_spans: false,
             keep: Vec::new(),
+            internal: false,
         }
+    }
+
+    /// This frame as a query the engine runs for itself: its rows are consumed by the engine
+    /// (a cache fill, a checkpoint, a command's find query, a script's intermediate result),
+    /// never delivered to a caller, so a resource group's result-row and result-byte caps
+    /// (`perQueryResultRowsLimit`, `perQueryResultBytesLimit`) do not stop it. Every other limit
+    /// holds. Frames derived from this one stay internal.
+    pub(crate) fn internal(mut self) -> Self {
+        self.internal = true;
+        self
+    }
+
+    /// Whether [`Self::internal`] was called on this frame or the one it derives from.
+    pub(crate) fn is_internal(&self) -> bool {
+        self.internal
     }
 
     /// A frame over `plan`, which keeps its plan id, owning `keep`: the frame a registration's
@@ -326,6 +346,7 @@ impl DataFrame {
             statement: self.statement_for_derived(),
             statement_spans: false,
             keep: self.keep.clone(),
+            internal: self.internal,
         }
     }
 
