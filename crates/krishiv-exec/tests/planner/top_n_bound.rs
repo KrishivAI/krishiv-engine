@@ -23,7 +23,17 @@ fn run(plan: &Runnable) -> (Vec<String>, u64) {
         limit: Some(1 << 30),
         ..MemoryConfig::default()
     });
-    let (out, query) = super::run_in(plan, &root);
+    // Four compute threads, whatever the machine: the rows are shared among the drivers, and on
+    // a big host each reads too few batches for the bound of its first ones to meet its later
+    // ones, so the `TopN` is offered more rows than the test's half.
+    let executor = krishiv_exec::ExecutorConfig {
+        compute_threads: 4,
+        io_threads: 1,
+        blocking_threads: 2,
+        io_blocking_threads: 2,
+        release_when_idle: true,
+    };
+    let (out, query) = super::run_on(plan, &root, &executor);
     let out = out.unwrap_or_else(|e| panic!("{e}\n{plan}"));
     let ranked = query
         .metrics()
