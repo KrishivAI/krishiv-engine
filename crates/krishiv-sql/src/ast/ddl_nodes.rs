@@ -44,6 +44,23 @@ pub enum ColumnName {
     Ident(Ident),
     /// `IDENTIFIER('name')`, kept as written.
     Dynamic(DynamicName),
+    /// A dotted name of a nested field (`s.x`, `arr.element.a`), two parts or more: the name of a
+    /// column in `ALTER TABLE ... ADD COLUMNS`, `ALTER COLUMN` and `CHANGE COLUMN`, where Spark's
+    /// grammar takes a multipart identifier.
+    Path(Vec<Ident>),
+}
+
+impl ColumnName {
+    /// The name as Spark's errors show it: the identifier, or the last part of a path
+    /// (`name.last`); empty for `IDENTIFIER(..)`.
+    #[must_use]
+    pub fn error_label(&self) -> String {
+        match self {
+            Self::Ident(i) => i.value.clone(),
+            Self::Path(parts) => parts.last().map(|p| p.value.clone()).unwrap_or_default(),
+            Self::Dynamic(_) => String::new(),
+        }
+    }
 }
 
 /// `CREATE [OR REPLACE] [TEMPORARY] [EXTERNAL] TABLE [IF NOT EXISTS] name
