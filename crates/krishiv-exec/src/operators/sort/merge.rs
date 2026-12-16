@@ -22,6 +22,7 @@ use krishiv_memory::{
 use krishiv_types::batch::{Batch, Weights};
 
 use super::keys::KeyEncoder;
+use super::run_limit::{RowLimit, RunLimit};
 use crate::context::QueryContext;
 use crate::error::{Result, internal};
 use crate::hash::HashSeed;
@@ -179,6 +180,9 @@ fn prefix(row: &[u8]) -> u64 {
 pub(crate) fn data_bytes(batch: &Batch) -> usize {
     SpillWriter::frame_bytes(batch)
 }
+
+/// Rows a limit drops between two checks for cancellation.
+const CANCEL_CHECK_ROWS: usize = 1024;
 
 /// Buffer slack a held batch may carry over its rows' bytes before
 /// [`owned_rows`] copies it.
@@ -437,6 +441,10 @@ pub(crate) struct Merger {
     /// cursors' rows it picked; `None` after a sorted merge's output, whose
     /// rows are not at hand.
     key_bytes: Option<usize>,
+    /// See [`Merger::limited`].
+    limited: (usize, usize),
+    /// The limit of a loser tree over in-memory slices.
+    row_limit: Option<RowLimit>,
 }
 
 /// The rows of a sorted merge, in output order, and the memory they hold.
@@ -506,7 +514,7 @@ fn shared_prefix_len(memory: &[Slice]) -> usize {
 }
 
 /// `(16-byte prefix, slice, row)`: a row of a merge, with its [`merge_cmp`] key.
-type Keyed = (u128, u32, u32);
+pub(super) type Keyed = (u128, u32, u32);
 
 /// The total order of `merge_cmp`, deciding on the prefixes when they differ.
 fn keyed_cmp(memory: &[Slice], a: &Keyed, b: &Keyed) -> std::cmp::Ordering {
@@ -576,7 +584,8 @@ fn merge_runs(
 /// The rows of `memory`, as `(index into memory, row)`, in the merge's order.
 /// Each slice is already sorted, so this takes about `log2(slices)` passes
 /// over the rows, where sorting them whole would take `log2(rows)`.
-pub(super) fn sort_slices(memory: &[Slice]) -> Result<Vec<(u32, u32)>> {
+/// Without those past `limit`, if any.
+pub(super) fn sort_slices(memory: &[Slice], limit: Option<&RunLimit>) -> Result<Vec<(u32, u32)>> {
     let too_many = || internal("a sort merge of more than u32::MAX rows".to_owned());
     let rows: usize = memory.iter().map(|(_, r)| r.len()).sum();
     let shared = shared_prefix_len(memory);
@@ -595,6 +604,10 @@ pub(super) fn sort_slices(memory: &[Slice]) -> Result<Vec<(u32, u32)>> {
     }
     let mut buf = Vec::with_capacity(rows / 2);
     merge_runs(memory, &mut keyed, &ends, 0, &mut buf);
+    drop(buf);
+    if let Some(limit) = limit {
+        limit.retain(memory, shared, &mut keyed);
+    }
     Ok(keyed.into_iter().map(|(_, s, r)| (s, r)).collect())
 }
 
@@ -809,12 +822,14 @@ impl Merger {
 
     /// A merge of bucket `bucket` of each of `memory`'s batches: with hash
     /// buckets and many slices a sort of the rows, else the loser tree of
-    /// [`Merger::new`].
+    /// [`Merger::new`]. Either leaves out the rows past `limit`, if any
+    /// ([`Merger::limited`]).
     pub(crate) fn bucket(
         schema: SchemaRef,
         encoder: Arc<KeyEncoder>,
         memory: &[Arc<SortedBatch>],
         bucket: usize,
+        limit: Option<&RunLimit>,
         handle: &Arc<ConsumerHandle>,
     ) -> Result<Self> {
         let memory: Vec<_> = memory
@@ -822,6 +837,8 @@ impl Merger {
             .map(|s| (Arc::clone(s), s.bucket(bucket)))
             .filter(|(_, r)| !r.is_empty())
             .collect();
+        let limit =
+            limit.filter(|l| !l.off() && memory.iter().all(|(s, _)| s.batch.is_unweighted()));
         let bucketed = memory.iter().any(|(s, _)| s.bounds.len() > 2);
         if bucketed && memory.len() > SORT_MIN_SLICES {
             let rows: usize = memory.iter().map(|(_, r)| r.len()).sum();
@@ -832,10 +849,17 @@ impl Merger {
                 .try_grow(rows.saturating_mul(KEYED_ROW_BYTES + ORDER_ROW_BYTES))
                 .is_ok()
             {
-                return Self::sorted(schema, encoder, &memory, scratch);
+                let mut merger = Self::sorted(schema, encoder, &memory, limit, scratch)?;
+                if limit.is_some() {
+                    let kept = merger.sorted.as_ref().map_or(rows, |s| s.order.len());
+                    merger.limited = (rows, rows - kept);
+                }
+                return Ok(merger);
             }
         }
-        Self::slices(schema, encoder, memory, &[], handle)
+        let mut merger = Self::slices(schema, encoder, memory, &[], handle)?;
+        merger.row_limit = limit.map(RowLimit::new);
+        Ok(merger)
     }
 
     /// The merge of `memory`'s slices as one stable sort of their rows by
@@ -844,9 +868,10 @@ impl Merger {
         schema: SchemaRef,
         encoder: Arc<KeyEncoder>,
         memory: &[Slice],
+        limit: Option<&RunLimit>,
         scratch: Reservation,
     ) -> Result<Self> {
-        let order = sort_slices(memory)?;
+        let order = sort_slices(memory, limit)?;
         Ok(Self::from_order(
             schema,
             encoder,
@@ -891,7 +916,14 @@ impl Merger {
                 _scratch: scratch,
             }),
             key_bytes: None,
+            limited: (0, 0),
+            row_limit: None,
         }
+    }
+
+    /// The rows a [`RunLimit`] looked at so far and those it dropped.
+    pub(crate) fn limited(&self) -> (usize, usize) {
+        self.limited
     }
 
     /// Whether this merge sorts its rows instead of running the loser tree.
@@ -992,6 +1024,8 @@ impl Merger {
             generation: 0,
             sorted: None,
             key_bytes: None,
+            limited: (0, 0),
+            row_limit: None,
         };
         for i in 0..merger.cursors.len() {
             // Plays `i` up until it meets an empty node (initial build).
@@ -1063,6 +1097,16 @@ impl Merger {
     /// `None` once every run is exhausted. Reading a spilled run is blocking
     /// I/O.
     pub(crate) fn next(&mut self, max_rows: usize) -> Result<Option<Batch>> {
+        self.next_of(max_rows, None)
+    }
+
+    /// [`next`](Self::next), failing once `query` is cancelled: rows past a
+    /// limit fill no batch, so one call may read a whole buffer.
+    pub(crate) fn next_of(
+        &mut self,
+        max_rows: usize,
+        query: Option<&QueryContext>,
+    ) -> Result<Option<Batch>> {
         if let Some(s) = &mut self.sorted {
             // Batches gathered ahead are the reader's size. A caller wanting
             // fewer rows (a spill's small batches) gathers them again.
@@ -1097,6 +1141,28 @@ impl Merger {
             let cursor = &self.cursors[top];
             if cursor.pos >= cursor.len {
                 break;
+            }
+            if let Some(limit) = &mut self.row_limit {
+                // The slices stay in memory for the merge's life, so the last
+                // row's key can be read where it is.
+                let cursors = &self.cursors;
+                let key_of = |(c, r): (usize, usize)| match &cursors[c].input {
+                    Input::Memory(s) => s.rows.row(r).data(),
+                    Input::Spill(s) => s.rows.row(r).data(),
+                };
+                let keep = limit.keep((top, cursor.row_index()), cursor.key().data(), key_of);
+                self.limited.0 += 1;
+                if !keep {
+                    self.limited.1 += 1;
+                    if let Some(query) = query
+                        && self.limited.1.is_multiple_of(CANCEL_CHECK_ROWS)
+                    {
+                        query.check_cancelled()?;
+                    }
+                    self.advance(top)?;
+                    self.replay();
+                    continue;
+                }
             }
             out.push((cursor.source, cursor.row_index()));
             picked = picked.saturating_add(cursor.key().data().len());
@@ -1211,7 +1277,7 @@ pub(crate) fn write_run(
         Ok(w) => w,
         Err(e) => return refused(e),
     };
-    while let Some(batch) = merger.next(batch_rows)? {
+    while let Some(batch) = merger.next_of(batch_rows, Some(query))? {
         query.check_cancelled()?;
         if let Err(e) = sizes.add(merger, &batch)? {
             return Ok(Err(e));

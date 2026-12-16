@@ -15,7 +15,7 @@ use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_session::catalog_registry::IdentityKey;
 use krishiv_store::CacheScope;
 
-use super::{Key, VendedAnswer, VendedCache, VendedPaths, cache_scope};
+use super::{Key, VendedAnswer, VendedCache, VendedOp, VendedPaths, cache_scope};
 use crate::iceberg_rest::vended::VendedPrefix;
 
 fn user(name: &str, tenant: Option<&str>) -> Principal {
@@ -30,7 +30,13 @@ fn key(identity: IdentityKey, table: &str) -> Key {
 
 /// The key of `table` in the catalog instance `instance`.
 fn key_of(instance: u64, identity: IdentityKey, table: &str) -> Key {
-    (instance, identity, vec!["db".to_owned()], table.to_owned())
+    (
+        instance,
+        identity,
+        vec!["db".to_owned()],
+        table.to_owned(),
+        VendedOp::Read,
+    )
 }
 
 /// A cache with the catalog instances the tests key by (0 to 15) alive.
@@ -129,7 +135,7 @@ fn vended_cache_orders_answers_by_receipt_not_by_the_clock() {
     assert_eq!(cache.get(&k()).unwrap().location(), "s3://b/second");
     let mut third = VendedAnswer::new(Vec::new(), BTreeMap::new(), "s3://b/third".to_owned());
     third.fetched -= Duration::from_secs(120);
-    let published = cache.publish(k(), Arc::new(third), TTL, 10, cache.drops());
+    let published = cache.publish(k(), Arc::new(third), TTL, 10, cache.drops(), |_| true);
     assert_eq!(published.location(), "s3://b/third");
     // The cache now holds the refresh, not only `publish`'s answer.
     assert_eq!(cache.get(&k()).unwrap().location(), "s3://b/third");
@@ -387,7 +393,7 @@ fn vended_cache_publish_keeps_the_newer_and_respects_refresh_table() {
     cache.put_if_newer(k(), Arc::clone(&late), TTL, 10);
     let drops = cache.drops();
     let slow = answer_fetched("s3://b/slow", now - Duration::from_secs(5));
-    let kept = cache.publish(k(), slow, TTL, 10, drops);
+    let kept = cache.publish(k(), slow, TTL, 10, drops, |_| true);
     assert_eq!(
         kept.location(),
         "s3://b/late",
@@ -397,7 +403,9 @@ fn vended_cache_publish_keeps_the_newer_and_respects_refresh_table() {
     // A refresh newer than the held one replaces it.
     let fresh = answer_fetched("s3://b/fresh", now + Duration::from_secs(1));
     assert_eq!(
-        cache.publish(k(), fresh, TTL, 10, drops).location(),
+        cache
+            .publish(k(), fresh, TTL, 10, drops, |_| true)
+            .location(),
         "s3://b/fresh"
     );
     assert_eq!(cache.get(&k()).unwrap().location(), "s3://b/fresh");
@@ -406,7 +414,9 @@ fn vended_cache_publish_keeps_the_newer_and_respects_refresh_table() {
     cache.drop_table(1, &["db".to_owned()], "t");
     let stale = answer_fetched("s3://b/stale", now + Duration::from_secs(2));
     assert_eq!(
-        cache.publish(k(), stale, TTL, 10, before).location(),
+        cache
+            .publish(k(), stale, TTL, 10, before, |_| true)
+            .location(),
         "s3://b/stale"
     );
     assert!(
@@ -415,7 +425,7 @@ fn vended_cache_publish_keeps_the_newer_and_respects_refresh_table() {
     );
     // One that began after it is kept.
     let after = answer_fetched("s3://b/after", now + Duration::from_secs(3));
-    cache.publish(k(), after, TTL, 10, cache.drops());
+    cache.publish(k(), after, TTL, 10, cache.drops(), |_| true);
     assert_eq!(cache.get(&k()).unwrap().location(), "s3://b/after");
 }
 
@@ -541,7 +551,7 @@ fn token_fixture_refreshing(
         max_entries,
         default_ttl: TTL,
         skew: Duration::from_secs(300),
-        refetch: super::Refetch {
+        refetch: Arc::new(super::Refetch {
             client: Arc::new(client),
             caller: crate::iceberg_rest::RestCaller::server(),
             namespace: vec!["db".to_owned()],
@@ -549,7 +559,7 @@ fn token_fixture_refreshing(
             catalog: "lake".to_owned(),
             relation: "`lake`.`db`.`t`".to_owned(),
             location: "s3://bucket/wh/db/t".to_owned(),
-        },
+        }),
     };
     // The `loadTable` answer, with the table's own token.
     let first: crate::iceberg_rest::types::StorageCredential =

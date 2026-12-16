@@ -207,6 +207,9 @@ fn functions_list_get_exists() {
     );
     assert!(block_on(c.function_exists("default.stored_fn")).unwrap());
     assert!(block_on(c.function_exists("spark_catalog.default.stored_fn")).unwrap());
+    // the Python two-argument form quotes the database as one part: no such database holds the function
+    assert!(block_on(c.function_exists("`default`.`stored_fn`")).unwrap());
+    assert!(!block_on(c.function_exists("`spark_catalog.default`.`stored_fn`")).unwrap());
     let f = block_on(c.get_function("default.stored_fn")).unwrap();
     assert_eq!(f.namespace, Some(vec!["default".to_owned()]));
     assert!(!f.is_temporary);

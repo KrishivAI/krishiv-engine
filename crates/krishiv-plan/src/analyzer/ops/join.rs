@@ -677,6 +677,11 @@ impl Resolver<'_> {
                 ..a.col.clone()
             };
             self.carry_column_meta(a.col.id, output.id);
+            // A window column the window rules named (`window`) is recognized by that name, which the renaming
+            // drops: mark the new column, so `window_time` still accepts it.
+            if self.is_window_attr(&a.col) {
+                self.window_columns.insert(output.id);
+            }
             exprs.push(Arc::new(Expr::new(ExprNode::Resolved(
                 ResolvedExpr::Alias {
                     expr: col_expr(&a.col, Origin::UNKNOWN),

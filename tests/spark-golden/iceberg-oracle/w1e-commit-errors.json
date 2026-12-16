@@ -1,0 +1,221 @@
+[
+  {
+    "held": "DELETE FROM <t> WHERE p = 'a' AND slow(id)",
+    "held_result": {
+      "error": {
+        "class": null,
+        "java_class": "org.apache.iceberg.exceptions.ValidationException",
+        "message": "Found conflicting files that can contain records matching ref(name=\"p\") == \"a\": <files>",
+        "sqlstate": null
+      },
+      "ok": false,
+      "sql": "DELETE FROM o.db.delete_serializable_vs_same_partition_insert WHERE p = 'a' AND slow(id)"
+    },
+    "name": "delete_serializable_vs_same_partition_insert",
+    "other": "INSERT INTO <t> VALUES (4,'a','n')",
+    "other_result": {
+      "ok": true,
+      "sql": "INSERT INTO o.db.delete_serializable_vs_same_partition_insert VALUES (4,'a','n')"
+    },
+    "props": "'write.delete.mode'='copy-on-write','write.update.mode'='copy-on-write','write.delete.isolation-level'='serializable'",
+    "rows": [
+      "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+      "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+      "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
+      "{\"id\": 4, \"p\": \"a\", \"v\": \"n\"}"
+    ],
+    "snapshots_after_seed": [
+      {
+        "added-data-files": "1",
+        "added-records": "1",
+        "operation": "append",
+        "total-records": "4"
+      }
+    ]
+  },
+  {
+    "held": "DELETE FROM <t> WHERE p = 'a' AND slow(id)",
+    "held_result": {
+      "ok": true,
+      "sql": "DELETE FROM o.db.delete_snapshot_vs_same_partition_insert WHERE p = 'a' AND slow(id)"
+    },
+    "name": "delete_snapshot_vs_same_partition_insert",
+    "other": "INSERT INTO <t> VALUES (4,'a','n')",
+    "other_result": {
+      "ok": true,
+      "sql": "INSERT INTO o.db.delete_snapshot_vs_same_partition_insert VALUES (4,'a','n')"
+    },
+    "props": "'write.delete.mode'='copy-on-write','write.update.mode'='copy-on-write','write.delete.isolation-level'='snapshot'",
+    "rows": [
+      "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
+      "{\"id\": 4, \"p\": \"a\", \"v\": \"n\"}"
+    ],
+    "snapshots_after_seed": [
+      {
+        "added-data-files": "1",
+        "added-records": "1",
+        "operation": "append",
+        "total-records": "4"
+      },
+      {
+        "deleted-data-files": "1",
+        "deleted-records": "2",
+        "operation": "delete",
+        "total-records": "2"
+      }
+    ]
+  },
+  {
+    "held": "UPDATE <t> SET v = 'held' WHERE id = 1 AND slow(id)",
+    "held_result": {
+      "error": {
+        "class": null,
+        "java_class": "org.apache.iceberg.exceptions.ValidationException",
+        "message": "Found conflicting files that can contain records matching ref(name=\"id\") == 1: <files>",
+        "sqlstate": null
+      },
+      "ok": false,
+      "sql": "UPDATE o.db.update_serializable_vs_update_same_row SET v = 'held' WHERE id = 1 AND slow(id)"
+    },
+    "name": "update_serializable_vs_update_same_row",
+    "other": "UPDATE <t> SET v = 'other' WHERE id = 1",
+    "other_result": {
+      "ok": true,
+      "sql": "UPDATE o.db.update_serializable_vs_update_same_row SET v = 'other' WHERE id = 1"
+    },
+    "props": "'write.delete.mode'='copy-on-write','write.update.mode'='copy-on-write','write.update.isolation-level'='serializable'",
+    "rows": [
+      "{\"id\": 1, \"p\": \"a\", \"v\": \"other\"}",
+      "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+      "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}"
+    ],
+    "snapshots_after_seed": [
+      {
+        "added-data-files": "1",
+        "added-records": "2",
+        "deleted-data-files": "1",
+        "deleted-records": "2",
+        "operation": "overwrite",
+        "total-records": "3"
+      }
+    ]
+  },
+  {
+    "held": "UPDATE <t> SET v = 'held' WHERE id = 1 AND slow(id)",
+    "held_result": {
+      "error": {
+        "class": null,
+        "java_class": "org.apache.iceberg.exceptions.ValidationException",
+        "message": "Missing required files to delete: <files>",
+        "sqlstate": null
+      },
+      "ok": false,
+      "sql": "UPDATE o.db.update_snapshot_vs_update_same_row SET v = 'held' WHERE id = 1 AND slow(id)"
+    },
+    "name": "update_snapshot_vs_update_same_row",
+    "other": "UPDATE <t> SET v = 'other' WHERE id = 1",
+    "other_result": {
+      "ok": true,
+      "sql": "UPDATE o.db.update_snapshot_vs_update_same_row SET v = 'other' WHERE id = 1"
+    },
+    "props": "'write.delete.mode'='copy-on-write','write.update.mode'='copy-on-write','write.update.isolation-level'='snapshot'",
+    "rows": [
+      "{\"id\": 1, \"p\": \"a\", \"v\": \"other\"}",
+      "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+      "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}"
+    ],
+    "snapshots_after_seed": [
+      {
+        "added-data-files": "1",
+        "added-records": "2",
+        "deleted-data-files": "1",
+        "deleted-records": "2",
+        "operation": "overwrite",
+        "total-records": "3"
+      }
+    ]
+  },
+  {
+    "held": "DELETE FROM <t> WHERE p = 'a' AND slow(id)",
+    "held_result": {
+      "error": {
+        "class": null,
+        "java_class": "org.apache.iceberg.exceptions.ValidationException",
+        "message": "Missing required files to delete: <files>",
+        "sqlstate": null
+      },
+      "ok": false,
+      "sql": "DELETE FROM o.db.delete_vs_rewrite_data_files WHERE p = 'a' AND slow(id)"
+    },
+    "name": "delete_vs_rewrite_data_files",
+    "other": "CALL o.system.rewrite_data_files(table => 'db.delete_vs_rewrite_data_files', options => map('min-input-files','2'))",
+    "other_result": {
+      "ok": true,
+      "rows": [
+        "{\"added_data_files_count\": 1, \"failed_data_files_count\": 0, \"removed_delete_files_count\": 0, \"rewritten_bytes_count\": \"<varies>\", \"rewritten_data_files_count\": 2}"
+      ],
+      "sql": "CALL o.system.rewrite_data_files(table => 'db.delete_vs_rewrite_data_files', options => map('min-input-files','2'))"
+    },
+    "props": "'write.delete.mode'='copy-on-write','write.update.mode'='copy-on-write'",
+    "rows": [
+      "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+      "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+      "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
+      "{\"id\": 5, \"p\": \"a\", \"v\": \"w\"}"
+    ],
+    "snapshots_after_seed": [
+      {
+        "added-data-files": "1",
+        "added-records": "3",
+        "deleted-data-files": "2",
+        "deleted-records": "3",
+        "operation": "replace",
+        "total-records": "4"
+      }
+    ]
+  },
+  {
+    "held": "DELETE FROM <t> WHERE p = 'a' AND slow(id)",
+    "held_result": {
+      "ok": true,
+      "sql": "DELETE FROM o.db.delete_vs_expire_snapshots WHERE p = 'a' AND slow(id)"
+    },
+    "name": "delete_vs_expire_snapshots",
+    "other": "CALL o.system.expire_snapshots(table => 'db.delete_vs_expire_snapshots', older_than => TIMESTAMP '2999-01-01 00:00:00', retain_last => 1)",
+    "other_result": {
+      "ok": true,
+      "rows": [
+        "{\"deleted_data_files_count\": 0, \"deleted_equality_delete_files_count\": 0, \"deleted_manifest_files_count\": 0, \"deleted_manifest_lists_count\": 1, \"deleted_position_delete_files_count\": 0, \"deleted_statistics_files_count\": 0}"
+      ],
+      "sql": "CALL o.system.expire_snapshots(table => 'db.delete_vs_expire_snapshots', older_than => TIMESTAMP '2999-01-01 00:00:00', retain_last => 1)"
+    },
+    "props": "'write.delete.mode'='copy-on-write','write.update.mode'='copy-on-write'",
+    "rows": [
+      "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
+      "{\"id\": 5, \"p\": \"b\", \"v\": \"w\"}"
+    ],
+    "snapshots_after_seed": [
+      {
+        "deleted-data-files": "1",
+        "deleted-records": "2",
+        "operation": "delete",
+        "total-records": "2"
+      }
+    ]
+  },
+  {
+    "all_succeeded_are_committed": true,
+    "attempts": 60,
+    "distinct_errors": [
+      {
+        "class": null,
+        "java_class": "org.apache.iceberg.exceptions.CommitFailedException",
+        "message": "Version <n> already exists: file:<warehouse>/db/<t>/metadata/v<n>.metadata.json",
+        "sqlstate": null
+      }
+    ],
+    "name": "commit_retries_exhausted",
+    "props": "commit.retry.num-retries=0",
+    "some_lost": true
+  }
+]

@@ -111,3 +111,47 @@ fn a_table_of_many_files_opens_in_chunks() {
     assert_eq!(id.max, Some(Literal::Integer(8)));
     assert_eq!(id.nulls, Some(0));
 }
+
+/// A query reads each file's footer once, however small the metadata cache:
+/// the footers the table was opened with are the ones its scan uses (R-SMALL1
+/// SF-1; many small files outgrow the cache).
+#[test]
+fn a_query_reads_each_footer_once_when_the_cache_is_too_small() {
+    use std::sync::atomic::Ordering;
+
+    const FILES: usize = 60;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/planner/t.parquet");
+    let dir = tempfile::tempdir().unwrap();
+    let names: Vec<String> = (0..FILES).map(|i| format!("part-{i:03}.parquet")).collect();
+    for n in &names {
+        std::fs::copy(&fixture, dir.path().join(n)).unwrap();
+    }
+    // Room for a few footers, not for sixty.
+    let io_config = krishiv_io::IoConfig {
+        metadata_cache_bytes: 32 << 10,
+        ..krishiv_io::IoConfig::default()
+    };
+    let (tables, io) =
+        super::tpch::parquet_files_io(dir.path(), &[("v", names)], true, &[], io_config, &rt);
+    assert!(
+        io.scheduler().cache().stats().evictions > 0,
+        "the footers must outgrow the cache"
+    );
+    let plan = tables.plan_sql("SELECT sum(id) FROM v").unwrap();
+    assert_eq!(
+        rows(&super::run(&plan).unwrap()),
+        [(36 * FILES).to_string()]
+    );
+    // The helper reads the first file's footer for the schema; it may be
+    // evicted before the table is opened.
+    let reads = io.counters().cache_misses.load(Ordering::Relaxed);
+    assert!(
+        reads <= FILES as u64 + 1,
+        "{reads} footer reads for {FILES} files"
+    );
+}

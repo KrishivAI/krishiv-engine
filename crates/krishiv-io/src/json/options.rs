@@ -84,7 +84,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         conf(crate::text::SECOND_OFFSETS_CONF, OptionKind::Bool, OptionDefault::Bool(true), crate::text::SECOND_OFFSETS_CONF, "The session's `krishiv.io.text.secondOffsets` (`spark.sql.files.supportSecondOffsetFormat`, from its Spark profile): the default `timestampFormat` of a write keeps the seconds of a zone offset.");
         conf(crate::text::TIME_INFER_CONF, OptionKind::Bool, OptionDefault::Bool(true), crate::text::TIME_INFER_CONF, "The session's `krishiv.io.text.inferTime` (from its Spark profile): inference may give `TIME` (Spark 4.3), never under 4.2.");
         conf(crate::text::TIMESTAMP_TYPE_CONF, OptionKind::String, OptionDefault::Str("TIMESTAMP_LTZ"), crate::text::TIMESTAMP_TYPE_CONF, "The session's `spark.sql.timestampType`: with `TIMESTAMP_NTZ`, `inferTimestamp` infers a zone-less timestamp text as `TIMESTAMP_NTZ`.");
-        conf(crate::text::PARSER_POLICY_CONF, OptionKind::String, OptionDefault::Str("EXCEPTION"), crate::text::PARSER_POLICY_CONF, "The session's `spark.sql.legacy.timeParserPolicy`: `LEGACY` reads dates and timestamps with `FastDateFormat` patterns and the lenient fallback.");
+        conf(crate::text::PARSER_POLICY_CONF, OptionKind::String, OptionDefault::Str("CORRECTED"), crate::text::PARSER_POLICY_CONF, "The session's `spark.sql.legacy.timeParserPolicy`: `LEGACY` reads dates and timestamps with `FastDateFormat` patterns and the lenient fallback.");
         conf("ignoreCorruptFiles", OptionKind::Bool, OptionDefault::Bool(false), "spark.sql.files.ignoreCorruptFiles", "Inference: a compressed file that breaks counts the lines decoded before the break, as the scan does (`spark.sql.files.ignoreCorruptFiles`).");
         conf("timeZone", OptionKind::String, OptionDefault::Str("UTC"), "spark.sql.session.timeZone", "The time zone of timestamps without an offset.");
         string("locale", "The locale of decimals and dates (only en-US).");
@@ -217,6 +217,9 @@ pub(crate) struct JsonOptions {
     pub ignore_corrupt_files: bool,
     /// Which file suffixes name a compression codec.
     pub suffixes: crate::text::codec::CompressionSuffixes,
+    /// A record may be read a second time (`moved.rs`): `timeParserPolicy=EXCEPTION` and a date or timestamp
+    /// among the columns read. The decoder sets it.
+    pub replays: bool,
 }
 
 impl JsonOptions {
@@ -291,6 +294,7 @@ impl JsonOptions {
             ignore_null_fields: o.bool("ignoreNullFields").unwrap_or(true),
             ignore_corrupt_files: o.bool("ignoreCorruptFiles").unwrap_or(false),
             suffixes: crate::text::codec::CompressionSuffixes::of(o),
+            replays: false,
         })
     }
 

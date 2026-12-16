@@ -359,6 +359,46 @@ fn quantile_edge_cases_follow_spark() -> R {
     Ok(())
 }
 
+/// Spark 4.3.0 fails `approx_count_distinct` over a variant or spatial value; the engine's
+/// carrier structs must not make it count them.
+#[test]
+fn approx_count_distinct_refuses_variant_and_spatial_values() -> R {
+    let s = Session::new()?;
+    let wkb = "X'0101000000000000000000F03F0000000000000040'";
+    for value in [
+        "parse_json('1')".to_owned(),
+        format!("st_geomfromwkb({wkb}, 4326)"),
+        format!("st_geogfromwkb({wkb})"),
+    ] {
+        for arg in [
+            value.clone(),
+            format!("array({value})"),
+            format!("named_struct('a', {value})"),
+        ] {
+            for sql in [
+                format!("SELECT approx_count_distinct({arg})"),
+                format!("SELECT approx_count_distinct({arg}) OVER ()"),
+            ] {
+                let err = match block_on(s.sql(&sql)) {
+                    Ok(df) => block_on(df.collect()).expect_err(&sql),
+                    Err(e) => e,
+                };
+                assert_eq!(
+                    err.error_class().name(),
+                    "KRISHIV_UNSUPPORTED_FEATURE",
+                    "{sql}: {err}"
+                );
+                assert!(
+                    err.to_string()
+                        .contains("approx_count_distinct over a VARIANT"),
+                    "{sql}: {err}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A negative frequency and a too-large `relativeSD` carry Spark's parameters.
 #[test]
 fn quantile_error_parameters_follow_spark() -> R {
