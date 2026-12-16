@@ -6,7 +6,7 @@
 //! name. The oracle is `tests/fixtures/delta-4.4.1/DDL.json`.
 
 use krishiv_connectors_delta::alter::{
-    AlterAction, AlterRequest, ColumnChange, NewColumn, Position,
+    AlterAction, AlterRequest, ColumnChange, NewColumn, Position, names_match,
 };
 
 use krishiv_sql::ast::ColumnDef;
@@ -175,6 +175,9 @@ impl Session {
             .await?
             .alter(&request)
             .await?;
+        // The log has the new schema: a cached frame over the table reads the old one, whatever
+        // the catalog reconciliation below does.
+        self.refresh_files();
         // The log has the change: the entry follows it (a new query reads the new version).
         let mut changed = (**table).clone();
         match &ask {
@@ -216,7 +219,7 @@ impl Session {
                     && let Some(c) = changed
                         .columns
                         .iter_mut()
-                        .find(|c| same_name(&c.name, column, env.analysis.conf.case_sensitive))
+                        .find(|c| names_match(&c.name, column, env.analysis.conf.case_sensitive))
                 {
                     c.comment = Some(text.clone());
                 }
@@ -225,8 +228,6 @@ impl Session {
         if !self.state.catalog.store.replace_table(table, changed) {
             return Err(concurrent_change(name));
         }
-        // A cached frame over the table reads the old schema.
-        self.refresh_files();
         self.empty_frame().await
     }
 
@@ -283,14 +284,5 @@ fn ident_of(column: &ColumnName) -> Result<String, KrishivError> {
     match path_of(column)?.as_slice() {
         [one] => Ok(one.clone()),
         _ => Err(unsupported("a dotted name after AFTER")),
-    }
-}
-
-/// Whether the column names are the same under the session's resolver.
-fn same_name(a: &str, b: &str, case_sensitive: bool) -> bool {
-    if case_sensitive {
-        a == b
-    } else {
-        a.eq_ignore_ascii_case(b)
     }
 }

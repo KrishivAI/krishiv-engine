@@ -1288,7 +1288,7 @@ impl Checker<'_> {
                     .unwrap_or_default()
                     .to_owned(),
             },
-            other => other.plain_label(),
+            other => other.error_label(),
         }
     }
 

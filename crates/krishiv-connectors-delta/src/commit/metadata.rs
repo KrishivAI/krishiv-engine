@@ -209,6 +209,8 @@ fn attempt(
     write_id: &str,
 ) -> Result<Attempt, KrishivError> {
     let bytes = commit_file(c, version - 1, write_id)?;
+    // A commit file the reader would refuse is never written.
+    crate::engine::json::check_size(e.limits(), &c.table, bytes.len() as u64)?;
     let url = commit_url(e.table_root(), version)?;
     match e.storage().put(&url, bytes, false) {
         Ok(()) => Ok(Attempt::Committed),

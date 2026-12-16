@@ -417,6 +417,39 @@ fn a_column_mapped_table_takes_comments_but_not_new_columns() {
         &format!("CREATE TABLE cm USING delta LOCATION '{}'", dir.display()),
     )
     .unwrap();
+    // The newest `metaData` of the log (the fixture's last commit may hold none).
+    let latest_meta = |commits: &[(u64, Vec<Value>)]| -> Vec<Value> {
+        commits
+            .iter()
+            .rev()
+            .find(|(_, a)| action(a, "metaData").is_some())
+            .unwrap()
+            .1
+            .clone()
+    };
+    let mapping_of = |actions: &[Value]| -> Value {
+        let schema: Value = serde_json::from_str(
+            action(actions, "metaData").unwrap()["schemaString"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        let a2 = schema["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == "a2")
+            .unwrap();
+        serde_json::json!([
+            a2["metadata"]["delta.columnMapping.physicalName"],
+            a2["metadata"]["delta.columnMapping.id"]
+        ])
+    };
+    let original = mapping_of(&latest_meta(&log(&dir)));
+    assert!(
+        original[0].is_string() && original[1].is_number(),
+        "{original}"
+    );
     run(
         &s,
         "ALTER TABLE cm ALTER COLUMN a2 COMMENT 'renamed column'",
@@ -436,8 +469,7 @@ fn a_column_mapped_table_takes_comments_but_not_new_columns() {
         .find(|f| f["name"] == "a2")
         .unwrap();
     assert_eq!(a2["metadata"]["comment"], "renamed column");
-    assert!(a2["metadata"]["delta.columnMapping.physicalName"].is_string());
-    assert!(a2["metadata"]["delta.columnMapping.id"].is_number());
+    assert_eq!(mapping_of(last), original, "the mapping metadata is kept");
     assert_eq!(meta["configuration"]["delta.columnMapping.mode"], "name");
     // The table still reads through its mapping.
     let read = rows(&run(&s, "select cast(id as string), a2 from cm where id = 1").unwrap());
@@ -448,7 +480,11 @@ fn a_column_mapped_table_takes_comments_but_not_new_columns() {
         "UNSUPPORTED_FEATURE.TABLE_OPERATION",
         "{e}"
     );
-    assert!(param(&e, "operation").contains("column mapping"), "{e}");
+    assert_eq!(
+        param(&e, "operation"),
+        "ALTER TABLE ... ADD COLUMNS on a Delta table with column mapping",
+        "{e}"
+    );
 }
 
 /// A nested column name is a Delta table's: any other table refuses it by name.
@@ -507,6 +543,80 @@ fn a_collated_column_is_not_added_to_a_delta_table() {
         "UNSUPPORTED_FEATURE.TABLE_OPERATION",
         "{e}"
     );
-    assert!(param(&e, "operation").contains("collated"), "{e}");
+    assert_eq!(
+        param(&e, "operation"),
+        "ALTER TABLE ... ADD COLUMNS of a collated string or a user-defined type column",
+        "{e}"
+    );
     assert_eq!(log(&dir).len(), before);
+}
+
+/// What delta-spark 4.4.1 refuses in a new column or accepts as a distinct name (a probe on a
+/// Spark 4.2.0 run, 2026-12-16): NOT NULL at any depth, a character of ` ,;{}()\n\t=` in any name,
+/// and `s.z` beside `` `s.z` ``.
+#[test]
+fn new_column_names_and_nullability_are_checked_as_delta_spark_checks_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("n");
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!(
+            "CREATE TABLE n (id BIGINT, s STRUCT<x: INT>) USING delta LOCATION '{}'",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    let commits = log(&dir).len();
+    for (sql, class, key, value) in [
+        (
+            "ALTER TABLE n ADD COLUMNS (d STRUCT<x: INT NOT NULL>)",
+            "DELTA_OPERATION_NOT_ALLOWED",
+            "operation",
+            "NOT NULL in ALTER TABLE ADD COLUMNS",
+        ),
+        (
+            "ALTER TABLE n ADD COLUMNS (d ARRAY<STRUCT<x: INT NOT NULL>>)",
+            "DELTA_OPERATION_NOT_ALLOWED",
+            "operation",
+            "NOT NULL in ALTER TABLE ADD COLUMNS",
+        ),
+        (
+            "ALTER TABLE n ADD COLUMNS (`bad name` INT)",
+            "DELTA_INVALID_CHARACTERS_IN_COLUMN_NAMES",
+            "invalidColumnNames",
+            "bad name",
+        ),
+        (
+            "ALTER TABLE n ADD COLUMNS (s.`a=b` INT)",
+            "DELTA_INVALID_CHARACTERS_IN_COLUMN_NAMES",
+            "invalidColumnNames",
+            "s.a=b",
+        ),
+        (
+            "ALTER TABLE n ADD COLUMNS (s.z INT, s.Z INT)",
+            "COLUMN_ALREADY_EXISTS",
+            "columnName",
+            "`s`.`Z`",
+        ),
+    ] {
+        let e = run(&s, sql).unwrap_err();
+        assert_eq!(e.error_class().name(), class, "{sql}: {e}");
+        assert_eq!(param(&e, key), value, "{sql}: {e}");
+    }
+    assert_eq!(log(&dir).len(), commits, "nothing was committed");
+    // `s.z` and a column named `s.z` are two names, written with the dotted one quoted.
+    run(&s, "ALTER TABLE n ADD COLUMNS (s.z INT, `s.z` INT)").unwrap();
+    let last = log(&dir).pop().unwrap().1;
+    let info = action(&last, "commitInfo").unwrap();
+    assert_eq!(
+        info["operationParameters"]["columns"],
+        r#"[{"column":{"name":"s.z","type":"integer","nullable":true,"metadata":{}}},{"column":{"name":"`s.z`","type":"integer","nullable":true,"metadata":{}}}]"#
+    );
+    run(&s, "ALTER TABLE n ALTER COLUMN `s.z` COMMENT 'dotted'").unwrap();
+    let last = log(&dir).pop().unwrap().1;
+    assert_eq!(
+        action(&last, "commitInfo").unwrap()["operationParameters"]["column"],
+        r#"{"name":"`s.z`","type":"integer","nullable":true,"metadata":{"comment":"dotted"}}"#
+    );
 }

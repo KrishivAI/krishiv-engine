@@ -1287,3 +1287,27 @@ fn a_metadata_commit_fails_after_a_metadata_or_protocol_winner() {
         .unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::DeltaProtocolChanged, "{e}");
 }
+
+#[test]
+fn a_metadata_commit_the_reader_would_refuse_is_never_written() {
+    let env = Env::with_limits(DeltaLimits {
+        max_metadata_bytes: 4000,
+        ..DeltaLimits::default()
+    });
+    let s = env.snapshot();
+    let e = env
+        .rt
+        .block_on(metadata::commit_metadata(
+            &env.engine,
+            &s,
+            describe(&s, &"x".repeat(4000)),
+            fast(),
+        ))
+        .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCatalogLimitExceeded,
+        "{e}"
+    );
+    assert_eq!(env.latest(), 1, "nothing was written");
+}

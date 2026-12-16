@@ -27,10 +27,10 @@ fn alter_table_takes_dotted_column_paths_and_unparenthesized_add_columns() {
         [vec!["s", "z"], vec!["a.b"], vec!["w"]]
     );
     assert_eq!(defs[0].comment.as_deref(), Some("c"));
-    assert!(matches!(
-        &positions[0],
-        Some(ast::ChangeColumnAction::After(_))
-    ));
+    let Some(ast::ChangeColumnAction::After(ast::ColumnName::Ident(after))) = &positions[0] else {
+        panic!("AFTER x: {:?}", positions[0]);
+    };
+    assert_eq!(after.value, "x");
     assert!(matches!(
         &positions[1],
         Some(ast::ChangeColumnAction::First)
@@ -42,18 +42,41 @@ fn alter_table_takes_dotted_column_paths_and_unparenthesized_add_columns() {
         panic!("ADD COLUMN");
     };
     assert_eq!(path(&defs[0].name), ["arr", "element", "b"]);
-    let ast::AlterTableAction::AlterColumn { name, .. } =
-        action("ALTER TABLE t ALTER COLUMN m.value.v COMMENT 'x'")
+    let ast::AlterTableAction::AlterColumn {
+        name, action: act, ..
+    } = action("ALTER TABLE t ALTER COLUMN m.value.v COMMENT 'x'")
     else {
         panic!("ALTER COLUMN");
     };
     assert_eq!(path(&name), ["m", "value", "v"]);
-    let ast::AlterTableAction::ChangeColumn { name, .. } =
-        action("ALTER TABLE t CHANGE COLUMN s.x SET NOT NULL")
+    assert_eq!(act, ast::AlterColumnAction::Comment("x".to_owned()));
+    let ast::AlterTableAction::ChangeColumn {
+        name, action: act, ..
+    } = action("ALTER TABLE t CHANGE COLUMN s.x SET NOT NULL")
     else {
         panic!("CHANGE COLUMN");
     };
     assert_eq!(path(&name), ["s", "x"]);
+    assert_eq!(act, ast::ChangeColumnAction::SetNotNull);
     // A column of `CREATE TABLE` is one identifier.
-    assert!(crate::parser::parse_statement_unchecked("CREATE TABLE t (a.b INT)", v43()).is_err());
+    let e = crate::parser::parse_statement_unchecked("CREATE TABLE t (a.b INT)", v43())
+        .expect_err("a dotted CREATE TABLE column");
+    assert_eq!(
+        e.error.error_class(),
+        krishiv_common::error::ErrorClass::ParseSyntaxError
+    );
+    assert!(e.error.to_string().contains("'.'"), "{}", e.error);
+    // A repeated position descriptor names the last part of the path, as Spark's `name.last`.
+    let e = parse_statement("ALTER TABLE t ADD COLUMNS (s.z INT FIRST AFTER x)", &v43())
+        .expect_err("FIRST and AFTER together");
+    let params = e.error.message_parameters();
+    assert_eq!(
+        params
+            .iter()
+            .find(|(k, _)| *k == "columnName")
+            .map(|(_, v)| v.as_str()),
+        Some("z"),
+        "{}",
+        e.error
+    );
 }

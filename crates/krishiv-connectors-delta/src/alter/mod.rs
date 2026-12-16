@@ -21,10 +21,11 @@ use arrow_schema::Field;
 use delta_kernel::schema::{MetadataValue, StructType};
 use delta_kernel::table_features::ColumnMappingMode;
 use krishiv_common::error::{
-    DeltaOperationNotAllowed, FieldAlreadyExists, FieldNotFound, InvalidFieldName, KrishivError,
-    LegacyErrorTemp2330, UnresolvedColumnWithSuggestion, UnsupportedFeatureTableOperation,
+    ColumnAlreadyExists, DeltaInvalidCharactersInColumnNames, DeltaOperationNotAllowed,
+    FieldAlreadyExists, FieldNotFound, InvalidFieldName, KrishivError, LegacyErrorTemp2330,
+    UnresolvedColumnWithSuggestion, UnsupportedFeatureTableOperation,
 };
-use krishiv_common::names::{check_column_name_duplication, quote_parts};
+use krishiv_common::names::quote_parts;
 use serde_json::{Map, Value};
 
 use self::tree::{
@@ -36,6 +37,13 @@ use crate::engine::schema::to_kernel_field;
 use crate::error::from_kernel;
 use crate::features::{WriteProtocol, check_write};
 use crate::table::DeltaTable;
+
+/// Whether two column names are the same under the session's resolver, as the connector
+/// resolves a path.
+#[must_use]
+pub fn names_match(a: &str, b: &str, case_sensitive: bool) -> bool {
+    tree::same(a, b, case_sensitive)
+}
 
 /// Where a new column goes among its siblings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,6 +168,11 @@ impl DeltaTable {
                 from_kernel(&delta_kernel::KernelError::generic(e.to_string()), table)
             })?;
             body.insert("schemaString".to_owned(), Value::from(text));
+        }
+        // The commit must stay within what the reader parses: a schema past the limits would be
+        // durable and unreadable.
+        if let Some(schema) = body.get("schemaString").and_then(Value::as_str) {
+            crate::engine::json::check_schema_string(self.engine().limits(), table, schema)?;
         }
         let committed = commit_metadata(
             self.engine(),
@@ -315,15 +328,46 @@ fn add_columns(
         path.push(c.field.name().clone());
         path
     };
-    if columns.iter().any(|c| !c.field.is_nullable()) {
+    // Delta refuses NOT NULL at any depth of a new column (`DDL`-probe: `STRUCT<x: INT NOT NULL>`,
+    // an array of such structs).
+    if columns
+        .iter()
+        .any(|c| !c.field.is_nullable() || not_null_inside(c.field.data_type()))
+    {
         return Err(DeltaOperationNotAllowed {
             operation: "NOT NULL in ALTER TABLE ADD COLUMNS".to_owned(),
         }
         .into());
     }
-    // Spark's `checkColumnNameDuplication` of the columns added together.
-    let written: Vec<String> = columns.iter().map(|c| full(c).join(".")).collect();
-    check_column_name_duplication(written.iter().map(String::as_str), cs)?;
+    // Spark's `checkColumnNameDuplication` of the columns added together, by path component:
+    // `s.z` (a field of `s`) and `` `s.z` `` (a column named so) are two names.
+    let fold = |p: &[String]| -> Vec<String> {
+        p.iter()
+            .map(|x| if cs { x.clone() } else { x.to_lowercase() })
+            .collect()
+    };
+    for (i, c) in columns.iter().enumerate() {
+        if columns[..i]
+            .iter()
+            .any(|o| fold(&full(o)) == fold(&full(c)))
+        {
+            return Err(ColumnAlreadyExists {
+                column_name: quote_parts(&full(c)),
+            }
+            .into());
+        }
+    }
+    // delta-spark checks the characters of every name of the schema it commits.
+    let invalid: Vec<String> = columns
+        .iter()
+        .flat_map(|c| invalid_names(&full(c), &c.field))
+        .collect();
+    if !invalid.is_empty() {
+        return Err(DeltaInvalidCharactersInColumnNames {
+            invalid_column_names: invalid.join(", "),
+        }
+        .into());
+    }
     let mut entries = Vec::with_capacity(columns.len());
     for c in columns {
         let path = full(c);
@@ -423,7 +467,7 @@ fn add_columns(
         .join(",");
         let mut entry = format!(
             "{{\"column\":{{\"name\":{},\"type\":{ty_name},\"nullable\":true,\"metadata\":{{{metadata}}}}}",
-            json_string(&path.join(".")),
+            json_string(&history_name(&path)),
         );
         if let Some(p) = position {
             entry.push_str(&format!(",\"position\":{}", json_string(&p)));
@@ -440,18 +484,95 @@ fn add_columns(
     Ok(parameters)
 }
 
-/// Whether `field` or a field inside its type has Krishiv's `krishiv.spark_type` tag.
+/// The characters a Delta column name may not hold without column mapping.
+const INVALID_NAME_CHARS: &[char] = &[' ', ',', ';', '{', '}', '(', ')', '\n', '\t', '='];
+
+/// The path of `field` and of every field inside its type (joined by dots, as delta-spark's
+/// `invalidColumnNames` prints them) whose name holds a character of [`INVALID_NAME_CHARS`].
+fn invalid_names(path: &[String], field: &Field) -> Vec<String> {
+    use arrow_schema::DataType as Arrow;
+    fn inside(parent: &[String], t: &Arrow, out: &mut Vec<String>) {
+        match t {
+            Arrow::Struct(fields) => {
+                for f in fields {
+                    let mut p = parent.to_vec();
+                    p.push(f.name().clone());
+                    if f.name().contains(INVALID_NAME_CHARS) {
+                        out.push(p.join("."));
+                    }
+                    inside(&p, f.data_type(), out);
+                }
+            }
+            Arrow::List(f) | Arrow::LargeList(f) | Arrow::FixedSizeList(f, _) => {
+                inside(parent, f.data_type(), out);
+            }
+            Arrow::Map(f, _) => inside(parent, f.data_type(), out),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if field.name().contains(INVALID_NAME_CHARS) {
+        out.push(path.join("."));
+    }
+    inside(path, field.data_type(), &mut out);
+    out
+}
+
+/// Whether a struct field inside `t` (through arrays and maps) is NOT NULL.
+fn not_null_inside(t: &arrow_schema::DataType) -> bool {
+    use arrow_schema::DataType as Arrow;
+    match t {
+        Arrow::Struct(fields) => fields
+            .iter()
+            .any(|f| !f.is_nullable() || not_null_inside(f.data_type())),
+        Arrow::List(f) | Arrow::LargeList(f) | Arrow::FixedSizeList(f, _) => {
+            not_null_inside(f.data_type())
+        }
+        // A map's entries are a struct of a key that is never null.
+        Arrow::Map(f, _) => match f.data_type() {
+            Arrow::Struct(kv) => {
+                kv.iter().any(|x| not_null_inside(x.data_type()))
+                    || kv.get(1).is_some_and(|v| !v.is_nullable())
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// A column path as delta-spark's history prints it: the parts joined by dots, a part that
+/// holds a dot in backquotes (`` s.`q.r` ``).
+fn history_name(parts: &[String]) -> String {
+    parts
+        .iter()
+        .map(|p| {
+            if p.contains('.') {
+                format!("`{p}`")
+            } else {
+                p.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Whether `field` or a field inside its type has Krishiv's `krishiv.spark_type` tag, or an
+/// Arrow extension name (a Variant): neither is a Delta type.
 fn carries_type_tag(field: &Field) -> bool {
     use arrow_schema::DataType as Arrow;
     field
         .metadata()
         .contains_key(krishiv_types::arrow::SPARK_TYPE_METADATA_KEY)
+        || field.metadata().contains_key("ARROW:extension:name")
         || match field.data_type() {
             Arrow::Struct(fields) => fields.iter().any(|f| carries_type_tag(f)),
-            Arrow::List(f) | Arrow::LargeList(f) | Arrow::FixedSizeList(f, _) => {
-                carries_type_tag(f)
-            }
-            Arrow::Map(f, _) => carries_type_tag(f),
+            Arrow::List(f)
+            | Arrow::LargeList(f)
+            | Arrow::ListView(f)
+            | Arrow::LargeListView(f)
+            | Arrow::FixedSizeList(f, _)
+            | Arrow::Map(f, _) => carries_type_tag(f),
+            Arrow::Dictionary(_, v) => carries_type_tag(&Field::new("v", (**v).clone(), true)),
             _ => false,
         }
 }
@@ -522,7 +643,7 @@ fn change_column(
                 .insert(COMMENT.to_owned(), MetadataValue::String(text.clone()));
         }
     }
-    let name = located.names.join(".");
+    let name = history_name(&located.names);
     let column = match field_at(fields, &located.hops) {
         Some(f) => column_json(&name, &f.ty, f.nullable, &metadata_pairs(&f.metadata)),
         None => match ty_at(fields, &located.hops) {

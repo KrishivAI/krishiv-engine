@@ -143,6 +143,15 @@ impl NewDeltaTable {
     #[must_use]
     pub fn with_description(mut self, description: Option<String>) -> Self {
         Arc::make_mut(&mut self.table).description = description;
+        // A replace built before this call holds its own copy of the new table.
+        if let Some(r) = self.replace.take() {
+            self.replace = Some(Arc::new(Replace {
+                new: Arc::clone(&self.table),
+                old: r.old.clone(),
+                or_create: r.or_create,
+                managed: r.managed,
+            }));
+        }
         self
     }
 

@@ -206,7 +206,7 @@ fn add_columns_fail_as_spark_fails() {
     )
     .unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::ColumnAlreadyExists);
-    assert_eq!(param(&e, "columnName"), "`q`");
+    assert_eq!(param(&e, "columnName"), "`Q`");
     let e = add(&mut fields, &[column(&["nope"], "x", None)]).unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::UnresolvedColumnWithSuggestion);
     assert_eq!(param(&e, "objectName"), "`nope`");
@@ -382,4 +382,87 @@ fn a_column_with_krishivs_type_tag_is_refused_at_any_depth() {
         );
         assert_eq!(names(&fields), ["id", "name", "s", "arr", "m", "p"]);
     }
+}
+
+#[test]
+fn new_names_are_checked_for_characters_and_dotted_names_stay_distinct() {
+    let mut fields = schema();
+    let e = add(&mut fields, &[column(&["s"], "a b", None)]).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::DeltaInvalidCharactersInColumnNames
+    );
+    assert_eq!(param(&e, "invalidColumnNames"), "s.a b");
+    // A name inside the new column's type is checked too, with its path.
+    let mut nested = column(&[], "n", None);
+    nested.field = Field::new(
+        "n",
+        ArrowType::Struct(vec![Field::new("x;y", ArrowType::Int32, true)].into()),
+        true,
+    );
+    let e = add(&mut fields, &[nested]).unwrap_err();
+    assert_eq!(param(&e, "invalidColumnNames"), "n.x;y");
+    // `s.z` (a field of `s`) and a column called `s.z` are two names.
+    let p = add(
+        &mut fields,
+        &[column(&["s"], "z", None), column(&[], "s.z", None)],
+    )
+    .unwrap();
+    assert!(
+        p["columns"].as_str().unwrap().contains(r#""name":"`s.z`""#),
+        "{p:?}"
+    );
+    assert_eq!(history_name(&["s".into(), "q.r".into()]), "s.`q.r`");
+}
+
+#[test]
+fn not_null_anywhere_in_a_new_column_is_refused() {
+    let mut fields = schema();
+    for ty in [
+        ArrowType::Struct(vec![Field::new("x", ArrowType::Int32, false)].into()),
+        ArrowType::List(
+            Field::new(
+                "item",
+                ArrowType::Struct(vec![Field::new("x", ArrowType::Int32, false)].into()),
+                true,
+            )
+            .into(),
+        ),
+    ] {
+        let mut c = column(&[], "d", None);
+        c.field = Field::new("d", ty, true);
+        let e = add(&mut fields, &[c]).unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::DeltaOperationNotAllowed);
+    }
+}
+
+#[test]
+fn the_type_tag_check_follows_every_wrapper_and_the_variant_extension() {
+    let tag = krishiv_types::arrow::SPARK_TYPE_METADATA_KEY.to_owned();
+    let mut inner = Field::new("i", ArrowType::Utf8, true);
+    inner.set_metadata(std::collections::HashMap::from([(tag, "x".to_owned())]));
+    let structure = ArrowType::Struct(vec![inner].into());
+    let element = std::sync::Arc::new(Field::new("item", structure.clone(), true));
+    assert!(carries_type_tag(&Field::new(
+        "a",
+        ArrowType::ListView(std::sync::Arc::clone(&element)),
+        true
+    )));
+    assert!(carries_type_tag(&Field::new(
+        "a",
+        ArrowType::LargeListView(element),
+        true
+    )));
+    assert!(carries_type_tag(&Field::new(
+        "a",
+        ArrowType::Dictionary(Box::new(ArrowType::Int32), Box::new(structure)),
+        true
+    )));
+    let mut variant = Field::new("v", ArrowType::Struct(Vec::<Field>::new().into()), true);
+    variant.set_metadata(std::collections::HashMap::from([(
+        "ARROW:extension:name".to_owned(),
+        "arrow.parquet.variant".to_owned(),
+    )]));
+    assert!(carries_type_tag(&variant));
+    assert!(!carries_type_tag(&Field::new("p", ArrowType::Int32, true)));
 }
