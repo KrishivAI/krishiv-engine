@@ -113,8 +113,11 @@ fn first_warning(requested: usize) -> bool {
     LAST_WARNED.swap(requested, Ordering::Relaxed) != requested
 }
 
-/// [`explicit_limit`] against an `effective` memory limit (tests).
-fn fitted_limit(explicit: usize, effective: Option<u64>) -> usize {
+/// [`explicit_limit`] against an `effective` memory limit. Public for the
+/// bench runner's parity test with `krishiv_alloc::pool_limit` only.
+#[doc(hidden)]
+#[must_use]
+pub fn fitted_limit(explicit: usize, effective: Option<u64>) -> usize {
     match effective {
         Some(bytes) if explicit as u64 > bytes => share_of(bytes),
         Some(bytes) => explicit.min(largest_fitting(bytes)),
