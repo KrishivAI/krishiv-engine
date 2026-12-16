@@ -1576,7 +1576,7 @@ impl Session {
                     continue;
                 };
                 let frame = DataFrame::over_plan(self.clone(), plan, keep);
-                let Ok(mut stream) = frame.execute_stream().await else {
+                let Ok(mut stream) = frame.internal().execute_stream().await else {
                     continue;
                 };
                 while let Some(Ok(_)) = futures::StreamExt::next(&mut stream).await {}
