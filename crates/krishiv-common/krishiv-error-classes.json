@@ -473,13 +473,13 @@
   },
   "KRISHIV_QUERY_SCAN_LIMIT" : {
     "message" : [
-      "The query <queryId> read <bytesRead> bytes from storage, past its limit of <limit> bytes, set by <setting>, and was cancelled. <advice>"
+      "The query <queryId> read <bytesRead> bytes from storage, past its limit of <limit> bytes, set by \"<setting>\", and was cancelled. <advice>"
     ],
     "sqlState" : "HY008"
   },
   "KRISHIV_QUERY_TIMEOUT" : {
     "message" : [
-      "The query <queryId> ran longer than its limit of <limit>, set by <setting>, and was cancelled. <advice>"
+      "The query <queryId> ran longer than its limit of <limit>, set by \"<setting>\", and was cancelled. <advice>"
     ],
     "sqlState" : "HY008"
   },

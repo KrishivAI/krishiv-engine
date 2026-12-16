@@ -422,6 +422,7 @@ fn finish(run: &Mutex<Run>, result: Result<Option<RunOutput>, KrishivError>) {
             let cancelled = matches!(
                 class,
                 "OPERATION_CANCELED"
+                    | "KRISHIV_QUERY_TIMEOUT"
                     | "KRISHIV_QUERY_KILLED"
                     | "KRISHIV_QUERY_SCAN_LIMIT"
                     | "KRISHIV_QUERY_RESULT_LIMIT"

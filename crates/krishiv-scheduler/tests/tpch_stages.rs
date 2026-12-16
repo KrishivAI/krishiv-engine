@@ -1216,7 +1216,8 @@ fn a_staged_query_charges_its_map_tasks_reads_to_the_scan_limit() {
     let plan = tpch.plan(1).unwrap();
 
     let (all, read) = scan_limited(&stages, &plan, &worker, &root, (11, u64::MAX));
-    all.unwrap();
+    // TPC-H Q1 groups by (l_returnflag, l_linestatus): the four groups A/F, N/F, N/O and R/F.
+    assert_eq!(all.unwrap(), 4, "Q1 returns its four groups");
     assert!(read > 0, "the map tasks' scans charged nothing");
 
     let limit = read / 4;

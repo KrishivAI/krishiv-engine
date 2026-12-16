@@ -61,6 +61,20 @@ fn ended_by(s: &Session, sql: &str) -> Option<KrishivError> {
     None
 }
 
+/// The first column of every row `sql` returns, as `i64`s; the statement must run to the end.
+fn ids(s: &Session, sql: &str) -> Vec<i64> {
+    let batches = block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    batches
+        .iter()
+        .flat_map(|b| {
+            b.column(0)
+                .as_primitive::<arrow_array::types::Int64Type>()
+                .values()
+                .to_vec()
+        })
+        .collect()
+}
+
 /// `state|cancel_reason` of the rows of `text`, once none is running.
 fn settled(s: &Session, text: &str) -> Vec<String> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -122,7 +136,10 @@ fn a_session_cannot_raise_its_groups_scan_limit_but_can_lower_it() {
     assert_eq!(class(&e), "KRISHIV_QUERY_SCAN_LIMIT", "{e}");
     assert!(e.to_string().contains("limit of 65536 bytes"), "{e}");
     // The limit in force is the group's: the advice says only an administrator can raise it.
-    assert!(e.to_string().contains("set by perQueryScanLimit"), "{e}");
+    assert!(
+        e.to_string().contains("set by \"perQueryScanLimit\""),
+        "{e}"
+    );
     assert!(e.to_string().contains("only an administrator"), "{e}");
     assert_eq!(settled(&s, &query), ["cancelled|scan_limit"]);
 
@@ -131,7 +148,8 @@ fn a_session_cannot_raise_its_groups_scan_limit_but_can_lower_it() {
     let e = ended_by(&s, &query).expect("past the session's limit");
     assert!(e.to_string().contains("limit of 1000 bytes"), "{e}");
     assert!(
-        e.to_string().contains("set by krishiv.query.maxScanBytes"),
+        e.to_string()
+            .contains("set by \"krishiv.query.maxScanBytes\""),
         "{e}"
     );
     assert!(e.to_string().contains("Raise it for this session"), "{e}");
@@ -148,7 +166,8 @@ fn a_session_cannot_raise_its_groups_time_limit() {
     assert_eq!(class(&e), "KRISHIV_QUERY_TIMEOUT", "{e}");
     assert!(e.to_string().contains("limit of 1s"), "{e}");
     assert!(
-        e.to_string().contains("set by perQueryExecutionTimeLimit"),
+        e.to_string()
+            .contains("set by \"perQueryExecutionTimeLimit\""),
         "{e}"
     );
     assert!(e.to_string().contains("only an administrator"), "{e}");
@@ -170,8 +189,11 @@ fn a_read_returning_more_rows_than_its_group_allows_is_cancelled() {
 
     // At the cap, and after an aggregate over many more rows, the read ends normally: the rows
     // counted are those the query returns.
-    assert!(ended_by(&s, "SELECT id FROM range(0, 10)").is_none());
-    assert!(ended_by(&s, "SELECT count(*) FROM range(0, 100000)").is_none());
+    assert_eq!(
+        ids(&s, "SELECT id FROM range(0, 10)"),
+        (0..10).collect::<Vec<_>>()
+    );
+    assert_eq!(ids(&s, "SELECT count(*) FROM range(0, 100000)"), [100_000]);
     let rows = block_on(
         block_on(s.sql("SELECT id FROM range(0, 10)"))
             .unwrap()
@@ -222,7 +244,7 @@ fn a_read_returning_more_bytes_than_its_group_allows_is_cancelled() {
 fn a_reloaded_group_file_reaches_the_next_query_of_an_open_session() {
     let s = session("reload", &groups(r#""perQueryResultRowsLimit": 1000"#));
     let q = "SELECT id FROM range(0, 100)";
-    assert!(ended_by(&s, q).is_none());
+    assert_eq!(ids(&s, q), (0..100).collect::<Vec<_>>());
     std::fs::write(
         group_file("reload"),
         groups(r#""perQueryResultRowsLimit": 10"#),
@@ -304,8 +326,8 @@ fn a_checkpoint_does_not_fill_the_result_cache_past_the_cap() {
 fn a_scripts_intermediate_result_does_not_fill_the_result_cache_past_the_cap() {
     let s = cached_session("script-cache");
     let big = "SELECT id FROM range(0, 100000)";
-    let script = format!("BEGIN {big}; SELECT 1; END");
-    assert!(ended_by(&s, &script).is_none());
+    let script = format!("BEGIN {big}; SELECT 1L; END");
+    assert_eq!(ids(&s, &script), [1]);
     let e = ended_by(&s, big).expect("past the row cap");
     assert_eq!(class(&e), "KRISHIV_QUERY_RESULT_LIMIT", "{e}");
 }
@@ -315,7 +337,7 @@ fn a_scripts_intermediate_result_is_not_stopped_by_a_result_cap() {
     let s = session("script-rows", &groups(r#""perQueryResultRowsLimit": 1000"#));
     // The first `SELECT` is held by the script, not returned: only the last is a result.
     let script = "BEGIN SELECT id FROM range(0, 100000); SELECT id FROM range(0, 10); END";
-    assert!(ended_by(&s, script).is_none());
+    assert_eq!(ids(&s, script), (0..10).collect::<Vec<_>>());
     assert_eq!(cancelled(&s), Vec::<String>::new());
     // The returned one is capped like any read.
     let script = "BEGIN SELECT 1; SELECT id FROM range(0, 100000); END";
@@ -358,11 +380,11 @@ fn the_byte_cap_counts_the_rows_returned_not_the_buffers_behind_them() {
     // `LIMIT` slices the batch it cuts: ten 64-byte strings are returned, but the batch's buffers
     // hold thousands.
     let limited = "SELECT id, sha2(cast(id AS STRING), 256) AS h FROM range(0, 100000) LIMIT 10";
-    assert!(ended_by(&s, limited).is_none());
+    assert_eq!(ids(&s, limited), (0..10).collect::<Vec<_>>());
     // A selective filter keeps the buffers of the batch it reads.
     let filtered = "SELECT id, sha2(cast(id AS STRING), 256) AS h FROM range(0, 100000) \
                     WHERE id % 25000 = 0";
-    assert!(ended_by(&s, filtered).is_none());
+    assert_eq!(ids(&s, filtered), [0, 25_000, 50_000, 75_000]);
     // The same query past the cap by its own rows still ends.
     let e = ended_by(
         &s,
