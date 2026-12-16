@@ -3247,7 +3247,13 @@ dependencies = [
 
 [[package]]
 name = "krishiv-connector-sdk"
-version = "0.3.0"
+version = "0.0.1"
+dependencies = [
+ "arrow-array 60.2.0",
+ "arrow-schema 60.2.0",
+ "futures",
+ "futures-core",
+]
 
 [[package]]
 name = "krishiv-connectors-cdc"
