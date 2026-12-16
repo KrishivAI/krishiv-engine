@@ -597,7 +597,7 @@ impl Pool {
         }
         let Some((index, interpreter)) = choose(&inspected.interpreters, python_ver) else {
             return Err(KrishivPythonWorkerUnavailable {
-                reason: "none listed".to_owned(),
+                reason: "no interpreter to choose".to_owned(),
             }
             .into());
         };

@@ -412,11 +412,14 @@ class _Worker:
         from krishiv._udf import source as steps
         from krishiv._udf._host import set_runner_conf
 
-        loaded = self.udfs[int(msg["udf"])]
         step = msg.get("step")
+        try:
+            loaded = self.udfs[int(msg["udf"])]
+            blob_len, length = int(msg["blob"]), int(msg["len"])
+        except (KeyError, TypeError, ValueError) as e:
+            raise _ProtocolError(f"an unreadable data source message: {e!r}") from None
         if not isinstance(loaded, _Source) or step not in ("create", "plan", "read"):
             raise _ProtocolError(f"step {step!r} of a UDF that is not a data source, or no step of one")
-        blob_len, length = int(msg["blob"]), int(msg["len"])
         data = _read_memfd(fd, blob_len + length)
         try:
             request = json.loads(data.slice(blob_len).to_pybytes())

@@ -419,11 +419,8 @@ run it either and fails with `INTERNAL_ERROR`.
 
 ## Python artifacts in server mode
 
-The Spark Connect server does not hand a session's Python artifacts to its UDF workers yet: pyfiles and archives a
-Connect client adds (`addArtifacts(..., pyfile=True)`, `archive=True`) do not reach the workers, so a UDF that
-imports one fails with Python's import error where Spark finds the module. The worker pool takes them
-(`SessionUdfs::set_artifacts`); the server's forwarding to it is a separate change that follows. Once a session's
-artifacts are set, the pool treats them as below.
+The Spark Connect server hands a session's pyfiles and archives (`addArtifacts(..., pyfile=True)`, `archive=True`)
+to its UDF workers.
 
 Pyfiles go on the workers' `sys.path`, as in Spark: the files directory, then each zip or egg. Archives (zip, jar,
 tar, tar.gz, tgz) are unpacked into the same files directory under their `#alias`, or else their file name, as

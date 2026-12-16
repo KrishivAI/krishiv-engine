@@ -409,3 +409,62 @@ fn a_dropped_read_kills_its_worker() {
     }
     assert_eq!(pool.live_workers(), 0, "the sleeping worker is killed");
 }
+
+/// A source whose worker code is hostile: `patch` replaces a step of `krishiv._udf.source` from `hook`.
+fn hostile(python: &Path, hook: &str, patch: &str) -> SourcePayload {
+    let init = if hook == "__init__" { patch } else { "pass" };
+    let reader = if hook == "reader" { patch } else { "pass" };
+    payload(
+        python,
+        &format!(
+            "class R(DataSourceReader):\n  def read(self, p):\n    yield (1, 'a')\n\
+             class S(DataSource):\n  def __init__(self, options):\n    import os, krishiv._udf.source as s\n    {init}\n  \
+             @classmethod\n  def name(cls): return 'demo'\n  \
+             def schema(self): return 'a bigint, s string'\n  \
+             def reader(self, schema):\n    import os, krishiv._udf.source as s\n    {reader}\n    return R()"
+        ),
+    )
+}
+
+/// The server holds its bounds against a worker that does not: one that sends more than the read's limit, or a
+/// length its file does not have.
+#[test]
+fn a_read_answer_is_checked_by_the_server() {
+    let Some(python) = python() else { return };
+    let (_pool, udfs) = udfs(&python);
+    for (patch, class) in [
+        (
+            "s.read = lambda planned, request, fd: os.ftruncate(fd, 2 << 20) or (2 << 20)",
+            ErrorClass::KrishivPythonDataSourceLimit,
+        ),
+        (
+            "s.read = lambda planned, request, fd: 100",
+            ErrorClass::KrishivPythonWorkerExited,
+        ),
+    ] {
+        let source = hostile(&python, "reader", patch);
+        let instance = create(&udfs, &source, &[]).expect("create");
+        let planned = block_on(instance.plan(&[], false)).expect("plan");
+        let e = block_on(planned.read(LIMITS)).expect_err("refused");
+        assert_eq!(e.error_class(), class, "{e}");
+    }
+}
+
+#[test]
+fn an_oversized_instance_or_answer_is_the_steps_failure() {
+    let Some(python) = python() else { return };
+    let (_pool, udfs) = udfs(&python);
+    let source = hostile(&python, "__init__", "self.big = b'x' * (17 << 20)");
+    let e = create(&udfs, &source, &[]).expect_err("the instance is too large");
+    assert_eq!(e.error_class(), ErrorClass::PythonDataSourceError, "{e}");
+    assert!(e.to_string().contains("16777216"), "{e}");
+    let source = hostile(
+        &python,
+        "__init__",
+        "s.plan = lambda instance, request: ({'pushed': [0] * 600000}, b'')",
+    );
+    let instance = create(&udfs, &source, &[]).expect("create");
+    let e = block_on(instance.plan(&[], false)).expect_err("the JSON is too large");
+    assert_eq!(e.error_class(), ErrorClass::PythonDataSourceError, "{e}");
+    assert!(e.to_string().contains("1048576"), "{e}");
+}

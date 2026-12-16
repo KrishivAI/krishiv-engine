@@ -281,13 +281,21 @@ fn a_table_argument_is_refused() {
         table_arg_options: None,
         in_subquery_values: Vec::new(),
     }));
-    let e = fails(translate_relation_with(
-        &call(udtf(typed(300), vec![table])),
-        &c,
-        &mut host,
-    ));
-    assert_eq!(class(&e), ErrorClass::KrishivUnsupportedFeature);
-    assert!(e.to_string().contains("TABLE arguments"), "{e}");
+    let named = expr(ExprType::NamedArgumentExpression(Box::new(
+        pb::NamedArgumentExpression {
+            key: "t".to_owned(),
+            value: Some(Box::new(table.clone())),
+        },
+    )));
+    for argument in [table, named] {
+        let e = fails(translate_relation_with(
+            &call(udtf(typed(300), vec![argument])),
+            &c,
+            &mut host,
+        ));
+        assert_eq!(class(&e), ErrorClass::KrishivUnsupportedFeature);
+        assert!(e.to_string().contains("TABLE arguments"), "{e}");
+    }
     assert!(host.0.is_empty(), "nothing reached the host");
 }
 

@@ -9,6 +9,7 @@ use arrow_array::{Int32Array, RecordBatch, types::Int64Type};
 use arrow_schema::{DataType, Field, Schema};
 
 use super::*;
+use krishiv_plan::analyzer::Securable;
 
 /// A source of the rows `0..rows` that counts its reads.
 struct Counted {
@@ -209,6 +210,57 @@ async fn derived_names_are_reserved() {
     }
     assert_eq!(session.temp_table_names(), ["v"]);
     assert_eq!(rows(&session, &name).await, 3, "the load still reads");
+}
+
+/// A stored view or table of a load's derived name shadows nothing: the load still reads its source and no
+/// result of it is kept, and a `DROP TABLE` of the name drops the stored table alone, after an analysis that
+/// lists the directory the run deletes (design §5.2).
+#[tokio::test]
+async fn a_stored_relation_of_a_derived_name_leaves_the_load_alone() {
+    let name = load(1);
+    for create in [
+        format!("CREATE VIEW {name} AS SELECT 9 AS k"),
+        format!("CREATE TABLE {name} (k INT) USING parquet"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let session = Session::builder()
+            .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+            .config("krishiv.resultCache.enabled", "true")
+            .build()
+            .unwrap();
+        session.sql(&create).await.unwrap().collect().await.unwrap();
+        let source = Counted::new(3);
+        let _guard = source.put(&session, &name);
+        for read in 1..=2 {
+            assert_eq!(rows(&session, &name).await, 3, "{create}");
+            assert_eq!(source.reads(), read, "not result-cached: {create}");
+        }
+        if create.starts_with("CREATE VIEW") {
+            continue;
+        }
+        let drop_it = format!("DROP TABLE {name}");
+        let listed = session.analyze(&drop_it).await.unwrap();
+        let deleted: Vec<String> = listed
+            .info
+            .securables
+            .iter()
+            .filter(|u| matches!(u.securable, Securable::Path(_)))
+            .map(|u| format!("{} {}", u.privilege, u.securable))
+            .collect();
+        assert_eq!(deleted.len(), 1, "{deleted:?}");
+        assert!(
+            deleted[0].starts_with("MODIFY ") && deleted[0].contains(&name),
+            "{deleted:?}"
+        );
+        assert_eq!(class_of(&session, &drop_it).await, "none");
+        assert!(!dir.path().join(&name).exists(), "the stored table is gone");
+        assert_eq!(
+            class_of(&session, &drop_it).await,
+            "TABLE_OR_VIEW_NOT_FOUND"
+        );
+        assert_eq!(session.state.catalog.sources_held(), 1);
+        assert_eq!(rows(&session, &name).await, 3, "the load still reads");
+    }
 }
 
 #[tokio::test]

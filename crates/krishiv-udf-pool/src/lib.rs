@@ -58,7 +58,7 @@ pub use runtime::{ConfSource, SessionUdfs};
 #[cfg(target_os = "linux")]
 pub use sources::{SourceClass, SourceInstance, SourcePayload, SourceRead, SourceReadLimits};
 #[cfg(target_os = "linux")]
-pub use worker::{PythonPayload, decode_batch, decode_result};
+pub use worker::{PythonPayload, decode_batch, decode_batches, decode_result};
 
 /// The hidden subcommand of the server's binary that runs the sandbox trampoline.
 pub const WORKER_SUBCOMMAND: &str = "__udf-worker";

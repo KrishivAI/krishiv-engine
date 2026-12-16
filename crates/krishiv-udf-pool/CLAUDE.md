@@ -53,7 +53,8 @@ Paths are relative to this crate.
   `source`/`sourced`; the class loads under eval type -1). Pickled state stays opaque bytes here, so steps may run on
   different workers; the reader is pickled before `partitions()` and each partition reads with a reader of its own, as
   in Spark. A `create`/`plan` failure is `PYTHON_DATA_SOURCE_ERROR` with Spark's action and type, a `read` one
-  `PYTHON_EXCEPTION`, a read over `SourceReadLimits::max_bytes` `KRISHIV_PYTHON_DATA_SOURCE_LIMIT`. Python side:
+  `PYTHON_EXCEPTION`, a read over `SourceReadLimits::max_bytes` `KRISHIV_PYTHON_DATA_SOURCE_LIMIT`. The server's own bounds on an answer: 16 MiB pickled (no reservation counts it)
+  and 1 MiB of typed JSON. Python side:
   `python/krishiv/_udf/source.py`; `tests/sources.rs`. Not here yet: memory accounting of the result (the caller's
   scan reserves it), writes. No caller yet: Connect register and read come next
 - Spark 4.1+'s result-schema check of the map kinds under

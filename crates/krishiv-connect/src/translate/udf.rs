@@ -21,8 +21,8 @@
 //! and `additional_includes` (the 4.3.0 client never sets it; archives are PR-26c). A Scala or Java function
 //! answers Spark's `INVALID_ONE_OF_FIELD_NOT_SUPPORTED` naming the case of
 //! `CommonInlineUserDefinedFunction.function` (Krishiv runs no JVM code), an unset one
-//! `INVALID_ONE_OF_FIELD_NOT_SET`. `is_distinct` is ignored, as Spark ignores it for every function that is
-//! not an aggregate.
+//! `INVALID_ONE_OF_FIELD_NOT_SET`. `is_distinct` is ignored, as Spark ignores it:
+//! `transformPythonFuncExpression` calls `toAggregateExpression()` with no distinct flag.
 
 use std::fmt;
 

@@ -143,7 +143,12 @@ impl Translator<'_> {
         let udtf = python_udtf(fun, &self.conf.parser)?;
         let mut args = Vec::with_capacity(fun.arguments.len());
         for a in &fun.arguments {
-            match &a.expr_type {
+            // Spark takes a `TABLE` argument by position or by name.
+            let value = match &a.expr_type {
+                Some(ExprType::NamedArgumentExpression(n)) => n.value.as_deref(),
+                _ => Some(a),
+            };
+            match value.and_then(|v| v.expr_type.as_ref()) {
                 Some(ExprType::SubqueryExpression(s))
                     if s.subquery_type == SubqueryType::TableArg as i32 =>
                 {
@@ -153,7 +158,7 @@ impl Translator<'_> {
                         "TABLE arguments of Python UDTFs (DataFrame.asTable())",
                     ));
                 }
-                Some(ExprType::NamedArgumentExpression(n)) => {
+                _ if let Some(ExprType::NamedArgumentExpression(n)) = &a.expr_type => {
                     let value = self.required_expression(n.value.as_deref())?;
                     args.push(Arc::new(Expr::new(ExprNode::Alias {
                         expr: value,

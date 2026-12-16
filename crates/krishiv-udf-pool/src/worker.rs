@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 
 use crate::pool::CallWatch;
 use crate::runtime::Registered;
-use crate::sources::StepAnswer;
+use crate::sources::{MAX_STEP_JSON, StepAnswer, StepJson};
 use crate::wire::{self, Message};
 use krishiv_exec::python_relation::SchemaCheck;
 
@@ -406,10 +406,25 @@ impl Worker {
                 limit: max.to_string(),
             })
         };
+        // An instance or a reader over its bound, as the step's failure.
+        let too_large = |held: u64, max: u64| {
+            let (action, what) = if step == "create" {
+                ("create", "instance")
+            } else {
+                ("generate", "read partitions")
+            };
+            KrishivError::from(PythonDataSourceError {
+                action: action.to_owned(),
+                r#type: what.to_owned(),
+                msg: format!(
+                    "the pickled result takes {held} bytes, over the server's bound of {max} bytes"
+                ),
+            })
+        };
         let mut reply = self.exchange(&header, &file)?;
         match reply.kind() {
             "sourced" => {}
-            "error" if reply.str_field("kind") == "limit" => {
+            "error" if step == "read" && reply.str_field("kind") == "limit" => {
                 return Err(match reply.str_field("message").parse::<u64>() {
                     Ok(bytes) => over(bytes.to_string()),
                     Err(_) => self.protocol("a data source limit without its bytes"),
@@ -440,19 +455,26 @@ impl Worker {
                 .protocol("a data source answer without exactly one descriptor and its lengths"));
         };
         let total = blob_len.saturating_add(len);
-        if total > max {
-            return Err(over(total.to_string()));
+        if step == "read" {
+            if len != 0 {
+                return Err(self.protocol("a read's answer with JSON"));
+            }
+            if total > max {
+                return Err(over(total.to_string()));
+            }
+        } else {
+            if len > MAX_STEP_JSON {
+                return Err(too_large(len, MAX_STEP_JSON));
+            }
+            if total > max {
+                return Err(too_large(total, max));
+            }
         }
         let bytes =
             wire::read_untrusted(fd, total, max).map_err(|e| self.protocol(&e.to_string()))?;
         let split = usize::try_from(blob_len).map_err(|e| self.protocol(&e.to_string()))?;
-        let json = if len == 0 {
-            Value::Null
-        } else {
-            serde_json::from_slice(bytes.as_slice().get(split..).unwrap_or_default()).map_err(
-                |e| self.protocol(&format!("a data source answer that is not JSON: {e}")),
-            )?
-        };
+        let json = StepJson::parse(step, bytes.as_slice().get(split..).unwrap_or_default())
+            .map_err(|e| self.protocol(&e))?;
         Ok(StepAnswer {
             blob: bytes.slice_with_length(0, split),
             json,
@@ -865,9 +887,16 @@ fn decode_stream(bytes: Buffer, types: &[DataType]) -> Result<RecordBatch, Krish
 }
 
 /// A data source read's batches, decoded as [`decode_batch`] decodes one: any number, each given `schema`.
-pub(crate) fn decode_batches(
-    bytes: Buffer,
+/// Batches without columns hold no bytes per row, so `max_rows_without_columns` bounds their rows in all. Public
+/// for the `udf_result_ipc` fuzz target only, so hidden from the documentation; not a supported interface.
+///
+/// # Errors
+/// Anything but a well-formed, uncompressed stream of batches of that schema's types, within that bound.
+#[doc(hidden)]
+pub fn decode_batches(
+    bytes: impl Into<Buffer>,
     schema: &SchemaRef,
+    max_rows_without_columns: u64,
 ) -> Result<Vec<RecordBatch>, KrishivError> {
     let types: Vec<DataType> = schema
         .fields()
@@ -875,7 +904,16 @@ pub(crate) fn decode_batches(
         .map(|f| f.data_type().clone())
         .collect();
     let mut batches = Vec::new();
-    decode_each(bytes, &types, |batch| {
+    let mut rows = 0_u64;
+    decode_each(bytes.into(), &types, |batch| {
+        if types.is_empty() {
+            rows = rows.saturating_add(batch.num_rows() as u64);
+            if rows > max_rows_without_columns {
+                return Err(invalid(format!(
+                    "over {max_rows_without_columns} rows without columns"
+                )));
+            }
+        }
         let options = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
         let batch = RecordBatch::try_new_with_options(
             Arc::clone(schema),
@@ -990,6 +1028,9 @@ fn check_frames(bytes: &[u8]) -> Result<usize, String> {
             other => return Err(format!("an unexpected {other:?} message at byte {at}")),
         };
         if let Some(batch) = batch {
+            if batch.length() < 0 {
+                return Err(format!("a negative row count at byte {at}"));
+            }
             if batch.compression().is_some() {
                 return Err("a compressed batch (results must be uncompressed)".to_owned());
             }

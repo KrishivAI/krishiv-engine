@@ -25,6 +25,7 @@ krishiv-io = { path = "../krishiv-io", version = "=0.3.0" }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 krishiv-udf-sandbox = { path = "../krishiv-udf-sandbox", version = "=0.3.0" }
+serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
 tempfile.workspace = true
 tracing = { workspace = true, features = ["std"] }

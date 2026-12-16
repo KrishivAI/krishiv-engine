@@ -39,8 +39,36 @@ use crate::worker::{PythonPayload, decode_batches};
 const SOURCE_EVAL_TYPE: i32 = -1;
 
 /// The most bytes a `create` or `plan` answer may hold: the pickled instance, or the reader and its partitions.
-/// Spark sets no limit; this one only keeps a worker from handing the server an unbounded value.
-const MAX_STEP_RESULT: u64 = 256 << 20;
+/// The server keeps them for as long as the plan lives and no memory reservation counts them, so the bound is what
+/// a pickled reader needs. Spark sets no limit.
+const MAX_STEP_RESULT: u64 = 16 << 20;
+
+/// The most bytes of JSON in an answer: a schema, or the positions of the filters a reader took.
+pub(crate) const MAX_STEP_JSON: u64 = 1 << 20;
+
+/// What the server reads of a `create` or `plan` answer (untrusted); a `read` answer has none.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct StepJson {
+    /// `create`: the schema as Spark's JSON.
+    json: Option<String>,
+    /// `create`: the schema as DDL text, when `schema()` returned a string.
+    ddl: Option<String>,
+    /// `plan`: the positions of the offered filters the reader took.
+    pushed: Vec<u32>,
+}
+
+impl StepJson {
+    /// The JSON part `bytes` of the answer to `step`.
+    pub(crate) fn parse(step: &str, bytes: &[u8]) -> Result<Self, String> {
+        match (step, bytes.is_empty()) {
+            ("read", true) => Ok(Self::default()),
+            ("read", false) => Err("a read's answer with JSON".to_owned()),
+            _ => serde_json::from_slice(bytes)
+                .map_err(|e| format!("a data source answer that is not the step's JSON: {e}")),
+        }
+    }
+}
 
 /// A registered Python data source: a worker loads its class once, so keep one per registration.
 #[derive(Clone)]
@@ -94,7 +122,7 @@ impl std::fmt::Debug for SourceClass {
     }
 }
 
-/// An instance `create` made: pickled, with its schema.
+/// An instance `create` made: pickled, with its schema. It holds up to 16 MiB that no memory reservation counts.
 #[derive(Clone)]
 pub struct SourceInstance {
     host: Arc<Host>,
@@ -111,7 +139,8 @@ impl std::fmt::Debug for SourceInstance {
     }
 }
 
-/// A planned read: the pickled reader and its partitions.
+/// A planned read: the pickled reader and its partitions. It holds up to 16 MiB beside its instance's, with no
+/// memory reservation.
 #[derive(Clone)]
 pub struct SourceRead {
     instance: SourceInstance,
@@ -276,14 +305,15 @@ impl SourceRead {
             .host
             .step("read", self.planned.clone(), request, limits.max_bytes);
         let schema = self.instance.arrow_schema();
-        Box::pin(async move { decode_batches(step.await?.blob, &schema) })
+        let max_bytes = limits.max_bytes;
+        Box::pin(async move { decode_batches(step.await?.blob, &schema, max_bytes) })
     }
 }
 
 /// A step's answer: the bytes for the next step (or the rows), and what the server reads of it.
 pub(crate) struct StepAnswer {
     pub(crate) blob: Buffer,
-    pub(crate) json: Value,
+    pub(crate) json: StepJson,
 }
 
 impl Host {
@@ -350,10 +380,10 @@ fn create_failed(msg: String) -> KrishivError {
 /// is the caller's. A type that is no struct is one column `value`, as the embedded host reads it. The answer is
 /// the worker's (untrusted).
 fn schema_of(
-    answer: &Value,
+    answer: &StepJson,
     parse: impl FnOnce(&str) -> Result<DataType, KrishivError>,
 ) -> Result<StructType, KrishivError> {
-    let parsed = match (answer["json"].as_str(), answer["ddl"].as_str()) {
+    let parsed = match (answer.json.as_deref(), answer.ddl.as_deref()) {
         (Some(json), _) => DataType::from_json(json)
             .map_err(|e| create_failed(format!("the source's schema is unreadable: {e}")))?,
         (None, Some(ddl)) => parse(ddl)?,
@@ -366,13 +396,11 @@ fn schema_of(
 }
 
 /// Per offered filter, whether a `plan` answer (untrusted) says the reader took it.
-fn pushed_flags(answer: &Value, offered: usize) -> Result<Vec<bool>, KrishivError> {
+fn pushed_flags(answer: &StepJson, offered: usize) -> Result<Vec<bool>, KrishivError> {
     let mut pushed = vec![false; offered];
-    let taken = answer["pushed"].as_array().map(Vec::as_slice);
-    for position in taken.unwrap_or_default() {
-        let flag = position
-            .as_u64()
-            .and_then(|i| usize::try_from(i).ok())
+    for &position in &answer.pushed {
+        let flag = usize::try_from(position)
+            .ok()
             .and_then(|i| pushed.get_mut(i))
             .ok_or_else(|| {
                 KrishivError::from(PythonDataSourceError {
@@ -469,12 +497,32 @@ mod tests {
 
     #[test]
     fn a_worker_cannot_claim_a_filter_it_was_not_offered() {
+        let plan = |text: &str| StepJson::parse("plan", text.as_bytes());
         assert_eq!(
-            pushed_flags(&json!({"pushed": [1]}), 2).unwrap(),
+            pushed_flags(&plan(r#"{"pushed":[1]}"#).unwrap(), 2).unwrap(),
             [false, true]
         );
-        assert!(pushed_flags(&json!({"pushed": [2]}), 2).is_err());
-        assert!(pushed_flags(&json!({"pushed": ["0"]}), 2).is_err());
+        assert!(pushed_flags(&plan(r#"{"pushed":[2]}"#).unwrap(), 2).is_err());
+    }
+
+    #[test]
+    fn an_answer_is_only_the_json_of_its_step() {
+        for bad in [
+            r#"{"pushed":["0"]}"#,
+            r#"{"pushed":[[[[0]]]]}"#,
+            r#"{"pushed":[-1]}"#,
+            r#"{"other":1}"#,
+            "[1]",
+            "",
+        ] {
+            assert!(StepJson::parse("plan", bad.as_bytes()).is_err(), "{bad}");
+        }
+        assert!(StepJson::parse("read", b"{}").is_err());
+        assert!(StepJson::parse("read", b"").is_ok());
+    }
+
+    fn answer(text: &str) -> StepJson {
+        StepJson::parse("create", text.as_bytes()).unwrap()
     }
 
     #[test]
@@ -483,13 +531,13 @@ mod tests {
             assert_eq!(text, "int");
             Ok(DataType::Integer)
         };
-        let wrapped = schema_of(&json!({"ddl": "int"}), ddl).unwrap();
+        let wrapped = schema_of(&answer(r#"{"ddl":"int"}"#), ddl).unwrap();
         assert_eq!(
             wrapped,
             StructType::new([StructField::new("value", DataType::Integer, true)])
         );
         let never = |_: &str| Err(internal("not DDL"));
-        for bad in [json!({}), json!({"json": "{"})] {
+        for bad in [answer("{}"), answer(r#"{"json":"{"}"#)] {
             let e = schema_of(&bad, never).unwrap_err();
             assert!(e.to_string().contains("create"), "{e}");
         }

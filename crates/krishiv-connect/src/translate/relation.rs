@@ -1047,7 +1047,8 @@ impl Translator<'_> {
     /// `[CROSS|INNER|LEFT] JOIN LATERAL` lowers to: the right side reads the left side's columns by
     /// name (PySpark's `Column.outer()` sends the plain attribute, the analyzer resolves it with the left
     /// side in scope), inner and cross are [`JoinKind::LateralInner`], left outer
-    /// [`JoinKind::LateralLeft`] (whose condition the analyzer refuses, a recorded difference). Any other
+    /// [`JoinKind::LateralLeft`] (whose condition the analyzer refuses over a
+    /// Python UDTF, a recorded difference). Any other
     /// type is `INVALID_LATERAL_JOIN_TYPE`, as SQL refuses it (Spark's `LateralJoin` fails a `require`
     /// with no error class); an unspecified or unknown one `CONNECT_INVALID_PLAN.INVALID_ENUM`
     /// (`transformJoinType`).

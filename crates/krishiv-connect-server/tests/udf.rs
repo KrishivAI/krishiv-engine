@@ -2432,26 +2432,25 @@ async fn a_typed_analyze_plan_of_an_inline_udtf_leaves_no_udtf_behind() {
     assert_eq!(run.pool.live_workers(), 0);
 }
 
-/// The class `make_repeat(Api('pyspark'), kind)` of `cases.py`, cloudpickled by value as `export_cases.py`
-/// pickles it, by `python`.
+/// The handler class of `make_repeat(.., kind)` of `cases.py`, cloudpickled by value as `export_cases.py`
+/// pickles it: what a stock client sends as the call's `command`. The case's decorator is replaced by one that
+/// returns the class: PySpark's own needs `grpc`, which the worker's pinned environment lacks, and exits the
+/// script with status 0 without it.
 fn repeat_class(python: &Path, repo: &Path, kind: &str) -> Vec<u8> {
     let cases = repo.join("python/tests");
     let code = format!(
-        "import sys\nsys.path.insert(0, {:?})\nfrom pyspark import cloudpickle\n\
+        "import sys, types\nsys.path.insert(0, {:?})\nfrom pyspark import cloudpickle\n\
          from pyspark_udf.udtf import cases\ncloudpickle.register_pickle_by_value(cases)\n\
-         f = cases.make_repeat(cases.Api('pyspark'), {kind:?})\n\
-         assert f.evalType == {kind}, f.evalType\n\
-         sys.stdout.buffer.write(cloudpickle.dumps(f.func))",
+         plain = types.SimpleNamespace(udtf=lambda kind, return_type: lambda handler: handler)\n\
+         sys.stdout.buffer.write(cloudpickle.dumps(cases.make_repeat(plain, {kind:?})))",
         cases.display().to_string()
     );
-    // `pyspark.sql.connect` looks for a Spark home at import time (a client-only install has none).
     let out = Command::new(python)
         .args(["-c", &code])
-        .env("SPARK_HOME", repo.join("python"))
         .output()
         .expect("run the interpreter");
     assert!(
-        out.status.success(),
+        out.status.success() && !out.stdout.is_empty(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
