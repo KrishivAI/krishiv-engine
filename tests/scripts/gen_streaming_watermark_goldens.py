@@ -343,8 +343,8 @@ def main() -> None:
     os.environ["TZ"] = "UTC"
     time.tzset()
 
-    from pyspark.sql import SparkSession  # ty: ignore[unresolved-import]  # the Spark image or uv env
-    from pyspark.sql import functions as F  # ty: ignore[unresolved-import]
+    from pyspark.sql import SparkSession
+    from pyspark.sql import functions as F
 
     spark = (
         SparkSession.builder.master("local[2]")
