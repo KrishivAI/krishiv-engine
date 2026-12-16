@@ -509,6 +509,9 @@ fn a_spilling_query_past_its_time_limit_releases_its_memory_and_spill_files() {
         .config("krishiv.memory.limit", "6m")
         .build()
         .unwrap();
+    // Two partitions, whatever the machine: the default is one per core, and a 6 MiB pool split
+    // 24 ways cannot hold a sort's batches, so the arbitrator aborted the query for memory before
+    // its time limit ended it.
     // Longer than the wait for its first spill below, so on a loaded machine the limit never
     // ends the sort before the spill is seen; the sort never ends on its own.
     s.conf()
@@ -517,7 +520,7 @@ fn a_spilling_query_past_its_time_limit_releases_its_memory_and_spill_files() {
     let runner = {
         let s = s.clone();
         std::thread::spawn(move || {
-            let df = block_on(s.sql("SELECT id FROM range(0, 4000000000) ORDER BY id DESC"))?;
+            let df = block_on(s.sql("SELECT id FROM range(0, 4000000000, 1, 2) ORDER BY id DESC"))?;
             block_on(df.collect())
         })
     };
