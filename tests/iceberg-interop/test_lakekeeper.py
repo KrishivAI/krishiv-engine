@@ -208,7 +208,7 @@ def test_remote_signing_is_refused(lakekeeper):
     uri, endpoint = lakekeeper
     signing = load_catalog(
         "lks", uri=uri, warehouse="swh",
-        **{"s3.endpoint": endpoint, "s3.access-key-id": KEY, "s3.secret-access-key": KEY, "s3.path-style-access": "true"},
+    # An empty table: the refusal comes from the loadTable answer (signing a write needs s3fs).
     )  # fmt: skip
     # An empty table: the refusal comes from the loadTable answer, not a file (signing a write needs s3fs).
     _table(signing, "s", "t")
