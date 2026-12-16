@@ -32,6 +32,10 @@ fn call(base: &Url, method: &str, path: &str, body: &str) -> (u16, String) {
         base.port_or_known_default().unwrap()
     );
     let mut s = TcpStream::connect(&host).unwrap();
+    // A server that accepts and goes quiet fails the test; it does not hang the nightly job.
+    let deadline = Some(std::time::Duration::from_secs(30));
+    s.set_read_timeout(deadline).unwrap();
+    s.set_write_timeout(deadline).unwrap();
     write!(
         s,
         "{method} /api/2.1/unity-catalog{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
@@ -129,7 +133,29 @@ fn fixture_lists_and_loads_what_the_uc_server_holds() {
     assert_eq!(status, 200, "{page}");
     assert!(page.contains("\"next_page_token\":\""), "{page}");
 
+    #[cfg(feature = "iceberg-rest")]
+    iceberg_rest_endpoint(&base);
+
     probes(&base);
+}
+
+/// What UC's Iceberg REST endpoint must do for the Iceberg client a declared catalog reads it with (UC-4): take the
+/// UC catalog as `warehouse`, route by the prefix it answers, list the schemas, and call a table with no Iceberg
+/// metadata absent.
+#[cfg(feature = "iceberg-rest")]
+fn iceberg_rest_endpoint(base: &Url) {
+    let uri = format!(
+        "{}/api/2.1/unity-catalog/iceberg",
+        base.as_str().trim_end_matches('/')
+    );
+    let mut config = crate::iceberg_rest::RestConfig::new(&uri).unwrap();
+    config.warehouse = Some("krishiv_acc".to_owned());
+    config.allow_http = true;
+    let client =
+        crate::iceberg_rest::RestClient::new("fixture", config, Arc::new(AnyLocation)).unwrap();
+    let namespaces = client.list_namespaces(&[]).unwrap().unwrap();
+    assert!(namespaces.contains(&vec!["s".to_owned()]), "{namespaces:?}");
+    assert!(client.load_table(&["s".to_owned()], "i").unwrap().is_none());
 }
 
 /// What the server does with calls Krishiv does not make yet; printed for the job log.

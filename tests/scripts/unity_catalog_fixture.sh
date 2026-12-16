@@ -31,12 +31,15 @@ docker run -d --rm --name "$name" -p 127.0.0.1::8080 "$UNITY_CATALOG_IMAGE" >/de
 port="$(docker port "$name" 8080/tcp | head -n1 | sed 's/.*://')"
 url="http://127.0.0.1:${port}"
 ready="${url}/api/2.1/unity-catalog/catalogs"
-for _ in $(seq 120); do
-  curl -sf "$ready" >/dev/null && break
+# Each probe is bounded (--max-time) and the loop has a wall-clock deadline, so a server that accepts and stays
+# silent still reaches the failure and cleanup path.
+deadline=$((SECONDS + 120))
+while [ "$SECONDS" -lt "$deadline" ]; do
+  curl -sf --max-time 5 "$ready" >/dev/null && break
   sleep 1
 done
-curl -sf "$ready" >/dev/null || { echo "the fixture did not start" >&2; exit 1; }
+curl -sf --max-time 5 "$ready" >/dev/null || { echo "the fixture did not start" >&2; exit 1; }
 
 # --no-capture: the probes print what this server does, which later bundles read from the job log.
-KRISHIV_UNITY_URL="$url" cargo nextest run -p krishiv-catalogs --features unity \
+KRISHIV_UNITY_URL="$url" cargo nextest run -p krishiv-catalogs --features unity,iceberg-rest \
   -E 'test(fixture_lists_and_loads_what_the_uc_server_holds)' --no-tests=fail --no-capture

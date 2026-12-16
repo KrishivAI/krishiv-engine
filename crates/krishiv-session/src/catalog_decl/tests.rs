@@ -481,6 +481,22 @@ fn missing_keys_and_bad_values_fail_startup() {
     assert!(text.contains("krishiv.catalog.default"), "{text}");
 }
 
+/// A `token` no request would carry is refused, not dropped (`auth` unset or `none`).
+#[test]
+fn a_token_without_auth_token_fails_startup() {
+    for auth in [None, Some("none")] {
+        let mut pairs = vec![
+            ("krishiv.catalog.r.type", "iceberg-rest"),
+            ("krishiv.catalog.r.uri", "https://h"),
+            ("krishiv.catalog.r.token", "env:PATH"),
+        ];
+        pairs.extend(auth.map(|a| ("krishiv.catalog.r.auth", a)));
+        let text = err(&pairs, DeclMode::Server);
+        assert!(text.contains("krishiv.catalog.r.token"), "{text}");
+        assert!(text.contains("auth = token only"), "{text}");
+    }
+}
+
 const DELEGATED: [(&str, &str); 4] = [
     ("krishiv.catalog.r.type", "iceberg-rest"),
     ("krishiv.catalog.r.uri", "https://h"),

@@ -8,10 +8,11 @@
 //! writes and DDL are refused by the capability check with `UNSUPPORTED_FEATURE.CATALOG_OPERATION`). Requests go
 //! through the crate's shared `http` client (design `0.4-unity.md` §3.1), so either feature still builds without the other.
 //!
-//! Iceberg tables of UC are not read here: UC serves them through its own Iceberg REST endpoint
-//! (`/api/2.1/unity-catalog/iceberg`), which this client does not build; they are
-//! `UNSUPPORTED_FEATURE.TABLE_OPERATION`. Whether the OSS server in the test image serves that endpoint is unverified
-//! until `tests/scripts/unity_catalog_fixture.sh` (the acceptance in `fixture_tests`) has run.
+//! Iceberg tables of UC are not read by this client, which refuses them as `UNSUPPORTED_FEATURE.TABLE_OPERATION`: UC
+//! serves them through its own Iceberg REST endpoint (`/api/2.1/unity-catalog/iceberg`), which a declared `unity`
+//! catalog reads with the Iceberg REST client (`declared/unity_iceberg.rs`). Whether the OSS server in the test image
+//! serves that endpoint is unverified until `tests/scripts/unity_catalog_fixture.sh` (the acceptance in
+//! `fixture_tests`) has run.
 
 #[cfg(test)]
 mod auth_tests;

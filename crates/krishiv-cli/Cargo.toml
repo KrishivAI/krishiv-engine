@@ -49,6 +49,8 @@ mimalloc = { workspace = true, optional = true }
 
 [dev-dependencies]
 arrow-array.workspace = true
+# Signs the OIDC token of `tests/server.rs`.
+aws-lc-rs.workspace = true
 arrow-flight = { workspace = true, features = ["flight-sql"] }
 arrow-schema.workspace = true
 futures = { workspace = true, features = ["std"] }
@@ -87,6 +89,8 @@ server = [
     "krishiv-server/access-external",
     "dep:krishiv-session",
     "krishiv-session/tls",
+    # OIDC access tokens and signed act-as assertions (`krishiv.auth.oidc.*`, `krishiv.auth.impersonation.assertion.*`).
+    "krishiv-session/oidc",
     "dep:krishiv-connect-server",
     # The Connect server hosts the Python UDF worker pool; the binary runs its sandbox trampoline.
     "dep:krishiv-udf-pool",
