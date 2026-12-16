@@ -51,3 +51,13 @@ uv sync --frozen --project tests/iceberg-interop
 uv pip install --python tests/iceberg-interop/.venv/bin/python dist/krishiv-*.whl
 tests/iceberg-interop/.venv/bin/pytest tests/iceberg-interop
 ```
+
+## Apache Polaris (IW-6)
+
+`test_polaris.py` runs `apache/polaris` (pinned digest, in-memory persistence, a FILE catalog on a host folder mounted at
+the same path) and checks OAuth2 client credentials both ways: PyIceberg writes and Krishiv reads; Krishiv appends
+(`option.write=true`) and PyIceberg reads (integer columns only, the `string_view` gap above); a wrong secret is refused.
+Krishiv's side uses `auth = client-credentials` with `clientId`, `clientSecret` (`env:NAME`), `tokenEndpoint` and
+`scope = PRINCIPAL_ROLE:ALL`; the token endpoint is `http://`, so `allowInsecure = true` (embedded session).
+Polaris refuses to start with in-memory persistence and the FILE type unless `polaris.readiness.ignore-severe-issues=true`.
+Lakekeeper is the next leg. Marked `docker`.
