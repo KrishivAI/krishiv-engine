@@ -13,6 +13,6 @@ pub mod memory;
 pub mod snapshot;
 
 pub use backend::{StateBackend, StateHandle};
-pub use key::KeyRef;
+pub use key::{KeyRef, MAX_KEY_BYTES};
 pub use memory::MemoryBackend;
 pub use snapshot::{KeyGroup, StateNamespace, StateOperatorId, StateSnapshot};

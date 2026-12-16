@@ -7,6 +7,11 @@ use bytes::Bytes;
 
 use crate::snapshot::KeyGroup;
 
+/// The longest encoded state key (key group, window prefix and user key), in bytes. SlateDB stores
+/// key lengths as `u16` in SST rows and block first keys and panics at flush on a longer key that
+/// its write path accepted, so a handle refuses one first, with `KRISHIV_STATE_KEY_TOO_LARGE`.
+pub const MAX_KEY_BYTES: usize = 65_535;
+
 /// A borrowed state key (the encoded bytes, key group first).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct KeyRef<'a>(pub &'a [u8]);

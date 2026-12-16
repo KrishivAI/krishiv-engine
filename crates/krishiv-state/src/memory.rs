@@ -12,11 +12,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use bytes::Bytes;
 use futures::future::{self, BoxFuture, FutureExt as _};
 use futures::stream::{self, BoxStream, StreamExt as _};
+use krishiv_common::error::{KrishivError, KrishivStateKeyTooLarge};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_types::stream::EpochId;
 
 use crate::backend::{Result, StateBackend, StateHandle, internal};
-use crate::key::{KeyRef, key_group_of};
+use crate::key::{KeyRef, MAX_KEY_BYTES, key_group_of};
 use crate::snapshot::{StateNamespace, StateSnapshot};
 
 /// The backend name a `Memory` snapshot carries.
@@ -173,9 +174,36 @@ struct MemoryHandle {
     flushed: Vec<Op>,
     buffer: Vec<Op>,
     buffered: usize,
-    /// The first write outside the handle's key groups; fails every later commit (the buffered
+    /// The first write the handle refused; fails every later flush and commit (the buffered
     /// writes can no longer be committed, so a retry must not succeed).
-    invalid: Option<String>,
+    invalid: Option<InvalidWrite>,
+}
+
+/// Why a handle refused a write. `put` and `delete` cannot fail (S0 §4), so the refusal is kept
+/// and returned by every later `flush` and `commit_epoch`.
+#[derive(Debug, Clone)]
+enum InvalidWrite {
+    /// A key outside the handle's key groups: an engine bug.
+    OutsideGroups(String),
+    /// A key longer than [`MAX_KEY_BYTES`]: the query's key values are too long.
+    KeyTooLarge { key_bytes: usize, namespace: String },
+}
+
+impl InvalidWrite {
+    fn to_error(&self) -> KrishivError {
+        match self {
+            Self::OutsideGroups(why) => internal(why.clone()),
+            Self::KeyTooLarge {
+                key_bytes,
+                namespace,
+            } => KrishivStateKeyTooLarge {
+                key_bytes: key_bytes.to_string(),
+                namespace: namespace.clone(),
+                max_bytes: MAX_KEY_BYTES.to_string(),
+            }
+            .into(),
+        }
+    }
 }
 
 /// The value of `versions` visible at `at`.
@@ -202,11 +230,19 @@ impl MemoryHandle {
     }
 
     fn check_key(&mut self, key: &[u8]) {
-        if self.invalid.is_none() && !in_groups(key, &self.groups) {
-            self.invalid = Some(format!(
+        if self.invalid.is_some() {
+            return;
+        }
+        if key.len() > MAX_KEY_BYTES {
+            self.invalid = Some(InvalidWrite::KeyTooLarge {
+                key_bytes: key.len(),
+                namespace: format!("{:?}", self.ns),
+            });
+        } else if !in_groups(key, &self.groups) {
+            self.invalid = Some(InvalidWrite::OutsideGroups(format!(
                 "state write of a key outside key groups {:?} of {:?}",
                 self.groups, self.ns
-            ));
+            )));
         }
     }
 
@@ -258,7 +294,7 @@ impl MemoryHandle {
 
     fn commit(&mut self, epoch: EpochId) -> Result<StateSnapshot> {
         if let Some(why) = &self.invalid {
-            return Err(internal(why.clone()));
+            return Err(why.to_error());
         }
         if self.committed.is_some_and(|c| epoch <= c) {
             return Err(internal(format!(
@@ -352,6 +388,9 @@ impl StateHandle for MemoryHandle {
     }
 
     fn flush(&mut self) -> BoxFuture<'_, Result<()>> {
+        if let Some(why) = &self.invalid {
+            return future::ready(Err(why.to_error())).boxed();
+        }
         self.flushed.append(&mut self.buffer);
         self.buffered = 0;
         future::ready(Ok(())).boxed()
