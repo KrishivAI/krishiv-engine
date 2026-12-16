@@ -68,9 +68,9 @@ that fixed the limit it hit, and says whether the session or only an administrat
 every open session. A query that reads only `system` tables is not admitted through a group, so these limits do
 not apply to it. Each statement of a SQL script takes its group's limits, but the script as a whole is timed only by
 the session's `krishiv.query.maxExecutionTime`. A query answered from the result cache (`krishiv.resultCache.*`,
-off by default) is not counted against a result cap. A cached result is replayed to the principal that produced it
-(the principal is part of the cache key), so a hit gives back what that principal was allowed to produce; two gaps
-follow: a cap lowered by a reload does not reach a cached result until its entry expires (`krishiv.resultCache.ttl`),
+off by default) is not counted against a result cap. Only a result a principal's own plain read produced is cached (a run the engine makes for itself, such as a checkpoint
+or a script's intermediate statement, takes no cap and so neither fills nor reads the cache), and it is replayed to the
+principal that produced it (the principal is part of the cache key); two gaps follow: a cap lowered by a reload does not reach a cached result until its entry expires (`krishiv.resultCache.ttl`),
 and a principal that selectors route to two groups (by `source` or `clientTags`) can get from the cache what the
 other group would have refused.
 

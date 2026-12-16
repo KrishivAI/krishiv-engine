@@ -124,9 +124,13 @@ impl CancelReason {
             Self::User | Self::ClientGone => OperationCanceled {}.into(),
             Self::Timeout => KrishivQueryTimeout {
                 query_id: query_id.to_owned(),
-                limit: limit
-                    .map_or_else(|| "its time limit".to_owned(), |l| format!("{:?}", l.after)),
-                setting: limit.map_or("its time limit", |l| l.setting).to_owned(),
+                limit: limit.map_or_else(
+                    || "an unknown duration".to_owned(),
+                    |l| format!("{:?}", l.after),
+                ),
+                setting: limit
+                    .map_or("the session or its resource group", |l| l.setting)
+                    .to_owned(),
                 advice: advice(limit.map_or("", |l| l.setting), "make the query cheaper"),
             }
             .into(),
@@ -267,7 +271,8 @@ pub(crate) fn cap_result(
 /// string-view or binary-view column the views and the bytes they refer to), plus the validity
 /// bits. A sliced array (`LIMIT`) or one sharing a buffer with its source batch (a filter over
 /// views) counts what it returns, not the buffers it refers to (`get_array_memory_size`).
-/// A nested type counts its buffers as they are.
+/// A dictionary, fixed-size-list or nested (list, struct, map, union) column falls back to its
+/// buffers as they are (`get_array_memory_size`), so a slice of one counts all of them.
 pub(crate) fn delivered_bytes(batch: &arrow_array::RecordBatch) -> u64 {
     batch.columns().iter().map(column_bytes).sum()
 }
@@ -582,5 +587,58 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(heap.upgrade().is_none());
+    }
+
+    fn bytes_of(array: arrow_array::ArrayRef) -> u64 {
+        let schema = arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+            "c",
+            array.data_type().clone(),
+            true,
+        )]);
+        delivered_bytes(&arrow_array::RecordBatch::try_new(Arc::new(schema), vec![array]).unwrap())
+    }
+
+    /// A slice counts its own rows, not the buffers behind it.
+    #[test]
+    fn delivered_bytes_counts_the_slice_not_the_buffers() {
+        use arrow_array::{Array as _, Int64Array, StringArray};
+        let ints: arrow_array::ArrayRef = Arc::new(Int64Array::from_iter_values(0..1000));
+        assert_eq!(bytes_of(Arc::clone(&ints)), 8000);
+        assert_eq!(bytes_of(ints.slice(0, 10)), 80);
+        let strings: arrow_array::ArrayRef =
+            Arc::new(StringArray::from_iter_values((0..100).map(|_| "abcd")));
+        // 4 offset bytes + 4 value bytes per row.
+        assert_eq!(bytes_of(Arc::clone(&strings)), 800);
+        assert_eq!(bytes_of(strings.slice(10, 5)), 40);
+    }
+
+    #[test]
+    fn offsets_span_is_the_distance_between_first_and_last() {
+        assert_eq!(offsets_span::<i32>(&[]), 0);
+        assert_eq!(offsets_span(&[4_i32, 9, 20]), 16);
+        assert_eq!(offsets_span(&[4_i64, 4]), 0);
+    }
+
+    /// 16 bytes a view, and the bytes of a value past the 12 a view holds inline.
+    #[test]
+    fn view_bytes_adds_only_values_longer_than_twelve() {
+        let short = 5_u128;
+        let long = 40_u128;
+        assert_eq!(view_bytes(&[short, long]), 16 + 16 + 40);
+        assert_eq!(view_bytes(&[]), 0);
+    }
+
+    /// A nested column falls back to its buffers.
+    #[test]
+    fn a_nested_column_counts_its_buffers() {
+        use arrow_array::{Array as _, ListArray, types::Int32Type};
+        let list: arrow_array::ArrayRef =
+            Arc::new(ListArray::from_iter_primitive::<Int32Type, _, _>(
+                (0..10).map(|i| Some(vec![Some(i), Some(i)])),
+            ));
+        assert_eq!(
+            bytes_of(Arc::clone(&list)),
+            list.get_array_memory_size() as u64
+        );
     }
 }

@@ -277,6 +277,39 @@ fn a_checkpoint_is_not_stopped_by_a_result_cap() {
     assert_eq!(cancelled(&s), Vec::<String>::new());
 }
 
+/// A session with the result cache on and a result cap of 1000 rows.
+fn cached_session(name: &str) -> Session {
+    let s = session(name, &groups(r#""perQueryResultRowsLimit": 1000"#));
+    block_on(
+        block_on(s.sql("SET krishiv.resultCache.enabled = true"))
+            .unwrap()
+            .collect(),
+    )
+    .unwrap();
+    s
+}
+
+#[test]
+fn a_checkpoint_does_not_fill_the_result_cache_past_the_cap() {
+    let s = cached_session("checkpoint-cache");
+    let big = "SELECT id FROM range(0, 100000)";
+    let df = block_on(s.sql(big)).unwrap();
+    block_on(df.local_checkpoint(true, None)).expect("a checkpoint returns no rows");
+    // The checkpoint's own run took no cap; a plain read of the same query still does.
+    let e = ended_by(&s, big).expect("past the row cap");
+    assert_eq!(class(&e), "KRISHIV_QUERY_RESULT_LIMIT", "{e}");
+}
+
+#[test]
+fn a_scripts_intermediate_result_does_not_fill_the_result_cache_past_the_cap() {
+    let s = cached_session("script-cache");
+    let big = "SELECT id FROM range(0, 100000)";
+    let script = format!("BEGIN {big}; SELECT 1; END");
+    assert!(ended_by(&s, &script).is_none());
+    let e = ended_by(&s, big).expect("past the row cap");
+    assert_eq!(class(&e), "KRISHIV_QUERY_RESULT_LIMIT", "{e}");
+}
+
 #[test]
 fn a_scripts_intermediate_result_is_not_stopped_by_a_result_cap() {
     let s = session("script-rows", &groups(r#""perQueryResultRowsLimit": 1000"#));
