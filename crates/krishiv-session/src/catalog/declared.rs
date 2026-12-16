@@ -40,8 +40,17 @@ impl QueryCatalog {
             .is_some()
     }
 
+    /// The declared catalog `name` as this query's principal sees it; `None` for a hidden or
+    /// undeclared name.
+    pub(crate) fn declared_catalog(
+        &self,
+        name: &str,
+    ) -> Option<Arc<dyn krishiv_plan::analyzer::Catalog>> {
+        self.system.catalogs.catalog(name)
+    }
+
     /// The provider opened for a scan of `name` at `version`.
-    pub(super) fn declared_provider(
+    pub(crate) fn declared_provider(
         &self,
         name: &[String],
         version: Option<TableVersion>,
@@ -58,37 +67,54 @@ impl QueryCatalog {
     /// The table's refusal or failure to open; `KRISHIV_INVALID_CONFIG_VALUE` for a confinement
     /// setting that does not parse (server mode).
     pub(super) async fn open_declared(&self, plan: &LogicalPlan) -> Result<(), KrishivError> {
-        let loads = Arc::clone(self.system.catalogs.loads());
         let mut scans = Vec::new();
         collect_scans(plan, &mut scans);
         for scan in scans {
             let ReadSource::Table { name, options } = &scan.source else {
                 continue;
             };
-            let key = Self::declared_key(name, scan.version);
-            if loads.loaded(&key).is_some() {
-                refuse_snapshot_options(name, options)?;
-            }
-            if loads.opened(&key).is_some() {
-                continue;
-            }
-            let (Some(table), Some(query)) = (loads.loaded(&key), loads.inputs()) else {
-                continue;
-            };
-            let mut inputs: ScanInputs = query.inputs.clone();
-            if query.confine {
-                inputs.paths = Arc::new(ConfinedPaths::new(
-                    Arc::clone(&inputs.paths),
-                    PathPrefixPolicy::from_config(
-                        &inputs.config,
-                        Arc::new(krishiv_plan::analyzer::AllowAll),
-                    )?,
-                    name,
-                ));
-            }
-            let provider = run_on(&self.scans.runtime, table.open(inputs)).await?;
-            loads.put_opened(key, provider);
+            self.open_declared_table(name, scan.version, options)
+                .await?;
         }
+        Ok(())
+    }
+
+    /// Opens the declared table this query loaded as `name` at `version` (a scan of it reads
+    /// with `options`), unless it is open already; a name this query loaded from no declared
+    /// catalog is left alone. A write into the table opens its target so too (W1 step 2).
+    ///
+    /// # Errors
+    /// As [`Self::open_declared`].
+    pub(crate) async fn open_declared_table(
+        &self,
+        name: &[String],
+        version: Option<TableVersion>,
+        options: &std::collections::BTreeMap<String, OptionValue>,
+    ) -> Result<(), KrishivError> {
+        let loads = Arc::clone(self.system.catalogs.loads());
+        let key = Self::declared_key(name, version);
+        if loads.loaded(&key).is_some() {
+            refuse_snapshot_options(name, options)?;
+        }
+        if loads.opened(&key).is_some() {
+            return Ok(());
+        }
+        let (Some(table), Some(query)) = (loads.loaded(&key), loads.inputs()) else {
+            return Ok(());
+        };
+        let mut inputs: ScanInputs = query.inputs.clone();
+        if query.confine {
+            inputs.paths = Arc::new(ConfinedPaths::new(
+                Arc::clone(&inputs.paths),
+                PathPrefixPolicy::from_config(
+                    &inputs.config,
+                    Arc::new(krishiv_plan::analyzer::AllowAll),
+                )?,
+                name,
+            ));
+        }
+        let provider = run_on(&self.scans.runtime, table.open(inputs)).await?;
+        loads.put_opened(key, provider);
         Ok(())
     }
 }

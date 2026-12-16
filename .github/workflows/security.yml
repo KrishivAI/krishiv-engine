@@ -67,9 +67,14 @@ jobs:
           # installs these two; pip fetches them from PyPI, no Krishiv artifact contains them.
           # text-unidecode is Artistic-1.0-Perl OR GPL, used under Artistic-1.0-Perl;
           # sqlparse is BSD-2-Clause AND BSD-2-Clause-Views AND BSD-3-Clause, all permissive.
+          # tests/iceberg-interop/uv.lock (owner-approved 2026-12-14, test-only): mmh3, which
+          # PyIceberg's SQL catalog imports; its wheel says MIT, GitHub's scan of the source
+          # adds CC-BY-4.0 and a public-domain ref. Ships in no Krishiv artifact. A per-package
+          # exception only: CC-BY-4.0 is not added to allow-licenses.
           allow-dependencies-licenses: >-
             pkg:pypi/cffi,
             pkg:pypi/defusedxml,
+            pkg:pypi/mmh3,
             pkg:pypi/parso,
             pkg:pypi/protobuf,
             pkg:pypi/sqlparse,
