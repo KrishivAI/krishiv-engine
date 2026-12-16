@@ -59,9 +59,9 @@ use krishiv_io::split::{
 };
 use krishiv_io::{
     ByteRange, ColumnPath, FileConstants, FileFormat, FileMetadata, FileRef, FormatOptions,
-    IoContext, MetadataCols, MetadataPins, PushdownExpr, ROW_INDEX_COLUMN, RowFile, RowLevel,
-    ScanOptions, ScanRequest, ScanStream, ScanUnitMetrics, SchemaMapper, StoreId, TakeRequest,
-    TakeStream, uri_path,
+    HeldReads, IoContext, MetadataCols, MetadataPins, PushdownExpr, ROW_INDEX_COLUMN, RowFile,
+    RowLevel, ScanOptions, ScanRequest, ScanStream, ScanUnitMetrics, SchemaMapper, StoreId,
+    TakeRequest, TakeStream, uri_path,
 };
 use krishiv_memory::ConsumerHandle;
 use krishiv_types::batch::Batch;
@@ -183,6 +183,9 @@ pub struct FileScan {
     case_sensitive: bool,
     /// The roots `_metadata.file_path` prints files under.
     roots: PathRoots,
+    /// Ranges a planning read of the files fetched ([`Self::offer_held`]),
+    /// shared by the clones: the first source built takes them.
+    held: Arc<Mutex<Option<Arc<HeldReads>>>>,
     /// The footers the table was opened with, kept for this scan's reads.
     pins: Option<Arc<MetadataPins>>,
 }
@@ -222,8 +225,19 @@ impl FileScan {
             min_morsel_bytes: splits.open_cost_in_bytes,
             case_sensitive: false,
             roots: PathRoots::default(),
+            held: Arc::default(),
             pins: None,
         }
+    }
+
+    /// Offers the ranges a planning read of these files fetched to the next
+    /// source built from this scan or a clone of it: that source reads them
+    /// from `held` instead of the store, and drops them when it is dropped
+    /// (its query ended). A later source fetches as usual. The planner hands
+    /// `held` to the query too, which clears it when it ends even if no
+    /// source took it ([`krishiv_io::IoContext::hold_until_query_end`]).
+    pub fn offer_held(&self, held: Arc<HeldReads>) {
+        *self.held.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
     }
 
     /// The same scan with table columns matched to file columns by exact
@@ -409,6 +423,7 @@ impl ScanPushdown for FileScan {
                 projection,
                 mem,
                 gate,
+                reads,
             } = take;
             let p = ScanPushdowns {
                 projection: Some(projection),
@@ -427,7 +442,7 @@ impl ScanPushdown for FileScan {
             );
             let stream = krishiv_io::take(
                 self.format.as_ref(),
-                &self.io,
+                &self.io.charging(reads.as_ref()),
                 request,
                 &self.format_options,
                 mem,
@@ -635,6 +650,9 @@ pub struct FileScanSource {
     /// The key bounds cell a sorted-runs aggregate above reads
     /// ([`ScanPushdowns::sorted_bounds`]), filled by the global state.
     sorted_bounds: Option<super::SortedBoundsTarget>,
+    /// Ranges a planning read fetched, taken from the scan when this source
+    /// was built ([`FileScan::offer_held`]).
+    held: Option<Arc<HeldReads>>,
     /// Held, never read: the cache serves the scan these footers.
     _pins: Option<Arc<MetadataPins>>,
 }
@@ -664,6 +682,9 @@ struct FileScanGlobal {
     partition_filters: Vec<(usize, ScanFilter)>,
     /// Rows returned by every driver (for a limit hint).
     returned: AtomicU64,
+    /// The scan's context forked for this execution: its reads charge this query's read budget
+    /// (`krishiv.query.maxScanBytes`) and no other execution's.
+    io: IoContext,
 }
 
 /// Adds what a finished (or abandoned) split cost to the scan's totals.
@@ -693,6 +714,8 @@ struct Current {
 type MetadataFuture = BoxFuture<'static, krishiv_io::Result<Arc<dyn FileMetadata>>>;
 
 struct FileScanLocal {
+    /// The execution's context ([`FileScanGlobal::io`]): every read of this driver goes through it.
+    io: IoContext,
     consumer: Arc<ConsumerHandle>,
     /// The query's scan decode gate.
     gate: Arc<krishiv_io::ScanGate>,
@@ -993,6 +1016,11 @@ impl FileScanSource {
             roots: scan.roots.clone(),
             _pins: scan.pins.clone(),
             sorted_bounds: p.sorted_bounds,
+            held: scan
+                .held
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
         })
     }
 
@@ -1295,7 +1323,7 @@ impl FileScanSource {
             if self.drops_file(partition_filters, file) {
                 return;
             }
-            let fut = self.io.prefetch_metadata(
+            let fut = local.io.prefetch_metadata(
                 Arc::clone(&self.format),
                 file.clone(),
                 self.scan_options.needs,
@@ -1360,8 +1388,8 @@ impl FileScanSource {
         } else {
             request
         };
-        let stream = ScanStream::open(
-            &self.io,
+        let mut stream = ScanStream::open(
+            &local.io,
             self.format.as_ref(),
             f,
             range,
@@ -1372,6 +1400,9 @@ impl FileScanSource {
         )
         .await?
         .with_gate(Arc::clone(&local.gate));
+        if let Some(held) = &self.held {
+            stream = stream.serving_from(Arc::clone(held));
+        }
         if self
             .opened_files
             .lock()
@@ -1822,6 +1853,7 @@ impl Source for FileScanSource {
             cursor: MorselCursor::new(morsels.len(), ctx.query().config().seed),
             morsels,
             returned: AtomicU64::new(0),
+            io: self.io.charging(ctx.query().read_budget()),
         }))
     }
 
@@ -1839,6 +1871,7 @@ impl Source for FileScanSource {
     fn local_state(&self, ctx: &TaskContext, global: &GlobalState) -> Result<LocalState> {
         let g = global_ref::<FileScanGlobal>(global, "FileScan")?;
         Ok(Box::new(FileScanLocal {
+            io: g.io.clone(),
             rows: self
                 .runtime
                 .scan_stage(&g.request.dynamic, &self.mapped, ctx.partition()),

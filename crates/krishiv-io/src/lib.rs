@@ -43,6 +43,7 @@ pub mod parquet;
 pub mod protobuf;
 mod registry;
 
+mod held_reads;
 pub mod key_bounds;
 pub mod partition;
 mod request;
@@ -76,11 +77,12 @@ pub use io::local_dirs::LocalDirsAsMissing;
 pub use io::local_listing::SettledLocalFileSystem;
 pub use io::{
     BlockCacheStats, ByteRange, CacheKey, CacheScope, CacheStats, DistinctSample, DistinctSamples,
-    FileRef, Held, InferKey, InferredSchemas, IoConfig, IoContext, IoCounters, IoScheduler,
-    KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram, MetadataPins, ObjectScheme,
-    OpenedStore, ParsedUrl, PinnedStore, PutIfAbsent, QueryIoMemory, SampleKey, SecretResolver,
-    StoreId, StorePolicy, StoreRegistry, StoreSettings, Tail, VersionToken, infer_schema_cached,
-    is_server_scoped_option, parse_object_url, query_registry, register, register_with_options,
+    FileRef, Held, HeldUntilBound, InferKey, InferredSchemas, IoConfig, IoContext, IoCounters,
+    IoScheduler, KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram, MetadataPins,
+    ObjectScheme, OnExceeded, OpenedStore, ParsedUrl, PinnedStore, PutIfAbsent, QueryIoMemory,
+    ReadBudget, SampleKey, SecretResolver, StoreId, StorePolicy, StoreRegistry, StoreSettings,
+    Tail, VersionToken, infer_schema_cached, is_server_scoped_option, parse_object_url,
+    query_registry, register, register_with_options,
 };
 pub use json::JsonFormat;
 /// Whether this build has the cloud store builders, from `krishiv-store`.
@@ -103,6 +105,7 @@ pub use registry::{FormatRegistry, SPARK_FILE_SOURCES, is_spark_file_source};
 pub use take::{RowFile, TakeRequest, TakeStream, take};
 
 pub use constants::{FileConstants, scalar_column};
+pub use held_reads::HeldReads;
 pub use name_mapping::{MappedField, NameMapping};
 pub use partition::{
     DEFAULT_PARTITION, check_partition_column,

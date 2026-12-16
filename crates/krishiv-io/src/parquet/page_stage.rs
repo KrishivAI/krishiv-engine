@@ -143,6 +143,10 @@ pub(super) struct Outcome {
     pub(super) decisions: Vec<Decision>,
     /// Row groups with complete offset indexes.
     pub(super) offsets: Vec<Offsets>,
+    /// The dictionary pages fetched for row groups that stay, as
+    /// `(file offset, bytes)`: each starts its column chunk, so the chunk
+    /// read can skip what is already here.
+    pub(super) dictionaries: Vec<(u64, Bytes)>,
 }
 
 /// The top-level conjuncts of `predicate` (negation pushed to the
@@ -549,6 +553,7 @@ impl PageStage {
         let mut first_bloom: Option<String> = None;
         let (mut dict_pruned, mut dict_rejected) = (0_u64, 0_u64);
         let mut first_dict: Option<String> = None;
+        let mut dictionaries = Vec::new();
         for unit in &self.units {
             // A stored Bloom filter that rules the row group out ends it.
             if !unit.blooms.is_empty() {
@@ -588,7 +593,13 @@ impl PageStage {
                             continue;
                         }
                     }
-                    Ok(true) => {}
+                    Ok(true) => {
+                        for d in &unit.dicts {
+                            if let Ok(bytes) = Self::slice_bytes(&held, &d.range) {
+                                dictionaries.push((d.range.start, bytes));
+                            }
+                        }
+                    }
                     Err(why) => {
                         dict_rejected += 1;
                         first_dict.get_or_insert_with(|| why.to_string());
@@ -632,6 +643,7 @@ impl PageStage {
         Outcome {
             decisions: out,
             offsets: all_offsets,
+            dictionaries,
         }
     }
 

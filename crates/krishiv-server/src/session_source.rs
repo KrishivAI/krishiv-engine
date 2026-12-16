@@ -419,7 +419,10 @@ fn finish(run: &Mutex<Run>, result: Result<Option<RunOutput>, KrishivError>) {
         }
         Err(e) => {
             let class = e.error_class().name();
-            let cancelled = matches!(class, "OPERATION_CANCELED" | "KRISHIV_QUERY_KILLED");
+            let cancelled = matches!(
+                class,
+                "OPERATION_CANCELED" | "KRISHIV_QUERY_KILLED" | "KRISHIV_QUERY_SCAN_LIMIT"
+            );
             r.state = if cancelled { "cancelled" } else { "failed" };
             r.outcome = Some(serde_json::json!({
                 "error": krishiv_common::redact::redact(e.message()).into_owned(),

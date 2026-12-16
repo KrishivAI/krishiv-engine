@@ -39,6 +39,7 @@ pub mod local_listing;
 mod pace;
 pub mod pins;
 mod query_memory;
+mod read_budget;
 pub mod staging;
 pub mod stores;
 pub mod upload;
@@ -78,14 +79,15 @@ pub use self::cache::{CacheKey, CacheStats, MetadataCache};
 pub use self::coalesce::{Coalesced, Waste, coalesce, coalesce_with};
 use self::directories::without_markers;
 pub use self::distinct_samples::{DistinctSample, DistinctSamples, SampleKey};
-pub use self::fault::{FaultStats, FaultStore, ScheduledRequest, TransientError};
+pub use self::fault::{FaultStats, FaultStore, GetRecord, ScheduledRequest, TransientError};
 pub use self::inferred::{InferKey, InferredSchemas, infer_schema_cached};
 pub use self::key_facts::{KeyFact, KeyFactKey, KeyFacts};
 pub use self::latency::{LATENCY_BUCKETS, LatencyHistogram};
 use self::pace::{Direction, Pacer};
 pub use self::pins::MetadataPins;
 use self::query_memory::MemorySlot;
-pub use self::query_memory::QueryIoMemory;
+pub use self::query_memory::{HeldUntilBound, QueryIoMemory};
+pub use self::read_budget::{OnExceeded, ReadBudget};
 pub use self::staging::{StagingDoomed, StagingSweep};
 pub use self::stores::{
     AZURE_ACCOUNT_KEY, AZURE_ACCOUNT_NAME, AZURE_ENDPOINT, AZURE_SAS, GCS_ENDPOINT, GCS_KEY,
@@ -641,6 +643,7 @@ impl IoScheduler {
             secrets: Arc::new(CachedSecrets::new(Arc::new(NoSecrets))),
             principal: Arc::new(Principal::unset()),
             memory: Arc::default(),
+            read_budget: None,
         }
     }
 
@@ -873,6 +876,9 @@ pub struct IoContext {
     /// The consumer for metadata reads ([`Held`] bytes), shared by the clones of the
     /// context: the session's while a statement is planned, the query's while it runs.
     memory: Arc<MemorySlot>,
+    /// The read budget (`krishiv.query.maxScanBytes`) of the one query execution this context is a
+    /// fork for ([`IoContext::charging`]); `None` on a shared context, which charges nobody.
+    read_budget: Option<Arc<ReadBudget>>,
 }
 
 /// Secrets resolved once per query: a later request for the same reference
@@ -1019,6 +1025,43 @@ impl IoContext {
     /// can abort a running query of the same session.
     pub fn bind_query_memory(&self, pool: Arc<dyn MemoryPool>) -> QueryIoMemory {
         self.memory.bind(pool)
+    }
+
+    /// Hands `held`, the ranges a planning read kept for the query's scan, to the next query
+    /// bound to this context or a clone sharing its binding ([`Self::bind_query_memory`]):
+    /// it is cleared when that query ends, so a plan whose scan never takes it (optimized
+    /// away) holds nothing past its statement. A run that can end before its bind guards them
+    /// with [`Self::clear_held_unless_bound`].
+    pub fn hold_until_query_end(&self, held: &Arc<crate::HeldReads>) {
+        self.memory.hold(held);
+    }
+
+    /// Guards the ranges handed over on this context ([`Self::hold_until_query_end`]) while no
+    /// query is bound: unless [`HeldUntilBound::bound`] is called, dropping the guard clears
+    /// them, so a planning or an admission that fails or is cancelled leaves none. Executions
+    /// of one analyzed frame share the context: one that ends early also clears what an
+    /// overlapping one holds, whose scan then reads those ranges from the store.
+    pub fn clear_held_unless_bound(&self) -> HeldUntilBound {
+        HeldUntilBound::over(&self.memory)
+    }
+
+    /// A clone of this context whose reads from storage charge `budget` (one running query
+    /// execution's `krishiv.query.maxScanBytes`) and no other: an operator of that execution reads
+    /// through it, so two executions of one analyzed frame running at once are charged each for
+    /// its own reads. Everything else (counters, caches, memory, secrets) is shared with this
+    /// context. `None` gives a clone that charges nobody.
+    #[must_use]
+    pub fn charging(&self, budget: Option<&Arc<ReadBudget>>) -> IoContext {
+        IoContext {
+            read_budget: budget.cloned(),
+            ..self.clone()
+        }
+    }
+
+    /// The read budget this context's reads charge, when it is one execution's
+    /// ([`Self::charging`]).
+    pub(crate) fn read_budget(&self) -> Option<&Arc<ReadBudget>> {
+        self.read_budget.as_ref()
     }
 
     /// The pool this context reserves metadata reads from now, when it has one
@@ -1318,6 +1361,9 @@ impl IoContext {
                         return Err(read_failed(&file.display_path(), "short read"));
                     }
                     self.count(|c| &c.bytes_read, bytes.len() as u64);
+                    if let Some(budget) = &self.read_budget {
+                        budget.charge(bytes.len() as u64);
+                    }
                     return Ok(bytes);
                 }
                 Ok(Err(e)) => match classify(&e, file) {
@@ -1390,6 +1436,14 @@ impl IoContext {
             .await
             .map_err(|e| e.into_error(&file.display_path()));
         if let Ok(meta) = &outcome {
+            // Before the cache shows the entry: another scan of this execution may take it at once.
+            if let Some(budget) = self
+                .read_budget
+                .as_ref()
+                .filter(|_| meta.whole_file().is_some())
+            {
+                budget.read_whole(file);
+            }
             cache.insert_read_in(generation, key, Arc::clone(meta));
         }
         let completion = slot.completed.fetch_add(1, Ordering::AcqRel) + 1;
