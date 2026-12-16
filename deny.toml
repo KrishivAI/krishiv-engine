@@ -124,7 +124,9 @@ deny = [
     { crate = "actix", reason = "axum/tokio only (ADR 0028)" },
     { crate = "actix-web", reason = "axum/tokio only (ADR 0028)" },
     { crate = "actix-rt", reason = "axum/tokio only (ADR 0028)" },
-    { crate = "figment", reason = "typed config registry is our own (ADR 0028)" },
+    # SlateDB (ADR 0019) reads its own `Settings` with figment; Krishiv never calls it (krishiv-state builds
+    # `Settings` from Krishiv config keys).
+    { crate = "figment", wrappers = ["slatedb"], reason = "typed config registry is our own (ADR 0028)" },
     { crate = "chrono-tz", reason = "jiff only (ADR 0028)" },
     { crate = "pyo3-arrow", reason = "own PyCapsule bridge (ADR 0028)" },
     { crate = "arrow-pyarrow", reason = "own PyCapsule bridge (ADR 0028)" },
@@ -138,7 +140,9 @@ deny = [
     # build time and its dependencies are not linked into any Krishiv binary), and `iceberg`
     # (iceberg-rust's own error type wraps anyhow; ADR 0028 update 2026-10-17, verified
     # with the skip-tree; Krishiv code never names anyhow and maps iceberg errors to its own).
-    { crate = "anyhow", wrappers = ["codspeed", "prost-derive", "iceberg"], reason = "libraries use thiserror (ADR 0028)" },
+    # The foyer crates (the SlateDB block cache, ADR 0019/0028 pins, behind krishiv-state's `slatedb` feature) use
+    # anyhow inside foyer; their errors reach Krishiv only as SlateDB errors, which krishiv-state maps to its classes.
+    { crate = "anyhow", wrappers = ["codspeed", "prost-derive", "iceberg", "foyer", "foyer-common", "foyer-memory", "foyer-storage"], reason = "libraries use thiserror (ADR 0028)" },
     # OpenDAL stays off every path (design/P3-lakehouse.md §5.1): iceberg file access goes
     # through Krishiv's own StorageFactory over krishiv-io, never iceberg-storage-opendal.
     { crate = "opendal", reason = "iceberg file access goes through krishiv-io (P3 lakehouse §5.1)" },
