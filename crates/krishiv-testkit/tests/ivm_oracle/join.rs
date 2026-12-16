@@ -14,7 +14,7 @@ use krishiv_exec::ivm::weighted::{LateRetraction, PreparedDelta};
 use krishiv_exec::rows::row_value::encode_row;
 use krishiv_types::DataType;
 
-use crate::changes::{Bag, Changes, Epoch, Rng, Row, apply, seeds};
+use crate::changes::{Bag, Changes, Epoch, Rng, Row, apply, fixed_seeds, seeds};
 use crate::reference::{Batch, Col, Table, Ty};
 
 /// Every input `t<i>(k1 INT, k2 BIGINT, p INT)`, keyed by `(k1, k2)`.
@@ -338,11 +338,13 @@ fn join_nway(n: usize, max_changes: usize) -> (u64, usize) {
 #[test]
 fn ivm_oracle_join_2way() {
     let (null_dropped, null_matched) = join_nway(2, 6);
-    assert!(null_dropped > 0, "no row was dropped for a NULL `=` key");
-    assert!(
-        null_matched > 0,
-        "no output row matched on a NULL `<=>` key"
-    );
+    if fixed_seeds() {
+        assert!(null_dropped > 0, "no row was dropped for a NULL `=` key");
+        assert!(
+            null_matched > 0,
+            "no output row matched on a NULL `<=>` key"
+        );
+    }
 }
 
 /// Three inputs on one key tuple: each term `ΔR_i` probes the others integrated or as they stood, and the
@@ -350,11 +352,13 @@ fn ivm_oracle_join_2way() {
 #[test]
 fn ivm_oracle_join_3way() {
     let (null_dropped, null_matched) = join_nway(3, 5);
-    assert!(null_dropped > 0, "no row was dropped for a NULL `=` key");
-    assert!(
-        null_matched > 0,
-        "no output row matched on a NULL `<=>` key"
-    );
+    if fixed_seeds() {
+        assert!(null_dropped > 0, "no row was dropped for a NULL `=` key");
+        assert!(
+            null_matched > 0,
+            "no output row matched on a NULL `<=>` key"
+        );
+    }
 }
 
 /// Late retractions: rows with [`LATE_PAYLOAD`] are inserted by the test, then retracted by more than they
@@ -461,7 +465,9 @@ fn ivm_oracle_late_retraction() {
                 join.check(&mut batch, seed, epoch);
             }
         }
-        assert!(late_count > 0, "{policy:?}: no late retraction was reached");
+        if fixed_seeds() {
+            assert!(late_count > 0, "{policy:?}: no late retraction was reached");
+        }
         assert_eq!(dropped, injected, "{policy:?}: dropped weight");
     }
 }

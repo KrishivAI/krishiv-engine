@@ -22,7 +22,7 @@ use krishiv_exec::rows::row_value::decode_rows;
 use krishiv_types::DataType;
 
 use crate::agg::render;
-use crate::changes::{Bag, Changes, Epoch, Rng, Row, apply as add, seeds};
+use crate::changes::{Bag, Changes, Epoch, Rng, Row, apply as add, fixed_seeds, seeds};
 use crate::reference::{Batch, Col, Ty, double, double_text, double_value};
 
 /// The input `t(k INT, x DOUBLE, v BIGINT)`; `(k, x)` is the group key.
@@ -238,8 +238,10 @@ fn ivm_oracle_agg_keys() {
             );
         }
     }
-    assert!(collapsed > 0, "no epoch held two variants of one group key");
-    assert!(left > 0, "no group left");
+    if fixed_seeds() {
+        assert!(collapsed > 0, "no epoch held two variants of one group key");
+        assert!(left > 0, "no group left");
+    }
 }
 
 /// A retraction of more than a group's key holds is `KRISHIV_IVM_LATE_RETRACTION` under every policy

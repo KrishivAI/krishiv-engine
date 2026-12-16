@@ -48,6 +48,13 @@ pub(crate) fn seeds() -> Vec<u64> {
     seeds
 }
 
+/// Whether this run uses the fixed seed list. The tests assert that their edge cases were reached only then: a
+/// random or replayed list need not reach them (a random nightly run of eight seeds misses the range guard about
+/// one night in eight), and a miss there is no engine defect.
+pub(crate) fn fixed_seeds() -> bool {
+    std::env::var_os("IVM_ORACLE_SEEDS").is_none()
+}
+
 /// SplitMix64: small, seedable and the same on every platform.
 pub(crate) struct Rng(pub u64);
 

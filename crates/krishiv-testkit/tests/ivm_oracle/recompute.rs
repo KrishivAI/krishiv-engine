@@ -20,7 +20,7 @@ use krishiv_exec::ivm::weighted::LateRetraction;
 use krishiv_exec::rows::row_value::{decode_rows, encode_row};
 use krishiv_types::DataType;
 
-use crate::changes::{Bag, Changes, Epoch, Rng, Row, apply as add, seeds};
+use crate::changes::{Bag, Changes, Epoch, Rng, Row, apply as add, fixed_seeds, seeds};
 use crate::distinct::integrate;
 use crate::reference::{Batch, Col, Ty, double, double_text, double_value};
 
@@ -239,9 +239,11 @@ fn ivm_oracle_recompute_groups() {
             );
         }
     }
-    assert!(collapsed > 0, "no epoch held two variants of one group key");
-    assert!(left > 0, "no group left");
-    assert!(quiet > 0, "no touched group kept its row");
+    if fixed_seeds() {
+        assert!(collapsed > 0, "no epoch held two variants of one group key");
+        assert!(left > 0, "no group left");
+        assert!(quiet > 0, "no touched group kept its row");
+    }
 }
 
 /// A retraction of more than a row holds is `KRISHIV_IVM_LATE_RETRACTION` under `error` and `full_refresh`,
@@ -292,24 +294,24 @@ fn ivm_oracle_recompute_late_retraction() {
 }
 
 /// Under `warn_drop` a retraction of more than a row holds is clamped to the stored weight (the entry leaves)
-/// and the excess is counted. Every other seed holds a companion row in the same group, so the group stays and
-/// its row is recomputed; otherwise the group's row is retracted. Either way the emitted rows equal those of a
+/// and the excess is counted. Each seed runs twice: with a companion row in the same group, so the group stays and
+/// its row is recomputed, and without one, so the group's row is retracted. Either way the emitted rows equal those of a
 /// fresh state fed only what is left.
 #[test]
 fn ivm_oracle_recompute_late_retraction_warn_drop() {
     let domains = domains();
     let policy = LateRetraction::WarnDrop;
     let (mut kept, mut vanished) = (0_usize, 0_usize);
-    let seeds = seeds();
-    assert!(seeds.len() > 1, "warn_drop needs two seeds: one per path");
-    for (i, seed) in seeds.into_iter().enumerate() {
-        let ctx = format!("seed {seed} warn_drop");
+    for (seed, with_companion) in seeds()
+        .into_iter()
+        .flat_map(|seed| [(seed, true), (seed, false)])
+    {
+        let ctx = format!("seed {seed} warn_drop, companion {with_companion}");
         let mut rng = Rng(seed ^ 0x3a7e);
         let row: Row = domains.iter().map(|d| rng.pick(d)).collect();
         let held = 1 + i64::try_from(rng.below(3)).unwrap_or(0);
         let mut insert: Epoch = vec![(row.clone(), held)];
-        // Every other seed holds a companion row in the same group.
-        if i % 2 == 0 {
+        if with_companion {
             let other = domains[1]
                 .iter()
                 .find(|x| **x != row[1])

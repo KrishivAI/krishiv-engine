@@ -17,7 +17,7 @@ use krishiv_exec::ivm::weighted::LateRetraction;
 use krishiv_exec::rows::row_value::decode_rows;
 use krishiv_types::DataType;
 
-use crate::changes::{Bag, Changes, Epoch, Rng, Row, apply as add, seeds};
+use crate::changes::{Bag, Changes, Epoch, Rng, Row, apply as add, fixed_seeds, seeds};
 use crate::reference::{Batch, Col, Ty, double, double_text, double_value};
 
 /// The input `t(k INT, x DOUBLE, b BIGINT)`; the whole row is the key.
@@ -184,8 +184,10 @@ fn ivm_oracle_distinct() {
             );
         }
     }
-    assert!(collapsed > 0, "no epoch held two variants of one key");
-    assert!(retracted > 0, "no distinct row left");
+    if fixed_seeds() {
+        assert!(collapsed > 0, "no epoch held two variants of one key");
+        assert!(retracted > 0, "no distinct row left");
+    }
 }
 
 /// A retraction of more than a row holds: `error` and `full_refresh` fail with `KRISHIV_IVM_LATE_RETRACTION`
