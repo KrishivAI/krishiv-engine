@@ -586,7 +586,7 @@ impl UnityClient {
                 .iter()
                 .enumerate()
                 .map(|(i, c)| new_column(c, i))
-                .collect();
+                .collect::<Result<_, _>>()?;
             let mut body = serde_json::json!({
                 "name": table.name,
                 "catalog_name": self.config.catalog,
@@ -639,6 +639,7 @@ impl UnityClient {
                 serde_json::to_vec(b).map_err(|_| protocol("a request that cannot be encoded"))
             })
             .transpose()?;
+        // The response limit is reused as the request limit on purpose: a create body is small.
         if json
             .as_ref()
             .is_some_and(|j| j.len() > self.config.limits.max_response_bytes)
@@ -704,16 +705,45 @@ pub enum UcWriteError {
     Failed(KrishivError),
 }
 
-/// One column of a create request: `type_name` is the leading word of the type text, upper case.
-fn new_column(c: &UcColumn, index: usize) -> Value {
-    let type_name: String = c
-        .type_text
-        .chars()
-        .take_while(|ch| ch.is_ascii_alphabetic() || *ch == '_')
-        .collect::<String>()
-        .to_ascii_uppercase();
+/// UC's `ColumnTypeName` for a Spark type, or `None` when UC has no name for it (the column is refused).
+fn uc_type_name(text: &str, t: &krishiv_types::DataType) -> Option<&'static str> {
+    use krishiv_types::DataType as T;
+    let lower = text.trim().to_ascii_lowercase();
+    if lower.starts_with("char(") {
+        return Some("CHAR");
+    }
+    Some(match t {
+        T::Null => "NULL",
+        T::Boolean => "BOOLEAN",
+        T::Byte => "BYTE",
+        T::Short => "SHORT",
+        T::Integer => "INT",
+        T::Long => "LONG",
+        T::Float => "FLOAT",
+        T::Double => "DOUBLE",
+        T::String => "STRING",
+        T::Binary => "BINARY",
+        T::Decimal(_) => "DECIMAL",
+        T::Date => "DATE",
+        T::Timestamp => "TIMESTAMP",
+        T::TimestampNtz => "TIMESTAMP_NTZ",
+        T::Array(_) => "ARRAY",
+        T::Map(_) => "MAP",
+        T::Struct(_) => "STRUCT",
+        T::CalendarInterval | T::YearMonthInterval { .. } | T::DayTimeInterval { .. } => "INTERVAL",
+        _ => return None,
+    })
+}
+
+/// One column of a create request. `type_name` is UC's enum value and `type_json` is Spark's `StructField` JSON,
+/// both taken from the parsed type text (`bigint` is `LONG` and `"long"`, a struct is a nested object).
+fn new_column(c: &UcColumn, index: usize) -> Result<Value, UnityError> {
+    let unusable = || protocol("a column type UC cannot take");
+    let data_type = krishiv_types::parse_data_type(&c.type_text).map_err(|_| unusable())?;
+    let type_name = uc_type_name(&c.type_text, &data_type).ok_or_else(unusable)?;
+    let type_value: Value = serde_json::from_str(&data_type.json()).map_err(|_| unusable())?;
     let type_json = serde_json::json!({
-        "name": c.name, "type": c.type_text, "nullable": c.nullable, "metadata": {}
+        "name": c.name, "type": type_value, "nullable": c.nullable, "metadata": {}
     })
     .to_string();
     let mut v = serde_json::json!({
@@ -727,7 +757,7 @@ fn new_column(c: &UcColumn, index: usize) -> Value {
     if let (Some(comment), Some(map)) = (&c.comment, v.as_object_mut()) {
         map.insert("comment".to_owned(), Value::String(comment.clone()));
     }
-    v
+    Ok(v)
 }
 
 /// The v0.7.0 404 codes of a table load that mean the table is not there: `TABLE_NOT_FOUND`, and `SCHEMA_NOT_FOUND`

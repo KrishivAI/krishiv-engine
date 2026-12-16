@@ -103,7 +103,14 @@ fn create_table_posts_an_external_table_with_ordered_columns() {
     assert_eq!(b["catalog_name"], "unity");
     assert_eq!(b["schema_name"], "default");
     let cols = b["columns"].as_array().unwrap();
-    assert_eq!(cols[0]["type_name"], "BIGINT");
+    assert_eq!(cols[0]["type_name"], "LONG");
+    // Key order is not significant to a JSON reader.
+    let field: serde_json::Value =
+        serde_json::from_str(cols[0]["type_json"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        field,
+        serde_json::json!({"name":"id","type":"long","nullable":false,"metadata":{}})
+    );
     assert_eq!(cols[0]["position"], 0);
     assert_eq!(cols[1]["type_name"], "DECIMAL");
     assert_eq!(cols[1]["type_text"], "decimal(10,2)");
@@ -163,4 +170,71 @@ fn a_server_error_is_sent_once_and_bad_names_send_nothing() {
         ));
     }
     assert_eq!(server.seen().len(), 1);
+}
+
+fn col(name: &str, type_text: &str) -> UcColumn {
+    UcColumn {
+        name: name.into(),
+        type_text: type_text.into(),
+        nullable: true,
+        position: None,
+        partition_index: None,
+        comment: None,
+    }
+}
+
+#[test]
+fn column_types_use_uc_names_and_spark_json() {
+    let server = serve(|_| Reply::Json(200, "{}".into()));
+    let client = client_of(&server);
+    let mut t = new_table();
+    t.columns = vec![
+        col("a", "tinyint"),
+        col("b", "smallint"),
+        col("c", "int"),
+        col("d", "struct<x:int,y:array<string>>"),
+        col("e", "array<bigint>"),
+        col("f", "map<string,double>"),
+        col("g", "timestamp_ntz"),
+    ];
+    client.create_table_as(&RestCaller::server(), &t).unwrap();
+    let b: serde_json::Value = serde_json::from_str(&server.seen()[0].body).unwrap();
+    let cols = b["columns"].as_array().unwrap();
+    let names: Vec<&str> = cols
+        .iter()
+        .map(|c| c["type_name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "BYTE",
+            "SHORT",
+            "INT",
+            "STRUCT",
+            "ARRAY",
+            "MAP",
+            "TIMESTAMP_NTZ"
+        ]
+    );
+    let json = |i: usize| -> serde_json::Value {
+        serde_json::from_str(cols[i]["type_json"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(json(0)["type"], "byte");
+    assert_eq!(json(2)["type"], "integer");
+    assert_eq!(json(3)["type"]["type"], "struct");
+    assert_eq!(json(3)["type"]["fields"][1]["type"]["type"], "array");
+    assert_eq!(json(4)["type"]["elementType"], "long");
+    assert_eq!(json(5)["type"]["type"], "map");
+}
+
+#[test]
+fn a_column_type_uc_cannot_take_sends_nothing() {
+    let server = serve(|_| Reply::Json(200, "{}".into()));
+    let client = client_of(&server);
+    let mut t = new_table();
+    t.columns = vec![col("a", "not a type")];
+    assert!(client.create_table_as(&RestCaller::server(), &t).is_err());
+    t.columns = vec![col("a", "variant")];
+    assert!(client.create_table_as(&RestCaller::server(), &t).is_err());
+    assert!(server.seen().is_empty());
 }
