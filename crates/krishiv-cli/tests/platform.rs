@@ -143,7 +143,7 @@ fn login_without_a_host_is_refused() {
         .stdin(std::process::Stdio::null())
         .output()
         .expect("run krishiv login");
-    assert_ne!(out.status.code(), Some(0));
+    assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("host"), "stderr: {err}");
