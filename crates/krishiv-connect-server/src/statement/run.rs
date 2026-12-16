@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use arrow_array::RecordBatch;
 use arrow_ipc::writer::StreamWriter;
-use arrow_schema::SchemaRef;
+use arrow_schema::{DataType as ArrowType, Schema, SchemaRef};
 use bytes::Bytes;
 use futures::StreamExt as _;
 use krishiv_common::error::{InternalError, KrishivError};
@@ -247,6 +247,65 @@ fn shaped_schema(schema: &SchemaRef, tz: Option<&Arc<str>>) -> Result<SchemaRef,
     Ok(spark_batch(&RecordBatch::new_empty(Arc::clone(schema)), tz)?.schema())
 }
 
+/// `batch` in Spark's shapes, refused unless its columns have the layout of `shape`, the shaped
+/// schema the statement was analyzed with. The two can differ only when a table changed between the
+/// analysis and the run (another session replaced it). The stream's schema message and the manifest
+/// are the analysis's, and arrow-ipc writes any batch after them, so a client would misread it.
+fn shaped_batch(
+    batch: &RecordBatch,
+    shape: &Schema,
+    tz: Option<&Arc<str>>,
+) -> Result<RecordBatch, KrishivError> {
+    let out = spark_batch(batch, tz)?;
+    let got = out.schema();
+    if got.fields().len() != shape.fields().len() {
+        return Err(internal(
+            "result changed shape after it was analyzed",
+            &format_args!(
+                "{} columns, not {}; submit the statement again",
+                got.fields().len(),
+                shape.fields().len()
+            ),
+        ));
+    }
+    for (want, got) in shape.fields().iter().zip(got.fields()) {
+        if !same_layout(want.data_type(), got.data_type()) {
+            return Err(internal(
+                "result changed shape after it was analyzed",
+                &format_args!(
+                    "column {} is {}, not {}; submit the statement again",
+                    want.name(),
+                    got.data_type(),
+                    want.data_type()
+                ),
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// Whether a column of type `b` reads correctly under a schema that says `a`: the same types all the
+/// way down. Names, nullability and metadata do not change how a batch is read, and a good result's
+/// batches may differ from the analysis in them (a narrower nullability, the entry names of a map);
+/// nor does the name of a timestamp's zone, only whether it has one.
+fn same_layout(a: &ArrowType, b: &ArrowType) -> bool {
+    match (a, b) {
+        (ArrowType::Struct(a), ArrowType::Struct(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(a, b)| same_layout(a.data_type(), b.data_type()))
+        }
+        (ArrowType::List(a), ArrowType::List(b)) | (ArrowType::Map(a, _), ArrowType::Map(b, _)) => {
+            same_layout(a.data_type(), b.data_type())
+        }
+        (ArrowType::Timestamp(a, x), ArrowType::Timestamp(b, y)) => {
+            a == b && x.is_some() == y.is_some()
+        }
+        (a, b) => a == b,
+    }
+}
+
 /// Removes the kept results `removals` names (on the blocking pool; from a drop, as a task).
 fn remove_results(inner: &Arc<StatementInner>, removals: Vec<Removal>) {
     if removals.is_empty() {
@@ -345,9 +404,10 @@ async fn kept(
         mut stream,
         time_zone,
     } = start(record, session, request, None).await?;
+    let shape = shaped_schema(&schema, time_zone.as_ref())?;
     let mut writer = None;
     while let Some(batch) = guarded(record, None, async { Ok(stream.next().await) }).await? {
-        let batch = spark_batch(&batch?, time_zone.as_ref())?;
+        let batch = shaped_batch(&batch?, &shape, time_zone.as_ref())?;
         let store = Arc::clone(&inner.store);
         let id = record.id.clone();
         let w = writer.take();
@@ -369,12 +429,11 @@ async fn kept(
     drop(session);
     let store = Arc::clone(&inner.store);
     let id = record.id.clone();
-    let empty = shaped_schema(&schema, time_zone.as_ref())?;
     let (chunks, bytes) = tokio::task::spawn_blocking(move || {
         let w = match writer {
             Some(w) => w,
             // No batch at all: the schema alone, one chunk without rows.
-            None => store.writer(&id, empty)?,
+            None => store.writer(&id, shape)?,
         };
         w.finish()
     })
@@ -522,7 +581,7 @@ async fn stream_out(
         let _ = began.send(StreamStart::Body);
     }
     while let Some(batch) = guarded(record, Some(tx), async { Ok(stream.next().await) }).await? {
-        let batch = spark_batch(&batch?, time_zone.as_ref())?;
+        let batch = shaped_batch(&batch?, &shaped, time_zone.as_ref())?;
         w.write(&batch).map_err(|e| internal("stream batch", &e))?;
         let bytes = std::mem::take(w.get_mut());
         send(record, tx, bytes, idle_timeout).await?;
@@ -551,6 +610,110 @@ mod tests {
     fn identifiers_are_quoted() {
         assert_eq!(quote("a`b"), "`a``b`");
         assert_eq!(quote("sales"), "`sales`");
+    }
+
+    fn batch(fields: Vec<(&str, bool, arrow_array::ArrayRef)>) -> RecordBatch {
+        RecordBatch::try_from_iter_with_nullable(
+            fields.into_iter().map(|(n, null, a)| (n, a, null)),
+        )
+        .unwrap()
+    }
+
+    fn ints(v: Vec<i32>) -> arrow_array::ArrayRef {
+        Arc::new(arrow_array::Int32Array::from(v))
+    }
+
+    #[test]
+    fn a_batch_of_another_shape_is_refused() {
+        let planned = batch(vec![("a", true, ints(vec![1])), ("b", true, ints(vec![2]))]).schema();
+        let text: arrow_array::ArrayRef = Arc::new(arrow_array::StringArray::from(vec!["x"]));
+        for (changed, says) in [
+            (batch(vec![("a", true, ints(vec![1]))]), "1 columns, not 2"),
+            (
+                batch(vec![("a", true, ints(vec![1])), ("b", true, text)]),
+                "column b is Utf8, not Int32",
+            ),
+        ] {
+            let e = shaped_batch(&changed, &planned, None)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains(says), "{e}");
+        }
+        // Also with no rows: the first batch of a kept result sets its chunk's schema.
+        let empty = batch(vec![("a", true, ints(Vec::new()))]);
+        assert!(shaped_batch(&empty, &planned, None).is_err());
+    }
+
+    #[test]
+    fn a_batch_that_differs_only_in_names_nullability_or_carrier_is_kept() {
+        let views: arrow_array::ArrayRef = Arc::new(arrow_array::StringViewArray::from(vec!["x"]));
+        let text: arrow_array::ArrayRef = Arc::new(arrow_array::StringArray::from(vec!["x"]));
+        let planned = batch(vec![("a", true, ints(vec![1])), ("s", true, text)]).schema();
+        let run = batch(vec![("a", false, ints(vec![1])), ("s", true, views)]);
+        assert_eq!(shaped_batch(&run, &planned, None).unwrap().num_rows(), 1);
+    }
+
+    #[test]
+    fn layouts_compare_types_all_the_way_down() {
+        use arrow_schema::{Field, TimeUnit};
+        let list = |name: &str, t: ArrowType, null: bool| {
+            ArrowType::List(Arc::new(Field::new(name, t, null)))
+        };
+        let row = |fields: Vec<Field>| ArrowType::Struct(fields.into());
+        let at =
+            |zone: Option<&str>| ArrowType::Timestamp(TimeUnit::Microsecond, zone.map(Arc::from));
+        let map = |key: &str, value: ArrowType| {
+            let entry = row(vec![
+                Field::new(key, ArrowType::Utf8, false),
+                Field::new("value", value, true),
+            ]);
+            ArrowType::Map(Arc::new(Field::new("entries", entry, false)), false)
+        };
+        for (a, b, same) in [
+            (
+                list("item", ArrowType::Int32, true),
+                list("element", ArrowType::Int32, false),
+                true,
+            ),
+            (
+                list("item", ArrowType::Int32, true),
+                list("item", ArrowType::Int64, true),
+                false,
+            ),
+            (
+                map("key", ArrowType::Int32),
+                map("keys", ArrowType::Int32),
+                true,
+            ),
+            (
+                map("key", ArrowType::Int32),
+                map("key", ArrowType::Utf8),
+                false,
+            ),
+            (
+                row(vec![Field::new("x", ArrowType::Int32, true)]),
+                row(vec![Field::new("y", ArrowType::Int32, false)]),
+                true,
+            ),
+            (
+                row(vec![Field::new("x", ArrowType::Int32, true)]),
+                row(vec![
+                    Field::new("x", ArrowType::Int32, true),
+                    Field::new("y", ArrowType::Int32, true),
+                ]),
+                false,
+            ),
+            (at(Some("UTC")), at(Some("+00:00")), true),
+            (at(Some("UTC")), at(None), false),
+            (
+                ArrowType::Decimal128(10, 2),
+                ArrowType::Decimal128(10, 3),
+                false,
+            ),
+        ] {
+            assert_eq!(same_layout(&a, &b), same, "{a} / {b}");
+            assert_eq!(same_layout(&b, &a), same, "{b} / {a}");
+        }
     }
 
     #[tokio::test]
