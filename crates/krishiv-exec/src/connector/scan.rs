@@ -5,8 +5,8 @@
 //! The scan is planned once, when the planner builds the source (the SDK's `plan_scan` is async, the
 //! planner's `build` is not, so it is driven on the planning thread with a host that cannot cancel).
 //! Each partition of the plan is one claim: a driver takes the next unclaimed partition, reads its
-//! stream to the end under the query's cancellation, then claims again. Filters are not pushed in this
-//! step: every one stays above the scan.
+//! stream to the end under the query's cancellation, then claims again. Filters go through the decide-once seam:
+//! `decide` asks the connector once per plan and `Exact` conjuncts leave the filter above the scan.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -16,19 +16,21 @@ use arrow_schema::SchemaRef;
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use krishiv_connector_sdk::{
-    BoxStream, ConnectorError, ContextHost, Lease, Options, Partition, PlanContext, ReadContext,
-    ReadTask, ScanPlan, ScanRequest, Table,
+    BoxStream, ConnectorError, ContextHost, Filter, FilterSupport, Lease, Options, Partition,
+    PlanContext, ReadContext, ReadTask, ScanPlan, ScanRequest, Table,
 };
 use krishiv_io::ColumnPath;
 use krishiv_types::batch::Batch;
 
 use super::krishiv_error;
+use super::pushdown::to_filter;
 use crate::context::{QueryContext, TaskContext};
 use crate::error::{Result, internal};
 use crate::executor::{Executor, run_blocking};
 use crate::operator::{GlobalState, LocalState, Source};
 use crate::operators::{
-    FilterPushdown, PushedFilter, ScanPushdown, ScanPushdowns, global_ref, local_mut,
+    BoundScan, FilterPushdown, OfferedConjunct, PushedFilter, ScanDecision, ScanPushdown,
+    ScanPushdowns, global_ref, local_mut,
 };
 use crate::planner::TableProvider;
 use krishiv_optimizer::TableStats;
@@ -68,6 +70,7 @@ impl TableProvider for ConnectorTable {
                 options: self.options.clone(),
                 table: Arc::clone(&self.table),
             }),
+            decided: None,
         }))
     }
 
@@ -95,6 +98,16 @@ impl Shared {
 /// The scan factory of a connector's table.
 struct ConnectorScan {
     shared: Arc<Shared>,
+    /// The planner's decision, once it made one (a scan with a filter over it).
+    decided: Option<Decided>,
+}
+
+/// What `push_filters` answered: its state, and whether a row limit may reach the connector (every
+/// conjunct over the scan was taken exactly, so no filter stays above it).
+#[derive(Clone)]
+struct Decided {
+    state: Vec<u8>,
+    limit_ok: bool,
 }
 
 impl ScanPushdown for ConnectorScan {
@@ -104,6 +117,60 @@ impl ScanPushdown for ConnectorScan {
 
     fn filter_pushdown(&self, _filter: &PushedFilter) -> FilterPushdown {
         FilterPushdown::Unsupported
+    }
+
+    fn decides_once(&self) -> bool {
+        true
+    }
+
+    fn decide(
+        &self,
+        conjuncts: &[OfferedConjunct],
+        _projection: &[ColumnPath],
+    ) -> Result<ScanDecision> {
+        let offered: Vec<(usize, Filter)> = conjuncts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| Some((i, to_filter(c.filter.expr.as_ref()?)?)))
+            .collect();
+        let mut pushed = vec![false; conjuncts.len()];
+        let mut state = Vec::new();
+        // A connector is asked only when something maps, and once per plan.
+        if !offered.is_empty() {
+            let filters: Vec<Filter> = offered.iter().map(|(_, f)| f.clone()).collect();
+            let answer = futures::executor::block_on(self.shared.table.push_filters(&filters))
+                .map_err(|e| self.shared.error(&e))?;
+            if answer.support.len() != filters.len() {
+                return Err(internal(format!(
+                    "connector '{}' answered {} supports for {} filters",
+                    self.shared.name,
+                    answer.support.len(),
+                    filters.len()
+                )));
+            }
+            for ((i, _), s) in offered.iter().zip(&answer.support) {
+                pushed[*i] = *s == FilterSupport::Exact;
+            }
+            state = answer.state;
+        }
+        let limit_ok = pushed.iter().all(|p| *p);
+        let scan = Self {
+            shared: Arc::clone(&self.shared),
+            decided: Some(Decided { state, limit_ok }),
+        };
+        Ok(ScanDecision {
+            pushed,
+            bound: Arc::new(BoundConnectorScan {
+                scan: Arc::new(scan),
+            }),
+        })
+    }
+
+    fn output_schema(&self, pushdowns: &ScanPushdowns) -> Result<SchemaRef> {
+        match &pushdowns.projection {
+            Some(paths) => krishiv_io::project_schema(&self.shared.table.schema(), paths),
+            None => Ok(self.shared.table.schema()),
+        }
     }
 
     fn build(&self, pushdowns: ScanPushdowns) -> Result<Arc<dyn Source>> {
@@ -117,10 +184,15 @@ impl ScanPushdown for ConnectorScan {
                 .projection
                 .as_ref()
                 .map(|p| p.iter().map(|c| c.0.clone()).collect()),
-            // A pushed filter would make the connector's limit wrong; none is pushed here, but a
-            // limit with filters above must not reach the connector.
-            pushdowns.limit.filter(|_| pushdowns.filters.is_empty()),
-            Vec::new(),
+            // A filter left above the scan would make the connector's limit wrong.
+            pushdowns.limit.filter(|_| match &self.decided {
+                Some(d) => d.limit_ok,
+                None => pushdowns.filters.is_empty(),
+            }),
+            self.decided
+                .as_ref()
+                .map(|d| d.state.clone())
+                .unwrap_or_default(),
         );
         let cx = PlanContext::new(Arc::new(PlanHost));
         let plan = futures::executor::block_on(self.shared.table.plan_scan(&request, cx))
@@ -132,6 +204,30 @@ impl ScanPushdown for ConnectorScan {
             request,
             plan,
         }))
+    }
+}
+
+/// A decided connector scan: it holds the connector's answer for the plan's life and reads nothing.
+struct BoundConnectorScan {
+    scan: Arc<ConnectorScan>,
+}
+
+impl BoundScan for BoundConnectorScan {
+    fn table_schema(&self) -> SchemaRef {
+        self.scan.shared.table.schema()
+    }
+
+    fn output_schema(&self, pushdowns: &ScanPushdowns) -> Result<SchemaRef> {
+        self.scan.output_schema(pushdowns)
+    }
+
+    fn explain(&self, _pushdowns: &ScanPushdowns) -> Option<String> {
+        Some(format!("connector {}", self.scan.shared.name))
+    }
+
+    fn read(&self) -> BoxFuture<'static, Result<Arc<dyn ScanPushdown>>> {
+        let scan = Arc::clone(&self.scan) as Arc<dyn ScanPushdown>;
+        Box::pin(std::future::ready(Ok(scan)))
     }
 }
 

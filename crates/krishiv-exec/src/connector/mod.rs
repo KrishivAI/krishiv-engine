@@ -214,6 +214,7 @@ impl ConnectorResolver for ConnectorSchemas {
     }
 }
 
+mod pushdown;
 mod scan;
 pub use scan::ConnectorTable;
 

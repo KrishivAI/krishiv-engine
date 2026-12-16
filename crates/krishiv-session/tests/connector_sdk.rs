@@ -9,9 +9,12 @@ use std::sync::Arc;
 use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::executor::block_on;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use krishiv_connector_sdk::{
-    BoxFuture, BoxStream, Connector, ConnectorError, ConnectorVersion, OpenRequest, Partition,
-    PlanContext, ReadContext, ReadTask, ScanPlan, ScanRequest, Table,
+    BoxFuture, BoxStream, CompareOp, Connector, ConnectorError, ConnectorVersion, Filter,
+    FilterSupport, Literal, OpenRequest, Partition, PlanContext, PushdownResult, ReadContext,
+    ReadTask, ScanPlan, ScanRequest, Table,
 };
 use krishiv_session::Session;
 
@@ -203,4 +206,178 @@ fn a_connector_may_not_shadow_a_builtin_format() {
     }
     let s = Session::new().unwrap();
     assert!(s.with_connector(Parquet).is_err());
+}
+
+/// `id = 0..100` that takes `id < k` exactly (and `id >= k` inexactly when `inexact`), counting its asks.
+#[derive(Debug)]
+struct Pushy {
+    asks: Arc<AtomicUsize>,
+    inexact: bool,
+    limits: Arc<std::sync::Mutex<Vec<Option<u64>>>>,
+}
+
+#[derive(Debug)]
+struct PushyTable(Pushy);
+
+impl Connector for Pushy {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Borrowed("pushy")
+    }
+    fn version(&self) -> ConnectorVersion {
+        ConnectorVersion { major: 0, minor: 1 }
+    }
+    fn open<'a>(
+        &'a self,
+        _req: &'a OpenRequest,
+    ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+        let me = Pushy {
+            asks: Arc::clone(&self.asks),
+            inexact: self.inexact,
+            limits: Arc::clone(&self.limits),
+        };
+        Box::pin(async move { Ok(Arc::new(PushyTable(me)) as Arc<dyn Table>) })
+    }
+}
+
+impl Table for PushyTable {
+    fn schema(&self) -> SchemaRef {
+        schema()
+    }
+    fn push_filters<'a>(
+        &'a self,
+        filters: &'a [Filter],
+    ) -> BoxFuture<'a, Result<PushdownResult, ConnectorError>> {
+        self.0.asks.fetch_add(1, Ordering::SeqCst);
+        let mut state = Vec::new();
+        let support = filters
+            .iter()
+            .map(|f| match f {
+                Filter::Compare {
+                    column,
+                    op: CompareOp::Lt,
+                    value: Literal::Int(k),
+                } if column == &["id".to_owned()] => {
+                    state = k.to_le_bytes().to_vec();
+                    FilterSupport::Exact
+                }
+                Filter::Compare {
+                    op: CompareOp::GtEq,
+                    ..
+                } if self.0.inexact => FilterSupport::Inexact,
+                _ => FilterSupport::Unsupported,
+            })
+            .collect();
+        Box::pin(async move { Ok(PushdownResult::new(support, state)) })
+    }
+    fn plan_scan<'a>(
+        &'a self,
+        req: &'a ScanRequest,
+        _cx: PlanContext,
+    ) -> BoxFuture<'a, Result<ScanPlan, ConnectorError>> {
+        self.0.limits.lock().unwrap().push(req.limit);
+        let cut = req
+            .pushdown_state
+            .clone()
+            .try_into()
+            .map_or(100, i64::from_le_bytes);
+        Box::pin(async move {
+            Ok(ScanPlan::new(
+                vec![Partition::new(cut.to_le_bytes().to_vec())],
+                true,
+            ))
+        })
+    }
+    fn read<'a>(
+        &'a self,
+        task: ReadTask<'a>,
+        _cx: ReadContext,
+    ) -> BoxFuture<
+        'a,
+        Result<BoxStream<'static, Result<RecordBatch, ConnectorError>>, ConnectorError>,
+    > {
+        let cut = i64::from_le_bytes(task.partition.bytes.clone().try_into().unwrap());
+        Box::pin(async move {
+            let ids: Vec<i64> = (0..cut.min(100)).collect();
+            let batch = RecordBatch::try_new(
+                schema(),
+                vec![
+                    Arc::new(Int64Array::from(ids.clone())),
+                    Arc::new(Int64Array::from(
+                        ids.iter().map(|i| i * 2).collect::<Vec<_>>(),
+                    )),
+                ],
+            )
+            .map_err(|e| ConnectorError::io(e.to_string()))?;
+            let s: BoxStream<'static, _> = Box::pin(futures::stream::iter(vec![Ok(batch)]));
+            Ok(s)
+        })
+    }
+}
+
+type Limits = Arc<std::sync::Mutex<Vec<Option<u64>>>>;
+
+fn pushy(inexact: bool) -> (Session, Arc<AtomicUsize>, Limits) {
+    let asks = Arc::new(AtomicUsize::new(0));
+    let limits: Limits = Arc::default();
+    let s = Session::new().unwrap();
+    s.with_connector(Pushy {
+        asks: Arc::clone(&asks),
+        inexact,
+        limits: Arc::clone(&limits),
+    })
+    .unwrap();
+    s.conf().set(KEY, "true").unwrap();
+    let df = s.read().format("pushy").load(Vec::<String>::new());
+    block_on(df.create_or_replace_temp_view("p")).unwrap();
+    (s, asks, limits)
+}
+
+#[test]
+fn an_exact_filter_is_pushed_once_and_leaves_the_plan() {
+    let (s, asks, limits) = pushy(false);
+    assert_eq!(scalar(&s, "SELECT count(*) FROM p WHERE id < 10"), 10);
+    assert_eq!(
+        asks.load(Ordering::SeqCst),
+        1,
+        "push_filters runs once per plan"
+    );
+    let plan = block_on(
+        block_on(s.sql("SELECT id FROM p WHERE id < 10"))
+            .unwrap()
+            .explain(krishiv_session::ExplainMode::Simple),
+    )
+    .unwrap();
+    assert!(
+        !plan.contains("Filter ") && !plan.contains("Filter["),
+        "the pushed conjunct is gone above the scan: {plan}"
+    );
+    // every conjunct exact: a limit may reach the connector
+    assert_eq!(
+        scalar(
+            &s,
+            "SELECT count(*) FROM (SELECT id FROM p WHERE id < 50 LIMIT 5)"
+        ),
+        5
+    );
+    // the planner sets no scan limit yet; when it does, an all-exact scan takes it (`Decided::limit_ok`)
+    assert!(limits.lock().unwrap().iter().all(Option::is_none));
+}
+
+#[test]
+fn an_inexact_or_unsupported_filter_stays_above_the_scan() {
+    let (s, _asks, limits) = pushy(true);
+    assert_eq!(scalar(&s, "SELECT count(*) FROM p WHERE id >= 90"), 10);
+    assert_eq!(
+        scalar(&s, "SELECT count(*) FROM p WHERE id % 2 = 0 AND id < 20"),
+        10
+    );
+    // a filter stays above, so no limit reaches the connector
+    assert_eq!(
+        scalar(
+            &s,
+            "SELECT count(*) FROM (SELECT id FROM p WHERE id >= 10 LIMIT 5)"
+        ),
+        5
+    );
+    assert!(limits.lock().unwrap().iter().all(Option::is_none));
 }
