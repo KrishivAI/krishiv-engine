@@ -61,3 +61,16 @@ Krishiv's side uses `auth = client-credentials` with `clientId`, `clientSecret` 
 `scope = PRINCIPAL_ROLE:ALL`; the token endpoint is `http://`, so `allowInsecure = true` (embedded session).
 Polaris refuses to start with in-memory persistence and the FILE type unless `polaris.readiness.ignore-severe-issues=true`.
 Lakekeeper is the next leg. Marked `docker`.
+
+## Lakekeeper (IW-6)
+
+`test_lakekeeper.py` runs PostgreSQL, MinIO (`cgr.dev/chainguard/minio`) and Lakekeeper in Docker (Lakekeeper has no
+local-file warehouse, only S3, ADLS and GCS). Lakekeeper is on the host network so the endpoint it vends is reachable from
+the test process. Warehouse `kwh` has STS on (MinIO's), so PyIceberg and Krishiv get vended credentials; warehouse `swh`
+has remote signing, which Krishiv refuses on read (`KRISHIV_UNSUPPORTED_FEATURE`). Findings:
+
+- Krishiv ignores the `s3.endpoint` a catalog vends by design (`declared/table.rs`); with `storage = vended` a MinIO or
+  other non-AWS store also needs the session's `fs.s3a.endpoint` (and `fs.s3a.path.style.access`), or reads go to
+  `s3.us-east-1.amazonaws.com`. `docs/connectors/iceberg-rest-catalog.md` suggests `allowConfigKeys = s3.endpoint` applies
+  the vended endpoint; here it did not (see the PR description).
+- Same `string_view` limit as above: appends are integer columns only.
