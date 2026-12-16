@@ -652,6 +652,9 @@ impl Session {
                     self.refresh_function(name).await?;
                 }
             }
+            RefreshKind::MaterializedView { .. } => {
+                return Err(unsupported("REFRESH MATERIALIZED VIEW"));
+            }
             RefreshKind::Path { .. } => {
                 self.refresh_files();
                 // As REFRESH TABLE: the key counts' answers are counted again.
