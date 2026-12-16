@@ -624,3 +624,203 @@ fn a_writer_needs_a_task_and_a_channel_that_builds_its_senders() {
     // The same (edge, from, to) twice.
     assert!(StreamExchangeWriter::open(&ch, &stream_exchange(vec![0]), 0, 2).is_err());
 }
+
+fn wm_state(us: i64, state: InputState) -> StreamFrame {
+    StreamFrame::Watermark(WatermarkFrame {
+        event_time_us: us,
+        state,
+    })
+}
+
+fn epoch_start(e: u64) -> StreamFrame {
+    StreamFrame::EpochStart(Arc::new(EpochContext {
+        epoch: EpochId(e),
+        batch_timestamp_us: 0,
+        watermark: WatermarkView::default(),
+    }))
+}
+
+#[expect(clippy::unwrap_used, reason = "test helper")]
+fn reader_over(
+    ch: &LocalStreamChannel,
+    inputs: u32,
+) -> (
+    StreamExchangeReader,
+    Vec<Box<dyn StreamSender>>,
+    Arc<dyn MemoryPool>,
+) {
+    let (root, mem) = memory(64 << 20);
+    let reader = StreamExchangeReader::open(ch, EDGE, 0, 0..inputs, mem).unwrap();
+    let senders = (0..inputs)
+        .map(|from| ch.sender(EDGE, from, 0, schema()).unwrap())
+        .collect();
+    (reader, senders, root)
+}
+
+#[expect(clippy::unwrap_used, reason = "test helper")]
+async fn reader_drain(r: &mut StreamExchangeReader) -> Vec<String> {
+    let mut out = Vec::new();
+    while let Some(f) = within(r.recv()).await.unwrap() {
+        out.push(kind(&f));
+    }
+    out
+}
+
+/// Barrier alignment holds the early input's next-epoch rows back, dedups
+/// `EpochStart`, and returns one barrier and one `End`.
+#[tokio::test]
+async fn a_reader_aligns_barriers_dedups_epoch_starts_and_ends_once() {
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (mut r, mut tx, _root) = reader_over(&ch, 2);
+    for t in &mut tx {
+        t.send(epoch_start(0)).await.unwrap();
+    }
+    tx[0].send(StreamFrame::Data(batch(1))).await.unwrap();
+    tx[0].send(barrier(0)).await.unwrap();
+    tx[0].send(epoch_start(1)).await.unwrap();
+    tx[0].send(StreamFrame::Data(batch(7))).await.unwrap();
+    tx[1].send(StreamFrame::Data(batch(2))).await.unwrap();
+    tx[1].send(barrier(0)).await.unwrap();
+    tx[1].send(epoch_start(1)).await.unwrap();
+    for t in &mut tx {
+        t.send(StreamFrame::End).await.unwrap();
+    }
+    let got = reader_drain(&mut r).await;
+    let b = got.iter().position(|k| k == "barrier0").unwrap();
+    assert_eq!(got.iter().filter(|k| *k == "start").count(), 2, "{got:?}");
+    assert_eq!(got.iter().filter(|k| *k == "barrier0").count(), 1);
+    assert!(got[..b].contains(&"data1".to_owned()) && got[..b].contains(&"data2".to_owned()));
+    assert!(!got[..b].contains(&"data7".to_owned()), "{got:?}");
+    assert_eq!(got.last().unwrap(), "end");
+    assert_eq!(got.iter().filter(|k| *k == "end").count(), 1);
+}
+
+/// The merged watermark is the min of counted inputs, never falls, and an
+/// idle input does not hold it back.
+#[tokio::test]
+async fn a_reader_merges_watermarks() {
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (mut r, mut tx, _root) = reader_over(&ch, 2);
+    tx[0].send(watermark(5000)).await.unwrap();
+    // Input 1 has no value yet: it holds the merge at i64::MIN.
+    tx[1]
+        .send(wm_state(i64::MIN, InputState::Idle))
+        .await
+        .unwrap();
+    tx[0].send(watermark(7000)).await.unwrap();
+    tx[1]
+        .send(wm_state(9000, InputState::Active))
+        .await
+        .unwrap();
+    for t in &mut tx {
+        t.send(StreamFrame::End).await.unwrap();
+    }
+    let got = reader_drain(&mut r).await;
+    assert_eq!(
+        got,
+        ["wm-9223372036854775808", "wm7000", "wm9000", "end"],
+        "{got:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_input_idle_from_the_start_adds_no_value_to_the_idle_max() {
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (mut r, mut tx, _root) = reader_over(&ch, 2);
+    tx[0].send(wm_state(4000, InputState::Idle)).await.unwrap();
+    tx[1]
+        .send(wm_state(i64::MIN, InputState::Idle))
+        .await
+        .unwrap();
+    for t in &mut tx {
+        t.send(StreamFrame::End).await.unwrap();
+    }
+    let got = reader_drain(&mut r).await;
+    // Input 0 alone is idle with 4000; input 1 (MIN, Idle) changes nothing.
+    assert_eq!(got, ["wm-9223372036854775808", "wm4000", "end"], "{got:?}");
+}
+
+/// A paused counted input makes the frame `Paused`.
+#[tokio::test]
+async fn a_paused_input_makes_the_merged_frame_paused() {
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (mut r, mut tx, _root) = reader_over(&ch, 2);
+    tx[0]
+        .send(wm_state(3000, InputState::Paused))
+        .await
+        .unwrap();
+    tx[1]
+        .send(wm_state(4000, InputState::Active))
+        .await
+        .unwrap();
+    let f = within(r.recv()).await.unwrap().unwrap();
+    assert!(matches!(
+        f,
+        StreamFrame::Watermark(WatermarkFrame {
+            event_time_us: i64::MIN,
+            state: InputState::Paused
+        })
+    ));
+    let f = within(r.recv()).await.unwrap().unwrap();
+    assert!(matches!(
+        f,
+        StreamFrame::Watermark(WatermarkFrame {
+            event_time_us: 3000,
+            state: InputState::Paused
+        })
+    ));
+}
+
+/// Barriers with different epochs on two inputs are `INTERNAL_ERROR`; an
+/// input that ended counts as aligned.
+#[tokio::test]
+async fn a_reader_refuses_mismatched_barriers_and_counts_ended_inputs_as_aligned() {
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (mut r, mut tx, _root) = reader_over(&ch, 2);
+    tx[0].send(barrier(0)).await.unwrap();
+    tx[0].send(barrier(1)).await.unwrap();
+    tx[1].send(barrier(0)).await.unwrap();
+    tx[1].send(barrier(1)).await.unwrap();
+    assert_eq!(
+        within(r.recv()).await.unwrap().map(|f| kind(&f)).unwrap(),
+        "barrier0"
+    );
+    assert_eq!(
+        within(r.recv()).await.unwrap().map(|f| kind(&f)).unwrap(),
+        "barrier1"
+    );
+
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (mut r, mut tx, _root) = reader_over(&ch, 2);
+    tx[0].send(barrier(0)).await.unwrap();
+    tx[1].send(StreamFrame::End).await.unwrap();
+    assert_eq!(
+        within(r.recv()).await.unwrap().map(|f| kind(&f)).unwrap(),
+        "barrier0"
+    );
+
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (mut r, mut tx, _root) = reader_over(&ch, 2);
+    tx[0].send(barrier(0)).await.unwrap();
+    tx[1].send(barrier(0)).await.unwrap();
+    tx[0].send(barrier(1)).await.unwrap();
+    tx[1].send(StreamFrame::Data(batch(1))).await.unwrap();
+    tx[1].send(barrier(1)).await.unwrap();
+    assert_eq!(
+        within(r.recv()).await.unwrap().map(|f| kind(&f)).unwrap(),
+        "barrier0"
+    );
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        seen.push(kind(&within(r.recv()).await.unwrap().unwrap()));
+    }
+    assert_eq!(seen, ["data1", "barrier1"]);
+    // Skipping an epoch is refused.
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (mut r, mut tx, _root) = reader_over(&ch, 1);
+    tx[0].send(barrier(0)).await.unwrap();
+    tx[0].send(barrier(1)).await.unwrap();
+    within(r.recv()).await.unwrap();
+    within(r.recv()).await.unwrap();
+    assert!(StreamExchangeReader::open(&ch, EDGE, 1, 0..0, memory(1 << 20).1).is_err());
+}
