@@ -1880,6 +1880,8 @@ impl Session {
         // Closed after `check_open`: the pending fold cancels the query
         // and records it as it drops.
         self.attach(&query, &row_id, &env.config)?;
+        // Before any task reads: every byte from here on counts toward `maxScanBytes`.
+        self.watch_scan_bytes(&query, &env.config, &row_id);
         // A plan the wire format cannot carry fails as a submit failure does:
         // its row records the error.
         let submitted = match crate::plan_round_trip::round_trip(physical, &env.config) {

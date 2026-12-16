@@ -420,8 +420,10 @@ pub(super) fn pretty_node(
                 // session UDF of that name keeps the lower-case call name.
                 format!("{}({})", f.id.name().to_lowercase(), kids.join(", "))
             } else {
-                // `random` prints as `rand`; a session UDF keeps its own name.
+                // `window_time` runs as the internal registry scalar `__window_time`; a name shows Spark's.
+                // `random` prints as `rand`. A session UDF keeps its own name in both cases.
                 let name = match f.id.name() {
+                    "__window_time" if matches!(f.id, FunctionId::Registry { .. }) => "window_time",
                     "random" if !matches!(f.id, FunctionId::Udf { .. }) => "rand",
                     name => name,
                 };

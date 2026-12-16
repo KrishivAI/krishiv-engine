@@ -713,6 +713,61 @@ fn an_unsplittable_file_is_dealt_whole() {
     );
 }
 
+/// Several broadcasts read by the joins of one stage, none of which fits in
+/// the memory the query's shared tables may hold: every task builds each of
+/// them itself, under its own spill scope, and the rows match.
+#[test]
+fn several_broadcasts_of_one_stage_that_do_not_fit_are_built_by_each_task() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let tpch = tpch(&rt);
+    let executor = TokioExecutor::new(&ExecutorConfig::default()).unwrap();
+    let plain = QueryRunner::new(Arc::clone(&executor) as _);
+    let staged = || {
+        StageRunner::new(Arc::clone(&executor) as _, 4)
+            .unwrap()
+            .with_splits(Arc::new(dealer(&tpch.files)))
+    };
+    let root: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let dir = tempfile::tempdir().unwrap();
+    let spill = SpillManager::open(&SpillConfig {
+        dir: dir.path().join("spill"),
+        ..SpillConfig::default()
+    })
+    .unwrap();
+    let worker =
+        WorkerContext::new(Arc::clone(&tpch.tables) as _).with_spill(spill.scope().unwrap());
+    let sql = "SELECT /*+ BROADCAST(orders), BROADCAST(part), BROADCAST(supplier) */ \
+               o_orderpriority, count(*), sum(l_quantity), max(o_comment), max(p_name), \
+               max(s_address) \
+               FROM lineitem JOIN orders ON l_orderkey = o_orderkey \
+               JOIN part ON l_partkey = p_partkey JOIN supplier ON l_suppkey = s_suppkey \
+               GROUP BY o_orderpriority";
+    let plan = tpch
+        .plan_sql(sql, Arc::new(Config::clone(&tpch.config)))
+        .unwrap();
+    let sorted = |mut rows: Vec<String>| {
+        rows.sort();
+        rows
+    };
+    let want = sorted(run(&plain, &plan, &worker, &root, 1).unwrap());
+    assert_eq!(want.len(), 5, "{want:?}");
+    // With room, the stage's tasks share three builds.
+    let roomy = staged();
+    assert_eq!(sorted(run(&roomy, &plan, &worker, &root, 2).unwrap()), want);
+    assert_eq!(roomy.shared_builds(), 3, "not three broadcasts:\n{plan}");
+    let joins = roomy.task_counter("broadcast_shared");
+    // With room for none, every one of those joins builds its own table.
+    let capped = staged().with_broadcast_limit(1 << 10);
+    let got = sorted(run(&capped, &plan, &worker, &root, 3).unwrap());
+    assert_eq!(got, want);
+    assert_eq!(capped.task_counter("broadcast_shared"), 0);
+    assert_eq!(capped.task_counter("broadcast_fallback"), joins);
+    assert_eq!(root.reserved(), 0, "memory still held after the fallbacks");
+}
+
 /// A shared broadcast build that does not fit in the query's memory falls
 /// back to one build per task (owner decision 2026-11-06, row 30c (b)):
 /// each task builds its own table under its own spill scope, and the rows

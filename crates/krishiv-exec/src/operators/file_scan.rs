@@ -409,6 +409,7 @@ impl ScanPushdown for FileScan {
                 projection,
                 mem,
                 gate,
+                reads,
             } = take;
             let p = ScanPushdowns {
                 projection: Some(projection),
@@ -427,7 +428,7 @@ impl ScanPushdown for FileScan {
             );
             let stream = krishiv_io::take(
                 self.format.as_ref(),
-                &self.io,
+                &self.io.charging(reads.as_ref()),
                 request,
                 &self.format_options,
                 mem,
@@ -664,6 +665,9 @@ struct FileScanGlobal {
     partition_filters: Vec<(usize, ScanFilter)>,
     /// Rows returned by every driver (for a limit hint).
     returned: AtomicU64,
+    /// The scan's context forked for this execution: its reads charge this query's read budget
+    /// (`krishiv.query.maxScanBytes`) and no other execution's.
+    io: IoContext,
 }
 
 /// Adds what a finished (or abandoned) split cost to the scan's totals.
@@ -693,6 +697,8 @@ struct Current {
 type MetadataFuture = BoxFuture<'static, krishiv_io::Result<Arc<dyn FileMetadata>>>;
 
 struct FileScanLocal {
+    /// The execution's context ([`FileScanGlobal::io`]): every read of this driver goes through it.
+    io: IoContext,
     consumer: Arc<ConsumerHandle>,
     /// The query's scan decode gate.
     gate: Arc<krishiv_io::ScanGate>,
@@ -1295,7 +1301,7 @@ impl FileScanSource {
             if self.drops_file(partition_filters, file) {
                 return;
             }
-            let fut = self.io.prefetch_metadata(
+            let fut = local.io.prefetch_metadata(
                 Arc::clone(&self.format),
                 file.clone(),
                 self.scan_options.needs,
@@ -1361,7 +1367,7 @@ impl FileScanSource {
             request
         };
         let stream = ScanStream::open(
-            &self.io,
+            &local.io,
             self.format.as_ref(),
             f,
             range,
@@ -1822,6 +1828,7 @@ impl Source for FileScanSource {
             cursor: MorselCursor::new(morsels.len(), ctx.query().config().seed),
             morsels,
             returned: AtomicU64::new(0),
+            io: self.io.charging(ctx.query().read_budget()),
         }))
     }
 
@@ -1839,6 +1846,7 @@ impl Source for FileScanSource {
     fn local_state(&self, ctx: &TaskContext, global: &GlobalState) -> Result<LocalState> {
         let g = global_ref::<FileScanGlobal>(global, "FileScan")?;
         Ok(Box::new(FileScanLocal {
+            io: g.io.clone(),
             rows: self
                 .runtime
                 .scan_stage(&g.request.dynamic, &self.mapped, ctx.partition()),

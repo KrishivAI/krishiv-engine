@@ -165,7 +165,10 @@ impl SourceTable {
             _pool: pool,
             _reservation: std::sync::Mutex::new(reservation),
         };
-        Ok(MemoryScan::try_new(Arc::clone(&self.schema), batches)?.with_guard(Arc::new(hold)))
+        // The source's rows count toward the query's `krishiv.query.maxScanBytes`, as file reads do.
+        Ok(MemoryScan::try_new(Arc::clone(&self.schema), batches)?
+            .with_guard(Arc::new(hold))
+            .with_read_bytes(u64::try_from(bytes).unwrap_or(u64::MAX)))
     }
 }
 
