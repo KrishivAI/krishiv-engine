@@ -286,12 +286,6 @@ impl Session {
                 .exists(&name.name, env.analysis.conf.case_sensitive)
     }
 
-    /// Whether `DROP TABLE name` drops a temporary entry: [`Self::temp_entry_of`], but never a Python
-    /// data source's derived name, which the user did not make and cannot drop.
-    pub(crate) fn drops_temp_entry(&self, name: &TableName, env: &QueryEnv) -> bool {
-        self.temp_entry_of(name, env) && !crate::python_sources::is_python_source_name(&name.name)
-    }
-
     /// Whether `name` is a global temporary view (`global_temp.v`) of the session.
     pub(crate) fn global_entry_of(&self, name: &TableName, env: &QueryEnv) -> bool {
         !name.bare
