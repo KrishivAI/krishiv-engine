@@ -3,7 +3,8 @@
 
 Each read case is an input document plus options; the record is the schema (simpleString), nullability and
 rows Spark returned, or the error class. Each write case is a small DataFrame plus options; the record is the text
-of the part file Spark wrote (the header comment line aside). Run on a real Spark (4.2.1 or 4.3.0; `tests/fixtures/spark-4.2.0/xml-source.json` was made by 4.2.1, as its `spark_version` says, not by a 4.2.0 run):
+of the part file Spark wrote (the header comment line aside). Run on a real Spark (4.2.1 or 4.3.0):
+(`tests/fixtures/spark-4.2.0/xml-source.json` was made by 4.2.1, as its `spark_version` says, not by a 4.2.0 run.)
 
     $SPARK_HOME/bin/spark-submit tests/scripts/gen_xml_goldens.py OUT.json
 
