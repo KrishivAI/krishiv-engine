@@ -1333,13 +1333,19 @@ impl Session {
             }
         }
         let (name, table) = self.altered_table(a, &env)?;
+        #[cfg(feature = "delta")]
+        if is_delta_table(&table) {
+            return self
+                .alter_delta_table(a, &name, &table, original, &env)
+                .await;
+        }
         let mut changed = (*table).clone();
         match &a.action {
             AlterTableAction::AddColumns(defs, positions) => {
                 let mut added = Vec::with_capacity(defs.len());
                 for def in defs {
                     let ColumnName::Ident(ident) = &def.name else {
-                        return Err(unsupported("IDENTIFIER() column names"));
+                        return Err(unsupported_column_name(&def.name));
                     };
                     added.push(ident);
                 }
@@ -1716,6 +1722,10 @@ impl Session {
         } else {
             "ALTER TABLE"
         };
+        #[cfg(feature = "delta")]
+        if let Some(table) = self.delta_alterable(a, &name, operation, env)? {
+            return Ok((name, table));
+        }
         let table = self.table_for_write(&name, operation, env)?;
         Ok((name, table))
     }
@@ -1935,7 +1945,7 @@ mod resolve_column;
 use crate::catalog::TempRename;
 use partition_fields::partition_fields;
 use rename::written_view_target;
-use resolve_column::resolve_column;
+use resolve_column::{resolve_column, unsupported_column_name};
 mod provider;
 pub(crate) use provider::short_provider;
 mod assign;
@@ -1974,6 +1984,8 @@ mod delta;
 mod metric_view;
 #[cfg(feature = "delta")]
 pub(crate) use delta::{delta_write_refused, is_delta_table};
+#[cfg(feature = "delta")]
+mod delta_alter;
 #[cfg(feature = "delta")]
 mod delta_options;
 #[cfg(feature = "delta")]

@@ -308,6 +308,23 @@ impl Parser<'_> {
         self.name_part(true).map(ColumnName::Ident)
     }
 
+    /// A column name that may be a dotted path to a nested field (`s.x`): the multipart
+    /// identifier of `ALTER COLUMN`, `CHANGE COLUMN` and the columns of `ADD COLUMNS`.
+    pub(super) fn column_path(&mut self) -> PR<ColumnName> {
+        if self.kw_at(0, "IDENTIFIER") && self.sym_at(1, Sym::LParen) {
+            return self.column_name();
+        }
+        let mut parts = vec![self.name_part(true)?];
+        while self.sym_at(0, Sym::Dot) {
+            self.pos += 1;
+            parts.push(self.name_part(true)?);
+        }
+        Ok(match parts.len() {
+            1 => ColumnName::Ident(parts.remove(0)),
+            _ => ColumnName::Path(parts),
+        })
+    }
+
     /// The name `IDENTIFIER` as written at `word`: what a function named by
     /// `IDENTIFIER(expr)` holds as its name.
     pub(crate) fn identifier_word(&self, word: Span) -> ObjectName {
@@ -681,7 +698,12 @@ impl Parser<'_> {
         mut position: Option<&mut Option<ChangeColumnAction>>,
     ) -> PR<ColumnDef> {
         let start = self.start();
-        let name = self.column_name()?;
+        // `ADD COLUMNS` takes a dotted path to a nested field.
+        let name = if position.is_some() {
+            self.column_path()?
+        } else {
+            self.column_name()?
+        };
         let data_type = self.data_type()?;
         if !self.opts.spark_3_5_grammar
             && self.bare_keyword_type(&data_type)
