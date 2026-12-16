@@ -3355,6 +3355,7 @@ dependencies = [
  "hashbrown 0.17.1",
  "insta",
  "krishiv-common",
+ "krishiv-connector-sdk",
  "krishiv-functions",
  "krishiv-io",
  "krishiv-kernels",
