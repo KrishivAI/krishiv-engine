@@ -24,15 +24,17 @@ use krishiv_types::batch::Batch;
 
 use super::krishiv_error;
 use super::pushdown::to_filter;
+use super::sink::ConnectorSink;
 use crate::context::{QueryContext, TaskContext};
 use crate::error::{Result, internal};
 use crate::executor::{Executor, run_blocking};
+use crate::operator::Sink;
 use crate::operator::{GlobalState, LocalState, Source};
 use crate::operators::{
     BoundScan, FilterPushdown, OfferedConjunct, PushedFilter, ScanDecision, ScanPushdown,
     ScanPushdowns, global_ref, local_mut,
 };
-use crate::planner::TableProvider;
+use crate::planner::{TableCapabilities, TableProvider, WriteRequest};
 use krishiv_optimizer::TableStats;
 
 /// A connector's opened table as a table provider.
@@ -74,6 +76,28 @@ impl TableProvider for ConnectorTable {
         }))
     }
 
+    fn capabilities(&self) -> TableCapabilities {
+        let caps = self.table.capabilities();
+        TableCapabilities {
+            batch_write: caps.append || caps.overwrite,
+            truncate: caps.overwrite,
+            ..TableCapabilities::default()
+        }
+    }
+
+    fn writer(&self, request: &WriteRequest) -> Result<Arc<dyn Sink>> {
+        self.capabilities()
+            .check(&request.mode, &request.table_name)?;
+        Ok(Arc::new(ConnectorSink::new(
+            Arc::new(Shared {
+                name: self.name.clone(),
+                options: self.options.clone(),
+                table: Arc::clone(&self.table),
+            }),
+            request,
+        )?))
+    }
+
     fn statistics(&self) -> Option<TableStats> {
         let stats = self.table.statistics()?;
         Some(TableStats {
@@ -83,14 +107,14 @@ impl TableProvider for ConnectorTable {
     }
 }
 
-struct Shared {
-    name: String,
-    options: Options,
-    table: Arc<dyn Table>,
+pub(super) struct Shared {
+    pub(super) name: String,
+    pub(super) options: Options,
+    pub(super) table: Arc<dyn Table>,
 }
 
 impl Shared {
-    fn error(&self, e: &ConnectorError) -> krishiv_common::error::KrishivError {
+    pub(super) fn error(&self, e: &ConnectorError) -> krishiv_common::error::KrishivError {
         krishiv_error(&self.name, &self.options, e)
     }
 }
@@ -253,11 +277,11 @@ impl ContextHost for PlanHost {
 
 /// What a connector may ask of a running task: cancellation of the query, the blocking pool and
 /// memory charged to the driver's consumer.
-struct ReadHost {
-    query: Arc<QueryContext>,
-    executor: Arc<dyn Executor>,
-    consumer: Arc<krishiv_memory::ConsumerHandle>,
-    rows: Arc<AtomicU64>,
+pub(super) struct ReadHost {
+    pub(super) query: Arc<QueryContext>,
+    pub(super) executor: Arc<dyn Executor>,
+    pub(super) consumer: Arc<krishiv_memory::ConsumerHandle>,
+    pub(super) rows: Arc<AtomicU64>,
 }
 
 impl ContextHost for ReadHost {

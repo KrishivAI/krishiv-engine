@@ -216,7 +216,11 @@ impl ConnectorResolver for ConnectorSchemas {
 
 mod pushdown;
 mod scan;
+mod sink;
 pub use scan::ConnectorTable;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod sink_tests;
