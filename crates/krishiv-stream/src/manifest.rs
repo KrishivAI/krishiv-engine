@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The checkpoint manifest of a checkpoint epoch (S0 §5.2): source offsets, state snapshots,
 //! watermarks, ended splits, the key-group hash and the sinks' lake-commit groups. Written once,
-//! create-if-absent, as `manifests/<e>.json` in the [`checkpoint_file`](crate::checkpoint_file)
+//! create-if-absent, as `manifests/<e>.json` in the [`checkpoint_file`]
 //! form. The JSON uses lists of entries (never maps with encoded keys) and hex for opaque bytes.
 
 use std::collections::BTreeMap;
