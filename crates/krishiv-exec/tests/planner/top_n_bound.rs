@@ -18,12 +18,22 @@ use super::tpch::{parquet_files, rows};
 
 /// The rows in output order and the rows the plan's `TopN` operators
 /// received.
+///
+/// On an executor of four compute threads, so four drivers on any machine.
+/// Each driver passes its first output batches before its own top-N fills
+/// and offers a bound, so the rows the `TopN`s receive grow with the driver
+/// count: on 24 cores the ascending count case received 14,175 of 24,669.
 fn run(plan: &Runnable) -> (Vec<String>, u64) {
     let root = TreePool::new(&MemoryConfig {
         limit: Some(1 << 30),
         ..MemoryConfig::default()
     });
-    let (out, query) = super::run_in(plan, &root);
+    let executor = krishiv_exec::ExecutorConfig {
+        compute_threads: 4,
+        blocking_threads: 4,
+        ..krishiv_exec::ExecutorConfig::default()
+    };
+    let (out, query) = super::run_on(plan, &root, &executor);
     let out = out.unwrap_or_else(|e| panic!("{e}\n{plan}"));
     let ranked = query
         .metrics()
