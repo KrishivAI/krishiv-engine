@@ -381,3 +381,175 @@ fn an_inexact_or_unsupported_filter_stays_above_the_scan() {
     );
     assert!(limits.lock().unwrap().iter().all(Option::is_none));
 }
+
+// ---- writes ----
+
+use krishiv_connector_sdk::{
+    CommitError, CommitMessage, CommitSemantics, TaskWriter, Write, WriteCapabilities,
+    WriteContext, WriteHandle, WriteMode, WriteRequest,
+};
+use std::sync::Mutex;
+
+#[derive(Default, Debug)]
+struct Journal {
+    rows: AtomicUsize,
+    events: Mutex<Vec<String>>,
+}
+
+struct Sink(Arc<Journal>, bool);
+
+#[derive(Debug)]
+struct SinkTable(Arc<Journal>, bool);
+
+impl Connector for Sink {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Borrowed("sink")
+    }
+    fn version(&self) -> ConnectorVersion {
+        ConnectorVersion { major: 0, minor: 1 }
+    }
+    fn open<'a>(
+        &'a self,
+        _: &'a OpenRequest,
+    ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+        let t = SinkTable(Arc::clone(&self.0), self.1);
+        Box::pin(async move { Ok(Arc::new(t) as Arc<dyn Table>) })
+    }
+}
+
+impl Table for SinkTable {
+    fn schema(&self) -> SchemaRef {
+        schema()
+    }
+    fn plan_scan<'a>(
+        &'a self,
+        _: &'a ScanRequest,
+        _: PlanContext,
+    ) -> BoxFuture<'a, Result<ScanPlan, ConnectorError>> {
+        Box::pin(async { Err(ConnectorError::unsupported("write-only")) })
+    }
+    fn read<'a>(
+        &'a self,
+        _: ReadTask<'a>,
+        _: ReadContext,
+    ) -> BoxFuture<
+        'a,
+        Result<BoxStream<'static, Result<RecordBatch, ConnectorError>>, ConnectorError>,
+    > {
+        Box::pin(async { Err(ConnectorError::unsupported("write-only")) })
+    }
+    fn capabilities(&self) -> WriteCapabilities {
+        let mut c = WriteCapabilities::NONE;
+        c.append = true;
+        c.overwrite = self.1;
+        c
+    }
+    fn begin_write<'a>(
+        &'a self,
+        req: &'a WriteRequest,
+        _: WriteContext,
+    ) -> BoxFuture<'a, Result<(Box<dyn Write>, WriteHandle), ConnectorError>> {
+        self.0
+            .events
+            .lock()
+            .unwrap()
+            .push(format!("begin {:?}", req.mode == WriteMode::Overwrite));
+        let j = Arc::clone(&self.0);
+        Box::pin(async move { Ok((Box::new(Job(j)) as Box<dyn Write>, WriteHandle::default())) })
+    }
+    fn task_writer<'a>(
+        &'a self,
+        _: &'a WriteHandle,
+        _: u32,
+        _: u32,
+        _: WriteContext,
+    ) -> BoxFuture<'a, Result<Box<dyn TaskWriter>, ConnectorError>> {
+        let j = Arc::clone(&self.0);
+        Box::pin(async move { Ok(Box::new(Task(j)) as Box<dyn TaskWriter>) })
+    }
+}
+
+struct Job(Arc<Journal>);
+
+impl Write for Job {
+    fn commit_semantics(&self) -> CommitSemantics {
+        CommitSemantics::Atomic
+    }
+    fn commit<'a>(
+        &'a self,
+        _: &'a str,
+        _: Vec<Option<CommitMessage>>,
+    ) -> BoxFuture<'a, Result<(), CommitError>> {
+        self.0.events.lock().unwrap().push("commit".to_owned());
+        Box::pin(async { Ok(()) })
+    }
+    fn abort<'a>(
+        &'a self,
+        _: &'a str,
+        _: Vec<Option<CommitMessage>>,
+    ) -> BoxFuture<'a, Result<(), ConnectorError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn abort_task<'a>(&'a self, _: CommitMessage) -> BoxFuture<'a, Result<(), ConnectorError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct Task(Arc<Journal>);
+
+impl TaskWriter for Task {
+    fn write<'a>(&'a mut self, b: RecordBatch) -> BoxFuture<'a, Result<(), ConnectorError>> {
+        self.0.rows.fetch_add(b.num_rows(), Ordering::Relaxed);
+        Box::pin(async { Ok(()) })
+    }
+    fn finish(self: Box<Self>) -> BoxFuture<'static, Result<CommitMessage, ConnectorError>> {
+        Box::pin(async { Ok(CommitMessage::default()) })
+    }
+    fn abort(self: Box<Self>) -> BoxFuture<'static, Result<(), ConnectorError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+fn sink_session(overwrite: bool) -> (Session, Arc<Journal>) {
+    let j = Arc::new(Journal::default());
+    let s = Session::new().unwrap();
+    s.with_connector(Sink(Arc::clone(&j), overwrite)).unwrap();
+    s.conf().set(KEY, "true").unwrap();
+    (s, j)
+}
+
+#[test]
+fn a_dataframe_write_reaches_the_connector_and_commits_once() {
+    let (s, j) = sink_session(true);
+    let df = block_on(s.sql("SELECT id, id * 2 AS twice FROM range(100)")).unwrap();
+    block_on(df.write().format("sink").save("")).unwrap();
+    assert_eq!(j.rows.load(Ordering::Relaxed), 100);
+    assert_eq!(*j.events.lock().unwrap(), ["begin false", "commit"]);
+}
+
+#[test]
+fn overwrite_truncates_and_an_undeclared_mode_is_refused() {
+    let (s, j) = sink_session(true);
+    let df = block_on(s.sql("SELECT id, id * 2 AS twice FROM range(10)")).unwrap();
+    block_on(df.write().format("sink").mode("overwrite").save("")).unwrap();
+    assert_eq!(j.events.lock().unwrap()[0], "begin true");
+
+    let (s, j) = sink_session(false);
+    let df = block_on(s.sql("SELECT id, id * 2 AS twice FROM range(10)")).unwrap();
+    let e = block_on(df.write().format("sink").mode("overwrite").save("")).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        krishiv_common::error::ErrorClass::UnsupportedFeatureTableOperation
+    );
+    assert!(j.events.lock().unwrap().is_empty());
+}
+
+#[test]
+fn the_key_gates_the_write() {
+    let (s, j) = sink_session(true);
+    s.conf().set(KEY, "false").unwrap();
+    let df = block_on(s.sql("SELECT id FROM range(3)")).unwrap();
+    let e = block_on(df.write().format("sink").save("")).unwrap_err();
+    assert!(e.to_string().contains(KEY), "{e}");
+    assert!(j.events.lock().unwrap().is_empty());
+}

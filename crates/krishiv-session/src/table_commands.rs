@@ -1953,6 +1953,7 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 #[cfg(test)]
 mod owned_directory_tests;
 
+mod connector_writes;
 mod declared_writes;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;

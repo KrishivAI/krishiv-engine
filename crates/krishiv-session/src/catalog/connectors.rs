@@ -61,6 +61,15 @@ impl QueryCatalog {
         Ok(())
     }
 
+    /// Registers an opened connector table for `source`, as [`Self::open_connectors`] does for a
+    /// scan: the target of a write, which no plan scans.
+    pub(crate) fn add_connector_table(&self, source: ReadSource, table: Arc<ConnectorTable>) {
+        self.connector_tables
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((source, table));
+    }
+
     fn connector_table(&self, source: &ReadSource) -> Option<Arc<ConnectorTable>> {
         self.connector_tables
             .lock()
