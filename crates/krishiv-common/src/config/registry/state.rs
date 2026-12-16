@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The `krishiv.state.*` config entries: the durable state of stateful streaming operators (ADR
+//! 0019; the SlateDB backend of krishiv-state). All are fixed when the worker starts.
+
+use super::MIB;
+use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+
+const fn startup(
+    key: &'static str,
+    value_type: ValueType,
+    default: ConfigValue,
+    doc: &'static str,
+) -> ConfigEntry {
+    ConfigEntry {
+        key,
+        value_type,
+        default: Some(default),
+        doc,
+        scope: Scope::Cluster,
+        settable_by: SettableBy::Startup,
+        version_added: "0.4.0",
+        spark_alias: None,
+    }
+}
+
+/// Most state store instances one worker keeps open.
+pub static STATE_MAX_INSTANCES_PER_WORKER: ConfigEntry = startup(
+    "krishiv.state.maxInstancesPerWorker",
+    ValueType::PositiveInt,
+    ConfigValue::Int(128),
+    "Most state store instances one worker keeps open at once. A stateful streaming operator opens \
+     one instance per range of key groups it owns; above this cap, neighbouring ranges share an \
+     instance. Each open instance costs memory for its write buffer and a background task.",
+);
+
+/// The write-buffer size at which a stateful operator flushes its state writes.
+pub static STATE_PUT_BUFFER_BYTES: ConfigEntry = startup(
+    "krishiv.state.putBufferBytes",
+    ValueType::Size,
+    ConfigValue::Size(64 * MIB),
+    "Bytes of state writes a stateful streaming operator buffers in memory before it writes them \
+     to the state store (they become visible at the next checkpoint either way). The buffer is \
+     charged to the task's memory; a smaller value writes smaller, more frequent objects.",
+);
+
+/// The state store block cache.
+pub static STATE_BLOCK_CACHE_BYTES: ConfigEntry = startup(
+    "krishiv.state.blockCacheBytes",
+    ValueType::Size,
+    ConfigValue::Size(256 * MIB),
+    "Bytes of memory one worker uses to cache blocks of state store files read back from the \
+     object store, shared by all its state store instances.",
+);
