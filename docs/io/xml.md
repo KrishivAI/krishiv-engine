@@ -16,7 +16,7 @@ books.write.format("xml").option("rowTag", "book").option("rootTag", "catalog").
 ## Behaviour and limits
 
 - A record is parsed as its own document, so the column rules are those of `from_xml`.
-- Without a schema the columns are inferred from every file (one file in memory at a time); with one, malformed records follow `mode` (PERMISSIVE, DROPMALFORMED, FAILFAST). A file that stops being well-formed inside a record (cut off, or a mismatched end tag) makes that one record malformed, in every mode and in inference (`mode` there: PERMISSIVE adds `_corrupt_record`, DROPMALFORMED leaves the record out, FAILFAST fails). In PERMISSIVE mode a `_corrupt_record` column holds the text of the whole file, as in Spark.
+- Without a schema the columns are inferred from every file (one file in memory at a time); with one, malformed records follow `mode` (PERMISSIVE, DROPMALFORMED, FAILFAST). A file is read in order and stops at its first markup error, inside a record or between records (a cut-off file, a mismatched end tag, a quote that never closes): the records before it are read, then that error is one malformed record and nothing after it is read, as in Spark 4.2.0 (`mode`, in inference too: PERMISSIVE adds `_corrupt_record`, DROPMALFORMED leaves the record out, FAILFAST fails). In PERMISSIVE mode a `_corrupt_record` column holds the text of the whole file, as in Spark.
 - Only the columns a query reads are converted: a bad value in a column that is not read changes nothing.
 - A DTD is never fetched and an external entity is never read; nested entity expansion is bounded. A record nested deeper than 1,000 elements or holding more than 4,000,000 is malformed (a row of NULLs under PERMISSIVE); the `xpath` functions raise an error for the same documents.
 - Files are not split: each file is read whole into memory, with no memory reservation. A batch is bounded to 256 MiB of records and of corrupt-record copies, so a file of bad records is read in small batches.
@@ -24,6 +24,11 @@ books.write.format("xml").option("rowTag", "book").option("rootTag", "catalog").
 - A write with no rows is an empty file, as Spark's part file is. A row's element sits one level below the root, indented by `indent` (default four spaces, `""` for none); line breaks inside a value are written as they are.
 - The session settings `spark.sql.session.timeZone`, `spark.sql.columnNameOfCorruptRecord`, `spark.sql.legacy.timeParserPolicy` and `spark.sql.binaryOutputStyle` apply, as for CSV and JSON.
 - `excludeAttribute=true` on a read is refused. `samplingRatio` other than 1, `singleVariantColumn`, `locale` other than `en-US`, `wildcardColName` and `rowValidationXSDPath` are refused. `multiLine` and `useLegacyXMLParser` are accepted without effect.
+
+## On purpose, different from Spark
+
+- A write with `encoding` other than UTF-8 names that charset in its declaration; Spark's default declaration always says `encoding="UTF-8"`, which would misname the bytes.
+- A read with no byte order mark and no declaration falls back to the `encoding` (`charset`) option, then UTF-8; Spark fails there.
 
 ## Options
 
@@ -41,7 +46,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `columnNameOfCorruptRecord` | string | `_corrupt_record` | `spark.sql.columnNameOfCorruptRecord` | The column that receives a malformed record's text. |
 | `compression` | string | unset | — | Write codec: none, uncompressed, bzip2, deflate, gzip, lz4 or snappy. A compressed file is read by its suffix. |
 | `dateFormat` | string | unset | — | The pattern of DATE values. |
-| `declaration` | string | unset | — | Write: the text of the XML declaration (`version="1.0" encoding="UTF-8"` by default); empty writes none. |
+| `declaration` | string | unset | — | Write: the text of the XML declaration (`version="1.0" encoding="UTF-8" standalone="yes"` by default); empty writes none. |
 | `encoding` | string | unset | — | The charset of a write (UTF-8, ISO-8859-1, US-ASCII); a read follows the file's XML declaration (or a byte order mark), else this option, else UTF-8. |
 | `excludeAttribute` | string | unset | — | Read no attributes. |
 | `ignoreNamespace` | string | unset | — | Drop namespace prefixes of names. |

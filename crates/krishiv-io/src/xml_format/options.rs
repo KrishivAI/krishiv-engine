@@ -81,7 +81,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         string("preferDate", "Accepted and without effect.");
         string("validateName", "Refuse element names that are not XML names when writing (default true).");
         string("indent", "The indent of written elements.");
-        string("declaration", "Write: the text of the XML declaration (`version=\"1.0\" encoding=\"UTF-8\"` by default); empty writes none.");
+        string("declaration", "Write: the text of the XML declaration (`version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"` by default); empty writes none.");
         string("arrayElementName", "Accepted by Spark's XML source; not implemented.");
         string("treatEmptyValuesAsNulls", "Accepted by Spark's XML source; not implemented.");
         string("compression", "Write codec: none, uncompressed, bzip2, deflate, gzip, lz4 or snappy. A compressed file is read by its suffix.");
@@ -139,8 +139,13 @@ fn bad(option: &str, value: &str, reason: &str) -> FormatError {
 }
 
 fn no_brackets(option: &str, value: &str) -> FormatResult<()> {
-    if value.contains(['<', '>']) {
-        return Err(bad(option, value, "must not contain angle brackets"));
+    // Spark refuses a leading `<` or a trailing `>` only.
+    if value.starts_with('<') || value.ends_with('>') {
+        return Err(bad(
+            option,
+            value,
+            "must not start with `<` or end with `>`",
+        ));
     }
     Ok(())
 }
@@ -150,7 +155,7 @@ impl XmlOptions {
     ///
     /// # Errors
     /// `XML_ROW_TAG_MISSING` without `rowTag`; an option Spark refuses (an
-    /// empty `rowTag`, angle brackets in a tag or the declaration, an empty
+    /// empty `rowTag`, a leading `<` or trailing `>` in a tag or the declaration, an empty
     /// `attributePrefix` on a write) or this format does not implement
     /// (`singleVariantColumn`, a `samplingRatio` below 1).
     pub(crate) fn new(o: &FormatOptions, write: bool) -> FormatResult<Self> {
