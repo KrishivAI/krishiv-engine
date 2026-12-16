@@ -179,6 +179,17 @@ impl UnityClient {
         request: &dyn Fn() -> Request,
         deadline: Instant,
     ) -> Result<Value, UnityError> {
+        self.send_checked(caller, request, deadline, false)
+    }
+
+    /// [`Self::send_json`]; with `allow_empty` a 200 with no body is `Value::Null` (a `DELETE`'s answer).
+    fn send_checked(
+        &self,
+        caller: &RestCaller,
+        request: &dyn Fn() -> Request,
+        deadline: Instant,
+        allow_empty: bool,
+    ) -> Result<Value, UnityError> {
         let mut retried = false;
         let Response {
             status, mut body, ..
@@ -197,7 +208,11 @@ impl UnityClient {
             }
             break response;
         };
-        let parsed = self.parse_response(status, &body);
+        let parsed = if allow_empty && status == 200 && body.iter().all(u8::is_ascii_whitespace) {
+            Ok(Value::Null)
+        } else {
+            self.parse_response(status, &body)
+        };
         wipe_bytes(&mut body);
         parsed
     }
@@ -494,9 +509,225 @@ impl UnityClient {
         run().map_err(|e| self.fail(e, relation))
     }
 
+    /// `POST schemas`: a schema `schema` in the UC catalog (UC-8, design `0.4-unity-uc8-ddl.md`). Sent once: a
+    /// 401 to a renewable token resends it (nothing was applied), a 5xx or a timeout never does (the write may have
+    /// landed).
+    ///
+    /// # Errors
+    /// [`UcWriteError::AlreadyExists`] on a schema that is there, [`UcWriteError::Failed`] otherwise
+    /// (`KRISHIV_CATALOG_FAILURE`, `KRISHIV_CATALOG_LIMIT_EXCEEDED` or `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`).
+    pub fn create_schema_as(
+        &self,
+        caller: &RestCaller,
+        schema: &str,
+        comment: Option<&str>,
+    ) -> Result<(), UcWriteError> {
+        let relation = self.schema_relation(schema);
+        let run = || -> Result<(), UnityError> {
+            if !is_name(schema) {
+                return Err(protocol("an unusable schema name"));
+            }
+            let mut body = serde_json::json!({"name": schema, "catalog_name": self.config.catalog});
+            if let (Some(c), Some(map)) = (comment, body.as_object_mut()) {
+                map.insert("comment".to_owned(), Value::String(c.to_owned()));
+            }
+            self.write(caller, &["schemas"], &[], Some(&body))
+        };
+        run().map_err(|e| self.write_failure(e, &relation, "SCHEMA"))
+    }
+
+    /// `DELETE schemas/{catalog.schema}`; `force` also drops the tables in it. As [`Self::create_schema_as`], with
+    /// [`UcWriteError::NotFound`] on a schema that is not there.
+    ///
+    /// # Errors
+    /// As [`Self::create_schema_as`].
+    pub fn delete_schema_as(
+        &self,
+        caller: &RestCaller,
+        schema: &str,
+        force: bool,
+    ) -> Result<(), UcWriteError> {
+        let relation = self.schema_relation(schema);
+        let run = || -> Result<(), UnityError> {
+            if !is_name(schema) {
+                return Err(protocol("an unusable schema name"));
+            }
+            let full = format!("{}.{schema}", self.config.catalog);
+            let query: &[(&str, &str)] = if force { &[("force", "true")] } else { &[] };
+            self.write(caller, &["schemas", &full], query, None)
+        };
+        run().map_err(|e| self.write_failure(e, &relation, "SCHEMA"))
+    }
+
+    /// `POST tables`: an `EXTERNAL` table (UC-8 makes no `MANAGED` one: that is UC-7's). `location` is the caller's
+    /// to check; it is sent as given.
+    ///
+    /// # Errors
+    /// As [`Self::create_schema_as`], with [`UcWriteError::NotFound`] when the schema is not there.
+    pub fn create_table_as(
+        &self,
+        caller: &RestCaller,
+        table: &UcNewTable,
+    ) -> Result<(), UcWriteError> {
+        let relation = format!(
+            "{}.{}",
+            self.schema_relation(&table.schema),
+            quoted(&table.name)
+        );
+        let run = || -> Result<(), UnityError> {
+            if !is_name(&table.schema) || !is_name(&table.name) {
+                return Err(protocol("an unusable table name"));
+            }
+            if table.columns.len() > self.config.limits.max_columns {
+                return Err(UnityError::Limit(UnityLimit::Columns));
+            }
+            let columns: Vec<Value> = table
+                .columns
+                .iter()
+                .enumerate()
+                .map(|(i, c)| new_column(c, i))
+                .collect();
+            let mut body = serde_json::json!({
+                "name": table.name,
+                "catalog_name": self.config.catalog,
+                "schema_name": table.schema,
+                "table_type": "EXTERNAL",
+                "data_source_format": table.format,
+                "columns": columns,
+                "storage_location": table.location,
+            });
+            if let (Some(c), Some(map)) = (&table.comment, body.as_object_mut()) {
+                map.insert("comment".to_owned(), Value::String(c.clone()));
+            }
+            self.write(caller, &["tables"], &[], Some(&body))
+        };
+        run().map_err(|e| self.write_failure(e, &relation, "TABLE"))
+    }
+
+    /// `DELETE tables/{catalog.schema.table}`. The data files stay: UC drops an `EXTERNAL` table's entry only.
+    ///
+    /// # Errors
+    /// As [`Self::delete_schema_as`].
+    pub fn delete_table_as(
+        &self,
+        caller: &RestCaller,
+        schema: &str,
+        table: &str,
+    ) -> Result<(), UcWriteError> {
+        let relation = format!("{}.{}", self.schema_relation(schema), quoted(table));
+        let run = || -> Result<(), UnityError> {
+            if !is_name(schema) || !is_name(table) {
+                return Err(protocol("an unusable table name"));
+            }
+            let full = format!("{}.{schema}.{table}", self.config.catalog);
+            self.write(caller, &["tables", &full], &[], None)
+        };
+        run().map_err(|e| self.write_failure(e, &relation, "TABLE"))
+    }
+
+    /// One write: `POST` of `body`, or a `DELETE` without one. The answer's body is not read.
+    fn write(
+        &self,
+        caller: &RestCaller,
+        segments: &[&str],
+        query: &[(&str, &str)],
+        body: Option<&Value>,
+    ) -> Result<(), UnityError> {
+        let url = self.url(segments, query)?;
+        let json = body
+            .map(|b| {
+                serde_json::to_vec(b).map_err(|_| protocol("a request that cannot be encoded"))
+            })
+            .transpose()?;
+        if json
+            .as_ref()
+            .is_some_and(|j| j.len() > self.config.limits.max_response_bytes)
+        {
+            return Err(UnityError::Limit(UnityLimit::Bytes));
+        }
+        let request = || Request {
+            post: json.is_some(),
+            delete: json.is_none(),
+            json: json.clone(),
+            ..Request::get(url.clone())
+        };
+        let deadline = Instant::now() + self.config.limits.request_timeout;
+        self.send_checked(caller, &request, deadline, true)
+            .map(|_| ())
+    }
+
+    /// `kind` is `SCHEMA` or `TABLE`: the server's `<kind>_ALREADY_EXISTS` and `<kind>_NOT_FOUND` codes are the two
+    /// answers a caller acts on. (v0.7.0 codes: unverified against a live server until step G's goldens land.)
+    fn write_failure(&self, e: UnityError, relation: &str, kind: &str) -> UcWriteError {
+        if let UnityError::Status { status, code, .. } = &e {
+            let code = code.as_deref().unwrap_or_default();
+            if code == format!("{kind}_ALREADY_EXISTS") || (*status == 409 && code.is_empty()) {
+                return UcWriteError::AlreadyExists;
+            }
+            if code == format!("{kind}_NOT_FOUND") || code == "SCHEMA_NOT_FOUND" {
+                return UcWriteError::NotFound;
+            }
+        }
+        UcWriteError::Failed(self.fail(e, relation))
+    }
+
     fn fail(&self, e: UnityError, relation: &str) -> KrishivError {
         e.into_error(&self.name, relation, &self.config.limits)
     }
+}
+
+/// A table to create (UC-8): `EXTERNAL` only.
+#[derive(Debug, Clone)]
+pub struct UcNewTable {
+    /// The schema.
+    pub schema: String,
+    /// The table name.
+    pub name: String,
+    /// UC's `data_source_format`: `DELTA`, `PARQUET` or `CSV`.
+    pub format: &'static str,
+    /// The columns, in order (`position`, `partition_index` ignored: partitions are not sent in this step).
+    pub columns: Vec<UcColumn>,
+    /// The storage location, already through the location policy.
+    pub location: String,
+    /// The table comment.
+    pub comment: Option<String>,
+}
+
+/// Why a write did not apply.
+#[derive(Debug)]
+pub enum UcWriteError {
+    /// The server says the schema or table is there already.
+    AlreadyExists,
+    /// The server says the schema or table is not there.
+    NotFound,
+    /// Anything else; the error is the catalog's.
+    Failed(KrishivError),
+}
+
+/// One column of a create request: `type_name` is the leading word of the type text, upper case.
+fn new_column(c: &UcColumn, index: usize) -> Value {
+    let type_name: String = c
+        .type_text
+        .chars()
+        .take_while(|ch| ch.is_ascii_alphabetic() || *ch == '_')
+        .collect::<String>()
+        .to_ascii_uppercase();
+    let type_json = serde_json::json!({
+        "name": c.name, "type": c.type_text, "nullable": c.nullable, "metadata": {}
+    })
+    .to_string();
+    let mut v = serde_json::json!({
+        "name": c.name,
+        "type_text": c.type_text,
+        "type_name": type_name,
+        "type_json": type_json,
+        "nullable": c.nullable,
+        "position": index,
+    });
+    if let (Some(comment), Some(map)) = (&c.comment, v.as_object_mut()) {
+        map.insert("comment".to_owned(), Value::String(comment.clone()));
+    }
+    v
 }
 
 /// The v0.7.0 404 codes of a table load that mean the table is not there: `TABLE_NOT_FOUND`, and `SCHEMA_NOT_FOUND`
