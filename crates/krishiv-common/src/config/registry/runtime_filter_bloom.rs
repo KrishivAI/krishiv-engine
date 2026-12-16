@@ -202,4 +202,28 @@ mod tests {
             assert!(c.set(e.key, "often").is_err());
         }
     }
+
+    #[test]
+    fn dpp_entries_set_by_krishiv_key() {
+        for (e, key) in [
+            (
+                &DPP_ENABLED,
+                "krishiv.sql.optimizer.dynamicPartitionPruning.enabled",
+            ),
+            (
+                &DPP_REUSE_BROADCAST_ONLY,
+                "krishiv.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly",
+            ),
+            (&EXCHANGE_REUSE, "krishiv.sql.exchange.reuse"),
+        ] {
+            assert_eq!(e.key, key);
+            let mut c = Config::new();
+            c.set(key, "false").unwrap();
+            assert_eq!(
+                c.get(e).and_then(ConfigValue::as_bool),
+                Some(false),
+                "{key}"
+            );
+        }
+    }
 }
