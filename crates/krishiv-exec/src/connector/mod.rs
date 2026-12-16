@@ -214,5 +214,8 @@ impl ConnectorResolver for ConnectorSchemas {
     }
 }
 
+mod scan;
+pub use scan::ConnectorTable;
+
 #[cfg(test)]
 mod tests;

@@ -147,11 +147,17 @@ impl Session {
             env.catalog
                 .open_files_unsampled(analyzed.plan.root())
                 .await?;
+            env.catalog
+                .open_connectors(analyzed.plan.root(), &self.state.connectors)
+                .await?;
             crate::explain::withheld::resolver(
                 Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
             )
         } else {
             env.catalog.open_files(analyzed.plan.root()).await?;
+            env.catalog
+                .open_connectors(analyzed.plan.root(), &self.state.connectors)
+                .await?;
             Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
         };
         let stats = ProviderStatistics(Arc::clone(&tables));

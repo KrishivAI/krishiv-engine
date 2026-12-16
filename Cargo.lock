@@ -3714,6 +3714,7 @@ dependencies = [
  "insta",
  "krishiv-alloc",
  "krishiv-common",
+ "krishiv-connector-sdk",
  "krishiv-connectors-delta",
  "krishiv-exec",
  "krishiv-functions",

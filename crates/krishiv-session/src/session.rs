@@ -161,6 +161,8 @@ pub(crate) struct SessionState {
     pub(crate) python_runtime: Mutex<Option<Arc<dyn krishiv_exec::python_eval::UdfRuntime>>>,
     /// Where persisted Python UDFs are kept (a Connect server's catalog); none for a session alone.
     pub(crate) persisted_functions: Mutex<Option<Arc<dyn crate::python_udfs::PersistedFunctions>>>,
+    /// The connectors written against `krishiv-connector-sdk` this session knows (IE-11d, experimental).
+    pub(crate) connectors: Arc<krishiv_exec::connector::ConnectorRegistry>,
     /// The SQL-bodied functions the session defines.
     pub(crate) sql_functions: SqlFunctions,
     /// The process-wide part of the engine this session runs on.
@@ -833,6 +835,26 @@ impl Session {
         DataFrameReader::new(self.clone())
     }
 
+    /// Registers a connector written against `krishiv-connector-sdk` under its name (IE-11d, experimental).
+    /// Reading through it needs `krishiv.experimental.connectorSdk`.
+    ///
+    /// # Errors
+    /// `DATA_SOURCE_ALREADY_EXISTS` when the name is taken; `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` in a read-only session.
+    pub fn with_connector(
+        &self,
+        connector: impl krishiv_connector_sdk::Connector,
+    ) -> Result<(), krishiv_common::error::KrishivError> {
+        if self.state.read_only {
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
+        // Built-in and compiled-in short names come first (D5): a connector may not shadow one.
+        let name = connector.name().into_owned();
+        if self.state.runtime.formats.contains(&name) {
+            return Err(krishiv_common::error::DataSourceAlreadyExists { provider: name }.into());
+        }
+        self.state.connectors.register(Arc::new(connector))
+    }
+
     /// Registers a native Rust scalar UDF under its name
     /// (case-insensitive), replacing any UDF of that name. Built-ins keep precedence on the
     /// bare search path; qualify with `system.session` (or `session`) to
@@ -1356,7 +1378,10 @@ impl Session {
             table_functions: Arc::clone(&udtfs) as _,
             sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
             files: Some(Arc::new(crate::delta::SessionFiles { files, delta })),
-            connectors: None,
+            connectors: Some(Arc::new(krishiv_exec::connector::ConnectorSchemas::new(
+                Arc::clone(&self.state.connectors),
+                krishiv_common::experimental::is_enabled(&config, "connectorSdk"),
+            ))),
             variables: Arc::clone(&variables),
             // `DataFrame::analyzed_for_metadata` / `schema_for_metadata` switch one analysis to
             // `Metadata`; every other analysis may run the plan.
