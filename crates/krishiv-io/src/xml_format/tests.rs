@@ -35,18 +35,6 @@ fn a_cut_off_record_is_broken_and_ends_the_file() {
 }
 
 #[test]
-fn a_mismatched_tag_breaks_one_record_and_the_scan_goes_on() {
-    let t = "<r><row><a>2</b></row><row>3</row></r>";
-    assert_eq!(
-        texts(t, "row", false),
-        [
-            ("<row><a>2</b></row>".to_owned(), true),
-            ("<row>3</row>".to_owned(), false),
-        ]
-    );
-}
-
-#[test]
 fn a_prefixed_row_is_found_only_by_its_local_name_when_asked() {
     let t = "<r xmlns:p='u'><p:row>1</p:row></r>";
     assert!(texts(t, "row", false).is_empty());
@@ -89,38 +77,48 @@ fn a_root_tag_splits_into_a_name_and_attributes() {
     assert_eq!(Mode::Permissive, Mode::Permissive);
 }
 
+/// The flags of the records of `t`: the good ones in order, then at most one
+/// broken one (Spark 4.2.0 gives one bad record at the first markup error and
+/// stops).
+fn flags(t: &str) -> Vec<bool> {
+    split_records(t, "row", false)
+        .into_iter()
+        .map(|r| r.broken)
+        .collect()
+}
+
 #[test]
-fn a_break_outside_a_record_loses_no_row() {
-    // Rows grouped under wrapper elements: the break is inside the first row.
-    let t = "<r><g><row><a>1</b></row></g><g><row>2</row></g></r>";
+fn the_first_markup_error_gives_one_broken_record_and_ends_the_file() {
+    // A break inside a record that sits under wrapper elements.
     assert_eq!(
-        texts(t, "row", false),
-        [
-            ("<row><a>1</b></row>".to_owned(), true),
-            ("<row>2</row>".to_owned(), false),
-        ]
+        flags(
+            "<r><g><row><a>1</b></row></g><g><row><a>2</a></row></g><x></y><row><a>3</a></row></r>"
+        ),
+        [true]
     );
-    // The markup breaks between records.
-    let t = "<r><row>1</row><x></y><row>2</row></r>";
+    // A break between records: the rows before it stay good.
     assert_eq!(
-        texts(t, "row", false),
-        [
-            ("<row>1</row>".to_owned(), false),
-            ("<row>2</row>".to_owned(), false),
-        ]
+        flags("<r><row><a>1</a></row><x></y><row><a>2</a></row></r>"),
+        [false, true]
+    );
+    // A break inside a record that holds a nested row tag.
+    assert_eq!(
+        flags("<r><row><a></b><row><a>9</a></row></row><row><a>3</a></row></r>"),
+        [true]
+    );
+    // A quote that never closes, between records.
+    assert_eq!(
+        flags("<r><x a=\"1></x><row><a>2</a></row><row><a>3</a></row></r>"),
+        [true]
     );
 }
 
 #[test]
-fn a_broken_record_ends_at_its_own_end_tag_not_a_nested_one() {
-    let t = "<r><row><a></b><row>x</row></row><row>3</row></r>";
-    assert_eq!(
-        texts(t, "row", false),
-        [
-            ("<row><a></b><row>x</row></row>".to_owned(), true),
-            ("<row>3</row>".to_owned(), false),
-        ]
-    );
+fn an_empty_row_tag_is_a_record_and_cdata_hides_an_end_tag() {
+    assert_eq!(flags("<r><row/><row /><row><a>1</a></row></r>"), [false; 3]);
+    let t = "<r><row><a>1</a><![CDATA[</row>]]></row><row><a>2</a></row></r>";
+    assert_eq!(flags(t), [false, false]);
+    assert_eq!(split_records(t, "row", false).len(), 2);
 }
 
 #[test]

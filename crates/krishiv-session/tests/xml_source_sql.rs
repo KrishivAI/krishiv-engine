@@ -184,18 +184,16 @@ fn a_file_cut_off_inside_a_row_is_one_bad_record_in_every_mode() {
 }
 
 #[test]
-fn a_mismatched_end_tag_is_one_bad_record_and_the_rows_after_it_are_read() {
+fn a_mismatched_end_tag_is_one_bad_record_and_the_file_ends_there() {
     let dir = tempfile::tempdir().unwrap();
     let text = "<r><row><a>1</a></row><row><a>2</b></row><row><a>3</a></row></r>";
     let f = put(&dir, "f.xml", text.as_bytes());
     let s = Session::new().unwrap();
+    // Spark 4.2.0: the rows before the break, one bad row with the whole
+    // file's text, nothing after it.
     assert_eq!(
         read_rows(&s, &f, Some(DDL), &[], None).unwrap(),
-        [
-            vec![some("1"), None],
-            vec![None, some(text)],
-            vec![some("3"), None],
-        ]
+        [vec![some("1"), None], vec![None, some(text)]]
     );
 }
 
@@ -475,26 +473,50 @@ fn a_gzip_write_reads_back() {
 }
 
 #[test]
-fn rows_under_wrapper_elements_survive_a_broken_record_in_every_mode() {
+fn the_first_markup_error_is_one_bad_record_in_every_mode() {
     let dir = tempfile::tempdir().unwrap();
-    let text =
-        "<r><g><row><a>1</b></row></g><g><row><a>2</a></row></g><x></y><row><a>3</a></row></r>";
-    let f = put(&dir, "g.xml", text.as_bytes());
     let s = Session::new().unwrap();
-    assert_eq!(
-        read_rows(&s, &f, Some(DDL), &[], None).unwrap(),
-        [
-            vec![None, some(text)],
-            vec![some("2"), None],
-            vec![some("3"), None],
-        ]
-    );
-    assert_eq!(
-        read_rows(&s, &f, Some(DDL), &[("mode", "DROPMALFORMED")], None).unwrap(),
-        [vec![some("2"), None], vec![some("3"), None]]
-    );
-    let err = read_rows(&s, &f, Some("a INT"), &[("mode", "FAILFAST")], None).unwrap_err();
-    assert!(err.to_string().contains("FAILED_READ_FILE"), "{err}");
+    // (file, rows before the error) as Spark 4.2.0 reads them: the rows before
+    // the break, then one bad row whose text is the whole file, then nothing.
+    let files = [
+        (
+            "<r><g><row><a>1</b></row></g><g><row><a>2</a></row></g><x></y><row><a>3</a></row></r>",
+            None,
+        ),
+        (
+            "<r><row><a>1</a></row><x></y><row><a>2</a></row></r>",
+            Some("1"),
+        ),
+        (
+            "<r><row><a></b><row><a>9</a></row></row><row><a>3</a></row></r>",
+            None,
+        ),
+        (
+            "<r><x a=\"1></x><row><a>2</a></row><row><a>3</a></row></r>",
+            None,
+        ),
+    ];
+    for (n, (text, before)) in files.iter().enumerate() {
+        let f = put(&dir, &format!("g{n}.xml"), text.as_bytes());
+        let mut want = Vec::new();
+        if let Some(a) = before {
+            want.push(vec![some(a), None]);
+        }
+        let kept = want.clone();
+        want.push(vec![None, some(text)]);
+        assert_eq!(
+            read_rows(&s, &f, Some(DDL), &[], None).unwrap(),
+            want,
+            "{text}"
+        );
+        assert_eq!(
+            read_rows(&s, &f, Some(DDL), &[("mode", "DROPMALFORMED")], None).unwrap(),
+            kept,
+            "{text}"
+        );
+        let err = read_rows(&s, &f, Some("a INT"), &[("mode", "FAILFAST")], None).unwrap_err();
+        assert!(err.to_string().contains("FAILED_READ_FILE"), "{err}");
+    }
 }
 
 #[test]
