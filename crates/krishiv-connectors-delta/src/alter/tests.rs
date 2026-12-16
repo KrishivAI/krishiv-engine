@@ -353,3 +353,33 @@ fn column_changes_resolve_and_fail_as_spark_fails() {
     let e = change_column(&mut fields, &["ID".into()], &comment, &request(true)).unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::UnresolvedColumnWithSuggestion);
 }
+
+#[test]
+fn a_column_with_krishivs_type_tag_is_refused_at_any_depth() {
+    let tag = krishiv_types::arrow::SPARK_TYPE_METADATA_KEY.to_owned();
+    let mut tagged = Field::new("c", ArrowType::Utf8, true);
+    tagged.set_metadata(std::collections::HashMap::from([(
+        tag.clone(),
+        "string collate UNICODE_CI".to_owned(),
+    )]));
+    let mut inner = Field::new("i", ArrowType::Utf8, true);
+    inner.set_metadata(std::collections::HashMap::from([(tag, "x".to_owned())]));
+    let nested = Field::new("n", ArrowType::Struct(vec![inner].into()), true);
+    for field in [tagged, nested] {
+        let mut fields = schema();
+        let e = add(
+            &mut fields,
+            &[NewColumn {
+                parent: vec![],
+                field,
+                position: None,
+            }],
+        )
+        .unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::UnsupportedFeatureTableOperation
+        );
+        assert_eq!(names(&fields), ["id", "name", "s", "arr", "m", "p"]);
+    }
+}

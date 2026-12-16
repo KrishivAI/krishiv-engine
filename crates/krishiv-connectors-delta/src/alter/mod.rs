@@ -355,6 +355,17 @@ fn add_columns(
             }
             .into());
         }
+        // A collated string or a UDT carries Krishiv's own type tag in its field metadata, which
+        // delta-spark reads as a plain string: refused rather than written into the log.
+        if carries_type_tag(&c.field) {
+            return Err(UnsupportedFeatureTableOperation {
+                table_name: table.to_owned(),
+                operation: "ALTER TABLE ... ADD COLUMNS of a collated string or a user-defined \
+                            type column"
+                    .to_owned(),
+            }
+            .into());
+        }
         let kernel = to_kernel_field(&c.field).map_err(|e| from_kernel(&e, table))?;
         let added = tree::of_field(&kernel);
         for feature in needed_features(&added.ty) {
@@ -427,6 +438,22 @@ fn add_columns(
         Value::from(format!("[{}]", entries.join(","))),
     );
     Ok(parameters)
+}
+
+/// Whether `field` or a field inside its type has Krishiv's `krishiv.spark_type` tag.
+fn carries_type_tag(field: &Field) -> bool {
+    use arrow_schema::DataType as Arrow;
+    field
+        .metadata()
+        .contains_key(krishiv_types::arrow::SPARK_TYPE_METADATA_KEY)
+        || match field.data_type() {
+            Arrow::Struct(fields) => fields.iter().any(|f| carries_type_tag(f)),
+            Arrow::List(f) | Arrow::LargeList(f) | Arrow::FixedSizeList(f, _) => {
+                carries_type_tag(f)
+            }
+            Arrow::Map(f, _) => carries_type_tag(f),
+            _ => false,
+        }
 }
 
 /// The table features the column type `ty` needs.

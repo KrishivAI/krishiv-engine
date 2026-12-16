@@ -480,3 +480,33 @@ fn a_nested_column_name_is_refused_on_a_table_that_is_not_delta() {
         );
     }
 }
+
+/// A collated string would carry Krishiv's private type tag into the log, where delta-spark
+/// reads a plain string: refused by name, and nothing is committed.
+#[test]
+fn a_collated_column_is_not_added_to_a_delta_table() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("c");
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!(
+            "CREATE TABLE c (id INT) USING delta LOCATION '{}'",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    let before = log(&dir).len();
+    let e = run(
+        &s,
+        "ALTER TABLE c ADD COLUMNS (v STRING COLLATE UNICODE_CI)",
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.error_class().name(),
+        "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+        "{e}"
+    );
+    assert!(param(&e, "operation").contains("collated"), "{e}");
+    assert_eq!(log(&dir).len(), before);
+}
