@@ -141,32 +141,58 @@ def test_a_krishiv_time_travels_to_pyiceberg_s_first_snapshot(
     assert sorted(tuple(r) for r in got) == expected
 
 
-@pytest.mark.skip(
+def _writer_session(db: Path) -> SparkSession:
+    return (
+        SparkSession.builder.config("krishiv.catalog.lake.type", "sql")
+        .config("krishiv.catalog.lake.uri", f"sqlite:///{db}")
+        .config("krishiv.catalog.lake.option.write", "true")
+        .create()
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=PySparkException,
     reason=(
-        "Krishiv does not write through declared catalogs from SQL or writeTo yet: waits for #1267 (INSERT INTO and "
-        "writeTo into declared catalog tables) and for the follow-up PR after it that commits through the SQL catalog "
-        "(PR #1320, question 2)"
-    )
+        "the sql catalog type has no `write` option on main (KRISHIV_INVALID_CONFIG_VALUE), so Krishiv cannot append "
+        "through it yet; only iceberg-rest can (docs/connectors/iceberg.md). Step 3 (IF-2a) turns this on."
+    ),
 )
-def test_b_pyiceberg_reads_a_partitioned_table_krishiv_wrote(
-    lake: tuple[SqlCatalog, Path], session_on: SparkSession
-) -> None:
-    catalog, _ = lake
-    s = session_on
-    s.sql("CREATE NAMESPACE lake.kdb")
-    s.sql(
-        "CREATE TABLE lake.kdb.events (id BIGINT, name STRING, category STRING) USING iceberg "
-        "PARTITIONED BY (category)"
-    )
-    s.sql("INSERT INTO lake.kdb.events VALUES (1, 'a', 'x'), (2, 'b', 'y')")
-    s.createDataFrame([(3, "c", "x"), (4, "d's", "z")], "id BIGINT, name STRING, category STRING").writeTo(
-        "lake.kdb.events"
+def test_b_pyiceberg_reads_a_partitioned_table_krishiv_appended_to(lake: tuple[SqlCatalog, Path]) -> None:
+    """Krishiv creates no Iceberg table in 0.3 (CREATE TABLE is refused), so PyIceberg makes this one."""
+    catalog, db = lake
+    table = _pyiceberg_table(catalog)
+    try:
+        s = _writer_session(db)
+    except PySparkException as e:
+        # The expected failure is this one refusal only; any other error class fails the test.
+        if e.getCondition() != "KRISHIV_INVALID_CONFIG_VALUE":
+            pytest.fail(f"expected KRISHIV_INVALID_CONFIG_VALUE, got {e.getCondition()}: {e}")
+        raise
+    s.sql("INSERT INTO lake.db.events VALUES (5, 'e', 'x'), (6, 'f', 'y')")
+    s.createDataFrame([(7, "g", "x"), (8, "h's", "z")], "id BIGINT, name STRING, category STRING").writeTo(
+        "lake.db.events"
     ).append()
-    table = catalog.load_table("kdb.events")
+    table = catalog.load_table("db.events")
     fields = [(f.name, str(f.field_type)) for f in table.schema().fields]
     assert fields == [("id", "long"), ("name", "string"), ("category", "string")]
     spec = table.spec()
     assert [(f.name, str(f.transform)) for f in spec.fields] == [("category", "identity")]
     assert table.schema().find_field(spec.fields[0].source_id).name == "category"
-    assert _rows(table.scan().to_arrow()) == [(1, "a", "x"), (2, "b", "y"), (3, "c", "x"), (4, "d's", "z")]
-    assert len(table.history()) == 2
+    assert len(table.history()) == 4
+    assert [s.summary.operation.value for s in table.snapshots()] == ["append"] * 4
+    # Krishiv's own files are read by PyIceberg through the partition filter (the planner reads no data).
+    planned = {t.file.file_path for t in table.scan(row_filter="category == 'z'").plan_files()}
+    assert len(planned) == 2
+    # Krishiv reads the whole table back, written by both.
+    got = s.sql("SELECT id, name, category FROM lake.db.events").collect()
+    assert sorted(tuple(r) for r in got) == [
+        (1, "a", "x"),
+        (2, "b", "y"),
+        (3, "c", "x"),
+        (4, "d's", "z"),
+        (5, "e", "x"),
+        (6, "f", "y"),
+        (7, "g", "x"),
+        (8, "h's", "z"),
+    ]
