@@ -35,8 +35,9 @@ pub struct SinkMark {
 }
 
 impl SinkMark {
-    /// A mark. The query id must be non-empty and hold no `/` (the Delta `appId`
-    /// separator); the sink id must be non-empty.
+    /// A mark. The query id is a UUID (`8-4-4-4-12` hex digits) and the sink id holds only
+    /// `[A-Za-z0-9_-]`, 1 to 64 characters (commit protocol §7.2): so the first `/` of a Delta
+    /// `appId` splits the two, and no other `appId` (an idempotency key's) reads as a mark.
     ///
     /// # Errors
     /// `INTERNAL_ERROR` for an id that breaks those rules: ids are engine-made.
@@ -51,7 +52,19 @@ impl SinkMark {
     }
 
     fn valid(query_id: &str, sink_id: &str) -> bool {
-        !query_id.is_empty() && !query_id.contains('/') && !sink_id.is_empty()
+        let uuid = query_id.len() == 36
+            && query_id.char_indices().all(|(i, c)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    c == '-'
+                } else {
+                    c.is_ascii_hexdigit()
+                }
+            });
+        let sink = (1..=64).contains(&sink_id.len())
+            && sink_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        uuid && sink
     }
 
     /// The query id.

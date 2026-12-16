@@ -18,31 +18,41 @@ fn delta_app_id_round_trips() {
 }
 
 #[test]
-fn a_sink_id_may_hold_a_slash_and_still_round_trips() {
-    // The query id never holds '/', so the first '/' always splits the two.
-    let m = mark("q1", "catalog/db/mv");
-    assert_eq!(SinkMark::from_delta_app_id(&m.delta_app_id()), Some(m));
-}
-
-#[test]
-fn a_query_id_with_a_slash_or_an_empty_part_is_refused() {
-    assert!(SinkMark::new("q/1", "s").is_err());
-    assert!(SinkMark::new("", "s").is_err());
-    assert!(SinkMark::new("q", "").is_err());
+fn a_query_id_that_is_not_a_uuid_or_a_sink_id_outside_the_set_is_refused() {
+    for (query, sink) in [
+        ("q1", "s"),
+        ("", "s"),
+        ("8f2c1d6e/0b6a-4c1e-9d2f-5a7b3c4d5e6f", "s"),
+        ("8f2c1d6e-0b6a-4c1e-9d2f-5a7b3c4d5e6g", "s"),
+        ("8f2c1d6e-0b6a-4c1e-9d2f-5a7b3c4d5e6f", ""),
+        ("8f2c1d6e-0b6a-4c1e-9d2f-5a7b3c4d5e6f", "catalog/db/mv"),
+        ("8f2c1d6e-0b6a-4c1e-9d2f-5a7b3c4d5e6f", "a.b"),
+    ] {
+        assert!(SinkMark::new(query, sink).is_err(), "{query} {sink}");
+    }
+    assert!(SinkMark::new("8f2c1d6e-0b6a-4c1e-9d2f-5a7b3c4d5e6f", "a".repeat(64)).is_ok());
+    assert!(SinkMark::new("8f2c1d6e-0b6a-4c1e-9d2f-5a7b3c4d5e6f", "a".repeat(65)).is_err());
 }
 
 #[test]
 fn other_app_ids_are_not_marks() {
     // The idempotency key's app id (krishiv-connectors-delta `idempotency_app_id`), a
     // delta-spark streaming query's id and malformed forms.
-    for id in ["krishiv.idempotency:k1", "8f2c1d6e", "/s", "q/", ""] {
+    for id in [
+        "krishiv.idempotency:k1",
+        "krishiv.idempotency:a/b",
+        "8f2c1d6e",
+        "/s",
+        "8f2c1d6e-0b6a-4c1e-9d2f-5a7b3c4d5e6f/",
+        "",
+    ] {
         assert_eq!(SinkMark::from_delta_app_id(id), None, "{id}");
     }
 }
 
 #[test]
 fn iceberg_summary_round_trips_with_the_epoch() {
-    let m = mark("q1", "mv_sales");
+    let m = mark("8f2c1d6e-0b6a-4c1e-9d2f-5a7b3c4d5e6f", "mv_sales");
     let mut summary: BTreeMap<String, String> = m
         .iceberg_summary(7)
         .into_iter()
@@ -51,7 +61,7 @@ fn iceberg_summary_round_trips_with_the_epoch() {
     summary.insert("operation-unrelated".into(), "x".into());
     assert_eq!(
         summary.get(ICEBERG_QUERY_ID).map(String::as_str),
-        Some("q1")
+        Some("8f2c1d6e-0b6a-4c1e-9d2f-5a7b3c4d5e6f")
     );
     assert_eq!(
         summary.get(ICEBERG_SINK_ID).map(String::as_str),
@@ -65,7 +75,7 @@ fn iceberg_summary_round_trips_with_the_epoch() {
 #[test]
 fn an_iceberg_summary_missing_a_key_or_with_a_bad_epoch_is_not_a_mark() {
     let full = [
-        (ICEBERG_QUERY_ID, "q1"),
+        (ICEBERG_QUERY_ID, "8f2c1d6e-0b6a-4c1e-9d2f-5a7b3c4d5e6f"),
         (ICEBERG_SINK_ID, "s"),
         (ICEBERG_EPOCH, "3"),
     ];
@@ -83,7 +93,7 @@ fn an_iceberg_summary_missing_a_key_or_with_a_bad_epoch_is_not_a_mark() {
     }
     for epoch in ["-1", "x", ""] {
         let bad: BTreeMap<&str, &str> = [
-            (ICEBERG_QUERY_ID, "q1"),
+            (ICEBERG_QUERY_ID, "8f2c1d6e-0b6a-4c1e-9d2f-5a7b3c4d5e6f"),
             (ICEBERG_SINK_ID, "s"),
             (ICEBERG_EPOCH, epoch),
         ]
@@ -96,7 +106,7 @@ fn an_iceberg_summary_missing_a_key_or_with_a_bad_epoch_is_not_a_mark() {
     }
     // A query id with '/' would not round-trip through Delta's app id: refused here too.
     let slash: BTreeMap<&str, &str> = [
-        (ICEBERG_QUERY_ID, "q/1"),
+        (ICEBERG_QUERY_ID, "q/0b6a-4c1e-9d2f-5a7b3c4d5e6f-00000"),
         (ICEBERG_SINK_ID, "s"),
         (ICEBERG_EPOCH, "1"),
     ]
@@ -122,7 +132,7 @@ fn every_check_names_the_head_it_read() {
             head: head.clone(),
             version: at,
             change: MetadataChange::Schema,
-            writer: Some(mark("q0", "s")),
+            writer: Some(mark("00000000-0000-4000-8000-000000000000", "s")),
         },
         TableCheck::HistoryExpired { head: head.clone() },
     ];
@@ -131,7 +141,10 @@ fn every_check_names_the_head_it_read() {
     }
     assert!(checks[0].is_clean());
     assert!(checks[1..].iter().all(|c| !c.is_clean()));
-    assert_eq!(checks[2].writer(), Some(&mark("q0", "s")));
+    assert_eq!(
+        checks[2].writer(),
+        Some(&mark("00000000-0000-4000-8000-000000000000", "s"))
+    );
     assert_eq!(checks[0].writer(), None);
 }
 
