@@ -349,6 +349,8 @@ fn a_timeout_and_a_kill_are_sparks_sql_exception_with_their_own_class() {
     let timeout: KrishivError = KrishivQueryTimeout {
         query_id: "q1".to_owned(),
         limit: "300ms".to_owned(),
+        setting: "krishiv.query.maxExecutionTime".to_owned(),
+        advice: String::new(),
     }
     .into();
     let killed: KrishivError = KrishivQueryKilled {
@@ -360,12 +362,22 @@ fn a_timeout_and_a_kill_are_sparks_sql_exception_with_their_own_class() {
         query_id: "q3".to_owned(),
         bytes_read: "2048".to_owned(),
         limit: "1024".to_owned(),
+        setting: "krishiv.query.maxScanBytes".to_owned(),
+        advice: String::new(),
+    }
+    .into();
+    let result: KrishivError = krishiv_common::error::KrishivQueryResultLimit {
+        query_id: "q4".to_owned(),
+        limit: "10".to_owned(),
+        unit: "rows".to_owned(),
+        setting: "perQueryResultRowsLimit".to_owned(),
     }
     .into();
     for (e, class) in [
         (timeout, "KRISHIV_QUERY_TIMEOUT"),
         (killed, "KRISHIV_QUERY_KILLED"),
         (scan, "KRISHIV_QUERY_SCAN_LIMIT"),
+        (result, "KRISHIV_QUERY_RESULT_LIMIT"),
     ] {
         let (_, info) = details(&status_of(&e));
         assert_eq!(info.reason, "org.apache.spark.SparkSQLException");
@@ -462,6 +474,8 @@ fn an_error_hidden_from_the_client_is_logged_at_warn_with_its_id_and_cause() {
     let user: KrishivError = KrishivQueryTimeout {
         query_id: "q1".to_owned(),
         limit: "300ms".to_owned(),
+        setting: "krishiv.query.maxExecutionTime".to_owned(),
+        advice: String::new(),
     }
     .into();
     let _ = status_of(&user);

@@ -51,9 +51,28 @@ What each field controls:
 | `schedulingPolicy`, `schedulingWeight` | How queued queries of sibling groups share the slots. |
 | `priority` | Which query is aborted first when the memory pool is exhausted: the lowest priority goes first. |
 | `perQueryMemoryLimit` | Memory one query of the group may hold, as a size or a percentage of the pool. |
+| `perQueryExecutionTimeLimit` | Longest one query of the group may run, as `"30s"`, `"15m"`, `"1h"` or `"1d"`. Past it the query fails with `KRISHIV_QUERY_TIMEOUT`. |
+| `perQueryScanLimit` | Most bytes one query of the group may read from storage. Past it the query fails with `KRISHIV_QUERY_SCAN_LIMIT`. |
+| `perQueryResultRowsLimit`, `perQueryResultBytesLimit` | Most rows, or bytes by Arrow size, one query of the group may return to its client. Past either one the query fails with `KRISHIV_QUERY_RESULT_LIMIT`. Rows are counted as they reach the client, after the whole plan has run, user-defined functions included; bytes are those of the rows returned (the values and offsets of each batch's own rows, a `LIMIT` or a filter counting only what it keeps), not of the buffers behind them, except in a dictionary, fixed-size-list or nested (list, struct, map or union) column, where a sliced batch counts its whole backing buffers even when a `LIMIT` or a filter keeps few rows. A write is never stopped by these, nor is a query the engine runs for itself, whose rows no client receives: a cache fill (`cache()`, `CACHE TABLE`), a checkpoint, the find query and the source read of a `DELETE`, `UPDATE` or `MERGE`, and a SQL script's statements before its last (the script's result is held, and capped when it is returned). |
 | `workloadClass` | The class the group's queries run as, for example `interactive`, `batch`, `background` or `agent`. |
 | `selectors` | Rules that route a query to a group, by `source` (a pattern), by `clientTags` or by `queryType`. |
 | `defaultGroup` | The group for a query no selector matches. |
+
+The four `perQuery*Limit` fields other than memory are limits a session cannot raise. A group that leaves one out takes
+its parent's, so a parent can hold the defaults and a subgroup can set numbers of its own. A session's own
+`krishiv.query.maxExecutionTime` or `krishiv.query.maxScanBytes` still applies when it is lower than the group's.
+Each limit must be at least 1; leave a field out for no limit. `perQueryScanLimit` and
+`perQueryResultBytesLimit` take whole numbers of bytes only (`1000000`, not `1g`), unlike `perQueryMemoryLimit` and the
+session's `krishiv.query.maxScanBytes`, which take sizes. The error of a scan limit or a time limit names the setting
+that fixed the limit it hit, and says whether the session or only an administrator can raise it. A reload of the file applies to the next query of
+every open session. A query that reads only `system` tables is not admitted through a group, so these limits do
+not apply to it. Each statement of a SQL script takes its group's limits, but the script as a whole is timed only by
+the session's `krishiv.query.maxExecutionTime`. A query answered from the result cache (`krishiv.resultCache.*`,
+off by default) is not counted against a result cap. Only a result a principal's own plain read produced is cached (a run the engine makes for itself, such as a checkpoint
+or a script's intermediate statement, takes no cap and so neither fills nor reads the cache), and it is replayed to the
+principal that produced it (the principal is part of the cache key); two gaps follow: a cap lowered by a reload does not reach a cached result until its entry expires (`krishiv.resultCache.ttl`),
+and a principal that selectors route to two groups (by `source` or `clientTags`) can get from the cache what the
+other group would have refused.
 
 If the file is missing or does not parse, the server does not start. The error is
 `KRISHIV_RESOURCE_GROUP_CONFIG_INVALID`, and it names the problem.
