@@ -1007,11 +1007,6 @@ fn entry_key(name: &[String]) -> Option<String> {
 }
 
 impl QueryCatalog {
-    /// The permanent table `id` as a read of its files with the columns it
-    /// was created with (analysis infers nothing and reads no files), or
-    /// `None` when the store has no such table. The table is kept for the
-    /// query under `namespace.table`, and under its bare name when the
-    /// query wrote it bare.
     /// `meta` with the change feed's columns when the query reads this catalog table as a
     /// feed (`table_changes`, or `readChangeFeed` on a table read; recorded before Bind):
     /// the table's columns, then `_change_type`, `_commit_version`, `_commit_timestamp`.
@@ -1068,6 +1063,11 @@ impl QueryCatalog {
         Ok(meta)
     }
 
+    /// The permanent table `id` as a read of its files with the columns it
+    /// was created with (analysis infers nothing and reads no files), or
+    /// `None` when the store has no such table. The table is kept for the
+    /// query under `namespace.table`, and under its bare name when the
+    /// query wrote it bare.
     fn load_stored(&self, id: &TableIdent, form: NameForm) -> Option<TableMeta> {
         let namespace = id.namespace.first()?;
         let (namespace, name) = if form.case_sensitive {

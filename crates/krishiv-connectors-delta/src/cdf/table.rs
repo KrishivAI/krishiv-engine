@@ -4,8 +4,9 @@
 //!
 //! The scan is one driver pulling the kernel's change batches in order (the kernel reads a
 //! commit's files one after another); projections are pushed (nested paths too), filters stay
-//! above it, and join build sides' runtime filters are applied to each batch. Each batch is charged to the driver's reservation from the pull until the next one,
-//! so a query under its memory limit fails rather than overshoots on a wide commit.
+//! above it, and join build sides' runtime filters are applied to each batch. Each batch is
+//! charged to the driver's reservation from the pull until the next one, so a query under its
+//! memory limit fails rather than overshoots on a wide commit.
 
 use std::any::Any;
 use std::sync::Arc;

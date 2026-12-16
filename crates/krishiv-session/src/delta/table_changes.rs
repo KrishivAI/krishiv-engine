@@ -12,7 +12,7 @@
 //! `DELTA_UNSUPPORTED_EXPRESSION`. An argument that is no literal (Spark folds it) is refused by
 //! name.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, PoisonError};
 
 use krishiv_common::error::{
@@ -25,7 +25,7 @@ use krishiv_connectors_delta::cdf::bounds::{
     STARTING_TIMESTAMP_MILLIS, STARTING_VERSION,
 };
 use krishiv_plan::{
-    Expr, ExprNode, Literal, LogicalPlan, PlanNode, ReadSource, TABLE_FUNCTION_NAME_SEP,
+    Expr, ExprNode, Literal, LogicalPlan, Origin, PlanNode, ReadSource, TABLE_FUNCTION_NAME_SEP,
     TypedLiteralKind,
 };
 
@@ -146,7 +146,11 @@ fn utc_text(micros: i64) -> String {
 /// `DELTA_CDC_READ_NULL_RANGE_BOUNDARY` for `NULL`, `DELTA_UNSUPPORTED_EXPRESSION` for a type
 /// delta-spark refuses, `KRISHIV_UNSUPPORTED_FEATURE` for an argument that is no literal
 /// (Spark folds those; not read here).
-fn bound(e: &Expr, position: &str) -> Result<Bound, KrishivError> {
+fn bound(
+    e: &Expr,
+    position: &str,
+    parser: &krishiv_sql::ParserOptions,
+) -> Result<Bound, KrishivError> {
     let caused_by = format!("{position} option");
     Ok(match &e.node {
         ExprNode::Literal(Literal::Null(_)) => {
@@ -162,13 +166,39 @@ fn bound(e: &Expr, position: &str) -> Result<Bound, KrishivError> {
             text: utc_text(*micros),
             truncated: true,
         },
+        // Under `spark.sql.timestampType = TIMESTAMP_NTZ` a bare `TIMESTAMP` literal is the
+        // no-zone type, which delta-spark refuses.
+        ExprNode::TypedLiteral {
+            kind: TypedLiteralKind::Timestamp,
+            ..
+        } if parser.timestamp_ntz => {
+            return Err(unsupported_expression(
+                "TimestampNTZType".to_owned(),
+                &caused_by,
+                "IntegerType,LongType,StringType,TimestampType",
+            ));
+        }
         ExprNode::TypedLiteral {
             kind: TypedLiteralKind::Timestamp | TypedLiteralKind::TimestampLtz,
             value,
-        } => Bound::Timestamp {
-            text: value.clone(),
-            truncated: true,
-        },
+        } => {
+            // Spark's literal reads these words as the instant they name (the clock, the
+            // session zone): refused by name rather than read as text.
+            let word = value.trim().to_ascii_lowercase();
+            if ["epoch", "now", "today", "yesterday", "tomorrow"].contains(&word.as_str()) {
+                return Err(KrishivUnsupportedFeature {
+                    feature: format!(
+                        "a table_changes {position} argument TIMESTAMP '{word}' (the special \
+                         values epoch, now, today, yesterday and tomorrow)"
+                    ),
+                }
+                .into());
+            }
+            Bound::Timestamp {
+                text: value.clone(),
+                truncated: true,
+            }
+        }
         _ => {
             return Err(match refused_type(e) {
                 Some(t) => unsupported_expression(
@@ -188,12 +218,12 @@ fn bound(e: &Expr, position: &str) -> Result<Bound, KrishivError> {
     })
 }
 
-/// The read a call stands for, or `Ok(None)` to leave it.
+/// The read a call stands for.
 fn rewrite(
     form: Form,
     args: &[Arc<Expr>],
     parser: &krishiv_sql::ParserOptions,
-) -> Result<Option<ReadSource>, KrishivError> {
+) -> Result<ReadSource, KrishivError> {
     if !(2..=3).contains(&args.len()) {
         // delta-spark looks up an error class Spark does not have (golden `no-args`).
         return Err(InternalError {
@@ -209,7 +239,7 @@ fn rewrite(
             }
             .into());
         }
-        other => {
+        _ => {
             let what = match form {
                 Form::Name => "table name",
                 Form::Path => "table path",
@@ -218,13 +248,10 @@ fn rewrite(
             let e = &args[0];
             return Err(match refused_type(e) {
                 Some(t) => unsupported_expression(t, what, supported),
-                None => {
-                    let _ = other;
-                    KrishivUnsupportedFeature {
-                        feature: format!("a table_changes {what} that is not a string literal"),
-                    }
-                    .into()
+                None => KrishivUnsupportedFeature {
+                    feature: format!("a table_changes {what} that is not a string literal"),
                 }
+                .into(),
             });
         }
     };
@@ -237,7 +264,7 @@ fn rewrite(
         (STARTING_VERSION, STARTING_TIMESTAMP, "starting"),
         (ENDING_VERSION, ENDING_TIMESTAMP, "ending"),
     ]) {
-        let (key, value) = match bound(arg, position)? {
+        let (key, value) = match bound(arg, position, parser)? {
             Bound::Version(v) => (version, v),
             Bound::Timestamp { text, truncated } => {
                 if truncated {
@@ -253,7 +280,7 @@ fn rewrite(
         };
         options.insert(key.to_owned(), OptionValue::from_user(key, value));
     }
-    Ok(Some(match form {
+    Ok(match form {
         Form::Path => ReadSource::files(
             super::DELTA,
             vec![OptionValue::from_user("path", target)],
@@ -271,51 +298,143 @@ fn rewrite(
                 options,
             }
         }
-    }))
+    })
 }
 
 /// `plan` with every `table_changes` / `table_changes_by_path` call over literals replaced by
-/// the `readChangeFeed` read it stands for (relations only: a call inside a subquery
-/// expression stays).
+/// the `readChangeFeed` read it stands for, in subquery expressions too. Also checks the
+/// range options of a SQL ``delta.`path` `` read (a V2 relation in delta-spark, so both starting
+/// keys, or both ending keys, are `DELTA_MULTIPLE_CDC_BOUNDARY` there as for a catalog table).
+///
+/// Run on the query and on the text of each view it reads (a view's calls are rewritten before
+/// they are qualified).
 ///
 /// # Errors
 /// `DELTA_CDC_READ_NULL_RANGE_BOUNDARY`, delta-spark's `INTERNAL_ERROR` for a wrong argument
-/// count, a name that does not parse.
+/// count, a name that does not parse, `DELTA_MULTIPLE_CDC_BOUNDARY`.
 pub(crate) fn rewrite_calls(
     plan: &Arc<LogicalPlan>,
     parser: &krishiv_sql::ParserOptions,
 ) -> Result<Arc<LogicalPlan>, KrishivError> {
-    if !mentions_calls(plan) {
+    if !needs_rewrite(plan) {
         return Ok(Arc::clone(plan));
     }
-    Arc::clone(plan).transform_down(&mut |p: Arc<LogicalPlan>| {
-        let PlanNode::TableFunction { name, args } = &p.node else {
-            return Ok(p);
+    rewrite_in(Arc::clone(plan), parser)
+}
+
+/// Whether `node` is a SQL ``delta.`path` `` read of a change feed (written in SQL, so it has an
+/// origin; a `DataFrame` read has none and takes the version over the timestamp).
+fn is_sql_feed_path(node: &LogicalPlan) -> bool {
+    node.origin != Origin::UNKNOWN
+        && matches!(&node.node, PlanNode::Read(ReadSource::Files { format, options, .. })
+            if format.eq_ignore_ascii_case(super::DELTA)
+                && reads_change_feed(options).unwrap_or(false))
+}
+
+fn rewrite_in(
+    plan: Arc<LogicalPlan>,
+    parser: &krishiv_sql::ParserOptions,
+) -> Result<Arc<LogicalPlan>, KrishivError> {
+    plan.transform_down(&mut |p: Arc<LogicalPlan>| {
+        let p = match &p.node {
+            PlanNode::TableFunction { name, args } if form_of(name).is_some() => {
+                let form = form_of(name).unwrap_or(Form::Name);
+                let source = rewrite(form, args, parser)?;
+                Arc::new(LogicalPlan::new(PlanNode::Read(source)).with_origin(p.origin))
+            }
+            PlanNode::Read(ReadSource::Files { options, .. }) if is_sql_feed_path(&p) => {
+                let has = |k: &str| options.keys().any(|o| o.eq_ignore_ascii_case(k));
+                krishiv_connectors_delta::cdf::bounds::ChangeRange::check_single_bounds(has)?;
+                p
+            }
+            _ => p,
         };
-        let Some(form) = form_of(name) else {
-            return Ok(p);
-        };
-        match rewrite(form, args, parser)? {
-            Some(source) => Ok(Arc::new(
-                LogicalPlan::new(PlanNode::Read(source)).with_origin(p.origin),
-            )),
-            None => Ok(p),
-        }
+        p.map_expressions(|e| in_expr(e, parser))
     })
 }
 
-/// Whether `plan` holds a call of either function (a cheap check before a rebuild).
-fn mentions_calls(plan: &Arc<LogicalPlan>) -> bool {
+fn in_expr(e: Arc<Expr>, parser: &krishiv_sql::ParserOptions) -> Result<Arc<Expr>, KrishivError> {
+    let e = e.map_children(|c| in_expr(c, parser))?;
+    if let ExprNode::Subquery { kind, plan } = &e.node {
+        let replaced = rewrite_in(Arc::clone(plan), parser)?;
+        if !Arc::ptr_eq(&replaced, plan) {
+            return Ok(Arc::new(Expr {
+                node: ExprNode::Subquery {
+                    kind: kind.clone(),
+                    plan: replaced,
+                },
+                origin: e.origin,
+            }));
+        }
+    }
+    Ok(e)
+}
+
+/// Whether `plan` (subqueries included) holds a call of either function or a SQL path feed
+/// read (a cheap check before a rebuild).
+fn needs_rewrite(plan: &Arc<LogicalPlan>) -> bool {
     let mut found = false;
-    let _ = Arc::clone(plan).transform_down(&mut |p: Arc<LogicalPlan>| {
+    walk(plan, &mut Vec::new(), &mut HashSet::new(), &mut |p, _| {
         if let PlanNode::TableFunction { name, .. } = &p.node
             && form_of(name).is_some()
         {
             found = true;
         }
-        Ok::<_, std::convert::Infallible>(p)
+        if is_sql_feed_path(p) {
+            found = true;
+        }
     });
     found
+}
+
+/// The plans of the subqueries inside `e` (each shared expression node once).
+fn subquery_plans(e: &Arc<Expr>, out: &mut Vec<Arc<LogicalPlan>>) {
+    let mut stack = vec![Arc::clone(e)];
+    let mut seen = HashSet::new();
+    while let Some(x) = stack.pop() {
+        if !seen.insert(Arc::as_ptr(&x)) {
+            continue;
+        }
+        if let ExprNode::Subquery { plan, .. } = &x.node {
+            out.push(Arc::clone(plan));
+        }
+        x.for_each_child(&mut |c| stack.push(Arc::clone(c)));
+    }
+}
+
+/// Calls `f` on every relation of `plan` and of the subquery plans in its expressions, with the
+/// `WITH` names in scope there (lower case): a definition sees the ones before it, the main
+/// query all of them.
+fn walk(
+    plan: &Arc<LogicalPlan>,
+    scope: &mut Vec<String>,
+    seen: &mut HashSet<(usize, Vec<String>)>,
+    f: &mut impl FnMut(&Arc<LogicalPlan>, &[String]),
+) {
+    if !seen.insert((Arc::as_ptr(plan).addr(), scope.clone())) {
+        return;
+    }
+    if let PlanNode::WithCte { input, ctes } = &plan.node {
+        let before = scope.len();
+        for c in ctes {
+            walk(&c.plan, scope, seen, f);
+            scope.push(c.name.to_lowercase());
+        }
+        walk(input, scope, seen, f);
+        scope.truncate(before);
+        return;
+    }
+    f(plan, scope);
+    let mut subqueries = Vec::new();
+    plan.for_each_expr(&mut |e| subquery_plans(e, &mut subqueries));
+    for q in &subqueries {
+        walk(q, scope, seen, f);
+    }
+    let mut children = Vec::new();
+    plan.for_each_child(&mut |c| children.push(Arc::clone(c)));
+    for c in &children {
+        walk(c, scope, seen, f);
+    }
 }
 
 /// The key of a table name read: its last two parts in lower case (`ns.table`), or the one part
@@ -355,27 +474,33 @@ impl FeedReads {
         let mut plain: Vec<(String, bool, String)> = Vec::new();
         let mut lasts: HashMap<String, (bool, String)> = HashMap::new();
         let mut failure = None;
-        let _ = Arc::clone(plan).transform_down(&mut |p: Arc<LogicalPlan>| {
-            if let PlanNode::Read(ReadSource::Table { name, options }) = &p.node
+        walk(
+            plan,
+            &mut Vec::new(),
+            &mut HashSet::new(),
+            &mut |p, scope| {
+                if let PlanNode::Read(ReadSource::Table { name, options }) = &p.node
+                // A bare name a `WITH` in scope defines is that definition, no table.
+                && !(name.len() == 1 && scope.contains(&name[0].to_lowercase()))
                 && let Some((key, bare, last)) = feed_name(name)
-            {
-                match reads_change_feed(options) {
-                    Ok(true) => {
-                        if let Some(old) = feeds.insert(key.clone(), options.clone())
-                            && old != *options
-                        {
-                            failure.get_or_insert_with(|| twice(&key));
+                {
+                    match reads_change_feed(options) {
+                        Ok(true) => {
+                            if let Some(old) = feeds.insert(key.clone(), options.clone())
+                                && old != *options
+                            {
+                                failure.get_or_insert_with(|| twice(&key));
+                            }
+                            lasts.insert(key, (bare, last));
                         }
-                        lasts.insert(key, (bare, last));
-                    }
-                    Ok(false) => plain.push((key, bare, last)),
-                    Err(e) => {
-                        failure.get_or_insert(e);
+                        Ok(false) => plain.push((key, bare, last)),
+                        Err(e) => {
+                            failure.get_or_insert(e);
+                        }
                     }
                 }
-            }
-            Ok::<_, std::convert::Infallible>(p)
-        });
+            },
+        );
         if let Some(e) = failure {
             return Err(e);
         }
