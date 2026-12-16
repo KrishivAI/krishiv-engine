@@ -1266,10 +1266,7 @@ impl<'a> Planner<'a> {
         };
         let scan = narrowed.as_ref().unwrap_or(scan);
         let whole = filter;
-        let (pushable, again) = match filter {
-            Some(p) if !scan.variant_requests.is_empty() => variant::split(scan, p, self.env.ansi),
-            _ => (filter.cloned(), false),
-        };
+        let (pushable, again) = variant::split_filter(scan, filter, self.env.ansi);
         let filter = pushable.as_ref();
         let mut projection = Vec::with_capacity(scan.output.len());
         for c in &scan.output[..scan.output.len() - hidden] {
@@ -1407,11 +1404,7 @@ impl<'a> Planner<'a> {
         if let Some(predicate) = whole {
             self.no_runtime_filters_before(&mut planned, predicate);
         }
-        if scan
-            .variant_requests
-            .iter()
-            .any(krishiv_io::VariantRequest::may_raise)
-        {
+        if variant::may_raise(scan) {
             no_runtime_filters_under(&mut planned);
         }
         if let (true, Some(predicate)) = (again, whole) {

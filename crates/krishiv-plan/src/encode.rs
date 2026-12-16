@@ -80,6 +80,8 @@ use crate::{
     YearMonthField,
 };
 
+mod variant;
+
 /// The version of the canonical encoding layout.
 pub const ENCODING_VERSION: u16 = 16;
 
@@ -779,39 +781,6 @@ impl<'k, 'a> Encoder<'k, 'a> {
             self.str(f.name());
             self.str(&crate::local::type_text(f));
             self.bool(f.is_nullable());
-        }
-    }
-
-    /// The variant extractions pushed into a scan (design 0.4-VS1 §3):
-    /// column path, then per field its kind, path, exact type, strictness
-    /// and time zone. Kept out of line so the plan encoder's frame stays
-    /// small.
-    #[inline(never)]
-    fn variant_requests(&mut self, requests: &[krishiv_io::VariantRequest]) {
-        self.len(requests.len());
-        for r in requests {
-            self.len(r.column.0.len());
-            r.column.0.iter().for_each(|p| self.str(p));
-            self.len(r.fields.len());
-            for f in &r.fields {
-                match &f.kind {
-                    krishiv_io::VariantFieldKind::Value => self.u8(0),
-                    krishiv_io::VariantFieldKind::CastErrorFor(sibling) => {
-                        self.u8(1);
-                        self.str(sibling);
-                    }
-                    // A kind added later: its full `Debug` form, under a tag
-                    // no named kind uses, so no two kinds share bytes.
-                    other => {
-                        self.u8(u8::MAX);
-                        self.str(&format!("{other:?}"));
-                    }
-                }
-                self.str(&f.path);
-                self.lossless_type(&f.data_type);
-                self.bool(f.fail_on_error);
-                self.str(&f.time_zone);
-            }
         }
     }
 

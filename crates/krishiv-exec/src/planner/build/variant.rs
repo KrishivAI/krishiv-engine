@@ -52,6 +52,25 @@ pub(in crate::planner) fn split(
     (and_all(pushed).map(Arc::new), !all)
 }
 
+/// [`split`] for the optional filter over `scan`: a scan without variant requests takes it whole.
+pub(in crate::planner) fn split_filter(
+    scan: &Scan,
+    filter: Option<&Arc<Expr>>,
+    ansi: bool,
+) -> (Option<Arc<Expr>>, bool) {
+    match filter {
+        Some(p) if !scan.variant_requests.is_empty() => split(scan, p, ansi),
+        _ => (filter.cloned(), false),
+    }
+}
+
+/// Whether a request of `scan` may raise (a strict `variant_get`): no runtime filter goes under it.
+pub(in crate::planner) fn may_raise(scan: &Scan) -> bool {
+    scan.variant_requests
+        .iter()
+        .any(krishiv_io::VariantRequest::may_raise)
+}
+
 /// The requests of `scan` as `EXPLAIN` shows them: `v: $.a bigint, try $.b string` (a variant
 /// inside a struct by its path, `s.x: ...`; one read only for its nullness: `v: (null test)`).
 pub(in crate::planner) fn shown(scan: &Scan) -> Option<String> {

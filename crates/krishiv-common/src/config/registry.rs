@@ -81,11 +81,8 @@ pub use runtime_filter::{
     RUNTIME_FILTER_BLOOM_MIN_APPLICATION_ROWS, RUNTIME_FILTER_ENABLED,
     RUNTIME_FILTER_EXACT_SET_MAX_VALUES, RUNTIME_FILTER_IN_LIST_MAX_VALUES,
 };
-pub use runtime_filter_bloom::{
-    DPP_ENABLED, DPP_REUSE_BROADCAST_ONLY, EXCHANGE_REUSE, RUNTIME_FILTER_BLOOM_AT_SCALE,
-    RUNTIME_FILTER_BLOOM_MEMORY_TIER, RUNTIME_FILTER_EQUATED_SITES, RUNTIME_FILTER_RESIDUAL_BOUNDS,
-    RUNTIME_FILTER_SMALL_TABLE_WAIT,
-};
+// Every public item of `runtime_filter_bloom` is a config entry (runtime filters, DPP, exchange reuse).
+pub use runtime_filter_bloom::*;
 // Every public item of `server` is a config entry (Connect, Flight SQL, server).
 pub use server::*;
 pub use sql_session::{

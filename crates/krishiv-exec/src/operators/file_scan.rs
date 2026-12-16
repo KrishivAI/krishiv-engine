@@ -1524,38 +1524,6 @@ impl FileScanSource {
             .collect()
     }
 
-    /// The partition filters the scan's row level admits
-    /// ([`RowLevel::partition_runtime_filters`](krishiv_io::RowLevel::partition_runtime_filters)).
-    /// Under a prefix a filter marked as Spark's dynamic partition pruning
-    /// but not yet published is treated as absent and counted; in debug
-    /// builds it is an internal error, so a scan that did not wait for its
-    /// build fails a test instead of passing by timing.
-    fn admitted_partition_filters(&self) -> Result<Vec<(usize, ScanFilter)>> {
-        let row_level = &self.request.row_level;
-        let mut admitted = Vec::new();
-        for (k, filter) in self.partition_filters() {
-            let id = filter.filter().id();
-            let dpp = self.runtime.is_spark_dpp(id);
-            if !row_level.partition_runtime_filters(dpp) {
-                continue;
-            }
-            if !row_level.runtime_filters() && unpublished(&filter) {
-                if cfg!(debug_assertions) {
-                    return Err(internal(format!(
-                        "dynamic partition pruning filter {id} was not published when its scan started"
-                    )));
-                }
-                self.metrics
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .dpp_filters_unready += 1;
-                continue;
-            }
-            admitted.push((k, filter));
-        }
-        Ok(admitted)
-    }
-
     /// Whether a runtime filter or a filter on a partition column rules out the file: it is never opened.
     fn drops_file(&self, partition_filters: &[(usize, ScanFilter)], file: &FileRef) -> bool {
         (!partition_filters.is_empty() || !self.static_partition.is_empty())
@@ -1841,14 +1809,6 @@ fn spark_location(store: &StoreId, key: &Path, roots: &PathRoots, path: &str) ->
 /// `_metadata.file_name`: the last segment of the file's URI path, still quoted (Spark 4.2.0
 /// `FileFormat`: `filePath.toUri.getRawPath` split on `/`; a run prints `with%20space%25.parquet`
 /// for the key `with space%.parquet`).
-/// Whether `filter` is still waiting for its producer.
-fn unpublished(filter: &ScanFilter) -> bool {
-    matches!(
-        filter.filter().published().snapshot,
-        krishiv_io::FilterSnapshot::Pending
-    )
-}
-
 fn spark_file_name(file: &FileRef) -> String {
     uri_path(file.path.filename().unwrap_or(""))
 }
@@ -1994,6 +1954,8 @@ impl Source for FileScanSource {
         m
     }
 }
+
+mod dpp;
 
 #[cfg(all(test, not(loom)))]
 mod tests;
