@@ -135,8 +135,9 @@ pub struct JsonOptions {
     /// profile); 4.3 (`false`, the default) keeps nine.
     pub time_micros_only: bool,
     /// Without a `dateFormat`, a date text the default grammar does not read
-    /// is read as a day count (Spark's fallback, on unless
-    /// `enableDateTimeParsingFallback` is `false`).
+    /// is read again without `GMT`, then as a day count; without a
+    /// `timestampFormat`, a timestamp text is read again without `GMT`
+    /// (Spark's fallback, on unless `enableDateTimeParsingFallback` is `false`).
     pub date_default_fallback: bool,
     /// `spark.sql.legacy.timeParserPolicy=EXCEPTION` (a `from_json` reader flag, set by
     /// [`Self::with_exception_check`]): a date or timestamp text nothing read fails the query
