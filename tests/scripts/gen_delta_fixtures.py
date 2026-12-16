@@ -55,6 +55,11 @@ Delta write options delta-spark reads from the DataFrame writers of a catalog ta
 ``commitInfo.userMetadata`` delta-spark gives ``DELETE``, ``UPDATE`` and ``MERGE`` commits from that
 session conf, and ``insertInto``'s error for a frame with an extra column.
 
+``... /out ddl`` writes ``DDL.json`` (``ddl_cases``, DBT-E3): the ``COMMENT``, ``ALTER TABLE ... ADD
+COLUMNS``, ``ALTER COLUMN ... SET | DROP NOT NULL`` and ``COMMENT ON`` statements dbt-spark sends
+(``persist_docs``, ``on_schema_change``), each on a catalog table of its own: the oracle's error, the
+commits it wrote (``log_actions``), the columns and rows ``SELECT *`` reads and the table's comment.
+
 ``... /out readback /in`` has Spark read the Krishiv-written tables under ``/in``
 (``tests/fixtures/delta-4.4.1/krishiv-written/``) and records ``READBACK.json`` there.
 
@@ -2888,8 +2893,255 @@ def dml_user_metadata(spark: SparkSession, out: str) -> None:
         f.write("\n")
 
 
+def ddl_table_state(spark: SparkSession, name: str) -> dict:
+    """What ``SELECT *`` and ``DESCRIBE TABLE EXTENDED`` show of the catalog table ``name``: the
+    columns (name, simple type, nullable, comment), the rows, and the table comment."""
+    df = spark.sql(f"SELECT * FROM {name}")
+    state: dict = {
+        "columns": [
+            [f.name, f.dataType.simpleString(), f.nullable, f.metadata.get("comment")] for f in df.schema.fields
+        ],
+        "rows": [[typed(r[i]) for i in range(len(r))] for r in df.collect()],
+    }
+    comment = None
+    for row in spark.sql(f"DESCRIBE TABLE EXTENDED {name}").collect():
+        if row[0] == "Comment":
+            comment = row[1]
+    state["comment"] = comment
+    return state
+
+
+def ddl_cases(spark: SparkSession, out: str) -> None:
+    """``DDL.json`` (DBT-E3): the DDL dbt's ``persist_docs`` and ``on_schema_change`` send to a
+    Delta table. Each case creates a catalog table ``dN`` of its own at ``<path>`` (the ``setup``
+    statements), runs its ``steps`` in order, and records per step the oracle's error or success,
+    the commits it wrote (``log_actions`` of the new versions) and the table as read back."""
+    root = os.path.join(out, "ddl")
+    os.makedirs(root)
+    wide = (
+        "id BIGINT, name STRING, s STRUCT<x: INT, y: STRING>, arr ARRAY<STRUCT<a: INT>>, "
+        "m MAP<STRING, STRUCT<v: INT>>, p STRING"
+    )
+    rows = (
+        "(1, 'a', named_struct('x', 1, 'y', 'u'), array(named_struct('a', 1)), "
+        "map('k', named_struct('v', 1)), 'x'), "
+        "(2, NULL, NULL, NULL, NULL, 'y')"
+    )
+    cases: list[dict] = []
+    n = [0]
+
+    def case(name: str, steps: list[str], create: str | None = None, setup: list[str] | None = None) -> None:
+        n[0] += 1
+        table_name = f"d{n[0]}"
+        path = os.path.join(root, table_name)
+        sub = {"T": table_name, "PATH": path}
+        statements = [(create or f"CREATE TABLE {{T}} ({wide}) USING delta PARTITIONED BY (p) LOCATION '{{PATH}}'")]
+        statements += [f"INSERT INTO {{T}} VALUES {rows}"] if create is None else []
+        statements += setup or []
+        for sql in statements:
+            spark.sql(sql.format(**sub)).collect()
+        record: dict = {"case": name, "table": table_name, "setup": [x.replace("{PATH}", "<path>") for x in statements]}
+        record["steps"] = []
+        record["before"] = ddl_table_state(spark, table_name)
+        for step in steps:
+            sql = step.format(**sub)
+            before = len(log_actions(path))
+            entry: dict = {"sql": sql.replace(path, "<path>")}
+            try:
+                spark.sql(sql).collect()
+                entry["error"] = None
+            except Exception as e:  # the oracle's error is the record
+                entry["error"] = oracle_error(e, path)
+            entry["commits"] = log_actions(path)[before:]
+            try:
+                entry["after"] = ddl_table_state(spark, table_name)
+            except Exception as e:  # a table the oracle cannot read back
+                entry["read_error"] = oracle_error(e, path)
+            record["steps"].append(entry)
+        cases.append(record)
+
+    # Table comments.
+    case(
+        "create_with_comments",
+        [],
+        create="CREATE TABLE {T} (id BIGINT COMMENT 'the key', v STRING, s STRUCT<x: INT COMMENT 'inner'>) "
+        "USING delta COMMENT 'a table' LOCATION '{PATH}'",
+    )
+    case(
+        "comment_on_table",
+        [
+            "COMMENT ON TABLE {T} IS 'first'",
+            "COMMENT ON TABLE {T} IS 'second'",
+            "COMMENT ON TABLE {T} IS 'second'",
+            "COMMENT ON TABLE {T} IS NULL",
+            "COMMENT ON TABLE {T} IS ''",
+            "COMMENT ON TABLE {T} IS 'it''s'",
+        ],
+    )
+    case(
+        "set_comment_property",
+        [
+            "ALTER TABLE {T} SET TBLPROPERTIES ('comment' = 'via property')",
+            "ALTER TABLE {T} UNSET TBLPROPERTIES ('comment')",
+        ],
+    )
+    # Column comments.
+    case(
+        "column_comments",
+        [
+            "ALTER TABLE {T} ALTER COLUMN name COMMENT 'the name'",
+            "ALTER TABLE {T} CHANGE COLUMN name COMMENT 'the name, again'",
+            "ALTER TABLE {T} CHANGE COLUMN name COMMENT 'the name, again'",
+            "COMMENT ON COLUMN {T}.id IS 'the key'",
+            "ALTER TABLE {T} ALTER COLUMN s.x COMMENT 'nested'",
+            "ALTER TABLE {T} ALTER COLUMN p COMMENT 'a partition column'",
+            "ALTER TABLE {T} ALTER COLUMN arr.element.a COMMENT 'in an array'",
+            "ALTER TABLE {T} ALTER COLUMN m.value.v COMMENT 'in a map'",
+            "ALTER TABLE {T} ALTER COLUMN NAME COMMENT 'case differs'",
+            "ALTER TABLE {T} ALTER COLUMN missing COMMENT 'x'",
+            "ALTER TABLE {T} ALTER COLUMN s.missing COMMENT 'x'",
+            "ALTER TABLE {T} ALTER COLUMN name COMMENT ''",
+            "COMMENT ON COLUMN {T}.name IS NULL",
+        ],
+    )
+    # ADD COLUMNS.
+    case(
+        "add_columns",
+        [
+            "ALTER TABLE {T} ADD COLUMNS (extra INT)",
+            "ALTER TABLE {T} ADD COLUMNS (c1 STRING COMMENT 'one', c2 DOUBLE)",
+            "ALTER TABLE {T} ADD COLUMN c3 BOOLEAN",
+            "ALTER TABLE {T} ADD COLUMNS (c4 DECIMAL(10, 2), c5 ARRAY<INT>, c6 MAP<STRING, INT>)",
+            "ALTER TABLE {T} ADD COLUMNS (c7 STRUCT<a: INT, b: STRUCT<c: STRING>>)",
+            "ALTER TABLE {T} ADD COLUMNS (c8 TIMESTAMP, c9 DATE, c10 BINARY)",
+            "INSERT INTO {T} (id, extra) VALUES (3, 30)",
+            "ALTER TABLE {T} ADD COLUMNS (extra INT)",
+            "ALTER TABLE {T} ADD COLUMNS (EXTRA INT)",
+            "ALTER TABLE {T} ADD COLUMNS (d1 INT, d1 INT)",
+            "ALTER TABLE {T} ADD COLUMNS (ok INT NOT NULL)",
+            "ALTER TABLE {T} ADD COLUMNS (v VARCHAR(5), ch CHAR(3))",
+        ],
+    )
+    case(
+        "add_columns_positions",
+        [
+            "ALTER TABLE {T} ADD COLUMNS (f1 INT FIRST)",
+            "ALTER TABLE {T} ADD COLUMNS (a1 INT AFTER id)",
+            "ALTER TABLE {T} ADD COLUMNS (a2 INT AFTER p)",
+            "ALTER TABLE {T} ADD COLUMNS (a3 INT AFTER name, a4 INT AFTER a3)",
+            "ALTER TABLE {T} ADD COLUMNS (a5 INT AFTER missing)",
+            "ALTER TABLE {T} ADD COLUMNS (a6 INT FIRST, a7 INT FIRST)",
+            "ALTER TABLE {T} ADD COLUMNS (a8 INT AFTER ID)",
+        ],
+    )
+    case(
+        "add_columns_nested",
+        [
+            "ALTER TABLE {T} ADD COLUMNS (s.z INT)",
+            "ALTER TABLE {T} ADD COLUMNS (s.w STRING COMMENT 'inner' FIRST)",
+            "ALTER TABLE {T} ADD COLUMNS (s.q INT AFTER x)",
+            "ALTER TABLE {T} ADD COLUMNS (arr.element.b STRING)",
+            "ALTER TABLE {T} ADD COLUMNS (m.value.w INT)",
+            "ALTER TABLE {T} ADD COLUMNS (m.key.k INT)",
+            "ALTER TABLE {T} ADD COLUMNS (s.z INT)",
+            "ALTER TABLE {T} ADD COLUMNS (name.x INT)",
+            "ALTER TABLE {T} ADD COLUMNS (nope.x INT)",
+            "ALTER TABLE {T} ADD COLUMNS (s.n STRUCT<k: INT>)",
+            "ALTER TABLE {T} ADD COLUMNS (s.n.k2 INT)",
+            "ALTER TABLE {T} ADD COLUMNS (s.q2 INT AFTER missing)",
+        ],
+    )
+    # NOT NULL.
+    case(
+        "set_not_null_with_nulls",
+        [
+            "ALTER TABLE {T} ALTER COLUMN name SET NOT NULL",
+            "ALTER TABLE {T} ALTER COLUMN id SET NOT NULL",
+            "ALTER TABLE {T} ALTER COLUMN id SET NOT NULL",
+            "ALTER TABLE {T} ALTER COLUMN id DROP NOT NULL",
+            "ALTER TABLE {T} ALTER COLUMN id DROP NOT NULL",
+            "ALTER TABLE {T} ALTER COLUMN p SET NOT NULL",
+            "ALTER TABLE {T} ALTER COLUMN s.x SET NOT NULL",
+            "ALTER TABLE {T} ALTER COLUMN s SET NOT NULL",
+            "ALTER TABLE {T} ALTER COLUMN missing SET NOT NULL",
+            "ALTER TABLE {T} ALTER COLUMN arr.element SET NOT NULL",
+            "ALTER TABLE {T} CHANGE COLUMN name SET NOT NULL",
+            "INSERT INTO {T} (id, name, p) VALUES (5, NULL, 'z')",
+        ],
+    )
+    case(
+        "set_not_null_empty_table",
+        [
+            "ALTER TABLE {T} ALTER COLUMN name SET NOT NULL",
+            "INSERT INTO {T} (id, name, p) VALUES (5, NULL, 'z')",
+            "ALTER TABLE {T} ALTER COLUMN name DROP NOT NULL",
+            "INSERT INTO {T} (id, name, p) VALUES (5, NULL, 'z')",
+        ],
+        create="CREATE TABLE {T} (" + wide + ") USING delta PARTITIONED BY (p) LOCATION '{PATH}'",
+    )
+    case(
+        "set_not_null_after_delete",
+        [
+            "DELETE FROM {T} WHERE name IS NULL",
+            "ALTER TABLE {T} ALTER COLUMN name SET NOT NULL",
+        ],
+    )
+    case(
+        "not_null_declared",
+        [
+            "ALTER TABLE {T} ALTER COLUMN id DROP NOT NULL",
+            "INSERT INTO {T} VALUES (NULL, 'n')",
+            "ALTER TABLE {T} ALTER COLUMN id SET NOT NULL",
+            "ALTER TABLE {T} ALTER COLUMN name SET NOT NULL",
+        ],
+        create="CREATE TABLE {T} (id BIGINT NOT NULL, name STRING NOT NULL) USING delta LOCATION '{PATH}'",
+        setup=["INSERT INTO {T} VALUES (1, 'a')"],
+    )
+    # The dbt-spark sequences.
+    case(
+        "dbt_persist_docs",
+        [
+            "ALTER TABLE {T} ALTER COLUMN id COMMENT 'identifier'",
+            "ALTER TABLE {T} ALTER COLUMN name COMMENT 'display name'",
+            "COMMENT ON TABLE {T} IS 'a model'",
+        ],
+    )
+    # Operations that stay refused by delta-spark or are not DDL on the table's metadata.
+    case(
+        "other_alters",
+        [
+            "ALTER TABLE {T} DROP COLUMN name",
+            "ALTER TABLE {T} RENAME COLUMN name TO nm",
+            "ALTER TABLE {T} ALTER COLUMN id TYPE INT",
+            "ALTER TABLE {T} ALTER COLUMN id FIRST",
+            "ALTER TABLE {T} ALTER COLUMN name AFTER p",
+            "ALTER TABLE {T} CHANGE COLUMN name name STRING COMMENT 'full form'",
+            "ALTER TABLE {T} REPLACE COLUMNS (id BIGINT, name STRING)",
+        ],
+    )
+    with open(os.path.join(out, "DDL.json"), "w") as f:
+        json.dump(
+            {
+                "format_version": FORMAT_VERSION,
+                "generator": "tests/scripts/gen_delta_fixtures.py",
+                "spark": spark.version,
+                "delta_spark": "4.4.1",
+                "cases": cases,
+            },
+            f,
+            indent=1,
+            sort_keys=True,
+            default=str,
+        )
+        f.write("\n")
+
+
 def main(out: str, which: str = "checkpoint", src: str = "") -> None:
     spark = session()
+    if which == "ddl":
+        ddl_cases(spark, out)
+        spark.stop()
+        return
     if which == "dml-user-metadata":
         dml_user_metadata(spark, out)
         spark.stop()
