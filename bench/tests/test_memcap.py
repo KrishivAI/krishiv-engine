@@ -278,6 +278,9 @@ class FakeCgroup:
     def rss(self):
         return self._next(self.rsss)
 
+    def cpu_seconds(self):
+        return 1.5 if self.peaks else None
+
     def kill_all(self):
         self.kills += 1
 
@@ -333,6 +336,7 @@ def test_monitor_records_peaks_and_the_oom_kill_of_a_dying_process():
     cg = FakeCgroup(peaks=[10, 400, 4_800, None], ooms=[0, 0, 1, None], rss=[5, 300, 4_000, None])
     o = monitor(proc, cg, None, None, clock, clock.sleep)
     assert (o.returncode, o.peak_bytes, o.oom_kills, o.rss_peak_bytes) == (-9, 4_800, 1, 4_000)
+    assert o.cpu_s == 1.5  # the scope's own counter
     assert o.wall_s == pytest.approx(4 * memcap.POLL_S)
     assert cg.kills == 1  # stragglers are cleared after the process exits
     assert classify(o, 5_000, got_result=False) == "killed"
@@ -365,6 +369,13 @@ def test_cgroup_reads_files_and_survives_removal(tmp_path):
     (tmp_path / "memory.stat").write_text("anon 100\nfile 900\nfile_mapped 20\nshmem 3\n")
     cg = memcap.Cgroup(tmp_path)
     assert (cg.peak(), cg.oom_kills(), cg.rss(), cg.limit_hits()) == (200, 2, 123, 4)
+    assert cg.cpu_seconds() is None  # no cpu.stat
+    (tmp_path / "cpu.stat").write_text("usage_usec 2500000\nuser_usec 2000000\n")
+    assert cg.cpu_seconds() == 2.5
+    (tmp_path / "cpu.stat").write_text("user_usec 2000000\n")
+    assert cg.cpu_seconds() is None  # no usage line
+    (tmp_path / "cpu.stat").write_text("usage_usec x\n")
+    assert cg.cpu_seconds() is None  # unparsable
     cg.kill_all()
     assert (tmp_path / "cgroup.kill").read_text() == "1"
     gone = memcap.Cgroup(tmp_path / "missing")
