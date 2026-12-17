@@ -182,6 +182,9 @@ struct Running {
     except: Option<LocalState>,
     /// The positions left out, once `except` is read, and what pays for them.
     skip: Option<RoaringTreemap>,
+    /// The positions read from `except` so far. Kept here, not in the future that reads them:
+    /// that future may be dropped between two batches and polled again as a new one.
+    live: RoaringTreemap,
     charge: Reservation,
 }
 
@@ -219,22 +222,23 @@ impl ChangelogSource {
         let other = part.except.as_ref().zip(global.except.as_ref());
         if let (Some((source, state)), Some(local), None) = (other, run.except.as_mut(), &run.skip)
         {
-            let mut live = RoaringTreemap::new();
-            let mut charged = 0_usize;
-            while let Some(batch) = source.get_data(local, state).await? {
-                for p in positions(batch.data())?.values() {
-                    live.insert(position(*p)?);
-                }
-                let size = live.serialized_size();
+            loop {
+                let size = run.live.serialized_size();
+                let charged = run.charge.size();
                 if size > charged {
                     run.charge
                         .grow(size - charged)
                         .await
                         .map_err(KrishivError::from)?;
-                    charged = size;
+                }
+                let Some(batch) = source.get_data(local, state).await? else {
+                    break;
+                };
+                for p in positions(batch.data())?.values() {
+                    run.live.insert(position(*p)?);
                 }
             }
-            run.skip = Some(live);
+            run.skip = Some(std::mem::take(&mut run.live));
             run.except = None;
         }
         loop {
@@ -316,6 +320,7 @@ impl Source for ChangelogSource {
                         None => None,
                     },
                     skip: None,
+                    live: RoaringTreemap::new(),
                     charge: mem.reservation(),
                 })
             })
@@ -351,18 +356,21 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
+    use arrow_array::{Int64Array, RecordBatch};
+    use arrow_schema::{DataType, Field, Schema, SchemaRef};
     use futures::StreamExt;
+    use futures::future::BoxFuture;
     use krishiv_common::config::Config;
-    use krishiv_exec::testing::Scan;
+    use krishiv_exec::testing::{Batches, Scan};
     use krishiv_exec::{
-        ExecConfig, ExecutorConfig, QueryContext, QueryId, QueryRunner, Source, TokioExecutor,
-        WorkloadClass,
+        ExecConfig, ExecutorConfig, GlobalState, LocalState, QueryContext, QueryId, QueryRunner,
+        ROW_POSITION_COLUMN, Source, TaskContext, TokioExecutor, WorkloadClass,
     };
     use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
-    use krishiv_types::batch::Weights;
+    use krishiv_types::batch::{Batch, Weights};
 
     use super::super::file_changes;
-    use super::snapshot_source;
+    use super::{ChangelogSource, Part, snapshot_source};
     use crate::iceberg_v0::oracle_tests::{Oracle, expected, open_table};
     use crate::iceberg_v0::provider::IcebergTableProvider;
     use crate::iceberg_v0::provider_tests::{cell, provider_session};
@@ -507,6 +515,167 @@ mod tests {
             assert!(want.values().any(|n| *n < 0), "{name} deletes rows");
             assert_eq!(changes, want, "{name}");
         }
+    }
+
+    /// An equality delete committed over a file retracts the rows whose key it holds: the row
+    /// positions of the diff come through the equality filter's projection.
+    #[test]
+    fn an_equality_delete_retracts_the_rows_it_holds() {
+        use crate::iceberg_v0::delete_tests::{build, data, equality};
+        use krishiv_exec::{ScanPushdown, ScanPushdowns};
+        use krishiv_io::ColumnPath;
+
+        let a = data("a.parquet", 0, 1, 0, 6);
+        let old = build(std::slice::from_ref(&a), false);
+        let new = build(
+            &[a, equality("e.parquet", 0, 2, &[Some(1), Some(4)])],
+            false,
+        );
+        let scan = |t: &crate::iceberg_v0::delete_tests::Table| {
+            let p = t.env.provider(&t.table, &VersionSpec::Current).unwrap();
+            let scan: Arc<dyn ScanPushdown> = p.file_scan_of(&t.env.at("a.parquet")).unwrap();
+            scan.build(ScanPushdowns {
+                projection: Some(vec![ColumnPath::new("id")]),
+                row_id: true,
+                ..ScanPushdowns::default()
+            })
+            .unwrap()
+        };
+        let part = |rows, except, weight| Part {
+            rows,
+            except: Some(except),
+            weight,
+        };
+        let rows = scan(&old);
+        let source = Arc::new(ChangelogSource {
+            schema: Arc::new(rows.schema().project(&[0]).unwrap()),
+            columns: 1,
+            parts: vec![part(rows, scan(&new), -1), part(scan(&new), scan(&old), 1)],
+        });
+        let o = open_table("basic", &expected());
+        let mut changes = Rows::new();
+        read(&o, source, &mut changes);
+        assert_eq!(
+            changes,
+            Rows::from([("1".to_owned(), -1), ("4".to_owned(), -1)])
+        );
+    }
+
+    /// A source of position batches that is pending once before each batch.
+    #[derive(Debug)]
+    struct Slow(Arc<Batches>);
+
+    impl Source for Slow {
+        fn schema(&self) -> SchemaRef {
+            self.0.schema()
+        }
+        fn global_state(&self, ctx: &TaskContext) -> krishiv_exec::Result<GlobalState> {
+            self.0.global_state(ctx)
+        }
+        fn max_parallelism(&self, _: &GlobalState) -> usize {
+            1
+        }
+        fn local_state(
+            &self,
+            _: &TaskContext,
+            _: &GlobalState,
+        ) -> krishiv_exec::Result<LocalState> {
+            Ok(Box::new(false))
+        }
+        fn get_data<'a>(
+            &'a self,
+            local: &'a mut LocalState,
+            global: &'a GlobalState,
+        ) -> BoxFuture<'a, krishiv_exec::Result<Option<Batch>>> {
+            Box::pin(async move {
+                let waited = local.downcast_mut::<bool>().unwrap();
+                if !*waited {
+                    *waited = true;
+                    tokio::task::yield_now().await;
+                }
+                *waited = false;
+                self.0
+                    .get_data(&mut (Box::new(()) as LocalState), global)
+                    .await
+            })
+        }
+    }
+
+    /// Drops the inner source's future whenever it is pending and asks again.
+    #[derive(Debug)]
+    struct Impatient(Arc<ChangelogSource>, std::sync::atomic::AtomicUsize);
+
+    impl Source for Impatient {
+        fn schema(&self) -> SchemaRef {
+            self.0.schema()
+        }
+        fn global_state(&self, ctx: &TaskContext) -> krishiv_exec::Result<GlobalState> {
+            self.0.global_state(ctx)
+        }
+        fn max_parallelism(&self, _: &GlobalState) -> usize {
+            1
+        }
+        fn local_state(
+            &self,
+            ctx: &TaskContext,
+            global: &GlobalState,
+        ) -> krishiv_exec::Result<LocalState> {
+            self.0.local_state(ctx, global)
+        }
+        fn get_data<'a>(
+            &'a self,
+            local: &'a mut LocalState,
+            global: &'a GlobalState,
+        ) -> BoxFuture<'a, krishiv_exec::Result<Option<Batch>>> {
+            Box::pin(async move {
+                loop {
+                    let polled = {
+                        let mut next = self.0.get_data(local, global);
+                        futures::poll!(&mut next)
+                    };
+                    if let std::task::Poll::Ready(out) = polled {
+                        return out;
+                    }
+                    self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    tokio::task::yield_now().await;
+                }
+            })
+        }
+    }
+
+    #[test]
+    fn a_dropped_read_of_the_other_side_keeps_the_positions_it_read() {
+        let batch = |positions: Vec<i64>| {
+            let schema = Arc::new(Schema::new(vec![
+                Field::new("v", DataType::Int64, false),
+                Field::new(ROW_POSITION_COLUMN, DataType::Int64, false),
+            ]));
+            let column = Arc::new(Int64Array::from(positions));
+            let data =
+                RecordBatch::try_new(schema, vec![Arc::clone(&column) as _, column]).unwrap();
+            Batch::with_weights(data, Weights::Const(1)).unwrap()
+        };
+        let all = batch((0..6).collect());
+        let schema = all.data().schema();
+        let live = vec![batch(vec![0, 2]), batch(vec![3]), batch(vec![5])];
+        let source = Arc::new(ChangelogSource {
+            schema: Arc::new(schema.project(&[0]).unwrap()),
+            columns: 1,
+            parts: vec![Part {
+                rows: Batches::new(Arc::clone(&schema), vec![all]),
+                except: Some(Arc::new(Slow(Batches::new(schema, live)))),
+                weight: -1,
+            }],
+        });
+        let impatient = Arc::new(Impatient(source, 0.into()));
+        let o = open_table("basic", &expected());
+        let mut changes = Rows::new();
+        read(&o, Arc::clone(&impatient) as Arc<dyn Source>, &mut changes);
+        assert!(impatient.1.load(std::sync::atomic::Ordering::Relaxed) >= 3);
+        assert_eq!(
+            changes,
+            Rows::from([("1".to_owned(), -1), ("4".to_owned(), -1)])
+        );
     }
 
     #[test]
