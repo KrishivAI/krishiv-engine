@@ -592,6 +592,36 @@ fn keep(exprs: &[Arc<Expr>], req: &Attrs) -> Vec<Arc<Expr>> {
     kept
 }
 
+/// `p` with only the outputs `req` reads when it is an aggregate (as [`prune`] would keep them,
+/// a common-subexpression input aside), its input the same `Arc`; any other `p` as it is.
+pub(crate) fn narrow_aggregate_outputs(p: &Arc<LogicalPlan>, req: &Attrs) -> Arc<LogicalPlan> {
+    let PlanNode::Aggregate {
+        input,
+        grouping,
+        aggregates,
+        unsorted_map_keys_from,
+    } = &p.node
+    else {
+        return Arc::clone(p);
+    };
+    if contains_cse(input) {
+        return Arc::clone(p);
+    }
+    let kept = keep(aggregates, req);
+    if kept.len() == aggregates.len() {
+        return Arc::clone(p);
+    }
+    replace(
+        p,
+        PlanNode::Aggregate {
+            input: Arc::clone(input),
+            grouping: grouping.clone(),
+            aggregates: kept,
+            unsorted_map_keys_from: *unsorted_map_keys_from,
+        },
+    )
+}
+
 /// The output columns of an expansion that are read (by position), keeping
 /// at least one so the row count survives.
 fn expand_keep(output: &[BoundColumn], req: &Attrs) -> Vec<usize> {
