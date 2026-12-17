@@ -3,7 +3,7 @@
 // tests/fixtures/parquet/variant-shredding-inference/: per case, the input rows as an unshredded
 // Parquet file (inputs/<case>.parquet) and the shredding schema Spark infers for them
 // (expected-<version>.txt, one `case<TAB>confs<TAB>schema` line, read from the footer of the file
-// Spark wrote). Run once per version 4.1.0, 4.2.0 and 4.3.0 (from the repo root):
+// Spark wrote) and, from 4.2.0, that file itself (spark-4.2.0/<case>.parquet). Run once per version 4.1.0, 4.2.0 and 4.3.0 (from the repo root):
 //   docker run --rm -u root -v "$PWD/tests/fixtures/parquet/variant-shredding-inference:/out" \
 //     -v "$PWD/tests/scripts:/s" apache/spark:4.2.0 /opt/spark/bin/spark-shell --master 'local[1]' \
 //     --conf spark.ui.enabled=false -i /s/variant_shredding_inference.scala
@@ -143,12 +143,16 @@ def write(dir: String, n: Int, expr: String, confs: Seq[(String, String)]): java
 }
 try {
   Files.createDirectories(Paths.get("/out/inputs"))
+  Files.createDirectories(Paths.get("/out/spark-4.2.0"))
   val lines = cases.map { case (name, n, expr, confs) =>
     if (spark.version == "4.2.0") {
       val in = write(s"/tmp/in-$name", n, expr, Seq("spark.sql.variant.writeShredding.enabled" -> "false"))
       Files.copy(in.toPath, Paths.get(s"/out/inputs/$name.parquet"), StandardCopyOption.REPLACE_EXISTING)
     }
     val f = write(s"/tmp/out-$name", n, expr, confs)
+    if (spark.version == "4.2.0") {
+      Files.copy(f.toPath, Paths.get(s"/out/spark-4.2.0/$name.parquet"), StandardCopyOption.REPLACE_EXISTING)
+    }
     val r = ParquetFileReader.open(HadoopInputFile.fromPath(new Path(f.getPath), new Configuration()))
     val s = try node(r.getFileMetaData.getSchema.asInstanceOf[GroupType].getType("v").asGroupType) finally r.close()
     val c = confs.map { case (k, v) => s"${k.split('.').last}=$v" }.mkString(",")

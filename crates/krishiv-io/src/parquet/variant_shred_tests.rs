@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Shredding-schema inference against the schemas Spark 4.1.0, 4.2.0 and
-//! 4.3.0 wrote for the same rows
-//! (`tests/scripts/variant_shredding_inference.scala`).
+//! 4.3.0 wrote for the same rows, and the shredded columns against the
+//! files 4.2.0 wrote (`tests/scripts/variant_shredding_inference.scala`).
 
 use std::fs::File;
 use std::path::PathBuf;
 
-use krishiv_kernels::variant::{Inference, Rules, VariantColumn};
+use arrow_array::cast::AsArray as _;
+use arrow_array::{Array, ArrayRef, BooleanArray};
+use arrow_schema::DataType;
+use krishiv_kernels::variant::{Inference, Rules, ShreddedType, VariantColumn, shred};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
 /// Spark samples a file's first rows.
@@ -17,7 +20,69 @@ fn fixtures() -> PathBuf {
         .join("../../tests/fixtures/parquet/variant-shredding-inference")
 }
 
-fn inferred(case: &str, inference: &Inference) -> String {
+/// The variant column of a fixture as arrow-rs decodes it (a plain struct).
+fn stored(path: &str) -> ArrayRef {
+    let file = File::open(fixtures().join(path)).unwrap();
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file).unwrap();
+    let batches: Vec<_> = builder.build().unwrap().map(Result::unwrap).collect();
+    let columns: Vec<&dyn Array> = batches.iter().map(|b| b.column(0).as_ref()).collect();
+    arrow_select::concat::concat(&columns).unwrap()
+}
+
+/// `a` with view and offset binary and string carriers made one, so that
+/// columns from different writers compare by value.
+fn assert_same(case: &str, path: &str, spark: &dyn Array, ours: &dyn Array) {
+    assert_eq!(spark.len(), ours.len(), "{case}: {path} length");
+    for i in 0..spark.len() {
+        assert_eq!(
+            spark.is_null(i),
+            ours.is_null(i),
+            "{case}: {path}[{i}] null"
+        );
+    }
+    match ours.data_type() {
+        DataType::Struct(fields) => {
+            let (s, o) = (spark.as_struct(), ours.as_struct());
+            assert_eq!(s.num_columns(), o.num_columns(), "{case}: {path} fields");
+            for f in fields {
+                let path = format!("{path}.{}", f.name());
+                let theirs = s
+                    .column_by_name(f.name())
+                    .unwrap_or_else(|| panic!("{case}: Spark has no {path}"));
+                let mine = o.column_by_name(f.name()).unwrap();
+                // A child of a NULL struct holds nothing.
+                let mask = BooleanArray::from_iter((0..o.len()).map(|i| Some(!o.is_null(i))));
+                let theirs = arrow_select::filter::filter(theirs, &mask).unwrap();
+                let mine = arrow_select::filter::filter(mine, &mask).unwrap();
+                assert_same(case, &path, &theirs, &mine);
+            }
+        }
+        DataType::List(_) => {
+            let (s, o) = (spark.as_list::<i32>(), ours.as_list::<i32>());
+            for i in (0..o.len()).filter(|i| !o.is_null(*i)) {
+                assert_same(case, &format!("{path}[{i}]"), &s.value(i), &o.value(i));
+            }
+        }
+        _ => {
+            for i in (0..ours.len()).filter(|i| !ours.is_null(*i)) {
+                assert_eq!(leaf(spark, i), leaf(ours, i), "{case}: {path}[{i}]");
+            }
+        }
+    }
+}
+
+/// Value `i` of a leaf column, whichever carrier holds bytes and text.
+fn leaf(a: &dyn Array, i: usize) -> String {
+    match a.data_type() {
+        DataType::Binary => format!("{:?}", a.as_binary::<i32>().value(i)),
+        DataType::BinaryView => format!("{:?}", a.as_binary_view().value(i)),
+        DataType::Utf8 => format!("{:?}", a.as_string::<i32>().value(i)),
+        DataType::Utf8View => format!("{:?}", a.as_string_view().value(i)),
+        _ => format!("{:?}", a.slice(i, 1)),
+    }
+}
+
+fn inferred(case: &str, inference: &Inference) -> ShreddedType {
     let file = File::open(fixtures().join(format!("inputs/{case}.parquet"))).unwrap();
     let builder = ParquetRecordBatchReaderBuilder::try_new(file).unwrap();
     let mut columns = Vec::new();
@@ -33,7 +98,7 @@ fn inferred(case: &str, inference: &Inference) -> String {
         .flat_map(|c| (0..c.len()).filter_map(|i| c.get(i).unwrap()))
         .collect();
     let schemas = inference.infer([values]).unwrap();
-    schemas[0].to_string()
+    schemas.into_iter().next().unwrap()
 }
 
 fn check(version: &str, rules: Rules) {
@@ -56,7 +121,14 @@ fn check(version: &str, rules: Rules) {
             max_width: conf("maxSchemaWidth", 300),
             max_depth: conf("maxSchemaDepth", 50),
         };
-        let got = inferred(case, &inference);
+        let inferred = inferred(case, &inference);
+        let got = inferred.to_string();
+        if version == "4.2.0" && got == schema {
+            let input = VariantColumn::new(&stored(&format!("inputs/{case}.parquet"))).unwrap();
+            let ours = shred(&input, &inferred).unwrap();
+            let spark = stored(&format!("spark-4.2.0/{case}.parquet"));
+            assert_same(case, "v", &spark, &ours);
+        }
         if got != schema {
             wrong.push(format!("{case}: Spark {schema}\n    Krishiv {got}"));
         }
