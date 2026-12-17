@@ -294,6 +294,8 @@ mod identifier_routines;
 mod idle_runs;
 #[path = "ignore_corrupt_parquet.rs"]
 mod ignore_corrupt_parquet;
+#[path = "image_source_goldens.rs"]
+mod image_source_goldens;
 #[path = "in_null_semantics.rs"]
 mod in_null_semantics;
 #[path = "in_subquery_positions.rs"]
