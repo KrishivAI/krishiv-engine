@@ -283,7 +283,7 @@ Writes the rows as text files: one string column, as in Spark.
 ### `xml`
 
 ```python
-def xml(self, path: str, mode: str | None=None, partitionBy: str | list[str] | tuple[str, ...] | None=None, **options: object) -> None
+def xml(self, path: str, rowTag: str | None=None, mode: str | None=None, partitionBy: str | list[str] | tuple[str, ...] | None=None, **options: object) -> None
 ```
 
 Writes the rows as XML files; `rowTag` is required, as in Spark.
