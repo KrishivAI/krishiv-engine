@@ -25,7 +25,9 @@ def start(env, fmt="noop", mode="append", df=None, options=None, **trigger):
         w = w.trigger(**trigger)
     q = w.start(str(env.work / "out")) if fmt in ("parquet", "json") else w.start()
     try:
-        q.awaitTermination(3)
+        # Every case here uses availableNow or fails: wait for the end, so a slow host cannot record "started".
+        if not q.awaitTermination(120):
+            raise TimeoutError("the query did not terminate within 120 s")
         if q.exception() is not None:
             raise q.exception()
     finally:
