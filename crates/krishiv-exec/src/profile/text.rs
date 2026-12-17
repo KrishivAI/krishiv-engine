@@ -68,14 +68,15 @@ impl QueryProfile {
             plural(m.workers),
         );
         let mem = &m.memory;
-        if mem.peak_reserved > 0 || mem.limit.is_some() {
+        let scan = mem.scan_unreserved_peak > 0 || mem.scan_revoked > 0;
+        if mem.peak_reserved > 0 || mem.limit.is_some() || scan {
             let _ = write!(
                 out,
                 "memory: peak reserved {}, limit {}",
                 p.bytes(mem.peak_reserved),
                 mem.limit.map_or_else(|| "none".to_owned(), |l| p.bytes(l))
             );
-            if mem.scan_unreserved_peak > 0 || mem.scan_revoked > 0 {
+            if scan {
                 let _ = write!(
                     out,
                     ", scan decode unreserved peak {}, revoked {}",

@@ -663,7 +663,12 @@ impl Round {
             if let Waited::Step(s) = self.wait(slot, until, tickets, Until::Tickets).await? {
                 return Ok(Some(s));
             }
-            if pass.iter().any(|(_, t)| t.try_get().is_some_and(|b| b > 0)) {
+            // One read of each ticket decides both progress and `asked`: a
+            // victim that completes after this read is not recorded as asked
+            // (unless the pass waited a full timeout), so it is asked again.
+            let freed: Vec<(ConsumerId, Option<usize>)> =
+                pass.iter().map(|(id, t)| (*id, t.try_get())).collect();
+            if freed.iter().any(|(_, b)| b.is_some_and(|b| b > 0)) {
                 productive += 1;
                 asked.clear();
                 deadline = None;
@@ -671,8 +676,9 @@ impl Round {
             }
             let full_wait = until >= now + shared.spill_wait_timeout;
             asked.extend(
-                pass.iter()
-                    .filter(|(_, t)| full_wait || t.try_get().is_some())
+                freed
+                    .iter()
+                    .filter(|(_, b)| full_wait || b.is_some())
                     .map(|(id, _)| *id),
             );
             if last {

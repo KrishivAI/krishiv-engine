@@ -1303,4 +1303,17 @@ fn scan_unreserved_bytes_round_trip_and_print() {
         text.contains("scan decode unreserved peak 3.0 KiB, revoked 2.0 KiB"),
         "{text}"
     );
+    // Without a limit or a reservation the scans' counters still print.
+    let mut scan_only = metrics();
+    scan_only.memory.scan_revoked = 2 << 10;
+    let text = QueryProfile::new(&plan(matching()), scan_only.clone(), false)
+        .to_text(TextOptions::default());
+    assert!(
+        text.contains("memory: peak reserved 0 B, limit none, scan decode unreserved peak 0 B, revoked 2.0 KiB"),
+        "{text}"
+    );
+    scan_only.memory.scan_revoked = 0;
+    let text =
+        QueryProfile::new(&plan(matching()), scan_only, false).to_text(TextOptions::default());
+    assert!(!text.contains("memory:"), "{text}");
 }
