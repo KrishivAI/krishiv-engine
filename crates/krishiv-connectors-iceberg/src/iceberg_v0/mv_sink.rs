@@ -48,7 +48,7 @@ use super::append::{WriteIds, write_new_manifests};
 use super::commit::{CommitClock, CommitContext, commit_validated};
 use super::data_file::data_file;
 use super::filter::Removals;
-use super::mv::{IcebergMvTable, head_id, internal, version_at};
+use super::mv::{IcebergMvTable, MERGE_ON_READ, ROW_LEVEL_MODES, head_id, internal, version_at};
 use super::sink::{Written, io_clock, random_uuid, snapshot_id, unique_u64};
 use super::storage::Registered;
 use super::table::IcebergTable;
@@ -331,6 +331,12 @@ impl IcebergMvTable {
                 ..Removals::default()
             });
             new.schema = Some(schema);
+            // §2.4's properties put back (§3.1: a reverted kind): `check` refuses a head
+            // without them, so a full refresh is what restores them.
+            new.properties = ROW_LEVEL_MODES
+                .iter()
+                .map(|k| ((*k).to_owned(), MERGE_ON_READ.to_owned()))
+                .collect();
         }
         // From here the commit loop owns cleanup.
         written.armed = false;

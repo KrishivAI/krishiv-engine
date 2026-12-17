@@ -190,6 +190,11 @@ pub(crate) struct NewManifests {
     /// equal schema of its base current, as Java's transaction reuses one) and stamps its snapshot
     /// with that schema's id, never the replaced schema's. `None`: the schema is kept.
     pub(crate) schema: Option<Schema>,
+    /// Table properties an overwrite puts back (design `0.4-M3-lake-mvs.md` §2.4, §3.1: a
+    /// reverted property): every attempt adds `set-properties` for all of them, so a foreign
+    /// change landing at any point before the request is applied is reverted too. Empty:
+    /// properties are kept.
+    pub(crate) properties: Vec<(String, String)>,
     /// Attempts prepared so far (Java's `SnapshotProducer.attempt`).
     attempts: u32,
 }
@@ -220,9 +225,20 @@ impl NewManifests {
             removals: None,
             replaces: Some(replaces),
             schema: None,
+            properties: Vec::new(),
             attempts: 0,
         }
     }
+}
+
+/// `set-properties` for every one of `wanted`, whatever the base holds: no requirement names a
+/// property, so a change that lands after this attempt's base was read would survive a
+/// comparison with it, while the catalog applies this update to its own current metadata.
+/// `None` when `wanted` is empty.
+fn put_back_properties(wanted: &[(String, String)]) -> Option<TableUpdate> {
+    (!wanted.is_empty()).then(|| TableUpdate::SetProperties {
+        updates: wanted.iter().cloned().collect(),
+    })
 }
 
 /// Writes the manifests of `files` (data files, each with the id of the spec of
@@ -366,6 +382,7 @@ pub(crate) async fn write_new_manifests(
         removals: None,
         replaces: None,
         schema: None,
+        properties: Vec::new(),
         attempts: 0,
     })
 }
@@ -720,6 +737,9 @@ pub(crate) async fn prepare(
             reference: SnapshotReference::new(snapshot_id, retention),
         },
     ]);
+    if let Some(update) = put_back_properties(&new.properties) {
+        updates.push(update);
+    }
     if let Some(statistics) = attempt_statistics_file(
         io,
         AttemptSnapshot {

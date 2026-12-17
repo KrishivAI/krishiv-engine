@@ -40,10 +40,10 @@ use super::scan::snapshot_refs;
 use super::table::IcebergTable;
 
 /// The value §2.4 sets for each row-level mode of an MV table.
-const MERGE_ON_READ: &str = "merge-on-read";
+pub(super) const MERGE_ON_READ: &str = "merge-on-read";
 
 /// The row-level mode properties §2.4 keeps, in the order a change is reported.
-const ROW_LEVEL_MODES: [&str; 2] = ["write.delete.mode", "write.merge.mode"];
+pub(super) const ROW_LEVEL_MODES: [&str; 2] = ["write.delete.mode", "write.merge.mode"];
 
 /// The branch a v1 table without refs has.
 const MAIN: &str = "main";

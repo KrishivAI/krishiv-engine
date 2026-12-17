@@ -5,8 +5,10 @@
 //! a replay a `NoOp`; an empty Q still commits; a foreign `ADD COLUMN` is reverted (the
 //! snapshot stamped with the schema it sets); Q's own schema replaces a different one (ids by
 //! path, a byte column written as an int); a `required` field, in the head or arriving during
-//! the commit, and another table at the location are refused and write nothing.
+//! the commit, and another table at the location are refused and write nothing; §2.4's
+//! row-level modes are put back (other properties kept), also when changed in flight.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -355,4 +357,80 @@ fn another_table_at_the_location_is_refused() {
     };
     assert_eq!(change, MetadataChange::TableReplaced);
     assert_eq!(snapshot_count(&f.catalog.metadata()), 0);
+}
+
+#[test]
+fn a_foreign_row_level_mode_is_put_back_and_other_properties_kept() {
+    let f = Fixture::new(ixn_schema());
+    let sink = f.sink("main");
+    let v1 = f
+        .append(&sink, &commit(own(), 1), vec![range(0, 2)])
+        .unwrap();
+    foreign_change(&f.catalog, |b| {
+        b.set_properties(HashMap::from([
+            ("write.delete.mode".to_owned(), "copy-on-write".to_owned()),
+            ("owner.note".to_owned(), "kept".to_owned()),
+        ]))
+        .unwrap()
+        .remove_properties(&["write.merge.mode".to_owned()])
+        .unwrap()
+    });
+    assert!(
+        matches!(
+            f.check(&sink, v1),
+            TableCheck::MetadataChanged {
+                change: MetadataChange::Property { .. },
+                ..
+            }
+        ),
+        "the changed mode is seen"
+    );
+
+    let out = f.overwrite(&sink, 2, input_schema(), vec![range(5, 7)]);
+    let SinkCommit::Committed { version } = out else {
+        panic!("not committed: {out:?}");
+    };
+    let m = f.catalog.metadata();
+    let props = m.properties();
+    assert_eq!(props["write.delete.mode"], "merge-on-read");
+    assert_eq!(props["write.merge.mode"], "merge-on-read");
+    assert_eq!(props["owner.note"], "kept", "an accepted property survives");
+    assert_eq!(read_back(&f.env, &f.catalog), expected(5..7));
+    assert!(matches!(f.check(&sink, version), TableCheck::Clean { .. }));
+}
+
+#[test]
+fn a_row_level_mode_changed_while_the_request_is_in_flight_is_put_back() {
+    let f = Fixture::new(ixn_schema());
+    let sink = f.sink("main");
+    f.append(&sink, &commit(own(), 1), vec![range(0, 2)])
+        .unwrap();
+    let fired = Arc::new(AtomicBool::new(false));
+    {
+        let (catalog, fired) = (Arc::downgrade(&f.catalog), Arc::clone(&fired));
+        *f.catalog.observe.lock().unwrap() = Some(Box::new(move || {
+            if !fired.swap(true, Ordering::SeqCst)
+                && let Some(c) = catalog.upgrade()
+            {
+                foreign_change(&c, |b| {
+                    b.set_properties(HashMap::from([(
+                        "write.merge.mode".to_owned(),
+                        "copy-on-write".to_owned(),
+                    )]))
+                    .unwrap()
+                });
+            }
+        }));
+    }
+
+    let out = f.overwrite(&sink, 2, input_schema(), vec![range(5, 6)]);
+    assert!(fired.load(Ordering::SeqCst), "the foreign change ran");
+    let SinkCommit::Committed { version } = out else {
+        panic!("not committed: {out:?}");
+    };
+    assert_eq!(
+        f.catalog.metadata().properties()["write.merge.mode"],
+        "merge-on-read"
+    );
+    assert!(matches!(f.check(&sink, version), TableCheck::Clean { .. }));
 }
