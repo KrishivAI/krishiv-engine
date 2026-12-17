@@ -193,6 +193,7 @@ fn slice_ops() -> Vec<(&'static str, LogicalPlan)> {
         by_identifier: false,
     }));
     let parquet = LogicalPlan::new(PlanNode::Read(ReadSource::Files {
+        time_travel: None,
         format: "parquet".to_owned(),
         paths: vec![krishiv_common::secret::OptionValue::from_user(
             "path", "/data",

@@ -43,6 +43,7 @@ fn ctx() -> AnalysisContext {
 
 fn read(name: &str) -> Arc<LogicalPlan> {
     Arc::new(LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+        time_travel: None,
         name: vec![name.to_owned()],
         options: BTreeMap::new(),
     })))
