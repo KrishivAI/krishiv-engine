@@ -22,6 +22,10 @@ const MAX_ROWS: i64 = 2_147_483_632 - 1;
 
 /// How to lay out the first rows of a frame.
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(
+    not(feature = "unstable-ir"),
+    expect(unreachable_pub, reason = "re-exported only under unstable-ir")
+)]
 pub struct ShowOptions {
     /// The most rows to show.
     pub num_rows: i32,
@@ -89,6 +93,10 @@ impl DataFrame {
 ///
 /// # Errors
 /// The query's errors.
+#[cfg_attr(
+    not(feature = "unstable-ir"),
+    expect(unreachable_pub, reason = "re-exported only under unstable-ir")
+)]
 pub async fn render(
     df: &DataFrame,
     request: ShowOptions,

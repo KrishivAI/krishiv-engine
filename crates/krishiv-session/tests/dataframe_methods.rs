@@ -351,3 +351,39 @@ fn show_string_lays_out_rows_as_spark() {
         "+---------+\n|a        |\n+---------+\n|[1, NULL]|\n+---------+\n"
     );
 }
+
+#[test]
+fn cov_and_corr_read_null_as_zero() {
+    let s = session();
+    let df = block_on(s.sql(
+        "SELECT * FROM VALUES (1, 2), (CAST(NULL AS INT), 3), (3, 7), (4, CAST(NULL AS INT)) t(a, b)",
+    ))
+    .unwrap();
+    let cov = block_on(df.cov("a", "b")).unwrap();
+    assert!((cov + 1.0 / 3.0).abs() < 1e-12, "{cov}");
+    let corr = block_on(df.corr("a", "a")).unwrap();
+    assert!((corr - 1.0).abs() < 1e-12, "{corr}");
+    assert!(block_on(df.cov("a", "nope")).is_err());
+
+    let one = block_on(s.sql("SELECT 1 AS a, 2 AS b")).unwrap();
+    assert!(block_on(one.cov("a", "b")).unwrap().abs() < f64::EPSILON);
+    assert!(block_on(one.corr("a", "b")).unwrap().is_nan());
+}
+
+#[test]
+fn sample_by_keeps_the_listed_strata() {
+    let t = session().table("t");
+    let all = t.sample_by(&col("id"), [(lit(2), 1.0)], Some(7)).unwrap();
+    same(&all, "SELECT * FROM t WHERE id = 2");
+    let last = t
+        .sample_by(
+            &col("id"),
+            [(lit(2), 1.0), (lit(1), 1.0), (lit(2), 0.0)],
+            None,
+        )
+        .unwrap();
+    same(&last, "SELECT * FROM t WHERE id = 1");
+    let none = t.sample_by(&col("id"), Vec::new(), None).unwrap();
+    same(&none, "SELECT * FROM t WHERE false");
+    assert!(t.sample_by(&col("id"), [(lit(2), 1.5)], None).is_err());
+}
