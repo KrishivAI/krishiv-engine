@@ -1,0 +1,19 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_rewrite.rs
+expression: "SELECT n_name, count(*) FROM orders, customer, nation WHERE o_custkey = c_custkey AND c_nationkey = n_nationkey GROUP BY n_name"
+---
+IncAggregate #1: Aggregate [n_name#18], [n_name#18, count(1) AS count(1)#21]
++- Linear #2: Project [n_name#18]
+   +- DeltaJoin #3: Join Inner, (o_custkey#1 == c_custkey#9)
+      :- Arrange #4 [o_custkey#1]: Filter isnotnull(o_custkey#1)
+      :  +- Linear #5: Filter isnotnull(o_custkey#1)
+      :     +- DeltaScan #6 (-, -]: Scan spark_catalog.default.orders [o_custkey#1]
+      +- Arrange #7 [c_custkey#9]: Project [c_custkey#9, n_name#18]
+         +- Linear #8: Project [c_custkey#9, n_name#18]
+            +- DeltaJoin #9: Join Inner, (c_nationkey#12 == n_nationkey#17)
+               :- Arrange #10 [c_nationkey#12]: Filter (isnotnull(c_custkey#9) and isnotnull(c_nationkey#12))
+               :  +- Linear #11: Filter (isnotnull(c_custkey#9) and isnotnull(c_nationkey#12))
+               :     +- DeltaScan #12 (-, -]: Scan spark_catalog.default.customer [c_custkey#9, c_nationkey#12]
+               +- Arrange #13 [n_nationkey#17]: Filter isnotnull(n_nationkey#17)
+                  +- Linear #14: Filter isnotnull(n_nationkey#17)
+                     +- DeltaScan #15 (-, -]: Scan spark_catalog.default.nation [n_nationkey#17, n_name#18]

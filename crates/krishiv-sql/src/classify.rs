@@ -168,7 +168,8 @@ fn class_of(
             | ExplainMode::Codegen
             | ExplainMode::Cost
             | ExplainMode::Verbose
-            | ExplainMode::Json => StatementClass::Read,
+            | ExplainMode::Json
+            | ExplainMode::Incremental => StatementClass::Read,
         },
         // A script has the class of the strongest statement anywhere in it.
         Statement::Script(c) => script_class(c, options, dynamic),
@@ -586,7 +587,8 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
             | ExplainMode::Codegen
             | ExplainMode::Cost
             | ExplainMode::Verbose
-            | ExplainMode::Json => Vec::new(),
+            | ExplainMode::Json
+            | ExplainMode::Incremental => Vec::new(),
         },
         Statement::CreateTable(c) => {
             if c.temporary {
@@ -832,7 +834,7 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
             CacheKind::Clear => vec![t(O::Cluster, Manage)],
         },
         Statement::Refresh(r) => match &r.kind {
-            RefreshKind::Table { name, .. } => {
+            RefreshKind::Table { name, .. } | RefreshKind::MaterializedView { name, .. } => {
                 vec![t(O::Table(name), Select), t(O::Cluster, Manage)]
             }
             RefreshKind::Function { .. } | RefreshKind::Path { .. } => vec![t(O::Cluster, Manage)],
