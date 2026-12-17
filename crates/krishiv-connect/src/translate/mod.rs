@@ -142,12 +142,14 @@ pub struct Variables {
     keep_sql_text: bool,
 }
 
-type Substitute = dyn Fn(&str) -> String + Send + Sync;
+type Substitute = dyn Fn(&str) -> Result<String> + Send + Sync;
 
 impl Variables {
-    /// Substitution by `substitute`.
+    /// Substitution by `substitute`; its error is the translation's (a circular reference).
     #[must_use]
-    pub fn new(substitute: impl Fn(&str) -> String + Send + Sync + 'static) -> Self {
+    pub fn new(
+        substitute: impl Fn(&str) -> std::result::Result<String, KrishivError> + Send + Sync + 'static,
+    ) -> Self {
         Self {
             substitute: Some(Arc::new(substitute)),
             keep_sql_text: false,
@@ -163,17 +165,17 @@ impl Variables {
         self
     }
 
-    fn apply(&self, text: &str) -> String {
+    fn apply(&self, text: &str) -> Result<String> {
         match &self.substitute {
             Some(substitute) if text.contains("${") => substitute(text),
-            _ => text.to_owned(),
+            _ => Ok(text.to_owned()),
         }
     }
 
     /// [`Self::apply`] for the text of a `SQL` relation.
-    fn apply_to_sql(&self, text: &str) -> String {
+    fn apply_to_sql(&self, text: &str) -> Result<String> {
         if self.keep_sql_text {
-            text.to_owned()
+            Ok(text.to_owned())
         } else {
             self.apply(text)
         }

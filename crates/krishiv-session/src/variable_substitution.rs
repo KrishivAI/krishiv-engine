@@ -50,12 +50,14 @@ impl crate::Session {
     /// [`Self::substitute_variables`] over the configuration as it is now: the returned function
     /// reads that one snapshot at every call, so a `conf().set` made later changes none of its
     /// answers (a query that substitutes in several steps sees one configuration). A circular
-    /// reference leaves the text as written (the function cannot fail; the statement's own
-    /// substitution then raises `KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE`).
+    /// reference is `KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE`, as in [`Self::substitute_variables`]:
+    /// a caller that parses the text itself (a Connect expression string) has no later
+    /// substitution to raise it.
     #[cfg(feature = "unstable-ir")]
-    pub fn variable_substituter(&self) -> impl Fn(&str) -> String + Send + Sync + 'static {
-        let substitute = self.snapshot_substituter();
-        move |query| substitute(query).unwrap_or_else(|_| query.to_owned())
+    pub fn variable_substituter(
+        &self,
+    ) -> impl Fn(&str) -> Result<String, KrishivError> + Send + Sync + 'static {
+        self.snapshot_substituter()
     }
 
     /// [`Self::variable_substituter`] for the crate's own callers, with no feature gate and the

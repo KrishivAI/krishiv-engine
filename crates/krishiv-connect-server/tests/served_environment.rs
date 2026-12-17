@@ -360,6 +360,25 @@ async fn a_connect_clients_sql_text_is_substituted_at_every_analysis() {
     }
 }
 
+/// Spark's parser substitutes for `parseExpression` too: `selectExpr` of a circular reference
+/// raises, like the `SQL` relation and the command.
+#[tokio::test]
+async fn a_circular_reference_is_an_error_on_every_connect_text_path() {
+    let (channel, _stop) = start(&[]).await;
+    config_set(&channel, "loop", "${loop}").await.expect("set");
+    for plan in [
+        query("SELECT '${loop}' AS x"),
+        command("SELECT '${loop}' AS x"),
+        select_expr("'${loop}'"),
+    ] {
+        let status = run(&channel, plan).await.expect_err("circular");
+        assert!(
+            status.message().contains("Circular reference"),
+            "{status:?}"
+        );
+    }
+}
+
 /// The positional argument `1`.
 fn one() -> pb::Expression {
     pb::Expression {

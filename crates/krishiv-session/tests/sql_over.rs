@@ -204,7 +204,7 @@ fn a_variable_substituter_reads_one_configuration_snapshot() {
     s.conf().set("my.snap", "first").unwrap();
     let substitute = s.variable_substituter();
     s.conf().set("my.snap", "second").unwrap();
-    assert_eq!(substitute("'${my.snap}'"), "'first'");
+    assert_eq!(substitute("'${my.snap}'").unwrap(), "'first'");
     assert_eq!(s.substitute_variables("'${my.snap}'").unwrap(), "'second'");
 }
 
