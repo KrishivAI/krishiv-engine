@@ -464,6 +464,15 @@ pub trait Decoder: Send {
         0
     }
 
+    /// Whether the bytes the decoder asks for become the buffers of the
+    /// batch it returns, at a size no unit estimate bounds (a whole file).
+    /// The framework then reserves them before the fetch, fails when they do
+    /// not fit instead of over-committing, and keeps them reserved until it
+    /// is asked for the next batch. Default: no.
+    fn holds_batches(&self) -> bool {
+        false
+    }
+
     /// Counters so far.
     fn metrics(&self) -> ScanUnitMetrics;
 

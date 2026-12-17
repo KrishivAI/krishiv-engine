@@ -149,6 +149,10 @@ impl Decoder for BinaryDecoder {
         self.content.as_ref().map_or(0, Bytes::len)
     }
 
+    fn holds_batches(&self) -> bool {
+        true
+    }
+
     fn metrics(&self) -> ScanUnitMetrics {
         self.metrics
     }
