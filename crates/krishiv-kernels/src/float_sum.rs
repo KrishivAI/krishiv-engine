@@ -21,7 +21,7 @@
 //! only on read, on merge and every `2^62` additions. 576 bytes a group plus the counts (ADR 0017 item 7
 //! estimated ~270 B for a bit-dense form; the cost model reads [`ExactSum::STATE_BYTES`]).
 
-use arrow_array::Float64Array;
+use arrow_array::{Array, Float64Array};
 use krishiv_types::batch::Weights;
 
 use crate::error::KernelError;
@@ -171,34 +171,66 @@ impl ExactSum {
     ///
     /// # Errors
     /// `INTERNAL_ERROR` when a weighted count overflows `i128` (more than `2^64` maximal weights).
+    #[inline]
     pub fn add(&mut self, value: f64, weight: i64) -> Result<(), KernelError> {
         if weight == 0 {
             return Ok(());
         }
         self.rows = checked(self.rows, i128::from(weight))?;
-        if self.specials.add(value, weight)? || value == 0.0 {
+        let bits = value.to_bits();
+        let exp_field = (bits >> 52) & 0x7ff;
+        if exp_field == 0x7ff {
+            self.specials.add(value, weight)?;
             return Ok(());
         }
-        let bits = value.to_bits();
-        let exp_field = i32::try_from((bits >> 52) & 0x7ff).unwrap_or(0);
         let frac = bits & ((1 << 52) - 1);
-        // A subnormal has exponent field 0 and no implicit bit; its scale is that of field 1.
-        let (mantissa, exp) = if exp_field == 0 {
-            (frac, 1)
+        // value = mantissa * 2^(exp - 1075) with exp = max(exp_field, 1) (a subnormal has no implicit bit), so
+        // its bit index is exp - 1075 + BIAS = exp - 1.
+        let (mantissa, shift) = if exp_field == 0 {
+            if frac == 0 {
+                return Ok(());
+            }
+            (frac, 0)
         } else {
-            (frac | (1 << 52), exp_field)
+            (frac | (1 << 52), exp_field.wrapping_sub(1))
         };
-        // value = mantissa * 2^(exp - 1075), so its bit index is exp - 1075 + BIAS = exp - 1.
-        let shift = u32::try_from(exp.wrapping_sub(1)).unwrap_or(0);
-        let negative = (value < 0.0) != (weight < 0);
-        // < 2^53 * 2^63: no overflow.
-        let product = u128::from(mantissa).wrapping_mul(u128::from(weight.unsigned_abs()));
-        self.place(product, shift, negative);
+        let negative = (bits >> 63 == 1) != (weight < 0);
+        let magnitude = weight.unsigned_abs();
+        // shift <= 2,045 fits u32.
+        let shift = u32::try_from(shift).unwrap_or(0);
+        if magnitude == 1 {
+            // < 2^53 shifted by < 64 bits: two words.
+            let limb = (shift / 64) as usize;
+            let wide = u128::from(mantissa) << (shift % 64);
+            let (lo, hi) = (i128::from(low_word(wide)), i128::from(low_word(wide >> 64)));
+            if let [a, b, ..] = &mut self.limbs[limb..] {
+                if negative {
+                    *a = a.wrapping_sub(lo);
+                    *b = b.wrapping_sub(hi);
+                } else {
+                    *a = a.wrapping_add(lo);
+                    *b = b.wrapping_add(hi);
+                }
+            }
+        } else {
+            // < 2^53 * 2^63: no overflow.
+            let product = u128::from(mantissa).wrapping_mul(u128::from(magnitude));
+            self.place(product, shift, negative);
+        }
         self.pending = self.pending.wrapping_add(1);
         if self.pending >= NORMALISE_EVERY {
             self.normalise();
         }
         Ok(())
+    }
+
+    /// [`Self::place`] plus the addition count that triggers normalisation.
+    fn place_counted(&mut self, product: u128, shift: u32, negative: bool) {
+        self.place(product, shift, negative);
+        self.pending = self.pending.wrapping_add(1);
+        if self.pending >= NORMALISE_EVERY {
+            self.normalise();
+        }
     }
 
     /// Adds `product * 2^(shift - BIAS)` with the given sign to the limbs.
@@ -324,6 +356,146 @@ impl ExactSum {
         )]
         (self.rows != 0).then(|| self.value() / self.rows as f64)
     }
+}
+
+/// Groups up to which [`fold_grouped`] uses per-exponent cells (16 KiB of scratch a group).
+const CELL_GROUPS: usize = 8;
+/// Rows per cell block: `512 * (2^53 - 1) < 2^62`, so an `i64` cell cannot overflow.
+const CELL_BLOCK: usize = 512;
+/// Exponent fields of a `double`.
+const EXPONENTS: usize = 2048;
+/// Cells per group in the scratch: 64 bytes over [`EXPONENTS`], so the groups' cells for one exponent are not
+/// a multiple of 4 KiB apart (4K aliasing makes their stores look dependent).
+const GROUP_STRIDE: usize = EXPONENTS + 8;
+
+/// Adds row `i` of `values` with its weight to `states[groups[i]]`, for every row: the grouped form of
+/// [`ExactSum::add_column`]. With few groups, rows of weight `±1` are first summed per exponent in `i64`
+/// cells over blocks of 512 rows (no carries, no limb traffic), then each touched cell is placed once.
+///
+/// # Errors
+/// `INTERNAL_ERROR` when `groups` or a weight column has another length than `values`, a group index is
+/// out of range, or a count overflows.
+pub fn fold_grouped(
+    states: &mut [ExactSum],
+    groups: &[u32],
+    values: &Float64Array,
+    weights: &Weights,
+) -> Result<(), KernelError> {
+    let len = values.len();
+    if groups.len() != len || matches!(weights, Weights::Column(w) if w.len() != len) {
+        return Err(KernelError::internal(
+            "floating-point sum: groups, weights and values differ in length",
+        ));
+    }
+    if groups.iter().any(|g| *g as usize >= states.len()) {
+        return Err(KernelError::internal(
+            "floating-point sum: group index out of range",
+        ));
+    }
+    let weight_at = |i: usize| match weights {
+        Weights::Const(w) => *w,
+        Weights::Column(ws) => ws.value(i),
+    };
+    let raw = values.values();
+    let valid = |i: usize| values.is_valid(i);
+    if states.len() > CELL_GROUPS {
+        for (i, (v, g)) in raw.iter().zip(groups).enumerate() {
+            if valid(i) {
+                states[*g as usize].add(*v, weight_at(i))?;
+            }
+        }
+        return Ok(());
+    }
+    let ng = states.len();
+    let mut cells = vec![0_i64; ng.wrapping_mul(GROUP_STRIDE)];
+    let mut rows = vec![0_i64; ng];
+    let mut start = 0;
+    while start < len {
+        let end = start.saturating_add(CELL_BLOCK).min(len);
+        // The block's exponent range, kept in registers (a per-row bitmap write serialises the loop).
+        let (mut low, mut high) = (EXPONENTS, 0_usize);
+        let fast_sign = match weights {
+            Weights::Const(1) if values.null_count() == 0 => Some(0_i64),
+            Weights::Const(-1) if values.null_count() == 0 => Some(-1_i64),
+            _ => None,
+        };
+        if let Some(flip) = fast_sign {
+            // Every row valid, weight ±1: no per-row branch but the rare special value.
+            for (v, g) in raw[start..end].iter().zip(&groups[start..end]) {
+                let bits = v.to_bits();
+                let exp = ((bits >> 52) & 0x7ff) as usize;
+                if exp == 0x7ff {
+                    let w = flip.wrapping_mul(2).wrapping_add(1);
+                    states[*g as usize].add(*v, w)?;
+                    // `add` counted the row; the rows pass below counts it again.
+                    rows[*g as usize] = rows[*g as usize].wrapping_sub(w);
+                    continue;
+                }
+                let frac = bits & ((1 << 52) - 1);
+                let implicit = u64::from(exp != 0) << 52;
+                // < 2^53: fits i64.
+                let m = i64::try_from(frac | implicit).unwrap_or(0);
+                // sign = -1 when the value's sign bit differs from the weight's: (m ^ s) - s negates.
+                let s = flip ^ (0_i64.wrapping_sub(i64::try_from(bits >> 63).unwrap_or(0)));
+                let m = (m ^ s).wrapping_sub(s);
+                let at = (*g as usize).wrapping_mul(GROUP_STRIDE).wrapping_add(exp);
+                cells[at] = cells[at].wrapping_add(m);
+                low = low.min(exp);
+                high = high.max(exp);
+            }
+            let w = flip.wrapping_mul(2).wrapping_add(1);
+            for g in &groups[start..end] {
+                rows[*g as usize] = rows[*g as usize].wrapping_add(w);
+            }
+        } else {
+            for i in start..end {
+                let w = weight_at(i);
+                if w == 0 || !valid(i) {
+                    continue;
+                }
+                let g = groups[i] as usize;
+                let bits = raw[i].to_bits();
+                let exp = ((bits >> 52) & 0x7ff) as usize;
+                if exp == 0x7ff || (w != 1 && w != -1) {
+                    states[g].add(raw[i], w)?;
+                    continue;
+                }
+                let frac = bits & ((1 << 52) - 1);
+                let mantissa = if exp == 0 { frac } else { frac | (1 << 52) };
+                // mantissa < 2^53 fits i64; 512 of them fit a cell.
+                let m = i64::try_from(mantissa).unwrap_or(0);
+                let m = if (bits >> 63 == 1) != (w < 0) {
+                    m.wrapping_neg()
+                } else {
+                    m
+                };
+                // g < 8 and exp < 2048: the index is in range.
+                let at = g.wrapping_mul(GROUP_STRIDE).wrapping_add(exp);
+                cells[at] = cells[at].wrapping_add(m);
+                low = low.min(exp);
+                high = high.max(exp);
+                // At most 2^63 rows of weight ±1 per call: no overflow in practice; checked on flush.
+                rows[g] = rows[g].wrapping_add(w);
+            }
+        }
+        if low <= high {
+            for (g, state) in states.iter_mut().enumerate() {
+                let base = g.wrapping_mul(GROUP_STRIDE);
+                for exp in low..=high {
+                    let c = std::mem::take(&mut cells[base.wrapping_add(exp)]);
+                    if c != 0 {
+                        let shift = u32::try_from(exp.max(1).wrapping_sub(1)).unwrap_or(0);
+                        state.place_counted(u128::from(c.unsigned_abs()), shift, c < 0);
+                    }
+                }
+            }
+        }
+        for (state, r) in states.iter_mut().zip(&mut rows) {
+            state.rows = checked(state.rows, i128::from(std::mem::take(r)))?;
+        }
+        start = end;
+    }
+    Ok(())
 }
 
 /// The low 64 bits of `v`.

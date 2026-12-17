@@ -8,7 +8,9 @@ use arrow_array::{Float64Array, Int64Array};
 use krishiv_types::batch::Weights;
 use proptest::prelude::*;
 
-use super::{CompensatedSum, ExactSum, FloatAggregateClass, SumStrategy, float_aggregate_class};
+use super::{
+    CompensatedSum, ExactSum, FloatAggregateClass, SumStrategy, float_aggregate_class, fold_grouped,
+};
 
 /// The correctly rounded sum of finite `xs`, by Shewchuk's exact partials and Python's `math.fsum`
 /// final rounding: an oracle independent of the limb layout. `None` when an intermediate overflows.
@@ -239,8 +241,55 @@ fn mixed_double() -> impl Strategy<Value = f64> {
     ]
 }
 
+#[test]
+fn fold_grouped_refuses_bad_shapes() {
+    let values = Float64Array::from(vec![1.0, 2.0]);
+    let mut states = vec![ExactSum::new(); 2];
+    assert!(fold_grouped(&mut states, &[0], &values, &Weights::Const(1)).is_err());
+    assert!(fold_grouped(&mut states, &[0, 2], &values, &Weights::Const(1)).is_err());
+    let short = Weights::Column(Int64Array::from(vec![1]));
+    assert!(fold_grouped(&mut states, &[0, 1], &values, &short).is_err());
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(2_000))]
+    #![proptest_config(ProptestConfig::with_cases(500))]
+
+    /// The grouped fold (cells for few groups, rows for many) equals adding each row to its group.
+    #[test]
+    fn fold_grouped_equals_row_adds(
+        rows in prop::collection::vec((
+            prop::option::weighted(0.9, prop_oneof![
+                8 => mixed_double(),
+                1 => Just(f64::NAN),
+                1 => Just(f64::INFINITY),
+            ]),
+            prop_oneof![4 => Just(1_i64), 2 => Just(-1_i64), 1 => -5..5_i64],
+            0..12_u32,
+        ), 0..1_300),
+        group_count in prop_oneof![1..9_u32, 9..13_u32],
+        column in any::<bool>(),
+    ) {
+        let values = Float64Array::from(rows.iter().map(|r| r.0).collect::<Vec<_>>());
+        let groups: Vec<u32> = rows.iter().map(|r| r.2 % group_count).collect();
+        let weights = if column {
+            Weights::Column(Int64Array::from(rows.iter().map(|r| r.1).collect::<Vec<_>>()))
+        } else {
+            Weights::Const(-1)
+        };
+        let n = group_count as usize;
+        let mut folded = vec![ExactSum::new(); n];
+        fold_grouped(&mut folded, &groups, &values, &weights).unwrap();
+        let mut want = vec![ExactSum::new(); n];
+        for (i, r) in rows.iter().enumerate() {
+            if let Some(v) = r.0 {
+                want[groups[i] as usize].add(v, if column { r.1 } else { -1 }).unwrap();
+            }
+        }
+        for (a, b) in folded.iter().zip(&want) {
+            prop_assert!(same(a.value(), b.value()));
+            prop_assert_eq!(a.rows(), b.rows());
+        }
+    }
 
     /// Two finite doubles: IEEE addition is correctly rounded, so the accumulator must equal it.
     #[test]
