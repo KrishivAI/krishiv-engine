@@ -2,7 +2,8 @@
 
 Observed from real Spark 4.2.0 runs in local mode. Each topic directory holds `spark-4.2.0.json`, written by
 `tests/scripts/gen_streaming_<topic>_goldens.py` over the shared `tests/scripts/streaming_golden_lib.py`; the usage line
-is in each generator's docstring. Never edit the JSON by hand. `watermark/` has its own generator and README.
+is in each generator's docstring. Never edit the JSON by hand. Each topic's `README.md` states the rules its run shows,
+with Spark source lines at v4.2.0. `watermark/` has its own generator.
 
 | topic | what it pins |
 |---|---|
