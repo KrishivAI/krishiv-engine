@@ -243,7 +243,7 @@ fn columns(f: &mut Formatter<'_>, output: &[crate::BoundColumn]) -> fmt::Result 
 }
 
 /// One node's line, without its children.
-struct NodeLine<'a>(&'a LogicalPlan);
+pub(crate) struct NodeLine<'a>(pub(crate) &'a LogicalPlan);
 
 impl Display for NodeLine<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
