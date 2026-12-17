@@ -432,8 +432,10 @@ pub(super) fn is_staging(name: &str) -> bool {
         .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// The object path of entry `name` under `rel` (below the anchor).
-fn child_path(base: &[String], rel: &[String], name: &str) -> StoreResult<Path> {
+/// The object path of entry `name` under `rel` (below the anchor), `None` for a name no object
+/// path holds (a control character such as a newline): no read can name that file, so a listing
+/// leaves it out instead of failing for every sibling.
+fn child_path(base: &[String], rel: &[String], name: &str) -> Option<Path> {
     let joined = base
         .iter()
         .chain(rel)
@@ -441,7 +443,7 @@ fn child_path(base: &[String], rel: &[String], name: &str) -> StoreResult<Path> 
         .chain(std::iter::once(name))
         .collect::<Vec<_>>()
         .join("/");
-    Path::parse(&joined).map_err(|e| object_store::Error::InvalidPath { source: e })
+    Path::parse(&joined).ok()
 }
 
 /// How many times a listing re-reads a directory in which an entry vanished
@@ -555,7 +557,9 @@ impl BeneathStore {
         };
         let rel = self.rel(prefix)?;
         for (name, st) in entries(&dir)? {
-            let at = child_path(&self.inner.base, &rel, &name)?;
+            let Some(at) = child_path(&self.inner.base, &rel, &name) else {
+                continue;
+            };
             if FileType::from_raw_mode(st.st_mode) == FileType::Directory {
                 result.common_prefixes.push(at);
             } else if !is_staging(&name) {
