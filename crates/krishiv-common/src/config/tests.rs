@@ -1793,3 +1793,19 @@ fn a_registered_value_keeps_the_text_it_was_set_to() {
 }
 
 mod profile_aliases;
+
+#[test]
+fn stream_late_rows_parses_and_defaults_to_auto() {
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        c.get(&STREAM_LATE_ROWS)
+            .and_then(ConfigValue::as_str)
+            .map(str::to_owned)
+    };
+    assert_eq!(get(&c).as_deref(), Some("auto"));
+    c.set("krishiv.stream.lateRows", "SIDE_OUTPUT").unwrap();
+    assert_eq!(get(&c).as_deref(), Some("side_output"));
+    c.set("krishiv.stream.lateRows", "drop").unwrap();
+    assert_eq!(get(&c).as_deref(), Some("drop"));
+    assert!(c.set("krishiv.stream.lateRows", "keep").is_err());
+}

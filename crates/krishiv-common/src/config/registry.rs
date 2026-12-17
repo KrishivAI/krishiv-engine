@@ -37,6 +37,7 @@ mod runtime_filter;
 mod runtime_filter_bloom;
 mod server;
 mod sql_session;
+mod stream;
 mod ui_embed;
 pub use access::{
     ACCESS_EXTERNAL_ENDPOINT, ACCESS_EXTERNAL_SECURABLES, ACCESS_EXTERNAL_TIMEOUT,
@@ -85,6 +86,7 @@ pub use runtime_filter_bloom::{
     RUNTIME_FILTER_BLOOM_AT_SCALE, RUNTIME_FILTER_BLOOM_MEMORY_TIER, RUNTIME_FILTER_EQUATED_SITES,
     RUNTIME_FILTER_RESIDUAL_BOUNDS, RUNTIME_FILTER_SMALL_TABLE_WAIT,
 };
+pub use stream::STREAM_LATE_ROWS;
 // Every public item of `server` is a config entry (Connect, Flight SQL, server).
 pub use server::*;
 pub use sql_session::{
@@ -283,6 +285,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &IO_MAX_REQUEST_BYTES,
     &IO_PREFETCH_BYTES,
     &IO_LATE_MATERIALIZATION,
+    &STREAM_LATE_ROWS,
     &IO_PARQUET_PAGE_INDEX_ENABLED,
     &IO_PARQUET_BLOOM_FILTER_ENABLED,
     &IO_PARQUET_DICTIONARY_FILTER_ENABLED,

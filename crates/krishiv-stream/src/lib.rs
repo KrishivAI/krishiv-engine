@@ -13,6 +13,7 @@ pub mod ack;
 pub mod checkpoint_file;
 pub mod context;
 pub mod late;
+pub mod late_rows;
 pub mod manifest;
 pub mod operator;
 pub mod output_mode;
@@ -23,7 +24,11 @@ pub mod watermark;
 
 pub use ack::{BarrierAck, EventTimeStats};
 pub use context::StreamTaskContext;
-pub use late::{EventTimeColumn, LateFiltered, late_filter};
+pub use late::{EventTimeColumn, LateFiltered, LateSplit, late_filter, late_split};
+pub use late_rows::{
+    LateRowsAlert, LateRowsPolicy, LateRowsTally, QuerySurface, side_output_rows,
+    side_output_schema, side_output_table,
+};
 pub use manifest::{MANIFEST_FORMAT_VERSION, Manifest, SinkGroup, SinkManifest};
 pub use operator::{EmitStep, EmitTrigger, StreamStateOp};
 pub use output_mode::{JoinKind, OutputMode, ShapeNode, check_streaming};

@@ -51,23 +51,53 @@ pub fn late_filter(
     view: WatermarkView,
     column: EventTimeColumn,
 ) -> Result<LateFiltered, KrishivError> {
+    let split = late_split(batch, view, column)?;
+    Ok(LateFiltered {
+        kept: split.kept,
+        dropped: split.late.as_ref().map_or(0, row_count),
+    })
+}
+
+/// What [`late_split`] kept and the late rows themselves.
+#[derive(Debug, Clone)]
+pub struct LateSplit {
+    /// The rows that are not late (the input itself when nothing is late).
+    pub kept: Batch,
+    /// The late rows, with their weights; `None` when nothing is late.
+    pub late: Option<Batch>,
+}
+
+/// As [`late_filter`], and also returns the late rows, for the side output
+/// (`krishiv.stream.lateRows=side_output`, [`crate::late_rows`]).
+///
+/// # Errors
+/// As [`late_filter`].
+pub fn late_split(
+    batch: &Batch,
+    view: WatermarkView,
+    column: EventTimeColumn,
+) -> Result<LateSplit, KrishivError> {
     let times = event_times(batch, column)?;
     let late_us = view.for_late_events_us;
     let keep = BooleanBuffer::collect_bool(times.len(), |i| {
         times.is_null(i) || times.value(i) > late_us
     });
-    let dropped = times.len() - keep.count_set_bits();
-    if dropped == 0 {
-        return Ok(LateFiltered {
+    if keep.count_set_bits() == times.len() {
+        return Ok(LateSplit {
             kept: batch.clone(),
-            dropped: 0,
+            late: None,
         });
     }
+    let late = batch.filter(&BooleanArray::new(!&keep, None))?;
     let kept = batch.filter(&BooleanArray::new(keep, None))?;
-    Ok(LateFiltered {
+    Ok(LateSplit {
         kept,
-        dropped: u64::try_from(dropped).unwrap_or(u64::MAX),
+        late: Some(late),
     })
+}
+
+fn row_count(batch: &Batch) -> u64 {
+    u64::try_from(batch.num_rows()).unwrap_or(u64::MAX)
 }
 
 fn event_times(
