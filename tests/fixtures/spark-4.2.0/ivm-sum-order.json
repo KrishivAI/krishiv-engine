@@ -1,0 +1,901 @@
+{
+ "sections": {
+  "avg_double": {
+   "ansi=false": {
+    "long_[1,1,2^53]": {
+     "avg(x)": {
+      "type": "double",
+      "value": "3.0023997515803315E15"
+     },
+     "sum(x)": {
+      "type": "bigint",
+      "value": "9007199254740994"
+     },
+     "try_avg(x)": {
+      "type": "double",
+      "value": "3.0023997515803315E15"
+     },
+     "try_sum(x)": {
+      "type": "bigint",
+      "value": "9007199254740994"
+     }
+    },
+    "long_[2^53,1,1]": {
+     "avg(x)": {
+      "type": "double",
+      "value": "3.0023997515803305E15"
+     },
+     "sum(x)": {
+      "type": "bigint",
+      "value": "9007199254740994"
+     },
+     "try_avg(x)": {
+      "type": "double",
+      "value": "3.0023997515803305E15"
+     },
+     "try_sum(x)": {
+      "type": "bigint",
+      "value": "9007199254740994"
+     }
+    }
+   },
+   "ansi=true": {
+    "long_[1,1,2^53]": {
+     "avg(x)": {
+      "type": "double",
+      "value": "3.0023997515803315E15"
+     },
+     "sum(x)": {
+      "type": "bigint",
+      "value": "9007199254740994"
+     },
+     "try_avg(x)": {
+      "type": "double",
+      "value": "3.0023997515803315E15"
+     },
+     "try_sum(x)": {
+      "type": "bigint",
+      "value": "9007199254740994"
+     }
+    },
+    "long_[2^53,1,1]": {
+     "avg(x)": {
+      "type": "double",
+      "value": "3.0023997515803305E15"
+     },
+     "sum(x)": {
+      "type": "bigint",
+      "value": "9007199254740994"
+     },
+     "try_avg(x)": {
+      "type": "double",
+      "value": "3.0023997515803305E15"
+     },
+     "try_sum(x)": {
+      "type": "bigint",
+      "value": "9007199254740994"
+     }
+    }
+   }
+  },
+  "ordered": {
+   "ansi=false": {
+    "dec38_back_then_overflow": {
+     "avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     }
+    },
+    "dec38_ends_overflowed": {
+     "avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": null
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": null
+     }
+    },
+    "dec38_overflow_then_back": {
+     "avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     }
+    },
+    "dec38_two_part_overflow_then_back": {
+     "avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     }
+    },
+    "int_overflow_then_back": {
+     "avg(x)": {
+      "type": "double",
+      "value": "7.158278823333334E8"
+     },
+     "sum(x)": {
+      "type": "bigint",
+      "value": "2147483647"
+     },
+     "try_avg(x)": {
+      "type": "double",
+      "value": "7.158278823333334E8"
+     },
+     "try_sum(x)": {
+      "type": "bigint",
+      "value": "2147483647"
+     }
+    },
+    "long_back_then_overflow": {
+     "avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "sum(x)": {
+      "type": "bigint",
+      "value": "9223372036854775807"
+     },
+     "try_avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "try_sum(x)": {
+      "type": "bigint",
+      "value": "9223372036854775807"
+     }
+    },
+    "long_ends_overflowed": {
+     "avg(x)": {
+      "type": "double",
+      "value": "4.611686018427388E18"
+     },
+     "sum(x)": {
+      "type": "bigint",
+      "value": "-9223372036854775808"
+     },
+     "try_avg(x)": {
+      "type": "double",
+      "value": "4.611686018427388E18"
+     },
+     "try_sum(x)": {
+      "type": "bigint",
+      "value": null
+     }
+    },
+    "long_overflow_then_back": {
+     "avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "sum(x)": {
+      "type": "bigint",
+      "value": "9223372036854775807"
+     },
+     "try_avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "try_sum(x)": {
+      "type": "bigint",
+      "value": null
+     }
+    }
+   },
+   "ansi=true": {
+    "dec38_back_then_overflow": {
+     "avg(x)": {
+      "error": "NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION"
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     }
+    },
+    "dec38_ends_overflowed": {
+     "avg(x)": {
+      "error": "ARITHMETIC_OVERFLOW"
+     },
+     "sum(x)": {
+      "error": "ARITHMETIC_OVERFLOW"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": null
+     }
+    },
+    "dec38_overflow_then_back": {
+     "avg(x)": {
+      "error": "NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION"
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     }
+    },
+    "dec38_two_part_overflow_then_back": {
+     "avg(x)": {
+      "error": "NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION"
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     }
+    },
+    "int_overflow_then_back": {
+     "avg(x)": {
+      "type": "double",
+      "value": "7.158278823333334E8"
+     },
+     "sum(x)": {
+      "type": "bigint",
+      "value": "2147483647"
+     },
+     "try_avg(x)": {
+      "type": "double",
+      "value": "7.158278823333334E8"
+     },
+     "try_sum(x)": {
+      "type": "bigint",
+      "value": "2147483647"
+     }
+    },
+    "long_back_then_overflow": {
+     "avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "sum(x)": {
+      "type": "bigint",
+      "value": "9223372036854775807"
+     },
+     "try_avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "try_sum(x)": {
+      "type": "bigint",
+      "value": "9223372036854775807"
+     }
+    },
+    "long_ends_overflowed": {
+     "avg(x)": {
+      "type": "double",
+      "value": "4.611686018427388E18"
+     },
+     "sum(x)": {
+      "error": "ARITHMETIC_OVERFLOW"
+     },
+     "try_avg(x)": {
+      "type": "double",
+      "value": "4.611686018427388E18"
+     },
+     "try_sum(x)": {
+      "type": "bigint",
+      "value": null
+     }
+    },
+    "long_overflow_then_back": {
+     "avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "sum(x)": {
+      "error": "ARITHMETIC_OVERFLOW"
+     },
+     "try_avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "try_sum(x)": {
+      "type": "bigint",
+      "value": null
+     }
+    }
+   }
+  },
+  "partitioned": {
+   "ansi=false": {
+    "dec38_p[D,1][-1]": {
+     "avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": null
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": null
+     }
+    },
+    "dec38_p[D,D][-D]": {
+     "avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": null
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": null
+     }
+    },
+    "dec38_p[D][1,-1]": {
+     "avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     }
+    },
+    "dec38_p[D][1]": {
+     "avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": null
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": null
+     }
+    },
+    "dec38_p[D][1][-1]": {
+     "avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     }
+    },
+    "dec38_p[D][D][-D]": {
+     "avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     }
+    },
+    "dec38z_1p[D,-D,D,0..]": {
+     "avg(x)": {
+      "type": "decimal(38,4)",
+      "value": "4999250112483127530870369444583312.5031"
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": "4999250112483127530870369444583312.5031"
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     }
+    },
+    "dec38z_1p[D,D,-D,0..]": {
+     "avg(x)": {
+      "type": "decimal(38,4)",
+      "value": "4999250112483127530870369444583312.5031"
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": "4999250112483127530870369444583312.5031"
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     }
+    },
+    "dec38z_1p[D,D,0..]": {
+     "avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": null
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": null
+     }
+    },
+    "dec38z_p[D,D][-D,0..]": {
+     "avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": null
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": null
+     }
+    },
+    "dec38z_p[D][D][-D,0..]": {
+     "avg(x)": {
+      "type": "decimal(38,4)",
+      "value": "4999250112483127530870369444583312.5031"
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": "4999250112483127530870369444583312.5031"
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     }
+    },
+    "long_p[M,-1][1]": {
+     "avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "sum(x)": {
+      "type": "bigint",
+      "value": "9223372036854775807"
+     },
+     "try_avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "try_sum(x)": {
+      "type": "bigint",
+      "value": "9223372036854775807"
+     }
+    },
+    "long_p[M,1][-1]": {
+     "avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "sum(x)": {
+      "type": "bigint",
+      "value": "9223372036854775807"
+     },
+     "try_avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "try_sum(x)": {
+      "type": "bigint",
+      "value": null
+     }
+    },
+    "long_p[M][1,-1]": {
+     "avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "sum(x)": {
+      "type": "bigint",
+      "value": "9223372036854775807"
+     },
+     "try_avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "try_sum(x)": {
+      "type": "bigint",
+      "value": "9223372036854775807"
+     }
+    },
+    "long_p[M][1][-1]": {
+     "avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "sum(x)": {
+      "type": "bigint",
+      "value": "9223372036854775807"
+     },
+     "try_avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "try_sum(x)": {
+      "type": "bigint",
+      "value": null
+     }
+    }
+   },
+   "ansi=true": {
+    "dec38_p[D,1][-1]": {
+     "avg(x)": {
+      "error": "ARITHMETIC_OVERFLOW"
+     },
+     "sum(x)": {
+      "error": "ARITHMETIC_OVERFLOW"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": null
+     }
+    },
+    "dec38_p[D,D][-D]": {
+     "avg(x)": {
+      "error": "ARITHMETIC_OVERFLOW"
+     },
+     "sum(x)": {
+      "error": "ARITHMETIC_OVERFLOW"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": null
+     }
+    },
+    "dec38_p[D][1,-1]": {
+     "avg(x)": {
+      "error": "NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION"
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     }
+    },
+    "dec38_p[D][1]": {
+     "avg(x)": {
+      "error": "NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION"
+     },
+     "sum(x)": {
+      "error": "NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": null
+     }
+    },
+    "dec38_p[D][1][-1]": {
+     "avg(x)": {
+      "error": "NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION"
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     }
+    },
+    "dec38_p[D][D][-D]": {
+     "avg(x)": {
+      "error": "NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION"
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     }
+    },
+    "dec38z_1p[D,-D,D,0..]": {
+     "avg(x)": {
+      "type": "decimal(38,4)",
+      "value": "4999250112483127530870369444583312.5031"
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": "4999250112483127530870369444583312.5031"
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     }
+    },
+    "dec38z_1p[D,D,-D,0..]": {
+     "avg(x)": {
+      "type": "decimal(38,4)",
+      "value": "4999250112483127530870369444583312.5031"
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": "4999250112483127530870369444583312.5031"
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     }
+    },
+    "dec38z_1p[D,D,0..]": {
+     "avg(x)": {
+      "error": "ARITHMETIC_OVERFLOW"
+     },
+     "sum(x)": {
+      "error": "ARITHMETIC_OVERFLOW"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": null
+     }
+    },
+    "dec38z_p[D,D][-D,0..]": {
+     "avg(x)": {
+      "error": "ARITHMETIC_OVERFLOW"
+     },
+     "sum(x)": {
+      "error": "ARITHMETIC_OVERFLOW"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": null
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": null
+     }
+    },
+    "dec38z_p[D][D][-D,0..]": {
+     "avg(x)": {
+      "type": "decimal(38,4)",
+      "value": "4999250112483127530870369444583312.5031"
+     },
+     "sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     },
+     "try_avg(x)": {
+      "type": "decimal(38,4)",
+      "value": "4999250112483127530870369444583312.5031"
+     },
+     "try_sum(x)": {
+      "type": "decimal(38,0)",
+      "value": "99999999999999999999999999999999999999"
+     }
+    },
+    "long_p[M,-1][1]": {
+     "avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "sum(x)": {
+      "type": "bigint",
+      "value": "9223372036854775807"
+     },
+     "try_avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "try_sum(x)": {
+      "type": "bigint",
+      "value": "9223372036854775807"
+     }
+    },
+    "long_p[M,1][-1]": {
+     "avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "sum(x)": {
+      "error": "ARITHMETIC_OVERFLOW"
+     },
+     "try_avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "try_sum(x)": {
+      "type": "bigint",
+      "value": null
+     }
+    },
+    "long_p[M][1,-1]": {
+     "avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "sum(x)": {
+      "type": "bigint",
+      "value": "9223372036854775807"
+     },
+     "try_avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "try_sum(x)": {
+      "type": "bigint",
+      "value": "9223372036854775807"
+     }
+    },
+    "long_p[M][1][-1]": {
+     "avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "sum(x)": {
+      "error": "ARITHMETIC_OVERFLOW"
+     },
+     "try_avg(x)": {
+      "type": "double",
+      "value": "3.0744573456182584E18"
+     },
+     "try_sum(x)": {
+      "type": "bigint",
+      "value": null
+     }
+    }
+   }
+  }
+ },
+ "spark": "4.2.0"
+}

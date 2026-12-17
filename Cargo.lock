@@ -3503,6 +3503,8 @@ dependencies = [
 name = "krishiv-mcp"
 version = "0.3.0"
 dependencies = [
+ "arrow-array 60.2.0",
+ "arrow-schema 60.2.0",
  "futures",
  "krishiv-common",
  "krishiv-functions",
