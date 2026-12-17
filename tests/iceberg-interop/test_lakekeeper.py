@@ -7,8 +7,8 @@ the test process as well as by Lakekeeper. Krishiv reads with `storage = vended`
 session's own `fs.s3a.endpoint`: a table's `s3.endpoint` is never used by design (`declared/table.rs`).
 
 Environment:
-  LAKEKEEPER_IMAGE  (default: quay.io/lakekeeper/catalog:v0.15.3 style tag below)
-  MINIO_IMAGE       (default: cgr.dev/chainguard/minio:latest)
+  LAKEKEEPER_IMAGE  (default: Lakekeeper 0.15.3 pinned by digest below)
+  MINIO_IMAGE       (default: pinned by digest below)
 """
 
 from __future__ import annotations
@@ -25,9 +25,18 @@ import pytest
 
 pytestmark = pytest.mark.docker
 
-LAKEKEEPER_IMAGE = os.environ.get("LAKEKEEPER_IMAGE", "quay.io/lakekeeper/catalog:latest")
-MINIO_IMAGE = os.environ.get("MINIO_IMAGE", "cgr.dev/chainguard/minio:latest")
-POSTGRES_IMAGE = os.environ.get("LAKEKEEPER_POSTGRES_IMAGE", "postgres:17-alpine")
+LAKEKEEPER_IMAGE = os.environ.get(
+    "LAKEKEEPER_IMAGE",
+    "quay.io/lakekeeper/catalog@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628",
+)
+MINIO_IMAGE = os.environ.get(
+    "MINIO_IMAGE",
+    "cgr.dev/chainguard/minio@sha256:fb893e36fc369d41e92f678b17ec27378fa5bf0576aeef7ac15460c13629ab5a",
+)
+POSTGRES_IMAGE = os.environ.get(
+    "LAKEKEEPER_POSTGRES_IMAGE",
+    "postgres@sha256:3540c0362c809df084ffac0ae69fe794515f9de92692f02178bcdce0ef0302ac",
+)
 KEY = "minioadmin"  # a throwaway container's root credential
 
 
