@@ -4,7 +4,7 @@ Observed on a real Spark run in local mode; `spark-4.2.0.json` is written whole 
 `tests/scripts/gen_streaming_rate_goldens.py` (usage in its docstring), never edited by hand. Source lines are at tag v4.2.0,
 commit 32f7299, with `streaming/` = `sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/`.
 
-Krishiv runs none of these yet: the sources and sinks land in the same bundle, on the S1 traits.
+Krishiv runs the `rate-micro-batch` cases (`crates/krishiv-stream/tests/rate_micro_batch.rs`); the other sources and sinks land in the same bundle, on the S1 traits.
 
 ## Rules the run shows
 
