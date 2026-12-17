@@ -210,7 +210,7 @@ impl DataFrame {
     /// Runs this frame and holds its rows: the frame a checkpoint returns.
     async fn take_snapshot(&self, dir: Option<CheckedDir>) -> Result<DataFrame, KrishivError> {
         let schema = self.schema().await?;
-        let batches: Vec<RecordBatch> = self.collect().await?;
+        let batches: Vec<RecordBatch> = self.clone().internal().collect().await?;
         // The analysed schema can name a type (`Utf8View`) the result batches carry as another
         // (`Utf8`, a table registered by a client); the snapshot's table takes the batches' types.
         let schema = match batches.first() {

@@ -36,6 +36,7 @@
 //!   `WriteSerializable` (stricter, never looser).
 
 pub mod conflict;
+pub(crate) mod metadata;
 pub(crate) mod replace;
 mod run;
 pub mod winner;

@@ -527,6 +527,7 @@ pub(crate) fn feature_states() -> Vec<(&'static str, bool)> {
             cfg!(feature = "python-function-catalog"),
         ),
         ("telemetry-otlp", cfg!(feature = "telemetry-otlp")),
+        ("platform", cfg!(feature = "platform")),
         ("full", cfg!(feature = "full")),
     ]
 }

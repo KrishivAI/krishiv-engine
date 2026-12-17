@@ -31,9 +31,9 @@ use crate::features::{WriteProtocol, check_write};
 /// a backoff), where Delta checks every winner in one round: a writer far behind with a small
 /// `maxCommitAttempts` can run out of attempts sooner. No winner goes unchecked.
 #[cfg(not(test))]
-const WINNERS_PER_READ: usize = 1000;
+pub(super) const WINNERS_PER_READ: usize = 1000;
 #[cfg(test)]
-const WINNERS_PER_READ: usize = 4;
+pub(super) const WINNERS_PER_READ: usize = 4;
 
 /// What one attempt came to.
 enum Outcome {
@@ -395,7 +395,7 @@ async fn snapshot_at(
 /// Waits before the next attempt after the `n`th conflict: `backoff_min` doubled per conflict up
 /// to `backoff_max`, less a jitter of up to half derived from the write id; ends early with
 /// `OPERATION_CANCELED` when the query is cancelled.
-async fn backoff(
+pub(super) async fn backoff(
     engine: &DeltaEngine,
     limits: &RetryLimits,
     write_id: &str,
@@ -595,7 +595,7 @@ pub(crate) fn write_id_row(
 }
 
 /// The partition columns of `snapshot`, in schema order.
-fn partition_columns(
+pub(super) fn partition_columns(
     snapshot: &Snapshot,
     table: &str,
 ) -> Result<Vec<PartitionColumn>, KrishivError> {

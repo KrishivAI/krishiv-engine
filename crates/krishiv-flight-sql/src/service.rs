@@ -62,6 +62,15 @@ impl FlightSqlServer {
         self.admit(request)
     }
 
+    /// The `GetSqlInfo` table of `caller`: `READ_ONLY` is true for a read-only session (ON-E1).
+    fn sql_info_of(&self, caller: &Authenticated) -> &arrow_flight::sql::metadata::SqlInfoData {
+        if caller.read_only {
+            &self.inner.sql_info_read_only
+        } else {
+            &self.inner.sql_info
+        }
+    }
+
     /// Counts `result` under `command` (`krishiv_flight_sql_requests_total`).
     pub(crate) fn counted<T>(
         &self,
@@ -324,8 +333,11 @@ impl FlightSqlService for FlightSqlServer {
         query: CommandGetSqlInfo,
         request: Request<FlightDescriptor>,
     ) -> Result<Response<FlightInfo>, Status> {
-        let result = self.admit_new(&request).and_then(|_| {
-            let schema = query.clone().into_builder(&self.inner.sql_info).schema();
+        let result = self.admit_new(&request).and_then(|caller| {
+            let schema = query
+                .clone()
+                .into_builder(self.sql_info_of(&caller))
+                .schema();
             fixed_info(&schema, &query.as_any(), request.get_ref().clone()).map(Response::new)
         });
         self.counted(Command::SqlInfo, result)
@@ -336,9 +348,9 @@ impl FlightSqlService for FlightSqlServer {
         query: CommandGetSqlInfo,
         request: Request<Ticket>,
     ) -> Result<Response<DoGetStream>, Status> {
-        let result = self.admit_new(&request).and_then(|_| {
+        let result = self.admit_new(&request).and_then(|caller| {
             query
-                .into_builder(&self.inner.sql_info)
+                .into_builder(self.sql_info_of(&caller))
                 .build()
                 .map(|batch| Response::new(batch_stream(batch)))
                 .map_err(|e| internal(format!("the GetSqlInfo table: {e}")))

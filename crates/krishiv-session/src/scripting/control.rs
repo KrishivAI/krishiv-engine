@@ -92,7 +92,8 @@ impl Session {
             started: std::time::Instant::now(),
         };
         // A failed attach drops `run`, which closes the row.
-        self.attach(&ctx, &row, &env.config)?;
+        // A script's own limit is the session's; each statement in it takes its group's own.
+        self.attach(&ctx, &row, &env.config, None)?;
         self.state.queries.mark_started(&row, None, 0);
         Ok(run)
     }

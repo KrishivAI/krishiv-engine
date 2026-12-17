@@ -64,6 +64,7 @@ pub mod stats;
 #[cfg(test)]
 pub(crate) mod test_hooks;
 
+pub(crate) use self::files::{file_uuid, now_ms};
 pub use self::sink::{DeltaWriteSink, NewDeltaTable, checkpoint_failures, checkpoints_skipped};
 
 /// The internal write option a session sets when the statement reads the table it writes
