@@ -16,7 +16,7 @@ becomes `FormatError::CorruptFooter`) · `tests.rs` files written by Vortex at t
 ## Rules
 - Vortex crates at one exact pin (`=0.97.0`), all the same version, `default-features = false`, from
   `[workspace.dependencies]`. Never the `vortex` facade or `vortex-datafusion`. A pin move is its own PR (note §2).
-- No `vortex_*` type in a public signature (D13): Vortex breaks its API at nearly every release.
+- No `vortex_*` type in a public signature (D13): Vortex breaks its API at nearly every release. Checked: `public-api.txt` is the snapshot, and the nightly `public-api` job fails on a diff or on any `vortex_` item in it; update the snapshot with `cargo +nightly-2026-08-12 public-api -ss -p krishiv-format-vortex`.
 - Every call into Vortex over a file's bytes runs inside `contain`, and the interrupted state is dropped (note §7).
 - Vortex never gets a runtime of its own: never `with_tokio()`, and `vortex-io`'s `tokio` feature stays off (D5).
 - Every byte goes through `IoContext` (D6); no `object_store` feature of any Vortex crate.

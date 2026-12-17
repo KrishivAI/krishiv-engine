@@ -862,7 +862,9 @@ jobs:
   # P2-T090: the public API of the Rust facade, the session crate and the
   # UDF SDK (P2-T060a; default features; the `unstable-ir` feature is
   # outside semver, ADR 0027) must match the checked-in snapshots; a change
-  # updates them in the same PR.
+  # updates them in the same PR. krishiv-format-vortex's snapshot also may
+  # not name a Vortex item (design note D13): Vortex's API breaks at every
+  # bump, so none of it may reach our public signatures.
   public-api:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     needs: guard
@@ -885,11 +887,15 @@ jobs:
           tool: sccache@0.18.0,cargo-public-api@0.52.0
       - name: Diff against the snapshots
         run: |
-          for crate in krishiv krishiv-session krishiv-udf-sdk; do
+          for crate in krishiv krishiv-session krishiv-udf-sdk krishiv-format-vortex; do
             cargo +nightly-2026-08-12 public-api -ss -p "$crate" \
               > "$RUNNER_TEMP/$crate.txt"
             diff -u "crates/$crate/public-api.txt" "$RUNNER_TEMP/$crate.txt"
           done
+          if grep -n 'vortex_' "$RUNNER_TEMP/krishiv-format-vortex.txt"; then
+            echo "::error::a Vortex item in krishiv-format-vortex's public API (D13)"
+            exit 1
+          fi
 
   # Breaking changes against the last release tag (docs/concepts/stability.md). Blocking. Below 1.0 a
   # minor bump may break (0.2.0 -> 0.3.0), so the check runs as a major release then and the list of
