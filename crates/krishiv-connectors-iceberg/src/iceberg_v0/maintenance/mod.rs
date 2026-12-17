@@ -27,6 +27,7 @@ pub(crate) mod paths;
 pub(crate) mod rewrite_manifests;
 pub(crate) mod rewrite_options;
 pub(crate) mod rewrite_plan;
+pub(crate) mod sort_order;
 
 /// `(name, location)` of each other table of a namespace.
 pub type SiblingLocations = Vec<(String, String)>;
