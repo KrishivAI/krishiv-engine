@@ -340,7 +340,8 @@ impl AdmissionController for ResourceGroups {
             let permit = Permit::with_slot(slot)
                 .with_group(&group)
                 .with_priority(traits.priority)
-                .with_class(traits.class);
+                .with_class(traits.class)
+                .with_limits(traits.limits);
             let budget = traits.budget;
             Ok(match budget {
                 Some(bytes) => permit.with_memory_budget(bytes),

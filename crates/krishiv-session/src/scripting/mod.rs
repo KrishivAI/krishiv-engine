@@ -592,7 +592,7 @@ impl Run<'_> {
             if !schema.fields().is_empty() {
                 // The rows are held in the script's pool until the next query statement replaces
                 // them or the script returns them.
-                let batches = frame.collect().await?;
+                let batches = frame.internal().collect().await?;
                 let bytes = self.control.hold(&batches)?;
                 if let Some((_, _, old)) = self.last.replace((schema, batches, bytes)) {
                     self.control.release(old);

@@ -222,6 +222,17 @@ SQLSTATE `22003`.
 CDC range from start <start> to end <end> was invalid. End cannot be before start.
 ~~~
 
+## DELTA_INVALID_CHARACTERS_IN_COLUMN_NAMES
+
+SQLSTATE `42K05`.
+
+~~~text
+Found invalid character(s) among ' ,;{}()\n\t=' in the column names of your schema.
+Invalid column names: <invalidColumnNames>.
+Please use other characters and try again.
+Alternatively, enable Column Mapping to keep using these characters.
+~~~
+
 ## DELTA_INVALID_IDEMPOTENT_WRITES_OPTIONS
 
 SQLSTATE `42616`.
@@ -385,6 +396,14 @@ SQLSTATE `42601`.
 
 ~~~text
 No startingVersion or startingTimestamp provided for CDC read.
+~~~
+
+## DELTA_OPERATION_NOT_ALLOWED
+
+SQLSTATE `0AKDC`.
+
+~~~text
+Operation not allowed: `<operation>` is not supported for Delta tables
 ~~~
 
 ## DELTA_PATH_EXISTS

@@ -458,6 +458,20 @@ fn delta_cdf_both_range_keys_on_a_table_read() {
             );
         }
     }
+    // A DataFrame read of the path carries a plan id but no SQL span: the version wins.
+    let both = s
+        .read()
+        .format("delta")
+        .option("readChangeFeed", "true")
+        .option("startingVersion", "0")
+        .option("startingTimestamp", "2020-01-01")
+        .load([path.as_str()]);
+    let rows: usize = block_on(both.collect())
+        .unwrap()
+        .iter()
+        .map(RecordBatch::num_rows)
+        .sum();
+    assert!(rows > 0, "{rows}");
 }
 
 /// A `table_changes` bound of a type delta-spark does not take (`BOOLEAN`) is
@@ -592,11 +606,18 @@ fn delta_cdf_two_namespaces() {
     let s = session_with_table(&a);
     run(&s, "CREATE DATABASE db2");
     register(&s, "db2.t", &b);
+    // The fixture's last commit deletes every row, so only `db2.t` has one after this insert.
+    run(&s, "INSERT INTO db2.t VALUES (1, 'z', 0)");
     let n = count(
         &s,
         "SELECT count(*) FROM table_changes('default.t', 0) a JOIN db2.t b USING (id)",
     );
-    assert!(n > 0);
+    let changes_of_1 = count(
+        &s,
+        "SELECT count(*) FROM table_changes('default.t', 0) WHERE id = 1",
+    );
+    assert!(changes_of_1 > 0);
+    assert_eq!(n, changes_of_1);
 }
 
 /// `TIMESTAMP` bounds: the no-zone type under `spark.sql.timestampType`, the special words, and

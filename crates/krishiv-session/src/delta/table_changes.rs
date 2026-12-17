@@ -25,7 +25,7 @@ use krishiv_connectors_delta::cdf::bounds::{
     STARTING_TIMESTAMP_MILLIS, STARTING_VERSION,
 };
 use krishiv_plan::{
-    Expr, ExprNode, Literal, LogicalPlan, Origin, PlanNode, ReadSource, TABLE_FUNCTION_NAME_SEP,
+    Expr, ExprNode, Literal, LogicalPlan, PlanNode, ReadSource, TABLE_FUNCTION_NAME_SEP,
     TypedLiteralKind,
 };
 
@@ -322,10 +322,10 @@ pub(crate) fn rewrite_calls(
     rewrite_in(Arc::clone(plan), parser)
 }
 
-/// Whether `node` is a SQL ``delta.`path` `` read of a change feed (written in SQL, so it has an
-/// origin; a `DataFrame` read has none and takes the version over the timestamp).
+/// Whether `node` is a SQL ``delta.`path` `` read of a change feed (written in SQL, so it has a
+/// SQL span; a `DataFrame` read has only a plan id and takes the version over the timestamp).
 fn is_sql_feed_path(node: &LogicalPlan) -> bool {
-    node.origin != Origin::UNKNOWN
+    node.origin.sql.is_some()
         && matches!(&node.node, PlanNode::Read(ReadSource::Files { format, options, .. })
             if format.eq_ignore_ascii_case(super::DELTA)
                 && reads_change_feed(options).unwrap_or(false))

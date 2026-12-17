@@ -655,7 +655,7 @@ impl EngineRuntime {
         &self,
         index: u64,
         query: &Arc<QueryContext>,
-        limit: Option<std::time::Duration>,
+        limit: Option<crate::cancel::TimeLimit>,
     ) -> Attached {
         let attached = {
             let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);

@@ -165,6 +165,15 @@
     ],
     "sqlState" : "22003"
   },
+  "DELTA_INVALID_CHARACTERS_IN_COLUMN_NAMES" : {
+    "message" : [
+      "Found invalid character(s) among ' ,;{}()\\n\\t=' in the column names of your schema.",
+      "Invalid column names: <invalidColumnNames>.",
+      "Please use other characters and try again.",
+      "Alternatively, enable Column Mapping to keep using these characters."
+    ],
+    "sqlState" : "42K05"
+  },
   "DELTA_INVALID_IDEMPOTENT_WRITES_OPTIONS" : {
     "message" : [
       "Invalid options for idempotent Dataframe writes: <reason>"
@@ -296,6 +305,12 @@
       "No startingVersion or startingTimestamp provided for CDC read."
     ],
     "sqlState" : "42601"
+  },
+  "DELTA_OPERATION_NOT_ALLOWED" : {
+    "message" : [
+      "Operation not allowed: `<operation>` is not supported for Delta tables"
+    ],
+    "sqlState" : "0AKDC"
   },
   "DELTA_PATH_EXISTS" : {
     "message" : [

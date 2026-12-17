@@ -583,7 +583,7 @@ impl Session {
                     Ok(a) => {
                         match krishiv_plan::analyzer::refuse_unplannable(a.analyzed.plan.root()) {
                             Ok(()) if *lazy => frame.is_cached().await.map(drop),
-                            Ok(()) => frame.count().await.map(drop),
+                            Ok(()) => frame.clone().internal().count().await.map(drop),
                             Err(e) => Err(e),
                         }
                     }
@@ -651,6 +651,9 @@ impl Session {
                 if let DdlName::Parts(name) = name {
                     self.refresh_function(name).await?;
                 }
+            }
+            RefreshKind::MaterializedView { .. } => {
+                return Err(unsupported("REFRESH MATERIALIZED VIEW"));
             }
             RefreshKind::Path { .. } => {
                 self.refresh_files();
@@ -1836,7 +1839,7 @@ impl Session {
         // The query is listed under the command it is evaluated for, when there is one.
         let run = async {
             let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
-            let mut stream = self.run(&physical, &analysis.env).await?;
+            let mut stream = self.run_internal(&physical, &analysis.env).await?;
             let mut out = Vec::new();
             while let Some(batch) = stream.next().await {
                 out.push(batch?);
