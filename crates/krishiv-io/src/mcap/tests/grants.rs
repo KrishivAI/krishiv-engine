@@ -10,7 +10,7 @@ use krishiv_common::error::ErrorClass;
 
 use super::build::{self, Chan, Layout, Msg, robot};
 use super::{Env, rows};
-use crate::request::ScanRequest;
+use crate::request::{ColumnPath, ScanRequest};
 
 /// One message of `len` bytes on `/imu`.
 fn one_message(len: usize) -> Vec<Msg> {
@@ -79,6 +79,45 @@ fn an_attachment_is_reserved_before_it_is_copied_and_starts_a_batch() {
             }
         }
     }
+}
+
+#[test]
+fn the_payloads_left_in_a_chunk_after_a_batch_closes_are_announced() {
+    let env = Env::new();
+    // One chunk of forty 1 MiB messages, with a summary: a batch closes at
+    // 32 MiB of payloads, inside the chunk, and the next copies the rest of
+    // its payloads out of the reader. Room for those copies is announced
+    // with the chunk, before any is made: when the first batch is returned,
+    // a read of the payloads holds that much more than one without them.
+    let msgs: Vec<Msg> = (0..40_u32)
+        .map(|i| Msg {
+            channel: 1,
+            sequence: i,
+            log_time: 1000 + u64::from(i),
+            publish_time: 1000 + u64::from(i),
+            data: vec![7; 1 << 20],
+        })
+        .collect();
+    let w = build::write(
+        Layout::indexed("zstd", 40),
+        build::ROBOT_SCHEMAS,
+        build::ROBOT_CHANNELS,
+        &msgs,
+    );
+    let file = env.put("big-payloads.mcap", w.bytes.clone());
+    let o = env.options(&[]);
+    let all = ScanRequest::all(env.schema(&o));
+    let times = ScanRequest::new(env.schema(&o), vec![ColumnPath::new("log_time")]);
+    let with = env.holds_at_batches(&file, &w.bytes, &all, &o);
+    let without = env.holds_at_batches(&file, &w.bytes, &times, &o);
+    let rows: Vec<usize> = with.iter().map(|(_, r)| *r).collect();
+    assert_eq!(rows.iter().sum::<usize>(), 40, "{with:?}");
+    let left = (40 - rows[0]) << 20;
+    assert!(left > 0, "{with:?}");
+    assert!(
+        with[0].0 >= without[0].0 + left,
+        "{left} bytes of payloads to copy: {with:?} {without:?}"
+    );
 }
 
 #[test]

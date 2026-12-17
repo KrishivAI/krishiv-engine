@@ -246,6 +246,8 @@ pub(super) struct Checked {
     pub(super) messages: usize,
     /// The longest message payload.
     pub(super) payload: usize,
+    /// The message payloads, all of them.
+    pub(super) payloads: usize,
     /// The most scratch a Channel record's keys take to check
     /// ([`check::distinct_scratch`]).
     pub(super) scratch: usize,
@@ -276,6 +278,7 @@ pub(super) fn check_records(
         most: 0,
         messages: 0,
         payload: 0,
+        payloads: 0,
         scratch: 0,
         maps: 0,
     };
@@ -304,7 +307,9 @@ pub(super) fn check_records(
         if head[0] == 0x05 {
             c.messages += 1;
             // Channel, sequence, log and publish time, then the payload.
-            c.payload = c.payload.max(body.len().saturating_sub(22));
+            let payload = body.len().saturating_sub(22);
+            c.payload = c.payload.max(payload);
+            c.payloads = c.payloads.saturating_add(payload);
             if let Some(listed) = listed.as_deref_mut() {
                 let channel = body
                     .get(..2)

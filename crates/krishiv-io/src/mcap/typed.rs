@@ -14,9 +14,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use std::sync::Arc;
+
 use arrow_array::cast::AsArray;
-use arrow_array::{Array, ArrayRef, BinaryArray, StringArray};
-use arrow_schema::DataType as ArrowType;
+use arrow_array::types::Decimal128Type;
+use arrow_array::{
+    Array, ArrayRef, BinaryArray, Decimal64Array, FixedSizeListArray, LargeListArray, ListArray,
+    MapArray, StringArray, StructArray,
+};
+use arrow_schema::{ArrowError, DataType as ArrowType};
 use krishiv_kernels::datetime::{ZoneRef, resolve_zone};
 use krishiv_kernels::json::{JsonOptions, ParseMode, read_json};
 use krishiv_types::{ArrayType, DataType, MapType, StructField, StructType};
@@ -24,7 +30,7 @@ use serde_json::Value;
 
 use super::meta::{Catalog, SchemaInfo};
 use super::options::McapOptions;
-use crate::error::{FormatError, FormatResult, unsupported};
+use crate::error::{FormatError, FormatResult, internal, unsupported};
 use crate::protobuf::{self, DescriptorSet};
 use crate::text::invalid_option;
 
@@ -225,6 +231,28 @@ impl Typed {
         }
     }
 
+    /// An upper bound, roughly, on the memory decoding the message
+    /// `payload` holds while it reads it, beyond its row
+    /// ([`Self::message_bytes`]), and gives back once the message is read.
+    ///
+    /// A JSON object is read by first noting each of its keys, with where
+    /// its value starts and ends, and then reading the fields the struct
+    /// selects: the keys of a message's objects, nested ones too, are held
+    /// at once, each a `:` of the text (more, as those in strings count too),
+    /// the notes' list growing to at most twice their size, with the keys'
+    /// text, at most the payload. A protobuf message holds nothing past
+    /// its row.
+    pub(crate) fn scratch_bytes(&self, payload: &[u8]) -> usize {
+        match self {
+            Self::Protobuf { .. } => 0,
+            Self::Json { .. } => {
+                let keys = payload.iter().filter(|b| **b == b':').count();
+                keys.saturating_mul(KEY_NOTE_BYTES.saturating_mul(2))
+                    .saturating_add(payload.len())
+            }
+        }
+    }
+
     /// Memory the decoder holds, roughly: for each node of the type its
     /// Spark and Arrow forms and its conversion plan, and for protobuf the
     /// parsed descriptor set, a few times the size of its encoding.
@@ -291,7 +319,12 @@ impl Typed {
                     corrupt_column: Some(unused_field_name(target)),
                     ..JsonOptions::new()
                 };
-                read_json(&text, target, &opts, &zone, start).map_err(FormatError::Failed)
+                // The reader builds each decimal on `Decimal128`; a
+                // `Decimal64` of the target is narrowed back from it.
+                let read = krishiv_types::arrow::client_arrow_type(target);
+                let column =
+                    read_json(&text, &read, &opts, &zone, start).map_err(FormatError::Failed)?;
+                to_carriers(column, target)
             }
         }
     }
@@ -299,6 +332,124 @@ impl Typed {
 
 /// Bytes [`Typed::heap_size`] counts for each node of the type.
 const TYPE_NODE_BYTES: usize = 256;
+
+/// Bytes the JSON reader notes for each key of an object it reads: the key
+/// and where its value starts and ends ([`Typed::scratch_bytes`]).
+const KEY_NOTE_BYTES: usize = size_of::<(String, usize, usize)>();
+
+/// `a`, read into [`krishiv_types::arrow::client_arrow_type`] of `t`, on
+/// `t`'s own carriers: each `Decimal64` of `t`, nested ones too, narrowed
+/// from its `Decimal128`. A part already of its type is kept as it is.
+fn to_carriers(a: ArrayRef, t: &ArrowType) -> FormatResult<ArrayRef> {
+    if a.data_type() == t {
+        return Ok(a);
+    }
+    let arrow = |e: ArrowError| FormatError::Other(internal(format!("a typed MCAP column: {e}")));
+    let column: ArrayRef = match t {
+        ArrowType::Decimal64(p, s) => {
+            let wide = a
+                .as_primitive_opt::<Decimal128Type>()
+                .ok_or_else(|| arrow(ArrowError::CastError(format!("{} to {t}", a.data_type()))))?;
+            // In range: the reader keeps a value to its precision, 18 digits
+            // at most on `Decimal64`.
+            let values = wide
+                .values()
+                .iter()
+                .enumerate()
+                .map(|(i, &v)| match i64::try_from(v) {
+                    Ok(n) => Ok(n),
+                    Err(_) if wide.is_null(i) => Ok(0),
+                    Err(_) => Err(arrow(ArrowError::CastError(format!(
+                        "the decimal {v} past {t}"
+                    )))),
+                })
+                .collect::<FormatResult<Vec<i64>>>()?;
+            Arc::new(
+                Decimal64Array::try_new(values.into(), wide.nulls().cloned())
+                    .and_then(|d| d.with_precision_and_scale(*p, *s))
+                    .map_err(arrow)?,
+            )
+        }
+        ArrowType::Struct(fields) => {
+            let s = a
+                .as_struct_opt()
+                .ok_or_else(|| arrow(ArrowError::CastError(format!("{} to {t}", a.data_type()))))?;
+            let columns = s
+                .columns()
+                .iter()
+                .zip(fields.iter())
+                .map(|(c, f)| to_carriers(Arc::clone(c), f.data_type()))
+                .collect::<FormatResult<Vec<_>>>()?;
+            Arc::new(
+                StructArray::try_new(fields.clone(), columns, s.nulls().cloned()).map_err(arrow)?,
+            )
+        }
+        ArrowType::List(f) => {
+            let l = a
+                .as_list_opt::<i32>()
+                .ok_or_else(|| arrow(ArrowError::CastError(format!("{} to {t}", a.data_type()))))?;
+            let values = to_carriers(Arc::clone(l.values()), f.data_type())?;
+            Arc::new(
+                ListArray::try_new(
+                    Arc::clone(f),
+                    l.offsets().clone(),
+                    values,
+                    l.nulls().cloned(),
+                )
+                .map_err(arrow)?,
+            )
+        }
+        ArrowType::LargeList(f) => {
+            let l = a
+                .as_list_opt::<i64>()
+                .ok_or_else(|| arrow(ArrowError::CastError(format!("{} to {t}", a.data_type()))))?;
+            let values = to_carriers(Arc::clone(l.values()), f.data_type())?;
+            Arc::new(
+                LargeListArray::try_new(
+                    Arc::clone(f),
+                    l.offsets().clone(),
+                    values,
+                    l.nulls().cloned(),
+                )
+                .map_err(arrow)?,
+            )
+        }
+        ArrowType::FixedSizeList(f, n) => {
+            let l = a
+                .as_fixed_size_list_opt()
+                .ok_or_else(|| arrow(ArrowError::CastError(format!("{} to {t}", a.data_type()))))?;
+            let values = to_carriers(Arc::clone(l.values()), f.data_type())?;
+            Arc::new(
+                FixedSizeListArray::try_new(Arc::clone(f), *n, values, l.nulls().cloned())
+                    .map_err(arrow)?,
+            )
+        }
+        ArrowType::Map(f, sorted) => {
+            let m = a
+                .as_map_opt()
+                .ok_or_else(|| arrow(ArrowError::CastError(format!("{} to {t}", a.data_type()))))?;
+            let entries = to_carriers(Arc::new(m.entries().clone()), f.data_type())?;
+            let entries = entries.as_struct().clone();
+            Arc::new(
+                MapArray::try_new(
+                    Arc::clone(f),
+                    m.offsets().clone(),
+                    entries,
+                    m.nulls().cloned(),
+                    *sorted,
+                )
+                .map_err(arrow)?,
+            )
+        }
+        _ => {
+            return Err(arrow(ArrowError::CastError(format!(
+                "{} to {t}",
+                a.data_type()
+            ))));
+        }
+    };
+    Ok(column)
+}
 
 /// The bytes ([`width`]) of the widest element of a list (`.0`), and of the
 /// widest entry of a map (`.1`), in `t`.
@@ -350,11 +501,16 @@ fn width(t: &ArrowType) -> usize {
         }
         _ => 0,
     };
-    // An offset (or the value itself) and a validity byte, rounded up.
-    t.primitive_width()
-        .unwrap_or(8)
-        .saturating_add(1)
-        .saturating_add(child)
+    let value = match t {
+        // A view, NULL ones too.
+        ArrowType::Utf8View | ArrowType::BinaryView => 16,
+        // Read on `Decimal128` first, then narrowed ([`to_carriers`]).
+        ArrowType::Decimal64(..) => 8 + 16,
+        // An offset, or the value itself.
+        _ => t.primitive_width().unwrap_or(8),
+    };
+    // And a validity byte, rounded up.
+    value.saturating_add(1).saturating_add(child)
 }
 
 /// A top-level field name of `target` (a struct) does not have:

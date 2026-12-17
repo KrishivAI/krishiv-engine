@@ -4,9 +4,10 @@
 Uses the MCAP project's own Python writer (`mcap` 1.2.2) and protobuf's own
 encoder (`protobuf` 5.29.5), so the samples do not come from the reader's code.
 These exact versions, with `lz4` 4.4.5 and `zstandard` 0.26.0 for the chunk
-compression, write the committed samples byte for byte:
+compression, write the committed samples byte for byte. They need Python 3.11 or
+newer (`zstandard` 0.26.0 installs on no older Python):
 
-    python -m venv venv && venv/bin/pip install mcap==1.2.2 protobuf==5.29.5 \
+    python3.11 -m venv venv && venv/bin/pip install mcap==1.2.2 protobuf==5.29.5 \
         lz4==4.4.5 zstandard==0.26.0
     venv/bin/python make-samples.py
 """

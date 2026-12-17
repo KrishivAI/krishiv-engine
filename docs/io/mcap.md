@@ -63,8 +63,9 @@ read from start to end, and when the difference is a message outside the chunks:
 count is left unknown).
 
 A channel or schema id may be defined more than once, in the summary and in the chunks, as writers repeat them; every
-definition must be the same, and a file that defines one id two ways fails with `FAILED_READ_FILE.NO_HINT`. Side
-tables read from the file list their rows in the order the file holds them.
+definition must be the same, and a file that defines one id two ways fails with `FAILED_READ_FILE.NO_HINT`. The
+`channels` and `schemas` tables list their rows in order of id, whatever order the file defines them in; the
+`attachments` and `metadata` tables list theirs in the order the file holds them.
 
 ## Typed messages
 
@@ -107,8 +108,9 @@ way Spark's file sources read an evolved schema: a field the file lacks is NULL.
   reads only the chunks it selects, so it does not see that the counts disagree, and can leave out such a message if
   its time lies inside the chunks' time range; a writer that follows the specification puts no message outside a
   chunk when it writes chunks. Any other file is read whole by one task, from start to end.
-- Each chunk read through the chunk index is checked against its message indexes: the messages of each channel must
-  be the ones its index lists, or the read fails with `FAILED_READ_FILE.NO_HINT`. A chunk that topic or time pruning
+- Each chunk read through the chunk index is checked against its message indexes: each channel must have as many
+  messages in the chunk as its index lists, or the read fails with `FAILED_READ_FILE.NO_HINT`. Only the counts are
+  checked, not each listed message's time or offset. A chunk that topic or time pruning
   skips is not read, so it is not checked; the pruning trusts the chunk index there, as a Parquet reader trusts its
   footer's statistics. Statistics without per-channel counts give the pruning nothing more to check against.
 - `count(*)` of the `messages` table without a time filter can be answered from the file's statistics, without

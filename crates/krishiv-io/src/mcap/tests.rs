@@ -252,8 +252,10 @@ impl Env {
     /// `file`), feeding whatever it asks for, and returns the bytes it
     /// reported holding ([`Decoder::buffered_bytes`]) at each ask to
     /// reserve (an empty [`Step::NeedData`]), with the rows of each batch.
-    /// The first `ignored` asks are not granted: the decoder is stepped
-    /// again without the push, as by a driver whose wait was cancelled.
+    /// The first `ignored` asks are not granted at once: the decoder is
+    /// stepped again without the push, as by a driver whose wait was
+    /// cancelled, and must make the same ask again (counted as an ask too)
+    /// before anything else, which is then granted.
     ///
     /// [`Decoder::buffered_bytes`]: crate::format::Decoder::buffered_bytes
     /// [`Step::NeedData`]: crate::format::Step::NeedData
@@ -294,12 +296,26 @@ impl Env {
                 .unwrap();
             let mut d = McapFormat.open(&self.io, m, units, req, o).await.unwrap();
             let (mut asks, mut batches) = (Vec::new(), Vec::new());
+            // The size of the ask just withheld.
+            let mut withheld: Option<usize> = None;
             loop {
-                match d.step().unwrap() {
+                let step = d.step().unwrap();
+                if let Some(size) = withheld.take() {
+                    assert!(
+                        matches!(&step, Step::NeedData(r) if r.is_empty()),
+                        "the withheld ask of {size} bytes is made again first, not {step:?}"
+                    );
+                    assert_eq!(d.buffered_bytes(), size, "the same ask again");
+                    asks.push((d.buffered_bytes(), d.working_bytes()));
+                    d.push(Vec::new()).unwrap();
+                    continue;
+                }
+                match step {
                     Step::NeedData(ranges) if ranges.is_empty() => {
                         asks.push((d.buffered_bytes(), d.working_bytes()));
                         if ignored > 0 {
                             ignored -= 1;
+                            withheld = Some(d.buffered_bytes());
                         } else {
                             d.push(Vec::new()).unwrap();
                         }
@@ -318,6 +334,53 @@ impl Env {
                     }
                     Step::Batch(b) => batches.push(b.num_rows()),
                     _ => return (asks, batches),
+                }
+            }
+        })
+    }
+
+    /// Steps the decoder of a read of `req` over `bytes` (stored as
+    /// `file`), granting whatever it asks for, and returns the bytes it
+    /// reported holding ([`Decoder::buffered_bytes`]) as it returned each
+    /// batch, with the batch's rows.
+    ///
+    /// [`Decoder::buffered_bytes`]: crate::format::Decoder::buffered_bytes
+    fn holds_at_batches(
+        &self,
+        file: &FileRef,
+        bytes: &[u8],
+        req: &ScanRequest,
+        o: &FormatOptions,
+    ) -> Vec<(usize, usize)> {
+        use crate::format::Step;
+
+        self.rt.block_on(async {
+            let m = self
+                .io
+                .read_metadata(&McapFormat, file, MetadataNeeds::default(), o)
+                .await
+                .unwrap();
+            let units = McapFormat
+                .plan_units(m.as_ref(), &ByteRange::whole(file.size), req)
+                .unwrap();
+            let mut d = McapFormat.open(&self.io, m, units, req, o).await.unwrap();
+            let mut batches = Vec::new();
+            loop {
+                match d.step().unwrap() {
+                    Step::NeedData(ranges) => {
+                        let data = ranges
+                            .into_iter()
+                            .map(|r| {
+                                let at = |o: u64| usize::try_from(o).unwrap();
+                                let b =
+                                    bytes::Bytes::copy_from_slice(&bytes[at(r.start)..at(r.end)]);
+                                (r, b)
+                            })
+                            .collect();
+                        d.push(data).unwrap();
+                    }
+                    Step::Batch(b) => batches.push((d.buffered_bytes(), b.num_rows())),
+                    _ => return batches,
                 }
             }
         })

@@ -43,6 +43,43 @@ fn messages(batch: &RecordBatch) -> Vec<Option<String>> {
         .collect()
 }
 
+/// The `Pose` message number `i` of `sample-protobuf.mcap`, as
+/// `make-samples.py` writes it, in the JSON text [`messages`] gives: a
+/// proto3 field without presence that holds its zero is not written, and
+/// reads as NULL; the enum reads as its name.
+fn pose(i: u32) -> String {
+    let at = |v: f64| format!("{v:?}");
+    let mut out = format!(
+        r#"{{"frame_id":"base_{}","stamp_ns":{}"#,
+        i % 3,
+        T0 + i64::from(i) * 10_000_000
+    );
+    if i % 5 != 4 {
+        let (x, y) = (f64::from(i) * 0.5, -f64::from(i) * 0.25);
+        let mut fields = Vec::new();
+        if x != 0.0 {
+            fields.push(format!(r#""x":{}"#, at(x)));
+        }
+        if y != 0.0 {
+            fields.push(format!(r#""y":{}"#, at(y)));
+        }
+        fields.push(r#""z":1.0"#.to_owned());
+        out.push_str(&format!(r#","position":{{{}}}"#, fields.join(",")));
+    }
+    let covariance: Vec<String> = [f64::from(i), f64::from(i) / 2.0][..(i % 3) as usize]
+        .iter()
+        .map(|v| at(*v))
+        .collect();
+    out.push_str(&format!(r#","covariance":[{}]"#, covariance.join(",")));
+    match i % 3 {
+        1 => out.push_str(r#","mode":"MODE_AUTO""#),
+        2 => out.push_str(r#","mode":"MODE_MANUAL""#),
+        _ => {}
+    }
+    out.push('}');
+    out
+}
+
 #[test]
 fn protobuf_messages_decode_into_a_struct() {
     let env = Env::new();
@@ -82,7 +119,17 @@ fn protobuf_messages_decode_into_a_struct() {
         .collect();
     assert_eq!(pose.len(), 50);
     assert_eq!(linear, pose);
-    assert_eq!(linear[7], m[7]);
+    // Both reads, against the messages the samples' writer wrote: rows 0
+    // to 49 on /pose, the rest on /pose_backup.
+    let want: Vec<Option<String>> = (0..60).map(|i| Some(self::pose(i))).collect();
+    assert_eq!(m, want);
+    assert_eq!(linear, want[..50]);
+    assert_eq!(
+        linear[8].as_deref(),
+        Some(
+            r#"{"frame_id":"base_2","stamp_ns":1767225600080000000,"position":{"x":4.0,"y":-2.0,"z":1.0},"covariance":[8.0,4.0],"mode":"MODE_MANUAL"}"#
+        )
+    );
 }
 
 #[test]
@@ -334,6 +381,55 @@ fn a_wide_typed_message_makes_smaller_batches() {
         .unwrap();
     let sizes: Vec<usize> = batches.iter().map(RecordBatch::num_rows).collect();
     assert_eq!(sizes, [911, 911, 911, 267]);
+}
+
+#[test]
+fn json_decimals_read_on_their_own_carriers() {
+    use arrow_array::types::{Decimal64Type, Decimal128Type};
+    use arrow_schema::DataType;
+
+    let env = Env::new();
+    // DECIMAL(10,2) and the nested DECIMAL(5,1) are on Decimal64, the
+    // DECIMAL(20,3) on Decimal128: each reads to its own carrier.
+    let bytes = json_file(
+        &[
+            br#"{"amount":12.34,"inner":{"d":-1.5},"xs":[1.25,null,-0.5],"big":12345678901234567.891}"#,
+            br#"{"amount":null,"inner":null,"xs":null,"big":null}"#,
+        ],
+        b"{}",
+    );
+    let file = env.put("decimals.mcap", bytes);
+    let o = env.options(&[
+        ("decode", "typed"),
+        (
+            "messageSchema",
+            "amount DECIMAL(10,2), inner STRUCT<d: DECIMAL(5,1)>, xs ARRAY<DECIMAL(4,2)>, big DECIMAL(20,3)",
+        ),
+    ]);
+    let batch = env.read(&file, &o).unwrap();
+    let m = batch.column_by_name("message").unwrap().as_struct();
+    let amount = m.column_by_name("amount").unwrap();
+    assert_eq!(amount.data_type(), &DataType::Decimal64(10, 2));
+    let amount = amount.as_primitive::<Decimal64Type>();
+    assert_eq!(amount.value(0), 1234);
+    assert!(amount.is_null(1));
+    let inner = m.column_by_name("inner").unwrap().as_struct();
+    assert!(inner.is_null(1));
+    let d = inner.column(0);
+    assert_eq!(d.data_type(), &DataType::Decimal64(5, 1));
+    assert_eq!(d.as_primitive::<Decimal64Type>().value(0), -15);
+    let xs = m.column_by_name("xs").unwrap().as_list::<i32>();
+    assert!(xs.is_null(1));
+    let x = xs.value(0);
+    assert_eq!(x.data_type(), &DataType::Decimal64(4, 2));
+    let x = x.as_primitive::<Decimal64Type>();
+    assert_eq!((x.value(0), x.is_null(1), x.value(2)), (125, true, -50));
+    let big = m.column_by_name("big").unwrap();
+    assert_eq!(big.data_type(), &DataType::Decimal128(20, 3));
+    assert_eq!(
+        big.as_primitive::<Decimal128Type>().value(0),
+        12_345_678_901_234_567_891
+    );
 }
 
 #[test]

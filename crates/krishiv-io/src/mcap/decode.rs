@@ -55,12 +55,13 @@ const LINEAR_WINDOW: u64 = 4 << 20;
 const LINEAR_WINDOW_BYTES: usize = 4 << 20;
 
 /// The memory decoding `data`'s typed `message` value takes, when the read
-/// decodes one (`typed`, and the payloads are read): see
-/// [`Typed::message_bytes`].
-fn typed_bytes(typed: Option<&Typed>, with_payload: bool, data: &[u8]) -> usize {
+/// decodes one (`typed`, and the payloads are read): its row
+/// ([`Typed::message_bytes`]), and what decoding it holds only while it
+/// reads it ([`Typed::scratch_bytes`]).
+fn typed_bytes(typed: Option<&Typed>, with_payload: bool, data: &[u8]) -> (usize, usize) {
     match typed {
-        Some(t) if with_payload => t.message_bytes(data),
-        _ => 0,
+        Some(t) if with_payload => (t.message_bytes(data), t.scratch_bytes(data)),
+        _ => (0, 0),
     }
 }
 
@@ -183,6 +184,9 @@ struct MessageRows {
     /// The memory decoding the rows' typed `message` column takes
     /// ([`Typed::message_bytes`]); 0 for an envelope read.
     typed: usize,
+    /// The most any one row's decoding holds while it reads it
+    /// ([`Typed::scratch_bytes`]): the rows are read one at a time.
+    scratch: usize,
 }
 
 impl MessageRows {
@@ -198,17 +202,18 @@ impl MessageRows {
             payload: BinaryBuilder::new(),
             with_payload,
             typed: 0,
+            scratch: 0,
         }
     }
 
     /// Appends one message (already filtered), whose typed `message` value
-    /// takes `typed` bytes to decode.
+    /// takes `typed` bytes to decode ([`typed_bytes`]).
     fn push(
         &mut self,
         catalog: &Catalog,
         h: &MessageHeader,
         data: &[u8],
-        typed: usize,
+        (typed, scratch): (usize, usize),
     ) -> FormatResult<()> {
         let ch = catalog
             .channels
@@ -230,7 +235,14 @@ impl MessageRows {
             self.payload.append_null();
         }
         self.typed = self.typed.saturating_add(typed);
+        self.scratch = self.scratch.max(scratch);
         Ok(())
+    }
+
+    /// The memory decoding the rows' typed `message` column takes at most:
+    /// the column, and the most one row holds while it is read.
+    fn typed_need(&self) -> usize {
+        self.typed.saturating_add(self.scratch)
     }
 
     fn len(&self) -> usize {
@@ -248,6 +260,7 @@ impl MessageRows {
 
     fn finish(&mut self) -> FormatResult<Vec<(&'static str, ArrayRef)>> {
         self.typed = 0;
+        self.scratch = 0;
         Ok(vec![
             ("topic", Arc::new(self.topic.finish())),
             ("channel_id", Arc::new(self.channel_id.finish())),
@@ -602,8 +615,9 @@ pub(crate) struct McapDecoder {
     /// shows it needs some, which is then reserved and the chunk read again.
     distinct: usize,
     /// Room for what the read copies out of the chunk being read: in an
-    /// indexed read, its longest payload (a batch closed mid-chunk leaves
-    /// that copy to come); in a linear read, its records, whose payloads or
+    /// indexed read, its payloads, at most a batch's worth (a batch closed
+    /// mid-chunk leaves those copies to come); in a linear read, its
+    /// records, whose payloads or
     /// schema data the read copies out of the reader. Announced (in
     /// [`Decoder::buffered_bytes`]) with the chunk, before any copy.
     payload: usize,
@@ -621,9 +635,14 @@ pub(crate) struct McapDecoder {
     start: i64,
     /// The memory reserved for decoding the batch's typed `message`
     /// column: announced (in [`Decoder::buffered_bytes`]) once the rows'
-    /// own bound ([`MessageRows::typed`]) passes it, before the next row is
-    /// read and before the column is decoded; batches are also closed by it.
+    /// own bound ([`MessageRows::typed_need`]) passes it, before the next
+    /// row is read and before the column is decoded; batches are also closed
+    /// by it.
     typed_held: usize,
+    /// Whether `typed_held` was raised and the driver has not yet granted
+    /// it: until it does, each step asks for it again, and no row is read
+    /// and no column decoded.
+    typed_pending: bool,
     /// The channels and schemas a catalog-only linear read met.
     scanned: Option<Catalog>,
     /// A linear read for its catalog alone ([`McapDecoder::catalog_only`]).
@@ -791,6 +810,7 @@ impl McapDecoder {
             zone: "UTC".to_owned(),
             start: 0,
             typed_held: 0,
+            typed_pending: false,
             scanned: None,
             catalog_only: false,
         })
@@ -909,10 +929,12 @@ impl McapDecoder {
     /// the driver to reserve ([`Step::NeedData`] without ranges) before it
     /// reads another row or decodes the column.
     fn typed_unreserved(&mut self) -> bool {
-        if self.messages.typed <= self.typed_held {
+        let need = self.messages.typed_need();
+        if need <= self.typed_held {
             return false;
         }
-        self.typed_held = self.messages.typed.saturating_add(TYPED_AHEAD);
+        self.typed_held = need.saturating_add(TYPED_AHEAD);
+        self.typed_pending = true;
         true
     }
 
@@ -983,6 +1005,10 @@ impl McapDecoder {
 
     fn step_chunks(&mut self) -> FormatResult<Step> {
         loop {
+            if self.typed_pending {
+                // The typed column's ask, not granted yet.
+                return Ok(Step::NeedData(Vec::new()));
+            }
             if self.full() {
                 return self.emit_messages();
             }
@@ -1142,10 +1168,15 @@ impl McapDecoder {
                     self.chunk_bytes = self.retained.saturating_add(self.index_cap);
                     // Its messages are copied as the reader yields them:
                     // until a batch closes, into room the inflated copy and
-                    // the fetched bytes leave; after one, its longest
-                    // payload is announced before the next copy.
+                    // the fetched bytes leave; after one, into room
+                    // announced with the chunk, before any copy: its
+                    // payloads, at most what one batch takes (it closes
+                    // once its payloads reach `BATCH_BYTES`, with the
+                    // payload that took it there).
                     if self.messages.with_payload {
-                        self.payload = checked.payload;
+                        self.payload = checked
+                            .payloads
+                            .min(BATCH_BYTES.saturating_add(checked.payload));
                     }
                 }
             }
@@ -1155,6 +1186,10 @@ impl McapDecoder {
     fn step_linear(&mut self) -> FormatResult<Step> {
         let table = self.meta.opts.table;
         loop {
+            if self.typed_pending {
+                // The typed column's ask, not granted yet.
+                return Ok(Step::NeedData(Vec::new()));
+            }
             if self.full() {
                 return if table == Table::Messages {
                     self.emit_messages()
@@ -1671,6 +1706,7 @@ impl Decoder for McapDecoder {
         if data.is_empty() {
             // The driver reserved what was announced.
             self.granted = self.asked;
+            self.typed_pending = false;
         }
         for (r, b) in data {
             if r.start > r.end || b.len() as u64 != r.end - r.start {

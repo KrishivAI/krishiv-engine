@@ -92,6 +92,88 @@ fn a_json_list_of_wide_elements_is_reserved_before_it_is_decoded() {
 }
 
 #[test]
+fn the_typed_column_waits_for_its_grant() {
+    let env = Env::new();
+    // The wide list above, with each ask withheld once: the decoder, stepped
+    // again before its typed column's ask is granted, asks again before it
+    // reads another row or decodes the column.
+    let fields: Vec<String> = (0..100).map(|i| format!("f{i}: BIGINT")).collect();
+    let schema = format!("items ARRAY<STRUCT<{}>>", fields.join(", "));
+    let kv = [("decode", "typed"), ("messageSchema", schema.as_str())];
+    let mut payload = b"{\"items\":[".to_vec();
+    payload.extend_from_slice(&b"{},".repeat(20_000));
+    payload.pop();
+    payload.extend_from_slice(b"]}");
+    for layout in layouts() {
+        let schemas: &[build::Sch<'_>] = &[(1, "A", "jsonschema", b"{}")];
+        let channels: &[Chan] = &[(1, 1, "/a", "json", &[])];
+        let w = build::write(layout, schemas, channels, &messages(4, &payload));
+        let file = env.put(
+            &format!("withheld-{}.mcap", layout.summary),
+            w.bytes.clone(),
+        );
+        let o = env.options(&kv);
+        let req = ScanRequest::all(env.try_schema_of(std::slice::from_ref(&file), &o).unwrap());
+        let (asks, batches) = env.asks(&file, &w.bytes, &req, &o, usize::MAX);
+        assert_eq!(batches, [2, 2], "{layout:?}");
+        // The typed column's asks are among those withheld.
+        assert!(asks.iter().any(|a| *a >= 32 << 20), "{layout:?}: {asks:?}");
+    }
+}
+
+#[test]
+fn a_json_object_of_many_keys_is_reserved_before_it_is_read() {
+    let env = Env::new();
+    // One field selected from objects of 600,000 short keys (3.6 MB): the
+    // reader notes every key, and where its value starts and ends, before it
+    // picks the field, about 48 MB a message.
+    let kv = [("decode", "typed"), ("messageSchema", "a BIGINT")];
+    let mut payload = b"{\"a\":1".to_vec();
+    payload.extend_from_slice(&b",\"k\":0".repeat(600_000));
+    payload.push(b'}');
+    for layout in layouts() {
+        let schemas: &[build::Sch<'_>] = &[(1, "A", "jsonschema", b"{}")];
+        let channels: &[Chan] = &[(1, 1, "/a", "json", &[])];
+        let w = build::write(layout, schemas, channels, &messages(2, &payload));
+        let file = env.put(&format!("many-keys-{}.mcap", layout.summary), w.bytes);
+        let e = scan(&env, &file, &kv, SMALL).expect_err("the keys are reserved");
+        assert!(out_of_memory(&e), "{layout:?}: {e}");
+        let batches = scan(&env, &file, &kv, LARGE).unwrap();
+        assert_eq!(rows(&batches), 2, "{layout:?}");
+        let a = batches[0].column_by_name("message").unwrap().as_struct();
+        assert_eq!(
+            a.column(0)
+                .as_primitive::<arrow_array::types::Int64Type>()
+                .value(0),
+            1
+        );
+    }
+}
+
+#[test]
+fn string_fields_are_reserved_at_their_views() {
+    let env = Env::new();
+    // 3,000 STRING fields, every one NULL in 700 empty objects: each value
+    // is a 16-byte view all the same, about 36 MB of them.
+    let fields: Vec<String> = (0..3_000).map(|i| format!("s{i} STRING")).collect();
+    let schema = fields.join(", ");
+    let kv = [("decode", "typed"), ("messageSchema", schema.as_str())];
+    for layout in layouts() {
+        let schemas: &[build::Sch<'_>] = &[(1, "A", "jsonschema", b"{}")];
+        let channels: &[Chan] = &[(1, 1, "/a", "json", &[])];
+        let w = build::write(layout, schemas, channels, &messages(700, b"{}"));
+        let file = env.put(&format!("views-{}.mcap", layout.summary), w.bytes);
+        let e = scan(&env, &file, &kv, SMALL).expect_err("the views are reserved");
+        assert!(out_of_memory(&e), "{layout:?}: {e}");
+        let batches = scan(&env, &file, &kv, LARGE).unwrap();
+        assert_eq!(rows(&batches), 700, "{layout:?}");
+        let m = batches[0].column_by_name("message").unwrap().as_struct();
+        assert_eq!(m.num_columns(), 3_000);
+        assert!(m.column(2_999).is_null(0));
+    }
+}
+
+#[test]
 fn a_json_list_of_narrow_elements_reads_in_a_small_pool() {
     let env = Env::new();
     // The same list with one field per element: about 400 KB a message.
@@ -240,7 +322,17 @@ fn a_metadata_records_map_is_reserved_before_it_is_parsed() {
             let batches = scan(&env, &file, &opts, LARGE).unwrap();
             assert_eq!(rows(&batches), 1, "{name} {layout:?}");
             let map = batches[0].column_by_name("metadata").unwrap().as_map();
-            assert_eq!(map.value(0).len(), kv.len(), "{name} {layout:?}");
+            assert!(map.is_valid(0), "{name} {layout:?}");
+            let entries = map.value(0);
+            let (k, v) = (entries.column(0).as_string::<i32>(), entries.column(1));
+            let v = v.as_string::<i32>();
+            // Every entry, in any order, each value the empty string (not NULL).
+            let mut got: Vec<(&str, Option<&str>)> = (0..entries.len())
+                .map(|i| (k.value(i), v.is_valid(i).then(|| v.value(i))))
+                .collect();
+            got.sort_unstable();
+            let want: Vec<(&str, Option<&str>)> = kv.iter().map(|(k, v)| (*k, Some(*v))).collect();
+            assert!(got == want, "{name} {layout:?}: the entries differ");
         }
     }
 }

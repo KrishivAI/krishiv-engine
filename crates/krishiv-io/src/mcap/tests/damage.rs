@@ -3,6 +3,7 @@
 //! to be huge. Each is a normal error, never a panic, and a huge chunk is
 //! refused before anything is allocated for it.
 
+use arrow_array::cast::AsArray;
 use krishiv_common::error::{ErrorClass, KrishivError};
 
 use super::build::{Layout, robot};
@@ -1231,13 +1232,36 @@ fn a_channel_or_schema_defined_twice_must_be_defined_alike() {
             Box::new(schema((1, "Imu", "jsonschema", b"{ }"))),
         ),
     ];
+    // What the file holds: the robot's two schemas, each once, and the four
+    // messages of its chunk.
+    let want_messages: Vec<(i64, Vec<u8>)> = super::build::robot_messages()[..4]
+        .iter()
+        .map(|m| (i64::from(m.sequence), m.data.clone()))
+        .collect();
     for (k, before) in same.iter().enumerate() {
         let file = env.put("same.mcap", file_with(before.as_ref()));
-        for table in ["messages", "schemas"] {
-            let o = env.options(&[("table", table)]);
-            env.read(&file, &o)
-                .unwrap_or_else(|e| panic!("{k} {table}: {e}"));
-        }
+        let read = |table: &str| {
+            env.read(&file, &env.options(&[("table", table)]))
+                .unwrap_or_else(|e| panic!("{k} {table}: {e}"))
+        };
+        assert_eq!(
+            schema_rows(&[read("schemas")]),
+            sorted_schemas(super::build::ROBOT_SCHEMAS),
+            "{k}"
+        );
+        let messages = read("messages");
+        let sequence = messages
+            .column_by_name("sequence")
+            .unwrap()
+            .as_primitive::<arrow_array::types::Int64Type>();
+        let payload = messages
+            .column_by_name("payload")
+            .unwrap()
+            .as_binary::<i32>();
+        let got: Vec<(i64, Vec<u8>)> = (0..messages.num_rows())
+            .map(|i| (sequence.value(i), payload.value(i).to_vec()))
+            .collect();
+        assert_eq!(got, want_messages, "{k}");
     }
     for (k, (what, before)) in differ.iter().enumerate() {
         let bytes = file_with(before.as_ref());

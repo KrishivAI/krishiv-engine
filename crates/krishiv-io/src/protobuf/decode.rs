@@ -186,12 +186,13 @@ impl Decoder {
                 },
             }
         }
-        build(&self.arrow, &cells).map_err(|e| unsupported(format!("from_protobuf result: {e}")))
+        build(&self.arrow, cells).map_err(|e| unsupported(format!("from_protobuf result: {e}")))
     }
 
     /// An upper bound, roughly, on the memory [`Self::decode`] takes for the message `bytes` and its part of the result:
     /// for the message and each element of a repeated or map field, at any depth (counted from the wire, packed ones
-    /// included), its decoded cells and its Arrow form; and the strings and bytes it copies, twice. A message that does not
+    /// included), its decoded cells and its Arrow form; the strings and bytes it copies, twice; and the enum names and
+    /// `[default = ..]` text it makes from the descriptor. A message that does not
     /// parse is counted as far as it parses, as the decode fails on it.
     pub(crate) fn decode_bytes(&self, bytes: &[u8]) -> usize {
         bytes
@@ -248,6 +249,23 @@ fn value_bytes(t: &ArrowType) -> usize {
 #[derive(Debug, Clone, Default)]
 struct Cost {
     fields: BTreeMap<u32, FieldCost>,
+    /// The text each message makes from its descriptor rather than its wire bytes: the name of each singular enum,
+    /// and the `[default = ..]` of each singular string or bytes field, which an absent field takes.
+    fixed: usize,
+}
+
+/// The longest text one value of `c` makes from its descriptor, read into `t`: for an enum read as its name, the longest
+/// name it may take (a declared one, or protobuf-java's `UNKNOWN_ENUM_VALUE_<enum>_<number>`); otherwise none, as a string
+/// or bytes value copies its wire bytes, which are counted already.
+fn text_bytes(c: &FieldConv, t: &ArrowType) -> usize {
+    match (c.fd.kind(), t) {
+        (Kind::Enum(e), ArrowType::Utf8 | ArrowType::Utf8View | ArrowType::LargeUtf8) => {
+            let declared = e.values().iter().map(|v| v.name().len()).max().unwrap_or(0);
+            // `UNKNOWN_ENUM_VALUE_`, the enum's name, `_` and an `i32`.
+            declared.max(e.name().len().saturating_add(31))
+        }
+        _ => 0,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -261,7 +279,8 @@ enum FieldCost {
     },
     /// A map: the bytes of each entry, and the cost of the fields of a message value.
     Map { each: usize, sub: Option<Cost> },
-    /// A singular message: the cost of its fields (its own value is counted with its parent's).
+    /// A singular message: the cost of its fields (its own value is counted with its parent's), and of each piece of it
+    /// on the wire, which the parser keeps until it merges them.
     Single(Cost),
 }
 
@@ -269,11 +288,12 @@ impl Cost {
     /// The cost of the message `plan` read into `arrow` (its struct type).
     fn of(plan: &StructPlan, arrow: &ArrowType) -> Self {
         let mut fields = BTreeMap::new();
+        let mut fixed = 0usize;
         let ArrowType::Struct(types) = arrow else {
-            return Self { fields };
+            return Self { fields, fixed };
         };
         if plan.dummy {
-            return Self { fields };
+            return Self { fields, fixed };
         }
         let sub = |c: &FieldConv, t: &ArrowType| match &c.out {
             Out::Struct(p) => Some(Self::of(p, t)),
@@ -284,7 +304,8 @@ impl Cost {
                 (Shape::List(c), ArrowType::List(e) | ArrowType::LargeList(e)) => {
                     let kind = c.fd.kind();
                     FieldCost::List {
-                        each: value_bytes(e.data_type()),
+                        each: value_bytes(e.data_type())
+                            .saturating_add(text_bytes(c, e.data_type())),
                         packed: packable(&kind).then(|| wire_type(&kind, false)),
                         sub: sub(c, e.data_type()),
                     }
@@ -295,28 +316,40 @@ impl Cost {
                         _ => None,
                     };
                     FieldCost::Map {
-                        each: value_bytes(e.data_type()),
+                        each: value_bytes(e.data_type())
+                            .saturating_add(value.map_or(0, |t| text_bytes(v, t))),
                         sub: value.and_then(|t| sub(v, t)),
                     }
                 }
-                (Shape::Single(c), t) => match sub(c, t) {
-                    Some(s) => FieldCost::Single(s),
-                    None => continue,
-                },
+                (Shape::Single(c), t) => {
+                    fixed = fixed.saturating_add(text_bytes(c, t));
+                    if let (Kind::String | Kind::Bytes, Some(DefaultValue::Bytes(d))) =
+                        (c.fd.kind(), c.fd.explicit_default())
+                    {
+                        fixed = fixed.saturating_add(d.len());
+                    }
+                    match (sub(c, t), c.fd.kind()) {
+                        (Some(s), _) => FieldCost::Single(s),
+                        // A message read another way (a well-known type, `Any` as JSON): its pieces are kept too.
+                        (None, Kind::Message(_)) => FieldCost::Single(Self::default()),
+                        (None, _) => continue,
+                    }
+                }
                 _ => continue,
             };
             fields.insert(pf.fd.number(), cost);
         }
-        Self { fields }
+        Self { fields, fixed }
     }
 
     /// The bytes the repeated and nested fields of the message `buf` take to decode: each element of a repeated or map
-    /// field, and the fields of each element and nested message, as far as `buf` parses.
+    /// field, each piece of a nested message, and the fields of each element and nested message, as far as `buf`
+    /// parses; and the text the message takes from its descriptor ([`Cost::fixed`]).
     fn walk(&self, buf: &[u8]) -> usize {
         if self.fields.is_empty() {
-            return 0;
+            return self.fixed;
         }
-        let mut total = 0usize;
+        let mut total = self.fixed;
         // A malformed message fails the decode: what parsed is counted.
         let _ = each_value(buf, |number, wt, raw| {
             let more = match (self.fields.get(&number), raw) {
@@ -348,7 +381,10 @@ impl Cost {
                     }
                     _ => *each,
                 },
-                (Some(FieldCost::Single(sub)), Raw::Len(b)) => sub.walk(b),
+                // Each piece is kept (as a raw value) until the pieces merge; the fields of each are counted.
+                (Some(FieldCost::Single(sub)), Raw::Len(b)) => {
+                    size_of::<Raw<'static>>().saturating_add(sub.walk(b))
+                }
                 (Some(FieldCost::Single(_)), _) => 0,
             };
             total = total.saturating_add(more);
@@ -638,8 +674,9 @@ fn scalar(c: &FieldConv, raw: Raw<'_>) -> Result<Cell, Failure> {
 
 // ---- Arrow ----
 
-/// The Arrow array of type `ty` holding `cells`.
-fn build(ty: &ArrowType, cells: &[Cell]) -> Result<ArrayRef, ArrowError> {
+/// The Arrow array of type `ty` holding `cells`. The cells of a struct, list or map are moved into its children's columns,
+/// not copied, so the cells and the arrays built from them are all the memory the build takes.
+fn build(ty: &ArrowType, cells: Vec<Cell>) -> Result<ArrayRef, ArrowError> {
     let nulls = || -> Option<NullBuffer> {
         let validity: Vec<bool> = cells.iter().map(|c| !matches!(c, Cell::Null)).collect();
         validity
@@ -708,25 +745,29 @@ fn build(ty: &ArrowType, cells: &[Cell]) -> Result<ArrayRef, ArrowError> {
                 _ => None,
             })),
         ),
-        ArrowType::Struct(fields) => struct_array(fields, cells, nulls())?,
+        ArrowType::Struct(fields) => {
+            let validity = nulls();
+            struct_array(fields, cells, validity)?
+        }
         ArrowType::List(field) => {
+            let validity = nulls();
             let mut offsets = vec![0i32];
             let mut flat: Vec<Cell> = Vec::new();
             for c in cells {
                 if let Cell::List(items) = c {
-                    flat.extend(items.iter().cloned());
+                    flat.extend(items);
                 }
                 offsets.push(
                     i32::try_from(flat.len())
                         .map_err(|_| ArrowError::OffsetOverflowError(flat.len()))?,
                 );
             }
-            let values = build(field.data_type(), &flat)?;
+            let values = build(field.data_type(), flat)?;
             Arc::new(ListArray::try_new(
                 Arc::clone(field),
                 OffsetBuffer::new(offsets.into()),
                 values,
-                nulls(),
+                validity,
             )?)
         }
         ArrowType::Map(entries, sorted) => {
@@ -735,14 +776,15 @@ fn build(ty: &ArrowType, cells: &[Cell]) -> Result<ArrayRef, ArrowError> {
                     "a map without an entries struct".to_owned(),
                 ));
             };
+            let validity = nulls();
             let mut offsets = vec![0i32];
             let mut keys: Vec<Cell> = Vec::new();
             let mut vals: Vec<Cell> = Vec::new();
             for c in cells {
                 if let Cell::Map(items) = c {
                     for (k, v) in items {
-                        keys.push(k.clone());
-                        vals.push(v.clone());
+                        keys.push(k);
+                        vals.push(v);
                     }
                 }
                 offsets.push(
@@ -755,13 +797,13 @@ fn build(ty: &ArrowType, cells: &[Cell]) -> Result<ArrayRef, ArrowError> {
                     "a map entry without key and value".to_owned(),
                 ));
             };
-            let columns = vec![build(kf.data_type(), &keys)?, build(vf.data_type(), &vals)?];
+            let columns = vec![build(kf.data_type(), keys)?, build(vf.data_type(), vals)?];
             let entries_array = StructArray::try_new(kv.clone(), columns, None)?;
             Arc::new(MapArray::try_new(
                 Arc::clone(entries),
                 OffsetBuffer::new(offsets.into()),
                 entries_array,
-                nulls(),
+                validity,
                 *sorted,
             )?)
         }
@@ -775,22 +817,29 @@ fn build(ty: &ArrowType, cells: &[Cell]) -> Result<ArrayRef, ArrowError> {
 
 fn struct_array(
     fields: &Fields,
-    cells: &[Cell],
+    cells: Vec<Cell>,
     nulls: Option<NullBuffer>,
 ) -> Result<ArrayRef, ArrowError> {
     if fields.is_empty() {
         return Ok(Arc::new(StructArray::new_empty_fields(cells.len(), nulls)));
     }
+    // Each struct's cells are moved, field by field, into the columns of its fields.
+    let rows = cells.len();
+    let mut split: Vec<Vec<Cell>> = (0..fields.len())
+        .map(|_| Vec::with_capacity(rows))
+        .collect();
+    for c in cells {
+        let mut values = match c {
+            Cell::Struct(v) => v.into_iter(),
+            _ => Vec::new().into_iter(),
+        };
+        for column in &mut split {
+            column.push(values.next().unwrap_or(Cell::Null));
+        }
+    }
     let mut columns = Vec::with_capacity(fields.len());
-    for (j, f) in fields.iter().enumerate() {
-        let column: Vec<Cell> = cells
-            .iter()
-            .map(|c| match c {
-                Cell::Struct(v) => v.get(j).cloned().unwrap_or(Cell::Null),
-                _ => Cell::Null,
-            })
-            .collect();
-        columns.push(build(f.data_type(), &column)?);
+    for (f, column) in fields.iter().zip(split) {
+        columns.push(build(f.data_type(), column)?);
     }
     Ok(Arc::new(StructArray::try_new(
         fields.clone(),

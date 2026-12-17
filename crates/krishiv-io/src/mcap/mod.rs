@@ -33,6 +33,7 @@ mod typed;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
@@ -121,7 +122,7 @@ fn plan_units(meta: &McapMetadata, split: &ByteRange, req: &ScanRequest) -> Unit
         Plan::Chunks => {
             let opts = &meta.opts;
             // The channels of the listed topics.
-            let wanted: Option<Vec<u16>> = opts.topics.as_ref().map(|topics| {
+            let wanted: Option<BTreeSet<u16>> = opts.topics.as_ref().map(|topics| {
                 meta.catalog
                     .channels
                     .iter()
