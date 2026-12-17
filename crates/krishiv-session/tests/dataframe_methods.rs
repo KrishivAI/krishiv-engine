@@ -5,7 +5,7 @@
 
 use arrow_array::RecordBatch;
 use futures::executor::block_on;
-use krishiv_session::functions::{col, lit, sum};
+use krishiv_session::functions::{col, lit, sum, when};
 use krishiv_session::{DataFrame, Session, WindowSpec};
 
 const ROWS: &str = "SELECT * FROM VALUES \
@@ -263,4 +263,41 @@ fn reader_shortcuts() {
     let text = s.read().text([write("t.txt", "hello\n")]);
     same(&text, "SELECT 'hello' AS value");
     same(&s.read().table("t").select([col("id")]), "SELECT id FROM t");
+}
+
+#[test]
+fn when_otherwise_is_case_when() {
+    let s = session();
+    let size = when(col("id").gt(lit(2)), lit("big"))
+        .when(col("id").gt(lit(1)), lit("mid"))
+        .unwrap()
+        .otherwise(lit("small"))
+        .unwrap();
+    let open = when(col("id").gt(lit(2)), lit("big"));
+    let df = s
+        .table("t")
+        .select([size.alias("size"), open.alias("open")]);
+    let sql = block_on(s.sql(
+        "SELECT CASE WHEN id > 2 THEN 'big' WHEN id > 1 THEN 'mid' ELSE 'small' END AS size, \
+         CASE WHEN id > 2 THEN 'big' END AS open FROM t",
+    ))
+    .unwrap();
+    assert_eq!(
+        rows(&block_on(df.collect()).unwrap()),
+        rows(&block_on(sql.collect()).unwrap())
+    );
+}
+
+#[test]
+fn when_and_otherwise_refuse_a_column_that_is_not_an_open_case() {
+    let closed = when(lit(true), lit(1)).otherwise(lit(2)).unwrap();
+    for refused in [
+        col("id").when(lit(true), lit(1)),
+        col("id").otherwise(lit(1)),
+        closed.clone().when(lit(true), lit(3)),
+        closed.otherwise(lit(3)),
+    ] {
+        let text = refused.unwrap_err().to_string();
+        assert!(text.contains("INVALID_PARAMETER_VALUE"), "{text}");
+    }
 }

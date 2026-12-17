@@ -2,6 +2,8 @@
 //! [`Column`]: an expression of a DataFrame, built with [`crate::functions`]
 //! and the methods and operators here, as PySpark's `Column`.
 
+use krishiv_common::error::InvalidParameterValueString;
+use krishiv_common::error::KrishivError;
 use std::ops;
 use std::sync::Arc;
 
@@ -308,6 +310,64 @@ impl Column {
     #[must_use]
     pub fn between(self, low: impl Into<Self>, high: impl Into<Self>) -> Self {
         Self::call(Builtin::Between, vec![self, low.into(), high.into()])
+    }
+
+    /// This `CASE WHEN` with one more branch, as PySpark's `Column.when`: `value` where
+    /// `condition` is true and no earlier branch matched. Start one with
+    /// [`crate::functions::when`].
+    ///
+    /// ```
+    /// # use krishiv_session::functions::{col, lit, when};
+    /// let c = when(col("a").gt(lit(1)), lit("big")).when(col("a").gt(lit(0)), lit("small"))?;
+    /// assert!(col("a").when(lit(true), lit(1)).is_err());
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// `INVALID_PARAMETER_VALUE` if this column was not made by `when`, or already has its
+    /// [`Self::otherwise`].
+    pub fn when(self, condition: Self, value: Self) -> Result<Self, KrishivError> {
+        self.extend_case("Column::when", [condition, value])
+    }
+
+    /// This `CASE WHEN` with `value` where no branch matched, as PySpark's `Column.otherwise`.
+    /// Without it such rows are `NULL`.
+    ///
+    /// ```
+    /// # use krishiv_session::functions::{col, lit, when};
+    /// let c = when(col("a").gt(lit(1)), lit("big")).otherwise(lit("small"))?;
+    /// assert!(c.otherwise(lit("again")).is_err());
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Self::when`].
+    pub fn otherwise(self, value: Self) -> Result<Self, KrishivError> {
+        self.extend_case("Column::otherwise", [value])
+    }
+
+    fn extend_case<const N: usize>(
+        self,
+        method: &str,
+        more: [Self; N],
+    ) -> Result<Self, KrishivError> {
+        match &self.expr.node {
+            ExprNode::Function(call)
+                if call.name == "when"
+                    && call.qualifier.is_empty()
+                    && call.args.len().is_multiple_of(2) =>
+            {
+                let mut call = call.clone();
+                call.args.extend(more.into_iter().map(|c| Arc::new(c.expr)));
+                Ok(Self::new(Expr::new(ExprNode::Function(call))))
+            }
+            _ => Err(InvalidParameterValueString {
+                parameter: "this".to_owned(),
+                function_name: method.to_owned(),
+                invalid_value: "a column that is not a when() without otherwise()".to_owned(),
+            }
+            .into()),
+        }
     }
 
     /// The field `name` of this struct (`self.name` in SQL reads the same

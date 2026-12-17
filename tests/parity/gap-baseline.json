@@ -156,10 +156,8 @@
  "rust.methods": [
   "Catalog.createExternalTable",
   "Catalog.registerFunction",
-  "Column.otherwise",
   "Column.outer",
   "Column.transform",
-  "Column.when",
   "DataFrame.approxQuantile",
   "DataFrame.asTable",
   "DataFrame.coalesce",

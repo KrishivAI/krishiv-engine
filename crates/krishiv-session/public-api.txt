@@ -1880,6 +1880,7 @@ pub fn krishiv_session::functions::vector_sum(krishiv_session::Column) -> krishi
 pub fn krishiv_session::functions::version() -> krishiv_session::Column
 pub fn krishiv_session::functions::weekday(krishiv_session::Column) -> krishiv_session::Column
 pub fn krishiv_session::functions::weekofyear(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::when(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
 pub fn krishiv_session::functions::width_bucket(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, impl krishiv_session::functions::IntOrColumn) -> krishiv_session::Column
 pub fn krishiv_session::functions::xxhash64(impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
 pub fn krishiv_session::functions::year(krishiv_session::Column) -> krishiv_session::Column
@@ -2372,8 +2373,10 @@ pub fn krishiv_session::Column::rlike(self, &str) -> Self
 pub fn krishiv_session::Column::startswith(self, Self) -> Self
 pub fn krishiv_session::Column::substr(self, Self, Self) -> Self
 pub fn krishiv_session::Column::try_cast(self, krishiv_types::data_type::DataType) -> Self
+pub fn krishiv_session::Column::when(self, Self, Self) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub fn krishiv_session::Column::with_field(self, &str, Self) -> Self
 impl krishiv_session::Column
+pub fn krishiv_session::Column::otherwise(self, Self) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub fn krishiv_session::Column::over(self, krishiv_session::WindowSpec) -> Self
 impl core::clone::Clone for krishiv_session::Column
 pub fn krishiv_session::Column::clone(&self) -> krishiv_session::Column
