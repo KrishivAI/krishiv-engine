@@ -60,6 +60,13 @@ pub(crate) struct Retention {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CreateMode {
     /// `CREATE`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "W5b: ALTER TABLE .. CREATE BRANCH|TAG has no SQL syntax yet; the tests build it"
+        )
+    )]
     Create,
     /// `CREATE .. IF NOT EXISTS`.
     IfNotExists,
@@ -73,6 +80,13 @@ pub(crate) enum CreateMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RefChange {
     /// `ALTER TABLE t CREATE|REPLACE BRANCH|TAG`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "W5b: ALTER TABLE .. CREATE BRANCH|TAG has no SQL syntax yet; the tests build it"
+        )
+    )]
     Put {
         kind: RefKind,
         name: String,
@@ -82,6 +96,13 @@ pub(crate) enum RefChange {
         retention: Retention,
     },
     /// `ALTER TABLE t DROP BRANCH|TAG`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "W5b: ALTER TABLE .. DROP BRANCH|TAG has no SQL syntax yet; the tests build it"
+        )
+    )]
     Drop {
         kind: RefKind,
         name: String,
@@ -171,7 +192,7 @@ fn expect_ref<'r>(
 
 /// `from` with the given clauses, checked as `SnapshotRef.Builder` does.
 fn with_retention(
-    from: SnapshotRetention,
+    from: &SnapshotRetention,
     given: Retention,
 ) -> Result<SnapshotRetention, KrishivError> {
     if given.min_snapshots_to_keep.is_some_and(|n| n <= 0) {
@@ -183,7 +204,7 @@ fn with_retention(
     if given.max_ref_age_ms.is_some_and(|n| n <= 0) {
         return refused("Max reference age must be greater than 0".to_owned());
     }
-    Ok(match from {
+    Ok(match *from {
         SnapshotRetention::Branch {
             min_snapshots_to_keep,
             max_snapshot_age_ms,
@@ -332,7 +353,7 @@ fn new_ref(
             max_ref_age_ms: None,
         },
     };
-    with_retention(from, given)
+    with_retention(&from, given)
 }
 
 /// The ref `op` leaves in `meta`: `Some(None)` removes it, `None` changes nothing.
@@ -370,7 +391,7 @@ fn apply(
         }
         Op::Replace(kind, name, id, given) => {
             let old = expect_ref(refs, *kind, name)?;
-            let retention = with_retention(old.retention.clone(), *given)?;
+            let retention = with_retention(&old.retention, *given)?;
             known(name, *id)?;
             SnapshotReference::new(*id, retention)
         }

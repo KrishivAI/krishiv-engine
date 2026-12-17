@@ -4,7 +4,7 @@
 //! order over a table with the recorded snapshots, then the commit loop: races, the retry budget,
 //! an unknown answer, a replaced table.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64};
 use std::sync::{Arc, Mutex};
@@ -13,7 +13,9 @@ use arrow_array::{Array, Int64Array, RecordBatch, StringArray};
 use arrow_schema::DataType;
 use async_trait::async_trait;
 use iceberg::io::FileIO;
-use iceberg::spec::{Operation, SnapshotRetention, TableMetadata, TableMetadataBuilder};
+use iceberg::spec::{
+    Operation, Snapshot, SnapshotRetention, Summary, TableMetadata, TableMetadataBuilder,
+};
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_plan::procedure::{ProcedureContext, ProcedureType, ProcedureValue};
@@ -120,7 +122,7 @@ impl CommitTable for Memory {
             Some(Before::Unknown) => return CommitOutcome::Unknown("a reset".to_owned()),
             Some(Before::Refused) => return CommitOutcome::Conflict { stale: true },
             Some(Before::Duplicated) => {
-                *meta = updated(&meta, updates.clone());
+                *meta = updated(&meta, updates);
                 return CommitOutcome::Conflict { stale: false };
             }
             Some(Before::Replaced) => {
@@ -180,8 +182,9 @@ fn table(snapshots: &[(i64, Option<i64>)], refs: Value) -> TableMetadata {
         "snapshots": list,
         "snapshot-log": [],
         "metadata-log": [],
-        "refs": refs,
+        "refs": null,
     });
+    meta["refs"] = refs;
     if let Some(id) = meta["refs"]["main"]["snapshot-id"].as_i64() {
         meta["current-snapshot-id"] = json!(id);
     }
@@ -724,18 +727,19 @@ fn a_table_without_a_snapshot() {
 
 /// A snapshot another writer commits first.
 fn foreign(id: i64, on: &str) -> Before {
-    let snapshot = json!({
-        "snapshot-id": id,
-        "sequence-number": 1,
-        "timestamp-ms": 1500,
-        "manifest-list": format!("file:/wh/db/t/metadata/snap-{id}.avro"),
-        "summary": {"operation": "append"},
-        "schema-id": 0,
-    });
+    let snapshot = Snapshot::builder()
+        .with_snapshot_id(id)
+        .with_sequence_number(1)
+        .with_timestamp_ms(1500)
+        .with_manifest_list(format!("file:/wh/db/t/metadata/snap-{id}.avro"))
+        .with_schema_id(0)
+        .with_summary(Summary {
+            operation: Operation::Append,
+            additional_properties: HashMap::new(),
+        })
+        .build();
     Before::Other(vec![
-        TableUpdate::AddSnapshot {
-            snapshot: serde_json::from_value(snapshot).unwrap(),
-        },
+        TableUpdate::AddSnapshot { snapshot },
         set(on, branch(id)),
     ])
 }
