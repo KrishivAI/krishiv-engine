@@ -1,0 +1,182 @@
+{
+ "format_version": 1,
+ "spark_version": "4.2.0",
+ "status": "oracle",
+ "generator": "tests/scripts/gen_streaming_foreach_batch_goldens.py",
+ "mode": "local[2], in-memory catalog, session time zone UTC, shuffle partitions 2",
+ "cases": [
+  {
+   "id": "always-raises",
+   "what": "A function that always raises: the calls of one run.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "rows": [
+       1
+      ]
+     }
+    ],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "[FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):\n  File \"/home/krishiv/.cache/uv/archive-v0/7yVsSCBD5g9-tzXo/lib/python3.12/site-packages/py4j/clientserver.py\", line 644, in _call_proxy\n    return_value = getattr(self.pool[obj_id], method)(*params)\n                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/krishiv/.cache/uv/archive-v0/7yVsSCBD5g9-tzXo/lib/python3.12/site-packages/pyspark/sql/utils.py\", line 166, in call\n    raise e\n  File \"/home/krishiv/.cache/uv/archive-v0/7yVsSCBD5g9-tzXo/lib/python3.12/site-packages/pyspark/sql/utils.py\", line 163, in call\n    self.func(DataFrame(jdf, wrapped_session_jdf), batch_id)\n  File \"/home/krishiv/code/k2/krishiv-engine/.worktrees/s17-gold-s/tests/scripts/streaming_golden_lib.py\", line 85, in sink\n    on_batch(batch, batch_id, call)\n  File \"/home/krishiv/code/k2/krishiv-engine/.worktrees/s17-gold-s/tests/scripts/gen_streaming_foreach_batch_goldens.py\", line 22, in raises\n    raise ValueError(\"boom\")\nValueError: boom\n SQLSTATE: 39000",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):"
+    }
+   }
+  },
+  {
+   "id": "raises-in-both-runs",
+   "what": "A function that raises in the first run and again after the restart.",
+   "observed": {
+    "runs": [
+     {
+      "calls": [
+       {
+        "batchId": 0,
+        "rows": [
+         1
+        ]
+       }
+      ],
+      "error": {
+       "kind": "error",
+       "python_type": "StreamingQueryException",
+       "condition": "STREAM_FAILED",
+       "sqlstate": "XXKST",
+       "parameters": {
+        "id": "<uuid>",
+        "message": "[FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):\n  File \"/home/krishiv/.cache/uv/archive-v0/7yVsSCBD5g9-tzXo/lib/python3.12/site-packages/py4j/clientserver.py\", line 644, in _call_proxy\n    return_value = getattr(self.pool[obj_id], method)(*params)\n                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/krishiv/.cache/uv/archive-v0/7yVsSCBD5g9-tzXo/lib/python3.12/site-packages/pyspark/sql/utils.py\", line 166, in call\n    raise e\n  File \"/home/krishiv/.cache/uv/archive-v0/7yVsSCBD5g9-tzXo/lib/python3.12/site-packages/pyspark/sql/utils.py\", line 163, in call\n    self.func(DataFrame(jdf, wrapped_session_jdf), batch_id)\n  File \"/home/krishiv/code/k2/krishiv-engine/.worktrees/s17-gold-s/tests/scripts/streaming_golden_lib.py\", line 85, in sink\n    on_batch(batch, batch_id, call)\n  File \"/home/krishiv/code/k2/krishiv-engine/.worktrees/s17-gold-s/tests/scripts/gen_streaming_foreach_batch_goldens.py\", line 22, in raises\n    raise ValueError(\"boom\")\nValueError: boom\n SQLSTATE: 39000",
+        "runId": "<uuid>"
+       },
+       "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):"
+      }
+     },
+     {
+      "calls": [
+       {
+        "batchId": 0,
+        "rows": [
+         1
+        ]
+       }
+      ],
+      "error": {
+       "kind": "error",
+       "python_type": "StreamingQueryException",
+       "condition": "STREAM_FAILED",
+       "sqlstate": "XXKST",
+       "parameters": {
+        "id": "<uuid>",
+        "message": "[FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):\n  File \"/home/krishiv/.cache/uv/archive-v0/7yVsSCBD5g9-tzXo/lib/python3.12/site-packages/py4j/clientserver.py\", line 644, in _call_proxy\n    return_value = getattr(self.pool[obj_id], method)(*params)\n                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/krishiv/.cache/uv/archive-v0/7yVsSCBD5g9-tzXo/lib/python3.12/site-packages/pyspark/sql/utils.py\", line 166, in call\n    raise e\n  File \"/home/krishiv/.cache/uv/archive-v0/7yVsSCBD5g9-tzXo/lib/python3.12/site-packages/pyspark/sql/utils.py\", line 163, in call\n    self.func(DataFrame(jdf, wrapped_session_jdf), batch_id)\n  File \"/home/krishiv/code/k2/krishiv-engine/.worktrees/s17-gold-s/tests/scripts/streaming_golden_lib.py\", line 85, in sink\n    on_batch(batch, batch_id, call)\n  File \"/home/krishiv/code/k2/krishiv-engine/.worktrees/s17-gold-s/tests/scripts/gen_streaming_foreach_batch_goldens.py\", line 22, in raises\n    raise ValueError(\"boom\")\nValueError: boom\n SQLSTATE: 39000",
+        "runId": "<uuid>"
+       },
+       "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "two-actions-same-rows",
+   "what": "A file is added between two actions on the same batch DataFrame.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "rows": [
+       1,
+       2
+      ],
+      "second_action_rows": [
+       1,
+       2
+      ],
+      "count": 2
+     }
+    ]
+   }
+  },
+  {
+   "id": "batch-is-not-streaming",
+   "what": "isStreaming of the DataFrame handed to the function.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "rows": [
+       1
+      ],
+      "isStreaming": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "no-action-commits",
+   "what": "A function that runs no action on the batch, then a second run with no new data.",
+   "observed": {
+    "runs": [
+     [
+      0
+     ],
+     []
+    ]
+   }
+  },
+  {
+   "id": "raises-after-an-action",
+   "what": "A function that reads the batch, then raises; the restart sees the same batch id and rows.",
+   "observed": {
+    "runs": [
+     {
+      "calls": [
+       {
+        "batchId": 0,
+        "rows": [
+         1,
+         2
+        ]
+       }
+      ],
+      "error": {
+       "kind": "error",
+       "python_type": "StreamingQueryException",
+       "condition": "STREAM_FAILED",
+       "sqlstate": "XXKST",
+       "parameters": {
+        "id": "<uuid>",
+        "message": "[FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):\n  File \"/home/krishiv/.cache/uv/archive-v0/7yVsSCBD5g9-tzXo/lib/python3.12/site-packages/py4j/clientserver.py\", line 644, in _call_proxy\n    return_value = getattr(self.pool[obj_id], method)(*params)\n                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/krishiv/.cache/uv/archive-v0/7yVsSCBD5g9-tzXo/lib/python3.12/site-packages/pyspark/sql/utils.py\", line 166, in call\n    raise e\n  File \"/home/krishiv/.cache/uv/archive-v0/7yVsSCBD5g9-tzXo/lib/python3.12/site-packages/pyspark/sql/utils.py\", line 163, in call\n    self.func(DataFrame(jdf, wrapped_session_jdf), batch_id)\n  File \"/home/krishiv/code/k2/krishiv-engine/.worktrees/s17-gold-s/tests/scripts/streaming_golden_lib.py\", line 85, in sink\n    on_batch(batch, batch_id, call)\n  File \"/home/krishiv/code/k2/krishiv-engine/.worktrees/s17-gold-s/tests/scripts/gen_streaming_foreach_batch_goldens.py\", line 22, in raises\n    raise ValueError(\"boom\")\nValueError: boom\n SQLSTATE: 39000",
+        "runId": "<uuid>"
+       },
+       "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):"
+      }
+     },
+     {
+      "calls": [
+       {
+        "batchId": 0,
+        "rows": [
+         1,
+         2
+        ]
+       },
+       {
+        "batchId": 1,
+        "rows": [
+         3
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

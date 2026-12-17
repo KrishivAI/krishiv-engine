@@ -1,0 +1,250 @@
+{
+ "format_version": 1,
+ "spark_version": "4.2.0",
+ "status": "oracle",
+ "generator": "tests/scripts/gen_streaming_batch_ids_goldens.py",
+ "mode": "local[2], in-memory catalog, session time zone UTC, shuffle partitions 2",
+ "cases": [
+  {
+   "id": "empty-source",
+   "what": "AvailableNow over a directory with no files.",
+   "observed": {
+    "calls": []
+   }
+  },
+  {
+   "id": "rerun-without-new-data",
+   "what": "One file, a run, a second run with no new data, then a new file and a third run.",
+   "observed": {
+    "runs": [
+     {
+      "calls": [
+       {
+        "batchId": 0,
+        "rows": [
+         1
+        ]
+       }
+      ]
+     },
+     {
+      "calls": []
+     },
+     {
+      "calls": [
+       {
+        "batchId": 1,
+        "rows": [
+         2
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "once-without-new-data",
+   "what": "One file, trigger Once, then Once again with no new data.",
+   "observed": {
+    "runs": [
+     {
+      "calls": [
+       {
+        "batchId": 0,
+        "rows": [
+         1
+        ]
+       }
+      ]
+     },
+     {
+      "calls": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "empty-file",
+   "what": "A new file with zero rows, then a file with one row.",
+   "observed": {
+    "runs": [
+     {
+      "calls": [
+       {
+        "batchId": 0,
+        "rows": []
+       }
+      ]
+     },
+     {
+      "calls": [
+       {
+        "batchId": 1,
+        "rows": [
+         1
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "filter-removes-every-row",
+   "what": "New input whose rows are all removed by a filter.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "rows": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "ids-continue-across-runs",
+   "what": "Three files split one per epoch, then two more in a later run.",
+   "observed": {
+    "runs": [
+     {
+      "calls": [
+       {
+        "batchId": 0,
+        "rows": [
+         0
+        ]
+       },
+       {
+        "batchId": 1,
+        "rows": [
+         1
+        ]
+       },
+       {
+        "batchId": 2,
+        "rows": [
+         2
+        ]
+       }
+      ]
+     },
+     {
+      "calls": [
+       {
+        "batchId": 3,
+        "rows": [
+         3
+        ]
+       },
+       {
+        "batchId": 4,
+        "rows": [
+         4
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "failed-first-batch-is-replayed",
+   "what": "Batch 0 fails; a file is added before the restart.",
+   "observed": {
+    "runs": [
+     {
+      "calls": [
+       {
+        "batchId": 0,
+        "rows": [
+         1
+        ]
+       }
+      ],
+      "error": {
+       "kind": "error",
+       "python_type": "StreamingQueryException",
+       "condition": "STREAM_FAILED",
+       "sqlstate": "XXKST",
+       "parameters": {
+        "id": "<uuid>",
+        "message": "[FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):\n  File \"/home/krishiv/.cache/uv/archive-v0/7yVsSCBD5g9-tzXo/lib/python3.12/site-packages/py4j/clientserver.py\", line 644, in _call_proxy\n    return_value = getattr(self.pool[obj_id], method)(*params)\n                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/krishiv/.cache/uv/archive-v0/7yVsSCBD5g9-tzXo/lib/python3.12/site-packages/pyspark/sql/utils.py\", line 166, in call\n    raise e\n  File \"/home/krishiv/.cache/uv/archive-v0/7yVsSCBD5g9-tzXo/lib/python3.12/site-packages/pyspark/sql/utils.py\", line 163, in call\n    self.func(DataFrame(jdf, wrapped_session_jdf), batch_id)\n  File \"/home/krishiv/code/k2/krishiv-engine/.worktrees/s17-gold-s/tests/scripts/streaming_golden_lib.py\", line 85, in sink\n    on_batch(batch, batch_id, call)\n  File \"/home/krishiv/code/k2/krishiv-engine/.worktrees/s17-gold-s/tests/scripts/gen_streaming_batch_ids_goldens.py\", line 24, in hook\n    raise RuntimeError(\"injected\")\nRuntimeError: injected\n SQLSTATE: 39000",
+        "runId": "<uuid>"
+       },
+       "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):"
+      }
+     },
+     {
+      "calls": [
+       {
+        "batchId": 0,
+        "rows": [
+         1
+        ]
+       },
+       {
+        "batchId": 1,
+        "rows": [
+         2
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "failed-middle-batch-is-replayed",
+   "what": "Batch 1 of 3 fails; the restart continues from the same checkpoint.",
+   "observed": {
+    "runs": [
+     {
+      "calls": [
+       {
+        "batchId": 0,
+        "rows": [
+         0
+        ]
+       },
+       {
+        "batchId": 1,
+        "rows": [
+         1
+        ]
+       }
+      ],
+      "error": {
+       "kind": "error",
+       "python_type": "StreamingQueryException",
+       "condition": "STREAM_FAILED",
+       "sqlstate": "XXKST",
+       "parameters": {
+        "id": "<uuid>",
+        "message": "[FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):\n  File \"/home/krishiv/.cache/uv/archive-v0/7yVsSCBD5g9-tzXo/lib/python3.12/site-packages/py4j/clientserver.py\", line 644, in _call_proxy\n    return_value = getattr(self.pool[obj_id], method)(*params)\n                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/krishiv/.cache/uv/archive-v0/7yVsSCBD5g9-tzXo/lib/python3.12/site-packages/pyspark/sql/utils.py\", line 166, in call\n    raise e\n  File \"/home/krishiv/.cache/uv/archive-v0/7yVsSCBD5g9-tzXo/lib/python3.12/site-packages/pyspark/sql/utils.py\", line 163, in call\n    self.func(DataFrame(jdf, wrapped_session_jdf), batch_id)\n  File \"/home/krishiv/code/k2/krishiv-engine/.worktrees/s17-gold-s/tests/scripts/streaming_golden_lib.py\", line 85, in sink\n    on_batch(batch, batch_id, call)\n  File \"/home/krishiv/code/k2/krishiv-engine/.worktrees/s17-gold-s/tests/scripts/gen_streaming_batch_ids_goldens.py\", line 24, in hook\n    raise RuntimeError(\"injected\")\nRuntimeError: injected\n SQLSTATE: 39000",
+        "runId": "<uuid>"
+       },
+       "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: [FOREACH_BATCH_USER_FUNCTION_ERROR] An error occurred in the user provided function in foreach batch sink. Reason: An exception was raised by the Python Proxy. Return Message: Traceback (most recent call last):"
+      }
+     },
+     {
+      "calls": [
+       {
+        "batchId": 1,
+        "rows": [
+         1
+        ]
+       },
+       {
+        "batchId": 2,
+        "rows": [
+         2
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}
