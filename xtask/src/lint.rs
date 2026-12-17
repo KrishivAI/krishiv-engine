@@ -102,7 +102,7 @@ fn runs_on_labels(lines: &[&str], i: usize, rest: &str) -> Vec<String> {
 /// - Only GitHub-hosted runners are allowed (public repository policy):
 ///   every `runs-on` label must be a literal `ubuntu-*`, `macos-*` or
 ///   `windows-*` image. Self-hosted or custom labels and expressions fail, but
-///   for the exact [`CELESTO_GUARD`] in ci.yml.
+///   for the exact `CELESTO_GUARD` in ci.yml.
 /// - Every `uses:` is pinned to a full commit SHA (or a local action, or a
 ///   Docker image by digest).
 #[must_use]
