@@ -8,19 +8,19 @@
  {
   "file": "job01.py",
   "line": 6,
-  "name": "xpath_int",
+  "name": "schema_of_avro",
   "status": "not yet"
  },
  {
   "file": "job02.py",
   "line": 5,
-  "name": "schema_of_avro",
+  "name": "collations",
   "status": "not yet"
  },
  {
   "file": "job02.py",
   "line": 7,
-  "name": "schema_of_avro",
+  "name": "collations",
   "status": "not yet"
  },
  {
@@ -38,13 +38,13 @@
  {
   "file": "job04.py",
   "line": 7,
-  "name": "reflect",
+  "name": "approx_top_k_estimate",
   "status": "not yet"
  },
  {
   "file": "job04.py",
   "line": 9,
-  "name": "reflect",
+  "name": "approx_top_k_estimate",
   "status": "not yet"
  },
  {
@@ -56,19 +56,19 @@
  {
   "file": "job05.py",
   "line": 6,
-  "name": "xpath_int",
+  "name": "schema_of_avro",
   "status": "not yet"
  },
  {
   "file": "job05.py",
   "line": 7,
-  "name": "java_method",
+  "name": "approx_top_k_combine",
   "status": "not yet"
  },
  {
   "file": "job05.py",
   "line": 10,
-  "name": "schema_of_avro",
+  "name": "collations",
   "status": "not yet"
  },
  {
@@ -104,13 +104,13 @@
  {
   "file": "job08.py",
   "line": 7,
-  "name": "python_worker_logs",
+  "name": "approx_top_k_estimate",
   "status": "not yet"
  },
  {
   "file": "job09.py",
   "line": 5,
-  "name": "collations",
+  "name": "approx_top_k_combine",
   "status": "not yet"
  },
  {
@@ -128,56 +128,56 @@
  {
   "file": "job10.py",
   "line": 7,
-  "name": "sentences",
-  "status": "not yet"
- },
- {
-  "file": "job11.py",
-  "line": 6,
   "name": "java_method",
   "status": "not yet"
  },
  {
   "file": "job11.py",
+  "line": 6,
+  "name": "try_reflect",
+  "status": "not yet"
+ },
+ {
+  "file": "job11.py",
   "line": 7,
-  "name": "xpath_long",
+  "name": "approx_top_k_combine",
   "status": "not yet"
  },
  {
   "file": "job11.py",
   "line": 8,
-  "name": "legacy_fn_22",
-  "status": "unknown"
- },
- {
-  "file": "job11.py",
-  "line": 10,
-  "name": "approx_top_k",
-  "status": "not yet"
- },
- {
-  "file": "job12.py",
-  "line": 6,
-  "name": "legacy_fn_3",
-  "status": "unknown"
- },
- {
-  "file": "job13.py",
-  "line": 5,
-  "name": "xpath",
-  "status": "not yet"
- },
- {
-  "file": "job13.py",
-  "line": 6,
   "name": "schema_of_avro",
   "status": "not yet"
  },
  {
-  "file": "job13.py",
+  "file": "job11.py",
   "line": 9,
   "name": "legacy_fn_22",
   "status": "unknown"
+ },
+ {
+  "file": "job12.py",
+  "line": 5,
+  "name": "approx_top_k",
+  "status": "not yet"
+ },
+ {
+  "file": "job13.py",
+  "line": 5,
+  "name": "python_worker_logs",
+  "status": "not yet"
+ },
+ {
+  "file": "job13.py",
+  "line": 6,
+  "name": "try_reflect",
+  "status": "not yet"
+ },
+ {
+  "file": "job13.py",
+  "line": 7,
+  "name": "approx_top_k",
+  "status": "not yet"
  },
  {
   "file": "job14.py",
@@ -188,7 +188,7 @@
  {
   "file": "job14.py",
   "line": 7,
-  "name": "xpath",
+  "name": "python_worker_logs",
   "status": "not yet"
  },
  {
@@ -200,49 +200,49 @@
  {
   "file": "job14.py",
   "line": 9,
-  "name": "sentences",
+  "name": "java_method",
   "status": "not yet"
  },
  {
   "file": "job14.py",
   "line": 10,
-  "name": "approx_top_k_estimate",
+  "name": "approx_top_k_accumulate",
   "status": "not yet"
  },
  {
   "file": "job15.py",
   "line": 6,
-  "name": "sentences",
+  "name": "try_reflect",
   "status": "not yet"
  },
  {
   "file": "job15.py",
-  "line": 7,
-  "name": "legacy_fn_37",
+  "line": 8,
+  "name": "legacy_fn_25",
   "status": "unknown"
  },
  {
   "file": "job15.py",
   "line": 10,
-  "name": "approx_top_k_estimate",
+  "name": "approx_top_k_accumulate",
   "status": "not yet"
  },
  {
   "file": "job16.py",
   "line": 5,
-  "name": "xpath_int",
+  "name": "schema_of_avro",
   "status": "not yet"
  },
  {
   "file": "job16.py",
   "line": 7,
-  "name": "xpath_string",
+  "name": "sentences",
   "status": "not yet"
  },
  {
   "file": "job17.py",
   "line": 5,
-  "name": "approx_top_k_estimate",
+  "name": "sentences",
   "status": "not yet"
  },
  {
@@ -254,13 +254,13 @@
  {
   "file": "job18.py",
   "line": 9,
-  "name": "approx_top_k_accumulate",
+  "name": "approx_top_k",
   "status": "not yet"
  },
  {
   "file": "job19.py",
   "line": 5,
-  "name": "schema_of_avro",
+  "name": "collations",
   "status": "not yet"
  },
  {
@@ -272,7 +272,7 @@
  {
   "file": "job20.py",
   "line": 9,
-  "name": "sentences",
+  "name": "java_method",
   "status": "not yet"
  },
  {
@@ -296,13 +296,13 @@
  {
   "file": "job22.py",
   "line": 8,
-  "name": "xpath_number",
+  "name": "schema_of_variant_agg",
   "status": "not yet"
  },
  {
   "file": "job23.py",
   "line": 5,
-  "name": "approx_top_k_accumulate",
+  "name": "approx_top_k",
   "status": "not yet"
  },
  {
@@ -313,92 +313,116 @@
  },
  {
   "file": "job23.py",
-  "line": 8,
-  "name": "legacy_fn_25",
-  "status": "unknown"
- },
- {
-  "file": "job24.py",
   "line": 7,
-  "name": "xpath_long",
-  "status": "not yet"
- },
- {
-  "file": "job25.py",
-  "line": 5,
-  "name": "schema_of_avro",
-  "status": "not yet"
- },
- {
-  "file": "job25.py",
-  "line": 6,
-  "name": "schema_of_avro",
-  "status": "not yet"
- },
- {
-  "file": "job25.py",
-  "line": 7,
-  "name": "legacy_fn_35",
+  "name": "legacy_fn_21",
   "status": "unknown"
  },
  {
-  "file": "job25.py",
+  "file": "job23.py",
   "line": 8,
-  "name": "legacy_fn_3",
-  "status": "unknown"
- },
- {
-  "file": "job25.py",
-  "line": 9,
-  "name": "legacy_fn_5",
-  "status": "unknown"
- },
- {
-  "file": "job27.py",
-  "line": 6,
-  "name": "approx_top_k_accumulate",
-  "status": "not yet"
- },
- {
-  "file": "job27.py",
-  "line": 8,
-  "name": "java_method",
-  "status": "not yet"
- },
- {
-  "file": "job28.py",
-  "line": 5,
-  "name": "xpath_number",
-  "status": "not yet"
- },
- {
-  "file": "job28.py",
-  "line": 6,
-  "name": "legacy_fn_19",
-  "status": "unknown"
- },
- {
-  "file": "job28.py",
-  "line": 7,
   "name": "legacy_fn_33",
   "status": "unknown"
  },
  {
-  "file": "job29.py",
+  "file": "job24.py",
   "line": 5,
   "name": "schema_of_avro",
   "status": "not yet"
  },
  {
-  "file": "job29.py",
-  "line": 8,
-  "name": "xpath_long",
+  "file": "job24.py",
+  "line": 7,
+  "name": "approx_top_k_estimate",
   "status": "not yet"
+ },
+ {
+  "file": "job24.py",
+  "line": 9,
+  "name": "schema_of_avro",
+  "status": "not yet"
+ },
+ {
+  "file": "job24.py",
+  "line": 10,
+  "name": "legacy_fn_29",
+  "status": "unknown"
+ },
+ {
+  "file": "job25.py",
+  "line": 5,
+  "name": "legacy_fn_19",
+  "status": "unknown"
+ },
+ {
+  "file": "job25.py",
+  "line": 7,
+  "name": "legacy_fn_28",
+  "status": "unknown"
+ },
+ {
+  "file": "job25.py",
+  "line": 8,
+  "name": "legacy_fn_12",
+  "status": "unknown"
+ },
+ {
+  "file": "job26.py",
+  "line": 5,
+  "name": "approx_top_k",
+  "status": "not yet"
+ },
+ {
+  "file": "job26.py",
+  "line": 6,
+  "name": "python_worker_logs",
+  "status": "not yet"
+ },
+ {
+  "file": "job26.py",
+  "line": 7,
+  "name": "approx_top_k",
+  "status": "not yet"
+ },
+ {
+  "file": "job27.py",
+  "line": 5,
+  "name": "legacy_fn_28",
+  "status": "unknown"
+ },
+ {
+  "file": "job27.py",
+  "line": 6,
+  "name": "legacy_fn_13",
+  "status": "unknown"
+ },
+ {
+  "file": "job27.py",
+  "line": 7,
+  "name": "legacy_fn_28",
+  "status": "unknown"
+ },
+ {
+  "file": "job28.py",
+  "line": 5,
+  "name": "legacy_fn_6",
+  "status": "unknown"
+ },
+ {
+  "file": "job28.py",
+  "line": 6,
+  "name": "approx_top_k_combine",
+  "status": "not yet"
+ },
+ {
+  "file": "job28.py",
+  "line": 7,
+  "name": "legacy_fn_9",
+  "status": "unknown"
  },
  {
   "file": "q01.sql",
   "line": 3,
-  "name": "try_reflect",
+  "name": "java_method",
   "status": "not yet"
  },
  {
@@ -410,60 +434,54 @@
  {
   "file": "q02.sql",
   "line": 6,
-  "name": "xpath_number",
+  "name": "sentences",
   "status": "not yet"
  },
  {
   "file": "q03.sql",
   "line": 2,
-  "name": "xpath_boolean",
+  "name": "python_worker_logs",
   "status": "not yet"
  },
  {
   "file": "q03.sql",
   "line": 4,
+  "name": "python_worker_logs",
+  "status": "not yet"
+ },
+ {
+  "file": "q03.sql",
+  "line": 5,
   "name": "legacy_fn_30",
   "status": "unknown"
  },
  {
-  "file": "q03.sql",
-  "line": 5,
-  "name": "schema_of_variant_agg",
-  "status": "not yet"
- },
- {
   "file": "q04.sql",
   "line": 2,
-  "name": "xpath_string",
+  "name": "collations",
   "status": "not yet"
  },
  {
   "file": "q04.sql",
-  "line": 4,
-  "name": "try_reflect",
+  "line": 3,
+  "name": "sentences",
   "status": "not yet"
  },
  {
   "file": "q04.sql",
   "line": 5,
-  "name": "legacy_fn_16",
-  "status": "unknown"
- },
- {
-  "file": "q05.sql",
-  "line": 2,
   "name": "java_method",
   "status": "not yet"
  },
  {
-  "file": "q06.sql",
-  "line": 2,
-  "name": "xpath_string",
-  "status": "not yet"
+  "file": "q05.sql",
+  "line": 3,
+  "name": "legacy_fn_35",
+  "status": "unknown"
  },
  {
-  "file": "q06.sql",
-  "line": 3,
+  "file": "q05.sql",
+  "line": 5,
   "name": "python_worker_logs",
   "status": "not yet"
  },
@@ -480,6 +498,12 @@
   "status": "unknown"
  },
  {
+  "file": "q06.sql",
+  "line": 7,
+  "name": "legacy_fn_8",
+  "status": "unknown"
+ },
+ {
   "file": "q07.sql",
   "line": 3,
   "name": "legacy_fn_3",
@@ -488,103 +512,103 @@
  {
   "file": "q07.sql",
   "line": 4,
-  "name": "xpath_string",
+  "name": "sentences",
   "status": "not yet"
  },
  {
-  "file": "q08.sql",
-  "line": 2,
-  "name": "legacy_fn_32",
+  "file": "q07.sql",
+  "line": 6,
+  "name": "legacy_fn_33",
   "status": "unknown"
  },
  {
-  "file": "q08.sql",
-  "line": 3,
-  "name": "collations",
-  "status": "not yet"
+  "file": "q07.sql",
+  "line": 7,
+  "name": "legacy_fn_2",
+  "status": "unknown"
  },
  {
   "file": "q09.sql",
-  "line": 3,
-  "name": "schema_of_avro",
-  "status": "not yet"
- },
- {
-  "file": "q09.sql",
-  "line": 6,
+  "line": 4,
   "name": "legacy_fn_24",
   "status": "unknown"
  },
  {
-  "file": "q10.sql",
-  "line": 3,
-  "name": "legacy_fn_14",
-  "status": "unknown"
- },
- {
-  "file": "q10.sql",
-  "line": 4,
-  "name": "legacy_fn_0",
-  "status": "unknown"
- },
- {
-  "file": "q10.sql",
+  "file": "q09.sql",
   "line": 5,
-  "name": "xpath_number",
-  "status": "not yet"
- },
- {
-  "file": "q11.sql",
-  "line": 3,
-  "name": "approx_top_k_accumulate",
-  "status": "not yet"
- },
- {
-  "file": "q11.sql",
-  "line": 4,
-  "name": "legacy_fn_26",
+  "name": "legacy_fn_12",
   "status": "unknown"
+ },
+ {
+  "file": "q10.sql",
+  "line": 3,
+  "name": "try_reflect",
+  "status": "not yet"
+ },
+ {
+  "file": "q10.sql",
+  "line": 4,
+  "name": "java_method",
+  "status": "not yet"
+ },
+ {
+  "file": "q10.sql",
+  "line": 6,
+  "name": "approx_top_k",
+  "status": "not yet"
+ },
+ {
+  "file": "q11.sql",
+  "line": 6,
+  "name": "python_worker_logs",
+  "status": "not yet"
+ },
+ {
+  "file": "q12.sql",
+  "line": 3,
+  "name": "python_worker_logs",
+  "status": "not yet"
  },
  {
   "file": "q12.sql",
   "line": 4,
-  "name": "xpath",
+  "name": "approx_top_k_accumulate",
   "status": "not yet"
  },
  {
   "file": "q13.sql",
   "line": 3,
-  "name": "legacy_fn_28",
-  "status": "unknown"
+  "name": "reflect",
+  "status": "not yet"
  },
  {
-  "file": "q13.sql",
-  "line": 4,
-  "name": "legacy_fn_37",
+  "file": "q14.sql",
+  "line": 3,
+  "name": "legacy_fn_29",
   "status": "unknown"
  },
  {
   "file": "q14.sql",
+  "line": 5,
+  "name": "approx_top_k",
+  "status": "not yet"
+ },
+ {
+  "file": "q15.sql",
   "line": 4,
   "name": "approx_top_k_accumulate",
   "status": "not yet"
  },
  {
   "file": "q15.sql",
-  "line": 4,
-  "name": "approx_top_k_estimate",
-  "status": "not yet"
- },
- {
-  "file": "q15.sql",
   "line": 5,
-  "name": "sentences",
+  "name": "java_method",
   "status": "not yet"
  },
  {
   "file": "q17.sql",
   "line": 3,
-  "name": "xpath_number",
+  "name": "schema_of_variant_agg",
   "status": "not yet"
  },
  {
@@ -596,7 +620,7 @@
  {
   "file": "q17.sql",
   "line": 5,
-  "name": "approx_top_k_combine",
+  "name": "approx_top_k_accumulate",
   "status": "not yet"
  },
  {
@@ -608,26 +632,20 @@
  {
   "file": "q18.sql",
   "line": 4,
-  "name": "sentences",
+  "name": "java_method",
   "status": "not yet"
  },
  {
   "file": "q18.sql",
   "line": 5,
-  "name": "schema_of_variant_agg",
+  "name": "collations",
   "status": "not yet"
  },
  {
   "file": "q19.sql",
   "line": 2,
-  "name": "sentences",
+  "name": "try_reflect",
   "status": "not yet"
- },
- {
-  "file": "q19.sql",
-  "line": 3,
-  "name": "legacy_fn_26",
-  "status": "unknown"
  },
  {
   "file": "q20.sql",
@@ -638,19 +656,19 @@
  {
   "file": "q20.sql",
   "line": 3,
-  "name": "xpath_long",
+  "name": "schema_of_avro",
   "status": "not yet"
  },
  {
   "file": "q20.sql",
   "line": 5,
-  "name": "xpath_double",
+  "name": "reflect",
   "status": "not yet"
  },
  {
   "file": "q21.sql",
   "line": 2,
-  "name": "python_worker_logs",
+  "name": "approx_top_k_estimate",
   "status": "not yet"
  },
  {
@@ -658,6 +676,18 @@
   "line": 3,
   "name": "legacy_fn_25",
   "status": "unknown"
+ },
+ {
+  "file": "q21.sql",
+  "line": 5,
+  "name": "approx_top_k",
+  "status": "not yet"
+ },
+ {
+  "file": "q22.sql",
+  "line": 2,
+  "name": "schema_of_avro",
+  "status": "not yet"
  },
  {
   "file": "q22.sql",
@@ -666,75 +696,57 @@
   "status": "unknown"
  },
  {
-  "file": "q23.sql",
-  "line": 2,
-  "name": "xpath_boolean",
-  "status": "not yet"
+  "file": "q22.sql",
+  "line": 5,
+  "name": "legacy_fn_13",
+  "status": "unknown"
  },
  {
   "file": "q23.sql",
-  "line": 3,
+  "line": 2,
   "name": "approx_top_k",
   "status": "not yet"
  },
  {
-  "file": "q24.sql",
-  "line": 2,
-  "name": "schema_of_variant_agg",
-  "status": "not yet"
- },
- {
-  "file": "q24.sql",
-  "line": 4,
-  "name": "approx_top_k_accumulate",
-  "status": "not yet"
- },
- {
-  "file": "q24.sql",
-  "line": 7,
-  "name": "sentences",
-  "status": "not yet"
- },
- {
-  "file": "q25.sql",
-  "line": 2,
-  "name": "java_method",
-  "status": "not yet"
- },
- {
-  "file": "q26.sql",
-  "line": 2,
-  "name": "legacy_fn_25",
-  "status": "unknown"
- },
- {
-  "file": "q26.sql",
+  "file": "q23.sql",
   "line": 3,
   "name": "python_worker_logs",
   "status": "not yet"
  },
  {
-  "file": "q26.sql",
+  "file": "q23.sql",
   "line": 4,
-  "name": "xpath_short",
+  "name": "approx_top_k",
+  "status": "not yet"
+ },
+ {
+  "file": "q24.sql",
+  "line": 4,
+  "name": "java_method",
+  "status": "not yet"
+ },
+ {
+  "file": "q25.sql",
+  "line": 2,
+  "name": "approx_top_k_combine",
+  "status": "not yet"
+ },
+ {
+  "file": "q26.sql",
+  "line": 3,
+  "name": "try_reflect",
   "status": "not yet"
  },
  {
   "file": "q27.sql",
   "line": 3,
-  "name": "approx_top_k",
-  "status": "not yet"
- },
- {
-  "file": "q27.sql",
-  "line": 4,
-  "name": "approx_top_k_combine",
+  "name": "try_reflect",
   "status": "not yet"
  },
  {
   "file": "q28.sql",
   "line": 2,
-  "name": "xpath_long",
+  "name": "schema_of_avro",
   "status": "not yet"
  },
  {
@@ -752,13 +764,13 @@
  {
   "file": "q28.sql",
   "line": 6,
-  "name": "reflect",
+  "name": "approx_top_k_estimate",
   "status": "not yet"
  },
  {
   "file": "q29.sql",
   "line": 2,
-  "name": "python_worker_logs",
+  "name": "approx_top_k_estimate",
   "status": "not yet"
  },
  {
