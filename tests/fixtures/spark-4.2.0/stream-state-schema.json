@@ -1,0 +1,461 @@
+{
+ "cases": [
+  {
+   "base": "agg_count",
+   "conf": {},
+   "decision": "D1",
+   "name": "same_query",
+   "outcome": "started",
+   "restart": "agg_count"
+  },
+  {
+   "base": "agg_count",
+   "conf": {},
+   "decision": "D1",
+   "name": "aggregate_alias_renamed",
+   "outcome": "started",
+   "restart": "agg_count_alias"
+  },
+  {
+   "base": "agg_count",
+   "conf": {},
+   "decision": "D1",
+   "name": "key_renamed",
+   "outcome": "started",
+   "restart": "agg_count_key_renamed"
+  },
+  {
+   "base": "agg_count",
+   "conf": {},
+   "decision": "D1",
+   "name": "filter_added_before_aggregate",
+   "outcome": "started",
+   "restart": "agg_count_after_filter"
+  },
+  {
+   "base": "agg_count",
+   "conf": {},
+   "decision": "D1",
+   "errors": [
+    {
+     "error_class": "STREAM_FAILED",
+     "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+     "params": {
+      "id": "26642bd5-2acb-4a79-a366-d83465c946ef",
+      "message": "[STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA] Streaming stateful operator name does not match with the operator in state metadata. This likely to happen when user adds/removes/changes stateful operator of existing streaming query.\nStateful operators in the metadata: [(OperatorId: 0 -> OperatorName: stateStoreSave)]; Stateful operators in current batch: [(OperatorId: 0 -> OperatorName: dedupe)]. SQLSTATE: 42K03",
+      "runId": "d1495eb1-bef9-412d-9f4e-dff1308d9b72"
+     },
+     "sqlstate": "XXKST"
+    },
+    {
+     "error_class": "STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA",
+     "java_class": "org.apache.spark.SparkRuntimeException",
+     "params": {
+      "OpsInCurBatchSeq": "(OperatorId: 0 -> OperatorName: dedupe)",
+      "OpsInMetadataSeq": "(OperatorId: 0 -> OperatorName: stateStoreSave)"
+     },
+     "sqlstate": "42K03"
+    }
+   ],
+   "name": "aggregate_to_dropDuplicates",
+   "outcome": "refused",
+   "restart": "dedup_k"
+  },
+  {
+   "base": "dedup_k",
+   "conf": {},
+   "decision": "D1",
+   "errors": [
+    {
+     "error_class": "STREAM_FAILED",
+     "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+     "params": {
+      "id": "0c1d4b8d-2518-4669-abef-2182b62a275c",
+      "message": "[STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA] Streaming stateful operator name does not match with the operator in state metadata. This likely to happen when user adds/removes/changes stateful operator of existing streaming query.\nStateful operators in the metadata: [(OperatorId: 0 -> OperatorName: dedupe)]; Stateful operators in current batch: [(OperatorId: 0 -> OperatorName: stateStoreSave)]. SQLSTATE: 42K03",
+      "runId": "aca12e52-8d28-41f4-8cc5-4b0bba40a3d5"
+     },
+     "sqlstate": "XXKST"
+    },
+    {
+     "error_class": "STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA",
+     "java_class": "org.apache.spark.SparkRuntimeException",
+     "params": {
+      "OpsInCurBatchSeq": "(OperatorId: 0 -> OperatorName: stateStoreSave)",
+      "OpsInMetadataSeq": "(OperatorId: 0 -> OperatorName: dedupe)"
+     },
+     "sqlstate": "42K03"
+    }
+   ],
+   "name": "dropDuplicates_to_aggregate",
+   "outcome": "refused",
+   "restart": "agg_count"
+  },
+  {
+   "base": "agg_count",
+   "conf": {},
+   "decision": "D1",
+   "errors": [
+    {
+     "error_class": "STREAM_FAILED",
+     "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+     "params": {
+      "id": "56edfcae-1ab7-4cd6-8c54-eeb9837d8260",
+      "message": "[STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA] Streaming stateful operator name does not match with the operator in state metadata. This likely to happen when user adds/removes/changes stateful operator of existing streaming query.\nStateful operators in the metadata: [(OperatorId: 0 -> OperatorName: stateStoreSave)]; Stateful operators in current batch: []. SQLSTATE: 42K03",
+      "runId": "1062bed8-cc7f-4c03-94f3-4e2110162517"
+     },
+     "sqlstate": "XXKST"
+    },
+    {
+     "error_class": "STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA",
+     "java_class": "org.apache.spark.SparkRuntimeException",
+     "params": {
+      "OpsInCurBatchSeq": "",
+      "OpsInMetadataSeq": "(OperatorId: 0 -> OperatorName: stateStoreSave)"
+     },
+     "sqlstate": "42K03"
+    }
+   ],
+   "name": "stateful_operator_removed",
+   "outcome": "refused",
+   "restart": "no_state"
+  },
+  {
+   "base": "dedup_then_agg",
+   "conf": {},
+   "decision": "D1",
+   "errors": [
+    {
+     "error_class": "STREAM_FAILED",
+     "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+     "params": {
+      "id": "13af238a-6fc5-40d1-96ee-300ea6ffae37",
+      "message": "[STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA] Streaming stateful operator name does not match with the operator in state metadata. This likely to happen when user adds/removes/changes stateful operator of existing streaming query.\nStateful operators in the metadata: [(OperatorId: 0 -> OperatorName: stateStoreSave), (OperatorId: 1 -> OperatorName: dedupe)]; Stateful operators in current batch: [(OperatorId: 0 -> OperatorName: stateStoreSave)]. SQLSTATE: 42K03",
+      "runId": "a334befd-307c-4845-9e50-4e529966fa39"
+     },
+     "sqlstate": "XXKST"
+    },
+    {
+     "error_class": "STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA",
+     "java_class": "org.apache.spark.SparkRuntimeException",
+     "params": {
+      "OpsInCurBatchSeq": "(OperatorId: 0 -> OperatorName: stateStoreSave)",
+      "OpsInMetadataSeq": "(OperatorId: 0 -> OperatorName: stateStoreSave), (OperatorId: 1 -> OperatorName: dedupe)"
+     },
+     "sqlstate": "42K03"
+    }
+   ],
+   "name": "first_of_two_operators_removed",
+   "outcome": "refused",
+   "restart": "agg_count"
+  },
+  {
+   "base": "agg_count_key_not_null",
+   "conf": {},
+   "decision": "D2",
+   "errors": [
+    {
+     "error_class": "STREAM_FAILED",
+     "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+     "params": {
+      "id": "07f58f18-d14e-49fc-869a-3f7c69d5ae4c",
+      "message": "[STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE] Provided key schema does not match existing state key schema.\nPlease check number and type of fields.\nExisting key_schema=StructType(StructField(_groupingexpression,IntegerType,false)) and new key_schema=StructType(StructField(k,IntegerType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST",
+      "runId": "fc371ab7-f2af-4557-95da-3d1a62174601"
+     },
+     "sqlstate": "XXKST"
+    },
+    {
+     "error_class": "STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE",
+     "java_class": "org.apache.spark.sql.execution.streaming.state.StateStoreKeySchemaNotCompatible",
+     "params": {
+      "newKeySchema": "StructType(StructField(k,IntegerType,true))",
+      "storedKeySchema": "StructType(StructField(_groupingexpression,IntegerType,false))"
+     },
+     "sqlstate": "XXKST"
+    }
+   ],
+   "name": "key_not_null_to_nullable",
+   "outcome": "refused",
+   "restart": "agg_count"
+  },
+  {
+   "base": "agg_count",
+   "conf": {},
+   "decision": "D2",
+   "name": "key_nullable_to_not_null",
+   "outcome": "started",
+   "restart": "agg_count_key_not_null"
+  },
+  {
+   "base": "agg_count",
+   "conf": {},
+   "decision": "D2",
+   "errors": [
+    {
+     "error_class": "STREAM_FAILED",
+     "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+     "params": {
+      "id": "1c9addb5-7d74-4e2a-a736-a08916362f04",
+      "message": "[STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE] Provided value schema does not match existing state value schema.\nPlease check number and type of fields.\nExisting value_schema=StructType(StructField(count,LongType,false)) and new value_schema=StructType(StructField(sum,LongType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST",
+      "runId": "d3dbf271-9aa2-4a54-93c7-60af2fe1059d"
+     },
+     "sqlstate": "XXKST"
+    },
+    {
+     "error_class": "STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE",
+     "java_class": "org.apache.spark.sql.execution.streaming.state.StateStoreValueSchemaNotCompatible",
+     "params": {
+      "newValueSchema": "StructType(StructField(sum,LongType,true))",
+      "storedValueSchema": "StructType(StructField(count,LongType,false))"
+     },
+     "sqlstate": "XXKST"
+    }
+   ],
+   "name": "value_not_null_to_nullable_count_to_sum",
+   "outcome": "refused",
+   "restart": "agg_sum"
+  },
+  {
+   "base": "agg_sum",
+   "conf": {},
+   "decision": "D2",
+   "name": "value_nullable_to_not_null_sum_to_count",
+   "outcome": "started",
+   "restart": "agg_count"
+  },
+  {
+   "base": "agg_count",
+   "conf": {},
+   "decision": "D2",
+   "errors": [
+    {
+     "error_class": "STREAM_FAILED",
+     "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+     "params": {
+      "id": "430effb9-5704-4c39-be69-631c9419c40b",
+      "message": "[STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE] Provided key schema does not match existing state key schema.\nPlease check number and type of fields.\nExisting key_schema=StructType(StructField(k,IntegerType,true)) and new key_schema=StructType(StructField(_groupingexpression,LongType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST",
+      "runId": "3a1d5ff4-b5e2-402c-90ba-560fd87c64be"
+     },
+     "sqlstate": "XXKST"
+    },
+    {
+     "error_class": "STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE",
+     "java_class": "org.apache.spark.sql.execution.streaming.state.StateStoreKeySchemaNotCompatible",
+     "params": {
+      "newKeySchema": "StructType(StructField(_groupingexpression,LongType,true))",
+      "storedKeySchema": "StructType(StructField(k,IntegerType,true))"
+     },
+     "sqlstate": "XXKST"
+    }
+   ],
+   "name": "key_int_to_long",
+   "outcome": "refused",
+   "restart": "agg_count_key_long"
+  },
+  {
+   "base": "agg_count",
+   "conf": {},
+   "decision": "D2",
+   "errors": [
+    {
+     "error_class": "STREAM_FAILED",
+     "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+     "params": {
+      "id": "23250c62-6c09-45b2-bb33-343c25aeddcc",
+      "message": "[STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE] Provided key schema does not match existing state key schema.\nPlease check number and type of fields.\nExisting key_schema=StructType(StructField(k,IntegerType,true)) and new key_schema=StructType(StructField(_groupingexpression,StringType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST",
+      "runId": "2a1322db-1acb-471a-9f07-70337db7267d"
+     },
+     "sqlstate": "XXKST"
+    },
+    {
+     "error_class": "STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE",
+     "java_class": "org.apache.spark.sql.execution.streaming.state.StateStoreKeySchemaNotCompatible",
+     "params": {
+      "newKeySchema": "StructType(StructField(_groupingexpression,StringType,true))",
+      "storedKeySchema": "StructType(StructField(k,IntegerType,true))"
+     },
+     "sqlstate": "XXKST"
+    }
+   ],
+   "name": "key_int_to_string",
+   "outcome": "refused",
+   "restart": "agg_count_key_string"
+  },
+  {
+   "base": "agg_count",
+   "conf": {},
+   "decision": "D2",
+   "errors": [
+    {
+     "error_class": "STREAM_FAILED",
+     "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+     "params": {
+      "id": "0aa0ce0e-f166-47ff-80ea-9ec6d4ee0c51",
+      "message": "[STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE] Provided key schema does not match existing state key schema.\nPlease check number and type of fields.\nExisting key_schema=StructType(StructField(k,IntegerType,true)) and new key_schema=StructType(StructField(k,IntegerType,true),StructField(k2,IntegerType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST",
+      "runId": "34085c8d-46ae-4388-8b78-985e82385455"
+     },
+     "sqlstate": "XXKST"
+    },
+    {
+     "error_class": "STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE",
+     "java_class": "org.apache.spark.sql.execution.streaming.state.StateStoreKeySchemaNotCompatible",
+     "params": {
+      "newKeySchema": "StructType(StructField(k,IntegerType,true),StructField(k2,IntegerType,true))",
+      "storedKeySchema": "StructType(StructField(k,IntegerType,true))"
+     },
+     "sqlstate": "XXKST"
+    }
+   ],
+   "name": "key_field_added",
+   "outcome": "refused",
+   "restart": "agg_count_two_keys"
+  },
+  {
+   "base": "agg_count",
+   "conf": {},
+   "decision": "D2",
+   "errors": [
+    {
+     "error_class": "STREAM_FAILED",
+     "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+     "params": {
+      "id": "0c2f57aa-ef99-4eec-b7d8-e83a0471f6b7",
+      "message": "[STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE] Provided value schema does not match existing state value schema.\nPlease check number and type of fields.\nExisting value_schema=StructType(StructField(count,LongType,false)) and new value_schema=StructType(StructField(count,LongType,false),StructField(sum,LongType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST",
+      "runId": "a71fa5ed-040e-49eb-9626-c4df86513b58"
+     },
+     "sqlstate": "XXKST"
+    },
+    {
+     "error_class": "STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE",
+     "java_class": "org.apache.spark.sql.execution.streaming.state.StateStoreValueSchemaNotCompatible",
+     "params": {
+      "newValueSchema": "StructType(StructField(count,LongType,false),StructField(sum,LongType,true))",
+      "storedValueSchema": "StructType(StructField(count,LongType,false))"
+     },
+     "sqlstate": "XXKST"
+    }
+   ],
+   "name": "value_nullable_field_added",
+   "outcome": "refused",
+   "restart": "agg_count_and_sum"
+  },
+  {
+   "base": "agg_count_and_sum",
+   "conf": {},
+   "decision": "D2",
+   "errors": [
+    {
+     "error_class": "STREAM_FAILED",
+     "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+     "params": {
+      "id": "e51095f9-a8c4-40e7-a8d2-cccd1920133e",
+      "message": "[STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE] Provided value schema does not match existing state value schema.\nPlease check number and type of fields.\nExisting value_schema=StructType(StructField(count,LongType,false),StructField(sum,LongType,true)) and new value_schema=StructType(StructField(count,LongType,false)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST",
+      "runId": "0a7cca84-8740-4c6b-b2be-d1f4feaff526"
+     },
+     "sqlstate": "XXKST"
+    },
+    {
+     "error_class": "STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE",
+     "java_class": "org.apache.spark.sql.execution.streaming.state.StateStoreValueSchemaNotCompatible",
+     "params": {
+      "newValueSchema": "StructType(StructField(count,LongType,false))",
+      "storedValueSchema": "StructType(StructField(count,LongType,false),StructField(sum,LongType,true))"
+     },
+     "sqlstate": "XXKST"
+    }
+   ],
+   "name": "value_field_removed",
+   "outcome": "refused",
+   "restart": "agg_count"
+  },
+  {
+   "base": "agg_sum",
+   "conf": {},
+   "decision": "D2",
+   "errors": [
+    {
+     "error_class": "STREAM_FAILED",
+     "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+     "params": {
+      "id": "155e820b-305a-427e-af97-c0fdce64e82b",
+      "message": "[STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE] Provided value schema does not match existing state value schema.\nPlease check number and type of fields.\nExisting value_schema=StructType(StructField(sum,LongType,true)) and new value_schema=StructType(StructField(sum,DoubleType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST",
+      "runId": "09cf5f7a-de98-402e-9411-5321d86c87ad"
+     },
+     "sqlstate": "XXKST"
+    },
+    {
+     "error_class": "STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE",
+     "java_class": "org.apache.spark.sql.execution.streaming.state.StateStoreValueSchemaNotCompatible",
+     "params": {
+      "newValueSchema": "StructType(StructField(sum,DoubleType,true))",
+      "storedValueSchema": "StructType(StructField(sum,LongType,true))"
+     },
+     "sqlstate": "XXKST"
+    }
+   ],
+   "name": "value_type_long_to_double",
+   "outcome": "refused",
+   "restart": "agg_sum_double"
+  },
+  {
+   "base": "dedup_k",
+   "conf": {},
+   "decision": "D2",
+   "errors": [
+    {
+     "error_class": "STREAM_FAILED",
+     "java_class": "org.apache.spark.sql.streaming.StreamingQueryException",
+     "params": {
+      "id": "a6cdb909-d8bc-41a2-a390-099503dfb695",
+      "message": "[STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE] Provided key schema does not match existing state key schema.\nPlease check number and type of fields.\nExisting key_schema=StructType(StructField(k,IntegerType,true)) and new key_schema=StructType(StructField(k,IntegerType,true),StructField(k2,IntegerType,true)).\nIf you want to force running the query without schema validation, please set spark.sql.streaming.stateStore.stateSchemaCheck to false.\nHowever, please note that running the query with incompatible schema could cause non-deterministic behavior. SQLSTATE: XXKST",
+      "runId": "1b3e80bf-dda8-4949-ac10-ab136d5fabf0"
+     },
+     "sqlstate": "XXKST"
+    },
+    {
+     "error_class": "STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE",
+     "java_class": "org.apache.spark.sql.execution.streaming.state.StateStoreKeySchemaNotCompatible",
+     "params": {
+      "newKeySchema": "StructType(StructField(k,IntegerType,true),StructField(k2,IntegerType,true))",
+      "storedKeySchema": "StructType(StructField(k,IntegerType,true))"
+     },
+     "sqlstate": "XXKST"
+    }
+   ],
+   "name": "dropDuplicates_key_added",
+   "outcome": "refused",
+   "restart": "dedup_k_k2"
+  },
+  {
+   "base": "agg_count",
+   "conf": {
+    "spark.sql.streaming.stateStore.stateSchemaCheck": "false"
+   },
+   "decision": "D2",
+   "name": "no_check_key_int_to_long",
+   "outcome": "started",
+   "restart": "agg_count_key_long"
+  },
+  {
+   "base": "agg_sum",
+   "conf": {
+    "spark.sql.streaming.stateStore.stateSchemaCheck": "false"
+   },
+   "decision": "D2",
+   "name": "no_check_value_long_to_double",
+   "outcome": "started",
+   "restart": "agg_sum_double"
+  },
+  {
+   "base": "agg_count_key_not_null",
+   "conf": {
+    "spark.sql.streaming.stateStore.stateSchemaCheck": "false"
+   },
+   "decision": "D2",
+   "name": "no_check_key_not_null_to_nullable",
+   "outcome": "started",
+   "restart": "agg_count"
+  }
+ ],
+ "schema": "k int, k2 int, v long",
+ "spark_version": "4.2.0"
+}
