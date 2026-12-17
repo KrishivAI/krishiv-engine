@@ -268,6 +268,18 @@ mod tests {
         ] {
             registry.add_gauge(name, Vec::new(), || Some(0))?;
         }
+        for state in ["starting", "running", "stopped", "failed"] {
+            registry.add_gauge(
+                "krishiv.stream.queries",
+                vec![("state".to_owned(), state.to_owned())],
+                || Some(0),
+            )?;
+        }
+        for def in CATALOGUE {
+            if def.name.starts_with("krishiv.stream.") && def.labels.is_empty() {
+                registry.add_gauge(def.name, Vec::new(), || Some(0))?;
+            }
+        }
         registry.add_gauge(
             "krishiv.build.info",
             vec![

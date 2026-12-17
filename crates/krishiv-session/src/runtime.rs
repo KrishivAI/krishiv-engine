@@ -1043,6 +1043,7 @@ impl EngineRuntime {
     /// gauge holds the runtime itself, so the runtime can end.
     fn register_gauges(&self) -> Result<(), KrishivError> {
         let metrics = &self.metrics;
+        crate::streams::register_gauges(metrics, &self.streams)?;
         if let Some(history) = &self.profile_history {
             let history = Arc::clone(history);
             metrics.add_gauge("krishiv.history.write_failures", Vec::new(), move || {

@@ -3196,6 +3196,7 @@ impl core::fmt::Debug for krishiv_session::StoredProfile
 pub fn krishiv_session::StoredProfile::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::StoredProfile
 #[non_exhaustive] pub struct krishiv_session::StreamInfo
+pub krishiv_session::StreamInfo::backfill_ratio: core::option::Option<f64>
 pub krishiv_session::StreamInfo::backpressure_ratio: core::option::Option<f64>
 pub krishiv_session::StreamInfo::checkpoint_alignment_ms: core::option::Option<i64>
 pub krishiv_session::StreamInfo::checkpoint_duration_ms: core::option::Option<i64>
@@ -3203,6 +3204,7 @@ pub krishiv_session::StreamInfo::checkpoint_size_bytes: core::option::Option<i64
 pub krishiv_session::StreamInfo::delivery_guarantee: krishiv_session::DeliveryGuarantee
 pub krishiv_session::StreamInfo::epoch_latency_ms: core::option::Option<i64>
 pub krishiv_session::StreamInfo::error: core::option::Option<alloc::string::String>
+pub krishiv_session::StreamInfo::freshness_ms: core::option::Option<i64>
 pub krishiv_session::StreamInfo::input_rows_per_sec: core::option::Option<f64>
 pub krishiv_session::StreamInfo::last_checkpoint_ms: core::option::Option<i64>
 pub krishiv_session::StreamInfo::last_progress_ms: core::option::Option<i64>
@@ -3218,6 +3220,8 @@ pub krishiv_session::StreamInfo::watermark_lag_ms: core::option::Option<i64>
 impl krishiv_session::StreamInfo
 pub fn krishiv_session::StreamInfo::is_owned_by(&self, &krishiv_common::principal::Principal) -> bool
 pub fn krishiv_session::StreamInfo::new(impl core::convert::Into<alloc::string::String>, &krishiv_common::principal::Principal, i64, krishiv_session::DeliveryGuarantee) -> Self
+pub fn krishiv_session::StreamInfo::record_backfill(&mut self, u64, u64)
+pub fn krishiv_session::StreamInfo::record_commit(&mut self, i64, i64)
 impl core::clone::Clone for krishiv_session::StreamInfo
 pub fn krishiv_session::StreamInfo::clone(&self) -> krishiv_session::StreamInfo
 impl core::cmp::PartialEq for krishiv_session::StreamInfo

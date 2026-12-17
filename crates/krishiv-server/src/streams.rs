@@ -33,6 +33,8 @@ const STREAM_COLUMNS: &[&str] = &[
     "state_size_bytes",
     "late_rows_dropped",
     "error",
+    "freshness_ms",
+    "backfill_ratio",
 ];
 
 /// Whether a `system.streams` row is a stream that still runs.
