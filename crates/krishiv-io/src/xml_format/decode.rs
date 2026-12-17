@@ -135,7 +135,9 @@ impl XmlDecoder {
         let docs = StringArray::from_iter_values(
             self.ranges[self.next..end]
                 .iter()
-                .map(|r| &text[r.range.clone()]),
+                // A broken record is an empty document, which never parses: a
+                // bad row, whatever the text after the break looks like.
+                .map(|r| if r.broken { "" } else { &text[r.range.clone()] }),
         );
         let first = self.next;
         self.next = end;

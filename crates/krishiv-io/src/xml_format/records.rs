@@ -29,6 +29,16 @@ fn is_row(name: &[u8], row_tag: &str, local: bool) -> bool {
     name == row_tag.as_bytes()
 }
 
+/// Whether a start or empty tag is structurally invalid for Spark's reader:
+/// a name that is empty or does not start like an XML name, or a `<` in the
+/// tag (an attribute value cannot hold one).
+fn bad_tag(raw: &[u8], name: &[u8]) -> bool {
+    let first_ok = name
+        .first()
+        .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b':') || *b >= 0x80);
+    !first_ok || raw.contains(&b'<')
+}
+
 /// The records of `text` named `row_tag`, in order. A record starts at a
 /// `<rowTag` start tag and ends at its `</rowTag>` (row tags nested in it are
 /// counted). Like Spark, the file is read in order and stops at its first
@@ -40,19 +50,52 @@ pub(crate) fn split_records(text: &str, row_tag: &str, local: bool) -> Vec<Recor
     let mut out = Vec::new();
     let mut reader = Reader::from_str(text);
     reader.config_mut().check_end_names = true;
+    // A bare `&` inside a record is the decoder's to judge (Spark reads on);
+    // between records it is an error, checked below.
+    reader.config_mut().allow_dangling_amp = true;
     // Where the outermost open record began, and how many row tags are open.
     let mut start = 0usize;
     let mut depth = 0usize;
+    // All open elements, and whether a top-level element has been seen.
+    let mut open = 0usize;
+    let mut top_seen = false;
     loop {
         let before = usize::try_from(reader.buffer_position()).unwrap_or(text.len());
-        match reader.read_event() {
+        let event = match reader.read_event() {
+            Ok(Event::Start(e) | Event::Empty(e))
+                if (open == 0 && top_seen) || bad_tag(e.as_ref(), e.name().as_ref()) =>
+            {
+                Err(())
+            }
+            // Between records an undefined entity or a bad reference stops
+            // the read; inside a record the decoder judges the text.
+            Ok(Event::Text(t)) if depth == 0 && t.as_ref().contains(&b'&') => Err(()),
+            Ok(Event::GeneralRef(r))
+                if depth == 0
+                    && !matches!(r.resolve_char_ref(), Ok(Some(_)))
+                    && !matches!(r.as_ref(), b"lt" | b"gt" | b"amp" | b"apos" | b"quot") =>
+            {
+                Err(())
+            }
+            Ok(ev) => Ok(ev),
+            Err(_) => Err(()),
+        };
+        match event {
             Ok(Event::Start(e)) if is_row(e.name().as_ref(), row_tag, local) => {
+                open += 1;
                 if depth == 0 {
                     start = before;
                 }
                 depth += 1;
             }
-            Ok(Event::End(e)) if depth > 0 && is_row(e.name().as_ref(), row_tag, local) => {
+            Ok(Event::Start(_)) => open += 1,
+            Ok(Event::End(_)) if depth == 0 => {
+                open = open.saturating_sub(1);
+                top_seen |= open == 0;
+            }
+            Ok(Event::End(e)) if is_row(e.name().as_ref(), row_tag, local) => {
+                open = open.saturating_sub(1);
+                top_seen |= open == 0;
                 depth -= 1;
                 if depth == 0 {
                     let end = usize::try_from(reader.buffer_position()).unwrap_or(text.len());
@@ -63,6 +106,7 @@ pub(crate) fn split_records(text: &str, row_tag: &str, local: bool) -> Vec<Recor
                 }
             }
             Ok(Event::Empty(e)) if depth == 0 && is_row(e.name().as_ref(), row_tag, local) => {
+                top_seen |= open == 0;
                 let end = usize::try_from(reader.buffer_position()).unwrap_or(text.len());
                 out.push(Record {
                     range: before..end,
@@ -78,8 +122,10 @@ pub(crate) fn split_records(text: &str, row_tag: &str, local: bool) -> Vec<Recor
                 }
                 return out;
             }
+            Ok(Event::Empty(_)) => top_seen |= open == 0,
+            Ok(Event::End(_)) => open = open.saturating_sub(1),
             Ok(_) => {}
-            Err(_) => {
+            Err(()) => {
                 out.push(Record {
                     range: (if depth > 0 { start } else { before }).min(text.len())..text.len(),
                     broken: true,

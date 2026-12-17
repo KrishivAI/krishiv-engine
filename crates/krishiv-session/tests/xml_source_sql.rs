@@ -495,6 +495,27 @@ fn the_first_markup_error_is_one_bad_record_in_every_mode() {
             "<r><x a=\"1></x><row><a>2</a></row><row><a>3</a></row></r>",
             None,
         ),
+        ("<row><a>1</a></row><row><a>2</a></row>", Some("1")),
+        (
+            "<r><row><a>1</a></row><x>&foo;</x><row><a>2</a></row></r>",
+            Some("1"),
+        ),
+        (
+            "<r><row><a>1</a></row></r><r><row><a>2</a></row></r>",
+            Some("1"),
+        ),
+        (
+            "<?xml version=\"1.0\"?><!DOCTYPE r [<!ENTITY e \"z\">]><r><row><a>1</a></row><x>&e;</x><row><a>2</a></row></r>",
+            Some("1"),
+        ),
+        (
+            "<r><row><a>1</a></row><x>a < b</x><row><a>2</a></row></r>",
+            Some("1"),
+        ),
+        (
+            "<r><row><a>1</a></row><row x=\"a<b\"><a>2</a></row><row><a>3</a></row></r>",
+            Some("1"),
+        ),
     ];
     for (n, (text, before)) in files.iter().enumerate() {
         let f = put(&dir, &format!("g{n}.xml"), text.as_bytes());

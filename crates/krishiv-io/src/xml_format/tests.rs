@@ -114,6 +114,42 @@ fn the_first_markup_error_gives_one_broken_record_and_ends_the_file() {
 }
 
 #[test]
+fn structural_errors_anywhere_stop_the_read_like_spark() {
+    // Rows before the error stay good; one broken record ends the file.
+    let stops = [
+        "<row><a>1</a></row><row><a>2</a></row>",
+        "<r><row><a>1</a></row><x>&foo;</x><row><a>2</a></row></r>",
+        "<r><row><a>1</a></row><x>a & b</x><row><a>2</a></row></r>",
+        "<r><row><a>1</a></row></r><r><row><a>2</a></row></r>",
+        "<?xml version=\"1.0\"?><!DOCTYPE r [<!ENTITY e \"z\">]><r><row><a>1</a></row><x>&e;</x><row><a>2</a></row></r>",
+        "<r><row><a>1</a></row><x>a < b</x><row><a>2</a></row></r>",
+        "<r><row><a>1</a></row><row x=\"a<b\"><a>2</a></row><row><a>3</a></row></r>",
+    ];
+    for t in stops {
+        assert_eq!(flags(t), [false, true], "{t}");
+    }
+    // These keep their rows: an unclosed root, and entity or `&` errors
+    // inside a record (the decoder judges those; the read goes on).
+    assert_eq!(
+        flags("<r><row><a>1</a></row><row><a>2</a></row>"),
+        [false, false]
+    );
+    assert_eq!(
+        flags("<r><row><a>1</a></row><row><a>1 & 2</a></row><row><a>3</a></row></r>"),
+        [false; 3]
+    );
+    assert_eq!(
+        flags("<r><row><a>1</a></row><row><a>&foo;</a></row><row><a>3</a></row></r>"),
+        [false; 3]
+    );
+    // Predefined entities and character references between records are fine.
+    assert_eq!(
+        flags("<r><x>&amp;&#65;&lt;</x><row><a>1</a></row></r>"),
+        [false]
+    );
+}
+
+#[test]
 fn an_empty_row_tag_is_a_record_and_cdata_hides_an_end_tag() {
     assert_eq!(flags("<r><row/><row /><row><a>1</a></row></r>"), [false; 3]);
     let t = "<r><row><a>1</a><![CDATA[</row>]]></row><row><a>2</a></row></r>";
