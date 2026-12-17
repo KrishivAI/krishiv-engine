@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: Apache-2.0
+//! P4-T025's acceptance property: over random histories of appends, copy-on-write and
+//! merge-on-read deletes and updates, equality deletes, compactions and rollbacks, the changes
+//! of `(s0, s1]` applied to the table at `s0` give the table at `s1`, for every ancestor `s0` of
+//! every snapshot `s1`; a snapshot a rollback left behind is refused as a start.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use arrow_array::Int64Array;
+use arrow_schema::DataType as A;
+use iceberg::spec::{
+    DataContentType, DataFileBuilder, DataFileFormat, SnapshotReference, SnapshotRetention, Struct,
+};
+use krishiv_exec::planner::{
+    REWRITE_GROUP_OPTION, REWRITE_WRITE_MAX_OPTION, RowLevelOperation, RowLevelWrite,
+};
+use proptest::prelude::*;
+
+use super::file_changes;
+use super::rows::tests::{Rows, delta, table_at};
+use crate::iceberg_v0::cow_tests::{Dml, add_deletes, append, create};
+use crate::iceberg_v0::maintenance_tests::{edit, make_current};
+use crate::iceberg_v0::mor_tests::Mor;
+use crate::iceberg_v0::provider_tests::{Env, batch, env, id_field, write_parquet};
+use crate::iceberg_v0::sink_tests::{Catalog, range};
+use crate::iceberg_v0::table::IcebergTable;
+
+#[derive(Debug, Clone)]
+enum Op {
+    /// Appends this many rows with new ids.
+    Append(i64),
+    /// Deletes the rows with `id % 4 = .1`, merge-on-read when `.0`.
+    Delete(bool, i64),
+    /// Renames the rows with `id % 4 = .1`, merge-on-read when `.0`.
+    Update(bool, i64),
+    /// Another writer's equality delete of the ids `.0` and `.0 + 1` (v2 only).
+    Equality(i64),
+    /// Rewrites the small files into one: a `replace` snapshot.
+    Compact,
+    /// Sets `main` back to an earlier snapshot.
+    Rollback(prop::sample::Index),
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        4 => (1..6i64).prop_map(Op::Append),
+        3 => (any::<bool>(), 0..4i64).prop_map(|(m, k)| Op::Delete(m, k)),
+        3 => (any::<bool>(), 0..4i64).prop_map(|(m, k)| Op::Update(m, k)),
+        1 => (0..12i64).prop_map(Op::Equality),
+        2 => Just(Op::Compact),
+        1 => any::<prop::sample::Index>().prop_map(Op::Rollback),
+    ]
+}
+
+fn equality_delete(env: &Env, name: &str, ids: &[i64]) -> iceberg::spec::DataFile {
+    let path = env.at(name);
+    let b = batch(
+        vec![id_field("id", A::Int64, 1)],
+        vec![Arc::new(Int64Array::from(ids.to_vec()))],
+    );
+    let size = write_parquet(&path, &b);
+    let mut d = DataFileBuilder::default();
+    d.content(DataContentType::EqualityDeletes)
+        .file_path(path)
+        .file_format(DataFileFormat::Parquet)
+        .file_size_in_bytes(size)
+        .record_count(u64::try_from(ids.len()).unwrap())
+        .equality_ids(Some(vec![1]))
+        .partition(Struct::empty())
+        .partition_spec_id(0);
+    d.build().unwrap()
+}
+
+fn compact(env: &Env, catalog: &Arc<Catalog>) {
+    let dml = Dml::open(env, catalog, RowLevelOperation::Delete);
+    let options = BTreeMap::from([("min-input-files".to_owned(), "2".to_owned())]);
+    for group in dml.table.plan_rewrite(&options).unwrap() {
+        let dml = Dml::open(env, catalog, RowLevelOperation::Delete);
+        let schema = dml.input();
+        let rows: Vec<_> = dml
+            .query(
+                dml.table.scan_files(&group.files).unwrap(),
+                "SELECT id, x, name FROM t",
+            )
+            .into_iter()
+            .map(|b| arrow_array::RecordBatch::try_new(Arc::clone(&schema), b.columns().to_vec()))
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let all = arrow_select::concat::concat_batches(&schema, &rows).unwrap();
+        let mut request = RowLevelWrite::new(
+            RowLevelOperation::Delete,
+            "`db`.`t`",
+            Arc::clone(&schema),
+            group.files.clone(),
+            None,
+        );
+        request.write_id = Some(format!("compact-{}", crate::iceberg_v0::sink::unique_u64()));
+        request
+            .options
+            .insert(REWRITE_GROUP_OPTION.to_owned(), String::new());
+        request.options.insert(
+            REWRITE_WRITE_MAX_OPTION.to_owned(),
+            group.write_max_file_size.to_string(),
+        );
+        let sink = dml.table.group_rewriter(&request).unwrap();
+        let input = krishiv_exec::testing::Batches::new(
+            schema,
+            vec![krishiv_types::batch::Batch::new(all)],
+        );
+        crate::iceberg_v0::sink_tests::run(env, sink, input, None)
+            .0
+            .unwrap();
+    }
+}
+
+fn apply(env: &Env, catalog: &Arc<Catalog>, op: &Op, next_id: &mut i64, seen: &[i64]) {
+    let open = |kind| Dml::open(env, catalog, kind);
+    let empty = catalog.metadata().current_snapshot().is_none();
+    let only = |k: i64| format!("id % 4 = {k}");
+    match op {
+        Op::Append(n) => {
+            append(env, catalog, range(*next_id, *next_id + n));
+            *next_id += n;
+        }
+        _ if empty => {}
+        Op::Delete(false, k) => open(RowLevelOperation::Delete).delete(&only(*k)).unwrap(),
+        Op::Delete(true, k) => {
+            Mor::open(env, catalog, RowLevelOperation::Delete)
+                .delete(&only(*k))
+                .unwrap();
+        }
+        Op::Update(false, k) => open(RowLevelOperation::Update)
+            .update(&only(*k), "concat(name, '+')")
+            .unwrap(),
+        Op::Update(true, k) => {
+            Mor::open(env, catalog, RowLevelOperation::Update)
+                .update(&only(*k), "concat(name, '+')")
+                .unwrap();
+        }
+        Op::Equality(id) => {
+            let m = catalog.metadata();
+            if m.format_version() as u8 == 2 {
+                let name = format!("eq-{}.parquet", m.last_sequence_number());
+                add_deletes(env, catalog, |_| {
+                    vec![equality_delete(env, &name, &[*id, *id + 1])]
+                });
+            }
+        }
+        Op::Compact => compact(env, catalog),
+        Op::Rollback(at) => {
+            let id = *at.get(seen);
+            let meta = edit(catalog.metadata(), |b| {
+                let branch = SnapshotRetention::branch(None, None, None);
+                b.set_ref("main", SnapshotReference::new(id, branch))
+                    .unwrap()
+            });
+            let name = format!("rollback-{}", crate::iceberg_v0::sink::unique_u64());
+            make_current(catalog, meta, &name);
+        }
+    }
+}
+
+fn check(version: u8, ops: &[Op]) {
+    let env = env();
+    let t = create(&env, version, false, &[]);
+    let catalog = Catalog::new(&t);
+    let mut next_id = 0;
+    let mut seen: Vec<i64> = Vec::new();
+    for op in ops {
+        apply(&env, &catalog, op, &mut next_id, &seen);
+        if let Some(id) = catalog.metadata().current_snapshot_id()
+            && !seen.contains(&id)
+        {
+            seen.push(id);
+        }
+    }
+    let Some(head) = catalog.metadata().current_snapshot_id() else {
+        return;
+    };
+    let table = env
+        .rt
+        .block_on(IcebergTable::load(&env.reg, &catalog.location(), "db", "t"))
+        .unwrap();
+    let metadata = catalog.metadata();
+    let tables: BTreeMap<i64, Rows> = seen
+        .iter()
+        .map(|id| (*id, table_at(&env.rt, &table, *id)))
+        .collect();
+    for to in &seen {
+        assert_eq!(
+            delta(&env.rt, &table, None, *to),
+            tables[to],
+            "v{version} {ops:?}: from empty to {to}"
+        );
+        let mut at = metadata.snapshot_by_id(*to).unwrap().parent_snapshot_id();
+        while let Some(from) = at {
+            let mut got = tables[&from].clone();
+            for (row, weight) in delta(&env.rt, &table, Some(from), *to) {
+                let sum = got.entry(row.clone()).or_default();
+                *sum += weight;
+                if *sum == 0 {
+                    got.remove(&row);
+                }
+            }
+            assert_eq!(got, tables[to], "v{version} {ops:?}: ({from}, {to}]");
+            at = metadata.snapshot_by_id(from).unwrap().parent_snapshot_id();
+        }
+    }
+    let mut ancestors = vec![head];
+    while let Some(p) = metadata
+        .snapshot_by_id(*ancestors.last().unwrap())
+        .unwrap()
+        .parent_snapshot_id()
+    {
+        ancestors.push(p);
+    }
+    for left_behind in seen.iter().filter(|id| !ancestors.contains(id)) {
+        let e = env
+            .rt
+            .block_on(file_changes(&table, Some(*left_behind), head))
+            .unwrap_err();
+        assert!(e.to_string().contains("is not a parent ancestor"), "{e}");
+    }
+}
+
+#[test]
+fn a_compaction_is_no_change() {
+    check(
+        2,
+        &[
+            Op::Append(3),
+            Op::Append(3),
+            Op::Delete(true, 1),
+            Op::Compact,
+            Op::Append(2),
+        ],
+    );
+}
+
+#[test]
+fn equality_deletes_between_other_commits() {
+    check(
+        2,
+        &[
+            Op::Append(5),
+            Op::Equality(1),
+            Op::Append(4),
+            Op::Update(true, 3),
+            Op::Equality(5),
+            Op::Delete(false, 0),
+        ],
+    );
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+
+    #[test]
+    fn the_changes_of_a_range_are_the_difference_of_its_ends(
+        version in 2..=3u8,
+        ops in prop::collection::vec(op(), 1..10),
+    ) {
+        check(version, &ops);
+    }
+}

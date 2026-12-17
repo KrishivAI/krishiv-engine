@@ -5,6 +5,9 @@
 //! its parent's. `replace` snapshots move rows without changing them and are left out, as Java's
 //! incremental changelog scan leaves them out. The rows of the changes are read by [`rows`].
 
+#[cfg(test)]
+#[cfg(unix)]
+mod history_tests;
 pub(super) mod rows;
 
 use std::collections::BTreeMap;

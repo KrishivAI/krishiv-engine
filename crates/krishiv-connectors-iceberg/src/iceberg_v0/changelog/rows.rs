@@ -352,7 +352,7 @@ impl Source for ChangelogSource {
 
 #[cfg(test)]
 #[cfg(unix)]
-mod tests {
+pub(super) mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
@@ -371,15 +371,16 @@ mod tests {
 
     use super::super::file_changes;
     use super::{ChangelogSource, Part, snapshot_source};
-    use crate::iceberg_v0::oracle_tests::{Oracle, expected, open_table};
+    use crate::iceberg_v0::oracle_tests::{expected, open_table};
     use crate::iceberg_v0::provider::IcebergTableProvider;
     use crate::iceberg_v0::provider_tests::{cell, provider_session};
+    use crate::iceberg_v0::table::IcebergTable;
     use crate::plan::VersionSpec;
 
     /// Each row with the sum of its weights; rows that cancelled are absent.
-    type Rows = BTreeMap<String, i64>;
+    pub(in crate::iceberg_v0::changelog) type Rows = BTreeMap<String, i64>;
 
-    fn read(o: &Oracle, source: Arc<dyn Source>, into: &mut Rows) {
+    fn read(rt: &tokio::runtime::Runtime, source: Arc<dyn Source>, into: &mut Rows) {
         let root = TreePool::new(&MemoryConfig::default());
         let query = QueryContext::new(
             QueryId(1),
@@ -388,7 +389,7 @@ mod tests {
             root.child("q", None),
         );
         let runner = QueryRunner::new(TokioExecutor::new(&ExecutorConfig::default()).unwrap());
-        o.rt.block_on(async {
+        rt.block_on(async {
             let node = Arc::new(Scan(source));
             let mut stream = runner.execute(node, Arc::clone(&query)).await.unwrap();
             while let Some(b) = stream.next().await {
@@ -425,10 +426,14 @@ mod tests {
         }
     }
 
-    fn table_at(o: &Oracle, id: i64) -> Rows {
-        let p =
-            o.rt.block_on(IcebergTableProvider::open(
-                &o.table,
+    pub(in crate::iceberg_v0::changelog) fn table_at(
+        rt: &tokio::runtime::Runtime,
+        table: &IcebergTable,
+        id: i64,
+    ) -> Rows {
+        let p = rt
+            .block_on(IcebergTableProvider::open(
+                table,
                 &VersionSpec::Id(id),
                 &Config::new(),
                 1,
@@ -442,14 +447,19 @@ mod tests {
     }
 
     /// The changes of `(from, to]` summed.
-    fn delta(o: &Oracle, from: Option<i64>, to: i64) -> Rows {
+    pub(in crate::iceberg_v0::changelog) fn delta(
+        rt: &tokio::runtime::Runtime,
+        table: &IcebergTable,
+        from: Option<i64>,
+        to: i64,
+    ) -> Rows {
         let mut rows = Rows::new();
-        let snapshots = o.rt.block_on(file_changes(&o.table, from, to)).unwrap();
+        let snapshots = rt.block_on(file_changes(table, from, to)).unwrap();
         for s in &snapshots {
-            let source =
-                o.rt.block_on(snapshot_source(&o.table, s, to, &Config::new()))
-                    .unwrap();
-            read(o, source, &mut rows);
+            let source = rt
+                .block_on(snapshot_source(table, s, to, &Config::new()))
+                .unwrap();
+            read(rt, source, &mut rows);
         }
         rows
     }
@@ -464,9 +474,9 @@ mod tests {
     fn adds_up(name: &str) {
         let o = open_table(name, &expected());
         for id in ids(name) {
-            let want = table_at(&o, id);
+            let want = table_at(&o.rt, &o.table, id);
             assert!(!want.is_empty() || name != "basic");
-            assert_eq!(delta(&o, None, id), want, "{name} at {id}");
+            assert_eq!(delta(&o.rt, &o.table, None, id), want, "{name} at {id}");
         }
     }
 
@@ -505,8 +515,11 @@ mod tests {
         for name in ["pos_deletes", "dvs"] {
             let o = open_table(name, &expected());
             let ids = ids(name);
-            let (before, after) = (table_at(&o, ids[1]), table_at(&o, ids[2]));
-            let changes = delta(&o, Some(ids[1]), ids[2]);
+            let (before, after) = (
+                table_at(&o.rt, &o.table, ids[1]),
+                table_at(&o.rt, &o.table, ids[2]),
+            );
+            let changes = delta(&o.rt, &o.table, Some(ids[1]), ids[2]);
             let mut want = after.clone();
             for (row, n) in &before {
                 *want.entry(row.clone()).or_default() -= n;
@@ -554,7 +567,7 @@ mod tests {
         });
         let o = open_table("basic", &expected());
         let mut changes = Rows::new();
-        read(&o, source, &mut changes);
+        read(&o.rt, source, &mut changes);
         assert_eq!(
             changes,
             Rows::from([("1".to_owned(), -1), ("4".to_owned(), -1)])
@@ -670,7 +683,11 @@ mod tests {
         let impatient = Arc::new(Impatient(source, 0.into()));
         let o = open_table("basic", &expected());
         let mut changes = Rows::new();
-        read(&o, Arc::clone(&impatient) as Arc<dyn Source>, &mut changes);
+        read(
+            &o.rt,
+            Arc::clone(&impatient) as Arc<dyn Source>,
+            &mut changes,
+        );
         assert!(impatient.1.load(std::sync::atomic::Ordering::Relaxed) >= 3);
         assert_eq!(
             changes,
@@ -682,6 +699,6 @@ mod tests {
     fn an_empty_range_has_no_changes() {
         let o = open_table("basic", &expected());
         let id = ids("basic")[1];
-        assert!(delta(&o, Some(id), id).is_empty());
+        assert!(delta(&o.rt, &o.table, Some(id), id).is_empty());
     }
 }
