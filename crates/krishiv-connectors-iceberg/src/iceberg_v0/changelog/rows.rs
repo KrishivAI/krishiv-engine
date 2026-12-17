@@ -260,6 +260,14 @@ impl ChangelogSource {
                     run.live.insert(position(*p)?);
                 }
             }
+            // The loop charges before each read; the last batch's positions are charged here.
+            let (size, charged) = (run.live.serialized_size(), run.charge.size());
+            if size > charged {
+                run.charge
+                    .grow(size - charged)
+                    .await
+                    .map_err(KrishivError::from)?;
+            }
             run.skip = Some(std::mem::take(&mut run.live));
             run.except = None;
         }
@@ -603,6 +611,23 @@ pub(super) mod tests {
         assert_eq!(
             changes,
             Rows::from([("1".to_owned(), -1), ("4".to_owned(), -1)])
+        );
+    }
+
+    #[test]
+    fn a_scan_of_a_file_the_snapshot_does_not_hold_is_refused() {
+        use crate::iceberg_v0::delete_tests::{build, data};
+
+        let t = build(&[data("a.parquet", 0, 1, 0, 6)], false);
+        let p = t.env.provider(&t.table, &VersionSpec::Current).unwrap();
+        let held = t.env.at("a.parquet");
+        let missing = t.env.at("b.parquet");
+        let Err(e) = p.files_scan_of(&[held.as_str(), missing.as_str()]) else {
+            panic!("a scan of a file the snapshot does not hold");
+        };
+        assert!(
+            e.to_string().contains("the snapshot holds no data file"),
+            "{e}"
         );
     }
 

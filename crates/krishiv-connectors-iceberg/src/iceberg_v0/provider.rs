@@ -282,13 +282,7 @@ impl IcebergTableProvider {
     /// # Errors
     /// `INTERNAL_ERROR` for a file the snapshot does not hold.
     pub(super) fn file_scan_of(&self, path: &str) -> Result<Arc<dyn ScanPushdown>, KrishivError> {
-        let ordinal = self
-            .scan
-            .entries
-            .iter()
-            .position(|e| e.file.path == path)
-            .ok_or_else(|| internal(format!("the snapshot holds no data file {path}")))?;
-        Ok(Arc::new(self.scan.restricted(&[ordinal])))
+        self.files_scan_of(&[path])
     }
 
     /// One scan of the data files at the Iceberg paths `paths`, their deletes applied.
@@ -299,21 +293,19 @@ impl IcebergTableProvider {
         &self,
         paths: &[&str],
     ) -> Result<Arc<dyn ScanPushdown>, KrishivError> {
-        let held: std::collections::HashMap<&str, usize> = self
-            .scan
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(i, e)| (e.file.path.as_str(), i))
-            .collect();
-        let ordinals = paths
+        let mut ordinals = paths
             .iter()
             .map(|path| {
-                held.get(path)
+                let file = (self.scan.env.locate)(path)?;
+                self.scan
+                    .ordinals
+                    .get(&file_key(&file))
                     .copied()
                     .ok_or_else(|| internal(format!("the snapshot holds no data file {path}")))
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, KrishivError>>()?;
+        ordinals.sort_unstable();
+        ordinals.dedup();
         Ok(Arc::new(self.scan.restricted(&ordinals)))
     }
 
