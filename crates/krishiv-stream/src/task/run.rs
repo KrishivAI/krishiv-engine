@@ -6,13 +6,16 @@
 //!
 //! Every wait is timed into a [`TaskMeter`] (ST-8(a)): reading is *idle*, the step is *busy*,
 //! sending is *backpressured*. The meter is shared, so a reporter reads it while the task runs.
+//! A source task's read includes its `SplitReader`'s work (decoding, a fetch), so a CPU-bound
+//! source shows as idle, not busy; Flink counts a source's reads as busy. Timing only the `Idle`
+//! back-off as idle is left for when ST-8(a) reports sources.
 //!
 //! Each wait races the query's cancellation: cancelling the query ends [`StreamTask::run`] with the
 //! query's cancellation error at its next await, and dropping the task (or the `run` future)
 //! drops its reader and writer, which release their credit reservations.
 //!
 //! **Cancel safety.** A pending output send is never dropped except when the task itself is
-//! cancelled: a `Data` send hands over its slices (and routed parts) across awaits, so a dropped
+//! cancelled, and a task whose `run` was dropped mid-send refuses to run again: a `Data` send hands over its slices (and routed parts) across awaits, so a dropped
 //! send would deliver part of a batch and lose the rest. The loop therefore races a send only
 //! against the query's cancellation, which ends the task; the receivers then see their sender gone
 //! without `End` and fail the epoch. Barrier requests, timers and coordinator messages reach a task
@@ -24,14 +27,17 @@
 //! **Memory.** The receivers' credit reservations bound what is queued between tasks. What a task
 //! holds while it waits for credit (the step's output, up to a whole routed batch) is charged to
 //! its in-flight reservation ([`StreamTask::with_in_flight`]) until each frame is sent, so the
-//! memory pool sees it and the bound is real: credit plus one output per task.
+//! memory pool sees it and the bound is real: credit plus one output per task. The whole output is
+//! grown at once before the first send, through the pool's arbitration: an output it cannot make
+//! room for fails the task with a memory error (`UNABLE_TO_ACQUIRE_MEMORY`); the task does not
+//! wait for downstream credit to free memory first.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use futures::future::{BoxFuture, Either, select};
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::QueryContext;
 use krishiv_exec::exchange::stream::{StreamExchangeReader, StreamExchangeWriter, StreamFrame};
 use krishiv_memory::{Clock, Reservation};
@@ -191,6 +197,10 @@ pub struct StreamTask<I, S, O> {
     clock: Arc<dyn Clock>,
     meter: Arc<TaskMeter>,
     in_flight: Option<Reservation>,
+    /// Set while a send is under way and after any error: a `run` dropped mid-send (or one that
+    /// failed) leaves part of the step's output unsent, so the task must not read on and let a
+    /// `Barrier` follow a partly sent batch.
+    poisoned: bool,
 }
 
 impl<I, S, O> std::fmt::Debug for StreamTask<I, S, O> {
@@ -212,6 +222,7 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
             clock,
             meter: Arc::default(),
             in_flight: None,
+            poisoned: false,
         }
     }
 
@@ -237,8 +248,25 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
     ///
     /// # Errors
     /// The input's, step's or output's first error, or the query's cancellation error once
-    /// `query` is cancelled. The task is finished after an error; drop it.
+    /// `query` is cancelled. The task is finished after an error, or after a `run` future dropped
+    /// while it was sending: a later `run` is an `INTERNAL_ERROR`.
     pub async fn run(&mut self, query: &QueryContext) -> Result<TaskTimes, KrishivError> {
+        if self.poisoned {
+            return Err(InternalError {
+                message: "stream task: run after a failed run or one dropped while it was \
+                          sending; the task is finished"
+                    .into(),
+            }
+            .into());
+        }
+        let result = self.run_loop(query).await;
+        if result.is_err() {
+            self.poisoned = true;
+        }
+        result
+    }
+
+    async fn run_loop(&mut self, query: &QueryContext) -> Result<TaskTimes, KrishivError> {
         let mut out = Vec::new();
         loop {
             query.check_cancelled()?;
@@ -283,6 +311,8 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
         out: &mut Vec<StreamFrame>,
         ended: &mut bool,
     ) -> Result<(), KrishivError> {
+        // Cleared only once every frame went: a future dropped in between leaves it set.
+        self.poisoned = true;
         let mut held: usize = out
             .iter()
             .filter_map(rows_and_bytes)
@@ -322,6 +352,9 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
             reservation.shrink(held);
         }
         self.meter.held_bytes.store(0, Ordering::Relaxed);
+        if sent.is_ok() {
+            self.poisoned = false;
+        }
         sent
     }
 }
