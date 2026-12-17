@@ -225,3 +225,201 @@ fn a_metadata_change_names_itself() {
         assert_eq!(change.to_string(), text);
     }
 }
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test-only runtime plumbing; never runs on a compute worker"
+)]
+mod sink {
+    use std::sync::Arc;
+    use std::sync::Mutex;
+
+    use arrow_array::{Int64Array, RecordBatch};
+    use arrow_schema::{DataType, Field, Schema, SchemaRef};
+    use futures::FutureExt;
+
+    use super::*;
+
+    const Q: &str = "8f2c1d6e-0b6a-4c1e-9d2f-5a7b3c4d5e6f";
+
+    fn v(n: u64) -> TableVersion {
+        TableVersion::Delta { version: n }
+    }
+
+    fn schema() -> SchemaRef {
+        Arc::new(Schema::new(vec![Field::new("a", DataType::Int64, true)]))
+    }
+
+    fn rows(n: i64) -> Vec<RecordBatch> {
+        let values: Vec<i64> = (0..n).collect();
+        vec![
+            RecordBatch::try_new(schema(), vec![Arc::new(Int64Array::from(values))])
+                .expect("batch"),
+        ]
+    }
+
+    fn commit(epoch: u64) -> MvCommit {
+        MvCommit::new(mark(Q, "s0"), epoch, BTreeMap::new())
+    }
+
+    /// A table whose own commits and check answer are scripted; records the writes.
+    struct Fake {
+        own: Option<OwnCommit>,
+        check: TableCheck,
+        writes: Mutex<Vec<String>>,
+    }
+
+    impl Fake {
+        fn new(own: Option<OwnCommit>, check: TableCheck) -> Self {
+            Self {
+                own,
+                check,
+                writes: Mutex::new(Vec::new()),
+            }
+        }
+        fn writes(&self) -> Vec<String> {
+            self.writes.lock().expect("lock").clone()
+        }
+    }
+
+    impl MvTable for Fake {
+        fn check<'a>(
+            &'a self,
+            _since: TableVersion,
+            _own: &'a SinkMark,
+            _table_id: &'a str,
+        ) -> BoxFuture<'a, Result<TableCheck>> {
+            let check = self.check.clone();
+            async move { Ok(check) }.boxed()
+        }
+
+        fn newest_own_commit<'a>(
+            &'a self,
+            _own: &'a SinkMark,
+        ) -> BoxFuture<'a, Result<Option<OwnCommit>>> {
+            let own = self.own.clone();
+            async move { Ok(own) }.boxed()
+        }
+    }
+
+    impl MvSink for Fake {
+        fn append<'a>(
+            &'a self,
+            commit: &'a MvCommit,
+            head: TableVersion,
+            rows: Vec<RecordBatch>,
+        ) -> BoxFuture<'a, Result<TableVersion>> {
+            let n: usize = rows.iter().map(RecordBatch::num_rows).sum();
+            self.writes
+                .lock()
+                .expect("lock")
+                .push(format!("append e{} {n} rows on {head:?}", commit.epoch()));
+            async move { Ok(v(9)) }.boxed()
+        }
+
+        fn overwrite<'a>(
+            &'a self,
+            commit: &'a MvCommit,
+            _schema: SchemaRef,
+            rows: Vec<RecordBatch>,
+        ) -> BoxFuture<'a, Result<TableVersion>> {
+            let n: usize = rows.iter().map(RecordBatch::num_rows).sum();
+            self.writes
+                .lock()
+                .expect("lock")
+                .push(format!("overwrite e{} {n} rows", commit.epoch()));
+            async move { Ok(v(9)) }.boxed()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_clean_append_commits_on_the_checked_head() {
+        let t = Fake::new(None, TableCheck::Clean { head: v(4) });
+        let out = commit_append(&t, &commit(1), v(3), "t", rows(2))
+            .await
+            .expect("commit");
+        assert_eq!(out, SinkCommit::Committed { version: v(9) });
+        assert_eq!(t.writes(), [format!("append e1 2 rows on {:?}", v(4))]);
+    }
+
+    #[tokio::test]
+    async fn a_mark_at_or_above_the_epoch_is_a_no_op_for_both_writes() {
+        for own_epoch in [5, 6] {
+            let own = OwnCommit::new(v(7), own_epoch, Vec::new());
+            let t = Fake::new(Some(own), TableCheck::Clean { head: v(7) });
+            let out = commit_append(&t, &commit(5), v(3), "t", rows(2))
+                .await
+                .expect("append");
+            assert_eq!(out, SinkCommit::NoOp { version: v(7) });
+            let out = commit_overwrite(&t, &commit(5), schema(), rows(2))
+                .await
+                .expect("overwrite");
+            assert_eq!(out, SinkCommit::NoOp { version: v(7) });
+            assert!(t.writes().is_empty());
+        }
+        // An older mark of this root is not this epoch: the write goes ahead.
+        let t = Fake::new(
+            Some(OwnCommit::new(v(7), 4, Vec::new())),
+            TableCheck::Clean { head: v(7) },
+        );
+        let out = commit_append(&t, &commit(5), v(7), "t", rows(1))
+            .await
+            .expect("append");
+        assert_eq!(out, SinkCommit::Committed { version: v(9) });
+    }
+
+    #[tokio::test]
+    async fn an_empty_incremental_group_is_skipped_but_an_empty_overwrite_commits() {
+        let t = Fake::new(None, TableCheck::Clean { head: v(4) });
+        let out = commit_append(&t, &commit(1), v(4), "t", rows(0))
+            .await
+            .expect("append");
+        assert_eq!(out, SinkCommit::SkippedEmpty);
+        let out = commit_append(&t, &commit(1), v(4), "t", Vec::new())
+            .await
+            .expect("append");
+        assert_eq!(out, SinkCommit::SkippedEmpty);
+        assert!(t.writes().is_empty());
+        let out = commit_overwrite(&t, &commit(1), schema(), rows(0))
+            .await
+            .expect("overwrite");
+        assert_eq!(out, SinkCommit::Committed { version: v(9) });
+        assert_eq!(t.writes(), ["overwrite e1 0 rows"]);
+    }
+
+    #[tokio::test]
+    async fn a_table_not_clean_writes_nothing_but_an_overwrite_skips_the_data_check() {
+        let dirty = TableCheck::ModifiedExternally {
+            head: v(5),
+            version: v(4),
+            writer: None,
+        };
+        let t = Fake::new(None, dirty.clone());
+        let out = commit_append(&t, &commit(1), v(3), "t", rows(2))
+            .await
+            .expect("append");
+        assert_eq!(out, SinkCommit::NotClean(dirty));
+        assert!(t.writes().is_empty());
+        let out = commit_overwrite(&t, &commit(1), schema(), rows(2))
+            .await
+            .expect("overwrite");
+        assert_eq!(out, SinkCommit::Committed { version: v(9) });
+    }
+
+    #[test]
+    fn source_versions_are_compact_json_with_sorted_keys() {
+        let versions = BTreeMap::from([
+            ("cat.db.orders".to_owned(), "12".to_owned()),
+            ("cat.db.\"a\"".to_owned(), "3".to_owned()),
+        ]);
+        let c = MvCommit::new(mark(Q, "s0"), 2, versions);
+        assert_eq!(
+            c.source_versions_json(),
+            r#"{"cat.db.\"a\"":"3","cat.db.orders":"12"}"#
+        );
+        assert_eq!(
+            MvCommit::new(mark(Q, "s0"), 2, BTreeMap::new()).source_versions_json(),
+            "{}"
+        );
+    }
+}

@@ -10,8 +10,11 @@
 //! contract lives here, not in krishiv-stream, because the published connectors cannot
 //! depend on an unpublished crate.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
+use arrow_array::RecordBatch;
+use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
 
 use crate::Result;
@@ -24,6 +27,11 @@ pub const ICEBERG_QUERY_ID: &str = "krishiv.query-id";
 pub const ICEBERG_SINK_ID: &str = "krishiv.sink-id";
 /// Iceberg snapshot-summary key holding the epoch (group commit) the snapshot committed.
 pub const ICEBERG_EPOCH: &str = "krishiv.epoch";
+
+/// Iceberg snapshot-summary key holding the MV's source versions (design §2.4).
+pub const ICEBERG_MV_SOURCE_VERSIONS: &str = "krishiv.mv.source-versions";
+/// Delta `commitInfo.tags` key holding the MV's source versions (design §2.4).
+pub const DELTA_MV_SOURCE_VERSIONS: &str = "krishiv.mv.sourceVersions";
 
 /// Which streaming sink wrote a commit: the (query id, sink id) pair of commit protocol
 /// D-8. Delta carries it as a `txn` action's `appId` (`<query id>/<sink id>`, the epoch
@@ -341,6 +349,168 @@ pub trait MvTable: Send + Sync {
         &'a self,
         own: &'a SinkMark,
     ) -> BoxFuture<'a, Result<Option<OwnCommit>>>;
+}
+
+/// One MV sink commit's identity: the mark, the epoch (group commit) `c` and the source
+/// versions the epoch read (design §2.4, §3.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MvCommit {
+    mark: SinkMark,
+    epoch: u64,
+    source_versions: BTreeMap<String, String>,
+}
+
+impl MvCommit {
+    /// The commit of `epoch` by `mark`, having read `source_versions` (source ident to version).
+    #[must_use]
+    pub fn new(mark: SinkMark, epoch: u64, source_versions: BTreeMap<String, String>) -> Self {
+        Self {
+            mark,
+            epoch,
+            source_versions,
+        }
+    }
+
+    /// The mark.
+    #[must_use]
+    pub fn mark(&self) -> &SinkMark {
+        &self.mark
+    }
+
+    /// The epoch `c`.
+    #[must_use]
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// The source versions, by source ident.
+    #[must_use]
+    pub fn source_versions(&self) -> &BTreeMap<String, String> {
+        &self.source_versions
+    }
+
+    /// `krishiv.mv.source-versions` / `krishiv.mv.sourceVersions`: a compact JSON map
+    /// `{source ident: version}`, keys sorted (derived; ADR 0018 item 4).
+    #[must_use]
+    pub fn source_versions_json(&self) -> String {
+        let map: serde_json::Map<String, serde_json::Value> = self
+            .source_versions
+            .iter()
+            .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+            .collect();
+        serde_json::Value::Object(map).to_string()
+    }
+}
+
+/// What an MV sink commit did (design §3.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SinkCommit {
+    /// The commit landed and made `version`.
+    Committed {
+        /// The version made.
+        version: TableVersion,
+    },
+    /// A commit carrying this mark at an epoch at or above `c` is already in the table
+    /// (a replay, §4.1 cases 2 and 3): nothing written.
+    NoOp {
+        /// The version of that commit.
+        version: TableVersion,
+    },
+    /// An incremental group with nothing to append (NEW-EC): no commit.
+    SkippedEmpty,
+    /// The table is not as the MV left it (§3.2 step 3): no commit. The refresher raises
+    /// `KRISHIV_MV_CONCURRENT_EXTERNAL_WRITE` or `KRISHIV_MV_TABLE_HISTORY_EXPIRED` from it
+    /// and retires the root.
+    NotClean(TableCheck),
+}
+
+/// The format half of an MV sink (design §3.1): the writes, each one commit carrying the
+/// mark, the epoch and the source versions. The conditions of §3.2 are [`commit_append`]'s
+/// and [`commit_overwrite`]'s, shared by both formats.
+///
+/// Built over each format's write path until the commit protocol's `TableCommitter`
+/// (D-12) lands, then re-seated on it.
+pub trait MvSink: MvTable {
+    /// Appends `rows` in one commit whose base is `head`. A conflict with a commit after
+    /// `head` is this call's to resolve under the format's rules.
+    fn append<'a>(
+        &'a self,
+        commit: &'a MvCommit,
+        head: TableVersion,
+        rows: Vec<RecordBatch>,
+    ) -> BoxFuture<'a, Result<TableVersion>>;
+
+    /// Replaces every live file with `rows` in one commit (§2.5): the removals are built
+    /// per attempt from that attempt's base, and the table schema is replaced by `schema`
+    /// (nullable at every level) when the head's is not §2.5-equal to it. Empty `rows`
+    /// still commit (a marker-only commit over an empty table).
+    fn overwrite<'a>(
+        &'a self,
+        commit: &'a MvCommit,
+        schema: SchemaRef,
+        rows: Vec<RecordBatch>,
+    ) -> BoxFuture<'a, Result<TableVersion>>;
+}
+
+/// The mark check of §3.2 step 1 (commit protocol D-8): `NoOp` when the newest commit
+/// carrying the mark recorded an epoch at or above `epoch`.
+#[must_use]
+pub fn mark_check(own: Option<&OwnCommit>, epoch: u64) -> Option<SinkCommit> {
+    own.filter(|c| c.epoch >= epoch).map(|c| SinkCommit::NoOp {
+        version: c.version.clone(),
+    })
+}
+
+/// An incremental append (design §3.2, linear MVs): the mark check, `SkippedEmpty` for
+/// no rows, `check(checked)` against the catalog entry's `table_id`, then one append
+/// whose base is the checked head.
+///
+/// # Errors
+/// The table's read and write errors.
+pub async fn commit_append<S: MvSink + ?Sized>(
+    sink: &S,
+    commit: &MvCommit,
+    checked: TableVersion,
+    table_id: &str,
+    rows: Vec<RecordBatch>,
+) -> Result<SinkCommit> {
+    if let Some(done) = mark_check(
+        sink.newest_own_commit(commit.mark()).await?.as_ref(),
+        commit.epoch(),
+    ) {
+        return Ok(done);
+    }
+    if rows.iter().all(|b| b.num_rows() == 0) {
+        return Ok(SinkCommit::SkippedEmpty);
+    }
+    let check = sink.check(checked, commit.mark(), table_id).await?;
+    let TableCheck::Clean { head } = check else {
+        return Ok(SinkCommit::NotClean(check));
+    };
+    let version = sink.append(commit, head, rows).await?;
+    Ok(SinkCommit::Committed { version })
+}
+
+/// A full-refresh overwrite (design §2.5): the mark check, then the overwrite, which
+/// always commits (no `SkippedEmpty`, no data condition).
+///
+/// # Errors
+/// The table's read and write errors.
+pub async fn commit_overwrite<S: MvSink + ?Sized>(
+    sink: &S,
+    commit: &MvCommit,
+    schema: SchemaRef,
+    rows: Vec<RecordBatch>,
+) -> Result<SinkCommit> {
+    if let Some(done) = mark_check(
+        sink.newest_own_commit(commit.mark()).await?.as_ref(),
+        commit.epoch(),
+    ) {
+        return Ok(done);
+    }
+    let version = sink.overwrite(commit, schema, rows).await?;
+    Ok(SinkCommit::Committed { version })
 }
 
 #[cfg(test)]
