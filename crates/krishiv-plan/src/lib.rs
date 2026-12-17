@@ -169,7 +169,9 @@ pub const TEMPORARY_TABLE_PART: &str = "\u{1}krishiv_temporary";
 
 /// The namespace a catalog names a temporary table in, in an analyzed plan, when a stored table
 /// has the same name: the two would otherwise be one name to a scan and to the relation cache.
-pub const SHADOWING_TEMPORARY_NAMESPACE: &str = "__krishiv_temporary";
+/// SQL does not spell it, and the session refuses a read that already holds it: a temporary table
+/// resolves for an unqualified name only.
+pub const SHADOWING_TEMPORARY_NAMESPACE: &str = "\u{1}krishiv_shadowing";
 
 /// The first part of a four-part table name `[this, catalog, format, path]`: a temporary view's text
 /// wrote `format.path`, and the session put the view's catalog before it. The analyzer binds the

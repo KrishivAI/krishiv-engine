@@ -1103,7 +1103,8 @@ fn form(parts: &[String], case_sensitive: bool, temporary_only: bool) -> NameFor
 /// written for the name a user knows, in the session catalog's `default` namespace.
 fn securable_ident(ident: &TableIdent) -> TableIdent {
     let mut ident = ident.clone();
-    if ident.namespace == [crate::SHADOWING_TEMPORARY_NAMESPACE] {
+    if ident.catalog == "spark_catalog" && ident.namespace == [crate::SHADOWING_TEMPORARY_NAMESPACE]
+    {
         ident.namespace = vec!["default".to_owned()];
     }
     ident

@@ -8939,6 +8939,24 @@ pub use profile::VERBOSE_FORMAT;
 pub use profile::VERBOSE_VERSION;
 ```
 
+### Re-export `PythonSourceIdentity`
+
+```rust
+pub use python_sources::PythonSourceIdentity;
+```
+
+### Re-export `SourceGuard`
+
+```rust
+pub use python_sources::SourceGuard;
+```
+
+### Re-export `SourceLoad`
+
+```rust
+pub use python_sources::SourceLoad;
+```
+
 ### Re-export `ANONYMOUS_VERSION_BIT`
 
 ```rust

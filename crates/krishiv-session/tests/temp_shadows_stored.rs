@@ -56,6 +56,28 @@ fn one_query_reads_both_tables() {
 }
 
 #[test]
+fn a_qualified_name_does_not_reach_the_temporary_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shadowed(dir.path());
+    let marker = format!("`{}`.t", krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE);
+    for name in [
+        "__krishiv_temporary.t",
+        "spark_catalog.__krishiv_temporary.t",
+        marker.as_str(),
+        &format!("spark_catalog.{marker}"),
+    ] {
+        let read = block_on(async {
+            s.sql(&format!("SELECT k FROM {name}"))
+                .await?
+                .collect()
+                .await
+        });
+        let error = read.unwrap_err().to_string();
+        assert!(error.contains("TABLE_OR_VIEW_NOT_FOUND"), "{name}: {error}");
+    }
+}
+
+#[test]
 fn a_cache_of_one_does_not_answer_the_other() {
     let dir = tempfile::tempdir().unwrap();
     let s = shadowed(dir.path());

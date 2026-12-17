@@ -468,8 +468,8 @@ impl Session {
         for parts in &found.tables {
             let name = TableName::resolve(parts, &self.state.catalog.current_namespace(), &a.env)
                 .map_err(|_| "it reads a table that does not resolve")?;
-            // A temporary table is analyzed under the name of the stored table it shadows, so the plan
-            // does not say which of the two it reads: neither is kept while the name is shadowed.
+            // A temporary table's rows belong to the session, so a read of one is not kept. The check is
+            // by bare name, which also leaves out a stored table of that name in any namespace.
             if !crate::catalog::is_global_key(&name.name)
                 && self
                     .state
