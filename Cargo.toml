@@ -184,6 +184,18 @@ memchr = { version = "2.8", default-features = false }
 # XML reader for `from_xml`; already in the lock file through the object-store stack.
 quick-xml = { version = "0.41", default-features = false }
 jiff = { version = "1.1.1", default-features = false }
+# Vortex (ADR draft "vortex-format-dependency"): four crates at one exact pin, never the `vortex` facade
+# or `vortex-datafusion`; only `krishiv-format-vortex` depends on them.
+# `vortex-buffer`, `vortex-session`, `vortex-temporal` (and `vortex-edition` for writing) hold the session, buffer
+# and type names the four read and write through (none is re-exported); all are in the closure of `vortex-file`.
+vortex-arrow = { version = "=0.97.0", default-features = false }
+vortex-buffer = { version = "=0.97.0", default-features = false }
+vortex-edition = { version = "=0.97.0", default-features = false }
+vortex-file = { version = "=0.97.0", default-features = false }
+vortex-io = { version = "=0.97.0", default-features = false }
+vortex-layout = { version = "=0.97.0", default-features = false }
+vortex-session = { version = "=0.97.0", default-features = false }
+vortex-temporal = { version = "=0.97.0", default-features = false }
 # ICU4X collation sort keys and case mapping for the ICU collations (ADR 0043 s5); compiled data only behind `collations-icu`.
 icu_collator = { version = "2.4", default-features = false }
 icu_locale_core = { version = "2.4", default-features = false }
