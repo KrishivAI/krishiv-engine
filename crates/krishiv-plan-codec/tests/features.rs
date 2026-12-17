@@ -3031,7 +3031,7 @@ fn corrupted(name: &str, change: impl FnOnce(&mut pb::node::Kind)) -> CodecError
     decode(&m.encode_to_vec()).unwrap_err()
 }
 
-/// A decoder refuses stream nodes no encoder writes: operator id 0, a delta join of one input or of key lists that
+/// A decoder refuses malformed stream nodes (as the batch aggregate does, some are bytes the encoder writes): operator id 0, a delta join of one input or of key lists that
 /// differ in length, a change feed without a scan, a stream aggregate with a batch-only setting (partial output,
 /// unique keys, a sorted-runs key).
 #[test]

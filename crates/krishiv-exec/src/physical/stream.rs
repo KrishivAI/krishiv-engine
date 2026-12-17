@@ -25,7 +25,8 @@ pub struct StreamDeltaScanPlan {
     /// The last version already folded into the view (exclusive); `None` reads the whole table at `to` as
     /// insertions (epoch 0).
     pub from: Option<TableVersion>,
-    /// The version this refresh reads up to (inclusive); `None` reads up to the latest version.
+    /// The version this refresh reads up to (inclusive); `None` reads up to the latest version. The refresher pins
+    /// `to` before the plan goes to workers (design 0.4-M1 §4), so that every worker reads the same end version.
     pub to: Option<TableVersion>,
 }
 

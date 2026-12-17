@@ -211,6 +211,10 @@ message Node {
     PythonUdtfNode python_udtf = 34;
     // feature: tail
     TailNode tail = 35;
+
+    // 36 and 37 are reserved for S1's stream_exchange nodes (branch p4/p4-1-s1-exchanges, PR #1263); do not
+    // take them.
+
     // feature: ivm_v1
     StreamDeltaScanNode stream_delta_scan = 38;
     // feature: ivm_v1
