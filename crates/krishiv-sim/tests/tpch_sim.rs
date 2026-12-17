@@ -1374,6 +1374,8 @@ async fn scan_limited(
                         query_id: id.to_string(),
                         bytes_read: read.to_string(),
                         limit: limit.to_string(),
+                        setting: "krishiv.query.maxScanBytes".to_owned(),
+                        advice: String::new(),
                     }
                     .into(),
                 );
