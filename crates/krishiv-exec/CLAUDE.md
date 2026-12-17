@@ -107,7 +107,7 @@ round of the recursive term run as queries of their own over a child `QueryConte
 outer query); every batch goes downstream at once and into the round's working table (`shared.rs` `Output::open/append`,
 spilled to the query's scope under pressure), which the next round's `LoopRef` reads (`SharedSource::over`). `Detached`
 (`physical/instantiate/detached.rs`) instantiates the anchor and each round when it starts, with the loop tables bound; shared plans are built again for each run, their unseeded random calls salted as the outer plan salted them, so an enclosing nondeterministic CTE gives the anchor, round 1 and the outer query one value and round `k` the stream of partition `k - 1`, as in Spark (the runs' own calls take a salt range per loop). Limits (`LoopLimits`) are plan data. Seeded random functions draw round `k`'s stream at partition `k - 1` (`EvalEnv::partition_shift`, as Spark does); a working table of at most 100 rows is read by one driver in order (`Output::read_by_one_driver`), as Spark reads its `LocalRelation`. Not matched: Spark round-robins a larger working table into the shuffle partitions, which Krishiv's drivers do not reproduce. `EXPLAIN ANALYZE` reports the rounds, their rows and the folded compute time and spill bytes of every round, a LIMIT-stopped one included (`add_run_metrics`).
-`physical/` (P2-T172) the physical plan as data: `mod.rs` `PhysNode`/`PhysicalPlan`, `data.rs` the sealed
+`physical/` (P2-T172) the physical plan as data: `mod.rs` `PhysNode`/`PhysicalPlan`, `data_impls.rs` the `plan_data!` list of its types, `data.rs` the sealed
 `PlanData` marker, `instantiate.rs` `WorkerContext` + `instantiate` (the operator graph built from a plan on the
 worker that runs it; the planner validates nodes with the same builders). `instantiate/distributed.rs`: what only a task of a cut plan
 uses (exchange write with its collected filters, exchange reads, `TaskSpec::filters`, broadcasts shared per worker). `PhysicalPlan::shared` (P2-T198): subplans
@@ -120,6 +120,9 @@ plan, and a deterministic one (the optimizer's `ShareCte`) only in a second pass
 `PhysicalPlan`; `QueryRunner::execute` runs an already instantiated `ExecNode` graph.
 `planner/aggregate.rs` also lowers `PlanNode::PartialAggregate` (P2-T167) onto a partial hash aggregate, and a call over
 `ResolvedExpr::StateInput` onto one merging its states; it refuses states the optimizer typed differently.
+`exchange/stream/route.rs` (0.4 S1) `route`/`stream_targets`: a stream hash exchange's rows to the owner of their key group; with no key columns every row to the owner of `EMPTY_KEY_GROUP` (S0 §1.3), never task 0.
+`exchange/stream/reader.rs` (0.4 S1) `StreamExchangeReader`: one task's merged input of a stream exchange (barrier alignment by block/unblock, `EpochStart` dedup, watermark merge, one `End`; S0 §1.1, §1.2, §2.3).
+`exchange/stream/writer.rs` (0.4 S1) `StreamExchangeWriter`: one task's side of a `PhysNode::StreamExchange` (`StreamExchangePlan`: edge, keys, schema), a sender per next-stage task over any `StreamChannel`; rows by `route`, control frames to every task in task order. `PhysNode::StreamExchange`/`StreamExchangeSource` are stream-only: batch `instantiate` refuses them with `INTERNAL_ERROR` (S0 §1.4).
 `exchange/` (P2-T176 unit 1) the spec 13 §6 traits `Exchange`/`ExchangeWriter`/`ExchangeReader` (blocking mode,
 commit before read, first committed attempt wins), `route` (hash by the plan's `HashScheme`, round-robin by the routing
 hash of the whole row's columns it covers (a nested column never fails a row), gathers/broadcasts/ranges to partition 0), `ExchangeSink` (a map task's root: rows routed and
