@@ -159,3 +159,38 @@ fn epoch_batched_runs_adapt_only_when_the_experimental_key_says_so() {
     assert!(!epoch_batched_adapts(&conf(&[(key, "FALSE")])).unwrap());
     assert!(epoch_batched_adapts(&conf(&[(key, "maybe")])).is_err());
 }
+
+#[test]
+fn an_epoch_cost_is_the_meter_delta_of_barrier_and_backpressured_time() {
+    let before = TaskTimes {
+        busy_ns: 900,
+        barrier_ns: 1_000_000,
+        backpressured_ns: 4_000_000,
+        idle_ns: 7,
+        ..TaskTimes::default()
+    };
+    let now = TaskTimes {
+        busy_ns: 50_000_000,
+        barrier_ns: 3_000_000,
+        backpressured_ns: 9_000_000,
+        idle_ns: 70_000_000,
+        ..TaskTimes::default()
+    };
+    // Only the barrier part of busy time is per-epoch work; idle time counts nowhere.
+    assert_eq!(EpochCost::between(&before, &now), cost(2, 5));
+    assert_eq!(EpochCost::between(&now, &now), cost(0, 0));
+}
+
+#[test]
+fn a_meter_that_went_back_counts_as_no_cost() {
+    let before = TaskTimes {
+        barrier_ns: 5_000_000,
+        backpressured_ns: 5_000_000,
+        ..TaskTimes::default()
+    };
+    let restarted = TaskTimes {
+        barrier_ns: 1_000_000,
+        ..TaskTimes::default()
+    };
+    assert_eq!(EpochCost::between(&before, &restarted), cost(0, 0));
+}

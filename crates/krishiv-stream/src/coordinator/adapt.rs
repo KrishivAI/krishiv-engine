@@ -24,6 +24,8 @@ use krishiv_common::config::{
 };
 use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue};
 
+use crate::task::TaskTimes;
+
 /// A share of the interval, as `numerator / denominator` (integers, so replays agree exactly).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Share {
@@ -70,6 +72,20 @@ pub struct EpochCost {
     pub per_epoch: Duration,
     /// The time the task waited to send in the epoch.
     pub backpressured: Duration,
+}
+
+impl EpochCost {
+    /// The task's own part of its cost in the epoch between two readings of its meter (at the
+    /// previous barrier and at this one): the barrier step's time and the time it waited to send.
+    /// The barrier ack adds the alignment wait and the sink's prepare (S2's `AckBuilder`). A
+    /// counter that went back (a restarted task's fresh meter) counts as zero, never as a wrap.
+    pub fn between(before: &TaskTimes, now: &TaskTimes) -> Self {
+        let delta = |a: u64, b: u64| Duration::from_nanos(b.saturating_sub(a));
+        Self {
+            per_epoch: delta(before.barrier_ns, now.barrier_ns),
+            backpressured: delta(before.backpressured_ns, now.backpressured_ns),
+        }
+    }
 }
 
 /// The adaptive interval of one query: the policy's state between epochs (see the module docs).
