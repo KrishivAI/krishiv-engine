@@ -15,7 +15,7 @@ use krishiv_exec::exchange::stream::{
     StreamExchangeWriter, StreamFrame,
 };
 use krishiv_exec::physical::{PhysNode, StreamExchangePlan};
-use krishiv_exec::{ExecConfig, QueryContext, QueryId, WorkloadClass};
+use krishiv_exec::{ExecConfig, OperatorId, QueryContext, QueryId, WorkloadClass};
 use krishiv_memory::{Clock, MemoryConfig, MemoryError, MemoryPool, Reservation, TreePool};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EdgeId, EpochId, SourceOffset};
@@ -231,6 +231,55 @@ async fn each_wait_is_timed_as_idle_busy_or_backpressured() {
     assert_eq!(meter.read(), times);
 }
 
+#[tokio::test]
+async fn an_operator_task_reports_its_busy_time_as_compute_time_once() {
+    let clock = ManualClock::new();
+    let mut input = ListInput::new([
+        StreamFrame::Data(batch(1)),
+        StreamFrame::Data(batch(2)),
+        barrier(1),
+        StreamFrame::End,
+    ]);
+    input.clock = Some((Arc::clone(&clock), 5));
+    let output = ListOutput {
+        sent: Vec::new(),
+        clock: Some((Arc::clone(&clock), 7)),
+    };
+    let step = Doubler {
+        clock: Arc::clone(&clock),
+        cost: 100,
+    };
+    let query = query(pool(1 << 20));
+    let mut task = StreamTask::new(input, step, output, Arc::clone(&clock) as Arc<dyn Clock>)
+        .for_operator(OperatorId(7));
+    let times = task.run(&query).await.unwrap();
+    let m = query.metrics().operators[&OperatorId(7)].metrics.clone();
+    // Busy time only: idle (reads) and backpressured (sends) time are the task's.
+    assert_eq!(m.compute_time, Duration::from_nanos(times.busy_ns));
+    assert_eq!(m.compute_time, Duration::from_nanos(4 * 100));
+    assert_eq!((m.rows_in, m.batches_in), (3, 2));
+    assert_eq!((m.rows_out, m.batches_out), (6, 4));
+    assert_eq!((m.drivers, m.max_driver_compute_time), (1, m.compute_time));
+    // A second run (the input is finished) adds a driver and nothing else: no double count.
+    task.run(&query).await.unwrap();
+    let again = &query.metrics().operators[&OperatorId(7)].metrics;
+    assert_eq!((again.drivers, again.compute_time), (2, m.compute_time));
+    assert_eq!(again.rows_in, 3);
+}
+
+#[tokio::test]
+async fn a_task_without_an_operator_reports_no_operator_metrics() {
+    let query = query(pool(1 << 20));
+    let mut task = StreamTask::new(
+        ListInput::new([StreamFrame::Data(batch(2)), StreamFrame::End]),
+        PassThrough,
+        ListOutput::default(),
+        ManualClock::new(),
+    );
+    task.run(&query).await.unwrap();
+    assert!(query.metrics().operators.is_empty());
+}
+
 struct Failing;
 
 impl FrameStep for Failing {
@@ -262,6 +311,24 @@ async fn a_step_error_ends_the_task_and_sends_nothing_more() {
     let e = task.run(&query(pool(1 << 20))).await.unwrap_err();
     assert!(e.to_string().contains("step failed"), "{e}");
     assert!(task.into_parts().2.sent.is_empty());
+}
+
+#[tokio::test]
+async fn an_operator_task_that_fails_still_reports_what_it_read() {
+    let query = query(pool(1 << 20));
+    let mut task = StreamTask::new(
+        ListInput::new([StreamFrame::Data(batch(3)), StreamFrame::End]),
+        Failing,
+        ListOutput::default(),
+        ManualClock::new(),
+    )
+    .for_operator(OperatorId(2));
+    task.run(&query).await.unwrap_err();
+    let m = &query.metrics().operators[&OperatorId(2)].metrics;
+    assert_eq!(
+        (m.drivers, m.rows_in, m.batches_in, m.rows_out),
+        (1, 3, 1, 0)
+    );
 }
 
 const EDGE: EdgeId = EdgeId(3);

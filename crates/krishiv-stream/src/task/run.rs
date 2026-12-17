@@ -6,6 +6,10 @@
 //!
 //! Every wait is timed into a [`TaskMeter`] (ST-8(a)): reading is *idle*, the step is *busy*,
 //! sending is *backpressured*. The meter is shared, so a reporter reads it while the task runs.
+//! A task that runs an operator ([`StreamTask::for_operator`]) also counts its busy time as the
+//! operator's `compute_time`, with its rows and batches, in plain fields merged into the query's
+//! `EXPLAIN ANALYZE` metrics once, when [`StreamTask::run`] returns (S3 design item 4; idle and
+//! backpressured time mean nothing per operator).
 //!
 //! Each wait races the query's cancellation: cancelling the query ends [`StreamTask::run`] with the
 //! query's cancellation error at its next await, and dropping the task (or the `run` future)
@@ -28,12 +32,12 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use futures::future::{BoxFuture, Either, select};
 use krishiv_common::error::KrishivError;
-use krishiv_exec::QueryContext;
 use krishiv_exec::exchange::stream::{StreamExchangeReader, StreamExchangeWriter, StreamFrame};
+use krishiv_exec::{OperatorId, OperatorMetrics, QueryContext};
 use krishiv_memory::{Clock, Reservation};
 use krishiv_types::batch::Batch;
 
@@ -191,6 +195,7 @@ pub struct StreamTask<I, S, O> {
     clock: Arc<dyn Clock>,
     meter: Arc<TaskMeter>,
     in_flight: Option<Reservation>,
+    operator: Option<(OperatorId, OperatorMetrics)>,
 }
 
 impl<I, S, O> std::fmt::Debug for StreamTask<I, S, O> {
@@ -212,6 +217,7 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
             clock,
             meter: Arc::default(),
             in_flight: None,
+            operator: None,
         }
     }
 
@@ -220,6 +226,16 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
     #[must_use]
     pub fn with_in_flight(mut self, reservation: Reservation) -> Self {
         self.in_flight = Some(reservation);
+        self
+    }
+
+    /// The same task, reporting its step as operator `op`: the step's time is the operator's
+    /// `compute_time`, the frames' rows and batches its input and output, merged into the
+    /// query's metrics as one driver's when [`run`](Self::run) returns, error or not (a `run`
+    /// future dropped before it returns reports nothing).
+    #[must_use]
+    pub fn for_operator(mut self, op: OperatorId) -> Self {
+        self.operator = Some((op, OperatorMetrics::default()));
         self
     }
 
@@ -239,6 +255,14 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
     /// The input's, step's or output's first error, or the query's cancellation error once
     /// `query` is cancelled. The task is finished after an error; drop it.
     pub async fn run(&mut self, query: &QueryContext) -> Result<TaskTimes, KrishivError> {
+        let result = self.run_frames(query).await;
+        if let Some((op, metrics)) = self.operator.as_mut() {
+            query.merge_operator_metrics(*op, &std::mem::take(metrics));
+        }
+        result
+    }
+
+    async fn run_frames(&mut self, query: &QueryContext) -> Result<TaskTimes, KrishivError> {
         let mut out = Vec::new();
         loop {
             query.check_cancelled()?;
@@ -253,6 +277,10 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
             if let Some((rows, bytes)) = rows_and_bytes(&frame) {
                 add(&self.meter.rows_in, rows);
                 add(&self.meter.bytes_in, bytes);
+                if let Some((_, m)) = self.operator.as_mut() {
+                    m.rows_in += rows;
+                    m.batches_in += 1;
+                }
             }
             let barrier = matches!(frame, StreamFrame::Barrier(_));
             let stepped = match frame {
@@ -261,6 +289,9 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
             };
             let t2 = self.clock.now();
             add(&self.meter.busy_ns, nanos(t1, t2));
+            if let Some((_, m)) = self.operator.as_mut() {
+                m.compute_time += Duration::from_nanos(nanos(t1, t2));
+            }
             if barrier {
                 add(&self.meter.barrier_ns, nanos(t1, t2));
             }
@@ -310,6 +341,10 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
             if let (Ok(()), Some((rows, bytes))) = (&sent, counted) {
                 add(&self.meter.rows_out, rows);
                 add(&self.meter.bytes_out, bytes);
+                if let Some((_, m)) = self.operator.as_mut() {
+                    m.rows_out += rows;
+                    m.batches_out += 1;
+                }
                 let bytes = usize::try_from(bytes).unwrap_or(usize::MAX).min(held);
                 held -= bytes;
                 self.meter.held_bytes.store(held as u64, Ordering::Relaxed);

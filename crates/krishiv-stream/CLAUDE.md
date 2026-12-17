@@ -23,7 +23,7 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   before it reads again, so backpressure reaches the sources through the awaits; every wait races the query's
   cancellation; `TaskMeter` times reads as idle, the step as busy and sends as backpressured on the executor's
   `Clock`, ST-8(a), with the barrier step's share and a held-bytes gauge; a pending send is raced only against
-  cancellation, never dropped otherwise; `with_in_flight` charges the unsent output to a reservation;
+  cancellation, never dropped otherwise; `with_in_flight` charges the unsent output to a reservation; `for_operator` also counts the step's busy time, rows and batches as an operator's `OperatorMetrics` (`compute_time`), merged once into the query's metrics when `run` returns (`QueryContext::merge_operator_metrics`);
   `PassThrough` until S2's barrier step), `source.rs` `SourceInput` (a source task's input: the `SplitReader`
   raced against a control input for barriers, `Idle` backs off on the clock, `position()` is the barrier's cut), `config.rs` `channel_config` (the channel budget from
   the run's confs, `krishiv.stream.*`), `tests.rs`.

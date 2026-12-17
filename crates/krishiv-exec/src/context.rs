@@ -20,7 +20,7 @@ use krishiv_memory::{
 use crate::cancel::CancellationToken;
 use crate::error::{Result, cancelled};
 use crate::executor::{Executor, WorkloadClass, run_blocking};
-use crate::metrics::{PipelineMetrics, QueryMemory, QueryMetrics};
+use crate::metrics::{OperatorMetrics, PipelineMetrics, QueryMemory, QueryMetrics};
 use crate::morsel::Lane;
 use crate::operator::GlobalState;
 use crate::sync::{AtomicBool, AtomicUsize, Event, Mutex, Ordering, lock};
@@ -821,6 +821,15 @@ impl QueryContext {
 
     pub(crate) fn merge_metrics(&self, f: impl FnOnce(&mut QueryMetrics)) {
         f(&mut lock(&self.metrics));
+    }
+
+    /// Adds the counters of one task that ran operator `op` outside a
+    /// driver (a streaming task's step) as one driver's contribution, as a
+    /// driver merges its own when it ends.
+    pub fn merge_operator_metrics(&self, op: OperatorId, metrics: &OperatorMetrics) {
+        let mut om = metrics.clone();
+        om.as_driver();
+        self.merge_metrics(|m| m.operators.entry(op).or_default().metrics.merge(&om));
     }
 
     /// Marks the start of execution at `now` (once; later calls keep it).
