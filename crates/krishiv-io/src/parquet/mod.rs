@@ -585,4 +585,6 @@ mod nanos_tests;
 #[cfg(test)]
 mod page_size_tests;
 #[cfg(test)]
+mod store_reads_tests;
+#[cfg(test)]
 mod tests;

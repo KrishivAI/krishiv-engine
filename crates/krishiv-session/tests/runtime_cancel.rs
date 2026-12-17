@@ -147,7 +147,11 @@ fn a_statement_deadline_tightens_the_session_limit_and_never_loosens_it() {
         QueryOptions::new().deadline(Duration::from_millis(200)),
     ));
     assert_eq!(class, "KRISHIV_QUERY_TIMEOUT");
-    assert!(message.contains("its limit of 200ms "), "{message}");
+    assert!(message.contains("its limit of 200ms, "), "{message}");
+    assert!(
+        message.contains("set by \"the statement's deadline\""),
+        "{message}"
+    );
     // A longer statement deadline does not lift a shorter session limit.
     s.conf()
         .set("krishiv.query.maxExecutionTime", "200ms")
@@ -158,7 +162,11 @@ fn a_statement_deadline_tightens_the_session_limit_and_never_loosens_it() {
         QueryOptions::new().deadline(Duration::from_secs(3600)),
     ));
     assert_eq!(class, "KRISHIV_QUERY_TIMEOUT");
-    assert!(message.contains("its limit of 200ms "), "{message}");
+    assert!(message.contains("its limit of 200ms, "), "{message}");
+    assert!(
+        message.contains("set by \"krishiv.query.maxExecutionTime\""),
+        "{message}"
+    );
 }
 
 #[test]
@@ -477,5 +485,5 @@ fn a_zero_session_limit_keeps_the_statement_deadline() {
     )
     .expect("the statement deadline ended it");
     assert_eq!(e.error_class().name(), "KRISHIV_QUERY_TIMEOUT");
-    assert!(e.to_string().contains("its limit of 200ms "), "{e}");
+    assert!(e.to_string().contains("its limit of 200ms, "), "{e}");
 }
