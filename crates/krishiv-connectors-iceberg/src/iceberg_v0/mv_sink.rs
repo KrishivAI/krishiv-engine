@@ -12,6 +12,20 @@
 //! anywhere in the table), so no foreign data change is absorbed into the MV's lineage.
 //! Compactions (`replace`) pass. Until the files are handed to the commit loop a failure deletes
 //! them (the `Written` guard); after that the loop owns them.
+//!
+//! `overwrite(commit, table_id, q, rows)` is a full refresh (§2.5). It classifies the loaded
+//! head first: a table UUID other than `table_id` is `TableReplaced`, a `required` field
+//! anywhere but a map key `Constraint(NotNull)`; both are `NotClean(MetadataChanged)` and
+//! write nothing. Otherwise the table schema is Q's as [`mv_schema`] maps it (ids kept by
+//! path, docs carried, every field optional) unless the head's is §2.5-equal to it
+//! ([`same_columns`]), when the head's is kept as it is. Q's rows are written under that
+//! schema and committed as one overwrite of every live file (a row filter `true`, re-applied
+//! to every attempt's base) with no data validation; every attempt sets the schema (an
+//! equal schema of the base is made current, else it is added) and stamps it on the
+//! snapshot, and the schema requirements make a foreign schema change in the window a rebase,
+//! which puts Q's back (a reverted kind) unless it made a field `required`: that rebase is a
+//! conflict, answered as the refusal it is. Empty `rows` still commit. Not done yet: §2.4's
+//! properties are not put back, and the sort order is not reverted.
 
 use std::sync::Arc;
 
@@ -21,17 +35,24 @@ use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use iceberg::io::FileIO;
 use iceberg::spec::TableMetadata;
-use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
-use krishiv_exec::mv_table::{ICEBERG_MV_SOURCE_VERSIONS, MvCommit, MvSink, TableVersion};
+use iceberg::spec::{Schema, TableMetadataBuilder};
+use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_exec::mv_table::{
+    ConstraintChange, ICEBERG_MV_SOURCE_VERSIONS, MetadataChange, MvCommit, MvSink, SinkCommit,
+    TableCheck, TableVersion,
+};
+use krishiv_io::PushdownExpr;
 use krishiv_memory::{ConsumerHandle, MemoryPool};
 
 use super::append::{WriteIds, write_new_manifests};
 use super::commit::{CommitClock, CommitContext, commit_validated};
 use super::data_file::data_file;
+use super::filter::Removals;
 use super::mv::{IcebergMvTable, head_id, internal, version_at};
 use super::sink::{Written, io_clock, random_uuid, snapshot_id, unique_u64};
 use super::storage::Registered;
 use super::table::IcebergTable;
+use super::types::{mv_schema, required_field, same_columns};
 use super::validate::{Checks, Validation};
 use super::write::{DEFAULT_MAX_OPEN_FILES, DataFileWriter, TaskIds};
 
@@ -91,6 +112,55 @@ fn data_changed_since(head: Option<i64>) -> Validation {
     }
 }
 
+/// The overwrite's validation: no data check (§2.5: unconditional on the data), a rebase onto
+/// a head with a `required` field refused.
+fn overwrite_validation() -> Validation {
+    Validation {
+        no_required_fields: true,
+        ..Validation::none()
+    }
+}
+
+/// §2.5's refused heads (r7 F1, in its order): another table at the location, then a
+/// `required` field. `None`: the overwrite may go ahead.
+fn refused_head(
+    metadata: &TableMetadata,
+    ref_name: &str,
+    table_id: &str,
+) -> Result<Option<TableCheck>, KrishivError> {
+    let change = if !metadata
+        .uuid()
+        .to_string()
+        .eq_ignore_ascii_case(table_id.trim())
+    {
+        MetadataChange::TableReplaced
+    } else if let Some(column) = required_field(metadata.current_schema()) {
+        MetadataChange::Constraint(ConstraintChange::NotNull { column })
+    } else {
+        return Ok(None);
+    };
+    let head = version_at(metadata, ref_name, head_id(metadata, ref_name)?);
+    Ok(Some(TableCheck::MetadataChanged {
+        version: head.clone(),
+        head,
+        change,
+        writer: None,
+    }))
+}
+
+/// `base` with `schema` its current schema, in memory only: the metadata an overwrite's files
+/// are written under (their field ids, partition values and metrics are `schema`'s).
+fn with_current_schema(
+    base: &TableMetadata,
+    schema: Schema,
+) -> Result<TableMetadata, KrishivError> {
+    TableMetadataBuilder::new_from_metadata(base.clone(), None)
+        .add_current_schema(schema)
+        .and_then(TableMetadataBuilder::build)
+        .map(|r| r.metadata)
+        .map_err(|e| internal(format!("the MV table's schema as the write's: {e}")))
+}
+
 impl IcebergMvTable {
     fn writer(&self) -> Result<&MvWriter, KrishivError> {
         self.writer.as_ref().ok_or_else(|| {
@@ -136,26 +206,80 @@ impl IcebergMvTable {
             )));
         }
         let new_meta = self
-            .write_and_commit(w, commit, &base, rows, data_changed_since(head))
+            .write_and_commit(w, commit, &base, None, rows, data_changed_since(head))
             .await?;
         let made = head_id(&new_meta, &self.ref_name)?;
         Ok(version_at(&new_meta, &self.ref_name, made))
     }
 
-    /// Writes `rows` as data files of `base`'s schema and commits them on the ref (module docs).
+    async fn run_overwrite(
+        &self,
+        commit: &MvCommit,
+        table_id: &str,
+        q: SchemaRef,
+        rows: Vec<RecordBatch>,
+    ) -> Result<SinkCommit, KrishivError> {
+        let w = self.writer()?;
+        let base = self.committer.load(false).await?;
+        if let Some(refused) = refused_head(&base, &self.ref_name, table_id)? {
+            return Ok(SinkCommit::NotClean(refused));
+        }
+        let head_schema = base.current_schema();
+        let target = mv_schema(&q, head_schema, base.last_column_id())?;
+        let (schema, writing) = if same_columns(&target, head_schema) {
+            (head_schema.as_ref().clone(), base.clone())
+        } else {
+            (target.clone(), with_current_schema(&base, target)?)
+        };
+        let result = self
+            .write_and_commit(
+                w,
+                commit,
+                &base,
+                Some((&writing, schema)),
+                rows,
+                overwrite_validation(),
+            )
+            .await;
+        match result {
+            Ok(new_meta) => {
+                let made = head_id(&new_meta, &self.ref_name)?;
+                Ok(SinkCommit::Committed {
+                    version: version_at(&new_meta, &self.ref_name, made),
+                })
+            }
+            // A rebase refused by `no_required_fields` (or onto another table): the head now
+            // holds a kind §3.1 refuses. Any other failure, an unknown outcome above all, stays.
+            Err(e) if e.error_class() == ErrorClass::KrishivIcebergCommitConflict => {
+                let now = self.committer.load(false).await?;
+                match refused_head(&now, &self.ref_name, table_id)? {
+                    Some(refused) => Ok(SinkCommit::NotClean(refused)),
+                    None => Err(e),
+                }
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Writes `rows` as data files and commits them on the ref over `base` (module docs): an
+    /// append of `base`'s schema, or with `overwrite = Some((writing, schema))` an overwrite of
+    /// every live file whose files are written under `writing` (`base` with `schema` current)
+    /// and whose every attempt sets `schema`.
     async fn write_and_commit(
         &self,
         w: &MvWriter,
         commit: &MvCommit,
         base: &TableMetadata,
+        overwrite: Option<(&TableMetadata, Schema)>,
         rows: Vec<RecordBatch>,
         validation: Validation,
     ) -> Result<TableMetadata, KrishivError> {
+        let writing = overwrite.as_ref().map_or(base, |(m, _)| *m);
         let write_id = random_uuid();
         let mut written = Written::new(w.file_io.clone(), &w.registered);
         let consumer = ConsumerHandle::register(Arc::clone(&w.pool), "iceberg MV sink", None);
         let mut writer = DataFileWriter::with_registered(
-            base,
+            writing,
             w.registered.clone(),
             TaskIds {
                 partition_id: 0,
@@ -173,7 +297,7 @@ impl IcebergMvTable {
         }
         let files = writer.finish().await?;
         written.data = files.iter().map(|f| f.location.clone()).collect();
-        let schema = base.current_schema();
+        let schema = writing.current_schema();
         let entries = match files
             .iter()
             .map(|f| data_file(f, schema).map(|d| (f.spec_id, d)))
@@ -187,7 +311,7 @@ impl IcebergMvTable {
         };
         let mut new = match write_new_manifests(
             &w.file_io,
-            base,
+            writing,
             entries,
             snapshot_id(base),
             &random_uuid(),
@@ -201,6 +325,13 @@ impl IcebergMvTable {
                 return Err(e);
             }
         };
+        if let Some((_, schema)) = overwrite {
+            new.removals = Some(Removals {
+                row_filter: Some(PushdownExpr::Constant(true)),
+                ..Removals::default()
+            });
+            new.schema = Some(schema);
+        }
         // From here the commit loop owns cleanup.
         written.armed = false;
         let [query, sink, epoch] = commit.mark().iceberg_summary(commit.epoch());
@@ -245,17 +376,11 @@ impl MvSink for IcebergMvTable {
 
     fn overwrite<'a>(
         &'a self,
-        _commit: &'a MvCommit,
-        _schema: SchemaRef,
-        _rows: Vec<RecordBatch>,
-    ) -> BoxFuture<'a, Result<TableVersion, KrishivError>> {
-        // P4-T043 commit 2e (the Arrow to Iceberg schema conversion and §2.5's replacement).
-        let name = self.committer.name();
-        async move {
-            Err(KrishivError::from(KrishivUnsupportedFeature {
-                feature: format!("a full-refresh overwrite of the Iceberg MV table {name}"),
-            }))
-        }
-        .boxed()
+        commit: &'a MvCommit,
+        table_id: &'a str,
+        schema: SchemaRef,
+        rows: Vec<RecordBatch>,
+    ) -> BoxFuture<'a, Result<SinkCommit, KrishivError>> {
+        self.run_overwrite(commit, table_id, schema, rows).boxed()
     }
 }

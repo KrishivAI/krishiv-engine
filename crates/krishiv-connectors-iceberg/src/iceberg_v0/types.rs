@@ -231,13 +231,6 @@ pub(crate) fn parse_name_mapping(text: &str) -> Result<krishiv_io::NameMapping, 
 /// unknown type to Iceberg" types, plus Krishiv's collated strings, nanosecond timestamps
 /// and variants, which the MV table refuses until its writer takes them); an internal error
 /// when the ids run out.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the MV overwrite (P4-T043 commit 2e) calls it next"
-    )
-)]
 pub(crate) fn mv_schema(
     q: &arrow_schema::Schema,
     head: &Schema,
@@ -260,15 +253,55 @@ pub(crate) fn mv_schema(
 
 /// §2.5's schema equality (r10 F1): the same column names, case-sensitive, in the same order,
 /// with the same types, nested fields alike. Field ids, docs and `required` are not compared.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the MV overwrite (P4-T043 commit 2e) calls it next"
-    )
-)]
 pub(crate) fn same_columns(a: &Schema, b: &Schema) -> bool {
     same_struct(a.as_struct(), b.as_struct())
+}
+
+/// The path of the first field of `schema` that is `required`, at any nesting level, but a map
+/// key (which the format makes `required`): §2.5's constraint row (r12 nit 1), a field the MV
+/// table never writes `required` and so a user's `SET NOT NULL`.
+pub(crate) fn required_field(schema: &Schema) -> Option<String> {
+    required_in_struct(schema.as_struct(), "")
+}
+
+fn required_in_struct(s: &iceberg::spec::StructType, prefix: &str) -> Option<String> {
+    s.fields().iter().find_map(|f| {
+        let path = if prefix.is_empty() {
+            f.name.clone()
+        } else {
+            format!("{prefix}.{}", f.name)
+        };
+        if f.required {
+            return Some(path);
+        }
+        required_in_type(&f.field_type, &path)
+    })
+}
+
+fn required_in_type(t: &Type, path: &str) -> Option<String> {
+    match t {
+        Type::Struct(s) => required_in_struct(s, path),
+        Type::List(l) => {
+            let e = &l.element_field;
+            let at = format!("{path}.element");
+            if e.required {
+                return Some(at);
+            }
+            required_in_type(&e.field_type, &at)
+        }
+        Type::Map(m) => {
+            let v = &m.value_field;
+            let at = format!("{path}.value");
+            required_in_type(&m.key_field.field_type, &format!("{path}.key")).or_else(|| {
+                if v.required {
+                    Some(at.clone())
+                } else {
+                    required_in_type(&v.field_type, &at)
+                }
+            })
+        }
+        Type::Primitive(_) | Type::Variant(_) => None,
+    }
 }
 
 fn same_struct(a: &iceberg::spec::StructType, b: &iceberg::spec::StructType) -> bool {

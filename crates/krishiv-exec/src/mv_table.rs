@@ -445,12 +445,17 @@ pub trait MvSink: MvTable {
     /// per attempt from that attempt's base, and the table schema is replaced by `schema`
     /// (nullable at every level) when the head's is not §2.5-equal to it. Empty `rows`
     /// still commit (a marker-only commit over an empty table).
+    ///
+    /// The head is classified first (§2.5, r7 F1): a table id other than `table_id`, or a
+    /// kind §3.1 refuses (a constraint), is `NotClean(MetadataChanged)` and writes nothing;
+    /// reverted kinds are put back by the commit, absorbed ones written under.
     fn overwrite<'a>(
         &'a self,
         commit: &'a MvCommit,
+        table_id: &'a str,
         schema: SchemaRef,
         rows: Vec<RecordBatch>,
-    ) -> BoxFuture<'a, Result<TableVersion>>;
+    ) -> BoxFuture<'a, Result<SinkCommit>>;
 }
 
 /// The mark check of §3.2 step 1 (commit protocol D-8): `NoOp` when the newest commit
@@ -493,13 +498,14 @@ pub async fn commit_append<S: MvSink + ?Sized>(
 }
 
 /// A full-refresh overwrite (design §2.5): the mark check, then the overwrite, which
-/// always commits (no `SkippedEmpty`, no data condition).
+/// commits unless the head is refused (no `SkippedEmpty`, no data condition).
 ///
 /// # Errors
 /// The table's read and write errors.
 pub async fn commit_overwrite<S: MvSink + ?Sized>(
     sink: &S,
     commit: &MvCommit,
+    table_id: &str,
     schema: SchemaRef,
     rows: Vec<RecordBatch>,
 ) -> Result<SinkCommit> {
@@ -509,8 +515,7 @@ pub async fn commit_overwrite<S: MvSink + ?Sized>(
     ) {
         return Ok(done);
     }
-    let version = sink.overwrite(commit, schema, rows).await?;
-    Ok(SinkCommit::Committed { version })
+    sink.overwrite(commit, table_id, schema, rows).await
 }
 
 #[cfg(test)]

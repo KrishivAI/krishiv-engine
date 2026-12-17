@@ -782,6 +782,19 @@ impl Loop<'_> {
                 "format version",
                 format!("Must use DVs for position deletes in V{}: {path}", to as u8),
             ))
+        } else if let Some(path) = self
+            .validation
+            .no_required_fields
+            .then(|| super::types::required_field(m.current_schema()))
+            .flatten()
+        {
+            Some((
+                "required field",
+                format!(
+                    "the field {path} was made required after the write started; the MV table \
+                     keeps every field optional."
+                ),
+            ))
         } else if from != to && !(from == FormatVersion::V2 && to == FormatVersion::V3) {
             Some((
                 "format version",

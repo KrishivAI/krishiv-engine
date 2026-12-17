@@ -224,6 +224,11 @@ pub(crate) struct Validation {
     pub(crate) partitions: Option<PartitionSet>,
     /// Appended to the message of a check that fires.
     pub(crate) hint: Option<String>,
+    /// An MV full-refresh overwrite (design `0.4-M3-lake-mvs.md` §2.5, r7 F1): a rebase onto a
+    /// head whose schema has a `required` field (but a map key) is a conflict, so a user's
+    /// `SET NOT NULL` that lands during the commit is refused, never reverted by the overwrite's
+    /// schema.
+    pub(crate) no_required_fields: bool,
 }
 
 impl Default for Validation {
@@ -249,6 +254,7 @@ impl Validation {
             start: None,
             partitions: None,
             hint: None,
+            no_required_fields: false,
         }
     }
 

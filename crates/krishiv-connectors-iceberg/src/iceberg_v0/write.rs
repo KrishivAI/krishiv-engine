@@ -78,8 +78,8 @@ use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
-    Date32Type, Decimal128Type, Float32Type, Float64Type, Int32Type, Int64Type,
-    TimestampMicrosecondType,
+    Date32Type, Decimal128Type, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type,
+    Int64Type, TimestampMicrosecondType,
 };
 use arrow_array::{
     Array, ArrayRef, LargeListArray, ListArray, MapArray, RecordBatch, StructArray, UInt32Array,
@@ -1021,6 +1021,17 @@ fn retype(array: &ArrayRef, target: &DataType) -> Result<ArrayRef, KrishivError>
                 .map_err(arrow_err)?,
             )
         }
+        // Spark's byte and short are Iceberg ints (an MV's Q, design `0.4-M3-lake-mvs.md` §2.5).
+        (DataType::Int8, DataType::Int32) => Arc::new(
+            array
+                .as_primitive::<Int8Type>()
+                .unary::<_, Int32Type>(i32::from),
+        ),
+        (DataType::Int16, DataType::Int32) => Arc::new(
+            array
+                .as_primitive::<Int16Type>()
+                .unary::<_, Int32Type>(i32::from),
+        ),
         _ => return Err(mismatch()),
     })
 }

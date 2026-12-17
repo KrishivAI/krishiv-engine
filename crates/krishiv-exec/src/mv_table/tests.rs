@@ -320,15 +320,16 @@ mod sink {
         fn overwrite<'a>(
             &'a self,
             commit: &'a MvCommit,
+            table_id: &'a str,
             _schema: SchemaRef,
             rows: Vec<RecordBatch>,
-        ) -> BoxFuture<'a, Result<TableVersion>> {
+        ) -> BoxFuture<'a, Result<SinkCommit>> {
             let n: usize = rows.iter().map(RecordBatch::num_rows).sum();
-            self.writes
-                .lock()
-                .expect("lock")
-                .push(format!("overwrite e{} {n} rows", commit.epoch()));
-            async move { Ok(v(9)) }.boxed()
+            self.writes.lock().expect("lock").push(format!(
+                "overwrite e{} {n} rows of {table_id}",
+                commit.epoch()
+            ));
+            async move { Ok(SinkCommit::Committed { version: v(9) }) }.boxed()
         }
     }
 
@@ -351,7 +352,7 @@ mod sink {
                 .await
                 .expect("append");
             assert_eq!(out, SinkCommit::NoOp { version: v(7) });
-            let out = commit_overwrite(&t, &commit(5), schema(), rows(2))
+            let out = commit_overwrite(&t, &commit(5), "t", schema(), rows(2))
                 .await
                 .expect("overwrite");
             assert_eq!(out, SinkCommit::NoOp { version: v(7) });
@@ -380,11 +381,11 @@ mod sink {
             .expect("append");
         assert_eq!(out, SinkCommit::SkippedEmpty);
         assert!(t.writes().is_empty());
-        let out = commit_overwrite(&t, &commit(1), schema(), rows(0))
+        let out = commit_overwrite(&t, &commit(1), "t", schema(), rows(0))
             .await
             .expect("overwrite");
         assert_eq!(out, SinkCommit::Committed { version: v(9) });
-        assert_eq!(t.writes(), ["overwrite e1 0 rows"]);
+        assert_eq!(t.writes(), ["overwrite e1 0 rows of t"]);
     }
 
     #[tokio::test]
@@ -400,7 +401,7 @@ mod sink {
             .expect("append");
         assert_eq!(out, SinkCommit::NotClean(dirty));
         assert!(t.writes().is_empty());
-        let out = commit_overwrite(&t, &commit(1), schema(), rows(2))
+        let out = commit_overwrite(&t, &commit(1), "t", schema(), rows(2))
             .await
             .expect("overwrite");
         assert_eq!(out, SinkCommit::Committed { version: v(9) });

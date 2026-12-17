@@ -30,29 +30,29 @@ use super::table::IcebergTable;
 
 const MV_REF: &str = "mv";
 
-fn own() -> SinkMark {
+pub(super) fn own() -> SinkMark {
     SinkMark::new("0b6a3c1e-7e1d-4b55-9e83-3a9d5b0f6c11", "mv_out").unwrap()
 }
 
-fn foreign() -> SinkMark {
+pub(super) fn foreign() -> SinkMark {
     SinkMark::new("5f0e2d7c-1a2b-4c3d-8e9f-0a1b2c3d4e5f", "mv_out").unwrap()
 }
 
 /// The commit of `epoch` by `mark`, having read source `db.src` at version `v<epoch>`.
-fn commit(mark: SinkMark, epoch: u64) -> MvCommit {
+pub(super) fn commit(mark: SinkMark, epoch: u64) -> MvCommit {
     let sources = BTreeMap::from([("db.src".to_owned(), format!("v{epoch}"))]);
     MvCommit::new(mark, epoch, sources)
 }
 
 /// A table `t` of `schema`, as an MV table, and the catalog committing it.
-struct Fixture {
-    env: Env,
-    catalog: Arc<Catalog>,
-    pool: Arc<dyn MemoryPool>,
+pub(super) struct Fixture {
+    pub(super) env: Env,
+    pub(super) catalog: Arc<Catalog>,
+    pub(super) pool: Arc<dyn MemoryPool>,
 }
 
 impl Fixture {
-    fn new(schema: iceberg::spec::Schema) -> Self {
+    pub(super) fn new(schema: iceberg::spec::Schema) -> Self {
         let env = env();
         // Both modes `merge-on-read`, as an MV table's must be (design §2.4).
         let props = [
@@ -66,7 +66,7 @@ impl Fixture {
     }
 
     /// The MV sink on `ref_name`.
-    fn sink(&self, ref_name: &str) -> IcebergMvTable {
+    pub(super) fn sink(&self, ref_name: &str) -> IcebergMvTable {
         self.table()
             .mv_sink(ref_name, Arc::clone(&self.pool))
             .unwrap()
@@ -86,19 +86,19 @@ impl Fixture {
             .with_committer(Arc::clone(&self.catalog) as Arc<dyn CommitTable>)
     }
 
-    fn uuid(&self) -> String {
+    pub(super) fn uuid(&self) -> String {
         self.catalog.metadata().uuid().to_string()
     }
 
     /// The version at `ref_name` now.
-    fn head(&self, ref_name: &str) -> TableVersion {
+    pub(super) fn head(&self, ref_name: &str) -> TableVersion {
         let m = self.catalog.metadata();
         let head = head_id(&m, ref_name).unwrap();
         version_at(&m, ref_name, head)
     }
 
     /// `sink.append` of `rows` by `commit` on the head of `sink`'s ref (no check).
-    fn append(
+    pub(super) fn append(
         &self,
         sink: &IcebergMvTable,
         commit: &MvCommit,
@@ -123,7 +123,7 @@ impl Fixture {
     }
 }
 
-fn snapshot_of(v: &TableVersion) -> i64 {
+pub(super) fn snapshot_of(v: &TableVersion) -> i64 {
     match v {
         TableVersion::Iceberg {
             snapshot_id: Some(id),
@@ -134,7 +134,7 @@ fn snapshot_of(v: &TableVersion) -> i64 {
 }
 
 /// The summary entry `key` of snapshot `id`, which must exist.
-fn summary(m: &TableMetadata, id: i64, key: &str) -> Option<String> {
+pub(super) fn summary(m: &TableMetadata, id: i64, key: &str) -> Option<String> {
     let snap = m.snapshot_by_id(id);
     assert!(snap.is_some(), "no snapshot {id}");
     snap?.summary().additional_properties.get(key).cloned()
@@ -142,7 +142,7 @@ fn summary(m: &TableMetadata, id: i64, key: &str) -> Option<String> {
 
 /// The `.parquet` files under the warehouse once up to 5 s let a failed write's deletes
 /// bring them back to `want`.
-fn files_settled_at(f: &Fixture, want: usize) -> usize {
+pub(super) fn files_settled_at(f: &Fixture, want: usize) -> usize {
     for _ in 0..500 {
         if parquet_files(&f.env, false).len() == want {
             break;
