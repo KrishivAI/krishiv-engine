@@ -797,53 +797,6 @@ fn binary_as_string() {
     assert!(matches!(written, Some(Ok(_))));
 }
 
-/// A fuzzer-found file (nightly 2026-12-13, 33 KB) whose first page header
-/// declares 1,922,591,308 uncompressed bytes: arrow-rs allocated and zeroed
-/// them before decompressing. The scan's error does not say why (the reason
-/// is logged), so the page guard is also asked about the file's own chunks:
-/// it is what refuses the page, before anything is allocated for it.
-#[test]
-fn a_page_size_past_what_its_bytes_decompress_to_is_an_error() {
-    let env = Env::new();
-    let bytes = std::fs::read(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/parquet/corrupt/page-size-past-codec.parquet"),
-    )
-    .unwrap();
-    let footer = parquet::file::metadata::ParquetMetaDataReader::new()
-        .parse_and_finish(&bytes::Bytes::from(bytes.clone()))
-        .unwrap();
-    let refused = footer
-        .row_groups()
-        .iter()
-        .flat_map(parquet::file::metadata::RowGroupMetaData::columns)
-        .filter_map(|c| {
-            let start = usize::try_from(c.dictionary_page_offset().unwrap_or(c.data_page_offset()));
-            let start = start.ok()?;
-            let end = start.checked_add(usize::try_from(c.compressed_size()).ok()?)?;
-            super::thrift_guard::check_pages(bytes.get(start..end)?, c.compression()).err()
-        })
-        .collect::<Vec<_>>();
-    assert!(
-        refused.contains(&"a page larger than its compressed bytes can decompress to"),
-        "{refused:?}"
-    );
-
-    let file = env.put("bomb.parquet", bytes);
-    let o = env.options(&[]);
-    let meta = env
-        .rt
-        .block_on(
-            env.io
-                .read_metadata(&ParquetFormat, &file, MetadataNeeds::default(), &o),
-        )
-        .unwrap();
-    let e = env
-        .scan(&file, &ScanRequest::all(meta.schema()), &o)
-        .unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint);
-}
-
 /// A fuzzer-found file whose dictionary index points past its dictionary
 /// (arrow-rs slices out of bounds): the scan fails with a typed error.
 #[test]

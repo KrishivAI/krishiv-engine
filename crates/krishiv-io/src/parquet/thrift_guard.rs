@@ -15,6 +15,8 @@
 //! an unknown field without reading a byte per element, so a count of
 //! 2^31 costs seconds of CPU per header).
 
+use std::io::Read as _;
+
 use parquet::basic::Compression;
 
 /// Nesting deeper than this is corrupt: the Parquet footer is about six
@@ -180,6 +182,11 @@ struct Walked {
     len: usize,
     field_2: Option<u64>,
     field_3: Option<u64>,
+    /// The raw `definition_levels_byte_length` and
+    /// `repetition_levels_byte_length` of a `DataPageHeaderV2`.
+    v2_levels: Option<(Option<u64>, Option<u64>)>,
+    /// The `is_compressed` flag of a `DataPageHeaderV2`.
+    v2_compressed: Option<bool>,
 }
 
 /// Walks the compact-protocol struct at the start of `buf`; `work` counts the
@@ -200,6 +207,8 @@ fn walk_struct(
     let mut stack = vec![Frame::Struct { schema, last: 0 }];
     let mut field_2 = None;
     let mut field_3 = None;
+    let mut v2_levels: Option<(Option<u64>, Option<u64>)> = None;
+    let mut v2_compressed = None;
     while let Some(top) = stack.last().copied() {
         let (ty, in_list) = match top {
             Frame::Struct { schema, last } => {
@@ -239,17 +248,33 @@ fn walk_struct(
                         if schema == Schema::Page && id == 2 {
                             field_2 = Some(raw);
                         }
+                        if schema == Schema::DataPageV2 && (id == 5 || id == 6) {
+                            let levels = v2_levels.get_or_insert((None, None));
+                            if id == 5 {
+                                levels.0 = Some(raw);
+                            } else {
+                                levels.1 = Some(raw);
+                            }
+                        }
                         continue;
                     }
                     Known::Bool => {
                         if ty != BOOL_TRUE && ty != BOOL_FALSE {
                             return Err("not a boolean");
                         }
+                        if schema == Schema::DataPageV2 {
+                            v2_compressed = Some(ty == BOOL_TRUE);
+                        }
                         continue;
                     }
                     Known::Struct(child) => {
                         if stack.len() >= MAX_DEPTH {
                             return Err(TOO_DEEP);
+                        }
+                        if child == Schema::DataPageV2 {
+                            // arrow-rs reads a repeated field afresh.
+                            v2_levels = Some((None, None));
+                            v2_compressed = None;
                         }
                         stack.push(Frame::Struct {
                             schema: child,
@@ -313,6 +338,8 @@ fn walk_struct(
         len: walk.pos,
         field_2,
         field_3,
+        v2_levels,
+        v2_compressed,
     })
 }
 
@@ -351,22 +378,109 @@ pub(super) fn first_page_uncompressed_size(page: &[u8]) -> Result<Option<usize>,
 
 /// The most bytes one compressed byte of `codec` can decompress to, rounded
 /// up; `None` when there is no useful bound (Brotli, whose meta-block makes
-/// 16 MiB of a few bytes) or arrow-rs allocates nothing from the header
+/// 16 MiB of a few bytes: its pages are decompressed instead, see
+/// [`brotli_makes`]) or arrow-rs allocates nothing from the header
 /// (uncompressed pages).
 ///
 /// - Snappy: a copy element takes 3 bytes and makes 64.
 /// - LZ4: a match length grows by 255 per byte (the Hadoop framing of `LZ4`
 ///   only adds bytes).
 /// - Deflate: 258 bytes per 2 bits, 1032 per byte.
-/// - Zstandard: a block makes at most 128 KiB and its header alone takes 3
-///   bytes.
+/// - Zstandard: a block makes at most 128 KiB and takes at least 4 bytes (an
+///   RLE block: its 3-byte header and the byte it repeats); the frame header
+///   only adds bytes.
 fn max_expansion(codec: Compression) -> Option<usize> {
     match codec {
         Compression::SNAPPY => Some(22),
         Compression::LZ4 | Compression::LZ4_RAW => Some(255),
         Compression::GZIP(_) => Some(1032),
-        Compression::ZSTD(_) => Some((128 << 10) / 3 + 1),
+        Compression::ZSTD(_) => Some((128 << 10) / 4),
         Compression::UNCOMPRESSED | Compression::LZO | Compression::BROTLI(_) => None,
+    }
+}
+
+/// The bytes of a page that arrow-rs's `decode_page` decompresses, and the
+/// size it then requires of them: all of `body`, except that a data page v2
+/// keeps its level bytes uncompressed in front (and a v2 page with
+/// `is_compressed = false` is not decompressed at all). `None` when nothing
+/// is decompressed, or when arrow-rs refuses the header first (negative level
+/// lengths, levels longer than the page or than its bytes).
+fn compressed_part<'a>(
+    body: &'a [u8],
+    declared: usize,
+    walked: &Walked,
+) -> Option<(&'a [u8], usize)> {
+    let offset = match walked.v2_levels {
+        None => 0,
+        Some((def, rep)) => {
+            if walked.v2_compressed == Some(false) {
+                return None;
+            }
+            let def = usize::try_from(low32(unzigzag(def?))).ok()?;
+            let rep = usize::try_from(low32(unzigzag(rep?))).ok()?;
+            def.checked_add(rep)
+                .filter(|&levels| levels <= declared && levels <= body.len())?
+        }
+    };
+    let want = declared - offset;
+    (want > 0)
+        .then(|| body.get(offset..))
+        .flatten()
+        .map(|bytes| (bytes, want))
+}
+
+/// The scratch buffer [`brotli_makes`] decompresses through.
+const BROTLI_SCRATCH: usize = 64 << 10;
+
+/// Whether the Brotli stream `bytes` decompresses to exactly `want` bytes,
+/// decompressed through a fixed scratch buffer and stopped one byte past
+/// `want`. arrow-rs hands the declared size to the decompressor, which
+/// allocates and zeroes that much before it reads a byte, so a Brotli page
+/// is measured before its declared size is trusted (no ratio bounds it).
+fn brotli_makes(bytes: &[u8], want: usize) -> bool {
+    let mut reader = brotli_decompressor::Decompressor::new(bytes, BROTLI_SCRATCH);
+    let mut scratch = vec![0_u8; BROTLI_SCRATCH];
+    let mut made = 0_usize;
+    loop {
+        match reader.read(&mut scratch) {
+            Ok(0) => return made == want,
+            Ok(n) => {
+                made = made.saturating_add(n);
+                if made > want {
+                    return false;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return false,
+        }
+    }
+}
+
+/// Whether the Zstandard page `bytes` is one frame whose header carries a
+/// content size other than `want`. Only the header is read (a page is not
+/// decompressed twice for the common codec); a page of several frames, or a
+/// frame without the size, is left to [`max_expansion`]'s bound.
+fn zstd_frame_disagrees(bytes: &[u8], want: usize) -> bool {
+    use zstd::zstd_safe;
+    let Ok(Some(content)) = zstd_safe::get_frame_content_size(bytes) else {
+        return false;
+    };
+    zstd_safe::find_frame_compressed_size(bytes).is_ok_and(|len| len == bytes.len())
+        && u64::try_from(want) != Ok(content)
+}
+
+/// Whether the page data `body`, under the header `walked` that declares
+/// `declared` uncompressed bytes, is a page whose bytes cannot make that
+/// size: a Brotli page that does not decompress to it, or a Zstandard frame
+/// whose header says another size.
+fn body_disagrees(codec: Compression, body: &[u8], declared: usize, walked: &Walked) -> bool {
+    let Some((bytes, want)) = compressed_part(body, declared, walked) else {
+        return false;
+    };
+    match codec {
+        Compression::BROTLI(_) => !brotli_makes(bytes, want),
+        Compression::ZSTD(_) => zstd_frame_disagrees(bytes, want),
+        _ => false,
     }
 }
 
@@ -389,7 +503,10 @@ fn max_expansion(codec: Compression) -> Option<usize> {
 /// decompresses a page: the header's `uncompressed_page_size`, trusted. One
 /// larger than `codec` can make of the page's compressed bytes
 /// ([`max_expansion`]) is an error, so what a page allocates follows the
-/// bytes the file really has.
+/// bytes the file really has. Brotli has no such bound, so a Brotli page is
+/// decompressed here and must make its declared size; a Zstandard page that
+/// is one frame must declare the size its frame header carries
+/// ([`body_disagrees`]).
 ///
 /// # Errors
 /// Which of these was found.
@@ -419,10 +536,14 @@ pub(super) fn check_pages(chunk: &[u8], codec: Compression) -> Result<(), &'stat
         if next > chunk.len() {
             return Err(PAGE_PAST_END);
         }
-        if let (Some(max), Some(uncompressed)) = (expansion, size(walked.field_2))
-            && uncompressed > compressed.saturating_mul(max)
-        {
-            return Err(PAGE_TOO_LARGE);
+        if let Some(uncompressed) = size(walked.field_2) {
+            if expansion.is_some_and(|max| uncompressed > compressed.saturating_mul(max)) {
+                return Err(PAGE_TOO_LARGE);
+            }
+            let body = chunk.get(pos + walked.len..next).unwrap_or_default();
+            if body_disagrees(codec, body, uncompressed, &walked) {
+                return Err(PAGE_SIZE_MISMATCH);
+            }
         }
         pos = next;
     }
@@ -436,6 +557,7 @@ fn unzigzag(raw: u64) -> i64 {
 
 const PAGE_PAST_END: &str = "a page runs past the end of its column chunk";
 const PAGE_TOO_LARGE: &str = "a page larger than its compressed bytes can decompress to";
+const PAGE_SIZE_MISMATCH: &str = "a page whose compressed bytes do not decompress to its size";
 const HEADER_PAST_END: &str = "a page header runs past the end of its column chunk";
 const TOO_MUCH_WORK: &str = "more values than the bytes can hold";
 const BINARY_PAST_END: &str = "a binary value longer than the bytes left";
@@ -594,7 +716,7 @@ mod tests {
 
     use super::{
         BINARY_PAST_END, COUNT_TOO_LARGE, ENTRIES_TOO_MANY, HEADER_PAST_END, PAGE_PAST_END,
-        PAGE_TOO_LARGE, TOO_MUCH_WORK, check, first_page_uncompressed_size,
+        PAGE_SIZE_MISMATCH, PAGE_TOO_LARGE, TOO_MUCH_WORK, check, first_page_uncompressed_size,
     };
 
     /// The walk without a size bound (a chunk without compression).
@@ -629,7 +751,7 @@ mod tests {
             (Compression::LZ4, 255),
             (Compression::LZ4_RAW, 255),
             (Compression::GZIP(GzipLevel::default()), 1032),
-            (Compression::ZSTD(ZstdLevel::default()), 43_691),
+            (Compression::ZSTD(ZstdLevel::default()), 32_768),
         ] {
             let walk = |chunk: &[u8]| super::check_pages(chunk, codec);
             assert_eq!(walk(&page_of(10 * max, 10)), Ok(()), "{codec:?}");
@@ -645,13 +767,151 @@ mod tests {
             assert_eq!(walk(&chunk), Err(PAGE_TOO_LARGE), "{codec:?}");
             assert_eq!(walk(&page_of(0, 0)), Ok(()), "{codec:?}");
         }
-        // No bound: nothing is allocated from the header, or none is known.
-        for codec in [
-            Compression::UNCOMPRESSED,
-            Compression::BROTLI(BrotliLevel::default()),
-        ] {
-            assert_eq!(super::check_pages(&page_of(FUZZED, 10), codec), Ok(()));
+        // Nothing is allocated from the header of an uncompressed page.
+        assert_eq!(
+            super::check_pages(&page_of(FUZZED, 10), Compression::UNCOMPRESSED),
+            Ok(())
+        );
+        // Brotli has no ratio: bytes that are no Brotli stream make no size.
+        let brotli = Compression::BROTLI(BrotliLevel::default());
+        assert_eq!(
+            super::check_pages(&page_of(FUZZED, 10), brotli),
+            Err(PAGE_SIZE_MISMATCH)
+        );
+    }
+
+    /// A varint of `v`.
+    fn varint(mut v: u64, out: &mut Vec<u8>) {
+        while v > 0x7f {
+            out.push(u8::try_from(v & 0x7f).expect("7 bits") | 0x80);
+            v >>= 7;
         }
+        out.push(u8::try_from(v).expect("7 bits"));
+    }
+
+    /// A page header declaring `uncompressed` bytes over `body`, with a
+    /// `DataPageHeaderV2` of `levels` (definition, repetition) bytes and the
+    /// `is_compressed` flag when given.
+    fn sized_page(
+        uncompressed: u64,
+        body: &[u8],
+        v2: Option<((u64, u64), Option<bool>)>,
+    ) -> Vec<u8> {
+        let mut p = vec![0x15, 0x00, 0x15];
+        varint(uncompressed << 1, &mut p);
+        p.push(0x15);
+        varint(u64::try_from(body.len()).expect("small") << 1, &mut p);
+        if let Some(((def, rep), compressed)) = v2 {
+            // field 8: struct { 1..=4: 0, 5: def, 6: rep, 7: is_compressed }
+            p.extend([0x5c, 0x15, 0x00, 0x15, 0x00, 0x15, 0x00, 0x15, 0x00, 0x15]);
+            varint(def << 1, &mut p);
+            p.push(0x15);
+            varint(rep << 1, &mut p);
+            if let Some(flag) = compressed {
+                p.push(if flag { 0x11 } else { 0x12 });
+            }
+            p.push(0x00);
+        }
+        p.push(0x00);
+        p.extend(body);
+        p
+    }
+
+    /// A Brotli stream of `data` in one stored (uncompressed) meta-block:
+    /// window bits 16, `ISLAST = 0`, four length nibbles, `ISUNCOMPRESSED`,
+    /// the bytes, then an empty last meta-block.
+    fn brotli_stored(data: &[u8]) -> Vec<u8> {
+        let mlen = u32::try_from(data.len() - 1).expect("at most 64 KiB");
+        // bits: 0 (WBITS) | 0 (ISLAST) | 00 (MNIBBLES = 4) | MLEN-1 (16) | 1
+        let bits = (mlen << 4) | (1 << 20);
+        let mut out = bits.to_le_bytes()[..3].to_vec();
+        out.extend(data);
+        out.push(0x03); // ISLAST, ISLASTEMPTY
+        out
+    }
+
+    /// A Brotli page is decompressed and must make exactly its declared
+    /// size; for a v2 page the levels in front are not part of the stream.
+    #[test]
+    fn a_brotli_page_must_decompress_to_its_size() {
+        let brotli = Compression::BROTLI(BrotliLevel::default());
+        let walk = |chunk: &[u8]| super::check_pages(chunk, brotli);
+        let data = vec![7_u8; 3000];
+        let stream = brotli_stored(&data);
+        assert_eq!(walk(&sized_page(3000, &stream, None)), Ok(()));
+        for wrong in [2999, 3001, 1_922_591_308] {
+            assert_eq!(
+                walk(&sized_page(wrong, &stream, None)),
+                Err(PAGE_SIZE_MISMATCH),
+                "{wrong}"
+            );
+        }
+        // Any page of the chunk, not only the first.
+        let mut chunk = sized_page(3000, &stream, None);
+        chunk.extend(sized_page(4000, &stream, None));
+        assert_eq!(walk(&chunk), Err(PAGE_SIZE_MISMATCH));
+        // v2: 5 level bytes in front, counted in the declared size.
+        let mut v2 = vec![1, 2, 3, 4, 5];
+        v2.extend(&stream);
+        assert_eq!(walk(&sized_page(3005, &v2, Some(((3, 2), None)))), Ok(()));
+        assert_eq!(
+            walk(&sized_page(3005, &v2, Some(((3, 2), Some(true))))),
+            Ok(())
+        );
+        assert_eq!(
+            walk(&sized_page(3006, &v2, Some(((3, 2), None)))),
+            Err(PAGE_SIZE_MISMATCH)
+        );
+        // Not compressed: arrow-rs does not decompress it.
+        assert_eq!(
+            walk(&sized_page(3005, &v2, Some(((3, 2), Some(false))))),
+            Ok(())
+        );
+        // Levels arrow-rs refuses itself (past the page or its bytes, or a
+        // header without them): left to arrow-rs, which allocates nothing.
+        assert_eq!(walk(&sized_page(4, &v2, Some(((3, 2), None)))), Ok(()));
+        let short = sized_page(1 << 30, &[1, 2], Some(((3, 2), None)));
+        assert_eq!(walk(&short), Ok(()));
+        // Only levels: nothing is decompressed.
+        assert_eq!(walk(&sized_page(5, &v2, Some(((3, 2), None)))), Ok(()));
+        // An empty page decompresses nothing.
+        assert_eq!(walk(&sized_page(0, &[], None)), Ok(()));
+    }
+
+    /// A Zstandard page that is one frame must declare the content size its
+    /// frame header carries; several frames, or a frame without the size,
+    /// keep only the ratio bound.
+    #[test]
+    fn a_zstd_frame_must_match_its_declared_size() {
+        let zstd = Compression::ZSTD(ZstdLevel::default());
+        let walk = |chunk: &[u8]| super::check_pages(chunk, zstd);
+        let data = vec![9_u8; 100_000];
+        let frame = zstd::bulk::compress(&data, 3).unwrap();
+        assert_eq!(walk(&sized_page(100_000, &frame, None)), Ok(()));
+        // Within the ratio bound, but not the frame's size.
+        for wrong in [99_999, 100_001, 200_000] {
+            assert_eq!(
+                walk(&sized_page(wrong, &frame, None)),
+                Err(PAGE_SIZE_MISMATCH),
+                "{wrong}"
+            );
+        }
+        // Two frames: each carries its own size, the page their sum.
+        let mut two = frame.clone();
+        two.extend(&frame);
+        assert_eq!(walk(&sized_page(200_000, &two, None)), Ok(()));
+        assert_eq!(walk(&sized_page(200_001, &two, None)), Ok(()));
+        // v2: levels in front of the frame.
+        let mut v2 = vec![0, 0];
+        v2.extend(&frame);
+        assert_eq!(
+            walk(&sized_page(100_002, &v2, Some(((2, 0), None)))),
+            Ok(())
+        );
+        assert_eq!(
+            walk(&sized_page(100_003, &v2, Some(((2, 0), None)))),
+            Err(PAGE_SIZE_MISMATCH)
+        );
     }
 
     #[test]

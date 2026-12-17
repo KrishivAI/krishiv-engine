@@ -448,3 +448,38 @@ fn a_bloom_header_of_another_kind_is_refused() {
     missing.push(0x00);
     assert!(bloom_header(&missing, &declared).is_err());
 }
+
+/// The sparse walk passes the chunk's codec to the page guard: a Snappy
+/// page that declares one byte more than its bytes can make (22 per byte)
+/// is refused, the same page at the bound is not.
+#[test]
+fn a_sparse_page_past_its_codec_bound_is_rejected() {
+    // PageHeader { 1: 0, 2: uncompressed, 3: 10 } and 10 bytes of data.
+    let page = |uncompressed: i64| {
+        let mut p = vec![0x15, 0x00, 0x15];
+        p.extend(zigzag(uncompressed));
+        p.extend([0x15, 0x14, 0x00]);
+        p.extend([0xAB; 10]);
+        p
+    };
+    let walk = |page: &[u8]| {
+        let location = PageLocation {
+            offset: 1000,
+            compressed_page_size: i32::try_from(page.len()).expect("small"),
+            first_row_index: 0,
+        };
+        sparse_pages(
+            page,
+            1000,
+            1000,
+            std::slice::from_ref(&location),
+            Compression::SNAPPY,
+        )
+    };
+    assert!(walk(&page(220)).is_ok());
+    let err = walk(&page(221)).expect_err("past the bound");
+    assert!(
+        err.0.contains("larger than its compressed bytes"),
+        "{err:?}"
+    );
+}

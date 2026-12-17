@@ -583,4 +583,6 @@ mod late_tests;
 #[cfg(test)]
 mod nanos_tests;
 #[cfg(test)]
+mod page_size_tests;
+#[cfg(test)]
 mod tests;

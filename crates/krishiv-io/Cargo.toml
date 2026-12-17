@@ -21,6 +21,8 @@ arrow-buffer.workspace = true
 arrow-schema.workspace = true
 arrow-select.workspace = true
 async-trait.workspace = true
+# Measures a Brotli Parquet page before its declared size is trusted (thrift_guard).
+brotli-decompressor.workspace = true
 bytes.workspace = true
 bzip2.workspace = true
 flate2.workspace = true
@@ -59,7 +61,8 @@ tokio = { workspace = true, features = ["rt", "sync", "time"] }
 # Runtime-filter Bloom filters hash as Parquet's (XXH64, P2-T163).
 twox-hash = { workspace = true, features = ["xxhash64"] }
 tracing = { workspace = true, features = ["std"] }
-# Zstandard text files (read only), as the Spark 4.1 line sources read them.
+# Zstandard text files (read only), as the Spark 4.1 line sources read them; the
+# Parquet page guard reads Zstandard frame headers.
 zstd.workspace = true
 
 # The descriptor-relative opens of `BeneathStore` (P2-T199); safe API, Unix only.
