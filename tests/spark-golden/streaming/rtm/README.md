@@ -4,6 +4,10 @@ Observed on real Spark runs against a Kafka broker; `spark-<version>.json` is wr
 `tests/scripts/gen_streaming_rtm_goldens.py` (usage in its docstring). `beyond.json` is hand-written: the tests owed for what
 Krishiv's continuous profile does beyond Spark. Source lines are at tag v4.2.0, commit 32f7299; no line is claimed for 4.3.0.
 
+`ran` means Spark accepted the plan and completed an epoch. The Kafka source starts at the default `latest` offset, after the
+record written before `start`, so the epoch may hold no rows: a `ran` case does not show that a row went through a stateful
+operator or a join.
+
 ## Rules the 4.2.0 run shows
 
 With `rt/` = `sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/runtime/`:
