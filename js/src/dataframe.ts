@@ -1,10 +1,43 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Table, Schema, RecordBatch } from "apache-arrow";
 import type { Backend, ResultStream } from "./backend.js";
+import { KrishivError } from "./errors.js";
 import { collectTable, toObjects, type ObjectOptions, type Row } from "./result.js";
 
 // Always backtick-quoted, so reserved words (`select`, `order`) work as column names.
 const q = (name: string): string => "`" + name.replaceAll("`", "``") + "`";
+
+/** The parts of a column name, split as Spark's `UnresolvedAttribute.parseAttributeName` splits it. */
+function nameParts(name: string): string[] {
+  const bad = () =>
+    new KrishivError(
+      `[INVALID_ATTRIBUTE_NAME_SYNTAX] Syntax error in the attribute name: ${name}. Check that backticks appear in pairs, a quoted string is a complete name part and use a backtick only inside quoted name parts. SQLSTATE: 42601`,
+      { errorClass: "INVALID_ATTRIBUTE_NAME_SYNTAX", sqlState: "42601", messageParameters: { name } },
+    );
+  const parts: string[] = [];
+  let part = "", quoted = false;
+  for (let i = 0; i < name.length; i++) {
+    const c = name[i];
+    if (quoted) {
+      if (c !== "`") part += c;
+      else if (name[i + 1] === "`") { part += "`"; i++; }
+      else {
+        quoted = false;
+        if (i + 1 < name.length && name[i + 1] !== ".") throw bad();
+      }
+    } else if (c === "`") {
+      if (part !== "") throw bad();
+      quoted = true;
+    } else if (c === ".") {
+      if (name[i - 1] === "." || i === 0 || i === name.length - 1) throw bad();
+      parts.push(part);
+      part = "";
+    } else part += c;
+  }
+  if (quoted) throw bad();
+  parts.push(part);
+  return parts;
+}
 
 /** What a comparison or arithmetic method takes: a column, or a value used as a literal. */
 export type Operand = Column | string | number | boolean | bigint | null;
@@ -35,22 +68,50 @@ export class Column {
   desc() { return new Column(`${this.sql} DESC`); }
 }
 
+/** A column by name: `a.b` is a nested name, a part in backticks is taken as written, `*` and `t.*` are stars. */
 export function col(name: string): Column {
-  return new Column(name === "*" ? "*" : name.split(".").map(q).join("."));
+  const parts = nameParts(name);
+  // A last part written as a bare `*` is a star; in backticks it is a column called `*`.
+  const star = name === "*" || name.endsWith(".*");
+  return new Column(parts.map((p, i) => (star && i === parts.length - 1 ? "*" : q(p))).join("."));
 }
 
+const BIGINT_MIN = -(2n ** 63n), BIGINT_MAX = 2n ** 63n - 1n;
+
 /**
- * A literal; strings are quoted and escaped, `null` is NULL. Escaping follows the default parser
- * (`spark.sql.parser.escapedStringLiterals=false`); with that setting on, build the text yourself,
- * since a backslash there is kept as written and the server refuses quote and backslash values.
+ * A literal. An integer is INT when it fits and BIGINT otherwise, another number is DOUBLE, a `Date` is a
+ * TIMESTAMP at that instant, bytes are BINARY and `null` is NULL. A string with a quote, a backslash or a
+ * control character is sent as the cast of its UTF-8 bytes, which reads the same with
+ * `spark.sql.parser.escapedStringLiterals` on and off.
  */
-export function lit(v: Column | string | number | boolean | bigint | null): Column {
+export function lit(v: Operand | Date | Uint8Array): Column {
   if (v instanceof Column) return v;
   if (v === null) return new Column("NULL");
-  if (typeof v === "string") return new Column("'" + v.replaceAll("\\", "\\\\").replaceAll("'", "\\'") + "'");
-  if (typeof v === "number" && !Number.isFinite(v)) throw new RangeError("a literal must be a finite number");
-  return new Column(String(v));
+  if (typeof v === "string") {
+    if (!/['\\\p{Cc}\p{Cs}]/u.test(v)) return new Column(`'${v}'`);
+    return new Column(`CAST(X'${hex(new TextEncoder().encode(v))}' AS STRING)`);
+  }
+  if (typeof v === "boolean") return new Column(String(v));
+  if (v instanceof Uint8Array) return new Column(`X'${hex(v)}'`);
+  if (v instanceof Date) {
+    const iso = v.toISOString();
+    return new Column(`TIMESTAMP '${iso.slice(0, 10)} ${iso.slice(11, 23)}000+00:00'`);
+  }
+  if (typeof v === "bigint") {
+    if (v < BIGINT_MIN || v > BIGINT_MAX) throw new RangeError(`${v} does not fit a BIGINT`);
+    return new Column(`${v}L`);
+  }
+  if (Number.isSafeInteger(v) && !Object.is(v, -0)) {
+    return new Column(v >= -2147483648 && v <= 2147483647 ? String(v) : `${v}L`);
+  }
+  if (!Number.isFinite(v)) return new Column(`CAST('${v}' AS DOUBLE)`);
+  if (Object.is(v, -0)) return new Column("-0.0D");
+  const text = String(v);
+  return new Column(/[.e]/.test(text) ? `${text}D` : `${text}.0D`);
 }
+
+const hex = (bytes: Uint8Array): string =>
+  Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
 
 const fn = (name: string) => (c: Column | string) => new Column(`${name}(${typeof c === "string" ? col(c).sql : c.sql})`);
 export const sum = fn("SUM"), avg = fn("AVG"), min = fn("MIN"), max = fn("MAX");

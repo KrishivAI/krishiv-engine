@@ -8,3 +8,4 @@ export { toObjects, toRows, toColumns, toJSON, schemaToDDL, collectTable } from 
 export type { Row, ObjectOptions } from "./result.js";
 export { parseRemoteUrl, RemoteBackend } from "./remote/flight.js";
 export type { RemoteOptions } from "./remote/flight.js";
+export * from "./functions/generated.js";
