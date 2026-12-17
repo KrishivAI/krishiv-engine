@@ -4,7 +4,7 @@
 //! representative is stored in the group's `agg` value, [`super::agg_state::GroupState::rep`]). Pure: no state
 //! backend, no epochs.
 //!
-//! - The multiset ([`super::weighted::WeightedSet`]): `norm(key) ‖ RowValue(key)` → weight. Every float in the key
+//! - The multiset (`WeightedSet` (`super::weighted`)): `norm(key) ‖ RowValue(key)` → weight. Every float in the key
 //!   is normalized (`-0.0` → `0.0`, NaN → the canonical NaN, nested ones too), as Spark emits a grouping key
 //!   (Spark 4.2.0 `NormalizeFloatingNumbers`; a one-set distinct aggregate's arguments too, `SparkStrategies.scala`
 //!   `normalizedNamedDistinctExpressions`), so only collation variants remain variants. A NULL is a value, never

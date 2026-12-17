@@ -4,7 +4,9 @@
 //! by the batch executor. Exact for non-FP columns; errors must be the same class at the same epoch.
 //!
 //! CI runs the fixed seed list in [`changes::seeds`]; the nightly job sets `IVM_ORACLE_SEEDS=random`
-//! (or a comma list of seeds to replay a failure). A failure names its seed.
+//! (or a comma list of seeds to replay a failure). Every test prints its seed list to stderr as
+//! `IVM_ORACLE_SEEDS=<list>`, which libtest shows for a failed test, so any failure can be replayed.
+//! That the edge cases were reached is asserted for the fixed list only ([`changes::fixed_seeds`]).
 
 #![expect(
     clippy::expect_used,

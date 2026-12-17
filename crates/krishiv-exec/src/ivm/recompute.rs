@@ -7,7 +7,7 @@
 //! order_dependent_aggregate)`) keeps each group's whole input multiset and re-evaluates the aggregates of every
 //! group a Δ touches:
 //!
-//! - `groups` ([`super::weighted::WeightedSet`]): `norm(g) ‖ RowValue(g, args)` → weight. The group-key part of
+//! - `groups` (`WeightedSet` (`super::weighted`)): `norm(g) ‖ RowValue(g, args)` → weight. The group-key part of
 //!   the row is stored with every float normalized (`-0.0` → `0.0`, NaN → the canonical NaN, nested ones too;
 //!   §3 r6 R2, r7 nit), as Spark emits a group key; the argument part keeps its values bit-exact (`collect_list`
 //!   keeps `-0.0`). Unlike a join arrangement, a NULL group key is a group, never dropped.

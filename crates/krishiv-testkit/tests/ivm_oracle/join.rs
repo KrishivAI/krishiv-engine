@@ -14,7 +14,7 @@ use krishiv_exec::ivm::weighted::{LateRetraction, PreparedDelta};
 use krishiv_exec::rows::row_value::encode_row;
 use krishiv_types::DataType;
 
-use crate::changes::{Bag, Changes, Epoch, Rng, Row, apply, seeds};
+use crate::changes::{Bag, Changes, Epoch, Rng, Row, apply, fixed_seeds, seeds};
 use crate::reference::{Batch, Col, Table, Ty};
 
 /// Every input `t<i>(k1 INT, k2 BIGINT, p INT)`, keyed by `(k1, k2)`.
@@ -338,11 +338,13 @@ fn join_nway(n: usize, max_changes: usize) -> (u64, usize) {
 #[test]
 fn ivm_oracle_join_2way() {
     let (null_dropped, null_matched) = join_nway(2, 6);
-    assert!(null_dropped > 0, "no row was dropped for a NULL `=` key");
-    assert!(
-        null_matched > 0,
-        "no output row matched on a NULL `<=>` key"
-    );
+    if fixed_seeds() {
+        assert!(null_dropped > 0, "no row was dropped for a NULL `=` key");
+        assert!(
+            null_matched > 0,
+            "no output row matched on a NULL `<=>` key"
+        );
+    }
 }
 
 /// Three inputs on one key tuple: each term `ΔR_i` probes the others integrated or as they stood, and the
@@ -350,11 +352,13 @@ fn ivm_oracle_join_2way() {
 #[test]
 fn ivm_oracle_join_3way() {
     let (null_dropped, null_matched) = join_nway(3, 5);
-    assert!(null_dropped > 0, "no row was dropped for a NULL `=` key");
-    assert!(
-        null_matched > 0,
-        "no output row matched on a NULL `<=>` key"
-    );
+    if fixed_seeds() {
+        assert!(null_dropped > 0, "no row was dropped for a NULL `=` key");
+        assert!(
+            null_matched > 0,
+            "no output row matched on a NULL `<=>` key"
+        );
+    }
 }
 
 /// Late retractions: rows with [`LATE_PAYLOAD`] are inserted by the test, then retracted by more than they
@@ -373,7 +377,7 @@ fn ivm_oracle_late_retraction() {
         LateRetraction::FullRefresh,
         LateRetraction::WarnDrop,
     ] {
-        let (mut lates, mut dropped, mut injected) = (0, 0_u64, 0_u64);
+        let (mut late_count, mut dropped, mut injected) = (0, 0_u64, 0_u64);
         for seed in seeds() {
             let mut join = Join::new(shape, 2);
             let mut gl = Changes::new(input_seed(seed, 0), &domains);
@@ -385,6 +389,8 @@ fn ivm_oracle_late_retraction() {
                 let mut epochs = [gl.epoch(6), gr.epoch(6)];
                 let side = rng.below(2);
                 let present = own[side].iter().next().map(|(r, w)| (r.clone(), *w));
+                // Under `warn_drop`, the Δ prepared with the late row: it is what gets stepped.
+                let mut warned: Option<PreparedDelta> = None;
                 let late = match present {
                     // Retract a test row by more than it holds.
                     Some((row, w)) if rng.chance(50) => {
@@ -407,7 +413,7 @@ fn ivm_oracle_late_retraction() {
                     let mut with_late = epochs[side].clone();
                     with_late.push((row.clone(), *w));
                     let result = join.sides[side].prepare(&with_late, policy);
-                    lates += 1;
+                    late_count += 1;
                     match policy {
                         LateRetraction::WarnDrop => {
                             let delta = result.unwrap_or_else(|e| {
@@ -420,7 +426,9 @@ fn ivm_oracle_late_retraction() {
                             );
                             dropped += delta.late_retractions_dropped();
                             injected += excess.unsigned_abs();
-                            // The clamped retraction is what the state integrates: the row leaves.
+                            // The join steps the clamped Δ itself. The reference bag loses the row (its
+                            // stored weight is retracted), so a clamp that kept the row fails `check`.
+                            warned = Some(delta);
                             epochs[side].push((row.clone(), *w + excess));
                             own[side].remove(row);
                         }
@@ -436,13 +444,30 @@ fn ivm_oracle_late_retraction() {
                         }
                     }
                 }
-                let deltas = join.prepare(&epochs, policy, (seed, epoch));
+                let deltas = match warned {
+                    Some(delta) => {
+                        let other = 1 - side;
+                        let prepared = join.sides[other]
+                            .prepare(&epochs[other], policy)
+                            .unwrap_or_else(|err| {
+                                panic!("seed {seed} epoch {epoch}: Δ of input {other}: {err}")
+                            });
+                        if side == 0 {
+                            vec![delta, prepared]
+                        } else {
+                            vec![prepared, delta]
+                        }
+                    }
+                    None => join.prepare(&epochs, policy, (seed, epoch)),
+                };
                 let order: &[usize] = if epoch % 2 == 1 { &[1, 0] } else { &[0, 1] };
                 join.step(&deltas, &epochs, order);
                 join.check(&mut batch, seed, epoch);
             }
         }
-        assert!(lates > 0, "{policy:?}: no late retraction was reached");
+        if fixed_seeds() {
+            assert!(late_count > 0, "{policy:?}: no late retraction was reached");
+        }
         assert_eq!(dropped, injected, "{policy:?}: dropped weight");
     }
 }

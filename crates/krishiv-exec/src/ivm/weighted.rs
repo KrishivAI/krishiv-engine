@@ -2,7 +2,7 @@
 //! The weighted multiset under the per-row IVM states (0.4 M1 design §3): a join arrangement's `arr_<i>_<k>`
 //! ([`super::arrangement`]) and `RecomputeGroupsOp`'s `groups` ([`super::recompute`]).
 //!
-//! A [`WeightedSet`] maps `norm(key) ‖ RowValue(row)` to an `i64` weight, an entry deleted when its weight
+//! A `WeightedSet` maps `norm(key) ‖ RowValue(row)` to an `i64` weight, an entry deleted when its weight
 //! reaches zero. A Δ batch is consolidated per full state key into a [`PreparedDelta`] and checked against the
 //! stored weights before anything is emitted or integrated (check before emit, §2 r5 F13, §3): a row whose
 //! weight would go below zero is a late retraction, handled per `krishiv.ivm.lateRetraction`

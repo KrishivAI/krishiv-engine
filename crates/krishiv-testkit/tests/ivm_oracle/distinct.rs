@@ -17,7 +17,7 @@ use krishiv_exec::ivm::weighted::LateRetraction;
 use krishiv_exec::rows::row_value::decode_rows;
 use krishiv_types::DataType;
 
-use crate::changes::{Bag, Changes, Epoch, Rng, Row, apply as add, seeds};
+use crate::changes::{Bag, Changes, Epoch, Rng, Row, apply as add, fixed_seeds, seeds};
 use crate::reference::{Batch, Col, Ty, double, double_text, double_value};
 
 /// The input `t(k INT, x DOUBLE, b BIGINT)`; the whole row is the key.
@@ -171,13 +171,9 @@ fn ivm_oracle_distinct() {
                 add(&mut bag, row, *w);
             }
             let distinct: std::collections::BTreeSet<Row> = bag.keys().map(normalized).collect();
-            if distinct.len() < bag.len()
-                && bag
-                    .keys()
-                    .any(|r| r[1].is_some_and(|v| double(v) == 0.0 || double(v).is_nan()))
-            {
-                collapsed += 1;
-            }
+            // Only column `x` normalizes, so fewer normalized rows than held rows means a `0`/NaN variant
+            // pair is held at once.
+            collapsed += usize::from(distinct.len() < bag.len());
             let expected = batch
                 .run(&COLS, &bag, SELECT)
                 .unwrap_or_else(|class| panic!("seed {seed} epoch {epoch}: batch failed: {class}"));
@@ -188,8 +184,10 @@ fn ivm_oracle_distinct() {
             );
         }
     }
-    assert!(collapsed > 0, "no epoch held two variants of one key");
-    assert!(retracted > 0, "no distinct row left");
+    if fixed_seeds() {
+        assert!(collapsed > 0, "no epoch held two variants of one key");
+        assert!(retracted > 0, "no distinct row left");
+    }
 }
 
 /// A retraction of more than a row holds: `error` and `full_refresh` fail with `KRISHIV_IVM_LATE_RETRACTION`

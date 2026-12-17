@@ -308,6 +308,23 @@ impl Parser<'_> {
         self.name_part(true).map(ColumnName::Ident)
     }
 
+    /// A column name that may be a dotted path to a nested field (`s.x`): the multipart
+    /// identifier of `ALTER COLUMN`, `CHANGE COLUMN` and the columns of `ADD COLUMNS`.
+    pub(super) fn column_path(&mut self) -> PR<ColumnName> {
+        if self.kw_at(0, "IDENTIFIER") && self.sym_at(1, Sym::LParen) {
+            return self.column_name();
+        }
+        let mut parts = vec![self.name_part(true)?];
+        while self.sym_at(0, Sym::Dot) {
+            self.pos += 1;
+            parts.push(self.name_part(true)?);
+        }
+        Ok(match parts.len() {
+            1 => ColumnName::Ident(parts.remove(0)),
+            _ => ColumnName::Path(parts),
+        })
+    }
+
     /// The name `IDENTIFIER` as written at `word`: what a function named by
     /// `IDENTIFIER(expr)` holds as its name.
     pub(crate) fn identifier_word(&self, word: Span) -> ObjectName {
@@ -369,7 +386,7 @@ impl Parser<'_> {
     ) -> PR<Statement> {
         self.nested(|p| {
             p.expect_kw("TABLE")?;
-            p.create_table_after_keyword(start, or_replace, temporary, external)
+            p.create_table_after_keyword(start, or_replace, temporary, external, None)
         })
     }
 
@@ -388,13 +405,17 @@ impl Parser<'_> {
             if p.kw_at(0, "LIKE") {
                 return p.fail();
             }
-            match p.create_table_after_keyword(start, false, false, false)? {
+            let mut maintenance = ViewMaintenance::default();
+            let view = (kind == PipelineDatasetKind::MaterializedView).then_some(&mut maintenance);
+            match p.create_table_after_keyword(start, false, false, false, view)? {
                 Statement::CreateTable(table) => {
                     let span = table.span;
                     Ok(Statement::CreatePipelineDataset(Box::new(
                         CreatePipelineDataset {
                             kind,
                             table: *table,
+                            maintenance: (maintenance != ViewMaintenance::default())
+                                .then_some(maintenance),
                             span,
                         },
                     )))
@@ -434,13 +455,54 @@ impl Parser<'_> {
         })
     }
 
-    /// The part of `CREATE TABLE` after the `TABLE` keyword.
+    /// One `PRIMARY KEY (columns)`, `REFRESH ...` or `INCREMENTAL ...` clause of a materialized view, if one
+    /// starts here.
+    fn view_maintenance_clause(&mut self, view: &mut ViewMaintenance) -> PR<bool> {
+        let (clause, repeated) = if self.kw_at(0, "PRIMARY") && self.kw_at(1, "KEY") {
+            self.pos += 2;
+            let repeated = !view.primary_key.is_empty();
+            view.primary_key = self.paren_list(|p| p.name_part(true))?;
+            ("PRIMARY KEY", repeated)
+        } else if self.eat_kw("REFRESH") {
+            let schedule = if self.eat_kw("MANUAL") {
+                RefreshSchedule::Manual
+            } else if self.eat_kw("CONTINUOUS") {
+                RefreshSchedule::Continuous
+            } else if self.eat_kw("EVERY") {
+                RefreshSchedule::Every(self.string_after()?)
+            } else {
+                return self.fail();
+            };
+            ("REFRESH", view.refresh.replace(schedule).is_some())
+        } else if self.eat_kw("INCREMENTAL") {
+            let mode = if self.eat_kw("AUTO") {
+                IncrementalMode::Auto
+            } else if self.eat_kw("ALWAYS") {
+                IncrementalMode::Always
+            } else if self.eat_kw("NEVER") {
+                IncrementalMode::Never
+            } else {
+                return self.fail();
+            };
+            ("INCREMENTAL", view.incremental.replace(mode).is_some())
+        } else {
+            return Ok(false);
+        };
+        if repeated {
+            view.duplicate_clause.get_or_insert(clause);
+        }
+        Ok(true)
+    }
+
+    /// The part of `CREATE TABLE` after the `TABLE` keyword; `view` takes the maintenance clauses of a
+    /// materialized view.
     fn create_table_after_keyword(
         &mut self,
         start: usize,
         or_replace: bool,
         temporary: bool,
         external: bool,
+        mut view: Option<&mut ViewMaintenance>,
     ) -> PR<Statement> {
         let p = self;
         {
@@ -602,7 +664,13 @@ impl Parser<'_> {
                 } else if p.eat_kw("TBLPROPERTIES") {
                     tblproperties.extend(p.property_list(false)?);
                 } else {
-                    break;
+                    let taken = match view.as_deref_mut() {
+                        Some(view) => p.view_maintenance_clause(view)?,
+                        None => false,
+                    };
+                    if !taken {
+                        break;
+                    }
                 }
             }
             // `[AS] query`: a CTAS (or the parenthesized query above).
@@ -681,7 +749,12 @@ impl Parser<'_> {
         mut position: Option<&mut Option<ChangeColumnAction>>,
     ) -> PR<ColumnDef> {
         let start = self.start();
-        let name = self.column_name()?;
+        // `ADD COLUMNS` takes a dotted path to a nested field.
+        let name = if position.is_some() {
+            self.column_path()?
+        } else {
+            self.column_name()?
+        };
         let data_type = self.data_type()?;
         if !self.opts.spark_3_5_grammar
             && self.bare_keyword_type(&data_type)

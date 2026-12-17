@@ -17,7 +17,7 @@ pub(crate) type Epoch = Vec<(Row, i64)>;
 /// The seeds of this run: a fixed list in CI, `IVM_ORACLE_SEEDS=random` for eight time-derived seeds, or a
 /// comma-separated list to replay a failure.
 pub(crate) fn seeds() -> Vec<u64> {
-    match std::env::var("IVM_ORACLE_SEEDS") {
+    let seeds: Vec<u64> = match std::env::var("IVM_ORACLE_SEEDS") {
         Ok(v) if v == "random" => {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -34,7 +34,25 @@ pub(crate) fn seeds() -> Vec<u64> {
             })
             .collect(),
         Err(_) => vec![1, 2, 3, 7, 42, 1234, 0xdead_beef, 0x5eed_0047],
+    };
+    // libtest shows a failed test's captured stderr, so every failure carries the seeds that replay it,
+    // even a panic deep in a helper that does not know its seed.
+    #[expect(
+        clippy::print_stderr,
+        reason = "the replay line for a failed oracle run"
+    )]
+    {
+        let list: Vec<String> = seeds.iter().map(u64::to_string).collect();
+        eprintln!("IVM_ORACLE_SEEDS={}", list.join(","));
     }
+    seeds
+}
+
+/// Whether this run uses the fixed seed list. The tests assert that their edge cases were reached only then: a
+/// random or replayed list need not reach them (a random nightly run of eight seeds misses the range guard about
+/// one night in eight), and a miss there is no engine defect.
+pub(crate) fn fixed_seeds() -> bool {
+    std::env::var_os("IVM_ORACLE_SEEDS").is_none()
 }
 
 /// SplitMix64: small, seedable and the same on every platform.
