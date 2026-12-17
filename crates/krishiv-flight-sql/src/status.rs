@@ -88,7 +88,8 @@ pub fn code_of(class: &str, sql_state: Option<&str>) -> Code {
         "KRISHIV_SESSION_LIMIT"
         | "KRISHIV_OPERATION_LIMIT"
         | "KRISHIV_FLIGHT_SQL_HANDLE_LIMIT"
-        | "KRISHIV_QUERY_SCAN_LIMIT" => {
+        | "KRISHIV_QUERY_SCAN_LIMIT"
+        | "KRISHIV_QUERY_RESULT_LIMIT" => {
             return Code::ResourceExhausted;
         }
         "KRISHIV_FLIGHT_SQL_SCHEMA_CHANGED" | "KRISHIV_SERVER_DRAINING" => {
@@ -162,6 +163,11 @@ mod tests {
             ("KRISHIV_QUERY_KILLED", Some("HY008"), Code::Cancelled),
             (
                 "KRISHIV_QUERY_SCAN_LIMIT",
+                Some("HY008"),
+                Code::ResourceExhausted,
+            ),
+            (
+                "KRISHIV_QUERY_RESULT_LIMIT",
                 Some("HY008"),
                 Code::ResourceExhausted,
             ),

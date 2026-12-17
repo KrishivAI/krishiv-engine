@@ -119,6 +119,18 @@ async fn writes_ddl_and_state_are_refused() {
         assert!(err, "{sql}: {text}");
         assert!(text.contains("\"error_class\""), "{sql}: {text}");
     }
+    // A read-only Connect session may `USE` its own catalog and schema; an MCP call may not.
+    for sql in ["USE default", "USE SCHEMA default", "USE spark_catalog"] {
+        for tool in ["run_query", "explain_analyze"] {
+            let (text, err) = call(&t, tool, json!({"sql": sql})).await;
+            assert!(err, "{tool} {sql}: {text}");
+            assert!(
+                text.contains("KRISHIV_MCP_STATEMENT_NOT_ALLOWED"),
+                "{tool} {sql}: {text}"
+            );
+        }
+        assert!(krishiv_mcp::gate::check_read(sql).is_err(), "{sql}");
+    }
     let (text, _) = call(&t, "run_query", json!({"sql": "SET a.b=1"})).await;
     assert!(text.contains("KRISHIV_MCP_STATEMENT_NOT_ALLOWED"), "{text}");
 }

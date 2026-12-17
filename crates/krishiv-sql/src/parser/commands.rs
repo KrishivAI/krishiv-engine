@@ -71,6 +71,8 @@ impl Parser<'_> {
                 "ANALYZE" => Some(ExplainMode::Analyze),
                 // A syntax error in Spark; Krishiv's `EXPLAIN VERBOSE`.
                 "VERBOSE" => Some(ExplainMode::Verbose),
+                // Krishiv's `EXPLAIN INCREMENTAL` (P4-T046); a syntax error in Spark.
+                "INCREMENTAL" => Some(ExplainMode::Incremental),
                 // Krishiv's `EXPLAIN FORMAT JSON` (a syntax error in Spark):
                 // only with `JSON` next, so any other `FORMAT` starts the
                 // explained statement and fails as in Spark.
