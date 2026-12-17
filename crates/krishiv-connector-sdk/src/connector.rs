@@ -99,13 +99,14 @@ pub trait Table: Send + Sync + fmt::Debug {
         None
     }
 
-    /// Offer filters; called once per scan of a plan. Default: nothing is pushed.
-    fn push_filters<'a>(
-        &'a self,
-        filters: &'a [Filter],
-    ) -> BoxFuture<'a, Result<PushdownResult, ConnectorError>> {
-        let n = filters.len();
-        Box::pin(async move { Ok(PushdownResult::unsupported(n)) })
+    /// Offer filters; called once per scan of a plan, while the plan is built. It only decides what
+    /// the connector can take and does no I/O (that belongs in [`Table::plan_scan`]), so it is not
+    /// async. Default: nothing is pushed.
+    ///
+    /// # Errors
+    /// Whatever the connector raises for filters it cannot look at.
+    fn push_filters(&self, filters: &[Filter]) -> Result<PushdownResult, ConnectorError> {
+        Ok(PushdownResult::unsupported(filters.len()))
     }
 
     /// Plan the partitions of a scan.
@@ -243,7 +244,7 @@ mod tests {
             op: CompareOp::Gt,
             value: Literal::Int(0),
         }];
-        let r = futures::executor::block_on(t.push_filters(&filters)).unwrap();
+        let r = t.push_filters(&filters).unwrap();
         assert_eq!(r.support, vec![FilterSupport::Unsupported]);
         assert!(!t.capabilities().allows(WriteMode::Append));
         let wr = WriteRequest::new(WriteMode::Append, schema(), "w1");

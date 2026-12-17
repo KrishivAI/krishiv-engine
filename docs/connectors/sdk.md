@@ -23,7 +23,7 @@ The complete connector is `crates/krishiv/examples/connector_range.rs`; run it w
 
 - **Gate.** With the key off, reading a registered name fails. A name a built-in format already has is refused with `DATA_SOURCE_ALREADY_EXISTS`: a connector never shadows a built-in.
 - **Partitions.** Each `Partition` is opaque bytes to the engine; every partition is read once, in parallel across drivers.
-- **Projection and filters.** Filters stay above the scan unless the connector reports `FilterSupport::Exact` from `push_filters`, which runs once per plan. `Inexact` and `Unsupported` filters are still applied by the engine. Only comparisons, `IN`, null tests, `AND`/`OR`/`NOT` over binary-collated strings and plain literals reach the connector; anything else stays above the scan.
+- **Projection and filters.** Filters stay above the scan unless the connector reports `FilterSupport::Exact` from `push_filters`, which runs once per plan, is not async and does no I/O (I/O belongs in `plan_scan`). `Inexact` and `Unsupported` filters are still applied by the engine. Only comparisons, `IN`, null tests, `AND`/`OR`/`NOT` over binary-collated strings and plain literals reach the connector; anything else stays above the scan.
 - **Writes.** `df.write().format(name).save()` appends (`Append`) or truncates and writes (`Overwrite`); other modes are refused by the table's capabilities. One writer task per driver, one commit with one message per partition, an abort on any failure. A commit that returns `CommitError::StateUnknown` is not aborted: the error reaches the caller.
 - **Errors and secrets.** A `ConnectorError` keeps its class and SQLSTATE. A `Secret` has no `Display` and prints as `Secret(..)`.
 

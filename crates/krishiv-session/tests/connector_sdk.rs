@@ -243,10 +243,7 @@ impl Table for PushyTable {
     fn schema(&self) -> SchemaRef {
         schema()
     }
-    fn push_filters<'a>(
-        &'a self,
-        filters: &'a [Filter],
-    ) -> BoxFuture<'a, Result<PushdownResult, ConnectorError>> {
+    fn push_filters(&self, filters: &[Filter]) -> Result<PushdownResult, ConnectorError> {
         self.0.asks.fetch_add(1, Ordering::SeqCst);
         let mut state = Vec::new();
         let support = filters
@@ -267,7 +264,7 @@ impl Table for PushyTable {
                 _ => FilterSupport::Unsupported,
             })
             .collect();
-        Box::pin(async move { Ok(PushdownResult::new(support, state)) })
+        Ok(PushdownResult::new(support, state))
     }
     fn plan_scan<'a>(
         &'a self,

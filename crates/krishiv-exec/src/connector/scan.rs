@@ -2,8 +2,9 @@
 //! The scan of a connector's table: a [`TableProvider`] over an opened
 //! `krishiv_connector_sdk::Table`, its scan factory and its source.
 //!
-//! The scan is planned once, when the planner builds the source (the SDK's `plan_scan` is async, the
-//! planner's `build` is not, so it is driven on the planning thread with a host that cannot cancel).
+//! The scan is planned once per execution, by the first driver that asks for data: the SDK's
+//! `plan_scan` is async user code, so it is awaited there, under the query's cancellation, and no
+//! thread blocks on it.
 //! Each partition of the plan is one claim: a driver takes the next unclaimed partition, reads its
 //! stream to the end under the query's cancellation, then claims again. Filters go through the decide-once seam:
 //! `decide` asks the connector once per plan and `Exact` conjuncts leave the filter above the scan.
@@ -162,7 +163,10 @@ impl ScanPushdown for ConnectorScan {
         // A connector is asked only when something maps, and once per plan.
         if !offered.is_empty() {
             let filters: Vec<Filter> = offered.iter().map(|(_, f)| f.clone()).collect();
-            let answer = futures::executor::block_on(self.shared.table.push_filters(&filters))
+            let answer = self
+                .shared
+                .table
+                .push_filters(&filters)
                 .map_err(|e| self.shared.error(&e))?;
             if answer.support.len() != filters.len() {
                 return Err(internal(format!(
@@ -218,15 +222,11 @@ impl ScanPushdown for ConnectorScan {
                 .map(|d| d.state.clone())
                 .unwrap_or_default(),
         );
-        let cx = PlanContext::new(Arc::new(PlanHost));
-        let plan = futures::executor::block_on(self.shared.table.plan_scan(&request, cx))
-            .map_err(|e| self.shared.error(&e))?;
         Ok(Arc::new(ConnectorSource {
             shared: Arc::clone(&self.shared),
             output,
             projection: pushdowns.projection,
             request,
-            plan,
         }))
     }
 }
@@ -252,26 +252,6 @@ impl BoundScan for BoundConnectorScan {
     fn read(&self) -> BoxFuture<'static, Result<Arc<dyn ScanPushdown>>> {
         let scan = Arc::clone(&self.scan) as Arc<dyn ScanPushdown>;
         Box::pin(std::future::ready(Ok(scan)))
-    }
-}
-
-/// What a connector may ask of the planner: nothing cancels, blocking work runs inline.
-struct PlanHost;
-
-impl ContextHost for PlanHost {
-    fn cancelled(&self) -> krishiv_connector_sdk::BoxFuture<'static, ()> {
-        Box::pin(std::future::pending())
-    }
-    fn run_blocking(
-        &self,
-        job: Box<dyn FnOnce() + Send>,
-    ) -> krishiv_connector_sdk::BoxFuture<'static, std::result::Result<(), ConnectorError>> {
-        job();
-        Box::pin(async { Ok(()) })
-    }
-    fn add_metric(&self, _name: &str, _delta: u64) {}
-    fn reserve(&self, _bytes: usize) -> std::result::Result<Lease, ConnectorError> {
-        Ok(Lease::new(Box::new(())))
     }
 }
 
@@ -322,6 +302,7 @@ impl ContextHost for ReadHost {
 struct Reserved(krishiv_memory::Reservation);
 
 struct ConnectorGlobal {
+    plan: tokio::sync::OnceCell<ScanPlan>,
     next: AtomicUsize,
     returned: AtomicU64,
 }
@@ -329,6 +310,7 @@ struct ConnectorGlobal {
 struct ConnectorLocal {
     stream: Option<BoxStream<'static, std::result::Result<RecordBatch, ConnectorError>>>,
     cx: ReadContext,
+    plan_cx: Arc<ReadHost>,
     partition: u32,
 }
 
@@ -338,7 +320,6 @@ struct ConnectorSource {
     output: SchemaRef,
     projection: Option<Vec<ColumnPath>>,
     request: ScanRequest,
-    plan: ScanPlan,
 }
 
 impl ConnectorSource {
@@ -360,25 +341,29 @@ impl Source for ConnectorSource {
 
     fn global_state(&self, _ctx: &TaskContext) -> Result<GlobalState> {
         Ok(Arc::new(ConnectorGlobal {
+            plan: tokio::sync::OnceCell::new(),
             next: AtomicUsize::new(0),
             returned: AtomicU64::new(0),
         }))
     }
 
     fn max_parallelism(&self, _global: &GlobalState) -> usize {
-        self.plan.partitions.len().max(1)
+        // The partitions are not known before the scan is planned, so this only bounds the drivers
+        // (and the split ids reserved for them); a driver with no partition to claim ends.
+        1024
     }
 
     fn local_state(&self, ctx: &TaskContext, _global: &GlobalState) -> Result<LocalState> {
-        let host = ReadHost {
+        let host = Arc::new(ReadHost {
             query: Arc::clone(ctx.query()),
             executor: Arc::clone(ctx.executor()),
             consumer: Arc::clone(ctx.consumer().consumer()),
             rows: Arc::new(AtomicU64::new(0)),
-        };
+        });
         Ok(Box::new(ConnectorLocal {
             stream: None,
-            cx: ReadContext::new(Arc::new(host)),
+            cx: ReadContext::new(Arc::clone(&host) as Arc<dyn ContextHost>),
+            plan_cx: host,
             partition: ctx.partition(),
         }))
     }
@@ -396,11 +381,22 @@ impl Source for ConnectorSource {
                     return Ok(None);
                 }
                 if l.stream.is_none() {
+                    let cx = PlanContext::new(Arc::clone(&l.plan_cx) as Arc<dyn ContextHost>);
+                    let plan = g
+                        .plan
+                        .get_or_try_init(|| async {
+                            self.shared
+                                .table
+                                .plan_scan(&self.request, cx)
+                                .await
+                                .map_err(|e| self.shared.error(&e))
+                        })
+                        .await?;
                     let i = g.next.fetch_add(1, Ordering::Relaxed);
-                    let Some(partition) = self.plan.partitions.get(i) else {
+                    let Some(partition) = plan.partitions.get(i) else {
                         return Ok(None);
                     };
-                    l.stream = Some(self.open(partition, l.cx.clone()).await?);
+                    l.stream = Some(self.open(plan, partition, l.cx.clone()).await?);
                 }
                 let Some(stream) = l.stream.as_mut() else {
                     return Err(internal("connector stream missing".to_owned()));
@@ -431,10 +427,11 @@ impl Source for ConnectorSource {
 impl ConnectorSource {
     async fn open(
         &self,
+        plan: &ScanPlan,
         partition: &Partition,
         cx: ReadContext,
     ) -> Result<BoxStream<'static, std::result::Result<RecordBatch, ConnectorError>>> {
-        let task = ReadTask::new(&self.request, &self.plan.shared, partition);
+        let task = ReadTask::new(&self.request, &plan.shared, partition);
         self.shared
             .table
             .read(task, cx)
