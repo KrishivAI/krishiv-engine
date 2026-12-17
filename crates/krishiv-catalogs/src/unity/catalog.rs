@@ -275,29 +275,42 @@ impl UnityCatalog {
 
     /// `DROP SCHEMA`; without `cascade` a schema with tables is `SCHEMA_NOT_EMPTY` (checked by listing first: the
     /// server's own refusal code is unverified, and a table created between the two calls is the server's to refuse).
+    /// With `cascade` every listed table must be `EXTERNAL`, checked before anything is deleted; they are then dropped
+    /// one by one, each name pushed to `dropped` (also when a later request fails). The schema's own delete is never
+    /// forced: UC's `force` deletes `MANAGED` data, volumes and functions, so a schema that still holds any of those,
+    /// or a table the caller cannot see, is the server's to refuse.
     ///
     /// # Errors
-    /// `SCHEMA_NOT_FOUND`, `SCHEMA_NOT_EMPTY`; the catalog's failure.
+    /// `SCHEMA_NOT_FOUND`, `SCHEMA_NOT_EMPTY`; `UNSUPPORTED_FEATURE.TABLE_OPERATION` for `cascade` over a table that
+    /// is not `EXTERNAL`; the catalog's failure.
     pub fn drop_schema_as(
         &self,
         caller: &RestCaller,
         namespace: &[String],
         cascade: bool,
+        dropped: &mut Vec<String>,
     ) -> Result<(), KrishivError> {
         let schema = self.schema_part(namespace)?;
-        if !cascade {
-            match self.inner.client.find_tables_as(caller, &schema)? {
-                None => return Err(self.not_found_schema(&schema)),
-                Some(tables) if !tables.is_empty() => {
-                    return Err(SchemaNotEmpty {
-                        schema_name: quoted(&schema),
-                    }
-                    .into());
-                }
-                Some(_) => {}
+        let Some(tables) = self.inner.client.find_tables_as(caller, &schema)? else {
+            return Err(self.not_found_schema(&schema));
+        };
+        if !cascade && !tables.is_empty() {
+            return Err(SchemaNotEmpty {
+                schema_name: quoted(&schema),
+            }
+            .into());
+        }
+        for table in &tables {
+            if let Some(raw) = self.inner.client.get_table_as(caller, &schema, table)? {
+                self.check_droppable(&schema, table, &raw)?;
             }
         }
-        match self.inner.client.delete_schema_as(caller, &schema, cascade) {
+        for table in tables {
+            if self.drop_table_as(caller, namespace, &table)? {
+                dropped.push(table);
+            }
+        }
+        match self.inner.client.delete_schema_as(caller, &schema, false) {
             Ok(()) => Ok(()),
             Err(UcWriteError::NotFound) => Err(self.not_found_schema(&schema)),
             Err(UcWriteError::AlreadyExists) => Err(self.unsupported_operation("DROP SCHEMA")),
@@ -397,6 +410,21 @@ impl UnityCatalog {
         }
     }
 
+    fn check_droppable(&self, schema: &str, name: &str, raw: &UcTable) -> Result<(), KrishivError> {
+        let external = raw
+            .table_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("EXTERNAL"));
+        if external {
+            return Ok(());
+        }
+        Err(UnsupportedFeatureTableOperation {
+            table_name: self.relation(schema, name),
+            operation: "dropping a Unity Catalog table that is not EXTERNAL (dropping a managed table deletes its data and is not supported yet)".to_owned(),
+        }
+        .into())
+    }
+
     /// `DROP TABLE` of an `EXTERNAL` table (its files are never touched). Whether it existed. A `MANAGED` table (or
     /// one of another type) is refused by name before the delete: dropping it deletes data (UC-7).
     ///
@@ -413,18 +441,7 @@ impl UnityCatalog {
         let Some(raw) = self.inner.client.get_table_as(caller, &schema, &name)? else {
             return Ok(false);
         };
-        let relation = self.relation(&schema, &name);
-        let external = raw
-            .table_type
-            .as_deref()
-            .is_some_and(|t| t.eq_ignore_ascii_case("EXTERNAL"));
-        if !external {
-            return Err(UnsupportedFeatureTableOperation {
-                table_name: relation,
-                operation: "dropping a Unity Catalog table that is not EXTERNAL (dropping a managed table deletes its data and is not supported yet)".to_owned(),
-            }
-            .into());
-        }
+        self.check_droppable(&schema, &name, &raw)?;
         match self.inner.client.delete_table_as(caller, &schema, &name) {
             Ok(()) => Ok(true),
             Err(UcWriteError::NotFound) => Ok(false),

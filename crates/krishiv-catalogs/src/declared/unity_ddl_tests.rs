@@ -25,7 +25,9 @@ use crate::http_test_server::{Reply, Seen, Server, serve};
 const API: &str = "/api/2.1/unity-catalog";
 
 /// A UC server: `lake.db` exists with one table `ext` (EXTERNAL) and one `man` (MANAGED); `POST /tables` of `dup`
-/// answers 409 `TABLE_ALREADY_EXISTS`; `POST /schemas` of `dup` the same for a schema; everything else is accepted.
+/// answers 409 `TABLE_ALREADY_EXISTS`; `POST /schemas` of `dup` the same for a schema; `lake.mixed` holds an EXTERNAL
+/// and a MANAGED table; `lake.vol` holds an EXTERNAL table and refuses its own delete (it has a volume); everything else
+/// is accepted.
 fn uc() -> Server {
     serve(|r| {
         let target = r.target.split('?').next().unwrap_or_default().to_owned();
@@ -42,7 +44,26 @@ fn uc() -> Server {
             ("GET", "/tables") if r.target.contains("schema_name=db") => {
                 Reply::Json(200, r#"{"tables":[{"name":"ext"}]}"#.into())
             }
+            ("GET", "/tables") if r.target.contains("schema_name=mixed") => Reply::Json(
+                200,
+                r#"{"tables":[{"name":"ext"},{"name":"man"}]}"#.into(),
+            ),
+            ("GET", "/tables") if r.target.contains("schema_name=vol") => {
+                Reply::Json(200, r#"{"tables":[{"name":"ext"}]}"#.into())
+            }
             ("GET", "/tables") => Reply::Json(200, r#"{"tables":[]}"#.into()),
+            ("GET", "/tables/lake.mixed.ext" | "/tables/lake.vol.ext") => Reply::Json(
+                200,
+                r#"{"name":"ext","table_type":"EXTERNAL","data_source_format":"DELTA","storage_location":"s3://b/e","columns":[]}"#.into(),
+            ),
+            ("GET", "/tables/lake.mixed.man") => Reply::Json(
+                200,
+                r#"{"name":"man","table_type":"MANAGED","data_source_format":"DELTA","storage_location":"s3://b/m","columns":[]}"#.into(),
+            ),
+            ("DELETE", "/schemas/lake.vol") => Reply::Json(
+                400,
+                r#"{"error_code":"FAILED_PRECONDITION","message":"has a volume"}"#.into(),
+            ),
             ("GET", _) => Reply::Json(
                 404,
                 r#"{"error_code":"TABLE_NOT_FOUND","message":"no"}"#.into(),
@@ -176,7 +197,8 @@ fn create_schema_refuses_what_uc_cannot_hold() {
     assert!(writes(&server).is_empty());
 }
 
-/// Without CASCADE a schema with tables is `SCHEMA_NOT_EMPTY` and nothing is deleted; with it the delete is forced.
+/// Without CASCADE a schema with tables is `SCHEMA_NOT_EMPTY` and nothing is deleted; with it the EXTERNAL tables are
+/// dropped one by one and the schema is deleted without `force`.
 #[test]
 fn drop_schema_needs_cascade_for_a_schema_with_tables() {
     let server = uc();
@@ -187,16 +209,47 @@ fn drop_schema_needs_cascade_for_a_schema_with_tables() {
     assert!(writes(&server).is_empty());
     run(w.drop_namespace(&caller(), &["db".to_owned()], true)).unwrap();
     let seen = writes(&server);
-    assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].method, "DELETE");
-    assert!(
-        seen[0].target.ends_with("/schemas/lake.db?force=true"),
-        "{}",
-        seen[0].target
+    assert!(seen.iter().all(|s| s.method == "DELETE"));
+    let targets: Vec<&str> = seen.iter().map(|s| s.target.as_str()).collect();
+    assert_eq!(
+        targets,
+        [
+            format!("{API}/tables/lake.db.ext"),
+            format!("{API}/schemas/lake.db"),
+        ]
     );
     // An empty schema drops without CASCADE.
     run(w.drop_namespace(&caller(), &["empty".to_owned()], false)).unwrap();
-    assert_eq!(writes(&server).len(), 2);
+    assert_eq!(writes(&server).len(), 3);
+}
+
+/// CASCADE over a schema holding a MANAGED table is refused before any delete, the EXTERNAL table's included.
+#[test]
+fn drop_schema_cascade_refuses_a_schema_with_a_managed_table() {
+    let server = uc();
+    let c = built(&server, true);
+    let w = c.as_write().unwrap();
+    let before = c.epoch();
+    let e = run(w.drop_namespace(&caller(), &["mixed".to_owned()], true)).unwrap_err();
+    assert!(text(&e).contains("UNSUPPORTED_FEATURE"), "{}", text(&e));
+    assert!(text(&e).contains("man"), "{}", text(&e));
+    assert!(writes(&server).is_empty());
+    assert_eq!(c.epoch(), before);
+}
+
+/// The schema delete is never forced: what CASCADE does not list (volumes, functions) is the server's to refuse. The
+/// tables dropped before that refusal are gone, so the epoch moves.
+#[test]
+fn drop_schema_cascade_that_stops_at_the_schema_moves_the_epoch() {
+    let server = uc();
+    let c = built(&server, true);
+    let w = c.as_write().unwrap();
+    let before = c.epoch();
+    run(w.drop_namespace(&caller(), &["vol".to_owned()], true)).unwrap_err();
+    let seen = writes(&server);
+    assert_eq!(seen.len(), 2);
+    assert!(seen.iter().all(|s| !s.target.contains("force")));
+    assert_ne!(c.epoch(), before);
 }
 
 /// `CREATE TABLE .. LOCATION` posts an EXTERNAL table in the chosen format with typed columns; a duplicate is

@@ -503,11 +503,24 @@ impl CallerWrite for UnityDeclared {
     ) -> BoxFuture<'a, Result<(), KrishivError>> {
         Box::pin(async move {
             let who = rest_caller(caller);
-            let namespace = namespace.to_vec();
-            self.blocking(quoted(&self.name), move |c| {
-                c.drop_schema_as(&who, &namespace, cascade)
-            })
-            .await?;
+            let owned = namespace.to_vec();
+            let (dropped, result) = self
+                .blocking(quoted(&self.name), move |c| {
+                    let mut dropped = Vec::new();
+                    let result = c.drop_schema_as(&who, &owned, cascade, &mut dropped);
+                    Ok((dropped, result))
+                })
+                .await?;
+            // Tables CASCADE dropped are gone even when a later request failed.
+            for name in dropped {
+                let id = TableIdent {
+                    catalog: self.name.clone(),
+                    namespace: namespace.to_vec(),
+                    name,
+                };
+                self.changed(caller, Some(&id));
+            }
+            result?;
             self.changed(caller, None);
             Ok(())
         })
