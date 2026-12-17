@@ -796,10 +796,7 @@ impl Session {
             return self.empty_frame().await;
         }
         let parts = crate::access::ddl_parts(&d.name, &env)?;
-        if let Some(view) = self
-            .session_view_target(&parts, &env)?
-            .filter(|view| !crate::python_sources::is_python_source_name(&view.name))
-        {
+        if let Some(view) = self.session_view_target(&parts, &env)? {
             self.state
                 .catalog
                 .drop_table(&view.name, env.analysis.conf.case_sensitive);
