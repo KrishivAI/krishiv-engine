@@ -260,9 +260,9 @@ CI runs in four tiers, so a pull request gets its answer in about 25 minutes:
   compatibility runs and the release dry run. A failed nightly is fixed in one `ci/nightly-fixes-<date>` pull
   request, and a release needs a green nightly on its branch.
 
-Five light jobs of `ci.yml` (`changes`, `text-lint`, `fmt`, `machete`, `layering`) run on a Celesto CI runner in the
-merge queue and on pull requests from a branch of this repository (a trial). Pull requests from a fork, nightly and
-release runs keep GitHub-hosted runners. To switch the five jobs back, for example when the Celesto credit is used up,
+Four light jobs of `ci.yml` (`text-lint`, `fmt`, `machete`, `layering`) run on a Celesto CI runner on pull requests
+from a branch of this repository (a trial). The merge queue, pull requests from a fork, nightly and release runs keep
+GitHub-hosted runners. To switch the four jobs back, for example when the Celesto credit is used up,
 set the repository variable `KRISHIV_CELESTO` to `off` (Settings > Secrets and variables > Actions > Variables) and
 re-run CI; there is no automatic fallback, so without credit these jobs stay queued. Delete the variable to use Celesto
 again.

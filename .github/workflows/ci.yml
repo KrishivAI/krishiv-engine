@@ -42,8 +42,8 @@ env:
 #   measurement made by `budgets-measure` here, compared with the main
 #   measurement of main-measure.yml).
 # - Never use `pull_request_target` (enforced by `cargo xtask workflow-lint`).
-# - Celesto CI trial (ADR 0029, amendment 2026-12-17): changes, text-lint, fmt, machete and layering run on
-#   `celesto-memory` in the merge queue and on pull requests from a branch of this repository, everything else on
+# - Celesto CI trial (ADR 0029, amendment 2026-12-17): text-lint, fmt, machete and layering run on `celesto-memory`
+#   on pull requests from a branch of this repository. Everything else, the merge queue included, runs on
 #   GitHub-hosted runners. The repository variable KRISHIV_CELESTO=off switches them back. `cargo xtask workflow-lint`
 #   accepts this `runs-on` value only whole and only in this file.
 
@@ -60,7 +60,8 @@ jobs:
     # marking it ready starts the full run (`ready_for_review`). A skipped job satisfies a required check,
     # so a draft's green skips are NOT a pass: on a draft this job fails at once, which keeps the PR red
     # (a draft cannot merge) until `ready_for_review` re-runs it.
-    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'celesto-memory' || 'ubuntu-latest' }}
+    # GitHub-hosted on purpose: other jobs trust its outputs (which jobs run, the wheel matrix).
+    runs-on: ubuntu-latest
     # `pull-requests: read`: the `run-full-ci` label (CI split).
     permissions:
       contents: read
@@ -245,7 +246,7 @@ jobs:
   # Formatting and spelling of non-Rust files; no Rust toolchain needed.
   text-lint:
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
-    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'celesto-memory' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'celesto-memory' || 'ubuntu-latest' }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -448,7 +449,7 @@ jobs:
   fmt:
     needs: changes
     if: needs.changes.outputs.rust == 'true' && github.event_name != 'merge_group'
-    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'celesto-memory' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'celesto-memory' || 'ubuntu-latest' }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -750,7 +751,7 @@ jobs:
   machete:
     needs: changes
     if: needs.changes.outputs.rust == 'true' && github.event_name != 'merge_group'
-    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'celesto-memory' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'celesto-memory' || 'ubuntu-latest' }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -826,7 +827,7 @@ jobs:
   layering:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'celesto-memory' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'celesto-memory' || 'ubuntu-latest' }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
