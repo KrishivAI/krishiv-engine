@@ -198,6 +198,17 @@ SQLSTATE `42802`.
 Cannot write to '<tableName>', <columnName>; target table has <numColumns> column(s) but the inserted data has <insertColumns> column(s)
 ~~~
 
+## DELTA_INVALID_CHARACTERS_IN_COLUMN_NAMES
+
+SQLSTATE `42K05`.
+
+~~~text
+Found invalid character(s) among ' ,;{}()\n\t=' in the column names of your schema.
+Invalid column names: <invalidColumnNames>.
+Please use other characters and try again.
+Alternatively, enable Column Mapping to keep using these characters.
+~~~
+
 ## DELTA_INVALID_IDEMPOTENT_WRITES_OPTIONS
 
 SQLSTATE `42616`.
@@ -325,6 +336,14 @@ SQLSTATE `23502`.
 
 ~~~text
 NOT NULL constraint violated for column: <columnName>.
+~~~
+
+## DELTA_OPERATION_NOT_ALLOWED
+
+SQLSTATE `0AKDC`.
+
+~~~text
+Operation not allowed: `<operation>` is not supported for Delta tables
 ~~~
 
 ## DELTA_PATH_EXISTS

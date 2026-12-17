@@ -713,6 +713,61 @@ fn an_unsplittable_file_is_dealt_whole() {
     );
 }
 
+/// Several broadcasts read by the joins of one stage, none of which fits in
+/// the memory the query's shared tables may hold: every task builds each of
+/// them itself, under its own spill scope, and the rows match.
+#[test]
+fn several_broadcasts_of_one_stage_that_do_not_fit_are_built_by_each_task() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let tpch = tpch(&rt);
+    let executor = TokioExecutor::new(&ExecutorConfig::default()).unwrap();
+    let plain = QueryRunner::new(Arc::clone(&executor) as _);
+    let staged = || {
+        StageRunner::new(Arc::clone(&executor) as _, 4)
+            .unwrap()
+            .with_splits(Arc::new(dealer(&tpch.files)))
+    };
+    let root: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let dir = tempfile::tempdir().unwrap();
+    let spill = SpillManager::open(&SpillConfig {
+        dir: dir.path().join("spill"),
+        ..SpillConfig::default()
+    })
+    .unwrap();
+    let worker =
+        WorkerContext::new(Arc::clone(&tpch.tables) as _).with_spill(spill.scope().unwrap());
+    let sql = "SELECT /*+ BROADCAST(orders), BROADCAST(part), BROADCAST(supplier) */ \
+               o_orderpriority, count(*), sum(l_quantity), max(o_comment), max(p_name), \
+               max(s_address) \
+               FROM lineitem JOIN orders ON l_orderkey = o_orderkey \
+               JOIN part ON l_partkey = p_partkey JOIN supplier ON l_suppkey = s_suppkey \
+               GROUP BY o_orderpriority";
+    let plan = tpch
+        .plan_sql(sql, Arc::new(Config::clone(&tpch.config)))
+        .unwrap();
+    let sorted = |mut rows: Vec<String>| {
+        rows.sort();
+        rows
+    };
+    let want = sorted(run(&plain, &plan, &worker, &root, 1).unwrap());
+    assert_eq!(want.len(), 5, "{want:?}");
+    // With room, the stage's tasks share three builds.
+    let roomy = staged();
+    assert_eq!(sorted(run(&roomy, &plan, &worker, &root, 2).unwrap()), want);
+    assert_eq!(roomy.shared_builds(), 3, "not three broadcasts:\n{plan}");
+    let joins = roomy.task_counter("broadcast_shared");
+    // With room for none, every one of those joins builds its own table.
+    let capped = staged().with_broadcast_limit(1 << 10);
+    let got = sorted(run(&capped, &plan, &worker, &root, 3).unwrap());
+    assert_eq!(got, want);
+    assert_eq!(capped.task_counter("broadcast_shared"), 0);
+    assert_eq!(capped.task_counter("broadcast_fallback"), joins);
+    assert_eq!(root.reserved(), 0, "memory still held after the fallbacks");
+}
+
 /// A shared broadcast build that does not fit in the query's memory falls
 /// back to one build per task (owner decision 2026-11-06, row 30c (b)):
 /// each task builds its own table under its own spill scope, and the rows
@@ -1099,5 +1154,79 @@ fn a_residual_bound_crossing_stages_bounds_its_own_column() {
     assert!(!want.is_empty());
     let got = sorted(run(&split, &plan, &worker, &root, 2).unwrap());
     assert_eq!(got, want);
+    assert_eq!(root.reserved(), 0);
+}
+
+/// `plan` (several map tasks and an exchange) through `stages` with a read budget of `limit`
+/// bytes that cancels the query with `KRISHIV_QUERY_SCAN_LIMIT`, as the session's
+/// `krishiv.query.maxScanBytes` does: the outcome and the bytes the budget was charged.
+fn scan_limited(
+    stages: &StageRunner,
+    plan: &PhysicalPlan,
+    worker: &WorkerContext,
+    root: &Arc<dyn MemoryPool>,
+    (id, limit): (u64, u64),
+) -> (Result<usize, KrishivError>, u64) {
+    let query = QueryContext::new(
+        QueryId(id),
+        WorkloadClass::Interactive,
+        ExecConfig::default(),
+        root.child(&format!("q{id}"), None),
+    );
+    let weak = Arc::downgrade(&query);
+    let budget = krishiv_io::ReadBudget::new(
+        limit,
+        Box::new(move |read| {
+            if let Some(q) = weak.upgrade() {
+                q.cancel_with(
+                    krishiv_common::error::KrishivQueryScanLimit {
+                        query_id: id.to_string(),
+                        bytes_read: read.to_string(),
+                        limit: limit.to_string(),
+                        setting: "krishiv.query.maxScanBytes".to_owned(),
+                        advice: String::new(),
+                    }
+                    .into(),
+                );
+            }
+        }),
+    );
+    assert!(query.set_read_budget(Arc::clone(&budget)));
+    let outcome = submit_and_drain(stages, plan, worker, &query, || {});
+    (outcome, budget.used())
+}
+
+/// A staged query's map tasks charge the query's read budget: unlimited, it holds the bytes the
+/// tasks read; at a quarter of that, the query ends with `KRISHIV_QUERY_SCAN_LIMIT` (before, the
+/// tasks' scans charged nothing and a staged query read past `krishiv.query.maxScanBytes`).
+#[test]
+fn a_staged_query_charges_its_map_tasks_reads_to_the_scan_limit() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let tpch = tpch(&rt);
+    let executor = TokioExecutor::new(&ExecutorConfig::default()).unwrap();
+    let stages = StageRunner::new(Arc::clone(&executor) as _, 4)
+        .unwrap()
+        .with_splits(Arc::new(dealer(&tpch.files)));
+    let root: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let worker = WorkerContext::new(Arc::clone(&tpch.tables) as _);
+    // Q1: an aggregate over `lineitem`, so an exchange and more than one map task.
+    let plan = tpch.plan(1).unwrap();
+
+    let (all, read) = scan_limited(&stages, &plan, &worker, &root, (11, u64::MAX));
+    // TPC-H Q1 groups by (l_returnflag, l_linestatus): the four groups A/F, N/F, N/O and R/F.
+    assert_eq!(all.unwrap(), 4, "Q1 returns its four groups");
+    assert!(read > 0, "the map tasks' scans charged nothing");
+
+    let limit = read / 4;
+    let (limited, charged) = scan_limited(&stages, &plan, &worker, &root, (12, limit));
+    let e = limited.unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_QUERY_SCAN_LIMIT", "{e}");
+    assert!(
+        charged > limit,
+        "{charged} bytes against a limit of {limit}"
+    );
     assert_eq!(root.reserved(), 0);
 }

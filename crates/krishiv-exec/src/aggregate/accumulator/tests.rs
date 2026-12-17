@@ -553,7 +553,7 @@ fn max_by_nested_values_stay_within_the_projection() {
             "x",
         );
         let mut a = Accumulator::new(&expr, true).unwrap();
-        let projected = a.projected(n, Some(&value), Some(&keys), false);
+        let projected = a.projected(n, &|n| [&value, &keys].get(n).copied(), false);
         a.resize(n);
         a.update(
             &groups,
@@ -913,7 +913,7 @@ fn projected_covers_nested_values_kept_one_row_per_group() {
         ] {
             let expr = AggregateExpr::new(f, 0, col.data_type().clone(), "x");
             let mut acc = Accumulator::new(&expr, true).unwrap();
-            let projected = acc.projected(rows, Some(&col), None, false);
+            let projected = acc.projected(rows, &|n| (n == 0).then_some(&col), false);
             acc.resize(rows);
             acc.update(&groups, std::slice::from_ref(&col), &Weights::Const(1))
                 .unwrap();

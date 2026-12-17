@@ -679,6 +679,8 @@ jobs:
           if in_scope krishiv-cli; then
             cargo nextest run -p krishiv-cli --features server,ui --test server --test doctor --locked
             cargo nextest run -p krishiv-cli --features server,ui --bin krishiv -E 'test(/^doctor::/)' --locked
+            # A build without the default feature `platform` has no login, whoami or logout command.
+            cargo nextest run -p krishiv-cli --no-default-features --test platform --locked
           fi
           # The external catalog clients (Hive metastore, Iceberg REST) are feature-gated; their hostile-catalog tests
           # run here, not only nightly. The Docker acceptance against Apache's REST fixture is env-gated (skipped).
@@ -1527,7 +1529,7 @@ jobs:
           uv sync --frozen --project tests/iceberg-interop --python "$PY"
           uv pip install --python tests/iceberg-interop/.venv/bin/python dist/*.whl
           cd "$RUNNER_TEMP"
-          "$GITHUB_WORKSPACE/tests/iceberg-interop/.venv/bin/pytest" "$GITHUB_WORKSPACE/tests/iceberg-interop" -q -rxs
+          "$GITHUB_WORKSPACE/tests/iceberg-interop/.venv/bin/pytest" "$GITHUB_WORKSPACE/tests/iceberg-interop" -q -rxs -m "not docker"
       # P2-T147: the README's Quickstart, run from a clean venv against the wheel
       # just built (the commands CI runs are the ones the README shows).
       - name: Quickstart from the README (clean venv, built wheel)

@@ -76,7 +76,8 @@ impl FinalizeCall {
     }
 
     fn accumulator(&self) -> Result<Accumulator> {
-        Ok(Accumulator::new(&self.expr, self.ansi)?.moment_rules(self.moments))
+        let acc = Accumulator::new(&self.expr, self.ansi)?;
+        Ok(acc.moment_rules(self.moments).in_phases())
     }
 }
 
