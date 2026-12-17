@@ -80,3 +80,61 @@ fn alter_table_takes_dotted_column_paths_and_unparenthesized_add_columns() {
         e.error
     );
 }
+
+/// Iceberg's branch and tag DDL (`IcebergSqlExtensions.g4`): the clauses, the three create modes and
+/// the units of `RETAIN` and `WITH SNAPSHOT RETENTION`.
+#[test]
+fn alter_table_parses_branch_and_tag_ddl() {
+    let action = |sql: &str| match tree(sql) {
+        ast::Statement::AlterTable(a) => a.action,
+        other => panic!("{sql}: {other:?}"),
+    };
+    let ast::AlterTableAction::CreateRef(def) = action(
+        "ALTER TABLE c.db.t CREATE BRANCH IF NOT EXISTS b1 AS OF VERSION 7 RETAIN 2 DAYS \
+         WITH SNAPSHOT RETENTION 3 SNAPSHOTS 4 HOURS",
+    ) else {
+        panic!("CREATE BRANCH");
+    };
+    assert!(!def.tag);
+    assert_eq!(def.mode, ast::RefMode::IfNotExists);
+    assert_eq!(def.name.value, "b1");
+    assert_eq!(def.as_of, Some(7));
+    assert_eq!(def.retain_ms, Some(2 * 86_400_000));
+    assert_eq!(def.min_snapshots, Some(3));
+    assert_eq!(def.max_snapshot_age_ms, Some(4 * 3_600_000));
+    let ast::AlterTableAction::CreateRef(def) = action("ALTER TABLE t CREATE OR REPLACE TAG x")
+    else {
+        panic!("CREATE OR REPLACE TAG");
+    };
+    assert!(def.tag);
+    assert_eq!(def.mode, ast::RefMode::CreateOrReplace);
+    assert_eq!(def.as_of, None);
+    let ast::AlterTableAction::CreateRef(def) =
+        action("ALTER TABLE t REPLACE BRANCH main AS OF VERSION 1 RETAIN 5 MINUTES")
+    else {
+        panic!("REPLACE BRANCH");
+    };
+    assert_eq!(def.mode, ast::RefMode::Replace);
+    assert_eq!(def.retain_ms, Some(300_000));
+    assert!(matches!(
+        action("ALTER TABLE t DROP TAG IF EXISTS x"),
+        ast::AlterTableAction::DropRef {
+            tag: true,
+            if_exists: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        action("ALTER TABLE t DROP BRANCH b"),
+        ast::AlterTableAction::DropRef {
+            tag: false,
+            if_exists: false,
+            ..
+        }
+    ));
+    // A tag takes no snapshot retention; a unit is required.
+    assert!(
+        crate::parser::parse_statement_unchecked("ALTER TABLE t CREATE TAG x RETAIN 2", v43())
+            .is_err()
+    );
+}

@@ -19,11 +19,11 @@ use crate::ast::{
     CacheKind, Call, ChangeColumnAction, ColumnDef, ColumnName, CreatePermanentView, DdlName,
     Delete, Describe, DescribeKind, DescribeMode, DirectoryFormat, DropPermanentView,
     FunctionScope, Ident, Insert, InsertClause, InsertDirectory, ListResource, LoadData, Merge,
-    MergeAction, MergeClause, MergeInsert, MergeMatched, MergeSource, NamespaceKind, PartitionSpec,
-    PartitionSpecPart, PartitionWithLocation, PermanentViewColumn, Query, Refresh, RefreshKind,
-    Relation, RelationExt, Repair, RepairAction, ResourceType, SchemaBinding, SchemaBindingClause,
-    SetExprKind, Show, ShowKind, ShowPattern, Span, SqlSecurity, Statement, Truncate, Update,
-    UpdateAssignment,
+    MergeAction, MergeClause, MergeInsert, MergeMatched, MergeSource, NamespaceKind, NumKind,
+    PartitionSpec, PartitionSpecPart, PartitionWithLocation, PermanentViewColumn, Query, RefDef,
+    RefMode, Refresh, RefreshKind, Relation, RelationExt, Repair, RepairAction, ResourceType,
+    SchemaBinding, SchemaBindingClause, SetExprKind, Show, ShowKind, ShowPattern, Span,
+    SqlSecurity, Statement, Truncate, Update, UpdateAssignment,
 };
 use krishiv_common::error::{
     LegacyErrorTemp0035, LegacyErrorTemp0064, MergeInsertValueCountMismatch, MergeWithoutWhen,
@@ -364,6 +364,24 @@ impl<'s> Parser<'s> {
                 span: self.span_from(start),
             });
         }
+        if self.kw_at(0, "CREATE") || self.kw_at(0, "REPLACE") {
+            return self.alter_create_ref(start);
+        }
+        if (self.kw_at(0, "DROP")) && (self.kw_at(1, "BRANCH") || self.kw_at(1, "TAG")) {
+            self.pos += 1;
+            let tag = self.eat_kw("TAG");
+            if !tag {
+                self.expect_kw("BRANCH")?;
+            }
+            let if_exists = self.eat_if_exists();
+            let name = self.ident()?;
+            return Ok(AlterTableAction::DropRef {
+                tag,
+                name,
+                if_exists,
+                span: self.span_from(start),
+            });
+        }
         if self.eat_kw("DROP") {
             // `DROP [COLUMN|COLUMNS] ...` or `DROP [IF EXISTS] PARTITION
             // ..., PARTITION ... [PURGE]`.
@@ -569,6 +587,85 @@ impl<'s> Parser<'s> {
             return Ok(AlterTableAction::RecoverPartitions);
         }
         self.fail()
+    }
+
+    /// `CREATE [OR REPLACE] BRANCH|TAG [IF NOT EXISTS] name ..` and `REPLACE BRANCH|TAG name ..`
+    /// (Iceberg's `IcebergSqlExtensions.g4`, same in 1.10.0 and 1.12.0).
+    fn alter_create_ref(&mut self, start: usize) -> PR<AlterTableAction> {
+        let replace_only = self.kw_at(0, "REPLACE");
+        self.pos += 1;
+        let or_replace = !replace_only && self.kw_at(0, "OR") && self.kw_at(1, "REPLACE");
+        if or_replace {
+            self.pos += 2;
+        }
+        let tag = if self.eat_kw("TAG") {
+            true
+        } else {
+            self.expect_kw("BRANCH")?;
+            false
+        };
+        let if_not_exists = !replace_only && !or_replace && self.eat_if_not_exists();
+        let mode = match (replace_only, or_replace, if_not_exists) {
+            (true, ..) => RefMode::Replace,
+            (_, true, _) => RefMode::CreateOrReplace,
+            (_, _, true) => RefMode::IfNotExists,
+            _ => RefMode::Create,
+        };
+        let name = self.ident()?;
+        let (mut as_of, mut retain_ms, mut min_snapshots, mut max_snapshot_age_ms) =
+            (None, None, None, None);
+        if self.kw_at(0, "AS") && self.kw_at(1, "OF") && self.kw_at(2, "VERSION") {
+            self.pos += 3;
+            let text = self.integer_text()?;
+            as_of = Some(text.parse::<i64>().or_else(|_| self.fail())?);
+        }
+        if self.eat_kw("RETAIN") {
+            retain_ms = Some(self.ref_age()?);
+        }
+        if !tag && self.kw_at(0, "WITH") && self.kw_at(1, "SNAPSHOT") && self.kw_at(2, "RETENTION")
+        {
+            self.pos += 3;
+            // `<n> SNAPSHOTS`, `<n> <unit>`, or both.
+            let mut any = false;
+            while self.kind(0) == Some(TokenKind::Number(NumKind::Int)) {
+                if self.kw_at(1, "SNAPSHOTS") {
+                    let n = self.integer_text()?;
+                    self.pos += 1;
+                    min_snapshots = Some(n.parse::<i32>().or_else(|_| self.fail())?);
+                } else {
+                    max_snapshot_age_ms = Some(self.ref_age()?);
+                }
+                any = true;
+            }
+            if !any {
+                return self.fail();
+            }
+        }
+        Ok(AlterTableAction::CreateRef(RefDef {
+            tag,
+            mode,
+            name,
+            as_of,
+            retain_ms,
+            min_snapshots,
+            max_snapshot_age_ms,
+            span: self.span_from(start),
+        }))
+    }
+
+    /// `<n> DAYS|HOURS|MINUTES`, in milliseconds.
+    fn ref_age(&mut self) -> PR<i64> {
+        let n: i64 = self.integer_text()?.parse().or_else(|_| self.fail())?;
+        let unit: i64 = if self.eat_kw("DAYS") {
+            86_400_000
+        } else if self.eat_kw("HOURS") {
+            3_600_000
+        } else if self.eat_kw("MINUTES") {
+            60_000
+        } else {
+            return self.fail();
+        };
+        n.checked_mul(unit).map_or_else(|| self.fail(), Ok)
     }
 
     /// `ADD [COLUMN|COLUMNS]` columns: a parenthesized list, or the columns separated by commas

@@ -720,7 +720,9 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
                 | AlterTableAction::SetPartitionSerdeProperties { .. }
                 | AlterTableAction::DropPartition { .. }
                 | AlterTableAction::RenamePartition { .. }
-                | AlterTableAction::RecoverPartitions => {}
+                | AlterTableAction::RecoverPartitions
+                | AlterTableAction::CreateRef(_)
+                | AlterTableAction::DropRef { .. } => {}
             }
             out
         }
