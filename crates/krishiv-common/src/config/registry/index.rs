@@ -158,6 +158,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &MEMORY_SPILL_WAIT_TIMEOUT,
     ),
     ("krishiv.sql.legacy.javaCharsets", &LEGACY_JAVA_CHARSETS),
+    (
+        "krishiv.stream.maxEpochInterval",
+        &STREAM_MAX_EPOCH_INTERVAL,
+    ),
     ("krishiv.system.queries.capacity", &SYSTEM_QUERIES_CAPACITY),
     ("spark.connect.grpc.binding.port", &CONNECT_PORT),
     ("spark.sql.files.maxPartitionNum", &FILES_MAX_PARTITION_NUM),
@@ -665,6 +669,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.connect.pythonFunctions.catalog",
         &CONNECT_PYTHON_FUNCTIONS_CATALOG,
+    ),
+    (
+        "krishiv.experimental.stream.adaptEpochs",
+        &EXPERIMENTAL_STREAM_ADAPT_EPOCHS,
     ),
     (
         "krishiv.flightSql.maxCommandResultBytes",

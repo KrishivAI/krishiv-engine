@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The streaming runtime's credit and frame entries (S0 §1.3, S3).
+//! The streaming runtime's credit, frame and adaptive epoch entries (S0 §1.3, S3).
 
 use super::*;
 
@@ -27,6 +27,36 @@ fn stream_credit_entries_parse_and_default() {
     ] {
         assert!(c.set(key, "lots").is_err(), "{key}");
         assert!(c.set(key, "-1m").is_err(), "{key}");
+        assert!(lookup(key).is_some(), "{key}");
+    }
+}
+
+#[test]
+fn adaptive_epoch_entries_parse_and_default() {
+    use std::time::Duration;
+    let mut c = Config::new();
+    let ceiling = |c: &Config| match c.get(&STREAM_MAX_EPOCH_INTERVAL) {
+        Some(ConfigValue::Duration(d)) => Some(*d),
+        _ => None,
+    };
+    assert_eq!(ceiling(&c), Some(Duration::from_secs(10)));
+    c.set("krishiv.stream.maxEpochInterval", "2500ms").unwrap();
+    assert_eq!(ceiling(&c), Some(Duration::from_millis(2500)));
+    assert!(c.set("krishiv.stream.maxEpochInterval", "soon").is_err());
+    assert_eq!(
+        c.get(&EXPERIMENTAL_STREAM_ADAPT_EPOCHS),
+        Some(&ConfigValue::Bool(false))
+    );
+    c.set("krishiv.experimental.stream.adaptEpochs", "true")
+        .unwrap();
+    assert_eq!(
+        c.get(&EXPERIMENTAL_STREAM_ADAPT_EPOCHS),
+        Some(&ConfigValue::Bool(true))
+    );
+    for key in [
+        "krishiv.stream.maxEpochInterval",
+        "krishiv.experimental.stream.adaptEpochs",
+    ] {
         assert!(lookup(key).is_some(), "{key}");
     }
 }

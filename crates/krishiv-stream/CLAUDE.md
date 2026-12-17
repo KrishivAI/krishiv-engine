@@ -27,6 +27,11 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   `PassThrough` until S2's barrier step), `source.rs` `SourceInput` (a source task's input: the `SplitReader`
   raced against a control input for barriers, `Idle` backs off on the clock, `position()` is the barrier's cut), `config.rs` `channel_config` (the channel budget from
   the run's confs, `krishiv.stream.*`), `tests.rs`.
+- `coordinator/` (S2, S3-B): `adapt.rs` the adaptive epoch policy, pure (`EpochSizer`: doubles while the bottleneck's
+  per-epoch work is over half the interval and a task is backpressured, halves back after 3 calm epochs under a tenth;
+  integer shares so replays agree), `CheckpointTimer` (a checkpoint barrier once `krishiv.checkpointInterval` has
+  passed, S0 §2.4 as amended), `epoch_ceiling` (`krishiv.stream.maxEpochInterval`, at most the checkpoint interval),
+  `epoch_batched_adapts` (`krishiv.experimental.stream.adaptEpochs`).
 - `checkpoint_file.rs`: the file form of every checkpoint file (header line: kind, format version, length, CRC32C).
 - `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2); its JSON form lives only in the private `wire` module.
 

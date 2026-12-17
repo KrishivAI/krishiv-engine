@@ -12,6 +12,7 @@
 pub mod ack;
 pub mod checkpoint_file;
 pub mod context;
+pub mod coordinator;
 pub mod manifest;
 pub mod operator;
 pub mod sink;
