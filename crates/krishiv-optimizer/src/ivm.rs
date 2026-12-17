@@ -7,6 +7,6 @@ mod classify;
 mod keys;
 mod rewrite;
 
-pub use classify::{AnnotatedNode, Classification, classify};
+pub use classify::{AnnotatedNode, Classification, classify, refresh_reasons};
 pub use keys::{output_key, unique_keys};
 pub use rewrite::{IncrementalPlan, IvmOptions, Rewrite, incrementalize};
