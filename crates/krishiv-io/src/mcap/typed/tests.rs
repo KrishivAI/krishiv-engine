@@ -68,11 +68,9 @@ fn json_schemas_map_to_spark_types() {
     for _ in 0..100 {
         deep = serde_json::json!({"type": "array", "items": deep});
     }
-    let deep = json_schema_type(&deep, 0).sql();
-    assert!(
-        deep.contains("ARRAY<STRING>") && !deep.contains("BIGINT"),
-        "{deep}"
-    );
+    // An array at each depth up to MAX_DEPTH (32), then STRING.
+    let want = format!("{}STRING{}", "ARRAY<".repeat(33), ">".repeat(33));
+    assert_eq!(json_schema_type(&deep, 0).sql(), want);
 }
 
 #[test]

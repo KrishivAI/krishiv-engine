@@ -1258,6 +1258,9 @@ fn a_channel_or_schema_defined_twice_must_be_defined_alike() {
             .column_by_name("payload")
             .unwrap()
             .as_binary::<i32>();
+        let nulls =
+            arrow_array::Array::null_count(sequence) + arrow_array::Array::null_count(payload);
+        assert_eq!(nulls, 0, "{k}");
         let got: Vec<(i64, Vec<u8>)> = (0..messages.num_rows())
             .map(|i| (sequence.value(i), payload.value(i).to_vec()))
             .collect();

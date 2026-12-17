@@ -837,8 +837,9 @@ fn the_memory_bound_counts_each_enum_name_a_packed_list_makes() {
     let out = d.decode(&[Some(&payload)]).unwrap();
     let list = out.as_struct().column(0).as_list::<i32>().value(0);
     let names = list.as_string_view();
+    let want = format!("V1_{}", "X".repeat(197));
     assert_eq!(names.len(), n);
-    assert_eq!(names.value(0).len(), 200);
+    assert!(names.iter().all(|v| v == Some(want.as_str())));
 }
 
 #[test]
@@ -857,7 +858,12 @@ fn the_memory_bound_counts_each_piece_of_a_singular_message() {
         "{} for {n} pieces of {raw} bytes",
         d.decode_bytes(&payload)
     );
-    assert_eq!(d.decode(&[Some(&payload)]).unwrap().len(), 1);
+    let out = d.decode(&[Some(&payload)]).unwrap();
+    let root = out.as_struct();
+    assert_eq!((root.len(), root.null_count()), (1, 0));
+    let i = root.column(0).as_struct();
+    assert!(i.is_valid(0));
+    assert!(i.column(0).is_null(0));
 }
 
 #[test]

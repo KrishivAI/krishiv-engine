@@ -1471,6 +1471,15 @@ impl McapDecoder {
                                             "a record cut off by the end of the file",
                                         ));
                                     }
+                                    // Refused, as the reader's buffer for it
+                                    // would be, before it is fetched.
+                                    let limit = self.meta.opts.max_chunk;
+                                    if usize::try_from(len).map_or(true, |n| n > limit) {
+                                        return Err(FormatError::ChunkTooLarge {
+                                            codec: "MCAP".to_owned(),
+                                            limit,
+                                        });
+                                    }
                                     let range = at..end;
                                     let Some(bytes) = self.take(&range) else {
                                         return Ok(Step::NeedData(vec![range]));

@@ -140,14 +140,24 @@ fn a_json_object_of_many_keys_is_reserved_before_it_is_read() {
         assert!(out_of_memory(&e), "{layout:?}: {e}");
         let batches = scan(&env, &file, &kv, LARGE).unwrap();
         assert_eq!(rows(&batches), 2, "{layout:?}");
-        let a = batches[0].column_by_name("message").unwrap().as_struct();
-        assert_eq!(
-            a.column(0)
-                .as_primitive::<arrow_array::types::Int64Type>()
-                .value(0),
-            1
-        );
+        assert_eq!(field_values(&batches, "a"), [Some(1); 2], "{layout:?}");
     }
+}
+
+/// The values of the field `name` of the valid `message` column, as
+/// 64-bit integers, from every batch.
+fn field_values(batches: &[RecordBatch], name: &str) -> Vec<Option<i64>> {
+    batches
+        .iter()
+        .flat_map(|b| {
+            let m = b.column_by_name("message").unwrap().as_struct();
+            assert_eq!(m.null_count(), 0);
+            let f = m.column_by_name(name).unwrap();
+            f.as_primitive::<arrow_array::types::Int64Type>()
+                .iter()
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 #[test]
@@ -319,14 +329,24 @@ fn a_schema_is_reserved_before_it_is_parsed() {
     let doc: &'static [u8] = Box::leak(doc.into_bytes().into_boxed_slice());
     let kv = [("decode", "typed")];
     for layout in layouts() {
-        for (name, schema, encoding, channel, payload) in [
-            ("json", doc, "jsonschema", "json", &br#"{"a":0}"#[..]),
+        for (name, schema, encoding, channel, payload, field, value) in [
+            (
+                "json",
+                doc,
+                "jsonschema",
+                "json",
+                &br#"{"a":0}"#[..],
+                "a",
+                0,
+            ),
             (
                 "pb",
                 padded_descriptor(100_000),
                 "protobuf",
                 "protobuf",
                 &[0x08, 0x07][..],
+                "f0",
+                7,
             ),
         ] {
             let full = if name == "pb" { "t.Outer" } else { "A" };
@@ -353,9 +373,10 @@ fn a_schema_is_reserved_before_it_is_parsed() {
             assert!(meta(&kv, LARGE).is_ok(), "{name} {layout:?}");
             // Read as envelopes, the schema is not parsed.
             assert!(meta(&[], SMALL).is_ok(), "{name} {layout:?}");
+            let batches = scan(&env, &file, &kv, LARGE).unwrap();
             assert_eq!(
-                rows(&scan(&env, &file, &kv, LARGE).unwrap()),
-                3,
+                field_values(&batches, field),
+                [Some(value); 3],
                 "{name} {layout:?}"
             );
         }
@@ -426,6 +447,75 @@ fn a_metadata_records_map_is_reserved_before_it_is_parsed() {
             assert!(got == want, "{name} {layout:?}: the entries differ");
         }
     }
+}
+
+#[test]
+fn a_long_metadata_record_is_refused_before_it_is_fetched() {
+    use crate::format::{FileFormat, Step};
+    let env = Env::new();
+    // A 6 MB Metadata record with no summary, under a 1 MiB limit: refused
+    // from its header, with no fetch longer than the linear window (4 MiB).
+    let value: &'static str = Box::leak("v".repeat(2 << 20).into_boxed_str());
+    let kv: &[(&str, &str)] = &[("a", value), ("b", value), ("c", value)];
+    let w = build::write_side(
+        Layout::bare("zstd", 10),
+        build::ROBOT_SCHEMAS,
+        build::ROBOT_CHANNELS,
+        &build::robot_messages(),
+        |out| build::metadata_record(out, "calibration", kv),
+        (0, 1),
+        |_| {},
+    );
+    let file = env.put("long-metadata.mcap", w.bytes.clone());
+    let o = env.options(&[
+        ("table", "metadata"),
+        ("krishiv.mcap.maxChunkBytes", "1048576"),
+    ]);
+    let req = ScanRequest::all(env.try_schema_of(std::slice::from_ref(&file), &o).unwrap());
+    let (longest, e) = env.rt.block_on(async {
+        let m = env
+            .io
+            .read_metadata(
+                &crate::McapFormat,
+                &file,
+                crate::MetadataNeeds::default(),
+                &o,
+            )
+            .await
+            .unwrap();
+        let units = crate::McapFormat
+            .plan_units(m.as_ref(), &ByteRange::whole(file.size), &req)
+            .unwrap();
+        let mut d = crate::McapFormat
+            .open(&env.io, m, units, &req, &o)
+            .await
+            .unwrap();
+        let mut longest = 0;
+        loop {
+            match d.step() {
+                Ok(Step::NeedData(ranges)) => {
+                    let data = ranges
+                        .into_iter()
+                        .map(|r| {
+                            longest = longest.max(r.end - r.start);
+                            let at = |o: u64| usize::try_from(o).unwrap();
+                            let b = bytes::Bytes::copy_from_slice(&w.bytes[at(r.start)..at(r.end)]);
+                            (r, b)
+                        })
+                        .collect();
+                    d.push(data).unwrap();
+                }
+                Ok(_) => panic!("the record was read"),
+                Err(e) => return (longest, e.into_error("long-metadata.mcap")),
+            }
+        }
+    });
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCompressedChunkTooLarge,
+        "{e}"
+    );
+    assert!(longest <= 4 << 20, "{longest}");
 }
 
 /// The metadata of `file`, read in a memory pool of `limit` bytes.
