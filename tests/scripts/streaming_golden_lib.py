@@ -101,7 +101,8 @@ class Env:
         return out
 
 
-def main(topic: str, cases: dict) -> None:
+def main(topic: str, cases: dict, conf=None, master: str = "local[2]") -> None:
+    """Runs `cases` and writes the topic's file. `conf` maps the Spark version to extra session settings."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", required=True)
     args = ap.parse_args()
@@ -110,9 +111,11 @@ def main(topic: str, cases: dict) -> None:
 
     from pyspark.sql import SparkSession
 
+    builder = SparkSession.builder.master(master)
+    for key, value in (conf(args.version) if conf else {}).items():
+        builder = builder.config(key, value)
     spark = (
-        SparkSession.builder.master("local[2]")
-        .appName(f"krishiv-goldens-streaming-{topic}")
+        builder.appName(f"krishiv-goldens-streaming-{topic}")
         .config("spark.sql.catalogImplementation", "in-memory")
         .config("spark.sql.session.timeZone", "UTC")
         .config("spark.sql.shuffle.partitions", "2")
@@ -148,7 +151,7 @@ def main(topic: str, cases: dict) -> None:
         "spark_version": args.version,
         "status": "oracle",
         "generator": f"tests/scripts/gen_streaming_{topic.replace('-', '_')}_goldens.py",
-        "mode": "local[2], in-memory catalog, session time zone UTC, shuffle partitions 2",
+        "mode": f"{master}, in-memory catalog, session time zone UTC, shuffle partitions 2",
         "cases": out_cases,
     }
     path = out_dir / f"spark-{args.version}.json"

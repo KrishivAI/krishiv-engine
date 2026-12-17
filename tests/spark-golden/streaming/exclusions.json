@@ -182,6 +182,81 @@
    "owner_step": "S1"
   },
   {
+   "case": "rtm/aggregation",
+   "reason": "no continuous runtime on main; Krishiv has no real-time trigger path yet",
+   "owner_step": "S3"
+  },
+  {
+   "case": "rtm/drop-duplicates",
+   "reason": "no continuous runtime on main; Krishiv has no real-time trigger path yet",
+   "owner_step": "S3"
+  },
+  {
+   "case": "rtm/filter-project",
+   "reason": "no continuous runtime on main; Krishiv has no real-time trigger path yet",
+   "owner_step": "S3"
+  },
+  {
+   "case": "rtm/output-append",
+   "reason": "no continuous runtime on main; Krishiv has no real-time trigger path yet",
+   "owner_step": "S3"
+  },
+  {
+   "case": "rtm/output-complete",
+   "reason": "no continuous runtime on main; Krishiv has no real-time trigger path yet",
+   "owner_step": "S3"
+  },
+  {
+   "case": "rtm/select",
+   "reason": "no continuous runtime on main; Krishiv has no real-time trigger path yet",
+   "owner_step": "S3"
+  },
+  {
+   "case": "rtm/session-window",
+   "reason": "no continuous runtime on main; Krishiv has no real-time trigger path yet",
+   "owner_step": "S3"
+  },
+  {
+   "case": "rtm/sink-foreach-batch",
+   "reason": "no continuous runtime on main; Krishiv has no real-time trigger path yet",
+   "owner_step": "S3"
+  },
+  {
+   "case": "rtm/sink-memory",
+   "reason": "no continuous runtime on main; Krishiv has no real-time trigger path yet",
+   "owner_step": "S3"
+  },
+  {
+   "case": "rtm/source-file",
+   "reason": "no continuous runtime on main; Krishiv has no real-time trigger path yet",
+   "owner_step": "S3"
+  },
+  {
+   "case": "rtm/source-rate",
+   "reason": "no continuous runtime on main; Krishiv has no real-time trigger path yet",
+   "owner_step": "S3"
+  },
+  {
+   "case": "rtm/stream-static-join",
+   "reason": "no continuous runtime on main; Krishiv has no real-time trigger path yet",
+   "owner_step": "S3"
+  },
+  {
+   "case": "rtm/stream-stream-join",
+   "reason": "no continuous runtime on main; Krishiv has no real-time trigger path yet",
+   "owner_step": "S3"
+  },
+  {
+   "case": "rtm/union",
+   "reason": "no continuous runtime on main; Krishiv has no real-time trigger path yet",
+   "owner_step": "S3"
+  },
+  {
+   "case": "rtm/window-aggregation",
+   "reason": "no continuous runtime on main; Krishiv has no real-time trigger path yet",
+   "owner_step": "S3"
+  },
+  {
    "case": "triggers/available-now-latest-first",
    "reason": "no streaming runtime on main; Krishiv cannot start this query",
    "owner_step": "S1"
