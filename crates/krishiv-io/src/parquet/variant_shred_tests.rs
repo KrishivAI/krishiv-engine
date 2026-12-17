@@ -5,12 +5,18 @@
 
 use std::fs::File;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use arrow_array::cast::AsArray as _;
-use arrow_array::{Array, ArrayRef, BooleanArray};
-use arrow_schema::DataType;
-use krishiv_kernels::variant::{Inference, Rules, ShreddedType, VariantColumn, shred};
+use arrow_array::{Array, ArrayRef, BooleanArray, RecordBatch};
+use arrow_schema::{DataType, Field, Schema};
+use krishiv_kernels::variant::{
+    Inference, Rules, ShreddedType, VariantColumn, VariantColumnBuilder, shred,
+};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+
+use super::ParquetFormat;
+use crate::FileFormat as _;
 
 /// Spark samples a file's first rows.
 const SAMPLE_ROWS: usize = 4096;
@@ -151,4 +157,60 @@ fn infers_as_spark_4_2() {
 #[test]
 fn infers_as_spark_4_3() {
     check("4.3.0", Rules::Tree);
+}
+
+/// `case`'s rows written by Krishiv's Parquet encoder, with the golden
+/// line's `confs`.
+fn written(case: &str, confs: &str) -> Vec<u8> {
+    let input = VariantColumn::new(&stored(&format!("inputs/{case}.parquet"))).unwrap();
+    let mut column = VariantColumnBuilder::with_capacity(input.len());
+    for i in 0..input.len() {
+        match input.raw(i) {
+            Some((metadata, value)) => column.append(metadata, value),
+            None => column.append_null(),
+        }
+    }
+    let column = column.finish().unwrap();
+    let schema = Arc::new(Schema::new(vec![Field::new(
+        "v",
+        column.data_type().clone(),
+        true,
+    )]));
+    let user = confs
+        .split(',')
+        .filter_map(|kv| kv.split_once('='))
+        .map(|(k, v)| {
+            let key = format!("spark.sql.variant.shredding.{k}");
+            let value = krishiv_common::secret::OptionValue::from_user(&key, v.to_owned());
+            (key, value)
+        })
+        .collect();
+    let options = ParquetFormat
+        .options()
+        .parse(&user, &krishiv_common::config::Config::new())
+        .unwrap()
+        .0;
+    let mut encoder = ParquetFormat::encoder_with(&schema, &options, |p| p).unwrap();
+    encoder
+        .write(&RecordBatch::try_new(schema, vec![column]).unwrap())
+        .unwrap();
+    let mut file = Vec::new();
+    while let Some(bytes) = encoder.take_bytes() {
+        file.extend_from_slice(&bytes);
+    }
+    file.extend_from_slice(&encoder.finish().unwrap().tail);
+    file
+}
+
+/// The files `tests/scripts/variant_shredding_readback.scala` has Spark read.
+#[test]
+#[ignore = "writes files for a Spark run into $KRISHIV_SHREDDED_OUT"]
+fn write_shredded_files_for_spark() {
+    let out = PathBuf::from(std::env::var("KRISHIV_SHREDDED_OUT").unwrap());
+    let expected = std::fs::read_to_string(fixtures().join("expected-4.2.0.txt")).unwrap();
+    for line in expected.lines() {
+        let mut fields = line.split('\t');
+        let (case, confs) = (fields.next().unwrap(), fields.next().unwrap());
+        std::fs::write(out.join(format!("{case}.parquet")), written(case, confs)).unwrap();
+    }
 }
