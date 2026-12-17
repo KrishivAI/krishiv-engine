@@ -640,6 +640,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &BUCKETING_MAX_BUCKETS,
     ),
     (
+        "spark.sql.variant.inferShreddingSchema",
+        &IO_PARQUET_VARIANT_INFER,
+    ),
+    (
         "krishiv.connect.artifacts.maxTotalBytes",
         &CONNECT_ARTIFACTS_MAX_TOTAL_BYTES,
     ),
@@ -772,6 +776,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &PARTITION_OVERWRITE_MODE,
     ),
     (
+        "spark.sql.variant.writeShredding.enabled",
+        &IO_PARQUET_VARIANT_SHRED,
+    ),
+    (
         "krishiv.experimental.unalignedCheckpoints",
         &EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
     ),
@@ -830,6 +838,14 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "spark.sql.execution.arrow.useLargeVarTypes",
         &ARROW_USE_LARGE_VAR_TYPES,
+    ),
+    (
+        "spark.sql.variant.shredding.maxSchemaDepth",
+        &IO_PARQUET_VARIANT_MAX_DEPTH,
+    ),
+    (
+        "spark.sql.variant.shredding.maxSchemaWidth",
+        &IO_PARQUET_VARIANT_MAX_WIDTH,
     ),
     (
         "krishiv.connect.execute.abandonedTombstones",
@@ -940,6 +956,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &CONNECT_EXECUTE_SENDER_MAX_STREAM_DURATION,
     ),
     (
+        "krishiv.io.parquet.variant.inferShreddingSchema",
+        &IO_PARQUET_VARIANT_INFER,
+    ),
+    (
         "krishiv.sql.execution.pandas.structHandlingMode",
         &PANDAS_STRUCT_HANDLING_MODE,
     ),
@@ -968,6 +988,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &CATALOG_DELEGATION_MAX_EXCHANGES_PER_MINUTE,
     ),
     (
+        "krishiv.io.parquet.variant.writeShredding.enabled",
+        &IO_PARQUET_VARIANT_SHRED,
+    ),
+    (
         "krishiv.sql.execution.pandas.inferPandasDictAsMap",
         &PANDAS_INFER_DICT_AS_MAP,
     ),
@@ -988,12 +1012,24 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &PYSPARK_INFER_NESTED_DICT_AS_STRUCT,
     ),
     (
+        "krishiv.io.parquet.variant.shredding.maxSchemaDepth",
+        &IO_PARQUET_VARIANT_MAX_DEPTH,
+    ),
+    (
+        "krishiv.io.parquet.variant.shredding.maxSchemaWidth",
+        &IO_PARQUET_VARIANT_MAX_WIDTH,
+    ),
+    (
         "krishiv.sql.pyspark.inferNestedDictAsStruct.enabled",
         &PYSPARK_INFER_NESTED_DICT_AS_STRUCT,
     ),
     (
         "spark.sql.legacy.skipTypeValidationOnAlterPartition",
         &LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION,
+    ),
+    (
+        "krishiv.io.parquet.variant.shredding.fieldStatistics",
+        &IO_PARQUET_VARIANT_FIELD_STATISTICS,
     ),
     (
         "spark.sql.execution.pandas.convertToArrowArraySafely",

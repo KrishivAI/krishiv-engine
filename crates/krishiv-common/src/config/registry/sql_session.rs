@@ -176,6 +176,77 @@ pub static IO_PARQUET_VARIANT_ANNOTATE: ConfigEntry = ConfigEntry {
     spark_alias: Some("spark.sql.parquet.variant.annotateLogicalType.enabled"),
 };
 
+/// Whether Parquet writes shred VARIANT columns.
+pub static IO_PARQUET_VARIANT_SHRED: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.variant.writeShredding.enabled",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether a Parquet write stores the frequent fields of VARIANT columns as typed Parquet \
+          columns (Parquet's variant shredding), as Spark does by default from 4.1. The session \
+          sets it from its Spark profile: `false` under profiles before 4.1. Spark's \
+          `spark.sql.variant.writeShredding.enabled`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.variant.writeShredding.enabled"),
+};
+
+/// Whether a shredding Parquet write infers each file's shredding schema.
+pub static IO_PARQUET_VARIANT_INFER: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.variant.inferShreddingSchema",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether a Parquet write that shreds VARIANT columns infers the shredding schema of \
+          each file from its first 4,096 rows. Off, VARIANT columns are written unshredded. \
+          Spark's `spark.sql.variant.inferShreddingSchema`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.variant.inferShreddingSchema"),
+};
+
+/// The most columns the shredded VARIANT columns of one Parquet file use.
+pub static IO_PARQUET_VARIANT_MAX_WIDTH: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.variant.shredding.maxSchemaWidth",
+    value_type: ValueType::Int32 { min: i32::MIN },
+    default: Some(ConfigValue::Int(300)),
+    doc: "The most `value` and `typed_value` columns that shredding adds to one Parquet file, \
+          over all its VARIANT columns together. Spark's \
+          `spark.sql.variant.shredding.maxSchemaWidth`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.variant.shredding.maxSchemaWidth"),
+};
+
+/// How deep into a VARIANT value Parquet writes shred.
+pub static IO_PARQUET_VARIANT_MAX_DEPTH: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.variant.shredding.maxSchemaDepth",
+    value_type: ValueType::Int32 { min: i32::MIN },
+    default: Some(ConfigValue::Int(50)),
+    doc: "How many levels of objects and arrays of a VARIANT value a Parquet write shreds; what \
+          is nested deeper stays in `value`. Spark's `spark.sql.variant.shredding.maxSchemaDepth`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.variant.shredding.maxSchemaDepth"),
+};
+
+/// Whether shredding schemas are inferred with Spark 4.3's algorithm.
+pub static IO_PARQUET_VARIANT_FIELD_STATISTICS: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.variant.shredding.fieldStatistics",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether a Parquet write infers VARIANT shredding schemas as Spark 4.3 does (from \
+          per-field statistics: an object keeps its most frequent fields, a rare array gets no \
+          typed elements) or as Spark 4.1 and 4.2 do. The session sets it from its Spark \
+          profile: `true` from 4.3.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// Whether Parquet reads treat a `VARIANT`-annotated group as its plain struct.
 pub static IO_PARQUET_IGNORE_VARIANT_ANNOTATION: ConfigEntry = ConfigEntry {
     key: "krishiv.io.parquet.ignoreVariantAnnotation",

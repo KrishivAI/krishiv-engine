@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Shredded `VARIANT` columns in a written file, as Spark 4.1 and later
+//! write them (`ParquetOutputWriterWithVariantShredding`).
+//!
+//! A file's first rows are held back until there are 4,096 of them or they
+//! hold 64 MiB, the file closes, or memory pressure flushes the encoder. The
+//! shredding schema of every variant column is inferred from them, and the
+//! whole file is written with it. Only variants at the top level or inside
+//! structs are shredded, as in Spark. A flush before the sample is full
+//! infers from the rows held: the file's layout can then differ from
+//! Spark's, its values cannot.
+
+use std::sync::Arc;
+
+use arrow_array::cast::AsArray as _;
+use arrow_array::{Array, ArrayRef, RecordBatch, StructArray};
+use arrow_buffer::NullBuffer;
+use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef};
+use krishiv_kernels::variant::{Inference, Rules, ShreddedType, VariantColumn, shred};
+use krishiv_types::arrow::is_variant_struct;
+
+use crate::error::{FormatError, FormatResult};
+use crate::options::FormatOptions;
+
+/// Spark's `spark.sql.variant.writeShredding.enabled`.
+pub(crate) const ENABLED: &str = "spark.sql.variant.writeShredding.enabled";
+/// Spark's `spark.sql.variant.inferShreddingSchema`.
+pub(crate) const INFER: &str = "spark.sql.variant.inferShreddingSchema";
+/// Spark's `spark.sql.variant.shredding.maxSchemaWidth`.
+pub(crate) const MAX_WIDTH: &str = "spark.sql.variant.shredding.maxSchemaWidth";
+/// Spark's `spark.sql.variant.shredding.maxSchemaDepth`.
+pub(crate) const MAX_DEPTH: &str = "spark.sql.variant.shredding.maxSchemaDepth";
+/// Which of Spark's two inference algorithms runs (on: 4.3's).
+pub(crate) const FIELD_STATISTICS: &str = "krishiv.io.parquet.variant.shredding.fieldStatistics";
+
+/// Spark's `maxBufferRows`.
+const SAMPLE_ROWS: usize = 4096;
+/// Spark's `maxBufferSize`.
+const SAMPLE_BYTES: usize = 64 << 20;
+
+/// Where a variant is: the column, then the field of each struct below it.
+type Path = Vec<usize>;
+
+/// The shredding of one file.
+pub(super) struct Shredding {
+    inference: Inference,
+    paths: Vec<Path>,
+    state: State,
+}
+
+enum State {
+    /// The first rows, held back.
+    Sampling {
+        batches: Vec<RecordBatch>,
+        rows: usize,
+        bytes: usize,
+    },
+    /// The schema of each path, and of the batches as written.
+    Chosen {
+        types: Vec<ShreddedType>,
+        schema: SchemaRef,
+    },
+}
+
+/// What the encoder does with a batch.
+pub(super) enum Step {
+    /// Nothing yet: the batch is part of the sample.
+    Held,
+    /// The sample is complete: start the file with this schema and write
+    /// these batches.
+    Start(SchemaRef, Vec<RecordBatch>),
+    /// Write this batch.
+    Write(RecordBatch),
+}
+
+fn failed(e: impl std::fmt::Display) -> FormatError {
+    FormatError::WriteFailed(e.to_string())
+}
+
+impl Shredding {
+    /// The shredding of a file of `schema` written with `o`; `None` when
+    /// nothing in it is to be shredded.
+    pub(super) fn new(schema: &Schema, o: &FormatOptions) -> Option<Self> {
+        if !o.bool(ENABLED).unwrap_or(true) || !o.bool(INFER).unwrap_or(true) {
+            return None;
+        }
+        let mut paths = Vec::new();
+        find(schema.fields(), &mut Vec::new(), &mut paths);
+        (!paths.is_empty()).then(|| Self {
+            inference: Inference {
+                rules: if o.bool(FIELD_STATISTICS).unwrap_or(false) {
+                    Rules::Tree
+                } else {
+                    Rules::Fold
+                },
+                max_width: o.int(MAX_WIDTH).unwrap_or(300),
+                max_depth: o.int(MAX_DEPTH).unwrap_or(50),
+            },
+            paths,
+            state: State::Sampling {
+                batches: Vec::new(),
+                rows: 0,
+                bytes: 0,
+            },
+        })
+    }
+
+    /// Takes the next batch of the file.
+    pub(super) fn push(&mut self, batch: &RecordBatch) -> FormatResult<Step> {
+        match &mut self.state {
+            State::Chosen { types, schema } => {
+                Ok(Step::Write(apply(batch, &self.paths, types, schema)?))
+            }
+            State::Sampling {
+                batches,
+                rows,
+                bytes,
+            } => {
+                batches.push(batch.clone());
+                *rows += batch.num_rows();
+                *bytes = bytes.saturating_add(batch.get_array_memory_size());
+                if *rows >= SAMPLE_ROWS || *bytes > SAMPLE_BYTES {
+                    let schema = batch.schema();
+                    self.choose(&schema)
+                } else {
+                    Ok(Step::Held)
+                }
+            }
+        }
+    }
+
+    /// Ends the sample, if it is still open: the schema and the held rows as
+    /// they are written. `schema` is the unshredded schema of the file.
+    pub(super) fn start(&mut self, schema: &SchemaRef) -> FormatResult<Option<Step>> {
+        match self.state {
+            State::Sampling { .. } => self.choose(schema).map(Some),
+            State::Chosen { .. } => Ok(None),
+        }
+    }
+
+    /// The bytes of the rows held back.
+    pub(super) fn held_bytes(&self) -> usize {
+        match &self.state {
+            State::Sampling { bytes, .. } => *bytes,
+            State::Chosen { .. } => 0,
+        }
+    }
+
+    fn choose(&mut self, schema: &SchemaRef) -> FormatResult<Step> {
+        let State::Sampling { batches, .. } = &mut self.state else {
+            return Ok(Step::Held);
+        };
+        let batches = std::mem::take(batches);
+        let mut columns = Vec::with_capacity(self.paths.len());
+        for path in &self.paths {
+            let mut sample = Vec::new();
+            let mut left = SAMPLE_ROWS;
+            for batch in &batches {
+                let take = left.min(batch.num_rows());
+                left -= take;
+                let array = at(batch, path)?.slice(0, take);
+                sample.push(VariantColumn::new(array.as_ref()).map_err(FormatError::Other)?);
+            }
+            columns.push(sample);
+        }
+        let mut values = Vec::with_capacity(columns.len());
+        for sample in &columns {
+            let mut rows = Vec::new();
+            for column in sample {
+                for i in 0..column.len() {
+                    rows.extend(column.get(i).map_err(FormatError::Other)?);
+                }
+            }
+            values.push(rows);
+        }
+        let types = self.inference.infer(values).map_err(FormatError::Other)?;
+        let empty = RecordBatch::new_empty(Arc::clone(schema));
+        let columns = replaced(&empty, &self.paths, &types)?;
+        let fields: Vec<Field> = schema
+            .fields()
+            .iter()
+            .zip(&columns)
+            .map(|(f, c)| f.as_ref().clone().with_data_type(c.data_type().clone()))
+            .collect();
+        let shredded = Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()));
+        let written = batches
+            .iter()
+            .map(|b| apply(b, &self.paths, &types, &shredded))
+            .collect::<FormatResult<_>>()?;
+        self.state = State::Chosen {
+            types,
+            schema: Arc::clone(&shredded),
+        };
+        Ok(Step::Start(shredded, written))
+    }
+}
+
+fn find(fields: &Fields, prefix: &mut Path, out: &mut Vec<Path>) {
+    for (i, f) in fields.iter().enumerate() {
+        prefix.push(i);
+        if is_variant_struct(f.data_type()) {
+            out.push(prefix.clone());
+        } else if let DataType::Struct(children) = f.data_type() {
+            find(children, prefix, out);
+        }
+        prefix.pop();
+    }
+}
+
+/// The array at `path`, NULL also where a struct around it is.
+fn at(batch: &RecordBatch, path: &[usize]) -> FormatResult<ArrayRef> {
+    let Some((first, rest)) = path.split_first() else {
+        return Err(failed("an empty variant path"));
+    };
+    let mut array = Arc::clone(batch.column(*first));
+    for i in rest {
+        let parent = array.as_struct();
+        let child = parent.column(*i);
+        array = match child.data_type() {
+            DataType::Struct(fields) => {
+                let s = child.as_struct();
+                let nulls = NullBuffer::union(parent.nulls(), s.nulls());
+                Arc::new(
+                    StructArray::try_new(fields.clone(), s.columns().to_vec(), nulls)
+                        .map_err(failed)?,
+                )
+            }
+            _ => Arc::clone(child),
+        };
+    }
+    Ok(array)
+}
+
+/// `array` with the value at `path` below it replaced by `with`.
+fn put(array: &ArrayRef, path: &[usize], with: ArrayRef) -> FormatResult<ArrayRef> {
+    let Some((first, rest)) = path.split_first() else {
+        return Ok(with);
+    };
+    let s = array.as_struct();
+    let mut columns = s.columns().to_vec();
+    let mut fields: Vec<_> = s.fields().iter().cloned().collect();
+    let (Some(column), Some(field)) = (columns.get_mut(*first), fields.get_mut(*first)) else {
+        return Err(failed("a variant path outside its struct"));
+    };
+    *column = put(column, rest, with)?;
+    *field = Arc::new(
+        field
+            .as_ref()
+            .clone()
+            .with_data_type(column.data_type().clone()),
+    );
+    Ok(Arc::new(
+        StructArray::try_new(Fields::from(fields), columns, s.nulls().cloned()).map_err(failed)?,
+    ))
+}
+
+/// The columns of `batch` with the variant at each path shredded.
+fn replaced(
+    batch: &RecordBatch,
+    paths: &[Path],
+    types: &[ShreddedType],
+) -> FormatResult<Vec<ArrayRef>> {
+    let mut columns = batch.columns().to_vec();
+    for (path, t) in paths.iter().zip(types) {
+        let variant = VariantColumn::new(at(batch, path)?.as_ref()).map_err(FormatError::Other)?;
+        let shredded = shred(&variant, t).map_err(FormatError::Other)?;
+        let Some((first, rest)) = path.split_first() else {
+            continue;
+        };
+        if let Some(column) = columns.get_mut(*first) {
+            *column = put(column, rest, shredded)?;
+        }
+    }
+    Ok(columns)
+}
+
+fn apply(
+    batch: &RecordBatch,
+    paths: &[Path],
+    types: &[ShreddedType],
+    schema: &SchemaRef,
+) -> FormatResult<RecordBatch> {
+    RecordBatch::try_new(Arc::clone(schema), replaced(batch, paths, types)?).map_err(failed)
+}

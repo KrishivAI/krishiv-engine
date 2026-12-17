@@ -845,3 +845,117 @@ fn array_and_map_reads_of_a_variant_group_fail_as_in_spark() {
         }
     }
 }
+
+/// The Parquet schema of the one data file under `dir`, printed.
+fn written_schema(dir: &Path) -> String {
+    let file = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "parquet"))
+        .unwrap();
+    let reader =
+        parquet::file::reader::SerializedFileReader::new(std::fs::File::open(file).unwrap())
+            .unwrap();
+    let mut out = Vec::new();
+    parquet::schema::printer::print_schema(
+        &mut out,
+        parquet::file::reader::FileReader::metadata(&reader)
+            .file_metadata()
+            .schema(),
+    );
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn variants_read_back_the_same_from_a_shredding_write() {
+    let s = session();
+    let dir = tempfile::tempdir().unwrap();
+    for name in FILES {
+        let df = s.read().parquet([fixtures()
+            .join(format!("{name}.parquet"))
+            .to_str()
+            .unwrap()
+            .to_owned()]);
+        let out = dir.path().join(name);
+        block_on(async {
+            df.create_or_replace_temp_view("src").await?;
+            let df = s.sql("SELECT /*+ COALESCE(1) */ * FROM src").await?;
+            df.write()
+                .format("parquet")
+                .save(out.to_str().unwrap())
+                .await
+        })
+        .unwrap();
+        assert_eq!(read(&s, &out), expected(name), "{name}");
+    }
+}
+
+#[test]
+fn a_variant_inside_a_struct_is_shredded_and_one_in_an_array_is_not() {
+    let s = session();
+    let dir = tempfile::tempdir().unwrap();
+    for (name, select, shredded) in [
+        (
+            "struct",
+            "named_struct('v', parse_json('{\"a\": 1}'))",
+            true,
+        ),
+        ("array", "array(parse_json('{\"a\": 1}'))", false),
+    ] {
+        let out = dir.path().join(name);
+        block_on(async {
+            let df = s.sql(&format!("SELECT {select} AS c")).await?;
+            df.write()
+                .format("parquet")
+                .save(out.to_str().unwrap())
+                .await
+        })
+        .unwrap();
+        assert_eq!(
+            written_schema(&out).contains("typed_value"),
+            shredded,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn shredding_follows_its_conf() {
+    let s = session();
+    let dir = tempfile::tempdir().unwrap();
+    for (name, conf, shredded) in [
+        (
+            "on",
+            "spark.sql.variant.writeShredding.enabled = true",
+            true,
+        ),
+        (
+            "off",
+            "spark.sql.variant.writeShredding.enabled = false",
+            false,
+        ),
+        (
+            "no-infer",
+            "spark.sql.variant.inferShreddingSchema = false",
+            false,
+        ),
+    ] {
+        let s2 = session();
+        block_on(s2.sql(&format!("SET {conf}"))).unwrap();
+        let out = dir.path().join(name);
+        block_on(async {
+            let df = s2.sql("SELECT parse_json('{\"a\": 1}') AS v").await?;
+            df.write()
+                .format("parquet")
+                .save(out.to_str().unwrap())
+                .await
+        })
+        .unwrap();
+        assert_eq!(
+            written_schema(&out).contains("typed_value"),
+            shredded,
+            "{name}"
+        );
+    }
+    drop(s);
+}

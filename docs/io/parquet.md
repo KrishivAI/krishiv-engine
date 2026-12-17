@@ -27,6 +27,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `datetimeRebaseModeInWrite` | `EXCEPTION`, `CORRECTED`, `LEGACY` | `CORRECTED` | `spark.sql.parquet.datetimeRebaseModeInWrite` | Write: calendar of DATE and TIMESTAMP values (only CORRECTED writes ancient values). |
 | `dictionaryFilter` | boolean | `true` | `krishiv.io.parquet.dictionaryFilter.enabled` | Read: skip the row groups whose column chunk is all dictionary encoded and whose dictionary holds no literal of a pushed equality or IN. |
 | `int96RebaseMode` | `EXCEPTION`, `CORRECTED`, `LEGACY` | `CORRECTED` | `spark.sql.parquet.int96RebaseModeInRead` | Calendar of INT96 timestamps (only CORRECTED rebases nothing). |
+| `krishiv.io.parquet.variant.shredding.fieldStatistics` | boolean | `false` | `krishiv.io.parquet.variant.shredding.fieldStatistics` | Write: infer VARIANT shredding schemas as Spark 4.3 does (off: as Spark 4.1 and 4.2). The default follows the Spark profile. |
 | `lateMaterialization` | `auto`, `on`, `off` | `auto` | `krishiv.io.lateMaterialization` | Read: evaluate the pushed filter before decoding the other columns (`auto` decides per row group). |
 | `nanosTypesKnown` | boolean | `true` | — | Read: whether the session's Spark release has the nanosecond timestamp types (4.3 on). Off (set by the engine for an earlier profile): the types are never inferred and a footer Spark schema naming one is not used, as that release reads such a file. |
 | `outputTimestampType` | `INT96`, `TIMESTAMP_MICROS`, `TIMESTAMP_MILLIS` | `TIMESTAMP_MICROS` | `spark.sql.parquet.outputTimestampType` | Write: physical type of timestamps (INT96 cannot be written). |
@@ -41,6 +42,10 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `spark.sql.parquet.ignoreVariantAnnotation` | boolean | `false` | `spark.sql.parquet.ignoreVariantAnnotation` | Read (session only): read a group annotated `VARIANT` as the struct the read schema asks for there (off: such a read fails, as in Spark 4.1 and later). |
 | `spark.sql.parquet.int96AsTimestamp` | boolean | `true` | `spark.sql.parquet.int96AsTimestamp` | Read INT96 columns as timestamps. |
 | `spark.sql.parquet.variant.annotateLogicalType.enabled` | boolean | `true` | `krishiv.io.parquet.variant.annotateLogicalType` | Write: annotate VARIANT groups with the Parquet `VARIANT(1)` logical type. The default follows the Spark profile, not the reader: off under the 4.0 profile, on from 4.1. Spark 4.0 fails on an annotated file, so turn it off when a later profile writes for Spark 4.0 readers. |
+| `spark.sql.variant.inferShreddingSchema` | boolean | `true` | `krishiv.io.parquet.variant.inferShreddingSchema` | Write: infer each file's VARIANT shredding schema from its first 4,096 rows. Off: VARIANT columns are written unshredded. |
+| `spark.sql.variant.shredding.maxSchemaDepth` | integer -2147483648 to 2147483647 | `50` | `krishiv.io.parquet.variant.shredding.maxSchemaDepth` | Write: how many levels of a VARIANT value are shredded. |
+| `spark.sql.variant.shredding.maxSchemaWidth` | integer -2147483648 to 2147483647 | `300` | `krishiv.io.parquet.variant.shredding.maxSchemaWidth` | Write: the most columns shredding adds to one file. |
+| `spark.sql.variant.writeShredding.enabled` | boolean | `true` | `krishiv.io.parquet.variant.writeShredding.enabled` | Write: shred VARIANT columns into typed Parquet columns. The default follows the Spark profile: off under the 4.0 profile, on from 4.1. |
 | `timestampNanosTypes` | boolean | `false` | `spark.sql.timestampNanosTypes.enabled` | Read: infer INT64 TIMESTAMP(NANOS) columns as Spark 4.3's nanosecond timestamp types (off: such a file's schema is refused, as Spark refuses it). |
 
 <!-- docs-io:options:end -->
