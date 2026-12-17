@@ -24,8 +24,10 @@
 //!    A pass that freed nothing (a victim was refused its write scratch, or
 //!    ended) moves on to the victims not asked yet. Such passes share one
 //!    `spillWaitTimeout`; once it is over, one more pass asks all the other
-//!    victims left together. Last-resort victims not reached by then are
-//!    asked before anything else.
+//!    victims left together, with a full wait of its own (a victim asked
+//!    late in the shared wait that did not begin is asked again there).
+//!    Last-resort victims not reached by then are asked before anything
+//!    else.
 //! 3. **Abort.** While pending releases cover the shortfall, wait for them
 //!    (no new abort). The same while they and other drivers' unsettled grants
 //!    ([`crate::GrantCredit::unsettled`]: granted for a retry that has not
@@ -624,9 +626,14 @@ impl Round {
         // them before this request does: while spills keep freeing memory,
         // ask again rather than escalate (a bounded number of times).
         let mut productive = 0;
-        // Victims asked since memory was last freed: they freed nothing.
-        // Each pass without progress adds at least one, and all such passes
-        // in a row share `deadline`, so they end.
+        // Victims asked since memory was last freed that freed nothing:
+        // their spill ended empty, or they did not begin within a full
+        // `spillWaitTimeout`. A victim asked late in the shared wait, with
+        // less than that left, that did not begin is left out: its ticket
+        // is dropped only at `deadline`, so the next pass is the last one,
+        // and it asks that victim again with a full wait. Passes without
+        // progress in a row share `deadline`, and the last one breaks, so
+        // they end.
         let mut asked: Vec<ConsumerId> = Vec::new();
         let mut deadline: Option<Instant> = None;
         while productive < MAX_SPILL_PASSES {
@@ -662,7 +669,12 @@ impl Round {
                 deadline = None;
                 continue;
             }
-            asked.extend(pass.iter().map(|(id, _)| *id));
+            let full_wait = until >= now + shared.spill_wait_timeout;
+            asked.extend(
+                pass.iter()
+                    .filter(|(_, t)| full_wait || t.try_get().is_some())
+                    .map(|(id, _)| *id),
+            );
             if last {
                 break;
             }
