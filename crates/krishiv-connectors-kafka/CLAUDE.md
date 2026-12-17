@@ -4,7 +4,8 @@
 **Real code arrives:** P4.
 
 ## Purpose
-Kafka source/sink connector (feature `kafka`, rdkafka).
+Kafka source/sink connector (feature `kafka`): krafka, `=`-pinned, behind Krishiv's own source and sink traits
+(ADR 0016 update 2026-12-17; rdkafka needs OpenSSL for TLS, which is banned).
 
 ## Invariants
 - Behind an additive Cargo feature; exactly-once sinks per ADR 0016.
