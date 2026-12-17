@@ -223,7 +223,18 @@ impl super::SessionCatalog {
             .position
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            (catalog.to_owned(), namespace.to_owned());
+            (catalog.to_owned(), namespace.to_owned(), Vec::new());
+        self.epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    /// `USE catalog.namespace` for the declared catalog `catalog` (canonical name), in one step:
+    /// `namespace` is that catalog's own, any number of parts.
+    pub(crate) fn use_declared_position(&self, catalog: &str, namespace: Vec<String>) {
+        *self
+            .position
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            (catalog.to_owned(), String::new(), namespace);
         self.epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
 }

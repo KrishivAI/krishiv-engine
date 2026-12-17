@@ -90,6 +90,7 @@ pub(super) fn plan_replace(
         e.table_root().clone(),
         snapshot.version(),
         ProtocolSummary::of_snapshot(snapshot),
+        new.description.clone(),
     );
     if landed_at(e, state.version(), write_id, name)? {
         return Ok(Planned::Landed);

@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use crate::store::{CatalogStore, CatalogTable, InMemoryCatalogStore, ViewDef, Warehouse};
 use krishiv_common::config::Config;
 use krishiv_common::error::{
-    InternalError, KrishivError, KrishivReservedTempViewName, KrishivUnsupportedFeature,
-    RecursiveView, TableOrViewNotFound,
+    InternalError, KrishivCatalogFailure, KrishivError, KrishivReservedTempViewName,
+    KrishivUnsupportedFeature, RecursiveView, TableOrViewNotFound,
 };
 use krishiv_exec::files::FileReads;
 use krishiv_exec::physical::{
@@ -57,6 +57,7 @@ mod ndv_sampling;
 mod scans;
 mod script_results;
 mod session_catalog;
+pub(crate) use session_catalog::key_of;
 mod temp_binding;
 pub(crate) use temp_binding::ViewBinding;
 mod temp_reads;
@@ -255,10 +256,11 @@ pub(crate) struct SessionCatalog {
     pub(crate) store: Arc<InMemoryCatalogStore>,
     /// Where managed tables live (the runtime's).
     pub(crate) warehouse: Arc<Warehouse>,
-    /// The current catalog (`USE system`; empty is `spark_catalog`) and the namespace bare
-    /// table names resolve in (`USE`; empty is the default), under one lock so a reader never
-    /// sees half of a `USE`.
-    position: RwLock<(String, String)>,
+    /// The current catalog (`USE system`; empty is `spark_catalog`), the session catalog's
+    /// namespace bare table names resolve in (`USE`; empty is the default) and, when the current
+    /// catalog is a declared one, its namespace as parts (`USE ice.db.inner`; empty is none),
+    /// under one lock so a reader never sees half of a `USE`.
+    position: RwLock<(String, String, Vec<String>)>,
     /// The entries `SET PATH` stored; `None` is the default path.
     path: RwLock<Option<Vec<crate::sql_path::Entry>>>,
     /// Held while a bulk load reads a temporary table and puts it again, so two appends to one
@@ -353,6 +355,9 @@ pub(crate) struct QueryCatalog {
     scans: FileScans,
     /// Entries loaded by this query, by lower-case name.
     loaded: Mutex<HashMap<String, Arc<TempTable>>>,
+    /// With `spark.sql.caseSensitive`, the spelling each temporary view was read under, by
+    /// lower-case name: `loaded` cannot hold two that differ in case.
+    spellings: Mutex<HashMap<String, String>>,
     /// The reads scans that decide once bound to this query's plans (no rows, no reservation).
     bound_scans: Mutex<Vec<Arc<dyn krishiv_exec::BoundScan>>>,
     /// The file tables of the query's scans, opened before planning.
@@ -413,12 +418,7 @@ impl QueryCatalog {
     ) -> Self {
         let epoch = session.epoch();
         // One read of the position, so the snapshot never mixes two `USE`s.
-        let (catalog, current_namespace) = session.position_pair();
-        let namespace = if crate::system::is_system(&catalog) {
-            Vec::new()
-        } else {
-            vec![current_namespace]
-        };
+        let (catalog, namespace) = session.position_parts();
         let path = session.sql_path_in(default_path, &catalog, &namespace);
         Self {
             session,
@@ -428,6 +428,7 @@ impl QueryCatalog {
             delta,
             scans,
             loaded: Mutex::new(HashMap::new()),
+            spellings: Mutex::new(HashMap::new()),
             bound_scans: Mutex::new(Vec::new()),
             opened: Mutex::new(Vec::new()),
             epoch,
@@ -1017,6 +1018,31 @@ fn entry_key(name: &[String]) -> Option<String> {
 }
 
 impl QueryCatalog {
+    /// Refuses a second spelling of a temporary view's name: the query would read one of the
+    /// two views for both.
+    fn one_spelling(&self, name: &str) -> Result<(), KrishivError> {
+        let mut spellings = self
+            .spellings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let first = spellings
+            .entry(name.to_lowercase())
+            .or_insert_with(|| name.to_owned());
+        if first == name {
+            return Ok(());
+        }
+        // This class: the analyzer hides every other class's text behind it.
+        Err(KrishivCatalogFailure {
+            catalog: format!("`{CATALOG}`"),
+            relation_name: format!("`{}`", name.replace('`', "``")),
+            reason: format!(
+                "one query cannot read both temporary views `{first}` and `{name}`, whose names \
+                 differ only in case; read each in its own query"
+            ),
+        }
+        .into())
+    }
+
     /// The permanent table `id` as a read of its files with the columns it
     /// was created with (analysis infers nothing and reads no files), or
     /// `None` when the store has no such table. The table is kept for the
@@ -1180,6 +1206,9 @@ impl Catalog for QueryCatalog {
                 }
                 return Ok(self.load_stored(id, form));
             };
+            if form.case_sensitive {
+                self.one_spelling(&id.name)?;
+            }
             let (columns, kind) = match &*table {
                 TempTable::Memory { columns, .. }
                 | TempTable::Files { columns, .. }

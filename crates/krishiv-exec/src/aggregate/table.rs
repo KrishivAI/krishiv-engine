@@ -102,7 +102,8 @@ impl AggCore {
             let acc = UdfAcc::new(call, self.spec.udafs.as_ref(), self.spec.ansi)?;
             return Accumulator::udf(a, acc);
         }
-        Ok(Accumulator::new(a, self.spec.ansi)?.moment_rules(self.spec.moments))
+        let acc = Accumulator::new(a, self.spec.ansi)?;
+        Ok(acc.moment_rules(self.spec.moments).in_phases())
     }
 
     /// Row indices of a state batch per spill partition at `level` (level 0
@@ -294,7 +295,7 @@ impl AggTable {
                 .iter()
                 .zip(&self.core.ranges)
                 .map(|(a, r)| {
-                    // The value column, then (`max_by`/`min_by`) the key.
+                    // The value column, then the ordering keys.
                     let at = |n: usize| {
                         let i = if p.states {
                             Some(r.start + n)
@@ -303,7 +304,7 @@ impl AggTable {
                         };
                         i.and_then(|i| p.cols.get(i))
                     };
-                    a.projected(new, at(0), at(1), p.states)
+                    a.projected(new, &at, p.states)
                 })
                 .sum::<usize>()
     }

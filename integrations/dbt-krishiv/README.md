@@ -16,7 +16,7 @@ shop:
       port: 15002
       schema: shop
       tls: false
-      token: "{{ env_var('KRISHIV_TOKEN') }}"
+      token: "{{ env_var('KRISHIV_SERVER_TOKEN') }}"
       query_timeout: 600
       threads: 4
 ```
