@@ -400,6 +400,45 @@ fn affected(batches: &[RecordBatch]) -> i64 {
     batches[0].column(0).as_primitive::<Int64Type>().value(0)
 }
 
+/// A session of a runtime whose one resource group caps a read's result at one row.
+fn capped_session() -> Session {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("resource-groups.json");
+    std::fs::write(
+        &path,
+        r#"{"rootGroups": [{"name": "root", "hardConcurrencyLimit": 8, "maxQueued": 8,
+            "perQueryResultRowsLimit": 1}], "defaultGroup": "root"}"#,
+    )
+    .unwrap();
+    let rt = crate::EngineRuntime::builder()
+        .config(
+            "krishiv.workload.resourceGroups.file",
+            path.to_string_lossy().into_owned(),
+        )
+        .build()
+        .unwrap();
+    // The group file is read when the runtime is built.
+    drop(dir);
+    Session::builder().runtime(rt).build().unwrap()
+}
+
+#[test]
+fn a_find_query_touching_more_files_than_the_result_cap_allows_is_not_stopped() {
+    // The find query returns a row per touched file: 3 files under a 1-row cap. It is the
+    // command's own query, whose rows never reach a client.
+    let files = Files::new();
+    let (session, name) = put_table(capped_session(), &files, true, true);
+    let out = run(
+        &session,
+        &name,
+        RowLevelOperation::Delete,
+        Some("t.id IN (1, 4, 7)"),
+        vec![],
+    );
+    assert_eq!(affected(&out), 3);
+    assert_eq!(files.ids(), [2, 3, 5, 6, 8, 9]);
+}
+
 #[test]
 fn row_level_delete_rewrites_only_touched_files() {
     let files = Files::new();
@@ -1171,6 +1210,30 @@ mod merge {
                 "{target} / {q}: {e}"
             );
         }
+    }
+
+    #[test]
+    fn a_merges_find_summary_larger_than_the_result_cap_allows_is_not_stopped() {
+        // The summary has a row per touched file and action (here 3 files), under a 1-row cap.
+        let files = Files::new();
+        let (session, _) = put_table(super::capped_session(), &files, true, true);
+        let out = merge(
+            &session,
+            MergeStatement {
+                on: "t.id = src.id".to_owned(),
+                ..statement(
+                    "SELECT CAST(id AS BIGINT) AS id, s FROM VALUES (1, 'a'), (4, 'b'), (7, 'c') AS v(id, s)",
+                    vec![clause(
+                        ClauseKind::Matched,
+                        None,
+                        ClauseAction::Update(vec![set("s", "src.s")]),
+                    )],
+                )
+            },
+        );
+        assert_eq!(affected(&out), 3);
+        let rows = strings(&files);
+        assert!(rows.contains(&(4, "b".to_owned())), "{rows:?}");
     }
 
     #[test]

@@ -1127,7 +1127,16 @@ fn id_meta(id: &str) -> std::collections::HashMap<String, String> {
 /// # Errors
 /// A panic, an untyped error, or wrong ignore semantics.
 pub fn corrupt_inputs(fx: &dyn FormatFixture) -> SuiteResult {
-    let env = Env::new(None)?;
+    // A footer read smaller than the file, so a scan reads data after the
+    // footer and a change between the two is seen (a Parquet file inside the
+    // footer's tail read is served whole from those bytes, as listed).
+    let env = Env::with_config(
+        None,
+        IoConfig {
+            footer_read_bytes: 1024,
+            ..IoConfig::default()
+        },
+    )?;
     let schema = pruning_schema();
     let input = data::batch_for(fx, &schema, 800, 31)?;
     let file = env.write(

@@ -32,6 +32,15 @@ pub(crate) struct QueryStart {
     bytes_read: u64,
     bytes_written: u64,
     files_written: u64,
+    /// The statement's clock, which keeps how far runs counted its reads.
+    planning: Arc<crate::session::PlanningClock>,
+}
+
+impl Drop for QueryStart {
+    fn drop(&mut self) {
+        self.planning
+            .count_bytes(IoCounters::get(&self.io.counters().bytes_read));
+    }
 }
 
 impl QueryStart {
@@ -40,7 +49,13 @@ impl QueryStart {
         self.started.elapsed()
     }
 
-    pub(crate) fn capture(state: &SessionState, io: &krishiv_io::IoContext) -> Self {
+    /// The counters at a run's start; its `bytes_read` begins where earlier runs of the statement's
+    /// env stopped counting (`planning`), so the analysis' and planning's reads are the run's.
+    pub(crate) fn capture(
+        state: &SessionState,
+        io: &krishiv_io::IoContext,
+        planning: &Arc<crate::session::PlanningClock>,
+    ) -> Self {
         let totals = state.io.totals();
         let own = io.counters();
         Self {
@@ -49,9 +64,12 @@ impl QueryStart {
             arbitration: state.runtime.memory_tree.stats(),
             cache_hits: IoCounters::get(&totals.cache_hits),
             cache_misses: IoCounters::get(&totals.cache_misses),
-            bytes_read: IoCounters::get(&own.bytes_read),
+            bytes_read: planning
+                .bytes_counted()
+                .min(IoCounters::get(&own.bytes_read)),
             bytes_written: IoCounters::get(&own.bytes_written),
             files_written: IoCounters::get(&own.files_written),
+            planning: Arc::clone(planning),
         }
     }
 
