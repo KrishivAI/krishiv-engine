@@ -1165,7 +1165,10 @@ impl Catalog for QueryCatalog {
             }
             // Temporary views resolve for unqualified names only: Spark
             // finds `v` but not `default.v` or `spark_catalog.default.v`.
-            let found = if form.qualified {
+            // A temporary table that shadows a stored one is analyzed under this namespace (below),
+            // so a plan resolved from it names it again here.
+            let marked = id.namespace == [krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE];
+            let found = if form.qualified && !marked {
                 None
             } else {
                 resolve(&self.loaded, &self.session, &id.name, form)
@@ -1189,15 +1192,24 @@ impl Catalog for QueryCatalog {
                 } => file_metadata(format),
                 _ => FileMetadata::None,
             };
+            let name = id.name.to_lowercase();
             self.loaded
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(id.name.to_lowercase(), table);
+                .insert(name.clone(), table);
+            // The name in a plan is what tells two tables apart (for their scans and for the
+            // relation cache), so a temporary table may not share a stored table's.
+            let shadows = self.session.store.table(NAMESPACE, &name).is_some();
+            let namespace = if marked || shadows {
+                krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE
+            } else {
+                NAMESPACE
+            };
             Ok(Some(TableMeta {
                 ident: TableIdent {
                     catalog: CATALOG.to_owned(),
-                    namespace: vec![NAMESPACE.to_owned()],
-                    name: id.name.to_lowercase(),
+                    namespace: vec![namespace.to_owned()],
+                    name,
                 },
                 columns,
                 version: None,

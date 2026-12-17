@@ -1098,6 +1098,17 @@ fn form(parts: &[String], case_sensitive: bool, temporary_only: bool) -> NameFor
     }
 }
 
+/// The name a table is authorized under. A catalog names a temporary table that shadows a stored
+/// one in the [`crate::SHADOWING_TEMPORARY_NAMESPACE`] to tell their scans apart; rules are
+/// written for the name a user knows, in the session catalog's `default` namespace.
+fn securable_ident(ident: &TableIdent) -> TableIdent {
+    let mut ident = ident.clone();
+    if ident.namespace == [crate::SHADOWING_TEMPORARY_NAMESPACE] {
+        ident.namespace = vec!["default".to_owned()];
+    }
+    ident
+}
+
 /// `ident` as a catalog resolving case-insensitively sees it.
 fn fold(ident: &TableIdent, case_sensitive: bool) -> TableIdent {
     if case_sensitive {
@@ -1394,7 +1405,7 @@ async fn load(
             // Asked as written, and folded the way a case-insensitive catalog
             // folds, so no spelling of a name dodges a rule on another (the
             // catalog's own identifier is asked below once the table is loaded).
-            for first in [ident.clone(), fold(&ident, cs)] {
+            for first in [securable_ident(&ident), securable_ident(&fold(&ident, cs))] {
                 authorize(ctx, b, &mut checked, Securable::Table(first), origin).await?;
             }
             let failed = |e: krishiv_common::error::KrishivError| {
@@ -1458,8 +1469,8 @@ async fn load(
             continue;
         };
         let securable = match meta.kind {
-            TableKind::Table => Securable::Table(meta.ident.clone()),
-            TableKind::View => Securable::View(meta.ident.clone()),
+            TableKind::Table => Securable::Table(securable_ident(&meta.ident)),
+            TableKind::View => Securable::View(securable_ident(&meta.ident)),
         };
         let securable = authorize(ctx, b, &mut checked, securable, origin).await?;
         if let Some(v) = meta.version {
