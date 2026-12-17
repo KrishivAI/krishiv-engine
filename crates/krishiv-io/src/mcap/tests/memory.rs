@@ -317,6 +317,40 @@ fn padded_descriptor(n: usize) -> &'static [u8] {
 }
 
 #[test]
+fn a_message_schema_is_reserved_before_it_is_parsed() {
+    let env = Env::new();
+    // A DDL of 120,000 columns (about 1.2 MB) parses to many times its size.
+    let ddl: String = (0..120_000)
+        .map(|i| format!("c{i} INT"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let kv = [("decode", "typed"), ("messageSchema", ddl.as_str())];
+    for layout in layouts() {
+        let schemas: &[build::Sch<'_>] = &[(1, "A", "jsonschema", br#"{"type":"object"}"#)];
+        let channels: &[Chan] = &[(1, 1, "/a", "json", &[])];
+        let w = build::write(layout, schemas, channels, &messages(3, br#"{"c0":1}"#));
+        let file = env.put(&format!("ddl-{}.mcap", layout.summary), w.bytes);
+        let meta = |limit: usize| {
+            use crate::format::FileFormat;
+            use crate::{McapFormat, MetadataNeeds};
+            use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+            let pool = TreePool::new(&MemoryConfig {
+                limit: Some(limit),
+                ..MemoryConfig::default()
+            });
+            let io = env.io.clone().with_memory(pool.child("q", None));
+            let o = env.options(&kv);
+            env.rt
+                .block_on(McapFormat.read_metadata(&io, &file, MetadataNeeds::default(), &o))
+                .map_err(|e| e.into_error("ddl.mcap"))
+        };
+        let e = meta(SMALL).expect_err("the DDL is reserved");
+        assert!(out_of_memory(&e), "{layout:?}: {e}");
+        assert!(meta(LARGE).is_ok(), "{layout:?}");
+    }
+}
+
+#[test]
 fn a_schema_is_reserved_before_it_is_parsed() {
     let env = Env::new();
     // A JSON Schema with an enum of 500,000 values (1 MB), and a descriptor

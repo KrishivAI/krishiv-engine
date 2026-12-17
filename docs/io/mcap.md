@@ -41,7 +41,7 @@ Where the log's times count from the Unix epoch, convert with `timestamp_micros(
 enough. Some producers count from another origin, such as the robot's boot; the reader keeps the number as stored, so
 convert those with the producer's own time reference. MCAP stores times as unsigned 64-bit numbers and `bigint` is
 signed, so a time of 2^63 nanoseconds or more (after 2262-04-11 counted from the epoch) does not fit: a read that
-returns such a message's `log_time` or `publish_time`, or such an attachment's `log_time` or `create_time`, fails with
+selects such a message or attachment fails with
 `KRISHIV_UNSUPPORTED_FEATURE` rather than return a wrong number.
 
 With `table`, a read returns one of the side tables instead. They come from the summary section when it holds what the

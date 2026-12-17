@@ -177,6 +177,11 @@ impl Typed {
     /// ([`PROTOBUF_SCHEMA_BYTES`], [`JSON_SCHEMA_BYTES`]). The caller
     /// reserves it before [`Self::of`].
     pub(crate) fn build_bytes(catalog: &Catalog, opts: &McapOptions) -> usize {
+        // A `messageSchema` is parsed whatever the channels are.
+        let ddl = opts
+            .message_schema
+            .as_ref()
+            .map_or(0, |d| d.len().saturating_mul(DDL_SCHEMA_BYTES));
         catalog
             .channels
             .values()
@@ -191,6 +196,7 @@ impl Typed {
             })
             .max()
             .unwrap_or(0)
+            .max(ddl)
     }
 
     fn json(target: ArrowType, from_channel: bool) -> Self {
@@ -414,6 +420,11 @@ const PROTOBUF_SCHEMA_BYTES: usize = 64;
 /// byte of its text, at most: many short properties or enum values take
 /// about 40 (measured).
 const JSON_SCHEMA_BYTES: usize = 48;
+
+/// Bytes a `messageSchema` DDL takes parsed, with the type built from it,
+/// for each byte of its text, at most: many short columns take about 20
+/// (measured, 1 MiB of nodes from 50 KB).
+const DDL_SCHEMA_BYTES: usize = 48;
 
 /// Bytes of a row of the corrupt-record column the JSON reader builds
 /// ([`Typed::decode`]): a string view and its validity bit, rounded up.
