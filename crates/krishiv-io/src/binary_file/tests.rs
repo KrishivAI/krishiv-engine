@@ -36,18 +36,33 @@ async fn open(
     predicate: Option<PushdownExpr>,
     max_length: Option<&str>,
 ) -> Box<dyn Decoder> {
+    open_with(
+        size,
+        data_schema(),
+        projection,
+        predicate,
+        max_length.map(|v| ("spark.sql.sources.binaryFile.maxLength", v)),
+    )
+    .await
+}
+
+async fn open_with(
+    size: u64,
+    schema: SchemaRef,
+    projection: &[&str],
+    predicate: Option<PushdownExpr>,
+    max_length: Option<(&str, &str)>,
+) -> Box<dyn Decoder> {
     let f = BinaryFileFormat;
     let file = file(size).await;
     let io = IoScheduler::new(IoConfig::default()).context();
     let mut session = Config::new();
-    if let Some(v) = max_length {
-        session
-            .set("spark.sql.sources.binaryFile.maxLength", v)
-            .unwrap();
+    if let Some((key, v)) = max_length {
+        session.set(key, v).unwrap();
     }
     let (o, _) = OPTIONS.parse(&BTreeMap::new(), &session).unwrap();
     let mut req = ScanRequest::new(
-        data_schema(),
+        schema,
         projection.iter().map(|c| ColumnPath::new(*c)).collect(),
     );
     req.predicate = predicate;
@@ -103,6 +118,37 @@ async fn a_file_over_max_length_fails_before_any_read() {
     assert!(matches!(d.step().unwrap(), Step::NeedData(_)));
     let mut d = open(11, &["length"], None, Some("10")).await;
     assert!(matches!(d.step().unwrap(), Step::Batch(_)));
+}
+
+#[tokio::test]
+async fn the_krishiv_key_sets_max_length() {
+    let mut d = open_with(
+        11,
+        data_schema(),
+        &["content"],
+        None,
+        Some(("krishiv.io.binaryFile.maxLength", "10")),
+    )
+    .await;
+    let FormatError::Failed(e) = d.step().unwrap_err() else {
+        panic!("expected a classified read failure")
+    };
+    assert_eq!(e.error_class().name(), "_LEGACY_ERROR_TEMP_2076");
+}
+
+#[tokio::test]
+async fn a_column_the_decoder_does_not_know_is_a_classified_failure() {
+    let mut fields = data_schema().fields().to_vec();
+    fields.push(Arc::new(Field::new(
+        "extra",
+        DataType::Long.to_arrow(),
+        true,
+    )));
+    let mut d = open_with(4, Arc::new(Schema::new(fields)), &["extra"], None, None).await;
+    let FormatError::Failed(e) = d.step().unwrap_err() else {
+        panic!("expected a classified failure")
+    };
+    assert_eq!(e.error_class().name(), "_LEGACY_ERROR_TEMP_2077");
 }
 
 #[tokio::test]
@@ -358,5 +404,57 @@ mod memory {
         assert!(peak.load(Ordering::SeqCst) <= 3 * FILE, "{peak:?}");
         assert_eq!(gate.overcommitted(), 0);
         assert_eq!(pool.reserved(), 0);
+    }
+
+    /// Twelve scans whose consumers keep the first batch until every scan has asked for its
+    /// first (a result channel releasing partitions in order): returns each scan's outcome.
+    async fn all_hold_their_first_batch(limit: usize, budget: usize) -> Vec<bool> {
+        let (io, files) = files(12, FILE).await;
+        let (_root, pool) = query_pool(limit);
+        let gate = Arc::new(ScanGate::new(&pool, budget));
+        let barrier = Arc::new(tokio::sync::Barrier::new(files.len()));
+        let mut tasks = Vec::new();
+        for file in files {
+            let mut s = stream(&io, &file, &pool, Some(&gate)).await;
+            let barrier = Arc::clone(&barrier);
+            tasks.push(tokio::spawn(async move {
+                let got = s.next_batch().await;
+                let ok = got.is_ok();
+                if let Err(e) = &got {
+                    assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory, "{e}");
+                }
+                // The consumer is blocked on the others, holding its batch.
+                barrier.wait().await;
+                drop(got);
+                ok
+            }));
+        }
+        let mut out = Vec::new();
+        for t in tasks {
+            out.push(t.await.unwrap());
+        }
+        out
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn scans_whose_consumers_wait_on_each_other_finish_when_the_pool_has_room() {
+        let ok = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            all_hold_their_first_batch(12 * FILE, 2 * FILE),
+        )
+        .await
+        .expect("the scans must not hang");
+        assert!(ok.iter().all(|ok| *ok), "{ok:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn scans_whose_consumers_wait_on_each_other_fail_instead_of_hanging() {
+        let ok = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            all_hold_their_first_batch(3 * FILE, FILE),
+        )
+        .await
+        .expect("the scans must not hang");
+        assert_eq!(ok.iter().filter(|ok| **ok).count(), 3, "{ok:?}");
     }
 }

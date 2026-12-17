@@ -2,6 +2,9 @@
 //! [`ScanGate`]: the decode working sets of one query's scan streams
 //! (ADR 0007).
 //!
+//! Held shares are released by the consumer's next call: an operator must not keep a scan's batch while it waits on
+//! another scan's first batch.
+//!
 //! A stream's [`Reservation`](krishiv_memory::Reservation) covers its
 //! prefetch. What its decoder holds, the bytes it buffers and the unit it
 //! decodes ([`Decoder::working_bytes`](crate::Decoder::working_bytes): a
@@ -27,7 +30,13 @@
 //!   ([`Decoder::holds_batches`](crate::Decoder::holds_batches): `binaryFile`,
 //!   where one unit is a whole file) asks with `acquire_held`: it waits for
 //!   other streams like any share, but is never over-committed (no room is
-//!   an error, before anything is fetched) and never revoked.
+//!   an error, before anything is fetched) and never revoked. Other held
+//!   shares come back only when their consumers ask for the next batch, and
+//!   a consumer may be blocked on this very stream. So with only held shares
+//!   around, the budget does not apply (the pool alone decides), and a wait
+//!   for them lasts `HELD_WAIT` at most, then the pool is asked and the read
+//!   fails with `UNABLE_TO_ACQUIRE_MEMORY`: the query finishes or fails,
+//!   never hangs.
 //! - **End.** A share is returned at its unit's end, and waiting streams
 //!   are woken.
 //!
@@ -43,6 +52,10 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use krishiv_memory::{ConsumerId, MemoryError, MemoryPool, SpillTicket, Spillable};
+
+/// How long a held share waits for other held shares to come back before it
+/// asks the pool and fails (module docs, held shares).
+const HELD_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// One stream's share: reserved in the pool and over-committed bytes.
 #[derive(Debug, Default, Clone, Copy)]
@@ -97,6 +110,16 @@ impl State {
 
     fn get(&self, id: u64) -> Share {
         self.shares.get(&id).copied().unwrap_or_default()
+    }
+
+    /// Whether every other active share is a held one (or a claim by a held
+    /// stream is the only thing active). Held shares come back only when
+    /// their consumer asks for the next batch, so waiting for them can wait
+    /// on a blocked driver.
+    fn others_all_held(&self, id: u64) -> bool {
+        self.shares
+            .iter()
+            .all(|(k, s)| *k == id || s.held || !s.active())
     }
 }
 
@@ -295,7 +318,10 @@ impl ScanGate {
         let mut share = st.get(id);
         let others = st.active - usize::from(share.active());
         let within = st.bytes.saturating_add(bytes) <= inner.budget;
-        if (within || others == 0) && inner.try_reserve(bytes) {
+        // A held share never waits for held shares (module docs): the pool
+        // alone decides, and no room is an error.
+        let only_held = held && st.others_all_held(id);
+        if (within || others == 0 || only_held) && inner.try_reserve(bytes) {
             share.reserved = share.reserved.saturating_add(bytes);
             share.held |= held;
             inner.set(st, id, share);
@@ -326,7 +352,9 @@ impl ScanGate {
 
     async fn acquire_as(&self, id: u64, bytes: usize, held: bool) -> Result<usize, MemoryError> {
         let inner = &self.inner;
+        let mut expired = false;
         loop {
+            let mut waits_on_held = false;
             // Listen before looking, so a release in between still wakes us.
             let released = inner.released.notified();
             tokio::pin!(released);
@@ -338,7 +366,9 @@ impl ScanGate {
                 }
                 let mut share = st.get(id);
                 let others = st.active - usize::from(share.active());
-                if others > 0 && share.bytes() == 0 {
+                let on_held = held && st.others_all_held(id);
+                if others > 0 && share.bytes() == 0 && !(on_held && expired) {
+                    waits_on_held = on_held;
                     false
                 } else {
                     // Active while it asks, so the other streams wait.
@@ -348,7 +378,14 @@ impl ScanGate {
                 }
             };
             if !claimed {
-                released.await;
+                if waits_on_held {
+                    // Only consumers can return what is waited for, and one
+                    // may be blocked on this stream: wait a while, then ask
+                    // the pool, which refuses.
+                    expired = tokio::time::timeout(HELD_WAIT, released).await.is_err();
+                } else {
+                    released.await;
+                }
                 continue;
             }
             // Withdraws the claim if this future is dropped while it waits
