@@ -77,12 +77,12 @@ fn compact(env: &Env, catalog: &Arc<Catalog>) {
     let options = BTreeMap::from([("min-input-files".to_owned(), "2".to_owned())]);
     for group in dml.table.plan_rewrite(&options).unwrap() {
         let dml = Dml::open(env, catalog, RowLevelOperation::Delete);
+        // On v3 the columns include the row lineage, which a rewrite keeps.
         let schema = dml.input();
+        let columns: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+        let select = format!("SELECT {} FROM t", columns.join(", "));
         let rows: Vec<_> = dml
-            .query(
-                dml.table.scan_files(&group.files).unwrap(),
-                "SELECT id, x, name FROM t",
-            )
+            .query(dml.table.scan_files(&group.files).unwrap(), &select)
             .into_iter()
             .map(|b| arrow_array::RecordBatch::try_new(Arc::clone(&schema), b.columns().to_vec()))
             .collect::<Result<_, _>>()
@@ -226,16 +226,18 @@ fn check(version: u8, ops: &[Op]) {
 
 #[test]
 fn a_compaction_is_no_change() {
-    check(
-        2,
-        &[
-            Op::Append(3),
-            Op::Append(3),
-            Op::Delete(true, 1),
-            Op::Compact,
-            Op::Append(2),
-        ],
-    );
+    for version in [2, 3] {
+        check(
+            version,
+            &[
+                Op::Append(3),
+                Op::Append(3),
+                Op::Delete(true, 1),
+                Op::Compact,
+                Op::Update(true, 2),
+            ],
+        );
+    }
 }
 
 #[test]
