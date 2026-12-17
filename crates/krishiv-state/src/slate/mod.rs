@@ -140,6 +140,17 @@ impl SlateDbBackend {
         Ok(Self::new(Arc::new(fs), Path::default(), options))
     }
 
+    /// The ancestry depth a SlateDB snapshot records (design D3): 0 when its instance reads no other instance's
+    /// files, else one more than the deepest instance it was cloned from. `None` for another backend's snapshot or
+    /// a malformed handle.
+    #[must_use]
+    pub fn ancestry_depth(snapshot: &StateSnapshot) -> Option<u16> {
+        if &*snapshot.backend != SLATEDB_BACKEND || !snapshot.checksum_ok() {
+            return None;
+        }
+        SlateHandle::decode(&snapshot.handle).map(|h| h.depth)
+    }
+
     fn full(&self, rel: &Path) -> Path {
         Path::from_iter(self.root.parts().chain(rel.parts()))
     }
@@ -216,6 +227,7 @@ impl SlateDbBackend {
             groups,
             snapshots,
             history_complete: source.is_none(),
+            depth: source.as_ref().map_or(0, |s| s.depth.saturating_add(1)),
             buffer: Vec::new(),
             buffered: 0,
             invalid: None,
@@ -369,6 +381,8 @@ struct SlateDbHandle {
     snapshots: VecDeque<(EpochId, Arc<DbSnapshot>)>,
     /// Whether every epoch this instance committed still has its snapshot (not restored, none dropped).
     history_complete: bool,
+    /// The ancestry depth at open (one more than the source's; 0 for a new instance).
+    depth: u16,
     buffer: Vec<Op>,
     buffered: usize,
     invalid: Option<InvalidWrite>,
@@ -442,6 +456,17 @@ impl SlateDbHandle {
             ))),
             _ => Ok(None),
         }
+    }
+
+    /// The ancestry depth to record: 0 once compaction left no file of another instance in this one's manifest.
+    fn depth_now(&self) -> u16 {
+        let reads_ancestors = self
+            .db
+            .manifest()
+            .external_dbs()
+            .iter()
+            .any(|e| !e.sst_ids.is_empty());
+        if reads_ancestors { self.depth } else { 0 }
     }
 
     async fn get_all(&self, keys: &[KeyRef<'_>], at: EpochId) -> Result<Vec<Option<Bytes>>> {
@@ -526,6 +551,7 @@ impl SlateDbHandle {
             epoch,
             groups: self.groups.clone(),
             checkpoint: ck.id,
+            depth: self.depth_now(),
             path: self.rel.to_string(),
         }
         .encode()

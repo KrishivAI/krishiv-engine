@@ -7,6 +7,7 @@
 //! | 8 | epoch |
 //! | 4 + 4 | key-group range `[start, end)` the instance owns |
 //! | 16 | SlateDB checkpoint id (UUID) |
+//! | 2 | ancestry depth: 0 when the instance reads no other instance's files, else one more than its deepest source's |
 //! | 2 + n | instance path relative to the backend root, UTF-8 (`state/<op>/<name>/<start>-<end>/<uuid>`) |
 //!
 //! The path is relative so a copied checkpoint root restores from its new place (relocation, T011).
@@ -25,6 +26,8 @@ pub(crate) struct SlateHandle {
     pub(crate) epoch: EpochId,
     pub(crate) groups: Range<u32>,
     pub(crate) checkpoint: Uuid,
+    /// The longest chain of instances whose files this one still reads (design D3: the restart limit counts it).
+    pub(crate) depth: u16,
     pub(crate) path: String,
 }
 
@@ -32,11 +35,12 @@ impl SlateHandle {
     /// The handle bytes, or `None` when the path is longer than `u16::MAX` bytes.
     pub(crate) fn encode(&self) -> Option<Vec<u8>> {
         let path_len = u16::try_from(self.path.len()).ok()?;
-        let mut h = Vec::with_capacity(34 + self.path.len());
+        let mut h = Vec::with_capacity(36 + self.path.len());
         h.extend_from_slice(&self.epoch.0.to_be_bytes());
         h.extend_from_slice(&self.groups.start.to_be_bytes());
         h.extend_from_slice(&self.groups.end.to_be_bytes());
         h.extend_from_slice(self.checkpoint.as_bytes());
+        h.extend_from_slice(&self.depth.to_be_bytes());
         h.extend_from_slice(&path_len.to_be_bytes());
         h.extend_from_slice(self.path.as_bytes());
         Some(h)
@@ -48,12 +52,14 @@ impl SlateHandle {
         let start = u32::from_be_bytes(h.get(8..12)?.try_into().ok()?);
         let end = u32::from_be_bytes(h.get(12..16)?.try_into().ok()?);
         let checkpoint = Uuid::from_bytes(h.get(16..32)?.try_into().ok()?);
-        let path_len = usize::from(u16::from_be_bytes(h.get(32..34)?.try_into().ok()?));
-        let path = std::str::from_utf8(h.get(34..34 + path_len)?).ok()?;
-        (h.len() == 34 + path_len).then(|| Self {
+        let depth = u16::from_be_bytes(h.get(32..34)?.try_into().ok()?);
+        let path_len = usize::from(u16::from_be_bytes(h.get(34..36)?.try_into().ok()?));
+        let path = std::str::from_utf8(h.get(36..36 + path_len)?).ok()?;
+        (h.len() == 36 + path_len).then(|| Self {
             epoch: EpochId(epoch),
             groups: start..end,
             checkpoint,
+            depth,
             path: path.to_owned(),
         })
     }
@@ -69,6 +75,7 @@ mod tests {
             epoch: EpochId(42),
             groups: 1024..1536,
             checkpoint: Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef),
+            depth: 3,
             path: "state/3/agg/1024-1536/5f0c".to_owned(),
         };
         let bytes = h.encode().unwrap_or_default();

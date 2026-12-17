@@ -35,7 +35,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   `CheckpointScope::All`, no expiry. `delete_range` = scan + point deletes (no range tombstone in 0.18.1), one call
   per key group. Restore = clone of the snapshot's checkpoint into a new instance, projected to the handle's key
   groups. A failed flush/commit (fenced, store error) breaks the handle. `handle_bytes.rs`: snapshot handle format 1
-  (epoch, groups, checkpoint id, instance path relative to the root, so a copied root restores). Errors:
+  (epoch, groups, checkpoint id, ancestry depth for S7's restart limit, instance path relative to the root, so a
+  copied root restores; `SlateDbBackend::ancestry_depth`). Errors:
   `CANNOT_LOAD_STATE_STORE.UNCATEGORIZED` (open, restore, read; `UNEXPECTED_VERSION` for a newer format),
   `CANNOT_WRITE_STATE_STORE.CANNOT_COMMIT` (flush, commit). `SlateDbBackend::local` fsyncs. Fencing and durability
   tests: `slate/tests.rs`.
