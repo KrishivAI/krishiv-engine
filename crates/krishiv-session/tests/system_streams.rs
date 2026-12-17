@@ -243,3 +243,28 @@ fn the_runtime_scrape_has_stream_aggregates_and_no_stream_identity() {
         }
     }
 }
+
+#[test]
+fn the_state_advisor_hint_is_a_column_and_clears_when_the_state_does() {
+    use krishiv_session::StateSample;
+    let rt = EngineRuntime::builder().build().unwrap();
+    let s = session_of(&rt, "ann");
+    let query = "SELECT coalesce(state_hint, 'none') FROM system.streams";
+    let mut info = started("st-1", "ann", 1_000);
+    let mut sample = StateSample::new("StreamingAggregate");
+    sample.max_list_entries = Some(2_000_000);
+    info.record_state(&[sample.clone()]);
+    rt.streams().upsert(info.clone());
+    assert_eq!(
+        texts(&s, query),
+        [
+            "StreamingAggregate: a key holds a list of 2000000 entries and nothing expires them; \
+          keep an aggregate or a sketch, or set a TTL"
+        ]
+    );
+
+    sample.list_expires = true;
+    info.record_state(&[sample]);
+    rt.streams().upsert(info);
+    assert_eq!(texts(&s, query), ["none"]);
+}

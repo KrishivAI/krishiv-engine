@@ -47,6 +47,17 @@ WHERE state IN ('starting', 'running')
 ORDER BY freshness_ms DESC NULLS LAST;
 ```
 
+## State that will not scale
+
+`state_hint` names the stateful operators of a stream whose state is likely to become a problem, one line each, and is
+NULL when there is none:
+
+- a key holds a list of 10,000 entries or more and no watermark or TTL removes them;
+- every event reads the whole state of its key, and a key holds 64 KiB or more;
+- state is 100 times the size of the operator's result or more, and a key holds 64 KiB or more.
+
+In each case the usual fix is to keep less: map state, an aggregate or a sketch instead of the input rows.
+
 ## Scrape the server
 
 Turn the endpoint on with `krishiv.metrics.enabled`. With authentication configured, Prometheus sends the token of a

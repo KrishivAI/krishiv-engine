@@ -7,11 +7,14 @@
 //! snapshot of a stream whenever its progress changes (an epoch ends, a checkpoint completes).
 //! The registry only keeps them, bounded, and shows them; it never reads a stream itself.
 
+mod advisor;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::{ArrayRef, Float64Array, TimestampMicrosecondArray};
 
+pub use advisor::StateSample;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::MetricsRegistry;
 use krishiv_plan::analyzer::Principal;
@@ -126,6 +129,9 @@ pub struct StreamInfo {
     /// How much of a backfill (the input that existed when the stream started) is committed, 0.0
     /// to 1.0. `None` for a stream with no backfill, or whose source cannot size it.
     pub backfill_ratio: Option<f64>,
+    /// Advice about operator state that will not scale, one line per operator; `None` when no
+    /// operator needs any. See [`StreamInfo::record_state`].
+    pub state_hint: Option<String>,
     owner: String,
 }
 
@@ -160,6 +166,7 @@ impl StreamInfo {
             error: None,
             freshness_ms: None,
             backfill_ratio: None,
+            state_hint: None,
             owner: owner_key(principal),
         }
     }
@@ -185,6 +192,11 @@ impl StreamInfo {
             done.min(total) as f64 / total as f64
         };
         self.backfill_ratio = Some(ratio);
+    }
+
+    /// Records what the stream's stateful operators measured, replacing the earlier advice.
+    pub fn record_state(&mut self, samples: &[StateSample]) {
+        self.state_hint = advisor::hint(samples);
     }
 
     /// Whether `principal` owns the stream (the own-rows rule of every `system` table).
@@ -414,6 +426,7 @@ pub(crate) fn columns(sources: &Sources) -> Vec<ArrayRef> {
         text(rows.iter().map(|r| r.error.as_deref())),
         long(rows.iter().map(|r| r.freshness_ms)),
         double(&|r| r.backfill_ratio),
+        text(rows.iter().map(|r| r.state_hint.as_deref())),
     ]
 }
 
@@ -442,6 +455,7 @@ pub(crate) fn layout() -> Vec<(&'static str, Kind, bool)> {
         ("error", Text, true),
         ("freshness_ms", Long, true),
         ("backfill_ratio", Double, true),
+        ("state_hint", Text, true),
     ]
 }
 
@@ -632,6 +646,6 @@ mod tests {
 
     #[test]
     fn the_layout_has_one_entry_per_field_shown() {
-        assert_eq!(layout().len(), 21);
+        assert_eq!(layout().len(), 22);
     }
 }

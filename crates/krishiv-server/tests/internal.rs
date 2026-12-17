@@ -175,6 +175,7 @@ impl UiSource for Fake {
                      "epoch_latency_ms": 80, "checkpoint_duration_ms": 40, "checkpoint_size_bytes": 2048,
                      "backpressure_ratio": 0.25, "state_size_bytes": 4096, "late_rows_dropped": 3,
                      "freshness_ms": 2500, "backfill_ratio": 0.62,
+                     "state_hint": "agg: state is 120 times the size of the result",
                      "internal_note": "hunter2"},
                     {"stream_id": "st-new", "name": null, "principal": "ann", "state": "failed",
                      "started_at": 30, "delivery_guarantee": "exactly_once", "late_rows_dropped": 0,
@@ -1235,6 +1236,10 @@ async fn the_streams_page_lists_running_streams_first_with_only_allowlisted_colu
     assert_eq!(live["late_rows_dropped"], 3);
     assert_eq!(live["freshness_ms"], 2500);
     assert_eq!(live["backfill_ratio"], 0.62);
+    assert_eq!(
+        live["state_hint"],
+        "agg: state is 120 times the size of the result"
+    );
     assert!(live.get("internal_note").is_none(), "{live}");
     assert_eq!(page["streams"][1]["error"], "source gone");
 }
