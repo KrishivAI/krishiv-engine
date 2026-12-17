@@ -93,6 +93,12 @@ mod observation;
 pub mod otlp;
 #[cfg(feature = "unstable-ir")]
 pub mod parameter_types;
+/// The renderer behind [`DataFrame::show`], for Spark Connect's `show_string` and `html_string`.
+#[cfg(feature = "unstable-ir")]
+#[doc(hidden)]
+pub mod show {
+    pub use crate::dataframe::show::{ShowOptions, render};
+}
 mod partition_advice;
 mod partition_keys;
 mod partitions;

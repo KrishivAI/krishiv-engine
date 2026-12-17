@@ -325,3 +325,29 @@ fn schema_tree_string_is_print_schema() {
     block_on(df.print_schema()).unwrap();
     assert!(block_on(s.table("missing").schema_tree_string()).is_err());
 }
+
+#[test]
+fn show_string_lays_out_rows_as_spark() {
+    let s = krishiv_session::Session::new().unwrap();
+    let show = |sql: &str, n: usize, truncate: usize, vertical: bool| {
+        let df = futures::executor::block_on(s.sql(sql)).unwrap();
+        futures::executor::block_on(df.show_string(n, truncate, vertical)).unwrap()
+    };
+    let two = "SELECT * FROM VALUES (1, 'abcdef'), (22, NULL) t(id, name)";
+    assert_eq!(
+        show(two, 20, 20, false),
+        "+---+------+\n| id|  name|\n+---+------+\n|  1|abcdef|\n| 22|  NULL|\n+---+------+\n"
+    );
+    assert_eq!(
+        show(two, 1, 4, false),
+        "+---+----+\n| id|name|\n+---+----+\n|  1|a...|\n+---+----+\nonly showing top 1 row"
+    );
+    assert_eq!(
+        show("SELECT 1 AS id, 'x' AS v", 20, 20, true),
+        "-RECORD 0--\n id  | 1   \n v   | x   \n"
+    );
+    assert_eq!(
+        show("SELECT array(1, NULL) AS a", 20, 0, false),
+        "+---------+\n|a        |\n+---------+\n|[1, NULL]|\n+---------+\n"
+    );
+}

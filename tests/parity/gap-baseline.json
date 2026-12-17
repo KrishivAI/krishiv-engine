@@ -193,7 +193,6 @@
   "DataFrame.sampleBy",
   "DataFrame.scalar",
   "DataFrame.semanticHash",
-  "DataFrame.show",
   "DataFrame.stat",
   "DataFrame.summary",
   "DataFrame.to",

@@ -42,6 +42,7 @@ mod count;
 mod metadata;
 mod methods;
 mod pivot;
+pub(crate) mod show;
 mod temp_view;
 mod traced;
 
