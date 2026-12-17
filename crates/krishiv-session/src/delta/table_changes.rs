@@ -296,6 +296,7 @@ fn rewrite(
             ReadSource::Table {
                 name: parts,
                 options,
+                time_travel: None,
             }
         }
     })
@@ -501,7 +502,7 @@ impl FeedReads {
             &mut Vec::new(),
             &mut HashSet::new(),
             &mut |p, scope| {
-                if let PlanNode::Read(ReadSource::Table { name, options }) = &p.node
+                if let PlanNode::Read(ReadSource::Table { name, options, .. }) = &p.node
                 // A bare name a `WITH` in scope defines is that definition, no table.
                 && !(name.len() == 1 && scope.contains(&fold(&name[0], case_sensitive)))
                 && let Some((key, bare, last)) = feed_name(name)

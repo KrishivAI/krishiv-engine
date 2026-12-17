@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
-use arrow_array::types::TimestampMicrosecondType;
+use arrow_array::types::{Int64Type, TimestampMicrosecondType};
 use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::DataType as ArrowType;
 use chrono::{DateTime, Duration};
@@ -405,6 +405,35 @@ fn cdf_instant_edges_match_delta_spark() {
         let env = Env::fixture("cdf/ict");
         option_range(&options).and_then(|range| read(&env, range))
     };
+    // Every instant below is written against this fixture's commit times (versions 0, 1 and 2 at
+    // 21:18:31.755, 21:18:33.652 and 21:19:13.256 on 2026-12-09). The fixture is committed, so they
+    // are fixed; regenerating it (`gen_delta_cdf_fixtures.py`) moves them, and this check then
+    // names what to update before any of the cases below fails on a retention error.
+    let (_, history) = run(&[("startingVersion", "0")]).unwrap();
+    let mut commit_times = std::collections::BTreeMap::new();
+    for b in &history {
+        let versions = b
+            .column_by_name("_commit_version")
+            .unwrap()
+            .as_primitive::<Int64Type>();
+        let times = b
+            .column_by_name("_commit_timestamp")
+            .unwrap()
+            .as_primitive::<TimestampMicrosecondType>();
+        for i in 0..b.num_rows() {
+            commit_times.insert(versions.value(i), times.value(i));
+        }
+    }
+    for (version, text) in [(1, "21:18:33.652"), (2, "21:19:13.256")] {
+        assert_eq!(
+            DateTime::from_timestamp_micros(commit_times[&version])
+                .unwrap()
+                .format("%Y-%m-%d %H:%M:%S%.3f")
+                .to_string(),
+            format!("2026-12-09 {text}"),
+            "the ict fixture was regenerated: update the instants of this test"
+        );
+    }
     let start_end = |s, e| [("startingTimestamp", s), ("endingTimestamp", e)];
     // Both between versions 1 (21:18:33.652) and 2 (21:19:13.256): nothing to read, the
     // latest schema.
