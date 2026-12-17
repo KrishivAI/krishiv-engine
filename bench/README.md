@@ -177,7 +177,7 @@ uv run krishiv-bench remote-filter --s3                        # all engines rea
   reference is DuckDB's validation result (or the counts in `expected.json`); a run that differs is recorded as
   `fail` and never timed. With neither a DuckDB run nor counts the verdict is `unverified`.
 * **Output**: `$KRISHIV_DATA/results/<ts>_remote-filter.json`, written even when a run raises, with per scope and
-  engine: the runs, the median wall time and peak RSS (the cgroup figure when capped, else the process's own
+  engine: the runs, the median wall time, the median CPU time of the timed span (`cpu_s`) with its ratio to DuckDB, and peak RSS (the cgroup figure when capped, else the process's own
   peak), a 95% bootstrap CI of the wall-time ratio to DuckDB, the verdict and timing buckets (`scan_s`/`filter_s`/
   `write_s`, empty unless a per-operator profile is supplied, plus the `total_s` span).
 * **Not covered yet**: reads from a local S3-compatible server in a throw-away container (the spec's remote
@@ -210,7 +210,7 @@ time) and on a perf process (2 runs, only the 2nd attributed; samples are classi
 matching frame from the leaf up and shared per 20 ms bin); DuckDB warm median plus one JSON operator profile (joins split
 build/probe by child rows). Output `$KRISHIV_DATA/results/<ts>_ledger_<suite>_sf<N>.json` and `.md`: the per-query and
 per-bucket tables with a "geomean if this bucket's positive gap were zero" column and the delta against the previous
-ledger of the same suite. `other` has no DuckDB counterpart, so its gap is an upper bound. Runs hold the bench lock.
+ledger of the same suite, and a table of the CPU time per query (the gaps stay wall time). `other` has no DuckDB counterpart, so its gap is an upper bound. Runs hold the bench lock.
 DuckDB runs its own text of a query where one exists (ClickBench q29, `queries/<suite>/duckdb/`), as `abba` does; a
 query whose two engines return different row counts is reported as failed and gets no ratio.
 Against a previous ledger from before this (DuckDB on Krishiv's text), deltas are shown only for queries with one text.
@@ -266,7 +266,7 @@ uv run krishiv-bench trend [--out trend.md] [--last 10]
 ```
 
 Per suite and scale factor: the Krishiv/DuckDB ratio of every query in the last `--last` `abba` results (oldest left), a
-sparkline, and the change from the previous run. `x` is a failed query, `*` a run above the load bound (indicative only).
+sparkline, and the change from the previous run; a row with the geomean of the CPU time ratios once a run recorded one. `x` is a failed query, `*` a run above the load bound (indicative only).
 Reads `$KRISHIV_DATA/results/*_abba_*.json`; other kinds and unreadable files are ignored.
 
 ## Krishiv vs DuckDB, interleaved ABBA (P2-T142)
@@ -282,6 +282,13 @@ Per query: both engines run it once (untimed, warms the page cache) and Krishiv'
 Krishiv, DuckDB, DuckDB, Krishiv give `2 * reps` samples per engine. Same Parquet files, same thread count and memory limit
 (DuckDB `threads`/`memory_limit`, Krishiv executor threads/`krishiv.memory.limit`); the OS page cache is never dropped.
 Reported: median per engine, ratio of medians with a bootstrap 95% CI, the geomean of the ratios (bootstrap CI) and the worst query.
+**CPU time** stands next to it: user + system seconds of each engine's process, read right before and right after every timed run
+(`krishiv_cpu_s`, `duckdb_cpu_s`; DuckDB's includes turning the rows into Python objects, as its wall time here does). The table shows
+the mean per run and `cpu_ratio`, the ratio of the means. The kernel counts CPU in ticks of 10 ms, so a query has a ratio only when both
+engines used 200 ms or more over all their samples. A sample is `None`, and its side has no mean and no ratio, when
+the runner's process died and was replaced before or during the run.
+CPU seconds depend on the conditions too: the same binary and six TPC-H SF10 queries used up to 1.6 times the CPU seconds in an unpinned
+run on a loaded machine as in a run pinned to 8 logical CPUs. Compare CPU figures within one run, or between runs of the same set-up.
 `/proc/loadavg` is recorded around every query; a run whose maximum exceeds 4 is marked indicative. The run holds
 `$KRISHIV_DATA/.bench.lock` (`flock`). Output: `$KRISHIV_DATA/results/<ts>_abba_tpch_sf<N>.json` plus the Markdown table on stdout.
 
@@ -376,7 +383,7 @@ uv run krishiv-bench ab --suite tpch --sf 10 --a-runner $R --b-runner $R --b-con
 Before the first sample the run waits (up to 15 min) for the 1-minute load average to fall below 2. Both runners stay alive for the run and each keeps its own memory limit (`--memory-limit`, default 12g), so budget for two. Per query
 both sides run once and their rows must match (type-aware, as `abba`); a mismatch or error fails the query and it is never timed. Then
 `--reps` blocks of A B B A. The table and `$KRISHIV_DATA/results/<ts>_ab_<suite>_sf<N>.json` hold the per-query medians, B/A ratio with a
-bootstrap 95% CI, the spread of each side ((max - min) / median), the geomean and the load. The JSON records per side the runner path,
+bootstrap 95% CI, the spread of each side ((max - min) / median), CPU time per side and its B/A ratio (as `abba`), the geomean and the load. The JSON records per side the runner path,
 `--conf` list, `--a-sha`/`--b-sha` and the runner's `--build-info` (stored as `null` for runners that predate it).
 
 ## Groupby and join suites (`h2o-groupby`, `h2o-join`)
@@ -607,7 +614,7 @@ Sail, and Krishiv's spill bytes (the runner does not report them yet).
 | `read_bytes_median` | bytes fetched from the storage layer; 0 when the run came from the page cache |
 | `rchar_median`, `syscr_median` | bytes requested of read syscalls (cache hits included) and the number of those syscalls |
 | `read_size_mean_bytes` | `rchar / syscr`: small values mean many small reads |
-| `cpu_seconds_median`, `avg_cores` | user+system CPU seconds; median of CPU / wall per sample |
+| `cpu_seconds_median`, `avg_cores` | user+system CPU seconds; median of CPU / wall per sample. `report` lists the CPU time of every query with its ratio |
 | `peak_rss_bytes`, `spill_bytes` | maximum over the samples; spill is `null` where the engine does not report it |
 
 `krishiv-bench report` shows them in its "Resource use" table. A process of the tree that exits inside a sample
@@ -632,7 +639,8 @@ RSS for DuckDB, ClickHouse and Spark Connect, so memory an engine already held b
 
 `krishiv-bench report --suite tpch --ladder [result.json ...]` takes results at two or more scale factors (newest per
 scale factor and engine) and flags each query whose engine / `duckdb` ratio grows by more than 1.5x between
-consecutive scale factors; it warns when cold and warm results are mixed. It writes `ladder_<suite>.md`.
+consecutive scale factors; it warns when cold and warm results are mixed. A flagged query shows its CPU time ratio at
+both scale factors, and each engine the geomean CPU ratio per scale factor over the queries that have one at all of them. It writes `ladder_<suite>.md`.
 
 ## Reference cache (`reproduce`, `abba`)
 
@@ -804,6 +812,12 @@ finished, and `here / published` is each solution's first-run sum on this box ov
 machine label (the newest published batch): factors that are about equal across solutions mean the box ranks them as
 the published machine does. The report does not compare answers; `dbbench_report --check` does.
 
+**CPU time**: the dry run reads the container's CPU counter (`cpu.stat`, cgroup v2) five times a second into
+`db-benchmark/cpu.samples`; the solutions' scripts stay unchanged. A row of `time.csv` is stamped right after its
+check, so the report knows when each question ran and takes the counter's difference over that window, first and
+second run, for every solution alike. A window's ends are exact to about 0.2 s, so short questions are rough; the
+ratio to DuckDB and Polars is of the first-run sums and needs 2 s of CPU on both sides.
+
 ## ClickBench under a small memory cap, quick form (`clickbench_quick`)
 ClickBench's small machines are c6a.large (2 vCPUs, 4 GiB) and t3a.small (2 vCPUs, 2 GiB). The run that predicts the
 board is the board's own script in a guest of that shape; this is the form for iterating on one box. It takes any
@@ -865,7 +879,7 @@ python3 -m krishiv_bench.clickbench_samebox --checkout <ClickBench> --out <out d
   each entry before its run and takes it out after (wget then answers "already fully retrieved"). Kept per entry:
   `<entry>.log` (the driver's output), `<entry>.err`, `<entry>.result.csv`; `samebox.log` has the checkout's commit,
   CPUs, memory and the load before and after each entry.
-* **Answers**: the driver discards what a query prints, so after an entry's run each query runs once more and its text
+* **Answers**: the driver discards what a query prints, so after an entry's run each query runs again and its text
   is kept in `answers/<entry>/qNN.txt` (`q00`..`q42`, the page's `Q0`..`Q42`, as in the report and in
   `clickbench_quick`; `CB_ANSWERS=0` skips this). An entry whose `benchmark.sh` sets
   `BENCH_DURABLE=no` (polars) has lost its data file by then, so this pass needs `CB_HITS` and runs `./load` again.
@@ -879,6 +893,15 @@ python3 -m krishiv_bench.clickbench_samebox --checkout <ClickBench> --out <out d
   integers; `differs` under `LIMIT` with ties can be two right answers. Our entry prints only its row count, so
   against it every verdict is `rows` at best. The readers are tested on the output of the Python packages
   (`tests/fixtures/clickbench_answers/`), not yet on the clients' own output.
+* **CPU time**: the same pass reads the busy time of the whole machine (`/proc/stat`: user, nice, system, irq,
+  softirq) right before and after `./query`, so client and server both count and every entry is measured alike. Each
+  query runs twice there: cold, after a page-cache drop (the server is not restarted, unlike in the driver's runs),
+  which is the run whose text is kept, and hot, right after. `answers/<entry>/cpu.tsv` has the CPU and elapsed seconds; the report
+  has the sums, the ratio to the base entry (geometric mean over queries with 0.2 s or more on both sides) and every
+  query. The machine's own background is in the numbers: it is measured for `CB_IDLE_SECONDS` (default 5) before each
+  entry's queries and shown as busy cores. A query whose reading is more than 10% background (busy cores at idle times
+  its elapsed seconds) on either side, or whose background is unknown (`CB_IDLE_SECONDS=0`), has no ratio and is
+  marked `*`, so run on a quiet, dedicated box.
 * **Report** (`samebox.md`, by `krishiv_bench.clickbench_samebox`, standard library only): cold (try 1) and hot (the
   smaller of tries 2 and 3, none unless both finished) per query and entry; per entry the finished counts, sums over
   the queries every entry finished, load time, data size, startup time; the ratio to `CB_BASE` (default

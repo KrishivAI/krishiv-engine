@@ -119,6 +119,30 @@ fn spatial_key(node: &Node<'_>) -> Option<(&'static str, crate::Origin)> {
     )
 }
 
+/// `approx_count_distinct` over a VARIANT, GEOMETRY or GEOGRAPHY value, at any depth. Spark 4.3.0
+/// fails it (`scala.MatchError`); the kernel sees only the carrier struct and would count it.
+fn unhashable_sketch(node: &Node<'_>) -> Option<(&'static str, crate::Origin)> {
+    const WHAT: &str = "approx_count_distinct over a VARIANT, GEOMETRY or GEOGRAPHY value";
+    let Node::Expr(e) = node else {
+        return None;
+    };
+    let ExprNode::Resolved(ResolvedExpr::Function(f)) = &e.node else {
+        return None;
+    };
+    let held = |x: &DataType| {
+        matches!(
+            x,
+            DataType::Variant | DataType::Geometry { .. } | DataType::Geography { .. }
+        )
+    };
+    (super::exprs::builtin_name(f) == "approx_count_distinct"
+        && f.args
+            .first()
+            .and_then(|a| arg_type(a))
+            .is_some_and(|t| t.any_type(&held)))
+    .then_some((WHAT, e.origin))
+}
+
 /// Whether a collated leaf of `t` has no key here: ICU collations without the `collations-icu`
 /// feature, and an indeterminate one.
 fn no_key(t: Option<&DataType>) -> bool {
@@ -406,6 +430,10 @@ pub(super) fn check_known(
                 },
                 e.origin,
             ));
+            return ControlFlow::Break(());
+        }
+        if let Some((what, origin)) = unhashable_sketch(&node) {
+            error = Some(unsupported(what, origin));
             return ControlFlow::Break(());
         }
         // A geometry or geography neither compares nor orders (Spark's

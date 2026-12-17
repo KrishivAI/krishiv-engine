@@ -4,7 +4,8 @@
 Markdown section per suite and scale factor: a row per query with its ratio in each of the last ``N`` runs
 (oldest left), a sparkline, and the change from the previous run; a failed query shows ``x`` and a run whose
 load average exceeded the bound is starred (indicative only). The first row is the geomean the run recorded
-(computed over its passing queries when the record has none). The last column is the latest run's bootstrap 95% CI
+(computed over its passing queries when the record has none), the second the geomean of the CPU-time ratios
+(``cpu_geomean``), shown when any run in the section recorded one. The last column is the latest run's bootstrap 95% CI
 (``ratio_ci95`` per query, ``geomean_ci95`` for the geomean, as ``abba`` records them), empty when that run failed the
 query or recorded no CI. Results of other kinds, unreadable files and runs
 without a ratio are ignored. The default output is
@@ -33,6 +34,13 @@ def _ratio(entry: dict[str, Any]) -> float | None:
     return r if isinstance(r, int | float) and r > 0 and math.isfinite(r) else None
 
 
+def _positive(value: Any) -> float | None:
+    """``value`` when it is a positive finite number, else None."""
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return None
+    return value if value > 0 and math.isfinite(value) else None
+
+
 def _ci(value: Any) -> tuple[float, float] | None:
     """A recorded ``[lo, hi]`` CI, or None when it is missing or not a finite positive interval."""
     if not isinstance(value, list | tuple) or len(value) != 2:
@@ -51,7 +59,8 @@ def load_runs(directory: Path) -> dict[tuple[str, str], list[dict[str, Any]]]:
     """Valid ``abba`` runs of ``directory`` grouped by ``(suite, sf)``, oldest first.
 
     A run is ``{"when": iso timestamp, "indicative": bool, "ratios": {query: ratio or None}, "geomean": float,
-    "cis": {query: (lo, hi) or None}, "geomean_ci": (lo, hi) or None}``; a CI is kept only for a passing query.
+    "cis": {query: (lo, hi) or None}, "geomean_ci": (lo, hi) or None, "cpu_geomean": float or None}``; a CI is kept
+    only for a passing query.
     """
     groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for path in sorted(directory.glob("*_abba_*.json")):
@@ -83,6 +92,7 @@ def load_runs(directory: Path) -> dict[tuple[str, str], list[dict[str, Any]]]:
                     "geomean": geo,
                     "cis": cis,
                     "geomean_ci": geo_ci,
+                    "cpu_geomean": _positive(summary.get("cpu_geomean")),
                 }
             )
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -140,6 +150,10 @@ def render_section(suite: str, sf: str, runs: list[dict[str, Any]]) -> str:
         + " | ".join(_cell(g, r["indicative"]) for g, r in zip(geo, runs, strict=True))
         + f" | {sparkline(geo)} | {change(geo)} | {_ci_cell(runs[-1].get('geomean_ci'))} |"
     )
+    cpu: list[float | None] = [r["cpu_geomean"] for r in runs]
+    if any(c is not None for c in cpu):
+        cells = " | ".join("" if c is None else _cell(c, r["indicative"]) for c, r in zip(cpu, runs, strict=True))
+        lines.append(f"| **geomean, CPU time** | {cells} | {sparkline(cpu)} | {change(cpu)} |  |")
     queries = sorted({q for r in runs for q in r["ratios"]}, key=lambda q: (len(q), q))
     for q in queries:
         vals = [r["ratios"].get(q) for r in runs]
@@ -160,7 +174,8 @@ def render(groups: dict[tuple[str, str], list[dict[str, Any]]], last: int = DEFA
         "`*`: the machine load was above the bound, so the run is indicative only. Change: latest run against the "
         f"previous measured one (within {FLAT:.0%} is `=`). Latest 95% CI: the bootstrap interval of the latest run's "
         "ratio (empty when that run failed the query or recorded none). It describes that run's ratio, not the change "
-        "between runs.",
+        "between runs. The CPU time row is the geomean of the ratios of user + system seconds, over the queries that "
+        "used enough CPU to have one; it is empty for a run that recorded none.",
     ]
     if not groups:
         return "\n".join([*head, "", "No `abba` results found.", ""])

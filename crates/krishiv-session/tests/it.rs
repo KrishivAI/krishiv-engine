@@ -468,6 +468,10 @@ mod python_relations;
 mod python_udf;
 #[path = "python_udtf.rs"]
 mod python_udtf;
+#[path = "query_group_limits.rs"]
+mod query_group_limits;
+#[path = "query_scan_limit.rs"]
+mod query_scan_limit;
 #[path = "query_start.rs"]
 mod query_start;
 #[path = "quiet_trials.rs"]
@@ -480,6 +484,8 @@ mod range_string_bounds;
 mod range_temp_view;
 #[path = "range_tvf.rs"]
 mod range_tvf;
+#[path = "read_only_use.rs"]
+mod read_only_use;
 #[path = "read_user_schema_goldens.rs"]
 mod read_user_schema_goldens;
 #[path = "recursion.rs"]
@@ -626,8 +632,12 @@ mod subquery_single_join;
 mod subscripts;
 #[path = "substring_in.rs"]
 mod substring_in;
+#[path = "sverify_probe_goldens.rs"]
+mod sverify_probe_goldens;
 #[path = "system_sessions.rs"]
 mod system_sessions;
+#[path = "system_streams.rs"]
+mod system_streams;
 #[path = "system_tables.rs"]
 mod system_tables;
 #[path = "table_commands.rs"]
@@ -644,6 +654,8 @@ mod temp_function_commands;
 mod temp_object_names;
 #[path = "temp_view_binding.rs"]
 mod temp_view_binding;
+#[path = "temp_view_case.rs"]
+mod temp_view_case;
 #[path = "text_bool_options.rs"]
 mod text_bool_options;
 #[path = "text_charsets.rs"]
@@ -672,6 +684,8 @@ mod time_gate_off;
 mod time_json;
 #[path = "time_only_timestamps.rs"]
 mod time_only_timestamps;
+#[path = "time_parser_exception.rs"]
+mod time_parser_exception;
 #[path = "time_precision.rs"]
 mod time_precision;
 #[path = "time_precision_goldens.rs"]
@@ -700,6 +714,8 @@ mod udaf;
 mod udf;
 #[path = "udt_columns.rs"]
 mod udt_columns;
+#[path = "undrop.rs"]
+mod undrop;
 #[path = "union_cast_nullability.rs"]
 mod union_cast_nullability;
 #[path = "union_join_order.rs"]

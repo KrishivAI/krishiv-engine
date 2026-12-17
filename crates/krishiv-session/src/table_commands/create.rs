@@ -271,8 +271,8 @@ impl Session {
         }))
     }
 
-    /// The table a `CREATE OR REPLACE TABLE` or `REPLACE TABLE` replaces, as delta-spark 4.4.1 decides
-    /// (`~/krishiv-data/tmp/opus-2/rtas/spark-findings.md`): only a `USING delta` statement replaces, and
+    /// The table a `CREATE OR REPLACE TABLE` or `REPLACE TABLE` replaces, as delta-spark 4.4.1 decides:
+    /// only a `USING delta` statement replaces, and
     /// only a Delta table; `None` when there is no table and the statement creates one (`OR REPLACE`).
     ///
     /// # Errors
@@ -627,13 +627,6 @@ impl Session {
                     "bucketBy",
                 ));
             }
-            // The kernel's create writes no `description`, where delta-spark writes the comment.
-            if table.comment.is_some() {
-                return Err(super::delta::delta_write_refused(
-                    quoted(&table.namespace, &table.name),
-                    "CREATE TABLE ... COMMENT on a new Delta table",
-                ));
-            }
             // Version 0 of a new Delta table with the rows (design section 4.1, "CTAS").
             drop(pre.take());
             let source =
@@ -675,6 +668,7 @@ impl Session {
                     name,
                     partition_by,
                     properties,
+                    description: table.comment.clone(),
                     or_create: r.or_create,
                     managed: table.managed,
                 },
@@ -683,6 +677,7 @@ impl Session {
                     name,
                     partition_by,
                     properties,
+                    description: table.comment.clone(),
                 },
             };
             self.write_delta(
@@ -904,8 +899,12 @@ impl Session {
         // `DROP TABLE` on a permanent view is refused as Spark's `DropTableCommand` does.
         if self.temp_entry_of(name, env) {
             // A temporary view shadows a table of the same bare name, and `DROP TABLE` drops it, as in Spark.
-            self.state.catalog.drop_table(&name.name);
-            self.state.cache.invalidate_table(&name.name);
+            self.state
+                .catalog
+                .drop_table(&name.name, env.analysis.conf.case_sensitive);
+            self.state
+                .cache
+                .forget_view(&name.name, env.analysis.conf.case_sensitive);
         } else if name.session_view {
             // The view the statement named is gone since: as a missing one.
             if !if_exists {
@@ -970,8 +969,8 @@ impl Session {
         let name = self.table_name(&t.table, &env)?;
         let table = self.table_for_write(&name, "TRUNCATE TABLE", &env)?;
         if !table.managed {
-            return Err(KrishivUnsupportedFeature {
-                feature: "TRUNCATE TABLE on an external table".to_owned(),
+            return Err(krishiv_common::error::CannotTruncateExternalTable {
+                table_name: name.quoted(),
             }
             .into());
         }

@@ -26,6 +26,7 @@ mod metric_view;
 mod names;
 mod script;
 mod types;
+mod undrop;
 
 use std::collections::HashMap;
 
@@ -37,17 +38,18 @@ use crate::ast::{
     ExecuteImmediate, Explain, ExplainMode, Expr, ExprKind, FileFormat, FileFormatKind,
     ForeignKeyConstraint, ForeignKeyRef, FromClause, FromStatement, GeneratedColumn, GeneratedKind,
     GroupBy, GroupItem, GroupItemKind, GroupWith, GroupingSet, Hint, Ident, IdentityColumn,
-    IdentityHow, Insert, Join, JoinConstraint, JoinKind, LateralView, Limit, Literal, NamedWindow,
-    NamespaceKind, NearestBy, NearestDirection, NumKind, ObjectName, OptionKey, OrderedIdent,
-    PartitionColumn, PartitionField, PartitionFieldKind, PartitionTransform, Pipe, PipeAggregate,
-    PipeAssignment, PipeOp, PipeOpKind, PipeSelect, PipeWhere, PipelineDatasetKind, Pivot, Query,
-    QueryOrganization, Relation, RelationExt, Reset, RowDelimited, RowFormat, RowFormatKind,
-    RowSerde, SampleMethod, SampleMethodKind, SampleType, Select, SelectItem, Set, SetAssignment,
-    SetExpr, SetExprKind, SetKind, SetOperator, SetQuantifier, SetVariable, SetVariableKind,
-    SkewSpec, SortItem, Span, Statement, StructField, TableAlias, TableConstraint,
-    TableConstraintKind, TableElement, TableFactor, TableFactorKind, TableOption, TableSample,
-    TemporalClause, TemporalFault, TemporalKind, TimeZone, TransformKind, TransformOutput,
-    TransformSelect, Unpivot, UnpivotColumns, Use, UsingArgument, Values, ViewColumn, With,
+    IdentityHow, IncrementalMode, Insert, Join, JoinConstraint, JoinKind, LateralView, Limit,
+    Literal, NamedWindow, NamespaceKind, NearestBy, NearestDirection, NumKind, ObjectName,
+    OptionKey, OrderedIdent, PartitionColumn, PartitionField, PartitionFieldKind,
+    PartitionTransform, Pipe, PipeAggregate, PipeAssignment, PipeOp, PipeOpKind, PipeSelect,
+    PipeWhere, PipelineDatasetKind, Pivot, Query, QueryOrganization, RefreshSchedule, Relation,
+    RelationExt, Reset, RowDelimited, RowFormat, RowFormatKind, RowSerde, SampleMethod,
+    SampleMethodKind, SampleType, Select, SelectItem, Set, SetAssignment, SetExpr, SetExprKind,
+    SetKind, SetOperator, SetQuantifier, SetVariable, SetVariableKind, SkewSpec, SortItem, Span,
+    Statement, StructField, TableAlias, TableConstraint, TableConstraintKind, TableElement,
+    TableFactor, TableFactorKind, TableOption, TableSample, TemporalClause, TemporalFault,
+    TemporalKind, TimeZone, TransformKind, TransformOutput, TransformSelect, Unpivot,
+    UnpivotColumns, Use, UsingArgument, Values, ViewColumn, ViewMaintenance, With,
 };
 use crate::error::{self, ParseError};
 use crate::keywords::{CLAUSE_WORD, RESERVED_IN_4_3, RESERVED_WORD, STRICT_WORD, classify, is_kw};

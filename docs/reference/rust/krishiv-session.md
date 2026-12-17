@@ -1258,8 +1258,9 @@ same for the server at startup and for an embedded session builder. Validation n
 connects: a catalog that is down does not stop the server.
 
 ```text
-krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sqlite | memory
+krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | memory
 krishiv.catalog.<name>.uri             = https://catalog.example.com/api/catalog
+                                         (sql: sqlite:///path/to/catalog.db or jdbc:sqlite:/path/to/catalog.db)
 krishiv.catalog.<name>.warehouse       = analytics
 krishiv.catalog.<name>.auth            = none | token | client-credentials | delegated (default none)
 krishiv.catalog.<name>.token           = env:NAME | file:/path               (auth=token)
@@ -1275,6 +1276,7 @@ krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
 krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest; default false: read-only)
+krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
                                                                                  principal's name only: for a catalog that binds each session's user itself;
                                                                                  with auth off or in the server's base session it is the local OS user's name, which nobody authenticated)
@@ -1453,7 +1455,8 @@ AWS Glue.
 
 ###### `Sqlite`
 
-A SQLite catalog file.
+Iceberg's JDBC ("SQL") catalog on a SQLite file, the one PyIceberg's `SqlCatalog` opens
+(`type = sql`, or `sqlite`).
 
 ###### `Memory`
 
@@ -3105,7 +3108,20 @@ pub struct ServerIdentity(pub std::sync::Arc<dyn Catalog>);
     ```
 
   - ```rust
+    fn as_soft_delete(self: &Self) -> Option<&dyn CallerSoftDelete> { /* ... */ }
+    ```
+
+  - ```rust
     fn load_table<'a>(self: &'a Self, _caller: &'a CatalogCaller, id: &'a TableIdent, version: Option<TableVersion>, form: NameForm) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> { /* ... */ }
+    ```
+
+- **CallerSoftDelete**
+  - ```rust
+    fn list_dropped<'a>(self: &'a Self, _caller: &'a CatalogCaller, kind: DroppedKind, scope: &'a [String]) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>> { /* ... */ }
+    ```
+
+  - ```rust
+    fn undrop<'a>(self: &'a Self, _caller: &'a CatalogCaller, kind: DroppedKind, name: &'a [String], id: Option<&'a str>) -> BoxFuture<'a, Result<(), KrishivError>> { /* ... */ }
     ```
 
 - **CastableFrom**
@@ -3511,6 +3527,30 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
 
 - `open`: The table's provider, read with `inputs`.
 
+#### Trait `CallerSoftDelete`
+
+The soft-delete half of a declared catalog (`UNDROP`, `SHOW .. DROPPED`), with the caller of
+each call: [`CatalogSoftDelete`] for a catalog whose answers depend on who asks.
+
+```rust
+pub trait CallerSoftDelete: Send + Sync {
+    /* Associated items */
+}
+```
+
+##### Required Items
+
+###### Required Methods
+
+- `list_dropped`: As [`CatalogSoftDelete::list_dropped`], for `caller`.
+- `undrop`: As [`CatalogSoftDelete::undrop`], for `caller`.
+
+##### Implementations
+
+This trait is implemented for the following types:
+
+- `ServerIdentity`
+
 #### Trait `CallerCatalog`
 
 A built declared catalog: the analyzer's `Catalog` with the caller of each call (§3.2).
@@ -3528,6 +3568,11 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
 - `load_table`: As `Catalog::load_table`, for `caller`.
 
 ##### Provided Methods
+
+- ```rust
+  fn as_soft_delete(self: &Self) -> Option<&dyn CallerSoftDelete> { /* ... */ }
+  ```
+  The soft-delete half, when the catalog keeps dropped objects. The default keeps none.
 
 - ```rust
   fn epoch(self: &Self) -> u64 { /* ... */ }
@@ -4132,7 +4177,7 @@ Fields:
 
 | Name | Type | Documentation |
 |------|------|---------------|
-| `reason` | `Option<String>` | Why: `user`, `timeout`, `admin`, `quota`, `drain` or `client_gone`; `None` when unknown. |
+| `reason` | `Option<String>` | Why: `user`, `timeout`, `admin`, `quota`, `drain`, `client_gone`, `scan_limit` or `result_limit`; `None`<br>when unknown. |
 | `usage` | `UsageRecord` | What it used before it ended. |
 
 ##### Implementations
@@ -5707,6 +5752,32 @@ let c = coalesce([col("a"), lit(0)]);
 pub fn coalesce(cols: impl IntoIterator<Item = crate::Column>) -> crate::Column { /* ... */ }
 ```
 
+### Re-exports
+
+#### Re-export `BoolOrColumn`
+
+```rust
+pub use args::BoolOrColumn;
+```
+
+#### Re-export `IntOrColumn`
+
+```rust
+pub use args::IntOrColumn;
+```
+
+#### Re-export `NumberOrColumn`
+
+```rust
+pub use args::NumberOrColumn;
+```
+
+#### Re-export `generated::*`
+
+```rust
+pub use generated::*;
+```
+
 ## Module `grants`
 
 The `grants` access-policy provider.
@@ -7099,8 +7170,9 @@ pub struct Catalog<'a> {
 - ```rust
   pub fn qualified(database: &str, name: &str) -> String { /* ... */ }
   ```
-  `database.name` as one name for the one-name calls: the database is read as a (possibly
-  dotted) namespace and the name as a single part, as Spark's two-argument overloads do.
+  `database.name` as one name for the one-name calls: the database and the name are each
+  read as a single part, dots included, as Spark's two-argument overloads do
+  (`tableExists("t", "spark_catalog.default")` is `false`; Spark 4.0.0 and 4.2.0 runs).
 
 - ```rust
   pub fn list_catalogs_matching(self: &Self, pattern: Option<&str>) -> Vec<String> { /* ... */ }
@@ -7176,7 +7248,8 @@ pub struct Catalog<'a> {
 - ```rust
   pub fn current_database(self: &Self) -> String { /* ... */ }
   ```
-  The current namespace.
+  The current namespace: under a declared catalog its own, parts joined as Spark's
+  `currentNamespace.quoted` (`db.inner`; empty after `USE <catalog>`).
 
 - ```rust
   pub async fn set_current_database(self: &Self, name: &str) -> Result<(), KrishivError> { /* ... */ }
@@ -8443,6 +8516,30 @@ pub use config_defaults::ConfigSource;
 
 ```rust
 pub use sessions::Transport;
+```
+
+### Re-export `DeliveryGuarantee`
+
+```rust
+pub use streams::DeliveryGuarantee;
+```
+
+### Re-export `StreamInfo`
+
+```rust
+pub use streams::StreamInfo;
+```
+
+### Re-export `StreamRegistry`
+
+```rust
+pub use streams::StreamRegistry;
+```
+
+### Re-export `StreamState`
+
+```rust
+pub use streams::StreamState;
 ```
 
 ### Re-export `capabilities`

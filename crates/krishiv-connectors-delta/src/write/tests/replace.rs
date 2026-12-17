@@ -128,6 +128,33 @@ fn a_replace_commits_new_metadata_removes_and_adds_as_delta_spark() {
     assert_eq!(data_files(&env.dir), 4);
 }
 
+/// A comment set before or after `replacing` is the replacement's `description`.
+#[test]
+fn a_replacement_takes_its_comment_whichever_call_comes_first() {
+    for (case, after) in [("after", true), ("before", false)] {
+        let env = Env::new();
+        two_versions(&env);
+        let table = if after {
+            replacing(&env, &[], true).with_description(Some("a comment".to_owned()))
+        } else {
+            NewDeltaTable::new(
+                env.engine.clone(),
+                &cd_schema(),
+                Vec::new(),
+                BTreeMap::new(),
+                None,
+            )
+            .unwrap()
+            .with_description(Some("a comment".to_owned()))
+            .replacing(env.open().unwrap(), true, true)
+        };
+        env.write(&table, WriteMode::Append, cd_rows(&[10]), &[])
+            .unwrap();
+        let meta = action(&env.log(2), "metaData").unwrap().clone();
+        assert_eq!(meta["description"], "a comment", "{case}");
+    }
+}
+
 /// `REPLACE TABLE` without a query: the operation's name, no metrics, an empty table.
 #[test]
 fn a_replace_without_a_query_leaves_an_empty_table() {

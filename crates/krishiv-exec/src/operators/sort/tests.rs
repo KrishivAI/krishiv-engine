@@ -1222,14 +1222,22 @@ fn a_wide_bucket_merge_sorts_in_the_merge_order() {
             Arc::clone(&keys),
             &bucketed,
             b,
+            None,
             &handle,
         )
         .unwrap();
         assert_eq!(sorted.sorts_rows(), !want.is_empty(), "bucket {b}");
         assert_eq!(drain(sorted), want, "bucket {b}");
         // A pool too small for the keyed rows: the tree, same order.
-        let fallback =
-            Merger::bucket(Arc::clone(&schema), Arc::clone(&keys), &bucketed, b, &small).unwrap();
+        let fallback = Merger::bucket(
+            Arc::clone(&schema),
+            Arc::clone(&keys),
+            &bucketed,
+            b,
+            None,
+            &small,
+        )
+        .unwrap();
         assert!(!fallback.sorts_rows());
         assert_eq!(drain(fallback), want, "bucket {b}");
     }
@@ -1247,7 +1255,7 @@ fn a_wide_bucket_merge_sorts_in_the_merge_order() {
         .unwrap(),
     );
     assert_eq!(want.len(), 100 * n);
-    let merger = Merger::bucket(schema, keys, &plain, 0, &handle).unwrap();
+    let merger = Merger::bucket(schema, keys, &plain, 0, None, &handle).unwrap();
     assert!(!merger.sorts_rows(), "an unbucketed merge runs the tree");
     assert_eq!(drain(merger), want);
 }
@@ -1293,7 +1301,7 @@ fn cut(memory: &[Slice], parts: usize) -> Vec<Vec<Slice>> {
 fn sort_all(parts: &[Vec<Slice>]) -> Vec<(u32, u32)> {
     parts
         .iter()
-        .flat_map(|part| sort_slices(part).unwrap())
+        .flat_map(|part| sort_slices(part, None).unwrap())
         .collect()
 }
 
@@ -1637,7 +1645,7 @@ fn a_part_with_a_shared_prefix_sorts_past_it() {
             (s, all)
         })
         .collect();
-    let order = sort_slices(&memory).unwrap();
+    let order = sort_slices(&memory, None).unwrap();
     assert_eq!(order.len(), 1000);
     let row = |&(s, r): &(u32, u32)| memory[s as usize].0.rows.row(r as usize);
     assert!(order.windows(2).all(|w| row(&w[0]) <= row(&w[1])));
@@ -1678,7 +1686,7 @@ fn merging_the_slices_gives_the_order_of_sorting_them() {
             let row = |(s, r): (u32, u32)| memory[s as usize].0.rows.row(r as usize);
             row(a).cmp(&row(b)).then(a.cmp(&b))
         });
-        assert_eq!(sort_slices(&memory).unwrap(), want, "{sizes:?}");
+        assert_eq!(sort_slices(&memory, None).unwrap(), want, "{sizes:?}");
     }
 }
 
@@ -1688,8 +1696,8 @@ fn the_shared_prefix_of_nothing_sorts_nothing() {
     let keys = KeyEncoder::new(&schema, &[SortKey::asc(0)]).unwrap();
     let batch = int_batches(&schema, 1, 10, scattered).remove(0);
     let s = Arc::new(SortedBatch::new(batch, &keys, None).unwrap());
-    assert!(sort_slices(&[(s, 3..3)]).unwrap().is_empty());
-    assert!(sort_slices(&[]).unwrap().is_empty());
+    assert!(sort_slices(&[(s, 3..3)], None).unwrap().is_empty());
+    assert!(sort_slices(&[], None).unwrap().is_empty());
 }
 
 /// Strings of different lengths, sharing a long prefix and, in places, being

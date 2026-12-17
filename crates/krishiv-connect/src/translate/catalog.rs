@@ -177,6 +177,10 @@ pub struct CreateTable {
     pub description: String,
     /// The options, with the `path` option last when the message has a `path`.
     pub options: Vec<(String, String)>,
+    /// The `plan_id` of the relation that carries the call: Spark's plan cache keys the translation
+    /// of a relation a client sends again on it, so the table is created once per relation, not
+    /// once per call text. Set by the translator; `None` when the client sent none.
+    pub plan_id: Option<i64>,
 }
 
 /// Reads a `Catalog` message.
@@ -372,6 +376,7 @@ fn create_table(
         description: description.unwrap_or("").to_owned(),
         options,
         lossy_in_escaped_mode,
+        plan_id: None,
     })
 }
 

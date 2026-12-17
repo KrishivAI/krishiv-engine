@@ -10,6 +10,7 @@ Protocol per query:
      drift (thermal, page cache, neighbours) hits both engines alike. Each timed run executes the query to
      completion and materialises every result row; seconds are measured inside the engine process (Krishiv: the
      runner, around parse + plan + execute + collect; DuckDB: ``execute().fetchall()``).
+     CPU seconds (user + system) of each engine's process are read around the same runs.
   3. Statistics: per-query ratio = median(Krishiv) / median(DuckDB) with a bootstrap 95% CI (resampling both
      sample sets independently); geomean of the ratios with a bootstrap CI over queries x samples.
   4. ``/proc/loadavg`` (1 minute) is recorded before and after each query; a run whose maximum exceeds
@@ -40,7 +41,7 @@ from .adapters.krishiv import KrishivEngine, RunnerCrashed, RunnerError
 from .errors import describe_error
 from .paths import data_root, dataset_dir, fmt_sf, results_dir
 from .refcache import RefCache
-from .resources import evict_page_cache
+from .resources import cpu_cell, cpu_pair_fields, cpu_spent, cpu_summary, evict_page_cache, ratio_cell
 from .runner import cold_record, git_info, load_queries, machine_info
 
 LOAD_INDICATIVE = 4.0
@@ -341,10 +342,13 @@ def _one_query(
     if not ok:
         return {**entry, "status": "failed", "reason": f"wrong result: {msg[:300]}"}
     times: dict[str, list[float]] = {"krishiv": [], "duckdb": []}
+    cpus: dict[str, list[float | None]] = {"krishiv": [], "duckdb": []}
+    engines: dict[str, Engine] = {"krishiv": krishiv, "duckdb": duck}
     for _ in range(reps):
         for who in PATTERN:
             if cold_root is not None:
                 evict_page_cache(cold_root)
+            cpu0 = engines[who].cpu_seconds_total()
             if who == "krishiv":
                 try:
                     rows, secs = krishiv.timed_run(q)
@@ -361,6 +365,7 @@ def _one_query(
                         "status": "failed",
                         "reason": f"duckdb timed run {describe_error(e)}",
                     }
+            cpus[who].append(cpu_spent(cpu0, engines[who].cpu_seconds_total()))
             times[who].append(secs)
     k, d = times["krishiv"], times["duckdb"]
     lo, hi = bootstrap_ci(k, d)
@@ -372,6 +377,7 @@ def _one_query(
         duckdb_median_s=statistics.median(d),
         ratio=statistics.median(k) / statistics.median(d),
         ratio_ci95=[lo, hi],
+        **cpu_pair_fields("krishiv", "duckdb", cpus, num="krishiv", den="duckdb"),
         load_before=load_before,
         load_after=loadavg(),
     )
@@ -412,23 +418,38 @@ def summarize(record: dict, a: str = "krishiv", b: str = "duckdb") -> dict:
         s.update(
             geomean=geomean(list(ratios.values())), geomean_ci95=[lo, hi], worst_query=worst, worst_ratio=ratios[worst]
         )
+        s.update(cpu_summary(ok))
     return s
+
+
+def cpu_lines(summary: dict, ratio: str) -> list[str]:
+    """The CPU sentence under a comparison table; nothing when no query has a CPU ratio."""
+    if "cpu_geomean" not in summary:
+        return []
+    # DuckDB runs inside the harness and its timed call ends with every row as a Python object; Krishiv's does not.
+    rows = "; DuckDB's includes turning its rows into Python objects" if "DuckDB" in ratio else ""
+    return [
+        f"CPU time {ratio}, geomean over {summary['cpu_queries']} queries: **{summary['cpu_geomean']:.2f}x** "
+        f"(user + system seconds of the engine's process, mean per run{rows})."
+    ]
 
 
 def markdown(record: dict) -> str:
     s = record["summary"]
     lines = [
-        "| query | Krishiv ms | DuckDB ms | ratio | 95% CI | load |",
-        "|---|---:|---:|---:|---|---:|",
+        "| query | Krishiv ms | DuckDB ms | ratio | 95% CI | Krishiv CPU ms | DuckDB CPU ms | CPU ratio | load |",
+        "|---|---:|---:|---:|---|---:|---:|---:|---:|",
     ]
     for q, e in record["queries"].items():
         if e["status"] == "ok":
             lines.append(
                 f"| {q} | {e['krishiv_median_s'] * 1000:.1f} | {e['duckdb_median_s'] * 1000:.1f} | {e['ratio']:.2f} "
-                f"| {e['ratio_ci95'][0]:.2f}-{e['ratio_ci95'][1]:.2f} | {max(e['load_before'], e['load_after']):.1f} |"
+                f"| {e['ratio_ci95'][0]:.2f}-{e['ratio_ci95'][1]:.2f} "
+                f"| {cpu_cell(e.get('krishiv_cpu_mean_s'))} | {cpu_cell(e.get('duckdb_cpu_mean_s'))} "
+                f"| {ratio_cell(e.get('cpu_ratio'))} | {max(e['load_before'], e['load_after']):.1f} |"
             )
         else:
-            lines.append(f"| {q} | failed | - | - | {e['reason'][:80].replace('|', '/')} | - |")
+            lines.append(f"| {q} | failed | - | - | {e['reason'][:80].replace('|', '/')} | - | - | - | - |")
     lines.append("")
     if "geomean" in s:
         lines.append(
@@ -436,6 +457,7 @@ def markdown(record: dict) -> str:
             f"(95% CI {s['geomean_ci95'][0]:.2f}-{s['geomean_ci95'][1]:.2f}); worst {s['worst_query']} "
             f"**{s['worst_ratio']:.2f}x**."
         )
+        lines += cpu_lines(s, "Krishiv / DuckDB")
     else:
         lines.append(f"No query passed the correctness check (0/{s['queries_total']}).")
     lines.append(load_line(record))
