@@ -353,6 +353,9 @@ def test_xml_writer_round_trips(spark: SparkSession, df, tmp_path) -> None:
     df.write.xml(out, rowTag="row")
     back = spark.read.option("rowTag", "row").xml(out)
     assert sorted(back.collect()) == sorted(df.collect())
+    positional = str(tmp_path / "z")
+    df.write.xml(positional, "row", "overwrite")
+    assert sorted(spark.read.option("rowTag", "row").xml(positional).collect()) == sorted(df.collect())
     with pytest.raises(errors.AnalysisException, match="rowTag"):
         df.write.xml(str(tmp_path / "y"))
 

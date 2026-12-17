@@ -124,10 +124,13 @@ fn structural_errors_anywhere_stop_the_read_like_spark() {
         "<?xml version=\"1.0\"?><!DOCTYPE r [<!ENTITY e \"z\">]><r><row><a>1</a></row><x>&e;</x><row><a>2</a></row></r>",
         "<r><row><a>1</a></row><x>a < b</x><row><a>2</a></row></r>",
         "<r><row><a>1</a></row><row x=\"a<b\"><a>2</a></row><row><a>3</a></row></r>",
+        "<r><row><a>1</a></row></r>junk",
     ];
     for t in stops {
         assert_eq!(flags(t), [false, true], "{t}");
     }
+    // Text before the root leaves only the bad record.
+    assert_eq!(flags("junk<r><row><a>1</a></row></r>"), [true]);
     // These keep their rows: an unclosed root, and entity or `&` errors
     // inside a record (the decoder judges those; the read goes on).
     assert_eq!(

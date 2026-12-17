@@ -516,6 +516,8 @@ fn the_first_markup_error_is_one_bad_record_in_every_mode() {
             "<r><row><a>1</a></row><row x=\"a<b\"><a>2</a></row><row><a>3</a></row></r>",
             Some("1"),
         ),
+        ("<r><row><a>1</a></row></r>junk", Some("1")),
+        ("junk<r><row><a>1</a></row></r>", None),
     ];
     for (n, (text, before)) in files.iter().enumerate() {
         let f = put(&dir, &format!("g{n}.xml"), text.as_bytes());

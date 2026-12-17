@@ -456,11 +456,14 @@ class DataFrameWriter:
     def xml(
         self,
         path: str,
+        rowTag: str | None = None,
         mode: str | None = None,
         partitionBy: str | list[str] | tuple[str, ...] | None = None,
         **options: object,
     ) -> None:
         """Writes the rows as XML files; ``rowTag`` is required, as in Spark."""
+        if rowTag is not None:
+            options["rowTag"] = rowTag
         self.save(path, format="xml", mode=mode, partitionBy=partitionBy, **options)
 
     def text(

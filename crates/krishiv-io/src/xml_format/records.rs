@@ -70,6 +70,9 @@ pub(crate) fn split_records(text: &str, row_tag: &str, local: bool) -> Vec<Recor
             // Between records an undefined entity or a bad reference stops
             // the read; inside a record the decoder judges the text.
             Ok(Event::Text(t)) if depth == 0 && t.as_ref().contains(&b'&') => Err(()),
+            // Text outside the root element that is not whitespace is an
+            // error in Spark, before or after the root.
+            Ok(Event::Text(t)) if open == 0 && !t.iter().all(u8::is_ascii_whitespace) => Err(()),
             Ok(Event::GeneralRef(r))
                 if depth == 0
                     && !matches!(r.resolve_char_ref(), Ok(Some(_)))
