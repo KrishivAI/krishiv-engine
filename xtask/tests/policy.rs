@@ -563,8 +563,8 @@ fn ci_policy_wiring() {
         "fuzz-build",
     ] {
         assert!(
-            job(&ci, name).contains("github.event_name != 'merge_group'")
-                || job(&ci, name).contains("github.event_name == 'pull_request'"),
+            without_runner(job(&ci, name)).contains("github.event_name != 'merge_group'")
+                || without_runner(job(&ci, name)).contains("github.event_name == 'pull_request'"),
             "{name} must not run in the merge queue"
         );
     }
@@ -578,7 +578,7 @@ fn ci_policy_wiring() {
         "layering",
     ] {
         assert!(
-            !job(&ci, name).contains("merge_group"),
+            !without_runner(job(&ci, name)).contains("merge_group"),
             "{name} must run in the merge queue"
         );
     }
@@ -1956,4 +1956,54 @@ fn claude_review_runs_on_main_with_a_confined_session() {
     }
     assert!(!code.contains("pull_request_review_comment"));
     assert!(!code.contains("issues: write"));
+}
+
+/// A job's text without its `runs-on` line: which runner a job gets names events too (the Celesto guard), and says
+/// nothing about whether the job runs on them.
+fn without_runner(job: impl AsRef<str>) -> String {
+    job.as_ref()
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("runs-on:"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The workflow lint accepts the Celesto `runs-on` on any job of ci.yml, so the jobs are pinned here. A job that goes
+/// on this list runs on a third party's VM: it must hold no secret and no write token, and no other job may trust its
+/// outputs.
+#[test]
+fn only_the_agreed_jobs_run_on_celesto() {
+    let ci = read(".github/workflows/ci.yml");
+    let jobs = ci.split_once("\njobs:\n").map_or("", |(_, rest)| rest);
+    let names = jobs.lines().filter_map(|l| {
+        let name = l.strip_prefix("  ")?.strip_suffix(':')?;
+        (!name.is_empty() && !name.starts_with([' ', '#'])).then_some(name)
+    });
+    let mut on_celesto = Vec::new();
+    for name in names {
+        let text: String = job(&ci, name)
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !text.to_ascii_lowercase().contains("celesto") {
+            continue;
+        }
+        for banned in [
+            ": write",
+            "write-all",
+            "id-token",
+            "secrets.",
+            "secrets:",
+            "outputs:",
+        ] {
+            assert!(
+                !text.contains(banned),
+                "{name} runs on Celesto and has `{banned}`"
+            );
+        }
+        on_celesto.push(name);
+    }
+    on_celesto.sort_unstable();
+    assert_eq!(on_celesto, ["fmt", "layering", "machete", "text-lint"]);
 }
