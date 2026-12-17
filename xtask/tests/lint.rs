@@ -165,6 +165,18 @@ fn global_zone_lookups_are_found() {
         global_tz_lookups_in(src),
         [(1, "Zone::get("), (3, "Zone::get("), (4, "tz::db()")]
     );
+    let src = "let a = ts.in_tz(\"Asia/Kolkata\")?;\nlet b = s.parse::<ZonedDateTime>()?;\nlet c = p.parse_zoned_datetime(s)?;\nlet d = tm.to_zoned_datetime()?;\nlet e = ts.to_zoned_datetime(TimeZone::UTC);\nlet f = ZonedDateTime::now();\nlet g = TimeZone::system();\n";
+    assert_eq!(
+        global_tz_lookups_in(src),
+        [
+            (1, ".in_tz("),
+            (2, "parse::<ZonedDateTime>"),
+            (3, "parse_zoned_datetime("),
+            (4, "to_zoned_datetime()"),
+            (6, "ZonedDateTime::now("),
+            (7, "TimeZone::system("),
+        ]
+    );
 }
 
 #[test]

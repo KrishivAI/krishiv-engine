@@ -331,8 +331,24 @@ pub fn unjustified_admin_arms(text: &str) -> Vec<usize> {
 /// its default features), so zone results would depend on the host (ADR
 /// 0028). Zone names resolve through `TimeZoneDatabase::bundled()`
 /// (`krishiv_kernels::datetime::bundled_db`). `Zone::get(` also matches
-/// `TimeZone::get(` and an alias of it.
-pub const GLOBAL_TZ_LOOKUPS: &[&str] = &["Zone::get(", "tz::db()"];
+/// `TimeZone::get(` and an alias of it. The rest are the jiff 1.1.1 calls
+/// that read the global database or the host's zone (`in_tz` on
+/// timestamps, civil and zoned values; the zoned parsers of `fmt::temporal`
+/// and `fmt::rfc2822`; `BrokenDownTime::to_zoned_datetime()` without a
+/// zone; `ZonedDateTime::now`; the system zone). `to_zoned_datetime(tz)`
+/// with a zone reads no database and is allowed.
+pub const GLOBAL_TZ_LOOKUPS: &[&str] = &[
+    "Zone::get(",
+    "tz::db()",
+    ".in_tz(",
+    "parse_zoned_datetime(",
+    "parse::<ZonedDateTime>",
+    "parse::<jiff::ZonedDateTime>",
+    "to_zoned_datetime()",
+    "ZonedDateTime::now(",
+    "TimeZone::system(",
+    "TimeZone::try_system(",
+];
 
 /// Uses of `jiff`'s global zone database in `text`, as `(line, pattern)`.
 #[must_use]
