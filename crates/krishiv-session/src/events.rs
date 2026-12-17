@@ -117,7 +117,7 @@ pub enum QueryEventKind {
     Finished(Box<FinishedEvent>),
     /// The query was cancelled.
     Cancelled {
-        /// Why: `user`, `timeout`, `admin`, `quota`, `drain`, `client_gone` or `scan_limit`; `None`
+        /// Why: `user`, `timeout`, `admin`, `quota`, `drain`, `client_gone`, `scan_limit` or `result_limit`; `None`
         /// when unknown.
         reason: Option<String>,
         /// What it used before it ended.
