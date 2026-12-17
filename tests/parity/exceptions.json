@@ -1,0 +1,11 @@
+[
+  {
+    "id": "js.string-literal-column-name",
+    "surface": "js",
+    "what": "The default output column name of a call over a string literal that holds a quote, a backslash or a control character.",
+    "difference": "PySpark names the column after the string itself; JS sends the string as CAST(X'<UTF-8 hex>' AS STRING) and the name shows the cast. Add .alias(name) for another name.",
+    "reason": "The JS transport is SQL text, and this form parses the same with spark.sql.parser.escapedStringLiterals off and on.",
+    "decided": "ADR 0063, design D1a",
+    "test": "js/test/generated.test.ts"
+  }
+]

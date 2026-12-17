@@ -103,6 +103,10 @@ describe("generated builders", () => {
     expect(generated.upper(lit("a")).sql).toBe("upper('a')");
   });
 
+  it("refuses a number where the parameter takes a column or a name", () => {
+    expect(() => generated.abs(3 as unknown as string)).toThrow(TypeError);
+  });
+
   it("leaves a trailing optional argument out", () => {
     expect(generated.lower(col("t.s")).sql).toBe("lower(`t`.`s`)");
     expect(generated.coalesce("a", "b").sql).toBe("coalesce(`a`, `b`)");

@@ -9,11 +9,12 @@ export type ColumnOrName = Column | string;
 export { lit };
 
 export function column(c: Column): Column {
+  if (!(c instanceof Column)) throw new TypeError(`expected a Column, got ${typeof c}`);
   return c;
 }
 
 export function name(c: ColumnOrName): Column {
-  return typeof c === "string" ? col(c) : c;
+  return typeof c === "string" ? col(c) : column(c);
 }
 
 const INT_MIN = -(2n ** 31n), INT_MAX = 2n ** 31n - 1n;
@@ -46,6 +47,7 @@ export function nameOrDouble(v: ColumnOrName | number): Column {
 }
 
 export function options(o: Record<string, string>): Column {
+  if (o instanceof Column) throw new TypeError("expected an object of option names to values, got a Column");
   return call("map", Object.entries(o).flatMap(([k, v]) => [lit(k), lit(v)]));
 }
 
