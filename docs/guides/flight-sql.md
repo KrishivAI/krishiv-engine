@@ -80,10 +80,14 @@ cur.adbc_ingest("scratch", arrow_table, temporary=True)  # a table of this sessi
 | Reading a year-month interval result with pyarrow | pyarrow raises `KeyError: 21`: it has no type for it | cast the column to `STRING` in the query |
 | Any other Flight SQL command or action, such as transactions or Substrait plans | refused with `UNIMPLEMENTED` | send SQL text |
 
-The update count (JDBC `executeUpdate`, ADBC `execute_update`) is a statement's `num_affected_rows` result where it
-has one (`UPDATE`, `DELETE`, `MERGE` on a Delta table), else the rows it wrote to the files of a file-format table (not Delta or Iceberg: an
-`INSERT`, a `CREATE TABLE AS SELECT`; a multi-table `INSERT` sums its clauses), else `0` (DDL, `SET`). A prepared update sums the counts of its
-bound rows. The rows written are read from the `system.queries` history: a
+The update count (JDBC `executeUpdate`, ADBC `execute_update`) is:
+
+- the statement's `num_affected_rows` result, where it has one (`UPDATE`, `DELETE`, `MERGE` on a Delta table);
+- else the rows that an `INSERT` or a `CREATE TABLE AS SELECT` wrote to a file-format table (a multi-table `INSERT`
+  sums its clauses; writes to Delta and Iceberg tables are not counted here);
+- else `0` (DDL, `SET`).
+
+A prepared update sums the counts of its bound rows. The rows written are read from the `system.queries` history: a
 multi-table `INSERT` with more clauses than `krishiv.system.queries.capacity` counts too few, because the history has
 dropped its first clauses' rows. Temporary views are listed under the empty catalog: local ones in the empty schema, global ones in
 `global_temp`, so `adbc_get_objects` and JDBC's `getTables` both find them. The ADBC and JDBC behaviour above was
