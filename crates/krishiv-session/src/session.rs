@@ -655,7 +655,9 @@ impl Session {
             }
             Statement::Analyze(a) => Box::pin(self.exec_analyze(&a, query)).await,
             Statement::AnalyzeTables(a) => Box::pin(self.exec_analyze_tables(&a)).await,
-            Statement::CreatePipelineDataset(c) => Self::exec_create_pipeline_dataset(&c),
+            Statement::CreatePipelineDataset(c) => {
+                Box::pin(self.exec_create_pipeline_dataset(&c, &env, redacted)).await
+            }
             Statement::CreateFlow(f) => self.exec_create_flow(&f),
             Statement::LoadData(l) => self.exec_load_data(&l),
             Statement::InsertDirectory(d) => {
@@ -928,8 +930,9 @@ impl Session {
         if is_global_key(name) {
             return false;
         }
-        let dropped = self.state.catalog.drop_table(name);
-        self.state.cache.forget_table(name);
+        let case_sensitive = self.query_env().analysis.conf.case_sensitive;
+        let dropped = self.state.catalog.drop_table(name, case_sensitive);
+        self.state.cache.forget_view(name, case_sensitive);
         dropped
     }
 
@@ -957,7 +960,7 @@ impl Session {
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// ```
     pub fn uncache_table(&self, name: &str) {
-        self.state.cache.forget_table(name);
+        self.forget_cached_relation(name);
     }
 
     /// Drops the cached relations reading the table `name` (Spark's
