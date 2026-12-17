@@ -878,8 +878,10 @@ impl Session {
     }
 
     /// Attaches the query reserved for row `id` to the runtime's registry,
-    /// with its time limit: the shorter of `krishiv.query.maxExecutionTime`
-    /// and the statement's [`crate::QueryOptions::deadline`]. A cancellation
+    /// with its time limit: the shortest of `krishiv.query.maxExecutionTime`
+    /// (zero is none), the statement's [`crate::QueryOptions::deadline`] and `fixed`, the limit
+    /// its admission fixed (a resource group's `perQueryExecutionTimeLimit`, which the session
+    /// cannot raise). A cancellation
     /// that arrived before the query's context existed is applied now.
     ///
     /// # Errors
@@ -889,14 +891,34 @@ impl Session {
         query: &Arc<krishiv_exec::QueryContext>,
         id: &str,
         config: &Config,
+        fixed: Option<std::time::Duration>,
     ) -> Result<(), KrishivError> {
         let configured = config
             .get(&krishiv_common::config::QUERY_MAX_EXECUTION_TIME)
-            .and_then(krishiv_common::config::ConfigValue::as_duration);
-        let limit = match (configured, self.deadline) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
+            .and_then(krishiv_common::config::ConfigValue::as_duration)
+            // Zero is no limit, as unset is.
+            .filter(|d| !d.is_zero());
+        use crate::cancel::{
+            SETTING_GROUP_TIME, SETTING_SESSION_TIME, SETTING_STATEMENT_DEADLINE, TimeLimit,
         };
+        // The group's limit first: on a tie it is the one only an administrator can raise.
+        let limit = [
+            fixed.map(|after| TimeLimit {
+                after,
+                setting: SETTING_GROUP_TIME,
+            }),
+            self.deadline.map(|after| TimeLimit {
+                after,
+                setting: SETTING_STATEMENT_DEADLINE,
+            }),
+            configured.map(|after| TimeLimit {
+                after,
+                setting: SETTING_SESSION_TIME,
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .min_by_key(|l| l.after);
         let runtime = &self.state.runtime;
         match runtime.attach(query.id().0, query, limit) {
             Attached::Run => Ok(()),
@@ -1046,7 +1068,7 @@ mod tests {
             ExecConfig::default(),
             s.state.memory.child("q", None),
         );
-        s.attach(&query, &id, &Config::new()).unwrap();
+        s.attach(&query, &id, &Config::new(), None).unwrap();
         assert_eq!(
             query.check_cancelled().unwrap_err().error_class().name(),
             "OPERATION_CANCELED"
@@ -1078,7 +1100,7 @@ mod tests {
             ExecConfig::default(),
             s.state.memory.child("late", None),
         );
-        let e = s.attach(&query, &late, &Config::new()).unwrap_err();
+        let e = s.attach(&query, &late, &Config::new(), None).unwrap_err();
         assert_eq!(e.error_class().name(), "INVALID_HANDLE.SESSION_CLOSED");
     }
 

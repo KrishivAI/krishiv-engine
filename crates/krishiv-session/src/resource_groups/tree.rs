@@ -16,6 +16,7 @@ use krishiv_exec::WorkloadClass;
 use tokio::sync::oneshot;
 
 use super::config::{GroupCfg, Policy, ScanQuota};
+use crate::admission::QueryLimits;
 
 /// What a dispatch hands to a waiter: a slot, or the refusal of a quota spent while it waited.
 pub(super) type Grant = Result<GroupSlot, KrishivError>;
@@ -52,6 +53,8 @@ struct Node {
     priority: u8,
     class: WorkloadClass,
     scan_quota: Option<ScanQuota>,
+    /// The per-query limits, each the group's own or else its nearest ancestor's.
+    limits: QueryLimits,
     // Counters, over the group's subtree.
     running: usize,
     queued: usize,
@@ -83,9 +86,41 @@ pub(super) enum Refusal {
     },
 }
 
+/// What a group takes from its parent when it does not set it itself.
+#[derive(Clone, Copy)]
+struct Inherited {
+    priority: u8,
+    class: WorkloadClass,
+    limits: QueryLimits,
+}
+
+impl Inherited {
+    /// What a root group starts from.
+    const ROOT: Self = Self {
+        priority: 50,
+        class: WorkloadClass::Interactive,
+        limits: QueryLimits {
+            max_execution_time: None,
+            max_scan_bytes: None,
+            max_result_rows: None,
+            max_result_bytes: None,
+        },
+    };
+
+    /// The values of `cfg`'s group: its own where it sets them, else these.
+    fn under(self, cfg: &GroupCfg) -> Self {
+        Self {
+            priority: cfg.priority.unwrap_or(self.priority),
+            class: cfg.class.unwrap_or(self.class),
+            limits: cfg.limits.or(self.limits),
+        }
+    }
+}
+
 /// What a leaf gives the query it admits.
 pub(super) struct Traits {
     pub(super) budget: Option<usize>,
+    pub(super) limits: QueryLimits,
     pub(super) priority: u8,
     pub(super) class: WorkloadClass,
 }
@@ -126,7 +161,7 @@ impl Shared {
         };
         let now = now_ms();
         for r in roots {
-            let idx = tree.add(r, None, "", 50, WorkloadClass::Interactive, now);
+            let idx = tree.add(r, None, "", Inherited::ROOT, now);
             tree.roots.push(idx);
         }
         Arc::new(Self {
@@ -405,10 +440,14 @@ impl Tree {
         cfg: &GroupCfg,
         id: String,
         parent: Option<usize>,
-        priority: u8,
-        class: WorkloadClass,
+        own: Inherited,
         now: u64,
     ) -> Node {
+        let Inherited {
+            priority,
+            class,
+            limits,
+        } = own;
         Node {
             state: State::Active,
             id,
@@ -423,6 +462,7 @@ impl Tree {
             priority,
             class,
             scan_quota: cfg.scan_quota,
+            limits,
             running: 0,
             queued: 0,
             last_dispatch: 0,
@@ -462,23 +502,14 @@ impl Tree {
         cfg: &GroupCfg,
         parent: Option<usize>,
         prefix: &str,
-        inherited_priority: u8,
-        inherited_class: WorkloadClass,
+        inherited: Inherited,
         now: u64,
     ) -> usize {
         let id = Self::group_id(prefix, &cfg.name);
-        let priority = cfg.priority.unwrap_or(inherited_priority);
-        let class = cfg.class.unwrap_or(inherited_class);
-        let idx = self.alloc(Self::make_node(
-            cfg,
-            id.clone(),
-            parent,
-            priority,
-            class,
-            now,
-        ));
+        let own = inherited.under(cfg);
+        let idx = self.alloc(Self::make_node(cfg, id.clone(), parent, own, now));
         for child in &cfg.children {
-            let c = self.add(child, Some(idx), &id, priority, class, now);
+            let c = self.add(child, Some(idx), &id, own, now);
             if let Some(n) = self.nodes.get_mut(idx) {
                 n.children.push(c);
             }
@@ -497,6 +528,7 @@ impl Tree {
         let n = self.nodes.get(leaf);
         Traits {
             budget: n.and_then(|n| n.per_query_memory),
+            limits: n.map(|n| n.limits).unwrap_or_default(),
             priority: n.map_or(50, |n| n.priority),
             class: n.map_or(WorkloadClass::Interactive, |n| n.class),
         }
@@ -521,7 +553,7 @@ impl Tree {
     pub(super) fn reload(&mut self, roots: &[GroupCfg], now: u64) {
         let mut seen = std::collections::HashSet::new();
         for r in roots {
-            let idx = self.sync(r, None, "", 50, WorkloadClass::Interactive, now, &mut seen);
+            let idx = self.sync(r, None, "", Inherited::ROOT, now, &mut seen);
             if !self.roots.contains(&idx) {
                 self.roots.push(idx);
             }
@@ -534,23 +566,22 @@ impl Tree {
         self.sweep();
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the recursion carries the inherited values"
-    )]
     fn sync(
         &mut self,
         cfg: &GroupCfg,
         parent: Option<usize>,
         prefix: &str,
-        inherited_priority: u8,
-        inherited_class: WorkloadClass,
+        inherited: Inherited,
         now: u64,
         seen: &mut std::collections::HashSet<usize>,
     ) -> usize {
         let id = Self::group_id(prefix, &cfg.name);
-        let priority = cfg.priority.unwrap_or(inherited_priority);
-        let class = cfg.class.unwrap_or(inherited_class);
+        let own = inherited.under(cfg);
+        let Inherited {
+            priority,
+            class,
+            limits,
+        } = own;
         let existing = self
             .nodes
             .iter()
@@ -566,6 +597,7 @@ impl Tree {
                 n.per_query_memory = cfg.per_query_memory;
                 n.priority = priority;
                 n.class = class;
+                n.limits = limits;
                 // The window is realigned when the period changes or the quota is new; the
                 // bytes counted stay while the window does.
                 match (n.scan_quota, cfg.scan_quota) {
@@ -583,14 +615,7 @@ impl Tree {
             }
             i
         } else {
-            let i = self.alloc(Self::make_node(
-                cfg,
-                id.clone(),
-                parent,
-                priority,
-                class,
-                now,
-            ));
+            let i = self.alloc(Self::make_node(cfg, id.clone(), parent, own, now));
             if let Some(p) = parent.and_then(|p| self.nodes.get_mut(p)) {
                 p.children.push(i);
             }
@@ -598,7 +623,7 @@ impl Tree {
         };
         seen.insert(idx);
         for child in &cfg.children {
-            self.sync(child, Some(idx), &id, priority, class, now, seen);
+            self.sync(child, Some(idx), &id, own, now, seen);
         }
         idx
     }

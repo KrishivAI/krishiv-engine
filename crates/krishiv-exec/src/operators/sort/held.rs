@@ -372,6 +372,7 @@ pub(super) fn write_buckets(
                 Arc::clone(encoder),
                 batches,
                 b,
+                None,
                 handle,
             )?),
         };

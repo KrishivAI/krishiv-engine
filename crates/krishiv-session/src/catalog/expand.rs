@@ -396,7 +396,13 @@ impl Expander<'_> {
                 // Debug-quoted parts keep the part boundaries: `a.b` (one part) and `a`.`b` differ.
                 let key = format!(
                     "{:?}",
-                    name.iter().map(|p| p.to_lowercase()).collect::<Vec<_>>()
+                    name.iter()
+                        .map(|p| if self.case_sensitive {
+                            p.clone()
+                        } else {
+                            p.to_lowercase()
+                        })
+                        .collect::<Vec<_>>()
                 );
                 if self.path.contains(&key) {
                     return Err(InternalError {
@@ -523,7 +529,10 @@ impl Expander<'_> {
         }
         if let Some(catalog) = binding.declared_catalog() {
             let read = ReadSource::Table {
-                name: vec![catalog.to_owned(), binding.namespace.clone(), bare.clone()],
+                name: std::iter::once(catalog.to_owned())
+                    .chain(binding.declared_namespace.iter().cloned())
+                    .chain(std::iter::once(bare.clone()))
+                    .collect(),
                 options: options.clone(),
             };
             let read = Arc::new(LogicalPlan::new(PlanNode::Read(read)).with_origin(plan.origin));
@@ -884,6 +893,10 @@ impl Expander<'_> {
                 LogicalPlan::new(PlanNode::Project { input, exprs }).with_origin(plan.origin),
             );
         }
+        // Spark qualifies a permanent view's columns `spark_catalog.<namespace>.<view>` (it shows in a
+        // lateral join's `outer(..)` name), so the alias is those three parts (see `ALIAS_PART_SEP`).
+        let sep = ALIAS_PART_SEP;
+        let table = format!("spark_catalog{sep}{namespace}{sep}{table}");
         self.views.push(view_read(
             name,
             &table,

@@ -102,6 +102,8 @@ pub struct EngineRuntime {
     pub(crate) global_views: crate::catalog::GlobalViewSets,
     /// The sessions, live and recently ended (`system.sessions`).
     pub(crate) sessions: Arc<crate::sessions::SessionRegistry>,
+    /// The streaming queries (`system.streams`).
+    pub(crate) streams: Arc<crate::streams::StreamRegistry>,
     /// The session actions running now, cancellable before their query exists.
     pub(crate) actions: Arc<crate::action::Actions>,
     /// The I/O scheduler: pacing, the file-metadata and block caches and
@@ -497,6 +499,7 @@ impl EngineRuntime {
             admin_defaults: RwLock::default(),
             global_views: crate::catalog::GlobalViewSets::default(),
             sessions: Arc::default(),
+            streams: Arc::default(),
             admission,
             resource_groups,
             actions: Arc::default(),
@@ -652,7 +655,7 @@ impl EngineRuntime {
         &self,
         index: u64,
         query: &Arc<QueryContext>,
-        limit: Option<std::time::Duration>,
+        limit: Option<crate::cancel::TimeLimit>,
     ) -> Attached {
         let attached = {
             let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
@@ -901,6 +904,7 @@ impl EngineRuntime {
         Arc::new(crate::sessions::SessionView {
             registry: Arc::clone(&self.sessions),
             running: Box::new(move || runtime.running_counts()),
+            streams: Arc::clone(&self.streams),
         })
     }
 

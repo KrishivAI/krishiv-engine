@@ -80,6 +80,8 @@ Each row links to the full description in [known differences](../concepts/known-
 | [A compressed text chunk that inflates past 128 MiB](../concepts/known-differences.md#a-compressed-text-chunk-that-inflates-past-128-mib) |
 | [UTF-16 and other character sets in CSV and JSON](../concepts/known-differences.md#utf-16-and-other-character-sets-in-csv-and-json) |
 | [A string that fails inside a nested value of a JSON record](../concepts/known-differences.md#a-string-that-fails-inside-a-nested-value-of-a-json-record) |
+| [JSON maps that catch the upgrade error under `timeParserPolicy=EXCEPTION`](../concepts/known-differences.md#json-maps-that-catch-the-upgrade-error-under-timeparserpolicyexception) |
+| [The cause of a malformed `TIMESTAMP_NTZ` in CSV and JSON files](../concepts/known-differences.md#the-cause-of-a-malformed-timestamp_ntz-in-csv-and-json-files) |
 | [JSON values in a string column](../concepts/known-differences.md#json-values-in-a-string-column) |
 | [JSON member names with a lone surrogate before the 4.2 profile](../concepts/known-differences.md#json-member-names-with-a-lone-surrogate-before-the-42-profile) |
 | [`TRUNCATE TABLE ... PARTITION` of a partition outside the table's directory](../concepts/known-differences.md#truncate-table--partition-of-a-partition-outside-the-tables-directory) |
@@ -104,6 +106,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Python artifacts in server mode](../concepts/known-differences.md#python-artifacts-in-server-mode) |
 | [Python table functions (UDTFs)](../concepts/known-differences.md#python-table-functions-udtfs) |
 | [Parquet `VARIANT` annotation settings](../concepts/known-differences.md#parquet-variant-annotation-settings) |
+| [Temporary views whose names differ only in case](../concepts/known-differences.md#temporary-views-whose-names-differ-only-in-case) |
 | [`schema_of_variant` with `spark.sql.caseSensitive=true`](../concepts/known-differences.md#schema_of_variant-with-sparksqlcasesensitivetrue) |
 | [`PIVOT` cases Spark answers from undefined state are refused](../concepts/known-differences.md#pivot-cases-spark-answers-from-undefined-state-are-refused) |
 | [`spark.sql` with arguments or DataFrames](../concepts/known-differences.md#sparksql-with-arguments-or-dataframes) |
@@ -140,6 +143,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [A killed write leaves finished files that a Spark reader counts](../concepts/known-differences.md#a-killed-write-leaves-finished-files-that-a-spark-reader-counts) |
 | [Found in the 0.3.0 acceptance tests](../concepts/known-differences.md#found-in-the-030-acceptance-tests) |
 | [Not in 0.3](../concepts/known-differences.md#not-in-03) |
+| [`UNDROP`, `SHOW .. DROPPED` and `DESCRIBE HISTORY` (Krishiv extensions)](../concepts/known-differences.md#undrop-show--dropped-and-describe-history-krishiv-extensions) |
 
 ## Where it runs
 

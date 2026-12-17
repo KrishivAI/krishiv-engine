@@ -96,6 +96,14 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 The catalog <catalog> returned a location for <relationName> that Krishiv does not allow (<rule>), so the table was not loaded. This is a fault of the catalog, not a permission you can be granted: an administrator needs to check what the catalog returns for this table.
 ~~~
 
+## KRISHIV_CATALOG_SOFT_DELETE_UNSUPPORTED
+
+SQLSTATE `0A000`.
+
+~~~text
+<statement> needs a catalog that keeps dropped objects, and <catalog> does not. Dropped objects of this catalog cannot be listed or brought back; re-create the object or restore it from a backup.
+~~~
+
 ## KRISHIV_CATALOG_TABLE_UNSUPPORTED
 
 SQLSTATE `0A000`.
@@ -488,7 +496,7 @@ The MCP server already has <maxQueued> calls waiting behind the running query, s
 SQLSTATE `42501`.
 
 ~~~text
-The read-only MCP server runs one read statement; this statement is of class <statementClass>.
+A read-only session runs read statements only; this statement is of class <statementClass>.
 ~~~
 
 ## KRISHIV_NATIVE_ENGINE_UNAVAILABLE
@@ -579,6 +587,14 @@ SQLSTATE `54000`.
 <operation> needs <needed> Python UDF workers at once, and at most <available> can serve it: "<setting>" is <value>, and one of those workers is kept for scalar Python UDFs when there are 2 or more. Raise "<setting>", or call fewer Python UDFs in one operator.
 ~~~
 
+## KRISHIV_PYTHON_WORKER_MODULE_MISSING
+
+SQLSTATE `0A000`.
+
+~~~text
+Python UDFs cannot run on this server: no interpreter for UDF workers has <modules> installed. Install pyspark-client (Spark 4.0 and later) or pyspark (3.5), of the clients' version, and pyarrow in an interpreter listed in "krishiv.python.worker.executables".
+~~~
+
 ## KRISHIV_QUERY_ABORTED_OUT_OF_MEMORY
 
 SQLSTATE `53200`.
@@ -595,12 +611,28 @@ SQLSTATE `HY008`.
 The query <queryId> was stopped by the engine: <reason>.
 ~~~
 
+## KRISHIV_QUERY_RESULT_LIMIT
+
+SQLSTATE `HY008`.
+
+~~~text
+The query <queryId> returned more than its limit of <limit> <unit>, and was cancelled. The limit is its resource group's "<setting>", which only an administrator can raise: return less, with a LIMIT, a filter, an aggregate or fewer columns.
+~~~
+
+## KRISHIV_QUERY_SCAN_LIMIT
+
+SQLSTATE `HY008`.
+
+~~~text
+The query <queryId> read <bytesRead> bytes from storage, past its limit of <limit> bytes, set by "<setting>", and was cancelled. <advice>
+~~~
+
 ## KRISHIV_QUERY_TIMEOUT
 
 SQLSTATE `HY008`.
 
 ~~~text
-The query <queryId> ran longer than its limit of <limit> and was cancelled. Raise "krishiv.query.maxExecutionTime", or make the query cheaper.
+The query <queryId> ran longer than its limit of <limit>, set by "<setting>", and was cancelled. <advice>
 ~~~
 
 ## KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED

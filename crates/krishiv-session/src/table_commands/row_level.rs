@@ -325,6 +325,7 @@ impl Session {
         );
         let found = self
             .hidden_frame(&whole, whole_entry, &with_row_id)
+            .internal()
             .alias(alias)
             .filter(crate::functions::expr_with(&hit, parser)?)
             .group_by([crate::functions::col(ROW_FILE_COLUMN)])
@@ -537,9 +538,10 @@ impl Session {
             .extend(key_options.iter().map(|(k, v)| (k.clone(), v.clone())));
         request.options =
             with_conf_user_metadata(std::mem::take(&mut request.options), &analysis.env.config);
-        let plan = physical.into_table_write(target, TableWriteRequest::RowLevel(request));
+        let plan =
+            physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
         let written = async {
-            let mut stream = self.run(&plan, &analysis.env).await?;
+            let mut stream = self.run_internal(&plan, &analysis.env).await?;
             while let Some(batch) = stream.next().await {
                 batch?;
             }
@@ -649,8 +651,9 @@ impl Session {
         request
             .options
             .extend(key_options.iter().map(|(k, v)| (k.clone(), v.clone())));
-        let plan = physical.into_table_write(target, TableWriteRequest::RowLevel(request));
-        let mut stream = self.run(&plan, &analysis.env).await?;
+        let plan =
+            physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
+        let mut stream = self.run_internal(&plan, &analysis.env).await?;
         while let Some(batch) = stream.next().await {
             batch?;
         }

@@ -4,16 +4,15 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use arrow_schema::SchemaRef;
-use futures::{StreamExt as _, TryStreamExt as _, stream};
 use krishiv_common::config::Config;
 use krishiv_common::error::{ErrorClass, FailedReadFileNoHint, KrishivError};
 use krishiv_io::split::SplitConfig;
 use krishiv_io::{
-    FileFormat, FileRef, FileStatistics, FormatOptions, IoContext, MetadataNeeds, ScalarValue,
-    ScanOptions,
+    FileFormat, FileRef, FileStatistics, FormatOptions, IoContext, MetadataNeeds, MetadataPins,
+    ScalarValue, ScanOptions,
 };
 use krishiv_optimizer::{ColumnStats, StatSource, TableStats};
 use krishiv_plan::Literal;
@@ -22,11 +21,25 @@ use krishiv_types::DecimalType;
 use super::table::TableProvider;
 use crate::error::Result;
 use crate::operators::{FileScan, PathRoots, ScanPushdown};
+use crate::ordered::in_order;
 
-/// Pending footer reads of [`FileTable::open`], in multiples of the
-/// stores' request limit: enough to keep that many requests in flight
-/// across most of a chunk.
-const FOOTER_CHUNK: usize = 4;
+/// The footers a table was opened with: its own until [`FileTable::take_footers`], then only
+/// found while a scan or the one that took them holds them.
+#[derive(Debug, Default)]
+struct Footers {
+    own: Option<Arc<MetadataPins>>,
+    shared: Weak<MetadataPins>,
+}
+
+impl Footers {
+    fn new(pins: MetadataPins) -> Self {
+        let own = (!pins.is_empty()).then(|| Arc::new(pins));
+        Self {
+            shared: own.as_ref().map_or_else(Weak::new, Arc::downgrade),
+            own,
+        }
+    }
+}
 
 /// A table of `files` read by one [`FileFormat`] (spec 13 §7): the file
 /// scan with Spark's split planning, and the row counts, null counts and
@@ -62,6 +75,8 @@ pub struct FileTable {
     wanted: Arc<Mutex<Vec<Vec<String>>>>,
     /// What each [`discover_unique`](Self::discover_unique) call did.
     key_outcomes: Arc<Mutex<Vec<super::key_count::KeyOutcome>>>,
+    /// The footers [`Self::open`] read.
+    footers: Arc<Mutex<Footers>>,
 }
 
 impl FileTable {
@@ -92,7 +107,7 @@ impl FileTable {
         // limit (the scheduler bounds requests per store too); `buffered`
         // keeps file order, so the merged statistics do not depend on
         // which read finishes first. Files go in chunks of
-        // `FOOTER_CHUNK` times that limit, so a table of many files holds
+        // a few times that limit, so a table of many files holds
         // a bounded number of pending reads, not one per file.
         // The read futures of a chunk are built before its stream: a
         // closure that borrows into `stream::iter` makes the future of
@@ -106,6 +121,9 @@ impl FileTable {
         let mut units = Some(0_u64);
         let mut file_rows = Vec::with_capacity(files.len());
         let mut kept = Vec::with_capacity(files.len());
+        // The scan reads the same footers: keep them for it, or a table
+        // whose footers outgrow the metadata cache reads them twice.
+        let mut pins = io.metadata_pins();
         in_order(&files, width, |f| {
             let read = io.read_metadata(format.as_ref(), f, MetadataNeeds::default(), &options);
             let path = f.display_path();
@@ -122,6 +140,7 @@ impl FileTable {
         }, |meta| {
             kept.push(meta.is_some());
             let Some(meta) = meta else { return };
+            pins.pin(&meta);
             let s = meta.statistics();
             known &= s.rows.exact().is_some();
             file_rows.push(s.rows.exact().copied());
@@ -180,13 +199,20 @@ impl FileTable {
             keys: Arc::default(),
             wanted: Arc::default(),
             key_outcomes: Arc::default(),
+            footers: Arc::new(Mutex::new(Footers::new(pins))),
         })
     }
 }
 
 impl TableProvider for FileTable {
     fn scan(&self) -> Result<Arc<dyn ScanPushdown>> {
-        Ok(Arc::new(self.scan.clone()))
+        let footers = self
+            .footers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .shared
+            .upgrade();
+        Ok(Arc::new(self.scan.clone().with_metadata_pins(footers)))
     }
 
     fn statistics(&self) -> Option<TableStats> {
@@ -243,6 +269,16 @@ impl FileTable {
         self
     }
 
+    /// Takes the footers [`Self::open`] read. From now on the table does not keep them: its scans,
+    /// those built later too, share them for as long as the caller or another scan holds them.
+    /// A planner that keeps its tables (a session keeps them with a frame's analysis) gives the
+    /// footers to the one who runs the plan, whose scans are built only then.
+    #[must_use]
+    pub fn take_footers(&self) -> Option<Arc<MetadataPins>> {
+        let mut footers = self.footers.lock().unwrap_or_else(PoisonError::into_inner);
+        footers.own.take().or_else(|| footers.shared.upgrade())
+    }
+
     /// The same table printing its files' `_metadata.file_path` under `roots` (see
     /// [`FileScan::with_path_roots`]).
     #[must_use]
@@ -278,6 +314,12 @@ impl FileTable {
     /// The table's columns as the analyzer resolved them.
     pub(super) fn table_schema(&self) -> &SchemaRef {
         &self.table
+    }
+
+    /// Offers the ranges a planning read fetched to the table's next scan
+    /// ([`FileScan::offer_held`]).
+    pub(super) fn offer_held(&self, held: Arc<krishiv_io::HeldReads>) {
+        self.scan.offer_held(held);
     }
 
     /// The session's scan settings.
@@ -369,30 +411,6 @@ impl FileTable {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(name.to_owned(), distinct);
     }
-}
-
-/// Runs `start(item)` for every item, at most `width` at a time, and
-/// hands each result to `each` in item order. Items go in chunks of
-/// `width * FOOTER_CHUNK`: no more futures than that exist at once. A
-/// chunk's futures are built before its stream, which keeps the caller's
-/// future `Send`.
-async fn in_order<'a, T, O, E, F>(
-    items: &'a [T],
-    width: usize,
-    start: impl Fn(&'a T) -> F,
-    mut each: impl FnMut(O),
-) -> std::result::Result<(), E>
-where
-    F: Future<Output = std::result::Result<O, E>>,
-{
-    for chunk in items.chunks(width.saturating_mul(FOOTER_CHUNK)) {
-        let futures: Vec<F> = chunk.iter().map(&start).collect();
-        let mut results = stream::iter(futures).buffered(width);
-        while let Some(o) = results.try_next().await? {
-            each(o);
-        }
-    }
-    Ok(())
 }
 
 /// A metadata read error as the scan reports it. Schema inference read the
@@ -588,10 +606,6 @@ fn literal(v: &ScalarValue, t: &arrow_schema::DataType) -> Option<Literal> {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "test-only runtime plumbing; never runs on a compute worker"
-)]
 mod tests {
     use super::*;
 
@@ -647,71 +661,6 @@ mod tests {
         assert!(unit_spread(&both, 10, &schema(&["one"])).is_empty());
         let unknown = merge(file(0, 999, Some(100.0)), &file(1000, 1999, None));
         assert!(unit_spread(&unknown, 10, &table).is_empty());
-    }
-
-    /// Counts live futures: one more while a [`Live`] exists.
-    struct Live(Arc<std::sync::Mutex<(usize, usize)>>);
-
-    impl Live {
-        fn new(c: &Arc<std::sync::Mutex<(usize, usize)>>) -> Self {
-            let mut g = c.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            g.0 += 1;
-            g.1 = g.1.max(g.0);
-            Self(Arc::clone(c))
-        }
-    }
-
-    impl Drop for Live {
-        fn drop(&mut self) {
-            let mut g = self
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            g.0 -= 1;
-        }
-    }
-
-    #[test]
-    fn reads_hold_a_bounded_number_of_futures_in_order() {
-        let counts = Arc::new(std::sync::Mutex::new((0, 0)));
-        let items: Vec<usize> = (0..301).collect();
-        let mut seen = Vec::new();
-        let run = in_order(
-            &items,
-            3,
-            |i| {
-                // Counted from creation, not from the first poll.
-                let live = Live::new(&counts);
-                async move {
-                    // Later items finish first within a window.
-                    for _ in 0..(301 - *i) % 4 {
-                        tokio::task::yield_now().await;
-                    }
-                    drop(live);
-                    Ok::<_, ()>(*i)
-                }
-            },
-            |i| seen.push(i),
-        );
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap_or_else(|e| unreachable!("{e}"));
-        rt.block_on(run)
-            .unwrap_or_else(|()| unreachable!("no error"));
-        assert_eq!(seen, items, "in item order");
-        let (live, peak) = *counts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert_eq!(live, 0);
-        assert_eq!(peak, 3 * FOOTER_CHUNK, "at most a chunk of futures");
-        // An error stops the reads and comes back.
-        let failing = in_order(
-            &items,
-            3,
-            |i| async move { if *i == 7 { Err(*i) } else { Ok(*i) } },
-            |_| {},
-        );
-        assert_eq!(rt.block_on(failing), Err(7));
     }
 
     #[test]

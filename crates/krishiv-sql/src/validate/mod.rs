@@ -70,15 +70,15 @@ use krishiv_common::error::{
     InvalidSqlSyntaxCreateFuncWithColumnConstraints,
     InvalidSqlSyntaxCreateFuncWithGeneratedColumnsAsParameters, InvalidSqlSyntaxEmptyInPredicate,
     InvalidSqlSyntaxEmptyPartitionValue, InvalidSqlSyntaxEmptyQuantifiedPattern,
-    InvalidSqlSyntaxInvalidTableValuedFuncName, InvalidSqlSyntaxInvalidWindowReference,
-    InvalidSqlSyntaxRepetitiveWindowDefinition, InvalidSqlSyntaxShowFunctionsInvalidPattern,
-    InvalidSqlSyntaxUnresolvedWindowReference, InvalidSqlSyntaxVariableTypeOrDefaultRequired,
-    InvalidStatementOrClause, KrishivError, LegacyErrorTemp0035, LegacyErrorTemp0051,
-    LegacyErrorTemp0064, LegacyErrorTemp1292, UnsupportedFeatureContinueExceptionHandler,
-    UnsupportedFeatureDescTableColumnJson, UnsupportedFeatureDescTableColumnPartition,
-    UnsupportedFeatureLateralJoinUsing, UnsupportedFeatureSchemaLevelCollations,
-    UnsupportedFeatureSetPropertiesAndDbproperties, UnsupportedFeatureSqlCursor,
-    UnsupportedFeatureTemporaryViewWithSchemaBindingMode,
+    InvalidSqlSyntaxInvalidTableValuedFuncName, InvalidSqlSyntaxInvalidWindowFrameBound,
+    InvalidSqlSyntaxInvalidWindowReference, InvalidSqlSyntaxRepetitiveWindowDefinition,
+    InvalidSqlSyntaxShowFunctionsInvalidPattern, InvalidSqlSyntaxUnresolvedWindowReference,
+    InvalidSqlSyntaxVariableTypeOrDefaultRequired, InvalidStatementOrClause, KrishivError,
+    LegacyErrorTemp0035, LegacyErrorTemp0051, LegacyErrorTemp0064, LegacyErrorTemp1292,
+    UnsupportedFeatureContinueExceptionHandler, UnsupportedFeatureDescTableColumnJson,
+    UnsupportedFeatureDescTableColumnPartition, UnsupportedFeatureLateralJoinUsing,
+    UnsupportedFeatureSchemaLevelCollations, UnsupportedFeatureSetPropertiesAndDbproperties,
+    UnsupportedFeatureSqlCursor, UnsupportedFeatureTemporaryViewWithSchemaBindingMode,
 };
 
 pub(crate) use self::types::data_type;
@@ -91,11 +91,11 @@ use crate::ast::{
     FromClause, Function, FunctionBodyKind, FunctionReturnsKind, GeneratedKind, GroupBy, GroupItem,
     GroupItemKind, GroupWith, GroupingSet, Insert, InsertClause, Join, JoinConstraint, Literal,
     Merge, MergeAction, MergeInsert, MergeSource, NamedWindow, NumKind, ObjectName,
-    PartitionFieldKind, PartitionSpec, Query, RefreshKind, Relation, RelationExt, RowFormat,
-    RowFormatKind, SchemaBindingClause, Select, SelectItem, SetExpr, SetExprKind, SetVariableKind,
-    Show, ShowKind, SortItem, Span, Statement, StructField, TableAlias, TableConstraintKind,
-    TableElement, TableFactor, TableFactorKind, TableOption, TemporalClause, TemporalFault,
-    Truncate, Update, UpdateAssignment, WindowRef, WindowSpec, With,
+    PartitionFieldKind, PartitionSpec, Query, Relation, RelationExt, RowFormat, RowFormatKind,
+    SchemaBindingClause, Select, SelectItem, SetExpr, SetExprKind, SetVariableKind, Show, ShowKind,
+    SortItem, Span, Statement, StructField, TableAlias, TableConstraintKind, TableElement,
+    TableFactor, TableFactorKind, TableOption, TemporalClause, TemporalFault, Truncate, Update,
+    UpdateAssignment, WindowRef, WindowSpec, With,
 };
 use crate::error::{self, ParseError};
 use crate::lexer::tokenize;
@@ -136,6 +136,8 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
             | Statement::DropVariable(_)
             | Statement::AddResource(_)
             | Statement::ListResource(_)
+            | Statement::Undrop(_)
+            | Statement::ShowDropped(_)
             | Statement::AccessControl(_) => return Ok(()),
             // A procedure's name, and each argument as the expression it is.
             Statement::Call(c) => {
@@ -168,12 +170,10 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
             }
             Statement::Show(s) => return Checker { sql, opts }.show(s),
             Statement::Refresh(r) => {
-                return match &r.kind {
-                    RefreshKind::Table { name, .. } | RefreshKind::Function { name, .. } => {
-                        Checker { sql, opts }.ddl_name(name)
-                    }
-                    _ => Ok(()),
-                };
+                return r
+                    .kind
+                    .name()
+                    .map_or(Ok(()), |n| Checker { sql, opts }.ddl_name(n));
             }
             Statement::Repair(r) => return Checker { sql, opts }.ddl_name(&r.table),
             Statement::CreatePermanentView(v) => {
@@ -1046,6 +1046,7 @@ impl Checker<'_> {
             DescribeKind::Function { name, .. } | DescribeKind::Namespace { name, .. } => {
                 self.ddl_name(name)
             }
+            DescribeKind::History { table, .. } => self.ddl_name(table),
             DescribeKind::Query { query, .. } => self.query(query),
         }
     }
@@ -1277,7 +1278,6 @@ impl Checker<'_> {
     /// string of `IDENTIFIER('name')`, or else the expression's text.
     fn column_label(&self, name: &ColumnName) -> String {
         match name {
-            ColumnName::Ident(i) => i.value.clone(),
             ColumnName::Dynamic(d) => match &d.expr.kind {
                 ExprKind::Literal(Literal::String(s)) => s.clone(),
                 _ => self
@@ -1286,6 +1286,7 @@ impl Checker<'_> {
                     .unwrap_or_default()
                     .to_owned(),
             },
+            other => other.error_label(),
         }
     }
 
@@ -1714,12 +1715,16 @@ impl Checker<'_> {
             if let FrameBoundKind::Preceding(e) | FrameBoundKind::Following(e) = &bound.kind {
                 self.expr(e)?;
                 if !foldable(e) {
-                    return Err(at(
+                    // Spark 4.3 gave the refusal its own class.
+                    let error: KrishivError = if self.opts.spark_4_3 {
+                        InvalidSqlSyntaxInvalidWindowFrameBound {}.into()
+                    } else {
                         LegacyErrorTemp0064 {
                             msg: "Frame bound value must be a literal.".to_owned(),
-                        },
-                        bound.span,
-                    ));
+                        }
+                        .into()
+                    };
+                    return Err(at(error, bound.span));
                 }
             }
         }

@@ -3050,8 +3050,12 @@ dependencies = [
  "arrow-array 60.2.0",
  "arrow-schema 60.2.0",
  "futures",
+ "krishiv-catalogs",
  "krishiv-common",
+ "krishiv-connect-server",
  "krishiv-exec",
+ "krishiv-flight-sql",
+ "krishiv-mcp",
  "krishiv-server",
  "krishiv-session",
  "krishiv-types",
@@ -3113,11 +3117,14 @@ name = "krishiv-catalogs"
 version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
+ "arrow-schema 60.2.0",
  "async-trait",
  "futures",
  "krishiv-common",
+ "krishiv-connectors-delta",
  "krishiv-connectors-iceberg",
  "krishiv-exec",
+ "krishiv-io",
  "krishiv-plan",
  "krishiv-session",
  "krishiv-sql",
@@ -3141,6 +3148,7 @@ dependencies = [
  "arrow-array 60.2.0",
  "arrow-flight",
  "arrow-schema 60.2.0",
+ "aws-lc-rs",
  "axum",
  "clap",
  "futures",
@@ -3149,6 +3157,7 @@ dependencies = [
  "krishiv",
  "krishiv-alloc",
  "krishiv-catalogs",
+ "krishiv-client",
  "krishiv-common",
  "krishiv-connect-server",
  "krishiv-flight-sql",
@@ -3169,6 +3178,19 @@ dependencies = [
  "tempfile",
  "tokio",
  "tonic",
+]
+
+[[package]]
+name = "krishiv-client"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b87547a12a7cdbe30e30f278fb50813e169b56154dc1335a0ccd9e4bab461ed"
+dependencies = [
+ "clap",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

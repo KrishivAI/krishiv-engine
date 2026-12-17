@@ -81,8 +81,8 @@ fn expanding_a_cycle_is_an_internal_error() {
         binding: None,
         collation: krishiv_types::Collation::UTF8_BINARY,
     };
-    session.put("a", view("b"));
-    session.put("b", view("a"));
+    session.put("a", view("b"), false);
+    session.put("b", view("a"), false);
     let plan = Arc::new(LogicalPlan::table(["a"]));
     let e = expand_temp_views(&session, &plan, false).unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::InternalError);
@@ -92,7 +92,7 @@ fn expanding_a_cycle_is_an_internal_error() {
 #[test]
 fn every_spelling_binds_the_table_loaded_first() {
     let session = SessionCatalog::default();
-    session.put("people", files("a"));
+    session.put("people", files("a"), false);
     let loaded = Mutex::new(HashMap::new());
     let form = NameForm {
         case_sensitive: false,
@@ -102,7 +102,7 @@ fn every_spelling_binds_the_table_loaded_first() {
     let t = resolve(&loaded, &session, "people", form).unwrap();
     loaded.lock().unwrap().insert("people".to_owned(), t);
     // Another thread replaces the table.
-    session.put("people", files("b"));
+    session.put("people", files("b"), false);
     let again = resolve(&loaded, &session, "PEOPLE", form).unwrap();
     assert_eq!(first_column(&again), "a");
     // A case-sensitive spelling that is not registered does not resolve
@@ -537,8 +537,12 @@ fn a_file_changed_between_listing_and_reading_fails() {
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     write_parquet(&dir.path().join("a.parquet"), 200, 100);
+    // A footer read smaller than the file, so the scan reads column chunks
+    // under the listed version (a file inside the tail read is served from
+    // the bytes that read fetched: `a_file_inside_the_tail_read_keeps_its_listed_version`).
     let session = Session::builder()
         .config("spark.sql.files.maxPartitionBytes", "4096")
+        .config("krishiv.io.footerReadBytes", "64")
         .build()
         .unwrap();
     let df = session.read().parquet([dir.path().to_str().unwrap()]);
@@ -560,6 +564,35 @@ fn a_file_changed_between_listing_and_reading_fails() {
         ErrorClass::KrishivFileChangedDuringRead,
         "{e}"
     );
+}
+
+/// A file no larger than the footer's tail read is read whole when its
+/// metadata is, under the listed version: a later change of the file does
+/// not mix versions, the task returns the listed rows.
+#[test]
+fn a_file_inside_the_tail_read_keeps_its_listed_version() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    write_parquet(&dir.path().join("a.parquet"), 200, 100);
+    let session = Session::builder().build().unwrap();
+    let df = session.read().parquet([dir.path().to_str().unwrap()]);
+    let analysis = rt.block_on(df.analysis()).unwrap();
+    let (_, physical) = rt
+        .block_on(session.physical(&analysis.analyzed, &analysis.env))
+        .unwrap();
+    let specs = analysis.env.catalog.task_specs(&physical, 1, 1).unwrap();
+    assert_eq!(specs.len(), 1);
+    write_parquet(&dir.path().join("a.parquet"), 10, 100);
+    let rows: usize = rt
+        .block_on(session.run_task(&physical, &analysis.env, &specs[0]))
+        .unwrap()
+        .iter()
+        .map(arrow_array::RecordBatch::num_rows)
+        .sum();
+    assert_eq!(rows, 200);
 }
 
 /// The `id` values of `sql` over `session`, sorted.
@@ -858,6 +891,7 @@ fn split_scan_plan(source: ReadSource) -> PhysicalPlan {
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            exception_time_parser: false,
             no_second_offsets: false,
             binary_output_style: None,
             spark_version: None,
@@ -1109,7 +1143,7 @@ fn a_view_expansion_carries_the_keeps_of_the_entry_it_inlined() {
             binding: None,
             collation: krishiv_types::Collation::UTF8_BINARY,
         };
-        assert!(catalog.put_with_pins("v", view, Vec::new(), None));
+        assert!(catalog.put_with_pins("v", view, Vec::new(), false, false));
     };
     let read = Arc::new(LogicalPlan::table(["v"]));
     let keeps_of = |e: &Expansion| -> Vec<u8> {
@@ -1129,7 +1163,7 @@ fn a_view_expansion_carries_the_keeps_of_the_entry_it_inlined() {
         panic!("not a view: {before:?}");
     };
     assert!(Arc::ptr_eq(&keeps.0[0], &first));
-    assert!(catalog.drop_table("v"));
+    assert!(catalog.drop_table("v", false));
     let expanded = expand_views(&catalog, &read, false, None).unwrap();
     assert!(expanded.keeps.is_empty());
 }
@@ -1273,7 +1307,175 @@ fn a_create_only_put_keeps_the_entry_it_finds() {
     let first = catalog.get("v", false).unwrap();
     assert!(!catalog.put_new("v", view("second"), false));
     let pin = vec![("pin".to_owned(), Arc::new(view("pinned")))];
-    assert!(!catalog.put_with_pins("v", view("second"), pin, Some(false)));
+    assert!(!catalog.put_with_pins("v", view("second"), pin, true, false));
     assert!(Arc::ptr_eq(&first, &catalog.get("v", false).unwrap()));
     assert_eq!(catalog.entry_count(), 1);
+}
+
+/// After a run, `warnings` are the run's own: the files are not listed and no footer is read
+/// again (`krishiv sql` asks for them after every query). A changed configuration plans anew.
+#[test]
+fn warnings_after_a_run_do_not_plan_it_again() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..4 {
+        write_parquet(&dir.path().join(format!("{i}.parquet")), 10, 10);
+    }
+    let session = Session::builder()
+        // No room for a footer, so every planning reads them all.
+        .config("krishiv.io.metadataCacheBytes", "1")
+        .build()
+        .unwrap();
+    let path = dir.path().to_str().unwrap();
+    let df = rt
+        .block_on(session.sql(&format!(
+            "SELECT /*+ NOPE, BROADCAST(a) */ a.id FROM parquet.`{path}` a \
+             LEFT JOIN parquet.`{path}` b ON a.id = b.id"
+        )))
+        .unwrap();
+    let misses = || {
+        let totals = session.runtime().io_totals();
+        totals
+            .cache_misses
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let before_run = rt.block_on(df.warnings()).unwrap();
+    assert_eq!(before_run.len(), 2, "{before_run:?}");
+    assert!(before_run[0].starts_with("Unrecognized hint: NOPE"));
+    assert!(before_run[1].starts_with("Hint (strategy=broadcast)"));
+
+    rt.block_on(df.collect()).unwrap();
+    let ran = misses();
+    assert_eq!(rt.block_on(df.warnings()).unwrap(), before_run);
+    assert_eq!(misses(), ran, "nothing was read again");
+
+    session
+        .conf()
+        .set("spark.sql.shuffle.partitions", "7")
+        .unwrap();
+    assert_eq!(rt.block_on(df.warnings()).unwrap(), before_run);
+    assert!(misses() > ran, "planned again");
+}
+
+/// The footers a planning pinned are its physical plan's: a frame kept after a run, an `explain`
+/// or `warnings` (a notebook's `df`) keeps none of them, nor their memory.
+#[test]
+fn a_kept_frame_pins_no_footers() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..4 {
+        write_parquet(&dir.path().join(format!("{i}.parquet")), 10, 10);
+    }
+    let session = Session::builder()
+        .config("krishiv.io.metadataCacheBytes", "1")
+        .build()
+        .unwrap();
+    let pinned = || session.state.io.pinned_metadata_bytes();
+    let path = dir.path().to_str().unwrap();
+    let df = rt
+        .block_on(session.sql(&format!("SELECT id FROM parquet.`{path}`")))
+        .unwrap();
+
+    let a = rt.block_on(df.analysis()).unwrap();
+    let reserved = || krishiv_memory::MemoryPool::reserved(&*session.state.runtime.memory_tree);
+    let before = reserved();
+    let (_, physical) = rt.block_on(session.physical(&a.analyzed, &a.env)).unwrap();
+    assert!(pinned() > 0, "the plan's scan holds them");
+    assert!(reserved() > before, "and pays for them");
+    drop(physical);
+    assert_eq!(pinned(), 0, "the analysis does not");
+    assert_eq!(reserved(), before, "nor their memory");
+
+    rt.block_on(df.warnings()).unwrap();
+    assert_eq!(pinned(), 0, "after warnings");
+    let misses = || {
+        let totals = session.runtime().io_totals();
+        totals
+            .cache_misses
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let before = misses();
+    let rows = rt.block_on(df.collect()).unwrap();
+    assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 40);
+    // One a file, and at most one for the schema: the run still found the planner's.
+    let read = misses() - before;
+    assert!((4..=5).contains(&read), "{read} footer reads for 4 files");
+    assert_eq!(pinned(), 0, "after a run");
+    drop(df);
+}
+
+/// A planning that fails after it opened a table leaves none of that table's footers pinned.
+#[test]
+fn a_failed_planning_pins_no_footers() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (good, bad) = (dir.path().join("good"), dir.path().join("bad"));
+    for d in [&good, &bad] {
+        std::fs::create_dir(d).unwrap();
+        write_parquet(&d.join("0.parquet"), 10, 10);
+    }
+    let session = Session::builder()
+        // No room for a footer, so the planning reads the broken one.
+        .config("krishiv.io.metadataCacheBytes", "1")
+        .build()
+        .unwrap();
+    let df = rt
+        .block_on(session.sql(&format!(
+            "SELECT a.id FROM parquet.`{}` a JOIN parquet.`{}` b ON a.id = b.id",
+            good.display(),
+            bad.display()
+        )))
+        .unwrap();
+    let a = rt.block_on(df.analysis()).unwrap();
+    // After the schema was read, before the planning reads the footer.
+    std::fs::write(bad.join("0.parquet"), b"not a parquet file").unwrap();
+    assert!(rt.block_on(session.physical(&a.analyzed, &a.env)).is_err());
+    assert_eq!(session.state.io.pinned_metadata_bytes(), 0);
+    drop(df);
+}
+
+/// A recursive CTE builds its scans once a round, after the run started: they too find the
+/// footers the planning read.
+#[test]
+fn a_recursive_query_reads_each_footer_once() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..4 {
+        write_parquet(&dir.path().join(format!("{i}.parquet")), 10, 10);
+    }
+    let session = Session::builder()
+        .config("krishiv.io.metadataCacheBytes", "1")
+        .build()
+        .unwrap();
+    let path = dir.path().to_str().unwrap();
+    let df = rt
+        .block_on(session.sql(&format!(
+            "WITH RECURSIVE r(n) AS (SELECT count(id) FROM parquet.`{path}` \
+             UNION ALL SELECT n + 1 FROM r WHERE n < 45) SELECT n FROM r"
+        )))
+        .unwrap();
+    let misses = || {
+        let totals = session.runtime().io_totals();
+        totals
+            .cache_misses
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let before = misses();
+    let rows = rt.block_on(df.collect()).unwrap();
+    assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 6);
+    let read = misses() - before;
+    assert!((4..=5).contains(&read), "{read} footer reads for 4 files");
+    assert_eq!(session.state.io.pinned_metadata_bytes(), 0);
 }

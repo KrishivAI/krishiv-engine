@@ -72,6 +72,9 @@ pub(super) struct AggInfo {
     /// The aggregate of a metric-view read whose select list holds no aggregate yet: Spark rewrites
     /// it only once it does, so an `ORDER BY` or `HAVING` over it still reads the view's measures.
     pub(super) metric: Option<Arc<super::metric_view::Deferred>>,
+    /// [`PlanNode::Aggregate::unsorted_map_keys_from`]: set only on the first aggregate of
+    /// `RewriteDistinctAggregates` under profiles before 4.3.
+    pub(super) unsorted_map_keys_from: Option<usize>,
 }
 
 impl AggInfo {
@@ -319,6 +322,9 @@ pub(super) struct Resolver<'a> {
     /// The attributes that hold one `session_window` range per row (Spark's `spark.sessionWindow` column
     /// metadata), by id: see `refuse_session_range`.
     pub(super) session_ranges: std::collections::HashSet<AttrId>,
+    /// The attributes that rename a window column (Spark's `spark.timeWindow` column metadata), by id:
+    /// `window_time` takes them as it takes `window` itself.
+    pub(super) window_columns: std::collections::HashSet<AttrId>,
     /// A `Hint` relation was resolved in this analysis (or in the prefix a warm start seeded from), so
     /// the hint passes have something to do; without one they skip their walks of the whole plan.
     pub(super) saw_hint: bool,
@@ -389,6 +395,7 @@ pub(super) fn resolve(
         declared: HashMap::new(),
         comments: HashMap::new(),
         session_ranges: std::collections::HashSet::new(),
+        window_columns: std::collections::HashSet::new(),
         saw_hint: false,
     };
     // Fresh ids start past every id the input already holds (a plan that
@@ -1112,7 +1119,8 @@ impl Resolver<'_> {
                 input,
                 grouping,
                 aggregates,
-            } => self.aggregate_node(p, input, grouping, aggregates, env),
+                unsorted_map_keys_from,
+            } => self.aggregate_keyed(p, input, grouping, aggregates, *unsorted_map_keys_from, env),
             PlanNode::Join {
                 left,
                 right,

@@ -271,6 +271,7 @@ fn spec(s: &SchemaRef, group_by: Vec<usize>, aggregates: Vec<AggregateExpr>) -> 
         spill: None,
         require_unit_weights: false,
         moments: Default::default(),
+        unsorted_map_keys_from: usize::MAX,
         udafs: None,
     }
 }
@@ -552,6 +553,7 @@ fn picks() -> Vec<(AggregateFunction, usize)> {
 mod collect;
 mod disk;
 mod distinct_count;
+mod heavy_group;
 mod merged_partial;
 mod misc;
 mod output_filter;

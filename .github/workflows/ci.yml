@@ -123,7 +123,7 @@ jobs:
         run: |
           python=true
           if { [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "merge_group" ]; } && ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
-            | grep -qE '^(crates/krishiv-python/|python/|bench/queries/|xtask/|pyproject\.toml$|\.github/workflows/(ci|wheels)\.yml$|\.github/scripts/(wheel-test|approval-label)\.sh$|\.github/scripts/third_party_notices\.py$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|budgets\.json$)'; then
+            | grep -qE '^(crates/krishiv-python/|python/|tests/iceberg-interop/|bench/queries/|xtask/|pyproject\.toml$|\.github/workflows/(ci|wheels)\.yml$|\.github/scripts/(wheel-test|approval-label)\.sh$|\.github/scripts/third_party_notices\.py$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|budgets\.json$)'; then
             python=false
           fi
           echo "python=$python" >> "$GITHUB_OUTPUT"
@@ -395,6 +395,15 @@ jobs:
           uv run --frozen --no-sync ruff check
           uv run --frozen --no-sync ruff format --check
           uv run --frozen --no-sync ty check
+      # Installed, unlike the others: dbt finds the adapter as a package, and its unit tests need no server.
+      - name: integrations/dbt-krishiv/ (ruff, ty, unit tests)
+        working-directory: integrations/dbt-krishiv
+        run: |
+          uv sync --frozen
+          uv run --frozen --no-sync ruff check
+          uv run --frozen --no-sync ruff format --check
+          uv run --frozen --no-sync ty check
+          uv run --frozen --no-sync pytest -q
       # The generator scripts are not a package; they use the python/ tool environment
       # and their own tests/scripts/pyproject.toml configuration.
       - name: tests/scripts/ (ruff, ty)
@@ -670,11 +679,13 @@ jobs:
           if in_scope krishiv-cli; then
             cargo nextest run -p krishiv-cli --features server,ui --test server --test doctor --locked
             cargo nextest run -p krishiv-cli --features server,ui --bin krishiv -E 'test(/^doctor::/)' --locked
+            # A build without the default feature `platform` has no login, whoami or logout command.
+            cargo nextest run -p krishiv-cli --no-default-features --test platform --locked
           fi
           # The external catalog clients (Hive metastore, Iceberg REST) are feature-gated; their hostile-catalog tests
           # run here, not only nightly. The Docker acceptance against Apache's REST fixture is env-gated (skipped).
           if in_scope krishiv-catalogs; then
-            cargo nextest run -p krishiv-catalogs --features hive,iceberg-rest,unity --locked
+            cargo nextest run -p krishiv-catalogs --features hive,iceberg-rest,unity-session --locked
           fi
       - name: Disk left
         if: always() && needs.changes.outputs.full == 'true'
@@ -1508,6 +1519,17 @@ jobs:
           else
             "$RUNNER_TEMP/venv/bin/pytest" "$GITHUB_WORKSPACE/python/tests" -q
           fi
+      # IF-2a: PyIceberg's SqlCatalog and the wheel's declared `sql` catalog on one SQLite file, PyIceberg pinned in
+      # tests/iceberg-interop/uv.lock (tests/iceberg-interop/README.md).
+      - name: Iceberg interop (PyIceberg SqlCatalog, built wheel)
+        if: matrix.coverage
+        env:
+          PY: ${{ matrix.python }}
+        run: |
+          uv sync --frozen --project tests/iceberg-interop --python "$PY"
+          uv pip install --python tests/iceberg-interop/.venv/bin/python dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$GITHUB_WORKSPACE/tests/iceberg-interop/.venv/bin/pytest" "$GITHUB_WORKSPACE/tests/iceberg-interop" -q -rxs -m "not docker"
       # P2-T147: the README's Quickstart, run from a clean venv against the wheel
       # just built (the commands CI runs are the ones the README shows).
       - name: Quickstart from the README (clean venv, built wheel)

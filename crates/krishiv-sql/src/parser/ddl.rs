@@ -403,7 +403,7 @@ impl<'s> Parser<'s> {
             // `CHANGE [COLUMN] name ...`: a bare name is
             // `_LEGACY_ERROR_TEMP_0035`, as in Spark.
             self.eat_kw("COLUMN");
-            let name = self.column_name()?;
+            let name = self.column_path()?;
             if self.eat_kw("TYPE") {
                 let data_type = self.data_type()?;
                 return Ok(AlterTableAction::ChangeColumn {
@@ -460,7 +460,7 @@ impl<'s> Parser<'s> {
         if self.eat_kw("ALTER") {
             // `ALTER [COLUMN] name ...`.
             self.eat_kw("COLUMN");
-            let name = self.column_name()?;
+            let name = self.column_path()?;
             if self.eat_kw("COMMENT") {
                 let comment = self.string_after()?;
                 return Ok(AlterTableAction::AlterColumn {
@@ -571,12 +571,13 @@ impl<'s> Parser<'s> {
         self.fail()
     }
 
-    /// `ADD [COLUMN|COLUMNS]` columns: one column or a parenthesized list.
+    /// `ADD [COLUMN|COLUMNS]` columns: a parenthesized list, or the columns separated by commas
+    /// (`qualifiedColTypeWithPositionList`, which dbt-spark sends as `add columns a int, b string`).
     fn alter_add_columns(&mut self) -> PR<AlterTableAction> {
         let columns = if self.sym_at(0, Sym::LParen) {
             self.paren_list(Self::positioned_column)?
         } else {
-            vec![self.positioned_column()?]
+            self.comma_sep(Self::positioned_column)?
         };
         let (defs, positions) = columns.into_iter().unzip();
         Ok(AlterTableAction::AddColumns(defs, positions))
@@ -1302,6 +1303,23 @@ impl<'s> Parser<'s> {
         if self.eat_kw("TABLE") {
             return self.describe_table();
         }
+        // `DESCRIBE HISTORY name [LIMIT n]`, taken only when it is the whole statement: otherwise the
+        // statement is a table named `history` (`DESCRIBE history PARTITION (..)`, `.. AS JSON`) and is
+        // read again as one. `DESCRIBE history c` is the history of `c`, as in Delta's grammar (Spark
+        // would read the column `c` of the table `history`: known-differences.md).
+        if self.kw_at(0, "HISTORY")
+            && (matches!(self.kind(1), Some(TokenKind::Word | TokenKind::QuotedIdent))
+                || (self.opts.double_quoted_identifiers
+                    && matches!(self.kind(1), Some(TokenKind::DoubleQuoted))))
+        {
+            let at = self.checkpoint();
+            self.pos += 1;
+            if let Some(found) = self.describe_history_rest(start)? {
+                self.commit(at);
+                return Ok(found);
+            }
+            self.restore(at);
+        }
         if self.query_starts() {
             let query_start = self.start();
             let query = Box::new(self.query()?);
@@ -1311,6 +1329,33 @@ impl<'s> Parser<'s> {
             });
         }
         self.describe_table()
+    }
+
+    /// What follows `DESCRIBE HISTORY`: the table and an optional `LIMIT n`, only when nothing else
+    /// follows in the statement; `None` leaves the cursor for the caller to restore.
+    fn describe_history_rest(&mut self, start: usize) -> PR<Option<DescribeKind>> {
+        let table = match self.ddl_name() {
+            Ok(table) => table,
+            Err(fatal @ Fail::Fatal(_)) => return Err(fatal),
+            Err(_) => return Ok(None),
+        };
+        let limit = if self.eat_kw("LIMIT") {
+            match self.expr() {
+                Ok(expr) => Some(Box::new(expr)),
+                Err(fatal @ Fail::Fatal(_)) => return Err(fatal),
+                Err(_) => return Ok(None),
+            }
+        } else {
+            None
+        };
+        if !self.item_end_at(0) {
+            return Ok(None);
+        }
+        Ok(Some(DescribeKind::History {
+            table,
+            limit,
+            span: self.span_from(start),
+        }))
     }
 
     /// `[EXTENDED|FORMATTED] table [PARTITION ...] [column] [AS JSON]`.
@@ -1463,6 +1508,21 @@ impl<'s> Parser<'s> {
             let start = p.start();
             p.expect_kw("REFRESH")?;
             let kind_start = p.start();
+            // A Krishiv extension (ADR 0018). Spark reads these words as a resource path with spaces in it,
+            // which it refuses.
+            if p.kw_at(0, "MATERIALIZED") && p.kw_at(1, "VIEW") {
+                p.pos += 2;
+                let name = p.ddl_name()?;
+                let full = p.eat_kw("FULL");
+                let kind = RefreshKind::MaterializedView {
+                    name,
+                    full,
+                    span: p.span_from(kind_start),
+                };
+                let span = p.span_from(start);
+                p.command_end()?;
+                return Ok(Statement::Refresh(Refresh { kind, span }));
+            }
             // `REFRESH TABLE|FUNCTION name` only when the name ends the
             // statement; anything else is `refreshResource`, which takes
             // the rest of the text (`REFRESH TABLE t ASYNC` is a path).
