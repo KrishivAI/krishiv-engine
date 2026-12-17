@@ -563,8 +563,8 @@ fn ci_policy_wiring() {
         "fuzz-build",
     ] {
         assert!(
-            job(&ci, name).contains("github.event_name != 'merge_group'")
-                || job(&ci, name).contains("github.event_name == 'pull_request'"),
+            without_runner(job(&ci, name)).contains("github.event_name != 'merge_group'")
+                || without_runner(job(&ci, name)).contains("github.event_name == 'pull_request'"),
             "{name} must not run in the merge queue"
         );
     }
@@ -578,7 +578,7 @@ fn ci_policy_wiring() {
         "layering",
     ] {
         assert!(
-            !job(&ci, name).contains("merge_group"),
+            !without_runner(job(&ci, name)).contains("merge_group"),
             "{name} must run in the merge queue"
         );
     }
@@ -1956,4 +1956,14 @@ fn claude_review_runs_on_main_with_a_confined_session() {
     }
     assert!(!code.contains("pull_request_review_comment"));
     assert!(!code.contains("issues: write"));
+}
+
+/// A job's text without its `runs-on` line: which runner a job gets names events too (the Celesto guard), and says
+/// nothing about whether the job runs on them.
+fn without_runner(job: impl AsRef<str>) -> String {
+    job.as_ref()
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("runs-on:"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }

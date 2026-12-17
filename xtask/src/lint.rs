@@ -42,6 +42,15 @@ fn is_github_hosted(label: &str) -> bool {
         .any(|p| label.starts_with(p))
 }
 
+/// The one workflow that may send jobs to Celesto CI runners.
+const CELESTO_WORKFLOW: &str = "ci.yml";
+
+/// The whole `runs-on` value of a job that may run on a Celesto CI runner (ADR 0029, amendment 2026-12-17): the merge
+/// queue and pull requests from a branch of this repository, while the repository variable `KRISHIV_CELESTO` is not
+/// `off`. Everything else gets a GitHub-hosted runner, `push` included: the publish workflows call ci.yml with their
+/// own event. Compared whole.
+const CELESTO_GUARD: &str = "${{ vars.KRISHIV_CELESTO != 'off' && (github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'celesto-memory' || 'ubuntu-latest' }}";
+
 /// Whether `rest` (what follows `uses:`) is pinned: a local action (`./` or `$/`), a Docker
 /// image by digest, or `owner/repo[/path]@<40-hex commit SHA>`.
 fn is_pinned(rest: &str) -> bool {
@@ -92,7 +101,8 @@ fn runs_on_labels(lines: &[&str], i: usize, rest: &str) -> Vec<String> {
 ///   (`pull_request_target`, `workflow_run`, `issue_comment`) are banned.
 /// - Only GitHub-hosted runners are allowed (public repository policy):
 ///   every `runs-on` label must be a literal `ubuntu-*`, `macos-*` or
-///   `windows-*` image. Self-hosted or custom labels and expressions fail.
+///   `windows-*` image. Self-hosted or custom labels and expressions fail, but
+///   for the exact [`CELESTO_GUARD`] in ci.yml.
 /// - Every `uses:` is pinned to a full commit SHA (or a local action, or a
 ///   Docker image by digest).
 #[must_use]
@@ -111,6 +121,19 @@ pub fn workflow_violations(name: &str, text: &str) -> Vec<String> {
     for (i, line) in lines.iter().enumerate() {
         let t = line.trim_start();
         if t.starts_with('#') {
+            continue;
+        }
+        let guarded = name.rsplit(['/', '\\']).next() == Some(CELESTO_WORKFLOW)
+            && t.strip_prefix("runs-on:").map(str::trim) == Some(CELESTO_GUARD);
+        // Any mention outside the guard: a literal label, a matrix value, an expression of another shape. GitHub
+        // compares labels without case.
+        if !guarded && t.to_ascii_lowercase().contains("celesto") {
+            out.push(format!(
+                "{name}:{}: a Celesto runner is allowed only in {CELESTO_WORKFLOW}, as `runs-on: {CELESTO_GUARD}`",
+                i + 1
+            ));
+        }
+        if guarded {
             continue;
         }
         if let Some(rest) = t.strip_prefix("runs-on:") {
