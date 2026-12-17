@@ -280,6 +280,88 @@ fn a_protobuf_list_of_wide_elements_is_reserved_before_it_is_decoded() {
     }
 }
 
+/// A descriptor set for `package t; message Outer { int64 f0 = 1; }` and
+/// `n` empty messages beside it.
+fn padded_descriptor(n: usize) -> &'static [u8] {
+    let mut field = Vec::new();
+    bytes_field(&mut field, 1, b"f0");
+    int_field(&mut field, 3, 1);
+    int_field(&mut field, 4, 1);
+    int_field(&mut field, 5, 3);
+    let mut outer = Vec::new();
+    bytes_field(&mut outer, 1, b"Outer");
+    bytes_field(&mut outer, 2, &field);
+    let mut file = Vec::new();
+    bytes_field(&mut file, 1, b"t.proto");
+    bytes_field(&mut file, 2, b"t");
+    bytes_field(&mut file, 4, &outer);
+    for i in 0..n {
+        let mut empty = Vec::new();
+        bytes_field(&mut empty, 1, format!("E{i}").as_bytes());
+        bytes_field(&mut file, 4, &empty);
+    }
+    bytes_field(&mut file, 12, b"proto3");
+    let mut set = Vec::new();
+    bytes_field(&mut set, 1, &file);
+    Box::leak(set.into_boxed_slice())
+}
+
+#[test]
+fn a_schema_is_reserved_before_it_is_parsed() {
+    let env = Env::new();
+    // A JSON Schema with an enum of 500,000 values (1 MB), and a descriptor
+    // set of 100,000 empty messages (1 MB): each takes tens of times its
+    // size parsed, past the small pool, whether the summary lists the
+    // channels or the file is scanned for them.
+    let mut doc = String::from(r#"{"type":"object","properties":{"a":{"type":"integer","enum":[0"#);
+    doc.push_str(&",0".repeat(500_000));
+    doc.push_str("]}}}");
+    let doc: &'static [u8] = Box::leak(doc.into_bytes().into_boxed_slice());
+    let kv = [("decode", "typed")];
+    for layout in layouts() {
+        for (name, schema, encoding, channel, payload) in [
+            ("json", doc, "jsonschema", "json", &br#"{"a":0}"#[..]),
+            (
+                "pb",
+                padded_descriptor(100_000),
+                "protobuf",
+                "protobuf",
+                &[0x08, 0x07][..],
+            ),
+        ] {
+            let full = if name == "pb" { "t.Outer" } else { "A" };
+            let schemas: &[build::Sch<'_>] = &[(1, full, encoding, schema)];
+            let channels: &[Chan] = &[(1, 1, "/a", channel, &[])];
+            let w = build::write(layout, schemas, channels, &messages(3, payload));
+            let file = env.put(&format!("{name}-schema-{}.mcap", layout.summary), w.bytes);
+            let meta = |kv: &[(&str, &str)], limit: usize| {
+                use crate::format::FileFormat;
+                use crate::{McapFormat, MetadataNeeds};
+                use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+                let pool = TreePool::new(&MemoryConfig {
+                    limit: Some(limit),
+                    ..MemoryConfig::default()
+                });
+                let io = env.io.clone().with_memory(pool.child("q", None));
+                let o = env.options(kv);
+                env.rt
+                    .block_on(McapFormat.read_metadata(&io, &file, MetadataNeeds::default(), &o))
+                    .map_err(|e| e.into_error("schema.mcap"))
+            };
+            let e = meta(&kv, SMALL).expect_err("the schema is reserved");
+            assert!(out_of_memory(&e), "{name} {layout:?}: {e}");
+            assert!(meta(&kv, LARGE).is_ok(), "{name} {layout:?}");
+            // Read as envelopes, the schema is not parsed.
+            assert!(meta(&[], SMALL).is_ok(), "{name} {layout:?}");
+            assert_eq!(
+                rows(&scan(&env, &file, &kv, LARGE).unwrap()),
+                3,
+                "{name} {layout:?}"
+            );
+        }
+    }
+}
+
 /// `n` keys, short and in order, with empty values.
 fn keys(n: usize) -> &'static [(&'static str, &'static str)] {
     let kv: Vec<(&'static str, &'static str)> = (0..n)
@@ -294,8 +376,17 @@ fn a_metadata_records_map_is_reserved_before_it_is_parsed() {
     // 400,000 short keys: 6 MB of record, about 70 MB once parsed.
     let big = keys(400_000);
     let small = keys(1_000);
+    // Three values of 2 MB: 6 MB of record, about as much parsed, which a
+    // bound from the record's length alone would put past the pool.
+    let value: &'static str = Box::leak("v".repeat(2 << 20).into_boxed_str());
+    let long: &'static [(&'static str, &'static str)] =
+        Box::leak(vec![("a", value), ("b", value), ("c", value)].into_boxed_slice());
     for layout in layouts() {
-        for (name, kv, fits) in [("big", big, false), ("small", small, true)] {
+        for (name, kv, fits) in [
+            ("big", big, false),
+            ("small", small, true),
+            ("long", long, true),
+        ] {
             let at = std::cell::Cell::new((0, 0));
             let w = build::write_side(
                 layout,

@@ -131,8 +131,11 @@ index, an index of its messages, reserved too). Room for the payloads and schema
 reserved before they are copied. So is room for what is built from a record beyond its bytes: the key-value maps of
 Channel and Metadata records, before they are parsed, and with `decode=typed` the `message` column, bounded from each
 payload (its list and map elements, each as wide as its type) before the batch is decoded. A batch also closes when
-that bound reaches its size, so a message with many wide elements makes a smaller batch. The bound counts values, not
-JSON text, so a JSON payload of long strings or numbers may still take more than it.
+that bound reaches its size, so a message with many wide elements makes a smaller batch. For a JSON payload the bound
+also counts its text twice: once for its strings, and once for the copy of a malformed message that fails the read.
+Before a typed read decodes a message, room for parsing the channels' schema is reserved too, tens of times the size of
+the descriptor set or JSON Schema. A Channel or Metadata record that a linear read meets past its window is fetched
+whole, so its map is measured before it is parsed rather than bounded from the record's length.
 
 ## Errors
 

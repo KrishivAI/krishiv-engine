@@ -22,7 +22,8 @@ use arrow_array::{
     Array, ArrayRef, BinaryArray, Decimal64Array, FixedSizeListArray, LargeListArray, ListArray,
     MapArray, StringArray, StructArray,
 };
-use arrow_schema::{ArrowError, DataType as ArrowType};
+use arrow_schema::{ArrowError, DataType as ArrowType, Field, Fields};
+use krishiv_common::error::MalformedRecordInParsingWithoutSuggestion;
 use krishiv_kernels::datetime::{ZoneRef, resolve_zone};
 use krishiv_kernels::json::{JsonOptions, ParseMode, read_json};
 use krishiv_types::{ArrayType, DataType, MapType, StructField, StructType};
@@ -96,14 +97,11 @@ impl Typed {
         // Each distinct (message encoding, schema) the selected channels use,
         // with the topics that use it.
         let mut kinds: BTreeMap<(String, Option<&SchemaInfo>), BTreeSet<String>> = BTreeMap::new();
-        for ch in catalog.channels.values() {
-            if opts
-                .topics
-                .as_ref()
-                .is_some_and(|t| !t.iter().any(|x| **x == *ch.topic))
-            {
-                continue;
-            }
+        for ch in catalog
+            .channels
+            .values()
+            .filter(|ch| selected(&ch.topic, opts))
+        {
             let schema = catalog.schema_of(ch);
             kinds
                 .entry((ch.message_encoding.to_string(), schema))
@@ -172,6 +170,29 @@ impl Typed {
         }
     }
 
+    /// An upper bound, roughly, on the memory [`Self::of`] takes to parse
+    /// the schema of the channels `opts` selects: the parsed protobuf
+    /// descriptor set or JSON Schema document, and the type built from it,
+    /// many times the size of the schema's data
+    /// ([`PROTOBUF_SCHEMA_BYTES`], [`JSON_SCHEMA_BYTES`]). The caller
+    /// reserves it before [`Self::of`].
+    pub(crate) fn build_bytes(catalog: &Catalog, opts: &McapOptions) -> usize {
+        catalog
+            .channels
+            .values()
+            .filter(|ch| selected(&ch.topic, opts))
+            .filter_map(|ch| catalog.schema_of(ch))
+            .map(|s| match &*s.encoding {
+                "protobuf" => s.data.len().saturating_mul(PROTOBUF_SCHEMA_BYTES),
+                "jsonschema" if opts.message_schema.is_none() => {
+                    s.data.len().saturating_mul(JSON_SCHEMA_BYTES)
+                }
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
     fn json(target: ArrowType, from_channel: bool) -> Self {
         let widest = widest(&target);
         Self::Json {
@@ -201,7 +222,9 @@ impl Typed {
     /// element is the first of its array or follows a comma, and each map
     /// entry the first of its object or follows a comma, so the `[`, `{`
     /// and `,` bytes bound them (more, as those in strings and between
-    /// struct fields count too), each at the widest element of its kind.
+    /// struct fields count too), each at the widest element of its kind. A
+    /// JSON message also counts its corrupt-record cell: a view, and the
+    /// copy of its text if it is malformed ([`Self::decode`]).
     pub(crate) fn message_bytes(&self, payload: &[u8]) -> usize {
         match self {
             Self::Protobuf { decoder, .. } => decoder.decode_bytes(payload),
@@ -210,8 +233,12 @@ impl Typed {
                 widest: (list, map),
                 ..
             } => {
-                // The text of its strings is at most the payload.
-                let row = width(target).saturating_add(payload.len());
+                // The text of its strings is at most the payload, and so is
+                // the copy the reader keeps of a malformed message, with a
+                // view of the corrupt-record column for each row.
+                let row = width(target)
+                    .saturating_add(payload.len().saturating_mul(2))
+                    .saturating_add(CORRUPT_VIEW_BYTES);
                 if *list == 0 && *map == 0 {
                     return row;
                 }
@@ -255,13 +282,14 @@ impl Typed {
 
     /// Memory the decoder holds, roughly: for each node of the type its
     /// Spark and Arrow forms and its conversion plan, and for protobuf the
-    /// parsed descriptor set, a few times the size of its encoding.
+    /// parsed descriptor set, which the decoder keeps whole: at most
+    /// [`PROTOBUF_SCHEMA_BYTES`] for each byte of its encoding.
     pub(crate) fn heap_size(&self) -> usize {
         let types = nodes(&self.arrow_type()).saturating_mul(TYPE_NODE_BYTES);
         match self {
             Self::Protobuf {
                 descriptor_bytes, ..
-            } => types.saturating_add(descriptor_bytes.saturating_mul(4)),
+            } => types.saturating_add(descriptor_bytes.saturating_mul(PROTOBUF_SCHEMA_BYTES)),
             Self::Json { .. } => types,
         }
     }
@@ -310,25 +338,86 @@ impl Typed {
                     }
                 }
                 let zone: ZoneRef = resolve_zone(zone).map_err(FormatError::Other)?;
-                let opts = JsonOptions {
-                    mode: ParseMode::FailFast,
-                    // The kernel keeps a column of this name for the text of
-                    // a malformed record; a malformed message fails the read
-                    // instead, so name one the message does not have, and a
-                    // field called `_corrupt_record` reads its value.
-                    corrupt_column: Some(unused_field_name(target)),
-                    ..JsonOptions::new()
-                };
                 // The reader builds each decimal on `Decimal128`; a
                 // `Decimal64` of the target is narrowed back from it.
                 let read = krishiv_types::arrow::client_arrow_type(target);
-                let column =
-                    read_json(&text, &read, &opts, &zone, start).map_err(FormatError::Failed)?;
+                let ArrowType::Struct(fields) = &read else {
+                    return Err(FormatError::Other(internal(
+                        "a typed JSON message read into a type that is not a struct",
+                    )));
+                };
+                // A malformed message fails the read. `FAILFAST` would name
+                // the message's partial row, lexing it again for that, which
+                // takes many times its size; so the messages are read
+                // `PERMISSIVE`, with the text of a malformed one kept in a
+                // column the message does not have (a field named
+                // `_corrupt_record` reads its value), and any text there
+                // fails the read.
+                let corrupt = unused_field_name(&read);
+                let mut with = fields.to_vec();
+                with.push(Arc::new(Field::new(&corrupt, ArrowType::Utf8View, true)));
+                let opts = JsonOptions {
+                    mode: ParseMode::Permissive,
+                    corrupt_column: Some(corrupt),
+                    ..JsonOptions::new()
+                };
+                let read_with = ArrowType::Struct(with.into());
+                let column = read_json(&text, &read_with, &opts, &zone, start)
+                    .map_err(FormatError::Failed)?;
+                let column = without_corrupt(&column, fields)?;
                 to_carriers(column, target)
             }
         }
     }
 }
+
+/// `column`, read with the corrupt-record column after `fields`, without
+/// it. A row it holds text for is a malformed message, which fails the
+/// read as the JSON reader's `FAILFAST` does, naming the message's text.
+fn without_corrupt(column: &ArrayRef, fields: &Fields) -> FormatResult<ArrayRef> {
+    let rows = column.as_struct();
+    let len = rows.len();
+    let (_, mut columns, nulls) = rows.clone().into_parts();
+    let Some(corrupt) = columns.pop() else {
+        return Err(FormatError::Other(internal(
+            "the JSON reader returned no corrupt-record column",
+        )));
+    };
+    if let Some(i) = (0..corrupt.len()).find(|&i| corrupt.is_valid(i)) {
+        let bad_record = corrupt.as_string_view().value(i).to_owned();
+        return Err(FormatError::Failed(
+            MalformedRecordInParsingWithoutSuggestion {
+                bad_record,
+                fail_fast_mode: "FAILFAST".to_owned(),
+            }
+            .into(),
+        ));
+    }
+    let rows = StructArray::try_new_with_length(fields.clone(), columns, nulls, len)
+        .map_err(|e| FormatError::Other(internal(e.to_string())))?;
+    Ok(Arc::new(rows))
+}
+
+/// Whether a channel on `topic` is read under `opts`' `topics`.
+fn selected(topic: &str, opts: &McapOptions) -> bool {
+    opts.topics
+        .as_ref()
+        .is_none_or(|t| t.iter().any(|x| **x == *topic))
+}
+
+/// Bytes a protobuf descriptor set takes parsed, with the decoder built
+/// from it, for each byte of its encoding, at most: a set of many empty
+/// messages, or one message of many fields, takes about 60 (measured).
+const PROTOBUF_SCHEMA_BYTES: usize = 64;
+
+/// Bytes a JSON Schema takes parsed, with the type mapped from it, for each
+/// byte of its text, at most: many short properties or enum values take
+/// about 40 (measured).
+const JSON_SCHEMA_BYTES: usize = 48;
+
+/// Bytes of a row of the corrupt-record column the JSON reader builds
+/// ([`Typed::decode`]): a string view and its validity bit, rounded up.
+const CORRUPT_VIEW_BYTES: usize = size_of::<u128>() + 1;
 
 /// Bytes [`Typed::heap_size`] counts for each node of the type.
 const TYPE_NODE_BYTES: usize = 256;

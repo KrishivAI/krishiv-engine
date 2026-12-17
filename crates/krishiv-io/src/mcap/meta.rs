@@ -1201,8 +1201,22 @@ pub(crate) async fn read_meta(
     let count = count_of(opts, stats, &catalog, catalog_complete, &chunks);
     let typed = match opts.decode {
         Decode::Envelope => None,
-        Decode::Typed if catalog_complete => Some(Typed::of(&catalog, opts)?),
-        Decode::Typed => Some(Typed::of(&scan_catalog(io, file, opts).await?, opts)?),
+        Decode::Typed => {
+            let scanned;
+            let from = if catalog_complete {
+                &catalog
+            } else {
+                scanned = scan_catalog(io, file, opts).await?;
+                &scanned
+            };
+            // Parsing the schema takes many times its size: reserved first.
+            let mut parse_mem = io.reservation();
+            io.resize_reservation(&mut parse_mem, Typed::build_bytes(from, opts))
+                .await?;
+            let typed = Typed::of(from, opts)?;
+            drop(parse_mem);
+            Some(typed)
+        }
     };
     drop(units_mem);
     let arrow = match &typed {

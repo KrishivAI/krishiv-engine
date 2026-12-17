@@ -1269,7 +1269,7 @@ impl McapDecoder {
                                 _ => None,
                             };
                             match next_chunk(lin, start, &b, self.retained, copied, self.maps) {
-                                Some(Walk::Blocked(at)) if lin.pos < at => {
+                                Some(Walk::Blocked(at) | Walk::Body(at, _)) if lin.pos < at => {
                                     until = until.min(at);
                                 }
                                 Some(Walk::Blocked(at)) => {
@@ -1461,6 +1461,25 @@ impl McapDecoder {
                                     // Up to the chunk's first byte: the walk then
                                     // moves past it to the next chunk.
                                     until = until.min(at + 1);
+                                }
+                                Some(Walk::Body(at, len)) => {
+                                    // Fetched whole from its header, then
+                                    // walked again.
+                                    let end = at.saturating_add(9).saturating_add(len);
+                                    if end > size {
+                                        return Err(corrupt(
+                                            "a record cut off by the end of the file",
+                                        ));
+                                    }
+                                    let range = at..end;
+                                    let Some(bytes) = self.take(&range) else {
+                                        return Ok(Step::NeedData(vec![range]));
+                                    };
+                                    let State::Linear(lin) = &mut self.state else {
+                                        return Err(corrupt("a linear read out of order"));
+                                    };
+                                    lin.window = Some((range.start, bytes));
+                                    continue;
                                 }
                                 Some(Walk::Record(at, len, copy, map))
                                     if lin.pos + n as u64 > at =>

@@ -39,6 +39,12 @@ pub(super) enum Walk {
     /// memory its map takes once parsed ([`check::record`]). The reader
     /// buffers it whole, so it is reserved first, with the copy and the map.
     Record(u64, u64, bool, usize),
+    /// A Channel or Metadata record at this offset, of this length, whose
+    /// body the window does not hold, and whose map may take more than is
+    /// reserved for maps: the reader is fed up to it, then the record is
+    /// fetched whole, so its map is measured ([`check::record`]) rather than
+    /// bounded from its length ([`check::map_bound`]).
+    Body(u64, u64),
     /// The header of the record at this offset is not wholly in the window:
     /// the reader is fed up to it, then the window is fetched again from it.
     Blocked(u64),
@@ -88,6 +94,9 @@ pub(super) fn next_chunk(
             match body {
                 // A damaged record is the reader's to report.
                 Some(body) => check::record(opcode, body).unwrap_or(0),
+                None if lin.pos <= at && check::map_bound(len) > maps => {
+                    return Some(Walk::Body(at, len));
+                }
                 None => check::map_bound(len),
             }
         } else {

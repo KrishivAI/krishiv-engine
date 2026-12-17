@@ -282,6 +282,50 @@ fn a_malformed_payload_fails_the_read() {
     assert_eq!(b.num_rows(), 3);
 }
 
+#[test]
+fn a_malformed_json_message_fails_without_naming_its_partial_row() {
+    // The read fails naming the message's text: the reader's own `FAILFAST`
+    // error would lex a malformed message again to print its partial row,
+    // taking many times the message's size.
+    let env = Env::new();
+    let schema: &[u8] = br#"{"type":"object","properties":{"a":{"type":"integer"},"x":{"type":"array","items":{"type":"integer"}}}}"#;
+    let o = env.options(&[("decode", "typed")]);
+    let unclosed = format!(r#"{{"x":[{}"#, vec!["1"; 1000].join(","));
+    for (n, payload) in [
+        unclosed.as_bytes(),
+        br#"[{"a":1}]"#,
+        br#"{"a":"abc"}"#,
+        br#"{"a":1,"x":[1,"b"]}"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bytes = json_file(&[br#"{"a":0}"#, payload], schema);
+        let file = env.put(&format!("malformed-{n}.mcap"), bytes);
+        let e = env.read(&file, &o).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::FailedReadFileNoHint,
+            "{n}: {e}"
+        );
+        // The cause names the message's text, not its partial row.
+        let cause = e.causes().next().map(ToString::to_string);
+        let head = String::from_utf8_lossy(&payload[..payload.len().min(20)]).into_owned();
+        assert!(
+            cause.as_ref().is_some_and(|c| c.contains(&head)),
+            "{n}: {e:?}"
+        );
+    }
+    // A message field named like the corrupt-record column still reads, and
+    // a NULL or missing field is no malformed message.
+    let bytes = json_file(&[br#"{"a":null}"#, br#"{"x":[]}"#], schema);
+    let file = env.put("well-formed.mcap", bytes);
+    assert_eq!(
+        messages(&env.read(&file, &o).unwrap()),
+        vec![Some(r#"{}"#.to_owned()), Some(r#"{"x":[]}"#.to_owned())]
+    );
+}
+
 /// A file of JSON messages, one per payload, on one channel whose JSON
 /// Schema is `schema`.
 fn json_file(payloads: &[&[u8]], schema: &'static [u8]) -> Vec<u8> {
@@ -368,8 +412,9 @@ fn an_empty_json_payload_fails_the_read() {
 fn a_wide_typed_message_makes_smaller_batches() {
     let env = Env::new();
     // 4096 BIGINT fields: each row of the message column takes about 36 KiB
-    // (a value and a validity byte per field) though its payload is two
-    // bytes, so a batch closes at 911 rows (32 MiB of output), not 8192.
+    // (a value and a validity byte per field, and a corrupt-record cell)
+    // though its payload is two bytes, so a batch closes at 910 rows (32 MiB
+    // of output), not 8192.
     let fields: Vec<String> = (0..4096).map(|i| format!("f{i} BIGINT")).collect();
     let fields = fields.join(", ");
     let o = env.options(&[("decode", "typed"), ("messageSchema", fields.as_str())]);
@@ -380,7 +425,7 @@ fn a_wide_typed_message_makes_smaller_batches() {
         .scan(&file, &crate::request::ScanRequest::all(schema), &o)
         .unwrap();
     let sizes: Vec<usize> = batches.iter().map(RecordBatch::num_rows).collect();
-    assert_eq!(sizes, [911, 911, 911, 267]);
+    assert_eq!(sizes, [910, 910, 910, 270]);
 }
 
 #[test]
@@ -833,12 +878,13 @@ fn the_typed_decoder_counts_in_the_metadata_size() {
             _ => 0,
         }
     }
-    // The parsed descriptor set (four times the encoded set) and 256 bytes
-    // per node of the message type. The schema has as many fields as the
-    // envelope's (`message` in place of `payload`).
+    // The parsed descriptor set (64 times the encoded set, which the
+    // decoder keeps whole) and 256 bytes per node of the message type. The
+    // schema has as many fields as the envelope's (`message` in place of
+    // `payload`).
     assert_eq!(
         typed - envelope,
-        4 * set[0] + 256 * nodes(&message),
+        64 * set[0] + 256 * nodes(&message),
         "{typed} vs {envelope}"
     );
 }

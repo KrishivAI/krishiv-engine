@@ -82,7 +82,7 @@ fn a_header_the_window_cuts_blocks_the_walk_there() {
                 assert_eq!((at, size, codec.as_str()), (chunk_at as u64, 100, "lz4"));
                 assert_eq!(len, (f.len() - chunk_at - 9) as u64);
             }
-            Some(Walk::Record(..)) | None => panic!("the walk ended at {end}"),
+            Some(Walk::Record(..) | Walk::Body(..)) | None => panic!("the walk ended at {end}"),
         }
     }
     // A window that starts at the cut header reads it.
