@@ -76,6 +76,14 @@ and get back
 | `get_query_profile` | Runs an earlier statement again and profiles it |
 | `sql_reference` | Finds SQL functions by name or pattern (`date*`, `%trunc%`) |
 
+Every tool also answers with `structuredContent`, the same result as JSON, for clients that read data instead of
+text. A query has `columns`, `rows`, `status`, `rows_shown`, `rows_total` and `total_exact`; `list_tables` and
+`search_tables` add `not_served`. An error, and the answer that asks for `allow_heavy`, carry text only.
+
+A result past the row cap stops being read, so its `rows_total` is a lower bound. Pass `count_total: true` to
+`run_query` to read to the end (still within the time limit): `rows_total` is then exact, and the rows returned are the
+first and the last ones.
+
 ## What it will not do
 
 - **Write.** Anything other than a read statement is refused before it runs. `DROP TABLE orders` answers with
