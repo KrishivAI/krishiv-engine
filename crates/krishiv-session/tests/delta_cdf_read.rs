@@ -464,14 +464,29 @@ fn delta_cdf_both_range_keys_on_a_table_read() {
         .format("delta")
         .option("readChangeFeed", "true")
         .option("startingVersion", "0")
-        .option("startingTimestamp", "2020-01-01")
+        .option("startingTimestamp", "2999-01-01")
         .load([path.as_str()]);
-    let rows: usize = block_on(both.collect())
-        .unwrap()
-        .iter()
-        .map(RecordBatch::num_rows)
-        .sum();
-    assert!(rows > 0, "{rows}");
+    let version_only = s
+        .read()
+        .format("delta")
+        .option("readChangeFeed", "true")
+        .option("startingVersion", "0")
+        .load([path.as_str()]);
+    let count = |df: &DataFrame| -> usize {
+        let batches = block_on(df.clone().collect()).unwrap();
+        batches.iter().map(RecordBatch::num_rows).sum()
+    };
+    assert!(count(&version_only) > 0);
+    assert_eq!(count(&both), count(&version_only));
+    // An option set again under another case replaces the earlier one.
+    let replaced = s
+        .read()
+        .format("delta")
+        .option("readChangeFeed", "true")
+        .option("startingVersion", "999")
+        .option("startingversion", "0")
+        .load([path.as_str()]);
+    assert_eq!(count(&replaced), count(&version_only));
 }
 
 /// A `table_changes` bound of a type delta-spark does not take (`BOOLEAN`) is
@@ -759,4 +774,33 @@ fn delta_cdf_refused_bound_types_by_type() {
             "{literal}: {shown:?}"
         );
     }
+}
+
+/// One permanent table read as the same feed under two spellings of its name.
+#[test]
+fn delta_cdf_table_name_in_two_cases() {
+    let t = Table::copy("basic");
+    let s = session_with_table(&t);
+    let one = count(&s, "SELECT count(*) FROM table_changes('t', 0)");
+    let both = count(
+        &s,
+        "SELECT count(*) FROM (SELECT * FROM table_changes('t', 0) \
+         UNION ALL SELECT * FROM table_changes('T', 0))",
+    );
+    assert_eq!(both, 2 * one);
+}
+
+/// Under case-sensitive analysis a `WITH` named `T` does not hide the table `t`, so its feed is
+/// recorded and the plain read beside it is the conflict.
+#[test]
+fn delta_cdf_cte_shadowing_follows_case_sensitivity() {
+    let t = Table::copy("basic");
+    let s = session_with_table(&t);
+    s.conf().set("spark.sql.caseSensitive", "true").unwrap();
+    let e = sql_error(
+        &s,
+        "WITH T AS (SELECT 1) SELECT * FROM table_changes('t', 0), t",
+    );
+    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+    assert!(e.to_string().contains("as a change feed and again"), "{e}");
 }

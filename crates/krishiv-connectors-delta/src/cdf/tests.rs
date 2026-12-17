@@ -224,6 +224,10 @@ fn run_golden(root: &std::path::Path, checked_count: usize, differing: &[&str], 
         let env = Env::fixture_in(root, &format!("cdf/{table_name}"));
         let got = range.and_then(|range| read(&env, range));
         let dir = env.dir.display().to_string();
+        // A differing answer is still an answer or a user error, never a broken read.
+        if let Err(e) = &got {
+            assert_ne!(e.error_class().name(), "INTERNAL_ERROR", "{id}: {e}");
+        }
         let matched =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(id, q, got, &dir)))
                 .is_ok();
@@ -291,6 +295,22 @@ fn check(
             assert_eq!(names, schema, "{id}: columns");
             assert_eq!(rows(&batches, fields), sorted(&q["rows"]), "{id}: rows");
             for b in &batches {
+                for (f, c) in b
+                    .schema()
+                    .fields()
+                    .iter()
+                    .zip(q["schema"].as_array().unwrap())
+                {
+                    assert_eq!(f.is_nullable(), c[2].as_bool().unwrap(), "{id}: {f:?}");
+                    let ty = match f.data_type() {
+                        arrow_schema::DataType::Int64 => "bigint",
+                        arrow_schema::DataType::Int32 => "int",
+                        arrow_schema::DataType::Utf8 | arrow_schema::DataType::Utf8View => "string",
+                        arrow_schema::DataType::Timestamp(..) => "timestamp",
+                        _ => continue,
+                    };
+                    assert_eq!(ty, c[1].as_str().unwrap(), "{id}: {f:?}");
+                }
                 let ts = b.column_by_name("_commit_timestamp").unwrap();
                 assert_eq!(ts.null_count(), 0, "{id}: _commit_timestamp");
             }

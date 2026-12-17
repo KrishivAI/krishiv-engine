@@ -27,6 +27,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -199,6 +200,9 @@ def run_query(spark: SparkSession, path: str, name: str, kind: str, arg: object,
 
 
 def main(out: str, delta_version: str) -> None:
+    # PySpark converts collected timestamps in the host time zone; the oracle is UTC.
+    os.environ["TZ"] = "UTC"
+    time.tzset()
     spark = session()
     major = spark.version.split(".")[0] + "." + spark.version.split(".")[1]
     dirname = "cdf" if major != "3.5" else "cdf-3.5"

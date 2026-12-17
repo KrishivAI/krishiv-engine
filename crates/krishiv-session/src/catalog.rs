@@ -1270,6 +1270,17 @@ impl Catalog for QueryCatalog {
             };
             #[cfg(feature = "delta")]
             if self.delta.feed_reads.options(None, &id.name).is_some() {
+                // A permanent table an earlier lookup of this query cached under its bare name.
+                if matches!(
+                    &*table,
+                    TempTable::Files {
+                        permanent: true,
+                        ..
+                    }
+                ) && let Some(meta) = self.load_stored(id, form)
+                {
+                    return Ok(Some(self.feed_meta(meta).await?));
+                }
                 return Err(unsupported(
                     "a change data feed read of a temporary table or view",
                 ));

@@ -42,9 +42,9 @@ pub const ENDING_TIMESTAMP: &str = "endingTimestamp";
 /// Set (to `true`) by `table_changes` beside `startingTimestamp` when its argument is a
 /// `TIMESTAMP`: delta-spark formats it as `yyyy-MM-dd HH:mm:ss.SSS`, so it is read cut to
 /// milliseconds.
-pub const STARTING_TIMESTAMP_MILLIS: &str = "startingTimestampMillis";
+pub const STARTING_TIMESTAMP_MILLIS: &str = "\0startingTimestampMillis";
 /// As [`STARTING_TIMESTAMP_MILLIS`], for `endingTimestamp`.
-pub const ENDING_TIMESTAMP_MILLIS: &str = "endingTimestampMillis";
+pub const ENDING_TIMESTAMP_MILLIS: &str = "\0endingTimestampMillis";
 
 /// One end of a change-data-feed read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

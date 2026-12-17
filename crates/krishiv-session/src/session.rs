@@ -1483,7 +1483,12 @@ impl Session {
             }),
         )?;
         #[cfg(feature = "delta")]
-        env.catalog.delta.feed_reads.record(&expansion.plan)?;
+        let feed_conflict = env
+            .catalog
+            .delta
+            .feed_reads
+            .record(&expansion.plan, env.analysis.conf.case_sensitive)
+            .err();
         let mut inlined = std::mem::take(&mut expansion.views);
         // What a definer view being created pins (review r10 M10).
         env.sql_functions.note_views(&expansion.reached);
@@ -1495,6 +1500,17 @@ impl Session {
         if let Some(e) = expansion.deferred {
             // Inside a definer view's text it is the definer's failure (review B2).
             if expansion.deferred_in_definer {
+                return Err(self.definer_failure(env, e));
+            }
+            let e = self.view_text_failure(&views, env, e).await;
+            return crate::access::audit_read(self, env, Err(e));
+        }
+        // A change-feed conflict can come from a view's text and names a table in it, so it is
+        // raised only now that the reader may read the views. With a definer view inlined it
+        // may be about the definer's text, and is redacted like its other failures.
+        #[cfg(feature = "delta")]
+        if let Some(e) = feed_conflict {
+            if !expansion.definers.is_empty() {
                 return Err(self.definer_failure(env, e));
             }
             let e = self.view_text_failure(&views, env, e).await;

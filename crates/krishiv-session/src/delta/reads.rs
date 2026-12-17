@@ -373,17 +373,18 @@ impl DeltaReads {
         name: Option<String>,
     ) -> Result<Arc<ChangeFeedTable>, KrishivError> {
         let (store, root) = self.root_of(source)?;
-        let key = feed_key(&table_key(&store, &root), source);
-        if let Some(t) = self.find_feed(&key) {
-            return Ok(t);
-        }
         let ReadSource::Files { options, .. } = source else {
             return Err(internal("a Delta read that is not a read of files"));
         };
         refuse_secret_range(options)?;
         let has = |k: &str| options.keys().any(|o| o.eq_ignore_ascii_case(k));
+        // Before the cache: a read by path may have opened this feed, and takes both bounds.
         if name.is_some() {
             ChangeRange::check_single_bounds(has)?;
+        }
+        let key = feed_key(&table_key(&store, &root), source);
+        if let Some(t) = self.find_feed(&key) {
+            return Ok(t);
         }
         let zone = self.session_zone()?;
         let today = krishiv_kernels::text::today_in(now_micros(), &zone);
@@ -588,15 +589,16 @@ fn is_change_feed(source: &ReadSource) -> Result<bool, KrishivError> {
 fn feed_key(table: &str, source: &ReadSource) -> String {
     let mut key = format!("{table}\u{0}cdf");
     if let ReadSource::Files { options, .. } = source {
-        let mut range: Vec<(String, &str)> = options
+        let range: Vec<(String, &str)> = options
             .iter()
             .filter_map(|(k, v)| {
                 let k = k.to_ascii_lowercase();
-                (k.starts_with("starting") || k.starts_with("ending"))
+                let plain = k.trim_start_matches('\0');
+                (plain.starts_with("starting") || plain.starts_with("ending"))
                     .then(|| (k, v.as_plain().unwrap_or("")))
             })
             .collect();
-        range.sort_unstable();
+        // In the map's order, unsorted: of two spellings of one option the first one is read.
         for (k, v) in range {
             key.push_str(&format!("\u{0}{k}={v}"));
         }

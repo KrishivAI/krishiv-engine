@@ -410,10 +410,6 @@ impl Expander<'_> {
                     }
                     .into());
                 }
-                self.path.push(key);
-                // A view's definitions are its own: outer `WITH` names do not
-                // reach into it.
-                let outer = std::mem::replace(&mut self.binding, binding.clone());
                 #[cfg(feature = "delta")]
                 let definition = match self.stored {
                     Some(s) => crate::delta::rewrite_table_changes(definition, &s.parser)?,
@@ -421,6 +417,10 @@ impl Expander<'_> {
                 };
                 #[cfg(not(feature = "delta"))]
                 let definition = Arc::clone(definition);
+                self.path.push(key);
+                // A view's definitions are its own: outer `WITH` names do not
+                // reach into it.
+                let outer = std::mem::replace(&mut self.binding, binding.clone());
                 let input = self.go(definition, &mut Vec::new());
                 self.binding = outer;
                 self.path.pop();

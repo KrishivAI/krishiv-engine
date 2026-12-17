@@ -374,16 +374,22 @@ fn in_expr(e: Arc<Expr>, parser: &krishiv_sql::ParserOptions) -> Result<Arc<Expr
 /// read (a cheap check before a rebuild).
 fn needs_rewrite(plan: &Arc<LogicalPlan>) -> bool {
     let mut found = false;
-    walk(plan, &mut Vec::new(), &mut HashSet::new(), &mut |p, _| {
-        if let PlanNode::TableFunction { name, .. } = &p.node
-            && form_of(name).is_some()
-        {
-            found = true;
-        }
-        if is_sql_feed_path(p) {
-            found = true;
-        }
-    });
+    walk(
+        plan,
+        false,
+        &mut Vec::new(),
+        &mut HashSet::new(),
+        &mut |p, _| {
+            if let PlanNode::TableFunction { name, .. } = &p.node
+                && form_of(name).is_some()
+            {
+                found = true;
+            }
+            if is_sql_feed_path(p) {
+                found = true;
+            }
+        },
+    );
     found
 }
 
@@ -405,8 +411,18 @@ fn subquery_plans(e: &Arc<Expr>, out: &mut Vec<Arc<LogicalPlan>>) {
 /// Calls `f` on every relation of `plan` and of the subquery plans in its expressions, with the
 /// `WITH` names in scope there (lower case): a definition sees the ones before it, the main
 /// query all of them.
+/// A `WITH` name as analysis compares it.
+fn fold(name: &str, case_sensitive: bool) -> String {
+    if case_sensitive {
+        name.to_owned()
+    } else {
+        name.to_lowercase()
+    }
+}
+
 fn walk(
     plan: &Arc<LogicalPlan>,
+    case_sensitive: bool,
     scope: &mut Vec<String>,
     seen: &mut HashSet<(usize, Vec<String>)>,
     f: &mut impl FnMut(&Arc<LogicalPlan>, &[String]),
@@ -417,10 +433,10 @@ fn walk(
     if let PlanNode::WithCte { input, ctes } = &plan.node {
         let before = scope.len();
         for c in ctes {
-            walk(&c.plan, scope, seen, f);
-            scope.push(c.name.to_lowercase());
+            walk(&c.plan, case_sensitive, scope, seen, f);
+            scope.push(fold(&c.name, case_sensitive));
         }
-        walk(input, scope, seen, f);
+        walk(input, case_sensitive, scope, seen, f);
         scope.truncate(before);
         return;
     }
@@ -428,12 +444,12 @@ fn walk(
     let mut subqueries = Vec::new();
     plan.for_each_expr(&mut |e| subquery_plans(e, &mut subqueries));
     for q in &subqueries {
-        walk(q, scope, seen, f);
+        walk(q, case_sensitive, scope, seen, f);
     }
     let mut children = Vec::new();
     plan.for_each_child(&mut |c| children.push(Arc::clone(c)));
     for c in &children {
-        walk(c, scope, seen, f);
+        walk(c, case_sensitive, scope, seen, f);
     }
 }
 
@@ -468,20 +484,26 @@ impl FeedReads {
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE` for those queries; a `readChangeFeed` value that is not a
     /// boolean.
-    pub(crate) fn record(&self, plan: &Arc<LogicalPlan>) -> Result<(), KrishivError> {
+    pub(crate) fn record(
+        &self,
+        plan: &Arc<LogicalPlan>,
+        case_sensitive: bool,
+    ) -> Result<(), KrishivError> {
         let mut feeds: HashMap<String, BTreeMap<String, OptionValue>> = HashMap::new();
         // (key, bare, last part) of every table read that is no feed.
         let mut plain: Vec<(String, bool, String)> = Vec::new();
-        let mut lasts: HashMap<String, (bool, String)> = HashMap::new();
+        // Ordered, so a query with several conflicts always names the same table.
+        let mut lasts: BTreeMap<String, (bool, String)> = BTreeMap::new();
         let mut failure = None;
         walk(
             plan,
+            case_sensitive,
             &mut Vec::new(),
             &mut HashSet::new(),
             &mut |p, scope| {
                 if let PlanNode::Read(ReadSource::Table { name, options }) = &p.node
                 // A bare name a `WITH` in scope defines is that definition, no table.
-                && !(name.len() == 1 && scope.contains(&name[0].to_lowercase()))
+                && !(name.len() == 1 && scope.contains(&fold(&name[0], case_sensitive)))
                 && let Some((key, bare, last)) = feed_name(name)
                 {
                     match reads_change_feed(options) {
