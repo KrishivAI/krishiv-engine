@@ -233,8 +233,14 @@ fn a_column_type_uc_cannot_take_sends_nothing() {
     let client = client_of(&server);
     let mut t = new_table();
     t.columns = vec![col("a", "not a type")];
-    assert!(client.create_table_as(&RestCaller::server(), &t).is_err());
+    assert!(matches!(
+        client.create_table_as(&RestCaller::server(), &t),
+        Err(UcWriteError::Failed(_))
+    ));
     t.columns = vec![col("a", "variant")];
-    assert!(client.create_table_as(&RestCaller::server(), &t).is_err());
+    assert!(matches!(
+        client.create_table_as(&RestCaller::server(), &t),
+        Err(UcWriteError::Failed(_))
+    ));
     assert!(server.seen().is_empty());
 }
