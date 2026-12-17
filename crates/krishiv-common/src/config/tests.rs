@@ -1809,3 +1809,19 @@ fn stream_late_rows_parses_and_defaults_to_auto() {
     assert_eq!(get(&c).as_deref(), Some("drop"));
     assert!(c.set("krishiv.stream.lateRows", "keep").is_err());
 }
+
+#[test]
+fn stream_delivery_parses_and_defaults_to_auto() {
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        c.get(&STREAM_DELIVERY)
+            .and_then(ConfigValue::as_str)
+            .map(str::to_owned)
+    };
+    assert_eq!(get(&c).as_deref(), Some("auto"));
+    c.set("krishiv.stream.delivery", "EXACTLY_ONCE").unwrap();
+    assert_eq!(get(&c).as_deref(), Some("exactly_once"));
+    c.set("krishiv.stream.delivery", "at_least_once").unwrap();
+    assert_eq!(get(&c).as_deref(), Some("at_least_once"));
+    assert!(c.set("krishiv.stream.delivery", "idempotent").is_err());
+}

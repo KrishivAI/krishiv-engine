@@ -12,6 +12,7 @@
 pub mod ack;
 pub mod checkpoint_file;
 pub mod context;
+pub mod delivery;
 pub mod late;
 pub mod late_rows;
 pub mod manifest;
@@ -24,6 +25,7 @@ pub mod watermark;
 
 pub use ack::{BarrierAck, EventTimeStats};
 pub use context::StreamTaskContext;
+pub use delivery::{DeliveryMode, SINK_DELIVERY_OPTION, effective_delivery, requested_delivery};
 pub use late::{EventTimeColumn, LateFiltered, LateSplit, late_filter, late_split};
 pub use late_rows::{
     LateRowsAlert, LateRowsPolicy, LateRowsTally, QuerySurface, side_output_rows,

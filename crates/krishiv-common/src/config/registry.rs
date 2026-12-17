@@ -86,7 +86,7 @@ pub use runtime_filter_bloom::{
     RUNTIME_FILTER_BLOOM_AT_SCALE, RUNTIME_FILTER_BLOOM_MEMORY_TIER, RUNTIME_FILTER_EQUATED_SITES,
     RUNTIME_FILTER_RESIDUAL_BOUNDS, RUNTIME_FILTER_SMALL_TABLE_WAIT,
 };
-pub use stream::STREAM_LATE_ROWS;
+pub use stream::{EXPERIMENTAL_UNALIGNED_CHECKPOINTS, STREAM_DELIVERY, STREAM_LATE_ROWS};
 // Every public item of `server` is a config entry (Connect, Flight SQL, server).
 pub use server::*;
 pub use sql_session::{
@@ -286,6 +286,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &IO_PREFETCH_BYTES,
     &IO_LATE_MATERIALIZATION,
     &STREAM_LATE_ROWS,
+    &STREAM_DELIVERY,
     &IO_PARQUET_PAGE_INDEX_ENABLED,
     &IO_PARQUET_BLOOM_FILTER_ENABLED,
     &IO_PARQUET_DICTIONARY_FILTER_ENABLED,
@@ -1124,18 +1125,6 @@ pub static EXPERIMENTAL_IVM: ConfigEntry = ConfigEntry {
     doc: "Experimental: incremental maintenance of materialized views.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
-    version_added: "0.1.0",
-    spark_alias: None,
-};
-
-/// Experimental: unaligned streaming checkpoints.
-pub static EXPERIMENTAL_UNALIGNED_CHECKPOINTS: ConfigEntry = ConfigEntry {
-    key: "krishiv.experimental.unalignedCheckpoints",
-    value_type: ValueType::Bool,
-    default: Some(ConfigValue::Bool(false)),
-    doc: "Experimental: allow unaligned checkpoints under sustained backpressure.",
-    scope: Scope::Cluster,
-    settable_by: SettableBy::Startup,
     version_added: "0.1.0",
     spark_alias: None,
 };
