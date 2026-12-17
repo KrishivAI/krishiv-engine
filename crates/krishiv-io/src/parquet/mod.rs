@@ -51,6 +51,8 @@ mod row_filter;
 mod thrift_guard;
 mod variant;
 mod variant_check;
+#[cfg(test)]
+mod variant_shred_tests;
 mod write;
 
 use std::sync::Arc;

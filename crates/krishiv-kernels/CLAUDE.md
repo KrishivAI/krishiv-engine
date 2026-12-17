@@ -108,6 +108,7 @@ Vectorised compute kernels (SIMD) with Spark semantics, Spark-observable Murmur3
 - `string/collation_key.rs` (ADR 0043): the collation key of a string (`UTF8_LCASE` is Spark's `lowerCaseCodePoints`, checked for every code point
   against `tests/fixtures/spark-4.2.0/collation-lowercase.json`; `_RTRIM` drops trailing `U+0020`) and of nested values; a type that does not
   describe the column is `INTERNAL_ERROR`. Oracle `reference::collation_key_lists`, property `collation_key_matches_reference`, bench `collation_key`.
+- `variant/shred_schema.rs`: `ShreddedType` and Spark's shredding-schema inference, two algorithms (4.1/4.2 `Rules::Fold`, 4.3 `Rules::Tree`); goldens from real Spark in `tests/fixtures/parquet/variant-shredding-inference/`, checked by krishiv-io `parquet/variant_shred_tests.rs`.
 - `reference`: row-at-a-time oracle for property tests (`tests/props.rs`), the fuzz target (`fuzz/`) and benches.
 
 ## Key files
