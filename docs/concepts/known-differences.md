@@ -501,6 +501,10 @@ join follows Spark's dynamic partition pruning, with these differences:
 - A distributed (cut) plan does not prune such a scan dynamically at all.
 - The extraction moves into the scan only for queries planned through a session (SQL, DataFrames, Spark Connect);
   a plan optimized without session settings keeps it above the scan.
+- With the setting off, `variant_get` runs in the projection. When several strict extractions of one `SELECT` fail on
+  different rows, Spark raises the first failing row's error; Krishiv evaluates one expression over a batch at a time
+  and raises the first failing expression's, so the error class is the same and the value it names can differ. With
+  the setting on, both raise the first failing variant column's error.
 
 ## Temporary views whose names differ only in case
 

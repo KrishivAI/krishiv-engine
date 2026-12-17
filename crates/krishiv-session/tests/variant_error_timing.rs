@@ -14,10 +14,10 @@ use arrow_array::RecordBatch;
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
-use krishiv_session::Session;
+use krishiv_session::{Session, mermaid_of_profile};
 use serde_json::Value;
 
-const TABLES: &[&str] = &["t1", "t2", "t3", "u"];
+const TABLES: &[&str] = &["t1", "t2", "t3", "t4", "u"];
 
 /// Cases where Krishiv differs from Spark on purpose, with Krishiv's answer
 /// (`docs/concepts/known-differences.md`, "Variant fields read in the scan,
@@ -28,6 +28,17 @@ const DIVERGENT: &[(bool, &str, &str)] = &[(
     true,
     "select x.a from (select p, variant_get(v, '$.a', 'int') a from t3) x join u on x.p = u.p where u.x = 1",
     r#"error ["FAILED_READ_FILE.NO_HINT","INVALID_VARIANT_CAST"]"#,
+)];
+
+/// Errors of the same class that name another value than Spark's
+/// (`docs/concepts/known-differences.md`, same section): with the rewrite
+/// off, Spark projects row by row and fails on `v2` at k = 10, while Krishiv
+/// evaluates one expression over the batch at a time and fails on the first
+/// selected one, `v1` at k = 900.
+const DIVERGENT_VALUES: &[(bool, &str, &str)] = &[(
+    false,
+    "select variant_get(v1, '$.a', 'int') a, variant_get(v2, '$.a', 'int') b from t4",
+    "3000000900",
 )];
 
 fn fixtures() -> PathBuf {
@@ -95,6 +106,23 @@ fn strict_variant_get_raises_where_spark_raises() {
             .iter()
             .find(|d| d.0 == push && d.1 == sql)
             .map_or(want, |d| d.2.to_owned());
+        // Which value the error names, where the golden records it: the
+        // column (push on) or the row (push off) that fails first.
+        if let (Some(value), Err(e)) = (case.get("value").and_then(Value::as_str), &got) {
+            let value = DIVERGENT_VALUES
+                .iter()
+                .find(|d| d.0 == push && d.1 == sql)
+                .map_or(value, |d| d.2);
+            let text: String = std::iter::once(e)
+                .chain(e.causes())
+                .map(ToString::to_string)
+                .collect();
+            if !text.contains(&format!("`{value}`")) {
+                failures.push(format!(
+                    "push={push} {sql}\n  want value {value}\n  got  {text}"
+                ));
+            }
+        }
         let got = match got {
             Ok(b) => format!("rows {:?}", last_column(&b)),
             Err(e) => format!("error {}", serde_json::json!(chain(&e))),
@@ -104,4 +132,33 @@ fn strict_variant_get_raises_where_spark_raises() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The variant scan's strict field leaves its rows to the marked DPP filter
+/// alone (design 0.4-VS1 §4 item 2): under a `BROADCAST` hint partition 7,
+/// whose row fails the cast, is never read, and the scan waits for the
+/// filter's publisher under both schedulers.
+#[test]
+fn a_hinted_broadcast_prunes_the_partition_whose_variant_would_raise() {
+    let sql = "select /*+ BROADCAST(u) */ x.a from (select p, variant_get(v, '$.a', 'int') a \
+               from t3) x join u on x.p = u.p where u.x = 1";
+    let mut want: Vec<String> = (0..200)
+        .filter(|k| matches!(k % 10, 1 | 2))
+        .map(|k| k.to_string())
+        .collect();
+    want.sort();
+    let s = session();
+    block_on(s.sql("SET spark.sql.variant.pushVariantIntoScan = true")).unwrap();
+    for dataflow in ["false", "true"] {
+        s.conf()
+            .set("krishiv.exec.dataflowScheduling", dataflow)
+            .unwrap();
+        let rows = block_on(async { s.sql(sql).await?.collect().await }).unwrap();
+        assert_eq!(last_column(&rows), want, "{dataflow}");
+        let df = block_on(s.sql(sql)).unwrap();
+        let text = mermaid_of_profile(&block_on(df.explain_analyze()).unwrap());
+        assert!(text.contains("runtime_filter_splits_skipped="), "{text}");
+        // The counter is printed only when it is above 0.
+        assert!(!text.contains("dpp_filters_unready"), "{dataflow}: {text}");
+    }
 }
