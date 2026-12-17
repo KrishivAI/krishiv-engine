@@ -89,9 +89,14 @@ fn only_a_frames_later_runs_list_its_files_again() {
     write(10);
     let store = counted(&s);
     let df = block_on(s.sql(&format!("SELECT count(*) FROM parquet.`{}`", out.display()))).unwrap();
-    // Listings and metadata asks: what a listing of the directory costs.
+    // Listings and metadata asks so far: what a listing of the directory costs. Both counts are
+    // totals since the store was counted (the get log is drained, so its HEADs are summed here):
+    // the analysis's own HEADs (a `count(*)` answered from the footers reads them when planned)
+    // never make a later run look like a listing.
+    let heads = std::cell::Cell::new(0_u64);
     let lists = |store: &FaultStore| {
-        store.stats().lists + store.take_get_log().iter().filter(|r| r.head).count() as u64
+        heads.set(heads.get() + store.take_get_log().iter().filter(|r| r.head).count() as u64);
+        store.stats().lists + heads.get()
     };
     let after_sql = lists(&store);
     let count = |df: &crate::DataFrame| {
