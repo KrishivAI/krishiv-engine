@@ -78,13 +78,15 @@ enum Target {
 }
 
 /// A table a statement creates: its root, schema, partitioning and properties.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct NewTable {
     pub(super) engine: DeltaEngine,
     pub(super) schema: Arc<StructType>,
     pub(super) partition_columns: Vec<String>,
     pub(super) properties: BTreeMap<String, String>,
     pub(super) name: String,
+    /// The table's comment, the log's `description`.
+    pub(super) description: Option<String>,
 }
 
 #[cfg(test)]
@@ -129,10 +131,28 @@ impl NewDeltaTable {
                 partition_columns,
                 properties,
                 name,
+                description: None,
             }),
             arrow: Arc::clone(schema),
             replace: None,
         })
+    }
+
+    /// This table with the comment `description`, which version 0 (or the replace's commit)
+    /// writes as the log's `description`.
+    #[must_use]
+    pub fn with_description(mut self, description: Option<String>) -> Self {
+        Arc::make_mut(&mut self.table).description = description;
+        // A replace built before this call holds its own copy of the new table.
+        if let Some(r) = self.replace.take() {
+            self.replace = Some(Arc::new(Replace {
+                new: Arc::clone(&self.table),
+                old: r.old.clone(),
+                or_create: r.or_create,
+                managed: r.managed,
+            }));
+        }
+        self
     }
 
     /// This table as the replacement of `old` (the snapshot the statement read, at the same
@@ -1177,8 +1197,12 @@ pub(super) fn plan_create(
     let name = new.name.as_str();
     check_create(name, &new.properties, &new.schema)?;
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, name);
-    let built = create_builder(new, write_id, user_metadata)?
-        .build(e, Box::new(FileSystemCommitter::new()));
+    let built = create_builder(new, write_id, user_metadata)?.build(
+        e,
+        Box::new(crate::commit::replace::DescribedCommitter::new(
+            new.description.clone(),
+        )),
+    );
     let txn = match built {
         Ok(txn) => match key {
             Some(k) => txn.with_transaction_id(crate::commit::idempotency_app_id(k), 1),
@@ -1886,9 +1910,9 @@ impl Drop for CheckpointSlot {
     }
 }
 
-/// Cancels its token when dropped: the checkpoint task's end, its time budget, or the runtime
-/// shutting down (which drops the task) all end the kernel calls it started.
-struct CancelOnDrop(Arc<CancellationToken>);
+/// Cancels its token when dropped: a detached task's (the checkpoint's) end, its time budget, or
+/// the runtime shutting down (which drops the task) all end the kernel calls it started.
+pub(crate) struct CancelOnDrop(pub(crate) Arc<CancellationToken>);
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {

@@ -81,8 +81,20 @@ struct FaultState {
     list_latency: Duration,
     stats: FaultStats,
     get_threads: Vec<Option<String>>,
+    get_log: Vec<GetRecord>,
     markers: Vec<Path>,
     empty_dirs: Vec<Path>,
+}
+
+/// One GET a [`FaultStore`] received ([`FaultStore::take_get_log`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GetRecord {
+    /// The object's path.
+    pub path: Path,
+    /// The range asked for (`None`: the whole object).
+    pub range: Option<GetRange>,
+    /// A HEAD (`GetOptions::head`): metadata only.
+    pub head: bool,
 }
 
 /// Wraps a store with injected faults and request accounting.
@@ -169,6 +181,11 @@ impl FaultStore {
         std::mem::take(&mut lock(&self.state).get_threads)
     }
 
+    /// Every GET (and HEAD) so far, in order, and forgets them.
+    pub fn take_get_log(&self) -> Vec<GetRecord> {
+        std::mem::take(&mut lock(&self.state).get_log)
+    }
+
     /// The object `path` stands for a directory (`dir/` in a bucket): listings name it, and
     /// asking for `path` itself finds nothing.
     pub fn set_directory_marker(&self, path: Path) {
@@ -238,6 +255,11 @@ impl ObjectStore for FaultStore {
             st.stats.gets += 1;
             st.get_threads
                 .push(std::thread::current().name().map(str::to_owned));
+            st.get_log.push(GetRecord {
+                path: location.clone(),
+                range: options.range.clone(),
+                head: options.head,
+            });
             if st.fail_gets > 0 {
                 st.fail_gets -= 1;
                 return Err(transient(st.retry_after));

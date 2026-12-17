@@ -162,12 +162,11 @@ impl Session {
             // The checks reuse those targets (one access check and one log read a clause); each
             // write below resolves its own again, after the clauses written before it.
             for (clause, target) in clauses.iter().zip(targets) {
-                self.insert_clause(clause, original, ids, Some(target))
-                    .await?;
+                Box::pin(self.insert_clause(clause, original, ids, Some(target))).await?;
             }
         }
         for clause in &clauses {
-            self.insert_clause(clause, original, ids, None).await?;
+            Box::pin(self.insert_clause(clause, original, ids, None)).await?;
         }
         self.empty_frame().await
     }

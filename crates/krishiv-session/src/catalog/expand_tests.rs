@@ -146,3 +146,74 @@ fn a_view_that_repeats_a_column_name_is_located_at_its_outer_node() {
     assert!(a.views[0].output.is_some(), "{:?}", a.views);
     assert_eq!(a.views[1].output, None, "{:?}", a.views);
 }
+
+/// Review 909a1de2c finding 1: the expander's rebuilt reads of a stored view's text keep its time travel clause,
+/// so the refusal still holds. `CREATE VIEW` refuses such a text, so each test writes it into the store directly.
+mod time_travel_in_a_stored_text {
+    use futures::executor::block_on;
+
+    use crate::store::CatalogStore as _;
+
+    /// `default.v`'s stored text replaced by `sql`, its frozen path by `path` when given.
+    fn tamper(s: &crate::Session, sql: &str, path: Option<Vec<Vec<String>>>) {
+        let store = &s.state.catalog.store;
+        let current = store.table("default", "v").unwrap();
+        let mut changed = (*current).clone();
+        let view = changed.view.as_mut().unwrap();
+        sql.clone_into(&mut view.sql);
+        sql.clone_into(&mut view.written);
+        if let Some(path) = path {
+            view.path = path;
+        }
+        assert!(store.replace_table(&current, changed));
+    }
+
+    fn refused(s: &crate::Session, query: &str) {
+        let e = block_on(async { s.sql(query).await?.collect().await }).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "UNSUPPORTED_FEATURE.TIME_TRAVEL",
+            "{query}: {e}"
+        );
+    }
+
+    fn session() -> crate::Session {
+        let s = crate::Session::new().unwrap();
+        for sql in [
+            "CREATE TABLE base (a INT)",
+            "CREATE VIEW v AS SELECT a FROM base",
+        ] {
+            block_on(s.sql(sql)).unwrap();
+        }
+        s
+    }
+
+    #[test]
+    fn a_bare_name_qualified_to_the_view_namespace() {
+        let s = session();
+        tamper(&s, "SELECT a FROM base VERSION AS OF 1", None);
+        refused(&s, "SELECT * FROM v");
+    }
+
+    #[test]
+    fn a_two_part_name_anchored_to_spark_catalog() {
+        let s = session();
+        tamper(&s, "SELECT a FROM default.base VERSION AS OF 1", None);
+        block_on(s.sql("USE system")).unwrap();
+        refused(&s, "SELECT * FROM spark_catalog.default.v");
+    }
+
+    #[test]
+    fn a_system_table_through_the_frozen_path() {
+        let s = session();
+        // A view whose column is the system table's, so its schema check passes and the clause is reached.
+        block_on(s.sql("CREATE OR REPLACE VIEW v AS SELECT CAST(NULL AS STRING) AS query_id"))
+            .unwrap();
+        tamper(
+            &s,
+            "SELECT query_id FROM queries VERSION AS OF 1",
+            Some(vec![vec!["system".to_owned()]]),
+        );
+        refused(&s, "SELECT * FROM v");
+    }
+}

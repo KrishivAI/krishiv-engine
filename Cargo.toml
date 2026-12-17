@@ -261,6 +261,8 @@ mimalloc = { version = "0.1.52", default-features = false }
 # FFI crate of mimalloc; dev-dependency only, for the allocator-linked test (P2-T012).
 libmimalloc-sys = { version = "0.1.49", default-features = false }
 clap = { version = "4.6", default-features = false }
+# The platform commands of the `krishiv` binary (`login`, `whoami`, `logout`), built in KrishivAI/krishiv-cli.
+krishiv-client = { version = "0.1.0", default-features = false }
 # Live async-task diagnostics (`tokio-console`, P2-T129): off by default, see
 # `crates/krishiv-exec/src/console.rs`.
 console-subscriber = { version = "0.5.0", default-features = false }

@@ -141,6 +141,7 @@ mod display;
 mod encode;
 mod expr;
 pub mod function;
+pub mod ivm;
 mod literal;
 mod local;
 mod origin;
@@ -189,11 +190,6 @@ pub(crate) fn written_parts(name: &[String]) -> &[String] {
         _ => name,
     }
 }
-
-/// The option key under which a table reference's time-travel clause (`VERSION AS OF`, `@v1`, ...)
-/// rides on its read: no table reads an older version yet, so the session refuses it when the
-/// relation resolves.
-pub const TIME_TRAVEL_OPTION: &str = "__krishiv.timeTravel";
 
 pub use barrier::PolicyRef;
 pub use cache::{CacheKey, normalized_plan_hash, normalized_subtree_hash, semantic_plan_hash};
@@ -255,7 +251,8 @@ pub use plan::{
     ALIAS_PART_SEP, AsOfDirection, AsOfMatch, ColumnNamesOp, Cte, CteRef, GeneratorKind, Grouping,
     IR_VERSION, JoinCondition, JoinKind, JoinStrategy, LogicalPlan, MetricColumn, PivotValue, Plan,
     PlanNode, ReadSource, SampleBounds, Scan, SetOperation, SqlArgs, TABLE_FUNCTION_NAME_SEP,
-    TableArg, TableVersion, UnpivotColumnSet, generator_arg, without_generated_marker,
+    TableArg, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption, UnpivotColumnSet,
+    generator_arg, without_generated_marker,
 };
 pub use python::{
     check_python_aggregates, check_python_relation_determinism, is_python_udaf,

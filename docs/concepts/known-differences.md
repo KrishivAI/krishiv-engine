@@ -489,6 +489,12 @@ annotated file), and a read that asks for anything but a `variant` over an annot
 - In the `_LEGACY_ERROR_TEMP_3071` message, a read-schema field missing from the file whose type is a variant is left out
   of the printed group; Spark prints it as its Parquet form.
 
+## Temporary views whose names differ only in case
+
+With `spark.sql.caseSensitive=true`, `Foo` and `foo` are two temporary views, as in Spark. One query that reads
+both through `register_batches`, a bulk load or a `USING` view fails with `KRISHIV_CATALOG_FAILURE`; Spark
+answers it. Read each in its own query.
+
 ## `schema_of_variant` with `spark.sql.caseSensitive=true`
 
 Spark's `schema_of_variant` merges two objects of the same size whose sorted field names match under the session's
@@ -1337,6 +1343,18 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
   with a clear error, so `dropDuplicates(subset)` on a DataFrame with a nested column fails. `select` the nested column out
   before the `dropDuplicates`; the result then has no nested column, unlike Spark, which keeps every column of each
   retained row.
+- **`mode(col)` when several values are equally frequent.** For numbers, strings, booleans, dates and timestamps
+  Krishiv picks as Spark does in window frames, and in a `GROUP BY` of fewer than 128 groups that Spark runs in two
+  phases over one input partition. The pick can differ from Spark's in these cases:
+  - the input has several partitions: Spark's own pick depends on which partition arrives first;
+  - the input has one partition and the profile is Spark 4.3, which then aggregates in one phase if the plan needs no
+    shuffle;
+  - a Spark task aggregates 128 groups or more (`spark.sql.objectHashAggregate.sortBased.fallbackThreshold`): Spark
+    then falls back to sorting, and the picks of some groups change with the order of the input;
+  - the values are decimals, structs or arrays (Krishiv keeps the first struct or array it read);
+  - the values are binaries on Spark 4.2 and earlier, where Spark's own pick differs from run to run.
+
+  `mode(col, true)` and `mode() WITHIN GROUP (ORDER BY col)` pick by value and have no such case.
 - **Two columns of one name in `createDataFrame` over Spark Connect** (FX1-1) are an `INTERNAL_ERROR`; this blocks
   `describe` and `summary` of a column named `summary`. Rename the column.
 - **`explode(map)` and `inline` over Spark Connect** (QA1-6) returned an empty `Row()` in the acceptance run of

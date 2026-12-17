@@ -317,7 +317,7 @@ pub(super) fn interval_add(a: i64, b: i64, months: bool) -> Option<i64> {
 
 /// `sum / count` rounded `HALF_UP`, as Spark's `DivideYMInterval` and
 /// `DivideDTInterval` divide an interval `avg`; `count` is positive.
-pub(super) fn interval_mean(sum: i64, count: i64) -> i128 {
+pub(crate) fn interval_mean(sum: i64, count: i64) -> i128 {
     let (s, c) = (i128::from(sum), i128::from(count));
     let (q, r) = (s / c, s % c);
     if r.abs() * 2 >= c { q + s.signum() } else { q }
