@@ -52,7 +52,7 @@ const CASES: &[(&str, &str)] = &[
     ),
 ];
 
-fn resolve(sql: &str) -> Plan {
+pub(crate) fn resolve(sql: &str) -> Plan {
     let options = krishiv_sql::ParserOptions {
         asof_join: true,
         ..krishiv_sql::ParserOptions::default()
