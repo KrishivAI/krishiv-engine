@@ -12,18 +12,22 @@
 pub mod ack;
 pub mod checkpoint_file;
 pub mod context;
+pub mod late;
 pub mod manifest;
 pub mod operator;
 pub mod output_mode;
+pub mod propagate;
 pub mod sink;
 pub mod source;
 pub mod watermark;
 
 pub use ack::{BarrierAck, EventTimeStats};
 pub use context::StreamTaskContext;
+pub use late::{EventTimeColumn, LateFiltered, late_filter};
 pub use manifest::{MANIFEST_FORMAT_VERSION, Manifest, SinkGroup, SinkManifest};
 pub use operator::{EmitStep, EmitTrigger, StreamStateOp};
 pub use output_mode::{JoinKind, OutputMode, ShapeNode, check_streaming};
+pub use propagate::{OutputWatermark, PropNode, StatefulOpId, operator_views};
 pub use sink::{
     Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter,
     TxnPayload,

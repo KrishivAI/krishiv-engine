@@ -14,7 +14,7 @@ const W0: WatermarkId = WatermarkId(0);
 const W1: WatermarkId = WatermarkId(1);
 const SEC: i64 = 1_000_000;
 
-fn stats(event_us: &[i64]) -> EventTimeStats {
+pub(crate) fn stats(event_us: &[i64]) -> EventTimeStats {
     let mut s = EventTimeStats::EMPTY;
     for e in event_us {
         s.add(*e);
@@ -171,7 +171,7 @@ proptest! {
 // ---- Spark 4.2.0 goldens --------------------------------------------------------------------
 
 /// Microseconds since 1970 of `YYYY-MM-DD[ T]HH:MM:SS[.ffffff][Z]` (UTC).
-fn parse_ts(s: &str) -> i64 {
+pub(crate) fn parse_ts(s: &str) -> i64 {
     let s = s.trim_end_matches('Z');
     let (date, time) = s.split_at(10);
     let d: Vec<i64> = date.split('-').map(|p| p.parse().unwrap()).collect();
@@ -208,7 +208,7 @@ fn parse_ts_matches_known_values() {
     );
 }
 
-fn delay_ms(text: &str) -> i64 {
+pub(crate) fn delay_ms(text: &str) -> i64 {
     let (n, unit) = text.split_once(' ').unwrap();
     assert_eq!(unit, "seconds", "delay {text}");
     n.parse::<i64>().unwrap() * 1_000
