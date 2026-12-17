@@ -307,6 +307,7 @@ impl Session {
             None => false,
         };
         if op == RowLevelOperation::Delete
+            && table.supports_delete_where()
             && !subquery
             && let Some(done) = self
                 .delete_where(&table, quoted, alias, condition, &key_options)
@@ -619,11 +620,10 @@ impl Session {
                 _ => return Ok(None),
             },
         };
-        let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let mut request = RowLevelWrite::new(
             RowLevelOperation::Delete,
             quoted,
-            Arc::clone(physical.schema()),
+            Arc::new(arrow_schema::Schema::empty()),
             Vec::new(),
             predicate,
         );
@@ -633,6 +633,9 @@ impl Session {
         if !table.can_delete_where(&filter)? {
             return Ok(None);
         }
+        // Planned only now: the answer above needs the bound predicate alone.
+        let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
+        request.input_schema = Arc::clone(physical.schema());
         request.write_id = Some(crate::session::job_uuid());
         request.options.insert(
             krishiv_exec::planner::DELETE_WHERE_OPTION.to_owned(),

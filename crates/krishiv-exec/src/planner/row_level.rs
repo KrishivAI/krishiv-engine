@@ -412,6 +412,13 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
         false
     }
 
+    /// Whether this table ever takes a metadata-only `DELETE`. A table that says `false` (the
+    /// default) is never asked [`can_delete_where`](Self::can_delete_where), so a `DELETE` of it
+    /// pays no second analysis or load.
+    fn supports_delete_where(&self) -> bool {
+        false
+    }
+
     /// Whether a `DELETE` whose condition is `filter` (translated exactly, Spark semantics) can
     /// be committed from metadata alone, removing whole files of the pinned snapshot without
     /// reading a row (Spark's `SupportsDeleteV2.canDeleteWhere`, asked at planning). A filter

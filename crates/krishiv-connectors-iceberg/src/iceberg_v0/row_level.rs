@@ -303,6 +303,10 @@ impl RowLevelTable for IcebergRowLevel {
     /// live data file of the pinned snapshot the filter may select is taken
     /// whole ([`RowFilter::deletes_whole`]). A table not opened at its
     /// current version (time travel) says no.
+    fn supports_delete_where(&self) -> bool {
+        true
+    }
+
     fn can_delete_where(&self, filter: &PushdownExpr) -> krishiv_exec::Result<bool> {
         let Some(target) = self.provider.write_target() else {
             return Ok(false);
