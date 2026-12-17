@@ -57,6 +57,7 @@ impl Session {
                 plan: Arc::new(LogicalPlan::new(PlanNode::Read(ReadSource::Table {
                     name: vec![name.clone()],
                     options: std::collections::BTreeMap::new(),
+                    time_travel: None,
                 }))),
             });
             let plan = Plan::try_new(LogicalPlan::new(PlanNode::WithCte {

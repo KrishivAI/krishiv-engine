@@ -5,6 +5,12 @@
     ],
     "sqlState" : "42809"
   },
+  "DELTA_CANNOT_VACUUM_LITE" : {
+    "message" : [
+      "VACUUM LITE cannot delete all eligible files as some files are not referenced by the Delta log. Please run VACUUM FULL."
+    ],
+    "sqlState" : "55000"
+  },
   "DELTA_CANNOT_WRITE_INTO_VIEW" : {
     "message" : [
       "<table> is a view. Writes to a view are not supported."
@@ -147,6 +153,15 @@
     ],
     "sqlState" : "42802"
   },
+  "DELTA_INVALID_CHARACTERS_IN_COLUMN_NAMES" : {
+    "message" : [
+      "Found invalid character(s) among ' ,;{}()\\n\\t=' in the column names of your schema.",
+      "Invalid column names: <invalidColumnNames>.",
+      "Please use other characters and try again.",
+      "Alternatively, enable Column Mapping to keep using these characters."
+    ],
+    "sqlState" : "42K05"
+  },
   "DELTA_INVALID_IDEMPOTENT_WRITES_OPTIONS" : {
     "message" : [
       "Invalid options for idempotent Dataframe writes: <reason>"
@@ -251,6 +266,12 @@
     ],
     "sqlState" : "23502"
   },
+  "DELTA_OPERATION_NOT_ALLOWED" : {
+    "message" : [
+      "Operation not allowed: `<operation>` is not supported for Delta tables"
+    ],
+    "sqlState" : "0AKDC"
+  },
   "DELTA_PATH_EXISTS" : {
     "message" : [
       "Cannot write to already existent path <path> without setting OVERWRITE = 'true'."
@@ -318,6 +339,23 @@
       "Subqueries are not supported in the <operation> (condition = <cond>)."
     ],
     "sqlState" : "0AKDC"
+  },
+  "DELTA_VACUUM_RETENTION_PERIOD_NEGATIVE" : {
+    "message" : [
+      "Retention period for Vacuum can't be less than 0 hours."
+    ],
+    "sqlState" : "22003"
+  },
+  "DELTA_VACUUM_RETENTION_PERIOD_TOO_SHORT" : {
+    "message" : [
+      "The specified VACUUM retention period is too low and may corrupt this Delta table if any writes are in progress.",
+      "",
+      "If no operations (insert, upsert, delete, optimize) are running, you can disable this safety check by setting:",
+      "delta.retentionDurationCheck.enabled = false",
+      "",
+      "Otherwise, use a retention period of at least <configuredRetentionHours> hours."
+    ],
+    "sqlState" : "22003"
   },
   "DELTA_VERSION_NOT_FOUND" : {
     "message" : [
