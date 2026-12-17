@@ -3,7 +3,9 @@
 //! snapshot after `from` up to `to`, oldest first, the data files it added, the ones it removed
 //! and the ones whose applying deletes it changed, found by diffing the snapshot's plan against
 //! its parent's. `replace` snapshots move rows without changing them and are left out, as Java's
-//! incremental changelog scan leaves them out. Reading the rows of the changes is the caller's.
+//! incremental changelog scan leaves them out. The rows of the changes are read by [`rows`].
+
+pub(super) mod rows;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

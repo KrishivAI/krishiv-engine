@@ -7,7 +7,7 @@ pub(crate) mod append;
     not(test),
     expect(
         dead_code,
-        reason = "P4-T025: the row reader that calls it is the next unit"
+        reason = "P4-T025: the streaming source that calls it is P4-T020's manifest work"
     )
 )]
 pub(crate) mod changelog;

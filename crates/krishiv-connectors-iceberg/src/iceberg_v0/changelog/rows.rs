@@ -1,0 +1,518 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The rows of a snapshot's changes (P4-T025): [`snapshot_source`] reads every [`FileChange`]
+//! through the provider's delete-aware scan, restricted to that file, under the schema of the
+//! range's end snapshot. An added file's rows have weight +1, a removed file's -1. A file whose
+//! deletes changed is read on both sides by row position: what is live before and not after is
+//! retracted, what is live after and not before inserted, whichever kind of delete it was.
+
+use std::fmt;
+use std::sync::Arc;
+
+use arrow_array::cast::AsArray;
+use arrow_array::types::Int64Type;
+use arrow_array::{BooleanArray, RecordBatch};
+use arrow_schema::SchemaRef;
+use futures::future::BoxFuture;
+use krishiv_common::config::Config;
+use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_exec::planner::TableProvider;
+use krishiv_exec::{
+    GlobalState, LocalState, ROW_POSITION_COLUMN, ScanPushdown, ScanPushdowns, Source, TaskContext,
+};
+use krishiv_io::ColumnPath;
+use krishiv_memory::{ConsumerHandle, Reservation};
+use krishiv_types::batch::{Batch, Weights};
+use roaring::RoaringTreemap;
+
+use super::{FileChange, SnapshotChanges};
+use crate::iceberg_v0::provider::IcebergTableProvider;
+use crate::iceberg_v0::table::IcebergTable;
+use crate::plan::{TableSnapshot, VersionSpec};
+
+fn internal(message: String) -> KrishivError {
+    InternalError { message }.into()
+}
+
+/// One scan of one file and the weight of its rows.
+struct Part {
+    rows: Arc<dyn Source>,
+    /// The same file under the other side's deletes: its live positions are left out of `rows`.
+    except: Option<Arc<dyn Source>>,
+    weight: i64,
+}
+
+/// The rows `changes` inserted and retracted, under the schema of snapshot `to`.
+///
+/// # Errors
+/// An unknown `to` or parent; the errors of opening the two snapshots and of building the scans.
+pub(in crate::iceberg_v0) async fn snapshot_source(
+    table: &IcebergTable,
+    changes: &SnapshotChanges,
+    to: i64,
+    config: &Config,
+) -> krishiv_exec::Result<Arc<dyn Source>> {
+    let read = table.snapshot(&VersionSpec::Id(to))?;
+    let parent = table
+        .table
+        .metadata()
+        .snapshot_by_id(changes.snapshot_id)
+        .and_then(|s| s.parent_snapshot_id());
+    let open = |id: i64| open_under(table, id, &read, config);
+    let needs_before = changes
+        .changes
+        .iter()
+        .any(|c| !matches!(c, FileChange::Added { .. }));
+    let needs_after = changes
+        .changes
+        .iter()
+        .any(|c| !matches!(c, FileChange::Removed { .. }));
+    let before = match parent {
+        Some(id) if needs_before => Some(open(id).await?),
+        _ => None,
+    };
+    let after = if needs_after {
+        Some(open(changes.snapshot_id).await?)
+    } else {
+        None
+    };
+    let side = |p: &Option<IcebergTableProvider>, path: &str| {
+        p.as_ref()
+            .ok_or_else(|| internal(format!("no snapshot to read {path} from")))?
+            .file_scan_of(path)
+    };
+    let columns: Vec<ColumnPath> = read
+        .schema
+        .fields()
+        .iter()
+        .map(|f| ColumnPath::new(f.name()))
+        .collect();
+    let whole = |scan: &Arc<dyn ScanPushdown>, row_id: bool| {
+        scan.build(ScanPushdowns {
+            projection: Some(columns.clone()),
+            row_id,
+            ..ScanPushdowns::default()
+        })
+    };
+    let mut parts = Vec::new();
+    for change in &changes.changes {
+        match change {
+            FileChange::Added { file, .. } => parts.push(Part {
+                rows: whole(&side(&after, &file.file.path)?, false)?,
+                except: None,
+                weight: 1,
+            }),
+            FileChange::Removed { file, .. } => parts.push(Part {
+                rows: whole(&side(&before, &file.file.path)?, false)?,
+                except: None,
+                weight: -1,
+            }),
+            FileChange::DeletesChanged { file, .. } => {
+                let old = side(&before, &file.file.path)?;
+                let new = side(&after, &file.file.path)?;
+                parts.push(Part {
+                    rows: whole(&old, true)?,
+                    except: Some(whole(&new, true)?),
+                    weight: -1,
+                });
+                parts.push(Part {
+                    rows: whole(&new, true)?,
+                    except: Some(whole(&old, true)?),
+                    weight: 1,
+                });
+            }
+        }
+    }
+    let schema = match parts.first() {
+        Some(p) if p.except.is_none() => p.rows.schema(),
+        Some(p) => Arc::new(
+            p.rows
+                .schema()
+                .project(&(0..columns.len()).collect::<Vec<_>>())
+                .map_err(|e| internal(format!("a changelog schema: {e}")))?,
+        ),
+        None => open(to).await?.scan()?.table_schema(),
+    };
+    Ok(Arc::new(ChangelogSource {
+        schema,
+        columns: columns.len(),
+        parts,
+    }))
+}
+
+async fn open_under(
+    table: &IcebergTable,
+    id: i64,
+    read: &TableSnapshot,
+    config: &Config,
+) -> Result<IcebergTableProvider, KrishivError> {
+    let own = table.snapshot(&VersionSpec::Id(id))?;
+    let snapshot = TableSnapshot {
+        schema_id: read.schema_id,
+        schema: read.schema.clone(),
+        fields: read.fields.clone(),
+        partition_specs: read.partition_specs.clone(),
+        ..own
+    };
+    IcebergTableProvider::open_snapshot(table, snapshot, config).await
+}
+
+struct ChangelogSource {
+    schema: SchemaRef,
+    /// How many data columns a part's batches start with; a row id follows them in a diffed part.
+    columns: usize,
+    parts: Vec<Part>,
+}
+
+impl fmt::Debug for ChangelogSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChangelogSource")
+            .field("parts", &self.parts.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The inner states of one part.
+struct PartGlobal {
+    rows: GlobalState,
+    except: Option<GlobalState>,
+}
+
+struct Running {
+    rows: LocalState,
+    except: Option<LocalState>,
+    /// The positions left out, once `except` is read, and what pays for them.
+    skip: Option<RoaringTreemap>,
+    charge: Reservation,
+}
+
+struct Local {
+    /// The part being read.
+    at: usize,
+    parts: Vec<Running>,
+}
+
+fn positions(batch: &RecordBatch) -> Result<&arrow_array::Int64Array, KrishivError> {
+    batch
+        .column_by_name(ROW_POSITION_COLUMN)
+        .and_then(|c| c.as_primitive_opt::<Int64Type>())
+        .ok_or_else(|| internal("a changelog scan without row positions".to_owned()))
+}
+
+fn position(p: i64) -> Result<u64, KrishivError> {
+    u64::try_from(p).map_err(|_| internal(format!("a negative row position {p}")))
+}
+
+impl ChangelogSource {
+    fn globals<'a>(&self, global: &'a GlobalState) -> krishiv_exec::Result<&'a Vec<PartGlobal>> {
+        global
+            .downcast_ref::<Vec<PartGlobal>>()
+            .ok_or_else(|| internal("a changelog source's global state".to_owned()))
+    }
+
+    /// The next batch of one part, or `None` when it is read out.
+    async fn next(
+        &self,
+        part: &Part,
+        global: &PartGlobal,
+        run: &mut Running,
+    ) -> krishiv_exec::Result<Option<Batch>> {
+        let other = part.except.as_ref().zip(global.except.as_ref());
+        if let (Some((source, state)), Some(local), None) = (other, run.except.as_mut(), &run.skip)
+        {
+            let mut live = RoaringTreemap::new();
+            let mut charged = 0_usize;
+            while let Some(batch) = source.get_data(local, state).await? {
+                for p in positions(batch.data())?.values() {
+                    live.insert(position(*p)?);
+                }
+                let size = live.serialized_size();
+                if size > charged {
+                    run.charge
+                        .grow(size - charged)
+                        .await
+                        .map_err(KrishivError::from)?;
+                    charged = size;
+                }
+            }
+            run.skip = Some(live);
+            run.except = None;
+        }
+        loop {
+            let Some(batch) = part.rows.get_data(&mut run.rows, &global.rows).await? else {
+                run.skip = None;
+                let held = run.charge.size();
+                run.charge.shrink(held);
+                return Ok(None);
+            };
+            let data = match &run.skip {
+                None => batch.into_parts().0,
+                Some(skip) => {
+                    let mut keep = Vec::with_capacity(batch.num_rows());
+                    for p in positions(batch.data())?.values() {
+                        keep.push(!skip.contains(position(*p)?));
+                    }
+                    arrow_select::filter::filter_record_batch(
+                        batch.data(),
+                        &BooleanArray::from(keep),
+                    )
+                    .and_then(|b| b.project(&(0..self.columns).collect::<Vec<_>>()))
+                    .map_err(|e| internal(format!("a changelog batch: {e}")))?
+                }
+            };
+            if data.num_rows() > 0 {
+                return Ok(Some(Batch::with_weights(
+                    data,
+                    Weights::Const(part.weight),
+                )?));
+            }
+        }
+    }
+}
+
+impl Source for ChangelogSource {
+    fn name(&self) -> &'static str {
+        "IcebergChangelog"
+    }
+
+    fn schema(&self) -> SchemaRef {
+        Arc::clone(&self.schema)
+    }
+
+    fn global_state(&self, ctx: &TaskContext) -> krishiv_exec::Result<GlobalState> {
+        let states = self
+            .parts
+            .iter()
+            .map(|p| {
+                Ok(PartGlobal {
+                    rows: p.rows.global_state(ctx)?,
+                    except: p.except.as_ref().map(|s| s.global_state(ctx)).transpose()?,
+                })
+            })
+            .collect::<krishiv_exec::Result<Vec<_>>>()?;
+        Ok(Arc::new(states))
+    }
+
+    /// One driver: the parts are read one after the other.
+    fn max_parallelism(&self, _: &GlobalState) -> usize {
+        1
+    }
+
+    fn local_state(
+        &self,
+        ctx: &TaskContext,
+        global: &GlobalState,
+    ) -> krishiv_exec::Result<LocalState> {
+        let mem =
+            ConsumerHandle::register(Arc::clone(ctx.query().pool()), "iceberg changelog", None);
+        let parts = self
+            .parts
+            .iter()
+            .zip(self.globals(global)?)
+            .map(|(p, g)| {
+                Ok(Running {
+                    rows: p.rows.local_state(ctx, &g.rows)?,
+                    except: match p.except.as_ref().zip(g.except.as_ref()) {
+                        Some((s, g)) => Some(s.local_state(ctx, g)?),
+                        None => None,
+                    },
+                    skip: None,
+                    charge: mem.reservation(),
+                })
+            })
+            .collect::<krishiv_exec::Result<Vec<_>>>()?;
+        Ok(Box::new(Local { at: 0, parts }))
+    }
+
+    fn get_data<'a>(
+        &'a self,
+        local: &'a mut LocalState,
+        global: &'a GlobalState,
+    ) -> BoxFuture<'a, krishiv_exec::Result<Option<Batch>>> {
+        Box::pin(async move {
+            let globals = self.globals(global)?;
+            let local = local
+                .downcast_mut::<Local>()
+                .ok_or_else(|| internal("a changelog source's local state".to_owned()))?;
+            while let Some(part) = self.parts.get(local.at) {
+                let run = &mut local.parts[local.at];
+                if let Some(batch) = self.next(part, &globals[local.at], run).await? {
+                    return Ok(Some(batch));
+                }
+                local.at += 1;
+            }
+            Ok(None)
+        })
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use futures::StreamExt;
+    use krishiv_common::config::Config;
+    use krishiv_exec::testing::Scan;
+    use krishiv_exec::{
+        ExecConfig, ExecutorConfig, QueryContext, QueryId, QueryRunner, Source, TokioExecutor,
+        WorkloadClass,
+    };
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    use krishiv_types::batch::Weights;
+
+    use super::super::file_changes;
+    use super::snapshot_source;
+    use crate::iceberg_v0::oracle_tests::{Oracle, expected, open_table};
+    use crate::iceberg_v0::provider::IcebergTableProvider;
+    use crate::iceberg_v0::provider_tests::{cell, provider_session};
+    use crate::plan::VersionSpec;
+
+    /// Each row with the sum of its weights; rows that cancelled are absent.
+    type Rows = BTreeMap<String, i64>;
+
+    fn read(o: &Oracle, source: Arc<dyn Source>, into: &mut Rows) {
+        let root = TreePool::new(&MemoryConfig::default());
+        let query = QueryContext::new(
+            QueryId(1),
+            WorkloadClass::Interactive,
+            ExecConfig::default(),
+            root.child("q", None),
+        );
+        let runner = QueryRunner::new(TokioExecutor::new(&ExecutorConfig::default()).unwrap());
+        o.rt.block_on(async {
+            let node = Arc::new(Scan(source));
+            let mut stream = runner.execute(node, Arc::clone(&query)).await.unwrap();
+            while let Some(b) = stream.next().await {
+                let (data, weights) = b.unwrap().into_parts();
+                let Weights::Const(w) = weights else {
+                    assert_eq!(data.num_rows(), 0, "a changelog batch has one weight");
+                    continue;
+                };
+                add(into, &data, w);
+            }
+            query.finished().await;
+        });
+    }
+
+    fn add(into: &mut Rows, data: &arrow_array::RecordBatch, weight: i64) {
+        for row in 0..data.num_rows() {
+            let cells: Vec<String> = data.columns().iter().map(|c| text(c, row)).collect();
+            let key = cells.join("|");
+            let sum = into.entry(key.clone()).or_default();
+            *sum += weight;
+            if *sum == 0 {
+                into.remove(&key);
+            }
+        }
+    }
+
+    /// A value as text: [`cell`] for strings and longs (a scan and a query may differ in the
+    /// string layout), Arrow's own rendering of the one value otherwise.
+    fn text(column: &arrow_array::ArrayRef, row: usize) -> String {
+        use arrow_schema::DataType as A;
+        match column.data_type() {
+            A::Int32 | A::Int64 | A::Utf8 | A::Utf8View => cell(column, row),
+            _ => format!("{:?}", column.slice(row, 1)),
+        }
+    }
+
+    fn table_at(o: &Oracle, id: i64) -> Rows {
+        let p =
+            o.rt.block_on(IcebergTableProvider::open(
+                &o.table,
+                &VersionSpec::Id(id),
+                &Config::new(),
+                1,
+            ))
+            .unwrap();
+        let mut rows = Rows::new();
+        for b in provider_session(p).run("SELECT * FROM t").unwrap() {
+            add(&mut rows, &b, 1);
+        }
+        rows
+    }
+
+    /// The changes of `(from, to]` summed.
+    fn delta(o: &Oracle, from: Option<i64>, to: i64) -> Rows {
+        let mut rows = Rows::new();
+        let snapshots = o.rt.block_on(file_changes(&o.table, from, to)).unwrap();
+        for s in &snapshots {
+            let source =
+                o.rt.block_on(snapshot_source(&o.table, s, to, &Config::new()))
+                    .unwrap();
+            read(o, source, &mut rows);
+        }
+        rows
+    }
+
+    fn ids(name: &str) -> Vec<i64> {
+        let exp = expected();
+        let ids = exp[name]["snapshots"].as_array().unwrap();
+        ids.iter().map(|id| id.as_i64().unwrap()).collect()
+    }
+
+    /// From the empty table, the changes up to each snapshot add up to that snapshot.
+    fn adds_up(name: &str) {
+        let o = open_table(name, &expected());
+        for id in ids(name) {
+            let want = table_at(&o, id);
+            assert!(!want.is_empty() || name != "basic");
+            assert_eq!(delta(&o, None, id), want, "{name} at {id}");
+        }
+    }
+
+    #[test]
+    fn appends_add_up() {
+        adds_up("basic");
+    }
+
+    #[test]
+    fn position_deletes_add_up() {
+        adds_up("pos_deletes");
+    }
+
+    #[test]
+    fn deletion_vectors_add_up() {
+        adds_up("dvs");
+    }
+
+    #[test]
+    fn a_partitioned_table_adds_up() {
+        adds_up("partitioned");
+    }
+
+    #[test]
+    fn nested_columns_add_up() {
+        adds_up("nested");
+    }
+
+    #[test]
+    fn a_table_whose_schema_changed_adds_up() {
+        adds_up("evolved");
+    }
+
+    #[test]
+    fn a_delete_commit_retracts_exactly_the_rows_it_deleted() {
+        for name in ["pos_deletes", "dvs"] {
+            let o = open_table(name, &expected());
+            let ids = ids(name);
+            let (before, after) = (table_at(&o, ids[1]), table_at(&o, ids[2]));
+            let changes = delta(&o, Some(ids[1]), ids[2]);
+            let mut want = after.clone();
+            for (row, n) in &before {
+                *want.entry(row.clone()).or_default() -= n;
+            }
+            want.retain(|_, n| *n != 0);
+            assert!(want.values().any(|n| *n < 0), "{name} deletes rows");
+            assert_eq!(changes, want, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_empty_range_has_no_changes() {
+        let o = open_table("basic", &expected());
+        let id = ids("basic")[1];
+        assert!(delta(&o, Some(id), id).is_empty());
+    }
+}
