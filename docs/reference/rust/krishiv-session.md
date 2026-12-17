@@ -1270,7 +1270,7 @@ krishiv.catalog.<name>.tenants         = acme, globex                         (a
 krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest; default false: read-only)
+krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity; default false: read-only)
 krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
                                                                                  principal's name only: for a catalog that binds each session's user itself;
@@ -3522,6 +3522,15 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
 
 - `open`: The table's provider, read with `inputs`.
 
+##### Provided Methods
+
+- ```rust
+  fn open_for_write(self: Arc<Self>, inputs: ScanInputs) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> { /* ... */ }
+  ```
+  The table's provider as the target of a write (Spark's `loadTable(ident, writePrivileges)`):
+  a catalog that grants storage access per operation asks for write access here, never in
+  `open`, whose provider may then refuse writes. The default opens it as a scan does.
+
 #### Trait `CallerSoftDelete`
 
 The soft-delete half of a declared catalog (`UNDROP`, `SHOW .. DROPPED`), with the caller of
@@ -3546,6 +3555,27 @@ This trait is implemented for the following types:
 
 - `ServerIdentity`
 
+#### Trait `CallerWrite`
+
+The write half of a declared catalog (UC-8), with the caller of each call: the part of
+[`CatalogWrite`] a caller-aware catalog offers. `alter_*` and `rename_table` are not here: the
+declared catalog refuses them by name.
+
+```rust
+pub trait CallerWrite: Send + Sync {
+    /* Associated items */
+}
+```
+
+##### Required Items
+
+###### Required Methods
+
+- `create_namespace`: As [`CatalogWrite::create_namespace`], for `caller`.
+- `drop_namespace`: As [`CatalogWrite::drop_namespace`], for `caller`.
+- `create_table`: As [`CatalogWrite::create_table`], for `caller`.
+- `drop_table`: As [`CatalogWrite::drop_table`], for `caller`.
+
 #### Trait `CallerCatalog`
 
 A built declared catalog: the analyzer's `Catalog` with the caller of each call (§3.2).
@@ -3563,6 +3593,12 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
 - `load_table`: As `Catalog::load_table`, for `caller`.
 
 ##### Provided Methods
+
+- ```rust
+  fn as_write(self: &Self) -> Option<&dyn CallerWrite> { /* ... */ }
+  ```
+  The write half, when the catalog has one (a declared Unity catalog with `option.write`).
+  The default is read-only.
 
 - ```rust
   fn as_soft_delete(self: &Self) -> Option<&dyn CallerSoftDelete> { /* ... */ }

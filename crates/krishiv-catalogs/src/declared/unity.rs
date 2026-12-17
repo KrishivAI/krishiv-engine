@@ -7,7 +7,8 @@
 //! (`unity_iceberg.rs`), read-only; time travel works on those only.
 //! A scan of any other table opens what `unity_scan.rs` says it can; `storage = vended` (UC-3) reads with the
 //! table's `temporary-table-credentials` (`unity_vended.rs`), asked for at the first open; `REFRESH
-//! TABLE` drops them. Error classes stay the client's `KRISHIV_CATALOG_*` until goldens from Spark
+//! TABLE` drops them. With `option.write = true` (UC-6, default `false`) an `EXTERNAL` Delta table
+//! opened as a write target writes, with a `READ_WRITE` answer under `storage = vended`. Error classes stay the client's `KRISHIV_CATALOG_*` until goldens from Spark
 //! with Unity Catalog's connector say otherwise.
 
 use std::sync::Arc;
@@ -15,19 +16,24 @@ use std::sync::Arc;
 use krishiv_common::error::{KrishivCatalogFailure, KrishivError, KrishivInvalidConfigValue};
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{BoxFuture, NameForm, TableIdent, TableMeta};
+use krishiv_plan::analyzer::{CreateMode, NamespaceInfo, TableInfo};
 use krishiv_session::catalog_decl::{
     CatalogAuth, CatalogDecl, CatalogStorage, CatalogType, DeclMode,
 };
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory, IdentityKey, LoadedDeclared,
+    CallerCatalog, CallerWrite, CatalogCaller, CatalogDeps, CatalogFactory, IdentityKey,
+    LoadedDeclared,
 };
 use krishiv_store::{PolicyConnector, Redirects};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::table::{RestCatalog, is_metadata_table};
 use super::unity_scan::UnityScan;
 use super::unity_vended::UnityRefetch;
 use super::vended::{Instance, VendedCache, VendedOp, VendedRead};
-use super::{key_of, quoted, rest_auth, rest_caller, table::EmbeddedLocations, unsupported};
+use super::{
+    key_of, quoted, rest_auth, rest_caller, table::EmbeddedLocations, unsupported, writes,
+};
 use crate::location::{LocationPolicy, RemoteLocationPolicy};
 use crate::unity::catalog::UnityRouted;
 use crate::unity::{UnityCatalog, UnityConfig, UnityTable};
@@ -83,6 +89,7 @@ impl CatalogFactory for UnityFactory {
     }
 
     fn validate(&self, decl: &CatalogDecl, deps: &CatalogDeps) -> Result<(), KrishivError> {
+        writes(decl)?;
         Self::config(decl, deps, false)?.validate()
     }
 
@@ -118,6 +125,8 @@ impl UnityFactory {
             catalog: UnityCatalog::new(decl.name.clone(), config, policy)?,
             storage: decl.storage,
             delegated: matches!(decl.auth, CatalogAuth::Delegated { .. }),
+            writes: writes(decl)?,
+            changes: AtomicU64::new(0),
             vended,
             instance: owner,
         }))
@@ -132,6 +141,10 @@ struct UnityDeclared {
     catalog: UnityCatalog,
     storage: CatalogStorage,
     delegated: bool,
+    /// `option.write = true` (UC-6): an `EXTERNAL` Delta table opened as a write target writes.
+    writes: bool,
+    /// Changes made through this catalog (UC-8 DDL): part of the epoch, so plans analyzed before one are analyzed again.
+    changes: AtomicU64,
     /// The Iceberg tables, through UC's Iceberg REST endpoint.
     iceberg: RestCatalog,
     /// The vended answers (one cache per process), keyed with `instance`.
@@ -141,13 +154,14 @@ struct UnityDeclared {
 }
 
 impl UnityDeclared {
-    /// The vended read of `table` for `caller` (`None` for `allowed-prefixes`). Nothing is fetched here.
-    fn vended_read(
+    /// The vended access of `table` for `caller` and `op` (`None` for `allowed-prefixes`). Nothing is fetched here.
+    fn vended_access(
         &self,
         caller: &CatalogCaller,
         schema: &str,
         relation: &str,
         table: &UnityTable,
+        op: VendedOp,
     ) -> Option<VendedRead> {
         (self.storage == CatalogStorage::Vended).then(|| {
             // Per caller on a delegated catalog, per catalog otherwise (as Iceberg REST's, §3.5).
@@ -163,7 +177,7 @@ impl UnityDeclared {
                     identity,
                     vec![schema.to_owned()],
                     table.meta.ident.name.clone(),
-                    VendedOp::Read,
+                    op,
                 ),
                 identity: caller.identity.clone(),
                 delegated: self.delegated,
@@ -171,7 +185,7 @@ impl UnityDeclared {
                     client: Arc::clone(self.catalog.client()),
                     caller: rest_caller(caller),
                     table_id: table.table_id.clone(),
-                    op: VendedOp::Read,
+                    op,
                     managed: table
                         .table_type
                         .as_deref()
@@ -260,7 +274,14 @@ fn folded(part: &str, case_sensitive: bool) -> String {
 impl CallerCatalog for UnityDeclared {
     /// Only an Iceberg table's metadata is kept, so only its cache moves.
     fn epoch(&self) -> u64 {
-        self.iceberg.epoch()
+        self.iceberg
+            .epoch()
+            .wrapping_add(self.changes.load(Ordering::Acquire))
+    }
+
+    /// With `option.write = true` (UC-8): `CREATE`/`DROP SCHEMA`, `CREATE`/`DROP TABLE` of `EXTERNAL` tables.
+    fn as_write(&self) -> Option<&dyn CallerWrite> {
+        self.writes.then_some(self)
     }
 
     fn invalidate(&self, caller: &CatalogCaller, id: &TableIdent) {
@@ -377,13 +398,21 @@ impl CallerCatalog for UnityDeclared {
             }
             Ok(Some({
                 let meta = table.meta.clone();
-                let vended = self.vended_read(caller, &schema, &relation, &table);
+                let vended = self.vended_access(caller, &schema, &relation, &table, VendedOp::Read);
+                // READ_WRITE is asked for only when the table is opened as a write target (§4.2, §5).
+                let vended_write = if self.writes {
+                    self.vended_access(caller, &schema, &relation, &table, VendedOp::ReadWrite)
+                } else {
+                    None
+                };
                 LoadedDeclared::new(
                     meta,
                     Some(Arc::new(UnityScan {
                         relation,
                         table,
                         vended,
+                        vended_write,
+                        writes: self.writes,
                         held: std::sync::Mutex::default(),
                     })),
                 )
@@ -432,6 +461,111 @@ impl CallerCatalog for UnityDeclared {
             let relation = format!("{}.{}", quoted(&self.name), quoted(&schema));
             self.blocking(relation, move |c| c.client().find_tables_as(&who, &schema))
                 .await
+        })
+    }
+}
+
+impl UnityDeclared {
+    /// Drops what is kept of `id` (vended answers, both spellings) and moves the epoch: after a change that succeeded.
+    fn changed(&self, caller: &CatalogCaller, id: Option<&TableIdent>) {
+        if let Some(id) = id {
+            self.invalidate(caller, id);
+        }
+        self.changes.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+impl CallerWrite for UnityDeclared {
+    fn create_namespace<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        namespace: &'a [String],
+        info: NamespaceInfo,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let who = rest_caller(caller);
+            let namespace = namespace.to_vec();
+            let extra = info.location.is_some() || !info.properties.is_empty();
+            self.blocking(quoted(&self.name), move |c| {
+                c.create_schema_as(&who, &namespace, info.comment.as_deref(), extra)
+            })
+            .await?;
+            self.changed(caller, None);
+            Ok(())
+        })
+    }
+
+    fn drop_namespace<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        namespace: &'a [String],
+        cascade: bool,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let who = rest_caller(caller);
+            let owned = namespace.to_vec();
+            let (dropped, result) = self
+                .blocking(quoted(&self.name), move |c| {
+                    let mut dropped = Vec::new();
+                    let result = c.drop_schema_as(&who, &owned, cascade, &mut dropped);
+                    Ok((dropped, result))
+                })
+                .await?;
+            // Tables CASCADE dropped are gone even when a later request failed.
+            for name in dropped {
+                let id = TableIdent {
+                    catalog: self.name.clone(),
+                    namespace: namespace.to_vec(),
+                    name,
+                };
+                self.changed(caller, Some(&id));
+            }
+            result?;
+            self.changed(caller, None);
+            Ok(())
+        })
+    }
+
+    fn create_table<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        info: TableInfo,
+        mode: CreateMode,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        Box::pin(async move {
+            let ignore = matches!(mode, CreateMode::IgnoreIfExists);
+            let who = rest_caller(caller);
+            let id = info.ident.clone();
+            let created = self
+                .blocking(quoted(&self.name), move |c| {
+                    c.create_table_as(&who, &info, ignore)
+                })
+                .await?;
+            if created {
+                self.changed(caller, Some(&id));
+            }
+            Ok(created)
+        })
+    }
+
+    fn drop_table<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        _purge: bool,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        Box::pin(async move {
+            let who = rest_caller(caller);
+            let (namespace, table) = (id.namespace.clone(), id.name.clone());
+            let dropped = self
+                .blocking(quoted(&self.name), move |c| {
+                    c.drop_table_as(&who, &namespace, &table)
+                })
+                .await?;
+            if dropped {
+                self.changed(caller, Some(id));
+            }
+            Ok(dropped)
         })
     }
 }

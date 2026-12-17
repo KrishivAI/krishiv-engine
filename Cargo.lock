@@ -3125,6 +3125,7 @@ dependencies = [
  "krishiv-connectors-iceberg",
  "krishiv-exec",
  "krishiv-io",
+ "krishiv-optimizer",
  "krishiv-plan",
  "krishiv-session",
  "krishiv-sql",
