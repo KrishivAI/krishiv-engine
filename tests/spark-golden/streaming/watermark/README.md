@@ -7,7 +7,7 @@ the pinned `apache/spark:4.2.0` image (digest in `bench/baselines/docker-compose
 JDK:
 
 ```text
-docker run --rm -u root -v "$PWD:/w" -w /w --entrypoint bash apache/spark:4.2.0@sha256:fc64959c... -c \
+docker run --rm -u root -v "$PWD:/w" -w /w --entrypoint bash apache/spark:4.2.0@sha256:fc64959c04bd87b0ac686be9aaa9008b69cdb1afc695400528279c8b01f43d89 -c \
   'export PYTHONPATH=/opt/spark/python:$(ls /opt/spark/python/lib/py4j-*.zip);
    python3 tests/scripts/gen_streaming_watermark_goldens.py --version 4.2.0'
 ```
