@@ -32,6 +32,7 @@ fn scan(ids: &[u64], names: &[&str]) -> LogicalPlan {
     LogicalPlan::new(PlanNode::Scan(crate::Scan {
         variant_requests: Vec::new(),
         source: ReadSource::Table {
+            time_travel: None,
             name: vec!["t".to_owned()],
             options: BTreeMap::new(),
         },
@@ -681,6 +682,7 @@ fn every_node_and_expression_form_hashes_distinctly() {
             (
                 "read-files",
                 node(PlanNode::Read(ReadSource::Files {
+                    time_travel: None,
                     format: "csv".into(),
                     paths: vec![
                         OptionValue::from_user("path", "/p"),
@@ -758,6 +760,7 @@ fn every_node_and_expression_form_hashes_distinctly() {
             (
                 "read-table-options",
                 node(PlanNode::Read(ReadSource::Table {
+                    time_travel: None,
                     name: vec!["t".into()],
                     options: BTreeMap::from([("k".to_owned(), OptionValue::from_user("k", "v"))]),
                 })),

@@ -395,6 +395,7 @@ fn stars_in_calls_and_elsewhere() {
     let scan = LogicalPlan::new(PlanNode::Scan(crate::Scan {
         variant_requests: Vec::new(),
         source: ReadSource::Files {
+            time_travel: None,
             format: "parquet".to_owned(),
             paths: vec![krishiv_common::secret::OptionValue::from_user("path", "/d")],
             options: std::collections::BTreeMap::new(),
@@ -430,6 +431,7 @@ fn resolved_output_follows_the_contract() {
         Arc::new(LogicalPlan::new(PlanNode::Scan(crate::Scan {
             variant_requests: Vec::new(),
             source: ReadSource::Table {
+                time_travel: None,
                 name: vec!["t".to_owned()],
                 options: std::collections::BTreeMap::new(),
             },

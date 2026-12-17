@@ -319,6 +319,7 @@ fn two_tasks_write_disjoint_files_named_by_partition() {
         let scan = krishiv_plan::Scan {
             variant_requests: Vec::new(),
             source: krishiv_plan::ReadSource::Table {
+                time_travel: None,
                 name: vec![
                     "spark_catalog".to_owned(),
                     "default".to_owned(),
@@ -511,6 +512,7 @@ fn a_retried_attempt_leaves_no_orphan_after_commit() {
         let scan = krishiv_plan::Scan {
             variant_requests: Vec::new(),
             source: krishiv_plan::ReadSource::Table {
+                time_travel: None,
                 name: vec![
                     "spark_catalog".to_owned(),
                     "default".to_owned(),
@@ -720,6 +722,7 @@ fn empty_partitions_write_no_file_except_partition_zero_commits_one() {
         let scan = krishiv_plan::Scan {
             variant_requests: Vec::new(),
             source: krishiv_plan::ReadSource::Table {
+                time_travel: None,
                 name: vec![
                     "spark_catalog".to_owned(),
                     "default".to_owned(),

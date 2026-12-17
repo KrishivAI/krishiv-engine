@@ -1251,6 +1251,7 @@ fn run_big(
     let scan = LogicalPlan::new(PlanNode::Scan(krishiv_plan::Scan {
         variant_requests: Vec::new(),
         source: krishiv_plan::ReadSource::Table {
+            time_travel: None,
             name: vec![
                 "spark_catalog".to_owned(),
                 "default".to_owned(),

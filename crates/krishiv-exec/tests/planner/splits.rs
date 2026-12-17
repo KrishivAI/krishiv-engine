@@ -51,6 +51,7 @@ fn scan_plan(table: Arc<dyn TableProvider>, nullable: bool) -> (PhysicalPlan, Ar
     let scan = Scan {
         variant_requests: Vec::new(),
         source: ReadSource::Table {
+            time_travel: None,
             name: vec![
                 "spark_catalog".to_owned(),
                 "default".to_owned(),

@@ -172,9 +172,19 @@ impl Resolver<'_> {
                 duplicate: false,
             });
         }
+        // The clause stays on the scan (a constant timestamp evaluated): the session refuses a
+        // resolved scan that has one, and a catalog that travels reads the version from it.
+        let time_travel = match &p.node {
+            PlanNode::Read(ReadSource::Table {
+                time_travel: Some(t),
+                ..
+            }) => Some(self.time_travel(t, env)),
+            _ => None,
+        };
         let node = PlanNode::Scan(Scan {
             variant_requests: Vec::new(),
             source: ReadSource::Table {
+                time_travel,
                 name: parts,
                 options: options.clone(),
             },

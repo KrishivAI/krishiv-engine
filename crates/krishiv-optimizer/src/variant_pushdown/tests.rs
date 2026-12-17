@@ -319,6 +319,7 @@ fn a_table_scan_is_rewritten_when_its_provider_reads_requests() {
         source: ReadSource::Table {
             name: vec!["t".to_owned()],
             options: BTreeMap::new(),
+            time_travel: None,
         },
         output: vec![v(), k()],
         version: None,

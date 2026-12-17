@@ -158,6 +158,7 @@ fn scan_of_t() -> Scan {
     Scan {
         variant_requests: Vec::new(),
         source: krishiv_plan::ReadSource::Table {
+            time_travel: None,
             name: ["spark_catalog", "default", "t"]
                 .map(str::to_owned)
                 .to_vec(),

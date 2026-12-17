@@ -38,6 +38,7 @@ fn options(secret: &str) -> BTreeMap<String, OptionValue> {
 
 fn read(secret: &str) -> LogicalPlan {
     LogicalPlan::new(PlanNode::Read(ReadSource::Files {
+        time_travel: None,
         format: "parquet".to_owned(),
         // A presigned URL as a path: paths are typed like options.
         paths: vec![OptionValue::from_user(
@@ -53,6 +54,7 @@ fn scan(secret: &str) -> LogicalPlan {
     LogicalPlan::new(PlanNode::Scan(Scan {
         variant_requests: Vec::new(),
         source: ReadSource::Table {
+            time_travel: None,
             name: vec!["t".to_owned()],
             options: options(secret),
         },
@@ -124,6 +126,7 @@ fn inline_secrets_are_part_of_the_key() {
     };
     let with = |options| {
         Plan::try_new(LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+            time_travel: None,
             name: vec!["t".to_owned()],
             options,
         })))

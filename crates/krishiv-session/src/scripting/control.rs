@@ -169,6 +169,7 @@ impl Session {
             krishiv_plan::LogicalPlan::new(krishiv_plan::PlanNode::Scan(krishiv_plan::Scan {
                 variant_requests: Vec::new(),
                 source: krishiv_plan::ReadSource::Table {
+                    time_travel: None,
                     name: vec![name],
                     options: std::collections::BTreeMap::new(),
                 },

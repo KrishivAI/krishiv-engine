@@ -326,6 +326,7 @@ fn requests_and_facts_go_through_provider_statistics() {
     let scan = Scan {
         variant_requests: Vec::new(),
         source: ReadSource::Table {
+            time_travel: None,
             name: vec!["spark_catalog".into(), "default".into(), "t".into()],
             options: Default::default(),
         },

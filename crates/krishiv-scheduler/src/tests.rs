@@ -309,6 +309,7 @@ fn scan(id: u64) -> PhysNode {
         scan: krishiv_plan::Scan {
             variant_requests: Vec::new(),
             source: krishiv_plan::ReadSource::Table {
+                time_travel: None,
                 name: vec!["t".to_owned()],
                 options: BTreeMap::new(),
             },

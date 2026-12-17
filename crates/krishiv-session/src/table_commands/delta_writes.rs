@@ -259,6 +259,7 @@ impl Session {
         let scan = Scan {
             variant_requests: Vec::new(),
             source: ReadSource::Table {
+                time_travel: None,
                 name: vec![hidden],
                 options: BTreeMap::new(),
             },

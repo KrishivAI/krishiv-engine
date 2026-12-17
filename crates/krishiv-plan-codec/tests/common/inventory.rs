@@ -160,6 +160,7 @@ pub(crate) fn table_scan() -> ScanNode {
         scan: Scan {
             variant_requests: Vec::new(),
             source: ReadSource::Table {
+                time_travel: None,
                 name: vec!["spark_catalog".into(), "default".into(), "t".into()],
                 options,
             },

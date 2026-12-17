@@ -6,6 +6,10 @@
 
 use std::collections::BTreeMap;
 
+mod tolerance;
+
+pub use tolerance::{ColumnCompare, FloatTolerance, multiset_diff_with};
+
 /// One result row; each cell is its canonical text form, `None` for SQL NULL.
 pub type Row = Vec<Option<String>>;
 
@@ -92,9 +96,20 @@ pub fn assert_batch_equals_stream(
     sql: &str,
     epochs: usize,
 ) -> Result<(), InvariantError> {
+    assert_batch_equals_stream_with(runner, sql, epochs, &[])
+}
+
+/// [`assert_batch_equals_stream`] with floating-point aggregate columns compared within their [`FloatTolerance`]
+/// (ADR 0017); every other column exactly.
+pub fn assert_batch_equals_stream_with(
+    runner: &dyn QueryRunner,
+    sql: &str,
+    epochs: usize,
+    columns: &[ColumnCompare],
+) -> Result<(), InvariantError> {
     let batch = runner.run_batch(sql)?;
     let stream = runner.run_stream_replay(sql, epochs)?;
-    let diff = multiset_diff(&batch, &stream);
+    let diff = multiset_diff_with(&batch, &stream, columns);
     if diff.is_empty() {
         Ok(())
     } else {

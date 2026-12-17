@@ -74,6 +74,9 @@ impl Parser<'_> {
             if self.kw_at(0, "FUNCTION") {
                 return self.create_function_command(start, true, false);
             }
+            if self.kw_at(0, "MATERIALIZED") && self.kw_at(1, "VIEW") {
+                return self.create_pipeline_dataset_command(start, true);
+            }
             return self.fail();
         }
         let temporary = self.eat_kw("TEMP") || self.eat_kw("TEMPORARY");
@@ -87,7 +90,7 @@ impl Parser<'_> {
             && ((self.kw_at(0, "MATERIALIZED") && self.kw_at(1, "VIEW"))
                 || (self.kw_at(0, "STREAMING") && self.kw_at(1, "TABLE")))
         {
-            return self.create_pipeline_dataset_command(start);
+            return self.create_pipeline_dataset_command(start, false);
         }
         let external = self.eat_kw("EXTERNAL");
         if self.kw_at(0, "TABLE") {
@@ -392,7 +395,11 @@ impl Parser<'_> {
 
     /// `CREATE MATERIALIZED VIEW | STREAMING TABLE [IF NOT EXISTS] name [(columns)] [clauses] [AS query]`,
     /// after the `CREATE` at `start`: the `CREATE TABLE` clauses over a pipeline dataset.
-    pub(super) fn create_pipeline_dataset_command(&mut self, start: usize) -> PR<Statement> {
+    pub(super) fn create_pipeline_dataset_command(
+        &mut self,
+        start: usize,
+        or_replace: bool,
+    ) -> PR<Statement> {
         self.nested(|p| {
             let kind = if p.eat_kw("MATERIALIZED") {
                 p.expect_kw("VIEW")?;
@@ -407,7 +414,7 @@ impl Parser<'_> {
             }
             let mut maintenance = ViewMaintenance::default();
             let view = (kind == PipelineDatasetKind::MaterializedView).then_some(&mut maintenance);
-            match p.create_table_after_keyword(start, false, false, false, view)? {
+            match p.create_table_after_keyword(start, or_replace, false, false, view)? {
                 Statement::CreateTable(table) => {
                     let span = table.span;
                     Ok(Statement::CreatePipelineDataset(Box::new(
@@ -457,8 +464,19 @@ impl Parser<'_> {
 
     /// One `PRIMARY KEY (columns)`, `REFRESH ...` or `INCREMENTAL ...` clause of a materialized view, if one
     /// starts here.
-    fn view_maintenance_clause(&mut self, view: &mut ViewMaintenance) -> PR<bool> {
-        let (clause, repeated) = if self.kw_at(0, "PRIMARY") && self.kw_at(1, "KEY") {
+    fn view_maintenance_clause(
+        &mut self,
+        view: &mut ViewMaintenance,
+        or_replace: bool,
+    ) -> PR<bool> {
+        let (clause, repeated) = if or_replace && self.kw_at(0, "ON") && self.kw_at(1, "DEFINITION")
+        {
+            self.pos += 2;
+            self.expect_kw("CHANGE")?;
+            self.expect_kw("ERROR")?;
+            let repeated = std::mem::replace(&mut view.on_definition_change_error, true);
+            ("ON DEFINITION CHANGE", repeated)
+        } else if self.kw_at(0, "PRIMARY") && self.kw_at(1, "KEY") {
             self.pos += 2;
             let repeated = !view.primary_key.is_empty();
             view.primary_key = self.paren_list(|p| p.name_part(true))?;
@@ -665,7 +683,7 @@ impl Parser<'_> {
                     tblproperties.extend(p.property_list(false)?);
                 } else {
                     let taken = match view.as_deref_mut() {
-                        Some(view) => p.view_maintenance_clause(view)?,
+                        Some(view) => p.view_maintenance_clause(view, or_replace)?,
                         None => false,
                     };
                     if !taken {
