@@ -220,6 +220,17 @@ error KRISHIV_UNSUPPORTED_FEATURE
 "filters":[],
 "warnings":[]}
 
+-- Explain::Incremental: EXPLAIN INCREMENTAL SELECT 1
+{"schema_version":"krishiv.analyze.v1",
+"statement_class":"READ",
+"explain":"PLAN",
+"partial":false,
+"securables":[],
+"output_schema":[{"ordinal":0,"name":"plan","type":"string","type_json":"\"string\"","nullable":true,"declared_type":null}],
+"lineage":[],
+"filters":[],
+"warnings":[]}
+
 -- Explain::Analyze: EXPLAIN ANALYZE SELECT 1
 {"schema_version":"krishiv.analyze.v1",
 "statement_class":"READ",
@@ -1363,6 +1374,18 @@ error KRISHIV_UNSUPPORTED_FEATURE
 "explain":null,
 "partial":false,
 "securables":[{"kind":"system","name":["cluster"],"display":"system `cluster`","privilege":"MANAGE","columns":[]}],
+"output_schema":[],
+"lineage":[],
+"filters":[],
+"warnings":[]}
+
+-- Refresh::MaterializedView: REFRESH MATERIALIZED VIEW mv
+{"schema_version":"krishiv.analyze.v1",
+"statement_class":"ADMIN",
+"explain":null,
+"partial":false,
+"securables":[{"kind":"table","name":["spark_catalog","default","mv"],"display":"table `spark_catalog`.`default`.`mv`","privilege":"SELECT","columns":[]},
+  {"kind":"system","name":["cluster"],"display":"system `cluster`","privilege":"MANAGE","columns":[]}],
 "output_schema":[],
 "lineage":[],
 "filters":[],

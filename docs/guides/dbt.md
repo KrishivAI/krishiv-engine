@@ -118,9 +118,8 @@ refuses.
 | In the project | What happens | Use instead |
 |---|---|---|
 | `file_format: iceberg` | every write is refused | `delta` or `parquet` |
-| `persist_docs` on a Delta model | the comment is refused | leave it out |
-| `on_schema_change: append_new_columns` or `sync_all_columns` on a Delta model | adding the column is refused | `dbt run --full-refresh` after the change |
-| a contract with a `not_null` constraint on a Delta model | `SET NOT NULL` is refused | a `not_null` test |
+| `on_schema_change: sync_all_columns` on a Delta model, when a column left the model | dbt-spark itself stops: a Delta table does not drop a column here (`DROP COLUMN` is refused) | `dbt run --full-refresh` after the change. `append_new_columns`, and `sync_all_columns` that only adds columns, work |
+| a contract with a `not_null` constraint on a Delta model | `SET NOT NULL` on a nullable column is refused, as Delta Lake refuses it | a `not_null` test |
 | a contract with a `check` constraint on a Delta model | `ADD CONSTRAINT` is refused | a dbt test |
 | `incremental_strategy: insert_overwrite` without `partition_by`, where the model reads its own table (`{{ this }}`) | the overwrite is refused | add `partition_by`, or `file_format: delta` with `merge` |
 | `dbt clone` | `SHALLOW CLONE` is refused | `dbt run` in the other schema |
