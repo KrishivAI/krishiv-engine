@@ -222,10 +222,16 @@ fn confirmed(caller: &Authenticated, mut response: Response) -> Response {
 /// it, the highest weight wins and a tie goes to the range listed first, then to `can`'s order.
 /// No header is `can[0]`; `None` when nothing in `can` is acceptable.
 fn accepted(headers: &HeaderMap, can: &[Format]) -> Option<Format> {
-    let Some(value) = headers.get(header::ACCEPT) else {
+    // The list may be sent over several header lines (RFC 9110 §5.3).
+    let lines: Vec<&str> = headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .map(|v| v.to_str().ok())
+        .collect::<Option<_>>()?;
+    if lines.is_empty() {
         return can.first().copied();
-    };
-    let text = value.to_str().ok()?;
+    }
+    let text = lines.join(",");
     // (media type, weight in thousandths) per range, in header order.
     let ranges: Vec<(String, u16)> = text
         .split(',')
@@ -310,8 +316,6 @@ enum ReadFailure {
     Gone,
     /// Anything else (an engine bug): `500`.
     Internal(KrishivError),
-    /// The caller has the most result reads in progress: `429`.
-    TooMany(KrishivError),
 }
 
 fn internal(what: &str, e: &dyn std::fmt::Display) -> KrishivError {
@@ -360,49 +364,72 @@ async fn read_json(
 }
 
 /// The statement object of `record` now, with its inline rows for a `json` statement whose whole
-/// result fits.
+/// result fits. Rows that cannot be given now (the caller has the most result reads in progress,
+/// the result was just removed, a read failed) leave `result` null: the statement ran, so an
+/// error in place of its id and state would make a client run it again (rev-f1 round 3). The
+/// client then reads `.../result`, which answers the refusal and is safe to repeat.
 async fn statement_answer(inner: &Arc<StatementInner>, record: &Record) -> Response {
     let snapshot = record.snapshot();
-    let rows = match inline_rows(inner, record, &snapshot).await {
-        Ok(rows) => rows,
-        Err(ReadFailure::Internal(e)) => return internal_error(&e),
-        Err(ReadFailure::TooMany(e)) => return too_many(&e),
-        // Removed between the state read and the file read: answer the state it has now.
-        Err(ReadFailure::Gone) => {
-            let now = record.snapshot();
-            return json_response(
-                StatusCode::OK,
-                &record.to_json(&now, inner.config.result_ttl, None),
-            );
+    let ttl = inner.config.result_ttl;
+    match inline_rows(inner, record, &snapshot).await {
+        Ok(Some((rows, permit))) => {
+            held_json_response(&record.to_json(&snapshot, ttl, Some(rows)), permit)
         }
-    };
-    json_response(
-        StatusCode::OK,
-        &record.to_json(&snapshot, inner.config.result_ttl, rows),
-    )
+        Ok(None) => json_response(StatusCode::OK, &record.to_json(&snapshot, ttl, None)),
+        Err(failure) => {
+            if let ReadFailure::Internal(e) = failure {
+                tracing::error!(statement_id = %record.id, error = %e, "inline result rows");
+            }
+            // The result may have been removed since the state was read: answer the state now.
+            let now = record.snapshot();
+            json_response(StatusCode::OK, &record.to_json(&now, ttl, None))
+        }
+    }
 }
 
+/// The inline rows of a `json` statement and the permit their answer holds; `None` when it has
+/// none to give, the caller's bound on reads included.
 async fn inline_rows(
     inner: &Arc<StatementInner>,
     record: &Record,
     snapshot: &Snapshot,
-) -> Result<Option<Value>, ReadFailure> {
+) -> Result<Option<(Value, ReadPermit)>, ReadFailure> {
     if record.format != Format::Json || snapshot.state != StmtState::Succeeded {
         return Ok(None);
     }
-    match &snapshot.manifest {
-        Some(m) if fits_json(m) => {
-            let _permit = inner
-                .reads
-                .acquire(&record.owner)
-                .map_err(ReadFailure::TooMany)?;
-            read_json(inner, record, m).await.map(Some)
-        }
-        _ => Ok(None),
-    }
+    let Some(manifest) = snapshot.manifest.as_ref().filter(|m| fits_json(m)) else {
+        return Ok(None);
+    };
+    let Ok(permit) = inner.reads.acquire(&record.owner) else {
+        return Ok(None);
+    };
+    let rows = read_json(inner, record, manifest).await?;
+    Ok(Some((rows, permit)))
 }
 
-/// The size of one piece of a chunk's body.
+/// A `200` JSON answer that holds result rows: its body owns `permit` until it is sent or
+/// dropped, so answers nobody reads stay within the caller's bound.
+fn held_json_response(body: &Value, permit: ReadPermit) -> Response {
+    let text = bytes::Bytes::from(body.to_string());
+    let len = text.len();
+    let pieces = futures::stream::unfold((text, permit), |(mut rest, permit)| async move {
+        if rest.is_empty() {
+            return None;
+        }
+        let piece = rest.split_to(rest.len().min(PIECE_BYTES));
+        Some((Ok::<_, std::convert::Infallible>(piece), (rest, permit)))
+    });
+    let mut response = Response::new(Body::from_stream(pieces));
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    response
+}
+
+/// The size of one piece of a result's body.
 const PIECE_BYTES: usize = 64 * 1024;
 
 /// A chunk file as a body of [`PIECE_BYTES`] pieces, each read on the blocking pool when the
@@ -743,8 +770,12 @@ fn decode(text: &str) -> Option<String> {
     while let Some(&b) = bytes.get(i) {
         match b {
             b'%' => {
-                let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
-                out.push(u8::from_str_radix(hex, 16).ok()?);
+                let hex = bytes.get(i + 1..i + 3)?;
+                // `from_str_radix` alone takes a sign: `%+f`.
+                if !hex.iter().all(u8::is_ascii_hexdigit) {
+                    return None;
+                }
+                out.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
                 i += 3;
             }
             b'+' => {
@@ -878,15 +909,14 @@ async fn result_of(inner: &Arc<StatementInner>, parts: &Parts, record: &Record) 
             if chunk != 0 {
                 return invalid("a JSON answer is the whole result: chunk must be 0");
             }
-            let _permit = match inner.reads.acquire(&record.owner) {
+            let permit = match inner.reads.acquire(&record.owner) {
                 Ok(p) => p,
                 Err(e) => return too_many(&e),
             };
             match read_json(inner, record, &manifest).await {
-                Ok(rows) => json_response(StatusCode::OK, &json!({ "rows": rows })),
+                Ok(rows) => held_json_response(&json!({ "rows": rows }), permit),
                 Err(ReadFailure::Gone) => gone(id),
                 Err(ReadFailure::Internal(e)) => internal_error(&e),
-                Err(ReadFailure::TooMany(e)) => too_many(&e),
             }
         }
         None if accepted(&parts.headers, &[Format::Json]).is_some() => error_response(
@@ -949,6 +979,27 @@ mod tests {
             h.insert(header::ACCEPT, HeaderValue::from_str(a).unwrap());
         }
         h
+    }
+
+    #[test]
+    fn an_accept_list_over_several_lines_is_one_list() {
+        let mut h = headers(Some("text/html"));
+        h.append(
+            header::ACCEPT,
+            HeaderValue::from_static("application/json;q=0.5"),
+        );
+        let can = [Format::ArrowStream, Format::Json];
+        assert_eq!(accepted(&h, &can), Some(Format::Json));
+        h.append(header::ACCEPT, HeaderValue::from_static(ARROW_STREAM));
+        assert_eq!(accepted(&h, &can), Some(Format::ArrowStream));
+    }
+
+    #[test]
+    fn an_escape_is_two_hex_digits() {
+        assert_eq!(decode("%30+a").as_deref(), Some("0 a"));
+        for bad in ["%+f", "%-1", "%3", "%", "%zz"] {
+            assert_eq!(decode(bad), None, "{bad}");
+        }
     }
 
     #[test]

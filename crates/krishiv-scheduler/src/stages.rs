@@ -352,6 +352,10 @@ impl StageRunner {
             query.config().clone(),
             query.pool().child(&name, None),
         );
+        // The task's scans charge the query's read budget (`krishiv.query.maxScanBytes`).
+        if let Some(budget) = query.read_budget() {
+            task.set_read_budget(Arc::clone(budget));
+        }
         // Registered before anything runs: a cancel from here on reaches it.
         self.running
             .lock()

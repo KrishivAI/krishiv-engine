@@ -356,6 +356,33 @@ async fn a_variant_in_json_rows_is_its_string_cast() {
     );
 }
 
+/// A variant nested in an array or a map is its JSON text, as Spark's string cast of the
+/// container writes it, and a timestamp inside a variant is written in UTC
+/// (#1299 nits).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nested_variant_is_json_text_and_a_variant_timestamp_is_utc() {
+    let api = api();
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT array(parse_json('{\"a\":1}'), parse_json('\"s\"')) AS a, \
+                             map('k', parse_json('[1,2]')) AS m, \
+                             to_variant_object(named_struct('t', timestamp'2024-01-02 03:04:05+00:00')) AS ts",
+               "format": "json"}),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "succeeded", "{s}");
+    let row = &s["result"]["rows"][0];
+    assert_eq!(row[0], json!(["{\"a\":1}", "\"s\""]), "{s}");
+    assert_eq!(row[1], json!([["k", "[1,2]"]]), "{s}");
+    assert_eq!(
+        row[2],
+        json!("{\"t\":\"2024-01-02 03:04:05+00:00\"}"),
+        "{s}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_empty_result_is_one_chunk_with_the_schema() {
     let api = api();
@@ -619,6 +646,7 @@ async fn a_cancel_while_the_query_runs_answers_cancelled_at_once() {
     .json();
     let id = s["statement_id"].as_str().expect("id").to_owned();
     // Let the query start: running, and some time inside the count.
+    let mut saw_running = false;
     for _ in 0..100 {
         let s = call(
             &api,
@@ -631,10 +659,12 @@ async fn a_cancel_while_the_query_runs_answers_cancelled_at_once() {
         .await
         .json();
         if s["state"] == "running" {
+            saw_running = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    assert!(saw_running, "the statement never reached running");
     tokio::time::sleep(Duration::from_millis(300)).await;
     let c = call(
         &api,
@@ -1882,4 +1912,82 @@ async fn a_key_holds_after_its_statement_is_forgotten_and_never_runs_it_again() 
     )
     .await;
     assert_eq!(other.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+/// An answer whose body nobody has read yet.
+async fn held(api: &Api, path: &str, accept: Option<&str>) -> axum::response::Response {
+    let r = request("GET", path, Some(OPERATOR), accept, &[], Body::empty());
+    let held = api.router.clone().oneshot(r).await.expect("answer");
+    assert_eq!(held.status(), StatusCode::OK);
+    held
+}
+
+/// A JSON answer nobody reads counts against the bound until it is dropped, on `.../result` and
+/// as the inline rows of a `format: json` statement.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_json_answer_holds_its_read_until_its_body_ends() {
+    let api = api_with(|c| c.max_reads_per_caller = 1);
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT id FROM range(0, 3)", "format": "json"}),
+    )
+    .await
+    .json();
+    let status = format!("{BASE}/{}", s["statement_id"].as_str().expect("id"));
+    let result = format!("{status}/result");
+    for (path, accept) in [(&result, Some("application/json")), (&status, None)] {
+        let unread = held(&api, path, accept).await;
+        assert!(unread.headers().contains_key(header::CONTENT_LENGTH));
+        let r = call(&api, "GET", &result, Some(OPERATOR), None, None).await;
+        assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+        drop(unread);
+        // A body read to its end frees it too, and is whole.
+        let read = call(&api, "GET", path, Some(OPERATOR), accept, None).await;
+        let body = read.json();
+        let rows = body.get("rows").unwrap_or(&body["result"]);
+        assert!(!rows.is_null(), "{path}: {body}");
+        let r = call(&api, "GET", &result, Some(OPERATOR), None, None).await;
+        assert_eq!(r.status, StatusCode::OK, "{path}");
+    }
+}
+
+/// A statement that ran is never answered `429` for its inline rows: the client would run it
+/// again. It gets the statement without rows, from the `POST`, the status and the cancel.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_statement_past_the_read_bound_is_answered_without_its_rows() {
+    let api = api_with(|c| c.max_reads_per_caller = 1);
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT id FROM range(0, 200000)"}),
+    )
+    .await
+    .json();
+    let first = format!("{BASE}/{}/result", s["statement_id"].as_str().expect("id"));
+    let unread = held(&api, &first, None).await;
+
+    let r = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT 1 AS a", "format": "json"}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let s = r.json();
+    assert_eq!(s["state"], "succeeded", "{s}");
+    assert!(s["result"].is_null(), "{s}");
+    let path = format!("{BASE}/{}", s["statement_id"].as_str().expect("id"));
+    for (method, path) in [("GET", path.clone()), ("POST", format!("{path}/cancel"))] {
+        let r = call(&api, method, &path, Some(OPERATOR), None, None).await;
+        assert_eq!(r.status, StatusCode::OK, "{path}");
+        assert!(r.json()["result"].is_null(), "{path}");
+    }
+    let result = format!("{path}/result");
+    let r = call(&api, "GET", &result, Some(OPERATOR), None, None).await;
+    assert_eq!(error_class(&r), "KRISHIV_STATEMENT_TOO_MANY_READS");
+
+    drop(unread);
+    let s = call(&api, "GET", &path, Some(OPERATOR), None, None).await;
+    assert!(!s.json()["result"].is_null());
 }

@@ -265,7 +265,8 @@ impl ResultStore {
     /// Closes the store and removes every statement directory under the root, counting nothing as
     /// used (blocking; at shutdown). Closing waits for a file being created or a result being
     /// committed; after it no writer creates a file or commits (`KRISHIV_STATEMENT_UNAVAILABLE`),
-    /// so a statement still running then ends `failed`, never `succeeded` without its files. A
+    /// so a statement still running then ends `failed`. The one exception is a result committed just
+    /// before: its statement may still read `succeeded`, and a read of it answers `410`. A
     /// writer still open removes nothing more of its own and releases what it holds without going
     /// below zero. Nothing else in the root is touched.
     pub(crate) fn remove_all(&self) {
