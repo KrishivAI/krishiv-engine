@@ -202,6 +202,35 @@ fn compensated_sum() {
     );
 }
 
+/// A running sum that overflows is ±Inf (or NaN once both signs overflow), as Spark's left-to-right sum, never the
+/// `inf + -inf` of an overflowed compensation term.
+#[test]
+fn compensated_sum_overflow_is_infinite_as_in_spark() {
+    let sum = |xs: &[(f64, i64)]| {
+        let mut c = CompensatedSum::new();
+        for &(v, w) in xs {
+            c.add(v, w).unwrap();
+        }
+        c.value()
+    };
+    let spark = |xs: &[f64]| xs.iter().fold(0.0, |acc, v| acc + v);
+    assert_eq!(sum(&[(1e308, 1), (1e308, 1)]), f64::INFINITY);
+    assert_eq!(sum(&[(-1e308, 1), (-1e308, 1)]), f64::NEG_INFINITY);
+    assert_eq!(sum(&[(1e300, 1 << 40)]), f64::INFINITY);
+    assert_eq!(sum(&[(-1e300, (1 << 40) + 7)]), f64::NEG_INFINITY);
+    assert_eq!(sum(&[(1e300, 1 << 40), (1.0, 1)]), f64::INFINITY);
+    // Overflow, then finite terms of the other sign: stays infinite, as Spark's.
+    let xs = [f64::MAX, f64::MAX, -f64::MAX];
+    assert_eq!(sum(&xs.map(|v| (v, 1))), spark(&xs));
+    assert!(sum(&[(f64::MAX, 1), (f64::MAX, 1), (f64::NEG_INFINITY, 1)]).is_nan());
+    let ys = [f64::MAX, f64::MAX, -f64::MAX, -f64::MAX, -f64::MAX];
+    assert_eq!(spark(&ys), f64::INFINITY);
+    assert_eq!(
+        sum(&[(f64::MAX, 1), (f64::MAX, 1), (-f64::MAX, 3)]),
+        spark(&ys)
+    );
+}
+
 const _: () = assert!(ExactSum::STATE_BYTES < 700);
 
 #[test]
@@ -220,6 +249,10 @@ fn classes_and_strategy() {
     );
     assert_eq!(
         float_aggregate_class("var_pop"),
+        Some(FloatAggregateClass::NonLinear)
+    );
+    assert_eq!(
+        float_aggregate_class("product"),
         Some(FloatAggregateClass::NonLinear)
     );
     assert_eq!(float_aggregate_class("count"), None);
@@ -333,6 +366,30 @@ proptest! {
     fn two_terms_equal_ieee_add(a in mixed_double(), b in mixed_double()) {
         // Spark's SUM starts at `0.0 + x`, so an exact zero is `+0.0` (never `-0.0`).
         prop_assert!(same(exact(&[(a, 1), (b, 1)]).value(), (a + b) + 0.0));
+    }
+
+    /// The insert-only accumulator against the exact one: equal within the summation bound while the exact sum
+    /// and every prefix stay finite; when Spark's left-to-right sum overflows, both are non-finite.
+    #[test]
+    fn compensated_is_within_the_bound_of_exact(
+        xs in prop::collection::vec((mixed_double(), 1..5_i64), 0..40),
+    ) {
+        let mut c = CompensatedSum::new();
+        for &(v, w) in &xs {
+            c.add(v, w).unwrap();
+        }
+        let want = exact(&xs).value();
+        let flat: Vec<f64> = xs.iter().flat_map(|&(v, w)| std::iter::repeat_n(v, usize::try_from(w).unwrap())).collect();
+        let abs_sum: f64 = flat.iter().map(|v| v.abs()).sum();
+        if abs_sum.is_finite() {
+            let n = flat.len() as f64;
+            let gamma = n * f64::EPSILON / (1.0 - n * f64::EPSILON);
+            let bound = 2.0 * f64::EPSILON * want.abs() + gamma * abs_sum + f64::from_bits(1);
+            prop_assert!((c.value() - want).abs() <= bound, "{xs:?}: {} vs {want}", c.value());
+        } else {
+            // A prefix may overflow: the result is then ±Inf, never NaN (every input is finite).
+            prop_assert!(!c.value().is_nan(), "{xs:?}");
+        }
     }
 
     /// Any multiset of finite doubles: equals the independent exact-partials oracle.

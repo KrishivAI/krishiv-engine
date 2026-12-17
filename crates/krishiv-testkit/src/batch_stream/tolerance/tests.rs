@@ -188,3 +188,23 @@ fn spark_order_sum_is_within_tolerance_of_the_incremental_exact_sum() {
         }
     }
 }
+
+/// The stated exception (module doc): Spark's left-to-right sum overflows and stays `Infinity`, the exact
+/// accumulator gives the finite exact sum, and the tolerance rejects the pair. The insert-only compensated sum
+/// keeps Spark's overflow and is accepted.
+#[test]
+fn overflow_then_cancel_is_a_reported_difference() {
+    let values = [f64::MAX, f64::MAX, -f64::MAX];
+    let batch: f64 = values.iter().fold(0.0, |acc, v| acc + v);
+    assert_eq!(batch, f64::INFINITY);
+    let mut exact = ExactSum::new();
+    let mut compensated = krishiv_kernels::float_sum::CompensatedSum::new();
+    for v in values {
+        assert!(exact.add(v, 1).is_ok());
+        assert!(compensated.add(v, 1).is_ok());
+    }
+    assert_eq!(exact.value(), f64::MAX);
+    let t = FloatTolerance::summation(3, f64::INFINITY);
+    assert!(!t.accepts_values(batch, exact.value()));
+    assert!(t.accepts_values(batch, compensated.value()));
+}

@@ -11,6 +11,12 @@
 //! condition number, so the bound is ULP-tight for well-conditioned sums and grows only with cancellation. For AVG
 //! pass `S` already divided by the group's count. Non-finite values compare exactly (NaN equals NaN, an infinity
 //! only its own sign); every column not declared floating point compares exactly as text.
+//!
+//! **Known difference, outside any tolerance:** when Spark's running sum overflows to ±Inf but the exact sum is
+//! finite (`[MAX, MAX, -MAX]`: Spark `Infinity`, the retracting [`ExactSum`](krishiv_kernels::float_sum::ExactSum)
+//! `MAX`), the two results differ and the oracle reports the group. The insert-only `CompensatedSum` keeps
+//! Spark's sticky overflow and agrees. This is the ADR 0017 update 2026-12-17's stated exception; the test
+//! `overflow_then_cancel_is_a_reported_difference` pins it.
 
 use std::collections::BTreeMap;
 

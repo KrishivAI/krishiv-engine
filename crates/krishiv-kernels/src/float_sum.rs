@@ -41,7 +41,8 @@ const NORMALISE_EVERY: u64 = 1 << 62;
 pub enum FloatAggregateClass {
     /// Linear: an [`ExactSum`] (retracting input) or [`CompensatedSum`] (insert-only) keeps it.
     Linear,
-    /// Not linear over FP (VAR, STDDEV, higher moments, correlation, regression): the operator recomputes the
+    /// Not linear over FP (VAR, STDDEV, higher moments, correlation, regression,
+    /// `product`, whose retraction would divide): the operator recomputes the
     /// touched groups from their rows.
     NonLinear,
 }
@@ -55,7 +56,7 @@ pub fn float_aggregate_class(name: &str) -> Option<FloatAggregateClass> {
         "var_pop" | "var_samp" | "variance" | "stddev" | "stddev_pop" | "stddev_samp" | "std"
         | "skewness" | "kurtosis" | "corr" | "covar_pop" | "covar_samp" | "regr_avgx"
         | "regr_avgy" | "regr_intercept" | "regr_r2" | "regr_slope" | "regr_sxx" | "regr_sxy"
-        | "regr_syy" => Some(FloatAggregateClass::NonLinear),
+        | "regr_syy" | "product" => Some(FloatAggregateClass::NonLinear),
         _ => None,
     }
 }
@@ -602,7 +603,17 @@ impl CompensatedSum {
     }
 
     fn term(&mut self, x: f64) {
+        // Every term comes from a finite input (infinities and NaN go to `specials`). Once the running sum
+        // overflows it keeps that sign, as Spark's left-to-right sum does: a finite term never moves ±Inf. The
+        // compensation would be `inf - inf`, so it is no longer updated.
+        if !self.sum.is_finite() {
+            return;
+        }
         let t = self.sum + x;
+        if !t.is_finite() {
+            self.sum = t;
+            return;
+        }
         if self.sum.abs() >= x.abs() {
             self.compensation += (self.sum - t) + x;
         } else {
@@ -639,9 +650,11 @@ impl CompensatedSum {
         for w in [hi, lo] {
             if w != 0.0 {
                 let p = value * w;
-                let e = value.mul_add(w, -p);
                 self.term(p);
-                self.term(e);
+                if p.is_finite() {
+                    // The exact rounding error of the product; undefined (`-inf`) once `p` overflowed.
+                    self.term(value.mul_add(w, -p));
+                }
             }
         }
         Ok(())
@@ -676,7 +689,7 @@ impl CompensatedSum {
     /// The compensated sum.
     #[must_use]
     pub fn value(&self) -> f64 {
-        if self.specials != 0.0 {
+        if self.specials != 0.0 || !self.sum.is_finite() {
             return self.specials + self.sum;
         }
         self.sum + self.compensation
