@@ -81,8 +81,8 @@ fn expanding_a_cycle_is_an_internal_error() {
         binding: None,
         collation: krishiv_types::Collation::UTF8_BINARY,
     };
-    session.put("a", view("b"));
-    session.put("b", view("a"));
+    session.put("a", view("b"), false);
+    session.put("b", view("a"), false);
     let plan = Arc::new(LogicalPlan::table(["a"]));
     let e = expand_temp_views(&session, &plan, false).unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::InternalError);
@@ -92,7 +92,7 @@ fn expanding_a_cycle_is_an_internal_error() {
 #[test]
 fn every_spelling_binds_the_table_loaded_first() {
     let session = SessionCatalog::default();
-    session.put("people", files("a"));
+    session.put("people", files("a"), false);
     let loaded = Mutex::new(HashMap::new());
     let form = NameForm {
         case_sensitive: false,
@@ -102,7 +102,7 @@ fn every_spelling_binds_the_table_loaded_first() {
     let t = resolve(&loaded, &session, "people", form).unwrap();
     loaded.lock().unwrap().insert("people".to_owned(), t);
     // Another thread replaces the table.
-    session.put("people", files("b"));
+    session.put("people", files("b"), false);
     let again = resolve(&loaded, &session, "PEOPLE", form).unwrap();
     assert_eq!(first_column(&again), "a");
     // A case-sensitive spelling that is not registered does not resolve
@@ -537,8 +537,12 @@ fn a_file_changed_between_listing_and_reading_fails() {
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     write_parquet(&dir.path().join("a.parquet"), 200, 100);
+    // A footer read smaller than the file, so the scan reads column chunks
+    // under the listed version (a file inside the tail read is served from
+    // the bytes that read fetched: `a_file_inside_the_tail_read_keeps_its_listed_version`).
     let session = Session::builder()
         .config("spark.sql.files.maxPartitionBytes", "4096")
+        .config("krishiv.io.footerReadBytes", "64")
         .build()
         .unwrap();
     let df = session.read().parquet([dir.path().to_str().unwrap()]);
@@ -560,6 +564,35 @@ fn a_file_changed_between_listing_and_reading_fails() {
         ErrorClass::KrishivFileChangedDuringRead,
         "{e}"
     );
+}
+
+/// A file no larger than the footer's tail read is read whole when its
+/// metadata is, under the listed version: a later change of the file does
+/// not mix versions, the task returns the listed rows.
+#[test]
+fn a_file_inside_the_tail_read_keeps_its_listed_version() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    write_parquet(&dir.path().join("a.parquet"), 200, 100);
+    let session = Session::builder().build().unwrap();
+    let df = session.read().parquet([dir.path().to_str().unwrap()]);
+    let analysis = rt.block_on(df.analysis()).unwrap();
+    let (_, physical) = rt
+        .block_on(session.physical(&analysis.analyzed, &analysis.env))
+        .unwrap();
+    let specs = analysis.env.catalog.task_specs(&physical, 1, 1).unwrap();
+    assert_eq!(specs.len(), 1);
+    write_parquet(&dir.path().join("a.parquet"), 10, 100);
+    let rows: usize = rt
+        .block_on(session.run_task(&physical, &analysis.env, &specs[0]))
+        .unwrap()
+        .iter()
+        .map(arrow_array::RecordBatch::num_rows)
+        .sum();
+    assert_eq!(rows, 200);
 }
 
 /// The `id` values of `sql` over `session`, sorted.
@@ -1110,7 +1143,7 @@ fn a_view_expansion_carries_the_keeps_of_the_entry_it_inlined() {
             binding: None,
             collation: krishiv_types::Collation::UTF8_BINARY,
         };
-        assert!(catalog.put_with_pins("v", view, Vec::new(), None));
+        assert!(catalog.put_with_pins("v", view, Vec::new(), false, false));
     };
     let read = Arc::new(LogicalPlan::table(["v"]));
     let keeps_of = |e: &Expansion| -> Vec<u8> {
@@ -1130,7 +1163,7 @@ fn a_view_expansion_carries_the_keeps_of_the_entry_it_inlined() {
         panic!("not a view: {before:?}");
     };
     assert!(Arc::ptr_eq(&keeps.0[0], &first));
-    assert!(catalog.drop_table("v"));
+    assert!(catalog.drop_table("v", false));
     let expanded = expand_views(&catalog, &read, false, None).unwrap();
     assert!(expanded.keeps.is_empty());
 }
@@ -1274,7 +1307,7 @@ fn a_create_only_put_keeps_the_entry_it_finds() {
     let first = catalog.get("v", false).unwrap();
     assert!(!catalog.put_new("v", view("second"), false));
     let pin = vec![("pin".to_owned(), Arc::new(view("pinned")))];
-    assert!(!catalog.put_with_pins("v", view("second"), pin, Some(false)));
+    assert!(!catalog.put_with_pins("v", view("second"), pin, true, false));
     assert!(Arc::ptr_eq(&first, &catalog.get("v", false).unwrap()));
     assert_eq!(catalog.entry_count(), 1);
 }

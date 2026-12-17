@@ -125,6 +125,12 @@ fn build_session(config: Vec<(String, String)>) -> Result<Session, KrishivError>
             krishiv_catalogs::declared::IcebergRestFactory,
         ));
     }
+    #[cfg(feature = "catalog-sql")]
+    {
+        setup = setup.factory(std::sync::Arc::new(
+            krishiv_catalogs::declared::IcebergSqlFactory,
+        ));
+    }
     let mut runtime = krishiv_session::EngineRuntime::builder();
     for (key, value) in config {
         if declares(&key) {
@@ -614,16 +620,21 @@ impl PySession {
             .collect())
     }
 
-    /// `(name, catalog, namespace, description, class_name, is_temporary)` of the functions matching `pattern`.
-    #[pyo3(signature = (pattern=None))]
+    /// `(name, catalog, namespace, description, class_name, is_temporary)` of the functions matching
+    /// `pattern`, with the stored ones of `database` (the current one when `None`).
+    #[pyo3(signature = (pattern=None, database=None))]
     fn catalog_list_functions(
         &self,
         py: Python<'_>,
         pattern: Option<String>,
+        database: Option<String>,
     ) -> PyResult<Vec<FunctionRow>> {
         let session = self.inner.clone();
         let rows = block_on(py, async move {
-            session.catalog().list_functions(pattern.as_deref()).await
+            session
+                .catalog()
+                .list_functions_in(database.as_deref(), pattern.as_deref())
+                .await
         })?;
         Ok(rows.into_iter().map(function_row).collect())
     }

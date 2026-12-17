@@ -771,54 +771,86 @@ impl DeclaredTable for RestTable {
                 None => Arc::clone(&inputs.paths),
             };
             let registration = StorageRegistration::new(inputs.io.clone(), paths);
-            let this = Arc::clone(&self);
-            let config = Arc::clone(&inputs.config);
-            let slots = inputs.worker_slots;
-            // The connector's planning future is not provably `Send` (a closure over manifest
-            // entries), so it runs to completion on one blocking-pool thread, off the compute
-            // workers; outside a runtime, on the caller's thread.
-            let handle = tokio::runtime::Handle::try_current().ok();
-            let work =
-                move || -> Result<(IcebergTableProvider, StorageRegistration), KrishivError> {
-                    let mut table = IcebergTable::from_metadata(
-                        &registration,
-                        &this.loaded.metadata,
-                        &this.loaded.metadata_location,
-                        &this.namespace,
-                        &this.name,
-                        &config,
-                    )?;
-                    if let Some(c) = &this.committer {
-                        table =
-                            table.with_rest_commit(Arc::clone(c) as Arc<dyn RestCommitTransport>);
-                    }
-                    let open = IcebergTableProvider::open(&table, &this.spec, &config, slots);
-                    let provider = match handle {
-                        Some(h) => h.block_on(open),
-                        None => tokio::runtime::Builder::new_current_thread()
-                            .enable_all()
-                            .build()
-                            .map_err(|e| {
-                                unsupported(format!("reading the Iceberg REST table ({e})"))
-                            })?
-                            .block_on(open),
-                    }?;
-                    Ok((provider, registration))
-                };
-            let (provider, registration) = match tokio::runtime::Handle::try_current() {
-                Ok(handle) => handle.spawn_blocking(work).await.map_err(|_| {
-                    unsupported(
-                        "reading the Iceberg REST table (the open did not finish)".to_owned(),
-                    )
-                })??,
-                Err(_) => work()?,
+            let table = OpenTable {
+                metadata: self.loaded.metadata.clone(),
+                metadata_location: self.loaded.metadata_location.clone(),
+                namespace: self.namespace.clone(),
+                name: self.name.clone(),
+                spec: self.spec.clone(),
+                committer: self
+                    .committer
+                    .as_ref()
+                    .map(|c| Arc::clone(c) as Arc<dyn RestCommitTransport>),
             };
+            let (provider, registration) =
+                open_iceberg(table, registration, &inputs, "the Iceberg REST table").await?;
             self.registrations
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(registration);
             Ok(Arc::new(provider) as Arc<dyn TableProvider>)
         })
+    }
+}
+
+/// One declared Iceberg table as [`open_iceberg`] opens it.
+pub(super) struct OpenTable {
+    /// The table's metadata document.
+    pub(super) metadata: IcebergMetadata,
+    /// Where that document is.
+    pub(super) metadata_location: String,
+    /// The table's namespace and name in its catalog.
+    pub(super) namespace: Vec<String>,
+    pub(super) name: String,
+    /// The version read.
+    pub(super) spec: VersionSpec,
+    /// The commit endpoint, when the table writes.
+    pub(super) committer: Option<Arc<dyn RestCommitTransport>>,
+}
+
+/// The connector's provider of `table` read through `registration`, and the registration, which the caller keeps
+/// while the query holds the table. `what` names the table kind in a failure.
+///
+/// The connector's planning future is not provably `Send` (a closure over manifest entries), so it runs to
+/// completion on one blocking-pool thread, off the compute workers; outside a runtime, on the caller's thread.
+pub(super) async fn open_iceberg(
+    table: OpenTable,
+    registration: StorageRegistration,
+    inputs: &ScanInputs,
+    what: &'static str,
+) -> Result<(IcebergTableProvider, StorageRegistration), KrishivError> {
+    let config = Arc::clone(&inputs.config);
+    let slots = inputs.worker_slots;
+    let handle = tokio::runtime::Handle::try_current().ok();
+    let work = move || -> Result<(IcebergTableProvider, StorageRegistration), KrishivError> {
+        let mut opened = IcebergTable::from_metadata(
+            &registration,
+            &table.metadata,
+            &table.metadata_location,
+            &table.namespace,
+            &table.name,
+            &config,
+        )?;
+        if let Some(c) = table.committer {
+            opened = opened.with_rest_commit(c);
+        }
+        let open = IcebergTableProvider::open(&opened, &table.spec, &config, slots);
+        let provider = match handle {
+            Some(h) => h.block_on(open),
+            None => tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| unsupported(format!("reading {what} ({e})")))?
+                .block_on(open),
+        }?;
+        Ok((provider, registration))
+    };
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => handle
+            .spawn_blocking(work)
+            .await
+            .map_err(|_| unsupported(format!("reading {what} (the open did not finish)")))?,
+        Err(_) => work(),
     }
 }
 
