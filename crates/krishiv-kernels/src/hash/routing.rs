@@ -79,6 +79,11 @@ pub const NULL_HASH: u64 = 0xA5A5_5A5A_C3C3_3C3C;
 /// The start of the fold over several key columns (version 1; the
 /// fractional digits of pi).
 pub const FOLD_INIT: u64 = 0x243F_6A88_85A3_08D3;
+/// The key group of a key with no columns (a global aggregate's `()`): the
+/// fold over no columns, `key_group(FOLD_INIT)` = 579 (version 1). A stream
+/// hash exchange with no key columns routes every row to this group's owner,
+/// where the operator keeps the key's state (design 0.4-M1 §2 R8).
+pub const EMPTY_KEY_GROUP: u32 = key_group(FOLD_INIT);
 /// The odd multiplier of [`fold_column`] (version 1; the fractional digits
 /// of e).
 const FOLD_MUL: u64 = 0xB7E1_5162_8AED_2A6B;
@@ -191,7 +196,7 @@ pub fn fold_column(h: u64, h_col: u64) -> u64 {
 /// The key group of `h`: its top [`KEY_GROUP_BITS`] bits.
 #[inline]
 #[must_use]
-pub fn key_group(h: u64) -> u32 {
+pub const fn key_group(h: u64) -> u32 {
     (h >> (64 - KEY_GROUP_BITS)) as u32
 }
 

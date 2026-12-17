@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Identifiers and plain data types shared by the streaming runtime (0.4 S0 §1, §2).
+//!
+//! They live here (L1) so that krishiv-exec (exchange frames), krishiv-stream (epochs, sources, sinks)
+//! and krishiv-state (state backends) share them without depending on each other: the `EpochStart`
+//! exchange frame carries an [`EpochContext`], and krishiv-stream depends on krishiv-exec.
+//!
+//! These types are internal to the engine (ADR 0026): no stability promise. File formats that
+//! hold them (epoch records, manifests) are defined and versioned by krishiv-stream.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
+
+/// An epoch of a streaming query. Starts at 0, increases by one per epoch and never resets on
+/// restart. Spark-facing surfaces use it as the batchId (`foreachBatch`, progress, Delta `txnVersion`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct EpochId(pub u64);
+
+impl EpochId {
+    /// The first epoch of a query.
+    pub const FIRST: Self = Self(0);
+
+    /// The epoch after this one, or `None` at `u64::MAX`.
+    #[must_use]
+    pub const fn next(self) -> Option<Self> {
+        match self.0.checked_add(1) {
+            Some(n) => Some(Self(n)),
+            None => None,
+        }
+    }
+}
+
+impl fmt::Display for EpochId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// A source of a streaming query, by its ordinal in the plan (Spark's `sources/<n>` checkpoint
+/// directory uses the same ordinal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SourceId(pub u32);
+
+impl fmt::Display for SourceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// A split of one source, as the source names it (a Kafka `topic-partition`, a lake table's single
+/// logical split, ...). Ordered so offset maps are deterministic.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SplitId(pub Arc<str>);
+
+impl SplitId {
+    /// A split id from its name.
+    #[must_use]
+    pub fn new(name: &str) -> Self {
+        Self(Arc::from(name))
+    }
+
+    /// The split's name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SplitId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A split of a given source: offsets in epoch records and manifests are keyed by it, so the
+/// splits of two sources of one query never collide.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SourceSplit {
+    /// The source.
+    pub source: SourceId,
+    /// The split within that source.
+    pub split: SplitId,
+}
+
+/// A streaming query's id: a UUID, stable across restarts of the same checkpoint (Spark's `id`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct QueryId(pub u128);
+
+impl fmt::Display for QueryId {
+    /// The hyphenated lower-case UUID form, as Spark prints a query id.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let v = self.0;
+        write!(
+            f,
+            "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+            (v >> 96) & 0xffff_ffff,
+            (v >> 80) & 0xffff,
+            (v >> 64) & 0xffff,
+            (v >> 48) & 0xffff,
+            v & 0xffff_ffff_ffff
+        )
+    }
+}
+
+/// A sink of a streaming query. Part of a Delta appId and of table paths, so it is stable across
+/// restarts and plan edits and holds only `[A-Za-z0-9_-]`, 1 to 64 characters (S0 §1.1).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SinkId(Arc<str>);
+
+impl SinkId {
+    /// The longest sink id, in characters.
+    pub const MAX_LEN: usize = 64;
+
+    /// The id of a query's only sink when the `sinkId` write option is not set.
+    #[must_use]
+    pub fn default_single() -> Self {
+        Self(Arc::from("0"))
+    }
+
+    /// A sink id from the `sinkId` write option; `None` when it is empty, longer than
+    /// [`Self::MAX_LEN`] or holds a character outside `[A-Za-z0-9_-]` (the caller fails the start).
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        let valid = !s.is_empty()
+            && s.len() <= Self::MAX_LEN
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        valid.then(|| Self(Arc::from(s)))
+    }
+
+    /// The sink id's text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SinkId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// An exchange edge of a streaming plan (one producer stage to one consumer stage).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EdgeId(pub u32);
+
+/// A task of a streaming query: one partition of one plan fragment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TaskId {
+    /// The plan fragment (stage).
+    pub fragment: u32,
+    /// The partition within the fragment.
+    pub partition: u32,
+}
+
+/// A watermark of a streaming query: one per `withWatermark` (event-time column) in the plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct WatermarkId(pub u32);
+
+/// The two watermark values a stateful operator uses in an epoch (S0 §2.6), in microseconds since
+/// the epoch: late rows are filtered with the previous epoch's value, eviction and emission use the
+/// current one (Spark's `eventTimeWatermarkForLateEvents` / `ForEviction`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct WatermarkView {
+    /// Rows with an event time at or below this value are late.
+    pub for_late_events_us: i64,
+    /// State with an event time at or below this value is evicted and emitted.
+    pub for_eviction_us: i64,
+}
+
+impl WatermarkView {
+    /// Both values equal (the continuous profile's global min, S0 §1.1).
+    #[must_use]
+    pub const fn both(us: i64) -> Self {
+        Self {
+            for_late_events_us: us,
+            for_eviction_us: us,
+        }
+    }
+}
+
+/// A position in one source split: opaque bytes the source wrote, with the source's format version
+/// (S0 §6.1). The JSON rendering for `StreamingQueryProgress` belongs to the source.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SourceOffset {
+    /// The source's offset format version.
+    pub version: u16,
+    /// The encoded offset.
+    pub bytes: Arc<[u8]>,
+}
+
+impl SourceOffset {
+    /// An offset from its version and bytes.
+    #[must_use]
+    pub fn new(version: u16, bytes: &[u8]) -> Self {
+        Self {
+            version,
+            bytes: Arc::from(bytes),
+        }
+    }
+}
+
+/// What the tasks need per epoch, sent in band by the `EpochStart` frame; offsets, flags and confs
+/// stay off the data path (S0 §2.1).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EpochContext {
+    /// The epoch.
+    pub epoch: EpochId,
+    /// `current_timestamp()` / `now()` for every row of the epoch, in microseconds.
+    pub batch_timestamp_us: i64,
+    /// Epoch-batched / triggered: the epoch's two values (S0 §2.6); continuous: the global min known
+    /// when the record was written, in both fields.
+    pub watermark: WatermarkView,
+}
+
+/// The record of one epoch, written before the epoch runs (the analogue of Spark's offset log
+/// entry, S0 §2.1). Its `context` reaches the tasks in the `EpochStart` frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpochRecord {
+    /// The per-epoch context the tasks see.
+    pub context: EpochContext,
+    /// Epoch-batched / triggered: the cut; continuous: `None` (the cut file is written at `Injected`).
+    pub end_offsets: Option<BTreeMap<SourceSplit, SourceOffset>>,
+    /// Whether the epoch is checkpointed; every generation obeys it. Always true in
+    /// epoch-batched / triggered.
+    pub checkpoint: bool,
+    /// The confs that must not change on replay; fixed for a run.
+    pub conf: BTreeMap<String, String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn epoch_next_and_overflow() {
+        assert_eq!(EpochId::FIRST.next(), Some(EpochId(1)));
+        assert_eq!(EpochId(u64::MAX).next(), None);
+        assert_eq!(EpochId(7).to_string(), "7");
+    }
+
+    #[test]
+    fn sink_id_rules() {
+        assert_eq!(SinkId::default_single().as_str(), "0");
+        assert!(SinkId::parse("orders_v2-eu").is_some());
+        assert!(SinkId::parse("").is_none());
+        assert!(SinkId::parse("a/b").is_none());
+        assert!(SinkId::parse("é").is_none());
+        assert!(SinkId::parse(&"a".repeat(64)).is_some());
+        assert!(SinkId::parse(&"a".repeat(65)).is_none());
+        assert_eq!(
+            SinkId::parse("x1").map(|s| s.to_string()),
+            Some("x1".to_owned())
+        );
+    }
+
+    #[test]
+    fn query_id_renders_as_uuid() {
+        let q = QueryId(0x0123_4567_89ab_cdef_0011_2233_4455_6677);
+        assert_eq!(q.to_string(), "01234567-89ab-cdef-0011-223344556677");
+    }
+
+    #[test]
+    fn offsets_are_keyed_by_source_then_split() {
+        let a = SourceSplit {
+            source: SourceId(0),
+            split: SplitId::new("t-1"),
+        };
+        let b = SourceSplit {
+            source: SourceId(1),
+            split: SplitId::new("t-0"),
+        };
+        let mut m = BTreeMap::new();
+        m.insert(b.clone(), SourceOffset::new(1, b"9"));
+        m.insert(a.clone(), SourceOffset::new(1, b"5"));
+        let keys: Vec<_> = m.keys().cloned().collect();
+        assert_eq!(keys, vec![a, b]);
+        assert_eq!(SplitId::new("t-1").to_string(), "t-1");
+        assert_eq!(SourceId(3).to_string(), "3");
+    }
+
+    #[test]
+    fn watermark_both_and_record() {
+        let ctx = EpochContext {
+            epoch: EpochId(2),
+            batch_timestamp_us: 10,
+            watermark: WatermarkView::both(5),
+        };
+        assert_eq!(
+            ctx.watermark.for_late_events_us,
+            ctx.watermark.for_eviction_us
+        );
+        let r = EpochRecord {
+            context: ctx.clone(),
+            end_offsets: None,
+            checkpoint: true,
+            conf: BTreeMap::new(),
+        };
+        assert_eq!(r.context, ctx);
+        assert_eq!(SplitId::new("s").as_str(), "s");
+    }
+}
