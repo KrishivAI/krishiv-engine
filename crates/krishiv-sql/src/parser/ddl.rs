@@ -616,8 +616,7 @@ impl<'s> Parser<'s> {
             (None, None, None, None);
         if self.kw_at(0, "AS") && self.kw_at(1, "OF") && self.kw_at(2, "VERSION") {
             self.pos += 3;
-            let text = self.integer_text()?;
-            as_of = Some(text.parse::<i64>().or_else(|_| self.fail())?);
+            as_of = Some(self.signed_long()?);
         }
         if self.eat_kw("RETAIN") {
             retain_ms = Some(self.ref_age()?);
@@ -625,20 +624,18 @@ impl<'s> Parser<'s> {
         if !tag && self.kw_at(0, "WITH") && self.kw_at(1, "SNAPSHOT") && self.kw_at(2, "RETENTION")
         {
             self.pos += 3;
-            // `<n> SNAPSHOTS`, `<n> <unit>`, or both.
-            let mut any = false;
-            while self.kind(0) == Some(TokenKind::Number(NumKind::Int)) {
-                if self.kw_at(1, "SNAPSHOTS") {
-                    let n = self.integer_text()?;
-                    self.pos += 1;
-                    min_snapshots = Some(n.parse::<i32>().or_else(|_| self.fail())?);
-                } else {
-                    max_snapshot_age_ms = Some(self.ref_age()?);
-                }
-                any = true;
+            // `[<n> SNAPSHOTS] [<n> <unit>]`: at least one, each once, in this order.
+            let minus = usize::from(self.sym_at(0, Sym::Minus));
+            if self.kw_at(minus + 1, "SNAPSHOTS") {
+                let n = self.signed_long()?;
+                self.pos += 1;
+                min_snapshots = Some(i32::try_from(n).or_else(|_| self.fail())?);
             }
-            if !any {
-                return self.fail();
+            if min_snapshots.is_none()
+                || self.sym_at(0, Sym::Minus)
+                || self.kind(0) == Some(TokenKind::Number(NumKind::Int))
+            {
+                max_snapshot_age_ms = Some(self.ref_age()?);
             }
         }
         Ok(AlterTableAction::CreateRef(RefDef {
@@ -653,9 +650,19 @@ impl<'s> Parser<'s> {
         }))
     }
 
-    /// `<n> DAYS|HOURS|MINUTES`, in milliseconds.
+    /// An integer with an optional `-` (Iceberg's `number`); the commit refuses the values it
+    /// cannot take, with Iceberg's texts.
+    fn signed_long(&mut self) -> PR<i64> {
+        let negative = self.sym_at(0, Sym::Minus);
+        self.pos += usize::from(negative);
+        let digits = self.integer_text()?;
+        let sign = if negative { "-" } else { "" };
+        format!("{sign}{digits}").parse().or_else(|_| self.fail())
+    }
+
+    /// `<n> DAYS|HOURS|MINUTES`, in milliseconds, saturating as Java's `TimeUnit.toMillis`.
     fn ref_age(&mut self) -> PR<i64> {
-        let n: i64 = self.integer_text()?.parse().or_else(|_| self.fail())?;
+        let n = self.signed_long()?;
         let unit: i64 = if self.eat_kw("DAYS") {
             86_400_000
         } else if self.eat_kw("HOURS") {
@@ -665,7 +672,7 @@ impl<'s> Parser<'s> {
         } else {
             return self.fail();
         };
-        n.checked_mul(unit).map_or_else(|| self.fail(), Ok)
+        Ok(n.saturating_mul(unit))
     }
 
     /// `ADD [COLUMN|COLUMNS]` columns: a parenthesized list, or the columns separated by commas

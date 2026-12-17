@@ -132,9 +132,37 @@ fn alter_table_parses_branch_and_tag_ddl() {
             ..
         }
     ));
-    // A tag takes no snapshot retention; a unit is required.
-    assert!(
-        crate::parser::parse_statement_unchecked("ALTER TABLE t CREATE TAG x RETAIN 2", v43())
-            .is_err()
-    );
+    // A tag takes no snapshot retention; a unit is required; the retention items come once each,
+    // the count first; a version is a number.
+    for refused in [
+        "CREATE TAG x RETAIN 2",
+        "CREATE TAG z WITH SNAPSHOT RETENTION 2 SNAPSHOTS",
+        "CREATE BRANCH e AS OF VERSION 'b'",
+        "CREATE BRANCH e WITH SNAPSHOT RETENTION",
+        "CREATE BRANCH e WITH SNAPSHOT RETENTION 2 DAYS 3 SNAPSHOTS",
+        "CREATE BRANCH e WITH SNAPSHOT RETENTION 2 SNAPSHOTS 3 SNAPSHOTS",
+        "CREATE BRANCH e WITH SNAPSHOT RETENTION 2 DAYS 3 DAYS",
+    ] {
+        let sql = format!("ALTER TABLE t {refused}");
+        assert!(
+            crate::parser::parse_statement_unchecked(&sql, v43()).is_err(),
+            "{sql}"
+        );
+    }
+    let ast::AlterTableAction::CreateRef(def) = action(
+        "ALTER TABLE t CREATE BRANCH e AS OF VERSION -1 RETAIN -1 DAYS \
+         WITH SNAPSHOT RETENTION -2 SNAPSHOTS -3 MINUTES",
+    ) else {
+        panic!("negative numbers");
+    };
+    assert_eq!(def.as_of, Some(-1));
+    assert_eq!(def.retain_ms, Some(-86_400_000));
+    assert_eq!(def.min_snapshots, Some(-2));
+    assert_eq!(def.max_snapshot_age_ms, Some(-180_000));
+    let ast::AlterTableAction::CreateRef(def) =
+        action("ALTER TABLE t CREATE TAG x RETAIN 9223372036854775807 DAYS")
+    else {
+        panic!("saturating");
+    };
+    assert_eq!(def.retain_ms, Some(i64::MAX));
 }

@@ -436,19 +436,41 @@ impl Maintenance {
             _ => "",
         };
         let number = |i: usize| args.get(i).and_then(long);
-        let kind = if text(2) == "tag" {
-            refs::RefKind::Tag
-        } else {
-            refs::RefKind::Branch
+        let refused = |message: String| -> KrishivError {
+            KrishivIcebergProcedureArgument { message }.into()
+        };
+        // `CALL` reaches this procedure too, so every word is checked, not defaulted.
+        let kind = match text(2) {
+            "tag" => refs::RefKind::Tag,
+            "branch" => refs::RefKind::Branch,
+            other => return Err(refused(format!("Invalid ref kind: '{other}'"))),
         };
         let name = text(3).to_owned();
-        let change = if text(1) == "drop" {
+        if name.is_empty() {
+            return Err(refused("A branch or tag name must not be empty".to_owned()));
+        }
+        let drop = match text(1) {
+            "drop" => true,
+            "create" => false,
+            other => return Err(refused(format!("Invalid ref operation: '{other}'"))),
+        };
+        let change = if drop {
             refs::RefChange::Drop {
                 kind,
                 name,
-                if_exists: text(4) == "if_exists",
+                if_exists: match text(4) {
+                    "if_exists" => true,
+                    "must_exist" => false,
+                    other => return Err(refused(format!("Invalid drop mode: '{other}'"))),
+                },
             }
         } else {
+            let min_snapshots_to_keep = number(7)
+                .map(|n| {
+                    i32::try_from(n)
+                        .map_err(|_| refused(format!("Min snapshots to keep is out of range: {n}")))
+                })
+                .transpose()?;
             refs::RefChange::Put {
                 kind,
                 name,
@@ -456,12 +478,13 @@ impl Maintenance {
                     "if_not_exists" => refs::CreateMode::IfNotExists,
                     "replace" => refs::CreateMode::Replace,
                     "create_or_replace" => refs::CreateMode::CreateOrReplace,
-                    _ => refs::CreateMode::Create,
+                    "create" => refs::CreateMode::Create,
+                    other => return Err(refused(format!("Invalid create mode: '{other}'"))),
                 },
                 snapshot_id: number(5),
                 retention: refs::Retention {
                     max_ref_age_ms: number(6),
-                    min_snapshots_to_keep: number(7).and_then(|n| i32::try_from(n).ok()),
+                    min_snapshots_to_keep,
                     max_snapshot_age_ms: number(8),
                 },
             }

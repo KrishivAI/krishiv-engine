@@ -857,4 +857,28 @@ fn branch_and_tag_ddl_runs_through_the_rest_catalog() {
     assert!(refs().get("b1").is_none());
     let e = run("ALTER TABLE lake.db.t DROP BRANCH main").unwrap_err();
     assert!(e.to_string().contains("Cannot remove main branch"), "{e}");
+    // Golden `create-branch.missing-table`: Spark's class, not the procedure's.
+    let e = run("ALTER TABLE lake.db.nope CREATE BRANCH b").unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
+    // The internal procedure is callable, so it checks its words and numbers itself.
+    let before = refs();
+    for args in [
+        "'create', 'TAG', 'x', 'create'",
+        "'crate', 'tag', 'x', 'create'",
+        "'create', 'tag', 'x', 'crate'",
+        "'drop', 'branch', 'x', 'maybe'",
+        "'create', 'branch', '', 'create'",
+        "'create', 'branch', 'x', 'create', NULL, NULL, 5000000000",
+    ] {
+        let e = call(
+            &s,
+            &format!("CALL lake.system.__alter_refs('db.t', {args})"),
+        );
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivIcebergProcedureArgument,
+            "{args}: {e}"
+        );
+    }
+    assert_eq!(refs(), before);
 }

@@ -4,7 +4,9 @@
 //! as the catalog's internal `__alter_refs` procedure, which commits the ref updates. The table's
 //! `Modify` privilege is asked first, as for `CALL`; a table of the session catalog is refused by name.
 
-use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    ErrorClass, KrishivError, KrishivUnsupportedFeature, TableOrViewNotFound,
+};
 use krishiv_plan::procedure::{ProcedureContext, ProcedureValue};
 use krishiv_sql::ast::{AlterTable, AlterTableAction, RefMode};
 
@@ -100,7 +102,11 @@ impl Session {
         let procedure = built
             .load_procedure(&caller, inputs, ALTER_REFS)
             .await
-            .map_err(|e| crate::call::names_plugin(e, catalog))?
+            .map_err(|e| match e.error_class() {
+                // A catalog without procedures has no refs to alter: refuse the statement.
+                ErrorClass::MissingCatalogAbilityProcedures => unsupported(),
+                _ => e,
+            })?
             .ok_or_else(unsupported)?;
         let ctx = ProcedureContext::new(
             catalog.clone(),
@@ -109,7 +115,14 @@ impl Session {
         let result = procedure.call(&ctx, args).await;
         // Frames and plans that read the table analyze again, whether or not the commit landed.
         built.invalidate(&caller, &id);
-        result?;
+        result.map_err(|e| match e.error_class() {
+            ErrorClass::KrishivIcebergProcedureTableNotFound => TableOrViewNotFound {
+                relation_name: krishiv_common::names::quote_parts(&named),
+                search_path: self.search_path(),
+            }
+            .into(),
+            _ => e,
+        })?;
         self.empty_frame().await
     }
 }
