@@ -389,6 +389,7 @@ impl MergeOnReadWrite {
             write_id: &self.write_id,
             query_id,
             idempotency_key: self.idempotency_key.as_deref(),
+            extra: &[],
         };
         let outcome =
             commit_validated(t.committer.as_ref(), cx, base, &mut new, ids, &validation).await;

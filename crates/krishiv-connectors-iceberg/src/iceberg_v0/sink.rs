@@ -522,6 +522,7 @@ impl IcebergWriteSink {
             write_id: &self.write_id,
             query_id: Some(&query_id),
             idempotency_key: self.idempotency_key.as_deref(),
+            extra: &[],
         };
         match &overwrite {
             None => commit_append(t.committer.as_ref(), cx, &t.base, &mut new, ids)

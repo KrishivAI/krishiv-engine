@@ -472,6 +472,7 @@ pub(crate) async fn rewrite_manifests(
             write_id: &write_id,
             query_id: None,
             idempotency_key: None,
+            extra: &[],
         },
     )
     .await?;

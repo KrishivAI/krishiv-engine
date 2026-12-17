@@ -138,6 +138,7 @@ pub(super) fn ids(write_id: &str) -> WriteIds<'_> {
         write_id,
         query_id: Some("q-1"),
         idempotency_key: None,
+        extra: &[],
     }
 }
 
@@ -371,6 +372,39 @@ fn v3_appends_assign_row_lineage() {
 /// null `assert-ref-snapshot-id`; `main` is unchanged. A tag is refused with
 /// Java's text (review 36a S2, N1).
 #[test]
+fn extra_entries_are_written_to_the_summary_after_the_ids() {
+    let env = env();
+    let t = create(&env, 2);
+    let m0 = t.metadata().clone();
+    let io = env.reg.file_io();
+    let a = file(&env, &m0, "a.parquet", 1, &[(1, "a")]);
+    let extra = [
+        ("krishiv.sink-id", "s-1".to_owned()),
+        ("krishiv.epoch", "7".to_owned()),
+    ];
+    let attempt = env.rt.block_on(async {
+        let mut new = write_new_manifests(&io, &m0, vec![a], 403, "uuid-403", &mut Vec::new())
+            .await
+            .unwrap();
+        let ids = WriteIds {
+            branch: "main",
+            write_id: "w-3",
+            query_id: Some("q-1"),
+            idempotency_key: None,
+            extra: &extra,
+        };
+        prepare_attempt(&io, &m0, &mut new, ids, now(&m0), MAX)
+            .await
+            .unwrap()
+    });
+    let p = &attempt.snapshot.summary().additional_properties;
+    assert_eq!(p[QUERY_ID_PROP], "q-1", "{p:?}");
+    assert_eq!(p["krishiv.sink-id"], "s-1", "{p:?}");
+    assert_eq!(p["krishiv.epoch"], "7", "{p:?}");
+    assert_eq!(p[WRITE_ID_PROP], "w-3", "{p:?}");
+}
+
+#[test]
 fn a_new_branch_starts_from_the_current_snapshot_and_tags_are_refused() {
     let env = env();
     let t = create(&env, 2);
@@ -391,6 +425,7 @@ fn a_new_branch_starts_from_the_current_snapshot_and_tags_are_refused() {
             write_id: "w-2",
             query_id: None,
             idempotency_key: None,
+            extra: &[],
         };
         prepare_attempt(&io, &m1, &mut new, ids, now(&m1), MAX)
             .await
@@ -448,6 +483,7 @@ fn a_new_branch_starts_from_the_current_snapshot_and_tags_are_refused() {
             write_id: "w-3",
             query_id: None,
             idempotency_key: None,
+            extra: &[],
         };
         prepare_attempt(&io, &tagged, &mut new, ids, now(&tagged), MAX)
             .await

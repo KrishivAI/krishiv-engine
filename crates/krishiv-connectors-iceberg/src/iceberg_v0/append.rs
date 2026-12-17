@@ -394,6 +394,10 @@ pub(crate) struct WriteIds<'a> {
     /// this write, whatever its write id: a retried statement has a new write id, so the commit
     /// loop's own-key search matches the key too.
     pub(crate) idempotency_key: Option<&'a str>,
+    /// More `krishiv.*` summary entries, written after the ids (an MV sink's mark, epoch and
+    /// source versions: krishiv-exec `mv_table`, design `0.4-M3-lake-mvs.md` §2.4). Empty for
+    /// every other write.
+    pub(crate) extra: &'a [(&'a str, String)],
 }
 
 /// One commit attempt: the request's body and the files written for it.
@@ -682,6 +686,9 @@ pub(crate) async fn prepare(
     }
     if let Some(q) = ids.query_id {
         props.insert(QUERY_ID_PROP.to_owned(), q.to_owned());
+    }
+    for (key, value) in ids.extra {
+        props.insert((*key).to_owned(), value.clone());
     }
 
     let builder = Snapshot::builder()
