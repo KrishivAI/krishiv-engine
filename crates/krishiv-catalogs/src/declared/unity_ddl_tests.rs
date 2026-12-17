@@ -342,3 +342,35 @@ fn sql_ddl_through_a_session_creates_and_drops_on_the_server() {
     assert_eq!(deletes.len(), 1, "{seen:?}");
     assert!(deletes[0].target.ends_with("/tables/lake.db.ext"));
 }
+
+/// A clause the declared path cannot carry is refused before any request, never dropped silently.
+#[test]
+fn create_table_clauses_a_declared_catalog_cannot_carry_are_refused_and_send_nothing() {
+    use futures::executor::block_on;
+    use krishiv_session::catalog_registry::CatalogSetup;
+    use krishiv_session::{EngineRuntime, Session};
+
+    let server = uc();
+    let setup = CatalogSetup::new(DeclMode::Embedded)
+        .factory(Arc::new(UnityFactory))
+        .setting("krishiv.catalog.lake.type", "unity")
+        .setting("krishiv.catalog.lake.uri", server.base.as_str())
+        .setting("krishiv.catalog.lake.storage", "allowed-prefixes")
+        .setting("krishiv.catalog.lake.option.write", "true");
+    let runtime = EngineRuntime::builder().catalogs(setup).build().unwrap();
+    let s = Session::builder().runtime(runtime).build().unwrap();
+    for sql in [
+        "CREATE TABLE lake.db.t (id BIGINT DEFAULT 7) USING delta LOCATION 's3://b/t'",
+        "CREATE TABLE lake.db.t (id BIGINT COMMENT 'c') USING delta LOCATION 's3://b/t'",
+        "CREATE TABLE lake.db.t (id BIGINT) USING delta CLUSTERED BY (id) INTO 4 BUCKETS LOCATION 's3://b/t'",
+        "CREATE TABLE lake.db.t (id BIGINT) USING delta OPTIONS (k 'v') LOCATION 's3://b/t'",
+    ] {
+        let e = block_on(async { s.sql(sql).await }).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_UNSUPPORTED_FEATURE",
+            "{sql}: {e}"
+        );
+    }
+    assert!(server.seen().is_empty(), "{:?}", server.seen());
+}

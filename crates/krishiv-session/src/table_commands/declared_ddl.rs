@@ -125,20 +125,43 @@ impl Session {
                 "CREATE TABLE ... AS SELECT in a declared catalog",
             ));
         }
+        if t.bucket.is_some() {
+            return Err(unsupported(
+                "CLUSTERED BY ... BUCKETS in a declared catalog",
+            ));
+        }
+        if !t.cluster_by.is_empty() {
+            return Err(unsupported("CLUSTER BY in a declared catalog"));
+        }
+        if t.skew.is_some() {
+            return Err(unsupported("SKEWED BY in a declared catalog"));
+        }
+        if t.row_format.is_some() || t.file_format.is_some() {
+            return Err(unsupported(
+                "ROW FORMAT and STORED AS in a declared catalog",
+            ));
+        }
+        if !t.options.is_empty() {
+            return Err(unsupported("OPTIONS in CREATE TABLE in a declared catalog"));
+        }
         let (partitions, typed) = super::partition_fields(&t.partitioned_by)?;
         if !typed.is_empty() {
             return Err(unsupported("partition column types in CREATE TABLE"));
         }
-        let columns: Vec<TableColumn> = self
-            .columns_of(t, original)?
-            .into_iter()
-            .map(|c| TableColumn {
+        let mut columns: Vec<TableColumn> = Vec::new();
+        for c in self.columns_of(t, original)? {
+            if c.default.is_some() || c.comment.is_some() {
+                return Err(unsupported(
+                    "column DEFAULT and COMMENT in a declared catalog",
+                ));
+            }
+            columns.push(TableColumn {
                 name: c.name,
                 data_type: c.data_type,
                 nullable: c.nullable,
                 char_varchar: c.char_varchar,
-            })
-            .collect();
+            });
+        }
         let mut properties: BTreeMap<String, String> = options_of(&t.tblproperties, original);
         if let Some(using) = &t.using {
             let provider = using
@@ -148,6 +171,9 @@ impl Session {
                 .collect::<Vec<_>>()
                 .join(".");
             properties.insert("provider".to_owned(), provider);
+        } else {
+            // Spark resolves a missing USING from spark.sql.sources.default.
+            properties.insert("provider".to_owned(), self.provider_of(None)?);
         }
         let mut info = krishiv_plan::analyzer::TableInfo::new(id, columns);
         info.comment.clone_from(&t.comment);

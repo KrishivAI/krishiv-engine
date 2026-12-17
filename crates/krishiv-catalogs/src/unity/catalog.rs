@@ -285,11 +285,17 @@ impl UnityCatalog {
         cascade: bool,
     ) -> Result<(), KrishivError> {
         let schema = self.schema_part(namespace)?;
-        if !cascade && !self.inner.client.list_tables(&schema)?.is_empty() {
-            return Err(SchemaNotEmpty {
-                schema_name: quoted(&schema),
+        if !cascade {
+            match self.inner.client.find_tables_as(caller, &schema)? {
+                None => return Err(self.not_found_schema(&schema)),
+                Some(tables) if !tables.is_empty() => {
+                    return Err(SchemaNotEmpty {
+                        schema_name: quoted(&schema),
+                    }
+                    .into());
+                }
+                Some(_) => {}
             }
-            .into());
         }
         match self.inner.client.delete_schema_as(caller, &schema, cascade) {
             Ok(()) => Ok(()),

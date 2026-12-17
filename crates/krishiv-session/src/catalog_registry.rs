@@ -984,7 +984,12 @@ impl Catalog for DeclaredCatalog {
     }
 
     fn as_write(&self) -> Option<&dyn CatalogWrite> {
-        self.writer().is_some().then_some(self)
+        // A build that fails is not "no write half": the forwarding call raises the real failure
+        // (a secret that does not resolve) instead of a refusal naming `option.write`.
+        match self.0.catalog() {
+            Ok(c) => c.as_write().is_some().then_some(self),
+            Err(_) => Some(self),
+        }
     }
 
     fn as_soft_delete(&self) -> Option<&dyn CatalogSoftDelete> {
