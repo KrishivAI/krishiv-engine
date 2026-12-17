@@ -675,6 +675,7 @@ impl Lowerer {
             SetExprKind::DynamicTable(_) => return Err(unsupported("IDENTIFIER()", body.span)),
             SetExprKind::Table(name) => self.node(
                 PlanNode::Read(ReadSource::Table {
+                    time_travel: None,
                     name: name.parts.iter().map(|p| p.value.clone()).collect(),
                     options: BTreeMap::new(),
                 }),

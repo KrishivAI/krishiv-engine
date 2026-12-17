@@ -41,6 +41,7 @@ for name in Claude Anthropic noreply@anthropic.com opencode GPT OpenAI Copilot G
 done
 expect_blocked "lower-case co-author trailer" "Subject\n\nco-authored-by: claude <x@example.com>\n"
 expect_blocked "bot co-author" "Subject\n\nCo-authored-by: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>\n"
+expect_allowed "Dependabot sign-off" "Bump vite\n\nSigned-off-by: dependabot[bot] <support@github.com>\n"
 expect_blocked "Claude-Session trailer" "Subject\n\nClaude-Session: https://claude.ai/code/session_x\n"
 expect_blocked "lower-case Claude-Session" "Subject\n\nclaude-session: abc\n"
 expect_blocked "Generated with line" "Subject\n\nGenerated with [Claude Code](https://claude.com/claude-code)\n"
