@@ -2,24 +2,25 @@
 //! The remote stream channel over an in-memory connection: ordering, credit,
 //! oversized rows and the failure cases of the module docs.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-use arrow_array::{Int64Array, RecordBatch};
+use arrow_array::{Int64Array, RecordBatch, StringViewArray};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use futures::executor::block_on;
 use futures::future::{BoxFuture, join3};
 use krishiv_exec::exchange::stream::{
-    BarrierFrame, BarrierKind, InputState, LocalStreamChannel, StreamChannel, StreamChannelConfig,
-    StreamFrame, StreamReceiver, StreamSender, WatermarkFrame,
+    BarrierFrame, BarrierKind, FRAME_VERSION, InputState, LocalStreamChannel, StreamChannel,
+    StreamChannelConfig, StreamFrame, StreamReceiver, StreamSender, WatermarkFrame,
 };
 use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{EdgeId, EpochId};
+use krishiv_types::stream::{EdgeId, EpochContext, EpochId, WatermarkView};
 
 use super::{RemoteSender, Result, WireRx, WireTx, bridge};
-use crate::stream_wire::{WireMessage, encode, encode_data, hello};
+use crate::stream_wire::{WireEvent, WireMessage, decode, encode, encode_data, hello};
 
 const EDGE: EdgeId = EdgeId(3);
 
@@ -131,6 +132,7 @@ fn frames_cross_in_order_and_data_is_sliced_by_credit() {
     let send = async {
         let mut tx = RemoteSender::connect(stx, srx, 0, small()).await?;
         tx.send(barrier(1)).await?;
+        tx.send(epoch_start(2)).await?;
         tx.send(StreamFrame::Data(batch(1000))).await?;
         tx.send(StreamFrame::Watermark(WatermarkFrame {
             event_time_us: 5,
@@ -332,4 +334,246 @@ fn a_bridge_with_several_remote_inputs_merges_them() {
         s.unwrap();
     }
     assert_eq!(got.unwrap(), ([500, 500], 2));
+}
+
+/// What a [`Tap`] saw: every message, and each `Data` body's length,
+/// charge and excess.
+#[derive(Debug, Default)]
+struct Log {
+    messages: usize,
+    data: Vec<(usize, u64, u64)>,
+}
+
+/// A `WireTx` that logs what it sends.
+struct Tap(Box<dyn WireTx>, Arc<Mutex<Log>>);
+
+impl WireTx for Tap {
+    fn send(&mut self, msg: WireMessage) -> BoxFuture<'_, Result<()>> {
+        {
+            let mut log = self.1.lock().unwrap();
+            log.messages += 1;
+            if let Ok(WireEvent::Data { charge, excess, .. }) = decode(FRAME_VERSION, &msg) {
+                log.data.push((msg.body.len(), charge, excess));
+            }
+        }
+        self.0.send(msg)
+    }
+}
+
+/// A `WireRx` that counts the messages read.
+struct Counted(Box<dyn WireRx>, Arc<AtomicUsize>);
+
+impl WireRx for Counted {
+    fn recv(&mut self) -> BoxFuture<'_, Result<Option<WireMessage>>> {
+        Box::pin(async move {
+            let next = self.0.recv().await?;
+            if next.is_some() {
+                self.1.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(next)
+        })
+    }
+}
+
+fn view_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![Field::new(
+        "s",
+        DataType::Utf8View,
+        false,
+    )]))
+}
+
+/// `rows` strings of `len` bytes in one view column (shared data buffers).
+fn view_batch(rows: usize, len: usize) -> Batch {
+    let col = StringViewArray::from_iter_values((0..rows).map(|i| format!("{i:0>len$}")));
+    Batch::new(RecordBatch::try_new(view_schema(), vec![Arc::new(col)]).unwrap())
+}
+
+#[test]
+fn a_slice_of_a_view_column_sends_and_is_charged_only_its_own_bytes() {
+    let config = StreamChannelConfig {
+        min_input_bytes: 8 << 10,
+        receiver_bytes: 32 << 10,
+        max_frame_bytes: 16 << 10,
+    };
+    let ch = LocalStreamChannel::new(config);
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let input = ch.bridged_input(EDGE, 0, 0, view_schema()).unwrap();
+    let ((stx, srx), (btx, brx)) = wire();
+    let log = Arc::new(Mutex::new(Log::default()));
+    let stx: Box<dyn WireTx> = Box::new(Tap(stx, Arc::clone(&log)));
+    // 64 KB of values: each frame used to carry, and be charged, all of it.
+    let send = async {
+        let mut tx = RemoteSender::connect(stx, srx, 0, config).await?;
+        tx.send(StreamFrame::Data(view_batch(64, 1000))).await?;
+        tx.send(StreamFrame::End).await
+    };
+    let (sent, bridged, got) =
+        block_on(join3(send, bridge(input, btx, brx, 0), drain(&mut rx, 64)));
+    sent.unwrap();
+    bridged.unwrap();
+    assert_eq!(got.unwrap().last().map(String::as_str), Some("end"));
+    let log = log.lock().unwrap();
+    assert!(log.data.len() >= 4, "{:?}", log.data);
+    let total: usize = log.data.iter().map(|d| d.0).sum();
+    // The values once, plus the views and the IPC framing of each frame.
+    assert!(
+        total <= 64_000 + log.data.len() * 2048,
+        "{total} {:?}",
+        log.data
+    );
+    for &(body, charge, excess) in &log.data {
+        assert_eq!(body as u64, charge + excess, "{:?}", log.data);
+        assert_eq!(excess, 0, "{:?}", log.data);
+    }
+}
+
+#[test]
+fn a_body_larger_than_its_charge_fails_the_input() {
+    let ch = LocalStreamChannel::new(small());
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let input = ch.bridged_input(EDGE, 0, 0, schema()).unwrap();
+    let ((mut stx, _srx), (btx, brx)) = wire();
+    // Within the credit, but 8 bytes for a body of 100 rows.
+    let send = async {
+        stx.send(hello()).await?;
+        stx.send(encode_data(&batch(100), 8, 0).unwrap()).await?;
+        stx.send(encode(&StreamFrame::End).unwrap()).await
+    };
+    let (sent, bridged, got) = block_on(join3(
+        send,
+        bridge(input, btx, brx, 0),
+        drain(&mut rx, 1000),
+    ));
+    sent.unwrap();
+    let err = bridged.unwrap_err().to_string();
+    assert!(err.contains("charged 8 + 0"), "{err}");
+    assert!(got.is_err());
+}
+
+#[test]
+fn a_bigint_stream_never_sends_a_row_as_oversized() {
+    let ch = LocalStreamChannel::new(small());
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let input = ch.bridged_input(EDGE, 0, 0, schema()).unwrap();
+    let ((stx, srx), (btx, brx)) = wire();
+    let log = Arc::new(Mutex::new(Log::default()));
+    let stx: Box<dyn WireTx> = Box::new(Tap(stx, Arc::clone(&log)));
+    let send = async {
+        let mut tx = RemoteSender::connect(stx, srx, 0, small()).await?;
+        for _ in 0..10 {
+            tx.send(StreamFrame::Data(batch(1000))).await?;
+        }
+        tx.send(StreamFrame::End).await
+    };
+    let (sent, bridged, got) = block_on(join3(
+        send,
+        bridge(input, btx, brx, 0),
+        drain(&mut rx, 1000),
+    ));
+    sent.unwrap();
+    bridged.unwrap();
+    got.unwrap();
+    let log = log.lock().unwrap();
+    assert!(log.data.len() >= 20, "{}", log.data.len());
+    // A row smaller than the floor waits for credit, never goes oversized.
+    assert!(log.data.iter().all(|d| d.2 == 0), "{:?}", log.data);
+}
+
+/// The two ends of one input with counters: messages the bridge sent to the
+/// sender, and messages the sender read.
+#[expect(clippy::type_complexity, reason = "test helper")]
+fn counted_wire() -> (
+    (Box<dyn WireTx>, Box<dyn WireRx>),
+    (Box<dyn WireTx>, Box<dyn WireRx>),
+    Arc<Mutex<Log>>,
+    Arc<AtomicUsize>,
+) {
+    let ((stx, srx), (btx, brx)) = wire();
+    let log = Arc::new(Mutex::new(Log::default()));
+    let read = Arc::new(AtomicUsize::new(0));
+    (
+        (stx, Box::new(Counted(srx, Arc::clone(&read)))),
+        (Box::new(Tap(btx, Arc::clone(&log))), brx),
+        log,
+        read,
+    )
+}
+
+fn unread(log: &Mutex<Log>, read: &AtomicUsize) -> usize {
+    log.lock().unwrap().messages - read.load(Ordering::SeqCst)
+}
+
+#[test]
+fn busy_and_idle_senders_leave_few_credit_messages_unread() {
+    let ch = LocalStreamChannel::new(small());
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..2, mem).unwrap();
+    let (busy_end, busy_bridge, busy_log, busy_read) = counted_wire();
+    let (idle_end, idle_bridge, idle_log, idle_read) = counted_wire();
+    let (done_tx, done_rx) = futures::channel::oneshot::channel::<()>();
+    let max_busy = AtomicUsize::new(0);
+    // 2,000 one-row frames: each read frees credit.
+    let busy = async {
+        let mut tx = RemoteSender::connect(busy_end.0, busy_end.1, 0, small()).await?;
+        for i in 0..2000 {
+            max_busy.fetch_max(unread(&busy_log, &busy_read), Ordering::SeqCst);
+            tx.send(StreamFrame::Data(batch(1))).await?;
+            if i % 500 == 0 {
+                tx.send(barrier(i / 500 + 1)).await?;
+                tx.send(epoch_start(i / 500 + 2)).await?;
+            }
+        }
+        drop(done_tx);
+        tx.send(StreamFrame::End).await
+    };
+    let idle_unread = AtomicUsize::new(0);
+    let idle = async {
+        let mut tx = RemoteSender::connect(idle_end.0, idle_end.1, 1, small()).await?;
+        let _ = done_rx.await;
+        idle_unread.store(unread(&idle_log, &idle_read), Ordering::SeqCst);
+        tx.send(StreamFrame::End).await
+    };
+    let bridges = futures::future::join(
+        bridge(
+            ch.bridged_input(EDGE, 0, 0, schema()).unwrap(),
+            busy_bridge.0,
+            busy_bridge.1,
+            0,
+        ),
+        bridge(
+            ch.bridged_input(EDGE, 1, 0, schema()).unwrap(),
+            idle_bridge.0,
+            idle_bridge.1,
+            1,
+        ),
+    );
+    let ((busy, idle), (b0, b1), got) = block_on(join3(
+        futures::future::join(busy, idle),
+        bridges,
+        drain(&mut rx, 1),
+    ));
+    busy.unwrap();
+    idle.unwrap();
+    b0.unwrap();
+    b1.unwrap();
+    got.unwrap();
+    // The busy sender takes in its credit on every send.
+    let max_busy = max_busy.load(Ordering::SeqCst);
+    assert!(max_busy <= 16, "{max_busy} unread");
+    // The idle one never reads: merged grants and the cap on unused shared
+    // credit (a quarter of the shared part here) bound what waits for it.
+    let idle_unread = idle_unread.load(Ordering::SeqCst);
+    assert!(idle_unread <= 4, "{idle_unread} unread");
+}
+
+fn epoch_start(e: u64) -> StreamFrame {
+    StreamFrame::EpochStart(Arc::new(EpochContext {
+        epoch: EpochId(e),
+        batch_timestamp_us: 0,
+        watermark: WatermarkView::default(),
+    }))
 }

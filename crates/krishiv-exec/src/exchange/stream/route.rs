@@ -11,6 +11,7 @@ use arrow_array::{Array, BooleanArray};
 use krishiv_kernels::hash::routing::{FOLD_INIT, partition_of};
 use krishiv_types::batch::Batch;
 
+use super::compact_batch;
 use crate::error::{Result, internal};
 use crate::physical::HashScheme;
 
@@ -48,7 +49,8 @@ pub fn stream_targets(batch: &Batch, keys: &[usize], n: u32, out: &mut Vec<u32>)
 }
 
 /// `batch` split by [`stream_targets`]: one batch per task that gets rows,
-/// in task order, each keeping its rows' order and weights.
+/// in task order, each keeping its rows' order and weights; a part's view
+/// columns are compacted ([`compact_batch`]).
 ///
 /// # Errors
 /// See [`stream_targets`].
@@ -68,7 +70,9 @@ pub fn route(batch: &Batch, keys: &[usize], n: u32) -> Result<Vec<(u32, Batch)>>
         .into_iter()
         .map(|t| {
             let mask: BooleanArray = targets.iter().map(|&x| Some(x == t)).collect();
-            Ok((t, batch.filter(&mask)?))
+            // A filtered view column keeps every buffer of the batch: each
+            // task's part would hold, and be charged credit for, all of them.
+            Ok((t, compact_batch(&batch.filter(&mask)?)?))
         })
         .collect()
 }
@@ -77,7 +81,7 @@ pub fn route(batch: &Batch, keys: &[usize], n: u32) -> Result<Vec<(u32, Batch)>>
 mod tests {
     use std::sync::Arc;
 
-    use arrow_array::{Int64Array, RecordBatch};
+    use arrow_array::{Int64Array, RecordBatch, StringViewArray};
     use arrow_schema::{DataType, Field, Schema};
     use krishiv_kernels::hash::routing::{EMPTY_KEY_GROUP, key_group_range};
 
@@ -125,6 +129,29 @@ mod tests {
         }
         assert_eq!(seen, 1000);
         assert!(routed.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    #[test]
+    fn a_routed_view_column_holds_only_its_own_rows_values() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int64, false),
+            Field::new("s", DataType::Utf8View, false),
+        ]));
+        let keys = Int64Array::from_iter_values(0..8192);
+        let text = StringViewArray::from_iter_values((0..8192).map(|i| format!("{i:0>1000}")));
+        let b =
+            Batch::new(RecordBatch::try_new(schema, vec![Arc::new(keys), Arc::new(text)]).unwrap());
+        let whole = b.data().get_array_memory_size();
+        let routed = route(&b, &[0], 64).unwrap();
+        assert!(routed.len() > 32);
+        let sum: usize = routed
+            .iter()
+            .map(|(_, part)| part.data().get_array_memory_size())
+            .sum();
+        // Each part held every buffer of the batch (64 copies of 8 MB).
+        assert!(sum < whole * 2, "{sum} of {whole}");
+        let rows: usize = routed.iter().map(|(_, p)| p.num_rows()).sum();
+        assert_eq!(rows, 8192);
     }
 
     #[test]
