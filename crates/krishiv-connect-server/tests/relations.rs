@@ -2288,11 +2288,21 @@ async fn sql_reads_the_data_frames_it_is_given() {
         .await
         .expect_err("dropped");
     assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND");
-    // Its errors surface at `sql()`, as Spark's do.
+    // Its errors surface at `sql()`, as Spark's do, and the client view is gone then too.
+    sql_command(
+        &server,
+        parameterised("CREATE TEMP VIEW frame_0 AS SELECT 7 AS id", &[], &[]),
+    )
+    .await
+    .expect("creates");
     let status = sql_command(&server, referencing("SELECT nope FROM frame_0", &[]))
         .await
         .expect_err("refused");
     assert_eq!(error_class(&status), "UNRESOLVED_COLUMN.WITH_SUGGESTION");
+    let status = run(&server, sql("SELECT id FROM frame_0"))
+        .await
+        .expect_err("dropped");
+    assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

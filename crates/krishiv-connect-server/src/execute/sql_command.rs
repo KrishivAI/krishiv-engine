@@ -265,19 +265,28 @@ impl Drop for Views<'_> {
 
 /// Drops the views a query's `WithRelations` aliases name. Spark 4.2.0 (`transformWithRelations`)
 /// registers each reference as a temporary view under its alias for the analysis and drops it
-/// after, so a client view of that name is replaced and then gone (probed on Spark 4.2.0:
+/// after (in a `finally`: also when the analysis fails), so a client view of that name is replaced and then gone (probed on Spark 4.2.0:
 /// `v` read `0..4` before, `TABLE_OR_VIEW_NOT_FOUND` after). Krishiv reads the references as
 /// `WITH` definitions and never touches the views, so the drop is made here.
-pub(super) fn drop_reference_views(session: &Session, command: &pb::SqlCommand) {
+/// The drop holds the aliases as a command does ([`with_references`]), so it waits for a command
+/// whose argument views have these names.
+pub(super) async fn drop_reference_views(entry: &SessionEntry, command: &pb::SqlCommand) {
     let Some(RelType::WithRelations(w)) = command.input.as_ref().and_then(|r| r.rel_type.as_ref())
     else {
         return;
     };
-    for reference in &w.references {
-        if let Some(RelType::SubqueryAlias(a)) = &reference.rel_type {
-            // `false` when no view had the name.
-            let _ = session.drop_temp_view(&a.alias);
-        }
+    let names: Vec<&str> = w
+        .references
+        .iter()
+        .filter_map(|reference| match &reference.rel_type {
+            Some(RelType::SubqueryAlias(a)) => Some(a.alias.as_str()),
+            _ => None,
+        })
+        .collect();
+    let _serial = entry.argument_views(&names).await;
+    for name in names {
+        // `false` when no view had the name.
+        let _ = entry.session().drop_temp_view(name);
     }
 }
 
@@ -415,4 +424,75 @@ pub(super) async fn produce(sender: &Sender, answer: Answer) -> Result<(), Stop>
     }
     sender.op.replay().finish(None);
     Ok(())
+}
+
+#[cfg(test)]
+mod reference_view_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use krishiv_common::principal::{Principal, PrincipalKind};
+    use krishiv_session::Session;
+    use krishiv_session::auth::{Authenticated, Method, Role};
+
+    use super::{RelType, drop_reference_views, pb};
+    use crate::manager::{SessionLimits, SessionManager};
+
+    #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#[tokio::test] blocks on its own runtime"
+    )]
+    async fn a_query_does_not_drop_the_view_of_a_command_in_flight() {
+        let manager =
+            SessionManager::from_base(Session::new().expect("session"), SessionLimits::default());
+        let caller = Authenticated::new(
+            Principal::new("alice", PrincipalKind::User),
+            Some(Role::Operator),
+            Method::Token,
+        );
+        let entry = manager
+            .get_or_create(&caller, "8f0e4c55-5ad0-4d1e-9a3c-3a1b0b2c7d10", None, "u")
+            .expect("create");
+        let held = entry.argument_views(&["frame_0"]).await;
+        let df = entry.session().sql("SELECT 1 AS id").await.expect("frame");
+        df.create_or_replace_temp_view("frame_0")
+            .await
+            .expect("view");
+        let relation = |rel_type| pb::Relation {
+            common: None,
+            rel_type: Some(rel_type),
+        };
+        let command = pb::SqlCommand {
+            input: Some(relation(RelType::WithRelations(Box::new(
+                pb::WithRelations {
+                    root: None,
+                    references: vec![relation(RelType::SubqueryAlias(Box::new(
+                        pb::SubqueryAlias {
+                            alias: "frame_0".to_owned(),
+                            ..Default::default()
+                        },
+                    )))],
+                },
+            )))),
+            ..Default::default()
+        };
+        let query = tokio::spawn({
+            let entry = Arc::clone(&entry);
+            async move { drop_reference_views(&entry, &command).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!query.is_finished(), "the drop waits for the alias");
+        // `drop_temp_view` answers whether the view was there; put it back for the query's drop.
+        assert!(entry.session().drop_temp_view("frame_0"));
+        df.create_or_replace_temp_view("frame_0")
+            .await
+            .expect("view");
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(5), query)
+            .await
+            .expect("freed")
+            .expect("joined");
+        assert!(!entry.session().drop_temp_view("frame_0"));
+    }
 }

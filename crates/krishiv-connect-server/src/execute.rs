@@ -402,20 +402,26 @@ pub async fn execute_plan(
                         }
                         .into()
                     };
-                    let Executed::Relation(requested) = Box::pin(execution_plan(
-                        entry,
-                        root.get().ok_or_else(lost)?,
-                        limits,
-                        &query_options,
-                        &helper_options,
-                    ))
-                    .await?
-                    else {
-                        return Err(lost());
-                    };
-                    let df = requested.frame(session, query_options.clone()).await?;
-                    df.schema_boxed().await?;
-                    sql_command::drop_reference_views(session, command);
+                    let analyzed = async {
+                        let Executed::Relation(requested) = Box::pin(execution_plan(
+                            entry,
+                            root.get().ok_or_else(lost)?,
+                            limits,
+                            &query_options,
+                            &helper_options,
+                        ))
+                        .await?
+                        else {
+                            return Err(lost());
+                        };
+                        let df = requested.frame(session, query_options.clone()).await?;
+                        df.schema_boxed().await?;
+                        Ok::<_, KrishivError>(())
+                    }
+                    .await;
+                    // Also when the analysis failed, as Spark's `finally`.
+                    sql_command::drop_reference_views(entry, command).await;
+                    analyzed?;
                     let relation = deep(|| match root.get().and_then(|p| p.op_type.as_ref()) {
                         Some(OpType::Root(relation)) => Some((**relation).clone()),
                         _ => None,
