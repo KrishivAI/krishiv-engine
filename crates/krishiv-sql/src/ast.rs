@@ -326,6 +326,10 @@ pub enum ExplainMode {
     /// statement's analyze document (`krishiv.analyze.v1`), without running
     /// it.
     Json,
+    /// `INCREMENTAL` (a Krishiv extension): how an incremental view's
+    /// definition would be maintained, with state, fallback reasons and lints
+    /// (P4-T046).
+    Incremental,
 }
 
 /// `SET`, `SET -v`, `SET key`, `SET key = value` or `SET TIME ZONE ...`:
