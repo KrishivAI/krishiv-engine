@@ -819,6 +819,14 @@ SQLSTATE `22023`.
 requirement failed: Percentiles must be in the range [0, 1]
 ~~~
 
+## KRISHIV_STATISTICS_REQUIREMENT
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: <message>
+~~~
+
 ## KRISHIV_TIME_TRAVEL_NOT_FOUND
 
 SQLSTATE `42K0E`.

@@ -627,6 +627,12 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_STATISTICS_REQUIREMENT" : {
+    "message" : [
+      "requirement failed: <message>"
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_TIME_TRAVEL_NOT_FOUND" : {
     "message" : [
       "<message>"

@@ -160,6 +160,15 @@ impl Translator<'_> {
                     col2: c.col2.clone(),
                 },
             )?,
+            RelType::ApproxQuantile(q) => self.statistics(
+                "StatApproxQuantile",
+                q.input.as_deref(),
+                super::StatisticsCall::ApproxQuantile {
+                    columns: q.cols.clone(),
+                    probabilities: q.probabilities.iter().map(|p| p.to_bits()).collect(),
+                    relative_error: q.relative_error.to_bits(),
+                },
+            )?,
             RelType::WithRelations(w) => self.with_relations(w)?,
             RelType::CachedRemoteRelation(c) => {
                 self.conf.cached_remote.record(&c.relation_id);

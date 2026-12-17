@@ -2378,3 +2378,92 @@ async fn a_sql_command_runs_with_the_data_frames_it_is_given() {
         .expect_err("dropped");
     assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND");
 }
+
+/// Every case of a Spark 4.2.0 run of `StatApproxQuantile`
+/// (`tests/scripts/gen_connect_approx_quantile_goldens.py`): values bit for bit, and the errors'
+/// conditions and messages.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approx_quantile_answers_as_spark_does() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/spark-4.2.0/connect-approx-quantile.json"
+    ))
+    .expect("fixture");
+    let server = start().await;
+    let double =
+        |v: &serde_json::Value| -> f64 { v.as_str().expect("a double").parse().expect("a double") };
+    let mut failures = Vec::new();
+    for case in fixture["cases"].as_array().expect("cases") {
+        let name = case["name"].as_str().expect("name");
+        let list = |key: &str| case[key].as_array().expect("list").clone();
+        let rel = relation(RelType::ApproxQuantile(Box::new(pb::StatApproxQuantile {
+            input: Some(Box::new(sql(case["input"].as_str().expect("input")))),
+            cols: list("cols")
+                .iter()
+                .map(|c| c.as_str().expect("column").to_owned())
+                .collect(),
+            probabilities: list("probabilities").iter().map(&double).collect(),
+            relative_error: double(&case["relative_error"]),
+        })));
+        let got = run_batches(&server, rel).await;
+        let expected = &case["relation"];
+        if let Some(error) = expected.get("error") {
+            let Err(status) = got else {
+                failures.push(format!("{name}: ran, Spark fails"));
+                continue;
+            };
+            let message = status.message();
+            let spark = error["message"].as_str().expect("message");
+            let matches = match error["condition"].as_str() {
+                Some(condition) if condition.starts_with("UNRESOLVED_COLUMN") => {
+                    error_class(&status).starts_with("UNRESOLVED_COLUMN")
+                }
+                Some(condition) => error_class(&status) == condition,
+                None if spark.starts_with("requirement failed") => message.contains(spark),
+                None => error_class(&status) == "KRISHIV_STATISTICS_REQUIREMENT",
+            };
+            if !matches {
+                failures.push(format!("{name}: {message}\n  Spark: {spark}"));
+            }
+            continue;
+        }
+        let batches = match got {
+            Ok(batches) => batches,
+            Err(status) => {
+                failures.push(format!("{name}: {}", status.message()));
+                continue;
+            }
+        };
+        let rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
+        let Some(batch) = batches.iter().find(|b| b.num_rows() > 0) else {
+            failures.push(format!("{name}: no row"));
+            continue;
+        };
+        let outer = batch.column(0).as_list::<i32>().value(0);
+        let outer = outer.as_list::<i32>();
+        let values: Vec<Vec<u64>> = (0..outer.len())
+            .map(|i| {
+                let inner = outer.value(i);
+                let inner = inner.as_primitive::<arrow_array::types::Float64Type>();
+                inner.values().iter().map(|v| v.to_bits()).collect()
+            })
+            .collect();
+        let spark: Vec<Vec<u64>> = expected["value"]
+            .as_array()
+            .expect("value")
+            .iter()
+            .map(|column| {
+                let column = column.as_array().expect("column");
+                column.iter().map(|v| double(v).to_bits()).collect()
+            })
+            .collect();
+        let schema = batch.schema();
+        let field = schema.field(0);
+        if rows != 1 || field.name() != "approx_quantile" || field.is_nullable() || values != spark
+        {
+            failures.push(format!(
+                "{name}: {rows} rows, {field:?}, {values:?}, Spark {spark:?}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
