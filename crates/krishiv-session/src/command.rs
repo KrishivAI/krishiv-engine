@@ -402,7 +402,7 @@ impl Session {
         )
         .bound(binding);
         if v.or_replace {
-            self.state.catalog.put(&key, table);
+            self.state.catalog.put(&key, table, case_sensitive);
         } else if !self.state.catalog.put_new(&key, table, case_sensitive) {
             // Another statement created the name while this one analyzed its query.
             return Err(TempTableOrViewAlreadyExists {
@@ -410,7 +410,7 @@ impl Session {
             }
             .into());
         }
-        self.state.cache.forget_table(&v.name.value);
+        self.state.cache.forget_view(&v.name.value, case_sensitive);
         self.empty_frame().await
     }
 
@@ -651,6 +651,9 @@ impl Session {
                 if let DdlName::Parts(name) = name {
                     self.refresh_function(name).await?;
                 }
+            }
+            RefreshKind::MaterializedView { .. } => {
+                return Err(unsupported("REFRESH MATERIALIZED VIEW"));
             }
             RefreshKind::Path { .. } => {
                 self.refresh_files();

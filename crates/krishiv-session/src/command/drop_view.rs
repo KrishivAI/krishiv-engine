@@ -20,8 +20,12 @@ impl Session {
         env: &crate::session::QueryEnv,
     ) -> Result<DataFrame, KrishivError> {
         let Some(stored) = self.stored_drop_view(v, env) else {
-            self.state.catalog.drop_table(&v.name.value);
-            self.state.cache.forget_table(&v.name.value);
+            self.state
+                .catalog
+                .drop_table(&v.name.value, env.analysis.conf.case_sensitive);
+            self.state
+                .cache
+                .forget_view(&v.name.value, env.analysis.conf.case_sensitive);
             return self.empty_frame().await;
         };
         // The stored view of the bare name: the checks and ownership change of

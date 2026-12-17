@@ -800,8 +800,12 @@ impl Session {
             .session_view_target(&parts, &env)?
             .filter(|view| !crate::python_sources::is_python_source_name(&view.name))
         {
-            self.state.catalog.drop_table(&view.name);
-            self.state.cache.forget_table(&view.name);
+            self.state
+                .catalog
+                .drop_table(&view.name, env.analysis.conf.case_sensitive);
+            self.state
+                .cache
+                .forget_view(&view.name, env.analysis.conf.case_sensitive);
             return self.empty_frame().await;
         }
         let name = self.table_name(&d.name, &env)?;
@@ -986,9 +990,12 @@ impl Session {
                 permanent: false,
                 partitions: (!has_files).then(Default::default),
             },
+            env.analysis.conf.case_sensitive,
         );
         // A replaced view must not keep serving the rows of the old one.
-        self.state.cache.invalidate_table(name);
+        self.state
+            .cache
+            .forget_view(name, env.analysis.conf.case_sensitive);
         self.empty_frame().await
     }
 
@@ -1040,8 +1047,8 @@ impl Session {
         let key = crate::catalog::global_key(name);
         let cs = self.query_env().analysis.conf.case_sensitive;
         if self.state.catalog.exists(&key, cs) {
-            self.state.catalog.drop_table(&key);
-            self.state.cache.invalidate_table(name);
+            self.state.catalog.drop_table(&key, cs);
+            self.state.cache.forget_view(name, cs);
             return Some(Ok(()));
         }
         Some(if if_exists {

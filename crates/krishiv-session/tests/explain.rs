@@ -279,3 +279,34 @@ fn collected_batches_carry_the_frames_nullability() {
         }
     }
 }
+
+/// `EXPLAIN INCREMENTAL` (P4-T046, shell): one `plan` row with the five fixed sections.
+#[test]
+fn explain_incremental_prints_the_fixed_sections() {
+    let s = Session::new().unwrap();
+    let text = explain_sql(&s, "EXPLAIN INCREMENTAL SELECT 1 AS x");
+    assert_eq!(headers(&text), krishiv_sql::explain_incremental::SECTIONS);
+}
+
+/// The lints did not run, so the section says so rather than "(none)".
+#[test]
+fn explain_incremental_says_the_lints_were_not_evaluated() {
+    let s = Session::new().unwrap();
+    let text = explain_sql(&s, "EXPLAIN INCREMENTAL SELECT 1 AS x");
+    assert!(text.contains("== Lints ==\n(not evaluated"), "{text}");
+    assert!(!text.contains("(none)"), "{text}");
+}
+
+/// `REFRESH MATERIALIZED VIEW` parses but the session refuses it until the views run.
+#[test]
+fn refresh_materialized_view_is_refused() {
+    let s = Session::new().unwrap();
+    let e = block_on(s.sql("REFRESH MATERIALIZED VIEW mv FULL"))
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+}

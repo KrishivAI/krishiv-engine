@@ -361,8 +361,9 @@ impl Session {
             return Err(crate::catalog::reserved_temp_view_name(name));
         }
         let table = self.source_table(label, schema, source, planner)?;
-        self.state.catalog.put(name, table);
-        self.state.cache.forget_table(name);
+        let case_sensitive = self.query_env().analysis.conf.case_sensitive;
+        self.state.catalog.put(name, table, case_sensitive);
+        self.state.cache.forget_view(name, case_sensitive);
         Ok(())
     }
 

@@ -1568,6 +1568,15 @@ pub struct Call {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum RefreshKind {
+    /// `REFRESH MATERIALIZED VIEW name [FULL]`.
+    MaterializedView {
+        /// The view.
+        name: DdlName,
+        /// `FULL`: recompute, whatever the view's incremental mode.
+        full: bool,
+        /// Source text.
+        span: Span,
+    },
     /// `REFRESH TABLE name`.
     Table {
         /// The table.
@@ -1590,6 +1599,18 @@ pub enum RefreshKind {
         /// Source text.
         span: Span,
     },
+}
+
+impl RefreshKind {
+    /// The name a `REFRESH` of a view, table or function writes.
+    pub(crate) fn name(&self) -> Option<&DdlName> {
+        match self {
+            Self::MaterializedView { name, .. }
+            | Self::Table { name, .. }
+            | Self::Function { name, .. } => Some(name),
+            _ => None,
+        }
+    }
 }
 
 /// `ANALYZE TABLE name [PARTITION ...] COMPUTE STATISTICS ...`.
