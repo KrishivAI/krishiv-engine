@@ -270,6 +270,43 @@ fn enabling_cdf_writes_protocol_then_metadata_and_cdc_files_go_last() {
             "partitionValues": {"p": "x"}, "size": 42, "dataChange": false}})
     );
     assert_eq!(env.snapshot().version(), c.version);
+
+    // cdc paths stay under `_change_data/`; `..` inside a file name is only a name.
+    let s = env.snapshot();
+    let cdc_at = |path: &str| TableActions {
+        cdc: vec![CdcFile {
+            path: path.to_owned(),
+            partition_values: HashMap::new(),
+            size: 1,
+            tags: std::collections::BTreeMap::new(),
+        }],
+        ..TableActions::default()
+    };
+    let before = env.latest();
+    for bad in [
+        "x.parquet",
+        "_change_data/../x.parquet",
+        "_change_data/./x.parquet",
+        "_change_data//x.parquet",
+    ] {
+        refused(
+            &env,
+            before,
+            env.commit(&s, metadata_only("WRITE CDC", cdc_at(bad))),
+            ErrorClass::InternalError,
+            "is not under",
+        );
+    }
+    let c = env
+        .commit(
+            &s,
+            metadata_only("WRITE CDC", cdc_at("_change_data/a..b.parquet")),
+        )
+        .unwrap();
+    assert_eq!(
+        env.log(c.version)[1]["cdc"]["path"],
+        "_change_data/a..b.parquet"
+    );
 }
 
 #[test]
@@ -570,6 +607,155 @@ fn enabling_in_commit_timestamps_is_refused_by_every_route() {
 }
 
 #[test]
+fn nested_timestamp_ntz_needs_its_feature_and_variant_is_refused() {
+    use delta_kernel::schema::{ArrayType, MapType};
+    let env = Env::new();
+    let s = env.snapshot();
+    let m = read_metadata(&s);
+    let sc = schema(&m);
+    let before = env.latest();
+    let with_column = |f: StructField| {
+        with_schema(
+            &m,
+            &StructType::try_new(sc.fields().cloned().chain([f])).unwrap(),
+            None,
+        )
+    };
+    let ntz = DataType::Primitive(PrimitiveType::TimestampNtz);
+    for column in [
+        StructField::nullable("a", ArrayType::new(ntz.clone(), true)),
+        StructField::nullable("k", MapType::new(ntz.clone(), DataType::STRING, true)),
+        StructField::nullable(
+            "v",
+            MapType::new(
+                DataType::STRING,
+                ArrayType::new(
+                    DataType::try_struct_type([StructField::nullable("t", ntz.clone())]).unwrap(),
+                    true,
+                ),
+                true,
+            ),
+        ),
+    ] {
+        let what = column.name.clone();
+        let (c, msg) = class(env.commit(
+            &s,
+            metadata_only("ADD COLUMNS", evolve(with_column(column))),
+        ));
+        assert_eq!(c, ErrorClass::InternalError, "{what}: {msg}");
+        assert!(msg.contains("[timestampNtz]"), "{what}: {msg}");
+        assert_eq!(env.latest(), before, "{what}");
+    }
+    // With the feature in the same commit, the nested column commits.
+    let mut both = evolve(with_column(StructField::nullable(
+        "a",
+        ArrayType::new(ntz, true),
+    )));
+    both.protocol = upgrade(&["timestampNtz"]).protocol;
+    env.commit(&s, metadata_only("ADD COLUMNS", both)).unwrap();
+
+    // A variant column, top level or nested, is refused for writes.
+    let s = env.snapshot();
+    let m = read_metadata(&s);
+    let sc = schema(&m);
+    let before = env.latest();
+    for column in [
+        StructField::nullable("var", DataType::unshredded_variant()),
+        StructField::nullable("arr", ArrayType::new(DataType::unshredded_variant(), true)),
+    ] {
+        let new = with_schema(
+            &m,
+            &StructType::try_new(sc.fields().cloned().chain([column])).unwrap(),
+            None,
+        );
+        refused(
+            &env,
+            before,
+            env.commit(&s, metadata_only("ADD COLUMNS", evolve(new))),
+            ErrorClass::DeltaUnsupportedFeaturesForWrite,
+            "variantType",
+        );
+    }
+}
+
+#[test]
+fn turning_column_mapping_on_keeps_existing_names_and_only_goes_to_name() {
+    let env = Env::new();
+    let s = env.snapshot();
+    let m = read_metadata(&s);
+    let sc = schema(&m);
+    let before = env.latest();
+    let enable = |mode: &str, own_names: bool| {
+        let mut config = m.configuration().clone();
+        config.insert(column_mapping::MODE_KEY.to_owned(), mode.to_owned());
+        let mapped = if own_names {
+            column_mapping::enable_on_existing(sc.clone(), &mut config).unwrap()
+        } else {
+            column_mapping::assign_new_fields(sc.clone(), &mut config).unwrap()
+        };
+        let mut a = evolve(with_schema(&m, &mapped, Some(config)));
+        a.protocol = upgrade(&["columnMapping"]).protocol;
+        metadata_only("SET TBLPROPERTIES", a)
+    };
+
+    // Fresh physical names would leave every existing file reading as NULLs.
+    let (c, msg) = class(env.commit(&s, enable("name", false)));
+    assert_eq!(c, ErrorClass::InternalError, "{msg}");
+    assert!(msg.contains("keeps its own name"), "{msg}");
+    assert_eq!(env.latest(), before);
+    // delta-spark allows only none to name.
+    refused(
+        &env,
+        before,
+        env.commit(&s, enable("id", true)),
+        ErrorClass::KrishivUnsupportedFeature,
+        "from 'none' to 'id'",
+    );
+
+    // none to name with each column's own name as physical name commits and reads back.
+    env.commit(&s, enable("name", true)).unwrap();
+    let s = env.snapshot();
+    assert!(Protocol::of_snapshot(&s).supports("columnMapping"));
+    let m = read_metadata(&s);
+    assert_eq!(Mode::of(m.configuration()), Mode::Name);
+    for f in column_mapping::walk(&schema(&m)) {
+        assert_eq!(
+            f.physical_name(),
+            Some(f.field.name.as_str()),
+            "{}",
+            f.dotted()
+        );
+        assert!(f.id().is_some(), "{}", f.dotted());
+    }
+    assert_eq!(m.configuration()[column_mapping::MAX_ID_KEY], "5");
+
+    // An existing mapped table's mode stays.
+    let env = oracle("column-mapping-name");
+    let s = env.snapshot();
+    let m = read_metadata(&s);
+    let before = env.latest();
+    refused(
+        &env,
+        before,
+        env.commit(
+            &s,
+            metadata_only(
+                "SET TBLPROPERTIES",
+                evolve(with_config(&m, &[(column_mapping::MODE_KEY, "id")])),
+            ),
+        ),
+        ErrorClass::KrishivUnsupportedFeature,
+        "from 'name' to 'id'",
+    );
+    assert_eq!(
+        column_mapping::enable_on_existing(schema(&m), &mut m.configuration().clone()).unwrap_err(),
+        column_mapping::MappingError::Invalid(
+            "column `id` already carries column mapping metadata".to_owned()
+        ),
+    );
+}
+
+#[test]
 fn constraints_generated_and_identity_columns_are_refused() {
     let env = Env::new();
     let s = env.snapshot();
@@ -661,6 +847,73 @@ fn a_replace_changing_partitioning_with_files_is_refused() {
     );
 }
 
+/// A replace with data files of `new` on `env`'s table.
+fn replace_with_files(
+    env: &Env,
+    s: &SnapshotRef,
+    new: Metadata,
+) -> Result<Committed, KrishivError> {
+    env.commit(
+        s,
+        StagedCommit {
+            actions: TableActions {
+                metadata: Some(MetadataChange::Replace(new)),
+                ..TableActions::default()
+            },
+            ..staged("w", vec![add("r.parquet", Some("x"))], whole_table())
+        },
+    )
+}
+
+#[test]
+fn a_replace_with_files_keeps_the_mapping_mode_and_partition_layout() {
+    // A partition column's type.
+    let env = Env::new();
+    let s = env.snapshot();
+    let m = read_metadata(&s);
+    let sc = schema(&m);
+    let retyped = replace_field(&sc, &StructField::nullable("p", DataType::INTEGER));
+    let before = env.latest();
+    refused(
+        &env,
+        before,
+        replace_with_files(&env, &s, with_schema(&m, &retyped, None)),
+        ErrorClass::UnsupportedFeatureTableOperation,
+        "physical name or type",
+    );
+
+    // Turning column mapping on: the adds would be keyed by the old (logical) names.
+    let mut config = m.configuration().clone();
+    config.insert(column_mapping::MODE_KEY.to_owned(), "name".to_owned());
+    let mapped = column_mapping::assign_new_fields(sc, &mut config).unwrap();
+    refused(
+        &env,
+        before,
+        replace_with_files(&env, &s, with_schema(&m, &mapped, Some(config))),
+        ErrorClass::UnsupportedFeatureTableOperation,
+        "column mapping mode",
+    );
+
+    // A mapped table's partition column with a new physical name.
+    let env = oracle("column-mapping-name");
+    let s = env.snapshot();
+    let m = read_metadata(&s);
+    let sc = schema(&m);
+    let mut p = field(&sc, "p");
+    p.metadata.insert(
+        column_mapping::PHYSICAL_NAME_KEY.to_owned(),
+        MetadataValue::String("col-new-p".to_owned()),
+    );
+    let before = env.latest();
+    refused(
+        &env,
+        before,
+        replace_with_files(&env, &s, with_schema(&m, &replace_field(&sc, &p), None)),
+        ErrorClass::UnsupportedFeatureTableOperation,
+        "physical name or type",
+    );
+}
+
 #[test]
 fn rename_and_drop_without_column_mapping_are_refused() {
     let env = Env::new();
@@ -683,8 +936,8 @@ fn rename_and_drop_without_column_mapping_are_refused() {
             &s,
             metadata_only("RENAME COLUMN", evolve(with_schema(&m, &renamed, None))),
         ),
-        ErrorClass::KrishivUnsupportedFeature,
-        actions::RENAME_WITHOUT_MAPPING_FEATURE,
+        ErrorClass::DeltaUnsupportedRenameColumn,
+        "Column rename is not supported for your Delta table.",
     );
     let dropped = StructType::try_new(sc.fields().filter(|f| f.name != "id").cloned()).unwrap();
     refused(
@@ -694,9 +947,24 @@ fn rename_and_drop_without_column_mapping_are_refused() {
             &s,
             metadata_only("DROP COLUMNS", evolve(with_schema(&m, &dropped, None))),
         ),
-        ErrorClass::KrishivUnsupportedFeature,
-        actions::DROP_WITHOUT_MAPPING_FEATURE,
+        ErrorClass::DeltaUnsupportedDropColumn,
+        "DROP COLUMN is not supported for your Delta table.",
     );
+    // delta-spark 4.4.1's SQLSTATE for both, and the advice it gives without mapping.
+    assert_eq!(
+        ErrorClass::DeltaUnsupportedRenameColumn.sql_state(),
+        Some("0AKDC")
+    );
+    assert_eq!(
+        ErrorClass::DeltaUnsupportedDropColumn.sql_state(),
+        Some("0AKDC")
+    );
+    let (_, m) = class(env.commit(
+        &s,
+        metadata_only("DROP COLUMNS", evolve(with_schema(&m, &dropped, None))),
+    ));
+    assert!(m.contains("'delta.columnMapping.mode' = 'name'"), "{m}");
+    assert!(m.contains("SQLSTATE: 0AKDC"), "{m}");
 }
 
 #[test]
@@ -858,20 +1126,46 @@ fn every_closed_protocol_loads_in_the_kernel() {
             );
             continue;
         };
-        if !crate::features::WRITABLE.contains(&f.name) {
-            continue;
-        }
-        let env = Env::new();
-        env.write_commit(
-            2,
-            &[
-                json!({"commitInfo": {"operation": "UPGRADE PROTOCOL", "timestamp": 1}}),
-                closed.to_action(),
-            ],
-        );
-        let s = env.snapshot();
-        assert_eq!(s.version(), 2, "{}", f.name);
+        // Loading runs the kernel's requirement check, writable feature or not.
+        let s = load_protocol(&closed, f.name);
         assert!(Protocol::of_snapshot(&s).supports(f.name), "{}", f.name);
+    }
+}
+
+/// A copy of the `partitioned` oracle with `protocol` committed at version 2, loaded by the kernel.
+fn load_protocol(protocol: &Protocol, what: &str) -> SnapshotRef {
+    let env = Env::new();
+    env.write_commit(
+        2,
+        &[
+            json!({"commitInfo": {"operation": "UPGRADE PROTOCOL", "timestamp": 1}}),
+            protocol.to_action(),
+        ],
+    );
+    let s = env.snapshot();
+    assert_eq!(s.version(), 2, "{what}");
+    s
+}
+
+#[test]
+fn reader_two_column_mapping_protocols_load_in_the_kernel() {
+    let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+    let read = Protocol::new(2, 7, None, Some(s(&["columnMapping", "invariants"])));
+    for (add, drop, reader) in [
+        (s(&["deletionVectors"]), Vec::new(), 3),
+        (s(&["changeDataFeed"]), Vec::new(), 2),
+        (Vec::new(), s(&["invariants"]), 2),
+        (Vec::new(), s(&["columnMapping"]), 1),
+    ] {
+        let what = format!("add {add:?} drop {drop:?}");
+        let closed = protocol::close(&read, &add, &drop).unwrap().unwrap();
+        let loaded = Protocol::of_snapshot(&load_protocol(&closed, &what));
+        assert_eq!(loaded.reader, reader, "{what}");
+        assert_eq!(loaded, closed, "{what}");
+        // Column mapping is never an orphan writer feature: at reader 3 it is in both lists.
+        if loaded.reader >= 3 && loaded.supports("columnMapping") {
+            assert!(loaded.reader_features.contains("columnMapping"), "{what}");
+        }
     }
 }
 
@@ -913,12 +1207,20 @@ fn record(env: &Env) -> Value {
 fn krishiv_writes_df0b_tables() {
     let out = PathBuf::from(std::env::var(DF0B_OUT).expect("KRISHIV_DF0B_OUT"));
     let mut records = serde_json::Map::new();
-    let mut keep = |name: &str, env: &Env| {
-        let target = out.join("delta").join(name);
-        let _ = std::fs::remove_dir_all(&target);
-        copy_dir(&env.dir, &target);
-        records.insert(name.to_owned(), record(env));
-    };
+    // `oracle`: the fixture the table was copied from; Spark reads its rows, renames `renames`,
+    // keeps the rows `filter` selects and casts each column to the written table's type, and
+    // compares them with the rows it reads from the written table.
+    let mut keep =
+        |name: &str, env: &Env, oracle: &str, renames: &[(&str, &str)], filter: Option<&str>| {
+            let target = out.join("delta").join(name);
+            let _ = std::fs::remove_dir_all(&target);
+            copy_dir(&env.dir, &target);
+            let mut r = record(env);
+            r["oracle"] = json!(oracle);
+            r["renames"] = json!(renames.iter().copied().collect::<HashMap<_, _>>());
+            r["filter"] = json!(filter);
+            records.insert(name.to_owned(), r);
+        };
 
     // A property change.
     let env = Env::new();
@@ -929,7 +1231,7 @@ fn krishiv_writes_df0b_tables() {
     );
     env.commit(&s, metadata_only("SET TBLPROPERTIES", evolve(m)))
         .unwrap();
-    keep("property", &env);
+    keep("property", &env, "partitioned", &[], None);
 
     // A protocol upgrade (deletion vectors: reader 3, writer 7).
     let env = Env::new();
@@ -939,7 +1241,7 @@ fn krishiv_writes_df0b_tables() {
         metadata_only("UPGRADE PROTOCOL", upgrade(&["deletionVectors"])),
     )
     .unwrap();
-    keep("protocol", &env);
+    keep("protocol", &env, "partitioned", &[], None);
 
     // Change data feed enabled: protocol and metaData in one commit.
     let env = Env::new();
@@ -954,7 +1256,7 @@ fn krishiv_writes_df0b_tables() {
     };
     env.commit(&s, metadata_only("SET TBLPROPERTIES", a))
         .unwrap();
-    keep("cdf", &env);
+    keep("cdf", &env, "partitioned", &[], None);
 
     // Column mapping: add, rename, drop.
     let env = oracle("column-mapping-name");
@@ -990,7 +1292,13 @@ fn krishiv_writes_df0b_tables() {
         metadata_only("DROP COLUMNS", evolve(with_schema(&m, &dropped, None))),
     )
     .unwrap();
-    keep("column_mapping", &env);
+    keep(
+        "column_mapping",
+        &env,
+        "column-mapping-name",
+        &[("a2", "a3")],
+        None,
+    );
 
     // Type widening of a data column.
     let env = oracle("type-widening");
@@ -1003,7 +1311,7 @@ fn krishiv_writes_df0b_tables() {
         metadata_only("CHANGE COLUMN", evolve(with_schema(&m, &widened, None))),
     )
     .unwrap();
-    keep("widening", &env);
+    keep("widening", &env, "type-widening", &[], None);
 
     // Type widening of a partition column: protocol, then a metadata-only commit.
     let env = Env::new();
@@ -1022,7 +1330,20 @@ fn krishiv_writes_df0b_tables() {
         metadata_only("CHANGE COLUMN", evolve(with_schema(&m, &widened, None))),
     )
     .unwrap();
-    keep("partition_widening", &env);
+    keep("partition_widening", &env, "partitioned", &[], None);
+
+    // Column mapping turned on (none to name): existing files keep reading by their names.
+    let env = Env::new();
+    let s = env.snapshot();
+    let m = read_metadata(&s);
+    let mut config = m.configuration().clone();
+    config.insert(column_mapping::MODE_KEY.to_owned(), "name".to_owned());
+    let mapped = column_mapping::enable_on_existing(schema(&m), &mut config).unwrap();
+    let mut a = evolve(with_schema(&m, &mapped, Some(config)));
+    a.protocol = upgrade(&["columnMapping"]).protocol;
+    env.commit(&s, metadata_only("SET TBLPROPERTIES", a))
+        .unwrap();
+    keep("column_mapping_on", &env, "partitioned", &[], None);
 
     // A replace keeping partitioning (overwriteSchema): a new data column, one file removed.
     let env = Env::new();
@@ -1052,7 +1373,13 @@ fn krishiv_writes_df0b_tables() {
         },
     )
     .unwrap();
-    keep("replace", &env);
+    keep(
+        "replace",
+        &env,
+        "partitioned",
+        &[],
+        Some("p IS DISTINCT FROM 'a b'"),
+    );
 
     std::fs::write(
         out.join("KRISHIV-DF0B.json"),

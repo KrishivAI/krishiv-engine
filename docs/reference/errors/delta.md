@@ -413,6 +413,14 @@ SQLSTATE `42816`.
 The provided timestamp (<expr>) cannot be converted to a valid timestamp.
 ~~~
 
+## DELTA_UNSUPPORTED_DROP_COLUMN
+
+SQLSTATE `0AKDC`.
+
+~~~text
+DROP COLUMN is not supported for your Delta table. <advice>
+~~~
+
 ## DELTA_UNSUPPORTED_FEATURES_FOR_READ
 
 SQLSTATE `56038`.
@@ -427,6 +435,14 @@ SQLSTATE `56038`.
 
 ~~~text
 Unsupported Delta write feature: table "<tableNameOrPath>" requires writer table feature(s) that are unsupported by Delta Lake "<deltaVersion>": <unsupported>.
+~~~
+
+## DELTA_UNSUPPORTED_RENAME_COLUMN
+
+SQLSTATE `0AKDC`.
+
+~~~text
+Column rename is not supported for your Delta table. <advice>
 ~~~
 
 ## DELTA_UNSUPPORTED_SUBQUERY

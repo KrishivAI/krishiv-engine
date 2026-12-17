@@ -29,13 +29,15 @@
 //!   properties other than row tracking, In-Commit Timestamps, column mapping and partitioning;
 //!   comments; and, on a column-mapped table, rename, drop and widening of non-partition columns.
 //!   A replace (`overwriteSchema`, RTAS) may change the schema but keeps partitioning, row
-//!   tracking and ICT.
+//!   tracking and ICT; with files it also keeps the mapping mode and each partition column's
+//!   physical name and type (the adds are keyed by them).
 //! - **Refusals**, each before any commit: CHECK/generated/identity metadata and their features
 //!   (`DELTA_UNSUPPORTED_FEATURES_FOR_WRITE`, §3.3); a feature Krishiv's writer does not honour
 //!   (the same class); enabling In-Commit Timestamps on an existing table
-//!   (`KRISHIV_UNSUPPORTED_FEATURE`); a replace changing partitioning with files
-//!   (`UNSUPPORTED_FEATURE.TABLE_OPERATION`); widening a partition column inside a write
-//!   (`KRISHIV_UNSUPPORTED_FEATURE`); rename or drop without column mapping.
+//!   (`KRISHIV_UNSUPPORTED_FEATURE`); a replace with files changing partitioning, the mapping
+//!   mode or a partition column's physical name or type (`UNSUPPORTED_FEATURE.TABLE_OPERATION`); widening a partition column inside a write
+//!   (`KRISHIV_UNSUPPORTED_FEATURE`); rename or drop without column mapping
+//!   (`DELTA_UNSUPPORTED_RENAME_COLUMN`, `DELTA_UNSUPPORTED_DROP_COLUMN`, as delta-spark).
 //!
 //! After an injected commit the kernel's post-commit snapshot is stale for metadata and protocol
 //! (§2.3, §2.6): Krishiv reads only `commits_since_checkpoint` from it, and no `.crc` is written.
@@ -45,8 +47,9 @@
 //! # Known differences
 //! - Enabling In-Commit Timestamps on an existing table is refused (delta-spark allows it); see
 //!   the design note's 0.5 item.
-//! - Rename and drop without column mapping raise `KRISHIV_UNSUPPORTED_FEATURE`; delta-spark's
-//!   classes for them are not in Krishiv's error registry yet.
+//! - A column mapping mode change other than none to name on an existing table is refused as
+//!   `KRISHIV_UNSUPPORTED_FEATURE`; delta-spark refuses it as
+//!   `DELTA_UNSUPPORTED_COLUMN_MAPPING_MODE_CHANGE`, which is not in the registry yet.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -54,7 +57,10 @@ use delta_kernel::Snapshot;
 use delta_kernel::actions::Metadata;
 use delta_kernel::expressions::ColumnName;
 use delta_kernel::schema::{DataType, StructField, StructType};
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    DeltaUnsupportedDropColumn, DeltaUnsupportedRenameColumn, InternalError, KrishivError,
+    KrishivUnsupportedFeature,
+};
 use serde_json::{Value, json};
 
 use super::column_mapping::{self, FieldInfo, Mode};
@@ -70,12 +76,54 @@ pub const WIDEN_PARTITION_IN_WRITE_FEATURE: &str =
 /// The operation named when a replace with files changes partitioning.
 pub const REPLACE_PARTITIONING_OPERATION: &str =
     "overwriteSchema or REPLACE that changes the partitioning of an existing Delta table";
-/// The feature named when a column is renamed without column mapping.
-pub const RENAME_WITHOUT_MAPPING_FEATURE: &str =
-    "renaming a column of a Delta table without column mapping (name or id)";
-/// The feature named when a column is dropped without column mapping.
-pub const DROP_WITHOUT_MAPPING_FEATURE: &str =
-    "dropping a column of a Delta table without column mapping (name or id)";
+/// The table operation refused when a replace with data files changes the column mapping mode,
+/// or a partition column's physical name or type, of an existing table: the files' partition
+/// values are keyed by the read table's physical names.
+pub const REPLACE_LAYOUT_OPERATION: &str = "overwriteSchema or REPLACE with data files that \
+    changes the column mapping mode, or a partition column's physical name or type, of an \
+    existing Delta table";
+/// delta-spark 4.4.1's `<advice>` for a rename or drop without column mapping
+/// (`DeltaErrors.columnMappingAdviceMessage` with column mapping's minimum protocol `(2, 5)`).
+pub const COLUMN_MAPPING_ADVICE: &str = "
+Please enable Column Mapping on your Delta table with mapping mode 'name'.
+You can use one of the following commands.
+
+ALTER TABLE table_name SET TBLPROPERTIES ('delta.columnMapping.mode' = 'name')
+
+Note, if your table is not on the required protocol version it will be upgraded.
+Column mapping requires at least protocol (2, 5)
+";
+
+/// `DELTA_UNSUPPORTED_RENAME_COLUMN`: a column renamed on a table without column mapping.
+/// A column mapping mode change delta-spark refuses on an existing table (it allows only none to
+/// name). delta-spark's class is `DELTA_UNSUPPORTED_COLUMN_MAPPING_MODE_CHANGE`, not vendored yet.
+fn mode_change_refused(from: Mode, to: Mode) -> KrishivError {
+    let name = |m: Mode| match m {
+        Mode::None => "none",
+        Mode::Name => "name",
+        Mode::Id => "id",
+    };
+    unsupported(&format!(
+        "changing the column mapping mode of an existing Delta table from '{}' to '{}'",
+        name(from),
+        name(to)
+    ))
+}
+
+fn rename_without_mapping() -> KrishivError {
+    DeltaUnsupportedRenameColumn {
+        advice: COLUMN_MAPPING_ADVICE.to_owned(),
+    }
+    .into()
+}
+
+/// `DELTA_UNSUPPORTED_DROP_COLUMN`: a column dropped on a table without column mapping.
+fn drop_without_mapping() -> KrishivError {
+    DeltaUnsupportedDropColumn {
+        advice: COLUMN_MAPPING_ADVICE.to_owned(),
+    }
+    .into()
+}
 
 /// The property that turns In-Commit Timestamps on.
 const ICT_KEY: &str = "delta.enableInCommitTimestamps";
@@ -300,17 +348,35 @@ fn needed_features(
         if f.field.metadata.contains_key(DEFAULT_KEY) {
             need.insert("allowColumnDefaults");
         }
-        if matches!(
-            f.field.data_type,
+    }
+    if has_type(schema, &|t| {
+        matches!(
+            t,
             DataType::Primitive(delta_kernel::schema::PrimitiveType::TimestampNtz)
-        ) {
-            need.insert("timestampNtz");
-        }
+        )
+    }) {
+        need.insert("timestampNtz");
     }
     need
 }
 
-/// The §3.3 refusals a metaData carries: CHECK constraints, generated and identity columns.
+/// Whether some column's type, or a type inside it (struct fields, array elements, map keys and
+/// values), satisfies `pred`.
+fn has_type(schema: &StructType, pred: &dyn Fn(&DataType) -> bool) -> bool {
+    fn inside(t: &DataType, pred: &dyn Fn(&DataType) -> bool) -> bool {
+        pred(t)
+            || match t {
+                DataType::Struct(s) => s.fields().any(|f| inside(&f.data_type, pred)),
+                DataType::Array(a) => inside(a.element_type(), pred),
+                DataType::Map(m) => inside(m.key_type(), pred) || inside(m.value_type(), pred),
+                _ => false,
+            }
+    }
+    schema.fields().any(|f| inside(&f.data_type, pred))
+}
+
+/// The refusals a metaData carries: CHECK constraints, generated and identity columns (§3.3)
+/// and `variant` columns, which Krishiv's writer does not write.
 fn refused_features(
     configuration: &HashMap<String, String>,
     schema: &StructType,
@@ -333,6 +399,11 @@ fn refused_features(
         {
             refused.insert("identityColumns");
         }
+    }
+    // Krishiv's writer writes no `variant` value yet (`features.rs`: `variantType` is refused
+    // for writes until the writer passes the Variant round trip).
+    if has_type(schema, &|t| matches!(t, DataType::Variant(_))) {
+        refused.insert("variantType");
     }
     refused
 }
@@ -423,7 +494,12 @@ pub(crate) fn prepare(
                 "a cdc action on the Delta table {table}, which does not have the change data feed on"
             )));
         }
-        if !file.path.starts_with("_change_data/") || file.path.contains("..") {
+        if !file.path.starts_with("_change_data/")
+            || file
+                .path
+                .split('/')
+                .any(|s| s.is_empty() || s == "." || s == "..")
+        {
             return Err(internal(format!(
                 "the cdc file `{}` is not under `_change_data/`",
                 file.path
@@ -504,6 +580,31 @@ fn check_metadata(
             )));
         }
     }
+    // A replace with files: the adds are keyed by the read table's physical partition columns,
+    // so the mapping mode and each partition column's physical name and type stay as read.
+    if replace && files {
+        let layout = |config: &HashMap<String, String>, schema: &StructType, c: &str| {
+            schema.field(c).map(|f| {
+                let info = FieldInfo {
+                    path: vec![c.to_owned()],
+                    field: f,
+                };
+                let physical = if Mode::of(config).is_mapped() {
+                    info.physical_name().map(str::to_owned)
+                } else {
+                    Some(c.to_owned())
+                };
+                (physical, f.data_type.clone())
+            })
+        };
+        let same = Mode::of(read_config) == Mode::of(new_config)
+            && new.partition_columns().iter().all(|c| {
+                layout(read_config, &read_schema, c) == layout(new_config, &new_schema, c)
+            });
+        if !same {
+            return Err(table_operation(table, REPLACE_LAYOUT_OPERATION));
+        }
+    }
     // Properties that change the shape of a commit's adds or commitInfo.
     if files {
         let mut fixed: Vec<&str> = ROW_TRACKING_PREFIXES.to_vec();
@@ -538,6 +639,10 @@ fn check_metadata(
             "turning column mapping off on the Delta table {table}"
         )));
     }
+    // delta-spark changes the mode of an existing table only from none to name.
+    if !replace && read_mode != new_mode && (read_mode.is_mapped() || new_mode != Mode::Name) {
+        return Err(mode_change_refused(read_mode, new_mode));
+    }
     if new_mode.is_mapped() {
         check_mapping(
             table,
@@ -546,6 +651,7 @@ fn check_metadata(
             &read_schema,
             &new_schema,
             read_mode.is_mapped(),
+            !replace && !read_mode.is_mapped(),
         )?;
     }
     if !replace {
@@ -572,8 +678,20 @@ fn check_mapping(
     read_schema: &StructType,
     new_schema: &StructType,
     read_mapped: bool,
+    enabling: bool,
 ) -> Result<(), KrishivError> {
     let bad = |m: String| internal(format!("column mapping of the Delta table {table}: {m}"));
+    // Turning mapping on for an existing table: its files were written with logical names, so
+    // each column that already exists keeps its own name as physical name (delta-spark;
+    // `column_mapping::enable_on_existing`).
+    let existing: BTreeSet<Vec<String>> = if enabling {
+        column_mapping::walk(read_schema)
+            .into_iter()
+            .map(|f| f.path)
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     let read_max = column_mapping::max_column_id(read_config).map_err(|e| bad(e.to_string()))?;
     let new_max = column_mapping::max_column_id(new_config).map_err(|e| bad(e.to_string()))?;
     if new_max < read_max {
@@ -601,6 +719,13 @@ fn check_mapping(
         if id > new_max {
             return Err(bad(format!(
                 "`{}` has id {id} above maxColumnId {new_max}",
+                f.dotted()
+            )));
+        }
+        if existing.contains(&f.path) && name != f.field.name {
+            return Err(bad(format!(
+                "turning column mapping on gives the existing column `{}` the physical name \
+                 `{name}`: an existing column keeps its own name",
                 f.dotted()
             )));
         }
@@ -658,13 +783,19 @@ fn check_columns(
         let Some(new) = new_fields.get(&k) else {
             // Gone: a drop (mapped), or a rename or drop (unmapped).
             if !mapped {
-                let renamed =
-                    old.path.len() == 1 && new_schema.num_fields() == read_schema.num_fields();
-                return Err(unsupported(if renamed {
-                    RENAME_WITHOUT_MAPPING_FEATURE
+                // A rename keeps the number of fields under the same parent; a drop lowers it.
+                let parent = &old.path[..old.path.len() - 1];
+                let under = |fields: &mut dyn Iterator<Item = &FieldInfo<'_>>| {
+                    fields
+                        .filter(|f| f.path.len() == old.path.len() && f.path.starts_with(parent))
+                        .count()
+                };
+                let renamed = under(&mut read_fields.iter()) == under(&mut new_fields.values());
+                return Err(if renamed {
+                    rename_without_mapping()
                 } else {
-                    DROP_WITHOUT_MAPPING_FEATURE
-                }));
+                    drop_without_mapping()
+                });
             }
             if is_partition(old) {
                 return Err(internal(format!(

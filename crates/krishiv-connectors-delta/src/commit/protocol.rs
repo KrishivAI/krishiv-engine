@@ -11,7 +11,11 @@
 //!   some reader-writer feature is supported;
 //! - a legacy `(1, 2)`..`(3, 6)` table keeps the features its old versions implied, listed
 //!   explicitly: a writer-only one in `writerFeatures`, a reader-writer one (`columnMapping` of a
-//!   `(2, 5)`/`(2, 6)` table) in both lists.
+//!   `(2, 5)`/`(2, 6)` table) in both lists when the protocol goes to reader 3;
+//! - reader version 2 implies `columnMapping`'s reader side (also on a `(2, 7)` table that lists
+//!   it only in `writerFeatures`), so a table that keeps only that reader feature stays at
+//!   reader 2, and one that gets another reader-writer feature goes to reader 3 with
+//!   `columnMapping` in both lists.
 //!
 //! A protocol that is still open (a supported feature whose requirement is not) is an internal
 //! error and is never written. The kernel's own check (`validate_feature_requirements`) is private;
@@ -136,6 +140,11 @@ impl Protocol {
                 }
             }
         }
+        // Reader version 2 implies column mapping's reader side: a `(2, 7)` table lists
+        // `columnMapping` only in `writerFeatures`, and it is still a reader-writer feature.
+        if reader == 2 && w.contains("columnMapping") {
+            r.insert("columnMapping".to_owned());
+        }
         // A reader-writer feature is a writer feature too.
         w.extend(r.iter().cloned());
         Self {
@@ -236,7 +245,13 @@ pub(crate) fn close(
     {
         return Ok(None);
     }
-    let reader = if !reader_features.is_empty() {
+    // Reader 2 implies `columnMapping` and nothing else: a reader-2 table that keeps exactly that
+    // reader feature (only writer-only features added or dropped) stays at reader 2.
+    let only_implied_by_reader_two =
+        reader_features.len() == 1 && reader_features.contains("columnMapping") && read.reader == 2;
+    let reader = if only_implied_by_reader_two {
+        2
+    } else if !reader_features.is_empty() {
         3
     } else if !drop.is_empty() {
         1
@@ -246,7 +261,8 @@ pub(crate) fn close(
     let closed = Protocol {
         reader,
         writer: 7,
-        reader_features: if reader >= 3 {
+        // At reader 2 the set holds the implied `columnMapping` (not written as a list).
+        reader_features: if reader >= 2 {
             reader_features
         } else {
             BTreeSet::new()
@@ -348,6 +364,44 @@ mod tests {
         assert_eq!(p.writer_features, set(&["domainMetadata"]));
         let e = close(&read, &[], &s(&["appendOnly"])).unwrap_err();
         assert!(e.contains("does not support"), "{e}");
+    }
+
+    #[test]
+    fn reader_two_implies_column_mapping_on_a_table_features_protocol() {
+        let read = Protocol::new(2, 7, None, Some(s(&["columnMapping", "invariants"])));
+        assert_eq!(read.reader_features, set(&["columnMapping"]));
+        // A reader-writer feature: reader 3, column mapping in both lists.
+        let p = close(&read, &s(&["deletionVectors"]), &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!((p.reader, p.writer), (3, 7));
+        assert_eq!(
+            p.reader_features,
+            set(&["columnMapping", "deletionVectors"])
+        );
+        // A writer-only feature or a drop of one: reader 2 stays, no readerFeatures list.
+        let p = close(&read, &s(&["changeDataFeed"]), &[]).unwrap().unwrap();
+        assert_eq!((p.reader, p.writer), (2, 7));
+        assert!(p.to_action()["protocol"].get("readerFeatures").is_none());
+        assert!(p.supports("columnMapping"));
+        let p = close(&read, &[], &s(&["invariants"])).unwrap().unwrap();
+        assert_eq!((p.reader, p.writer), (2, 7));
+        assert_eq!(p.writer_features, set(&["columnMapping"]));
+        // Dropping column mapping leaves reader 1.
+        let p = close(&read, &[], &s(&["columnMapping"])).unwrap().unwrap();
+        assert_eq!((p.reader, p.writer), (1, 7));
+        assert_eq!(p.writer_features, set(&["invariants"]));
+    }
+
+    #[test]
+    fn a_legacy_column_mapping_table_keeps_reader_two_for_a_writer_only_feature() {
+        let read = Protocol::new(2, 5, None, None);
+        let p = close(&read, &s(&["changeDataFeed", "domainMetadata"]), &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!((p.reader, p.writer), (2, 7));
+        assert!(p.supports("columnMapping"));
+        assert!(p.supports("domainMetadata"));
     }
 
     #[test]

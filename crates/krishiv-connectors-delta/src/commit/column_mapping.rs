@@ -296,22 +296,56 @@ pub fn assign_new_fields(
     schema: StructType,
     configuration: &mut HashMap<String, String>,
 ) -> Result<StructType, MappingError> {
-    fn in_type(t: DataType, next: &mut i64) -> Result<DataType, MappingError> {
+    assign(schema, configuration, false)
+}
+
+/// `schema` of a table that has no column mapping yet, ready for turning mapping mode `name` on
+/// (delta-spark's `ALTER TABLE .. SET TBLPROPERTIES ('delta.columnMapping.mode' = 'name')`):
+/// every field gets the next id and **its own name as physical name**, so the existing files,
+/// written with logical names, keep reading; `configuration`'s `maxColumnId` is raised to the
+/// last id given. Mode and protocol are the caller's to set.
+///
+/// # Errors
+/// A malformed `maxColumnId`, or a field that already carries an id or a physical name.
+pub fn enable_on_existing(
+    schema: StructType,
+    configuration: &mut HashMap<String, String>,
+) -> Result<StructType, MappingError> {
+    if let Some(f) = walk(&schema)
+        .iter()
+        .find(|f| f.id().is_some() || f.physical_name().is_some())
+    {
+        return Err(MappingError::Invalid(format!(
+            "column `{}` already carries column mapping metadata",
+            f.dotted()
+        )));
+    }
+    assign(schema, configuration, true)
+}
+
+/// [`assign_new_fields`] and [`enable_on_existing`]: physical names are fresh `col-<uuid>`
+/// names, or the fields' own names when `own_names`.
+fn assign(
+    schema: StructType,
+    configuration: &mut HashMap<String, String>,
+    own_names: bool,
+) -> Result<StructType, MappingError> {
+    fn in_type(t: DataType, next: &mut i64, own: bool) -> Result<DataType, MappingError> {
         Ok(match t {
-            DataType::Struct(s) => DataType::Struct(Box::new(in_struct(*s, next)?)),
+            DataType::Struct(s) => DataType::Struct(Box::new(in_struct(*s, next, own)?)),
             DataType::Array(mut a) => {
-                a.element_type = in_type(a.element_type, next)?;
+                a.element_type = in_type(a.element_type, next, own)?;
                 DataType::Array(a)
             }
             DataType::Map(mut m) => {
-                m.key_type = in_type(m.key_type, next)?;
-                m.value_type = in_type(m.value_type, next)?;
+                m.key_type = in_type(m.key_type, next, own)?;
+                m.value_type = in_type(m.value_type, next, own)?;
                 DataType::Map(m)
             }
             other => other,
         })
     }
-    fn in_struct(s: StructType, next: &mut i64) -> Result<StructType, MappingError> {
+    fn in_struct(s: StructType, next: &mut i64, own: bool) -> Result<StructType, MappingError> {
         let fields = s
             .into_fields()
             .map(|mut f| {
@@ -324,9 +358,14 @@ pub fn assign_new_fields(
                         *next += 1;
                         f.metadata
                             .insert(ID_KEY.to_owned(), MetadataValue::Number(*next));
+                        let physical = if own {
+                            f.name.clone()
+                        } else {
+                            format!("col-{}", uuid4())
+                        };
                         f.metadata.insert(
                             PHYSICAL_NAME_KEY.to_owned(),
-                            MetadataValue::String(format!("col-{}", uuid4())),
+                            MetadataValue::String(physical),
                         );
                     }
                     _ => {
@@ -336,7 +375,7 @@ pub fn assign_new_fields(
                         )));
                     }
                 }
-                f.data_type = in_type(f.data_type, next)?;
+                f.data_type = in_type(f.data_type, next, own)?;
                 Ok(f)
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -344,7 +383,7 @@ pub fn assign_new_fields(
     }
     let mut next = max_column_id(configuration)?;
     let start = next;
-    let schema = in_struct(schema, &mut next)?;
+    let schema = in_struct(schema, &mut next, own_names)?;
     if next != start || !configuration.contains_key(MAX_ID_KEY) {
         configuration.insert(MAX_ID_KEY.to_owned(), next.to_string());
     }
