@@ -130,7 +130,7 @@ file per row with `wholetext`).
 def xml(self, path: str | list[str], **options: object) -> DataFrame
 ```
 
-Not supported: the engine reads no XML (`KRISHIV_UNSUPPORTED_FEATURE`).
+Reads XML file(s) at `path`; `rowTag` names the element that holds a row.
 
 ## `DataFrameWriter`
 

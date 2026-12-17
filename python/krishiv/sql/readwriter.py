@@ -179,8 +179,8 @@ class DataFrameReader:
         raise unsupported_feature("reading the orc format")
 
     def xml(self, path: str | list[str], **options: object) -> DataFrame:
-        """Not supported: the engine reads no XML (``KRISHIV_UNSUPPORTED_FEATURE``)."""
-        raise unsupported_feature("reading the xml format")
+        """Reads XML file(s) at ``path``; ``rowTag`` names the element that holds a row."""
+        return self.load(path, format="xml", **{k: v for k, v in options.items() if v is not None})
 
     def jdbc(self, *args: object, **kwargs: object) -> DataFrame:
         """Not supported: there is no JDBC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
