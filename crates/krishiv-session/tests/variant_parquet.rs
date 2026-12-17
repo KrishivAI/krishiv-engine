@@ -920,6 +920,30 @@ fn a_variant_inside_a_struct_is_shredded_and_one_in_an_array_is_not() {
 }
 
 #[test]
+fn a_forced_shredding_schema_replaces_the_inferred_one() {
+    let s = session();
+    for conf in [
+        "spark.sql.variant.inferShreddingSchema = false",
+        "spark.sql.variant.forceShreddingSchemaForTest = zz string",
+    ] {
+        block_on(s.sql(&format!("SET {conf}"))).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("forced");
+    block_on(async {
+        let df = s.sql("SELECT parse_json('{\"a\": 1}') AS v").await?;
+        df.write()
+            .format("parquet")
+            .save(out.to_str().unwrap())
+            .await
+    })
+    .unwrap();
+    let schema = written_schema(&out);
+    assert!(schema.contains("group zz"), "{schema}");
+    assert!(!schema.contains("group a "), "{schema}");
+}
+
+#[test]
 fn shredding_follows_its_conf() {
     let s = session();
     let dir = tempfile::tempdir().unwrap();

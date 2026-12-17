@@ -287,6 +287,14 @@ static OPTIONS: OptionSchema = OptionSchema {
             doc: "Write: infer each file's VARIANT shredding schema from its first 4,096 rows. Off: VARIANT columns are written unshredded.",
         },
         OptionSpec {
+            name: write::shred::FORCED,
+            kind: OptionKind::String,
+            default: OptionDefault::Str(""),
+            conf_fallback: Some("krishiv.io.parquet.variant.forceShreddingSchemaForTest"),
+            metadata_key: false,
+            doc: "Write: for tests. A DDL type or field list every VARIANT column is shredded as, instead of an inferred schema.",
+        },
+        OptionSpec {
             name: write::shred::MAX_WIDTH,
             kind: OptionKind::Int {
                 min: i32::MIN as i64,

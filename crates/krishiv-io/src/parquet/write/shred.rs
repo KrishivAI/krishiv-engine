@@ -8,7 +8,13 @@
 //! whole file is written with it. Only variants at the top level or inside
 //! structs are shredded, as in Spark. A flush before the sample is full
 //! infers from the rows held: the file's layout can then differ from
-//! Spark's, its values cannot.
+//! Spark's, its values cannot. The file writer counts such a flush in
+//! `IoCounters::variant_inference_early`.
+//!
+//! `spark.sql.variant.forceShreddingSchemaForTest` replaces the inference with
+//! one schema for every such variant, whatever `inferShreddingSchema` says.
+//! Spark zips the table's columns with the fields of that schema, so it loses
+//! or fails on columns past the third; this writer does not.
 
 use std::sync::Arc;
 
@@ -30,6 +36,8 @@ pub(crate) const INFER: &str = "spark.sql.variant.inferShreddingSchema";
 pub(crate) const MAX_WIDTH: &str = "spark.sql.variant.shredding.maxSchemaWidth";
 /// Spark's `spark.sql.variant.shredding.maxSchemaDepth`.
 pub(crate) const MAX_DEPTH: &str = "spark.sql.variant.shredding.maxSchemaDepth";
+/// Spark's `spark.sql.variant.forceShreddingSchemaForTest`.
+pub(crate) const FORCED: &str = "spark.sql.variant.forceShreddingSchemaForTest";
 /// Which of Spark's two inference algorithms runs (on: 4.3's).
 pub(crate) const FIELD_STATISTICS: &str = "krishiv.io.parquet.variant.shredding.fieldStatistics";
 
@@ -44,6 +52,8 @@ type Path = Vec<usize>;
 /// The shredding of one file.
 pub(super) struct Shredding {
     inference: Inference,
+    /// The schema of every variant when the session names one.
+    forced: Option<ShreddedType>,
     paths: Vec<Path>,
     state: State,
 }
@@ -80,13 +90,27 @@ fn failed(e: impl std::fmt::Display) -> FormatError {
 impl Shredding {
     /// The shredding of a file of `schema` written with `o`; `None` when
     /// nothing in it is to be shredded.
-    pub(super) fn new(schema: &Schema, o: &FormatOptions) -> Option<Self> {
-        if !o.bool(ENABLED).unwrap_or(true) || !o.bool(INFER).unwrap_or(true) {
-            return None;
+    ///
+    /// # Errors
+    /// A forced schema that is not a shredding schema, also when the file
+    /// has no variant: Spark reads it when it prepares the write.
+    pub(super) fn new(schema: &Schema, o: &FormatOptions) -> FormatResult<Option<Self>> {
+        if !o.bool(ENABLED).unwrap_or(true) {
+            return Ok(None);
+        }
+        let forced = match o.str(FORCED) {
+            Some(ddl) if !ddl.is_empty() => {
+                Some(ShreddedType::from_ddl(ddl).map_err(FormatError::Other)?)
+            }
+            _ => None,
+        };
+        if forced.is_none() && !o.bool(INFER).unwrap_or(true) {
+            return Ok(None);
         }
         let mut paths = Vec::new();
         find(schema.fields(), &mut Vec::new(), &mut paths);
-        (!paths.is_empty()).then(|| Self {
+        Ok((!paths.is_empty()).then(|| Self {
+            forced,
             inference: Inference {
                 rules: if o.bool(FIELD_STATISTICS).unwrap_or(false) {
                     Rules::Tree
@@ -102,7 +126,7 @@ impl Shredding {
                 rows: 0,
                 bytes: 0,
             },
-        })
+        }))
     }
 
     /// Takes the next batch of the file.
@@ -119,7 +143,7 @@ impl Shredding {
                 batches.push(batch.clone());
                 *rows += batch.num_rows();
                 *bytes = bytes.saturating_add(batch.get_array_memory_size());
-                if *rows >= SAMPLE_ROWS || *bytes > SAMPLE_BYTES {
+                if self.forced.is_some() || *rows >= SAMPLE_ROWS || *bytes > SAMPLE_BYTES {
                     let schema = batch.schema();
                     self.choose(&schema)
                 } else {
@@ -138,6 +162,11 @@ impl Shredding {
         }
     }
 
+    /// Whether a shredding schema is still to be inferred from rows held back.
+    pub(super) fn sampling(&self) -> bool {
+        self.forced.is_none() && matches!(self.state, State::Sampling { rows, .. } if rows > 0)
+    }
+
     /// The bytes of the rows held back.
     pub(super) fn held_bytes(&self) -> usize {
         match &self.state {
@@ -151,29 +180,10 @@ impl Shredding {
             return Ok(Step::Held);
         };
         let batches = std::mem::take(batches);
-        let mut columns = Vec::with_capacity(self.paths.len());
-        for path in &self.paths {
-            let mut sample = Vec::new();
-            let mut left = SAMPLE_ROWS;
-            for batch in &batches {
-                let take = left.min(batch.num_rows());
-                left -= take;
-                let array = at(batch, path)?.slice(0, take);
-                sample.push(VariantColumn::new(array.as_ref()).map_err(FormatError::Other)?);
-            }
-            columns.push(sample);
-        }
-        let mut values = Vec::with_capacity(columns.len());
-        for sample in &columns {
-            let mut rows = Vec::new();
-            for column in sample {
-                for i in 0..column.len() {
-                    rows.extend(column.get(i).map_err(FormatError::Other)?);
-                }
-            }
-            values.push(rows);
-        }
-        let types = self.inference.infer(values).map_err(FormatError::Other)?;
+        let types = match &self.forced {
+            Some(t) => vec![t.clone(); self.paths.len()],
+            None => self.infer(&batches)?,
+        };
         let empty = RecordBatch::new_empty(Arc::clone(schema));
         let columns = replaced(&empty, &self.paths, &types)?;
         let fields: Vec<Field> = schema
@@ -192,6 +202,33 @@ impl Shredding {
             schema: Arc::clone(&shredded),
         };
         Ok(Step::Start(shredded, written))
+    }
+
+    /// The inferred schema of each path, from the sampled rows of `batches`.
+    fn infer(&self, batches: &[RecordBatch]) -> FormatResult<Vec<ShreddedType>> {
+        let mut columns = Vec::with_capacity(self.paths.len());
+        for path in &self.paths {
+            let mut sample = Vec::new();
+            let mut left = SAMPLE_ROWS;
+            for batch in batches {
+                let take = left.min(batch.num_rows());
+                left -= take;
+                let array = at(batch, path)?.slice(0, take);
+                sample.push(VariantColumn::new(array.as_ref()).map_err(FormatError::Other)?);
+            }
+            columns.push(sample);
+        }
+        let mut values = Vec::with_capacity(columns.len());
+        for sample in &columns {
+            let mut rows = Vec::new();
+            for column in sample {
+                for i in 0..column.len() {
+                    rows.extend(column.get(i).map_err(FormatError::Other)?);
+                }
+            }
+            values.push(rows);
+        }
+        self.inference.infer(values).map_err(FormatError::Other)
     }
 }
 

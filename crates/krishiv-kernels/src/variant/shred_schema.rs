@@ -17,7 +17,8 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt;
 
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{InvalidVariantShreddingSchema, KrishivError};
+use krishiv_types::DataType;
 use krishiv_types::variant::{VariantKind, VariantRef, key_order};
 
 /// How a variant value is split into typed Parquet columns: the type of one
@@ -57,10 +58,63 @@ pub enum ShreddedType {
     Timestamp,
     /// `timestamp_ntz`.
     TimestampNtz,
-    /// An object with these fields shredded, in [`key_order`].
+    /// An object with these fields shredded: in [`key_order`] when inferred,
+    /// in the DDL's order when forced.
     Object(Vec<(std::string::String, ShreddedType)>),
     /// An array whose elements are shredded as the inner type.
     Array(Box<ShreddedType>),
+}
+
+impl ShreddedType {
+    /// The shredding schema a DDL string names, as
+    /// `spark.sql.variant.forceShreddingSchemaForTest` takes it: a type
+    /// (`array<bigint>`) or a field list (`a int, b string`, an object).
+    ///
+    /// # Errors
+    /// The DDL parser's error for a string that is neither, and
+    /// `INVALID_VARIANT_SHREDDING_SCHEMA` for a type with no shredded form
+    /// (a map, an interval).
+    pub fn from_ddl(ddl: &str) -> Result<Self, KrishivError> {
+        let parsed = krishiv_types::parse_data_type(ddl).or_else(|as_type| {
+            krishiv_types::parse_data_type(&format!("struct<{ddl}>")).map_err(|_| as_type)
+        })?;
+        Self::from_data_type(&parsed)
+    }
+
+    fn from_data_type(t: &DataType) -> Result<Self, KrishivError> {
+        Ok(match t {
+            DataType::Variant => Self::Variant,
+            DataType::Boolean => Self::Boolean,
+            DataType::Byte => Self::Byte,
+            DataType::Short => Self::Short,
+            DataType::Integer => Self::Int,
+            DataType::Long => Self::Long,
+            DataType::Float => Self::Float,
+            DataType::Double => Self::Double,
+            DataType::Decimal(d) => Self::Decimal {
+                precision: d.precision(),
+                scale: d.scale(),
+            },
+            DataType::String | DataType::CollatedString(_) => Self::String,
+            DataType::Binary => Self::Binary,
+            DataType::Date => Self::Date,
+            DataType::Timestamp => Self::Timestamp,
+            DataType::TimestampNtz => Self::TimestampNtz,
+            DataType::Array(a) => Self::Array(Box::new(Self::from_data_type(a.element_type())?)),
+            DataType::Struct(s) => Self::Object(
+                s.fields()
+                    .iter()
+                    .map(|f| Ok((f.name().to_owned(), Self::from_data_type(f.data_type())?)))
+                    .collect::<Result<_, KrishivError>>()?,
+            ),
+            other => {
+                return Err(InvalidVariantShreddingSchema {
+                    schema: format!("\"{}\"", other.to_string().to_uppercase()),
+                }
+                .into());
+            }
+        })
+    }
 }
 
 /// Spark's DDL-like text: `{a: bigint, b: [string], c: variant}`.

@@ -475,6 +475,9 @@ annotated file), and a read that asks for anything but a `variant` over an annot
 
 - Spark 4.0 accepts any text for either key at `SET` (they are not its settings); Krishiv refuses a value that is not
   a boolean under every profile.
+- `spark.sql.variant.forceShreddingSchemaForTest` applies to every VARIANT column of a write and to nothing else.
+  Spark 4.1 to 4.3 zip the table's columns with the fields of the shredding schema, so a write of more than a few
+  columns fails or loses columns there; Krishiv writes all of them.
 - With `ignoreVariantAnnotation` on, a struct read of a **shredded** variant column gives the variant's bytes rebuilt
   from `value` and `typed_value`; Spark returns the stored `value` column as it is (null where `typed_value` holds the
   value).

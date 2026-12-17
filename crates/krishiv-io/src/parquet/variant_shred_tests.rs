@@ -214,3 +214,131 @@ fn write_shredded_files_for_spark() {
         std::fs::write(out.join(format!("{case}.parquet")), written(case, confs)).unwrap();
     }
 }
+
+/// `spark.sql.variant.forceShreddingSchemaForTest` against Spark's footers
+/// and error conditions (`tests/scripts/variant_shredding_forced.scala`).
+fn check_forced(version: &str) {
+    let golden = std::fs::read_to_string(fixtures().join(format!("forced-{version}.txt"))).unwrap();
+    let mut cases = 0;
+    for line in golden.lines() {
+        let [case, ddl, confs, expected] = line.split('\t').collect::<Vec<_>>()[..] else {
+            panic!("a golden line with other than four fields: {line}");
+        };
+        let user = confs
+            .split(',')
+            .filter_map(|kv| kv.split_once('='))
+            .map(|(k, v)| {
+                let key = match k {
+                    "enabled" => "spark.sql.variant.writeShredding.enabled".to_owned(),
+                    k => format!("spark.sql.variant.{k}"),
+                };
+                (key, v.to_owned())
+            })
+            .chain([(
+                "spark.sql.variant.forceShreddingSchemaForTest".to_owned(),
+                ddl.to_owned(),
+            )])
+            .map(|(k, v)| {
+                let value = krishiv_common::secret::OptionValue::from_user(&k, v);
+                (k, value)
+            })
+            .collect();
+        let options = ParquetFormat
+            .options()
+            .parse(&user, &krishiv_common::config::Config::new())
+            .unwrap()
+            .0;
+        let mut column = VariantColumnBuilder::with_capacity(1);
+        column.append_null();
+        let column = column.finish().unwrap();
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "v",
+            column.data_type().clone(),
+            true,
+        )]));
+        let got = match ParquetFormat::encoder_with(&schema, &options, |p| p) {
+            Err(crate::error::FormatError::Other(e)) => format!("error:{}", e.error_class().name()),
+            Err(e) => panic!("{case}: {e}"),
+            Ok(mut encoder) => {
+                encoder
+                    .write(&RecordBatch::try_new(schema, vec![column]).unwrap())
+                    .unwrap();
+                let mut file = Vec::new();
+                while let Some(bytes) = encoder.take_bytes() {
+                    file.extend_from_slice(&bytes);
+                }
+                file.extend_from_slice(&encoder.finish().unwrap().tail);
+                let builder =
+                    ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::from(file)).unwrap();
+                footer_node(&builder.parquet_schema().root_schema().get_fields()[0])
+            }
+        };
+        assert_eq!(got, expected, "{version} {case}: {ddl} ({confs})");
+        cases += 1;
+    }
+    assert!(cases >= 30, "only {cases} cases in the {version} golden");
+}
+
+/// The shredding schema of a written variant group, as the golden script
+/// renders Spark's.
+fn footer_node(group: &parquet::schema::types::Type) -> String {
+    use parquet::basic::{LogicalType, Type as Physical};
+    let Some(t) = group
+        .get_fields()
+        .iter()
+        .find(|f| f.name() == "typed_value")
+    else {
+        return "variant".to_owned();
+    };
+    let info = t.get_basic_info();
+    if t.is_primitive() {
+        let name = match (t.get_physical_type(), info.logical_type_ref()) {
+            (_, Some(LogicalType::Decimal(d))) => {
+                return format!("decimal({},{})", d.precision, d.scale);
+            }
+            (_, Some(LogicalType::Date)) => "date",
+            (_, Some(LogicalType::Integer(i))) if i.bit_width == 8 => "tinyint",
+            (_, Some(LogicalType::Integer(i))) if i.bit_width == 16 => "smallint",
+            (Physical::INT32, _) => "int",
+            (_, Some(LogicalType::Timestamp(ts))) => {
+                if ts.is_adjusted_to_u_t_c {
+                    "timestamp"
+                } else {
+                    "timestamp_ntz"
+                }
+            }
+            (Physical::INT64, _) => "bigint",
+            (Physical::BOOLEAN, _) => "boolean",
+            (Physical::DOUBLE, _) => "double",
+            (Physical::FLOAT, _) => "float",
+            (_, Some(LogicalType::String)) => "string",
+            _ => "binary",
+        };
+        return name.to_owned();
+    }
+    if matches!(info.logical_type_ref(), Some(LogicalType::List)) {
+        let element = &t.get_fields()[0].get_fields()[0];
+        return format!("[{}]", footer_node(element));
+    }
+    let fields: Vec<String> = t
+        .get_fields()
+        .iter()
+        .map(|f| format!("{}: {}", f.name(), footer_node(f)))
+        .collect();
+    format!("{{{}}}", fields.join(", "))
+}
+
+#[test]
+fn forced_schema_as_spark_4_1() {
+    check_forced("4.1.0");
+}
+
+#[test]
+fn forced_schema_as_spark_4_2() {
+    check_forced("4.2.0");
+}
+
+#[test]
+fn forced_schema_as_spark_4_3() {
+    check_forced("4.3.0");
+}

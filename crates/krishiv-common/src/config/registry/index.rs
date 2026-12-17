@@ -932,6 +932,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &LOCAL_RELATION_CHUNK_SIZE_BYTES,
     ),
     (
+        "spark.sql.variant.forceShreddingSchemaForTest",
+        &IO_PARQUET_VARIANT_FORCED,
+    ),
+    (
         "krishiv.io.parquet.variant.annotateLogicalType",
         &IO_PARQUET_VARIANT_ANNOTATE,
     ),
@@ -1050,6 +1054,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "spark.sql.session.localRelationBatchOfChunksSizeBytes",
         &LOCAL_RELATION_BATCH_OF_CHUNKS_SIZE_BYTES,
+    ),
+    (
+        "krishiv.io.parquet.variant.forceShreddingSchemaForTest",
+        &IO_PARQUET_VARIANT_FORCED,
     ),
     (
         "krishiv.sql.execution.pandas.convertToArrowArraySafely",

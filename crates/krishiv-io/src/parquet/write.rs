@@ -431,7 +431,7 @@ impl ParquetEncoder {
         let writer = writer(&schema, &schema, &settings, &spatial, &properties)?;
         Ok(Self {
             writer,
-            shredding: shred::Shredding::new(&schema, o),
+            shredding: shred::Shredding::new(&schema, o)?,
             schema,
             spatial,
             settings,
@@ -580,6 +580,12 @@ impl Encoder for ParquetEncoder {
             shred::Step::Start(schema, held) => self.start(&schema, &held),
             shred::Step::Write(batch) => self.write_stored(&batch),
         }
+    }
+
+    fn sampling(&self) -> bool {
+        self.shredding
+            .as_ref()
+            .is_some_and(shred::Shredding::sampling)
     }
 
     fn flush(&mut self) -> FormatResult<()> {

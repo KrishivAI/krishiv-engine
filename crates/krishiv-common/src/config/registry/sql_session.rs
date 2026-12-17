@@ -205,6 +205,20 @@ pub static IO_PARQUET_VARIANT_INFER: ConfigEntry = ConfigEntry {
     spark_alias: Some("spark.sql.variant.inferShreddingSchema"),
 };
 
+/// The shredding schema Parquet writes use in place of an inferred one.
+pub static IO_PARQUET_VARIANT_FORCED: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.variant.forceShreddingSchemaForTest",
+    value_type: ValueType::String,
+    default: Some(ConfigValue::String(Cow::Borrowed(""))),
+    doc: "For tests. A DDL type (`array<bigint>`) or field list (`a int, b string`) that a \
+          shredding Parquet write uses for every VARIANT column instead of inferring a schema \
+          per file; empty infers. Spark's `spark.sql.variant.forceShreddingSchemaForTest`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.variant.forceShreddingSchemaForTest"),
+};
+
 /// The most columns the shredded VARIANT columns of one Parquet file use.
 pub static IO_PARQUET_VARIANT_MAX_WIDTH: ConfigEntry = ConfigEntry {
     key: "krishiv.io.parquet.variant.shredding.maxSchemaWidth",
