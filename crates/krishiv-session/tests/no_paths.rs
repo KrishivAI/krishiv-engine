@@ -363,3 +363,61 @@ fn cascade_drops_managed_tables_and_an_external_write_is_refused() {
     }
     assert_eq!(rows(&s, "SHOW NAMESPACES LIKE 'nc'"), 0);
 }
+
+/// Fable review of 1fc4e03b0, finding 2: partition statements on a managed table name no path the
+/// caller wrote, so they run; a partition registered at a written `LOCATION` stays refused, also
+/// when it points inside the table.
+#[test]
+fn partition_statements_on_a_managed_table_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().to_str().unwrap();
+    let rt = EngineRuntime::builder()
+        .config("spark.sql.warehouse.dir", p)
+        .build()
+        .unwrap();
+    let full = Session::builder().runtime(rt).build().unwrap();
+    let s = full.new_no_paths_session_with_profile(full.spark_profile());
+    run(
+        &s,
+        "CREATE TABLE pt (a INT, p INT) USING parquet PARTITIONED BY (p)",
+    )
+    .unwrap();
+    run(&s, "ALTER TABLE pt ADD PARTITION (p = 1)").unwrap();
+    run(&s, "INSERT INTO pt PARTITION (p = 1) VALUES (10)").unwrap();
+    run(&s, "ALTER TABLE pt ADD PARTITION (p = 2)").unwrap();
+    run(
+        &s,
+        "ALTER TABLE pt PARTITION (p = 2) RENAME TO PARTITION (p = 3)",
+    )
+    .unwrap();
+    run(&s, "TRUNCATE TABLE pt PARTITION (p = 1)").unwrap();
+    run(&s, "ALTER TABLE pt DROP PARTITION (p = 3)").unwrap();
+    run(&s, "MSCK REPAIR TABLE pt").unwrap();
+    refused(
+        &s,
+        &format!("ALTER TABLE pt ADD PARTITION (p = 9) LOCATION '{p}/pt/p=9'"),
+    );
+    refused(
+        &s,
+        &format!("ALTER TABLE pt ADD PARTITION (p = 8) LOCATION '{p}/elsewhere'"),
+    );
+}
+
+/// Fable review of 1fc4e03b0, finding 1: `CREATE TABLE … USING delta` with columns names no path.
+#[cfg(feature = "delta")]
+#[test]
+fn creating_an_empty_managed_delta_table_runs() {
+    let (dir, _base, s) = sessions();
+    run(&s, "CREATE TABLE d (a INT) USING delta").unwrap();
+    run(&s, "CREATE OR REPLACE TABLE d (a INT, b INT) USING delta").unwrap();
+    assert_eq!(rows(&s, "SELECT * FROM d"), 0);
+    let at = dir.path().join("dloc");
+    refused(
+        &s,
+        &format!(
+            "CREATE TABLE d2 (a INT) USING delta LOCATION '{}'",
+            at.display()
+        ),
+    );
+    assert!(!at.exists());
+}
