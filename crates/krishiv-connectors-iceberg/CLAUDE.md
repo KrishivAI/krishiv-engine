@@ -202,7 +202,7 @@ Type goldens: `tests/fixtures/iceberg-1.12.0/types.json` at the repository root,
 iceberg-spark-runtime 1.12.0 run (Iceberg's `SparkSchemaUtil.convert` per schema, `tests/scripts/gen_iceberg_type_goldens.py`),
 checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented refusal.
 
-`iceberg_v0/changelog.rs` (P4-T025): the files each snapshot of a range added, removed or changed the deletes of; `changelog/rows.rs` reads them as a `Source` of weighted batches under the end snapshot's schema (a file whose deletes changed is diffed by row position).
+`iceberg_v0/changelog.rs` (P4-T025): the files each snapshot of a range added, removed or changed the deletes of; `changelog/rows.rs` reads them as a `Source` of weighted batches under the table's current schema, as Spark's changelog scan (a file whose deletes changed is diffed by row position; goldens of `create_changelog_view`: `tests/fixtures/iceberg-1.12.0/changelog/`, `changelog/spark_tests.rs`).
 
 ## Write conformance and round trip (PR-53b)
 `write_conformance_tests.rs`: two `#[ignore]`d tests run by `tests/scripts/iceberg_write_conformance.sh` (Docker; nightly job

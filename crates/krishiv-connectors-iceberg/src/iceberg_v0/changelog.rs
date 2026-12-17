@@ -9,6 +9,9 @@
 #[cfg(unix)]
 mod history_tests;
 pub(super) mod rows;
+#[cfg(test)]
+#[cfg(unix)]
+mod spark_tests;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

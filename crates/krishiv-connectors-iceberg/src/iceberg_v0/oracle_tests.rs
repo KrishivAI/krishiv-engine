@@ -37,15 +37,20 @@ pub(super) struct Oracle {
 }
 
 pub(super) fn open_table(name: &str, exp: &Value) -> Oracle {
+    open_table_in(&root(), name, exp)
+}
+
+/// [`open_table`] for the warehouse under `root`/`wh`.
+pub(super) fn open_table_in(root: &Path, name: &str, exp: &Value) -> Oracle {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
-    let store = Arc::new(object_store::local::LocalFileSystem::new_with_prefix(root()).unwrap());
+    let store = Arc::new(object_store::local::LocalFileSystem::new_with_prefix(root).unwrap());
     let (sched, reg) = {
         let _entered = rt.enter();
-        local_on(&root(), store, IoConfig::default())
+        local_on(root, store, IoConfig::default())
     };
     let metadata = exp[name]["metadata"].as_str().unwrap().to_owned();
     let table = rt

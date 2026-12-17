@@ -41,17 +41,17 @@ struct Part {
     weight: i64,
 }
 
-/// The rows `changes` inserted and retracted, under the schema of snapshot `to`.
+/// The rows `changes` inserted and retracted, under the table's current schema whichever snapshot
+/// made them, as Spark's changelog scan reads them.
 ///
 /// # Errors
-/// An unknown `to` or parent; the errors of opening the two snapshots and of building the scans.
+/// An unknown snapshot or parent; the errors of opening the two snapshots and of building the scans.
 pub(in crate::iceberg_v0) async fn snapshot_source(
     table: &IcebergTable,
     changes: &SnapshotChanges,
-    to: i64,
     config: &Config,
 ) -> krishiv_exec::Result<Arc<dyn Source>> {
-    let read = table.snapshot(&VersionSpec::Id(to))?;
+    let read = table.snapshot(&VersionSpec::Current)?;
     let parent = table
         .table
         .metadata()
@@ -130,7 +130,7 @@ pub(in crate::iceberg_v0) async fn snapshot_source(
                 .project(&(0..columns.len()).collect::<Vec<_>>())
                 .map_err(|e| internal(format!("a changelog schema: {e}")))?,
         ),
-        None => open(to).await?.scan()?.table_schema(),
+        None => open(changes.snapshot_id).await?.scan()?.table_schema(),
     };
     Ok(Arc::new(ChangelogSource {
         schema,
@@ -380,7 +380,11 @@ pub(super) mod tests {
     /// Each row with the sum of its weights; rows that cancelled are absent.
     pub(in crate::iceberg_v0::changelog) type Rows = BTreeMap<String, i64>;
 
-    fn read(rt: &tokio::runtime::Runtime, source: Arc<dyn Source>, into: &mut Rows) {
+    pub(in crate::iceberg_v0::changelog) fn read(
+        rt: &tokio::runtime::Runtime,
+        source: Arc<dyn Source>,
+        into: &mut Rows,
+    ) {
         let root = TreePool::new(&MemoryConfig::default());
         let query = QueryContext::new(
             QueryId(1),
@@ -457,7 +461,7 @@ pub(super) mod tests {
         let snapshots = rt.block_on(file_changes(table, from, to)).unwrap();
         for s in &snapshots {
             let source = rt
-                .block_on(snapshot_source(table, s, to, &Config::new()))
+                .block_on(snapshot_source(table, s, &Config::new()))
                 .unwrap();
             read(rt, source, &mut rows);
         }
@@ -507,7 +511,13 @@ pub(super) mod tests {
 
     #[test]
     fn a_table_whose_schema_changed_adds_up() {
-        adds_up("evolved");
+        // Changes are read under the current schema, which is the last snapshot's here.
+        let o = open_table("evolved", &expected());
+        let last = *ids("evolved").last().unwrap();
+        assert_eq!(
+            delta(&o.rt, &o.table, None, last),
+            table_at(&o.rt, &o.table, last)
+        );
     }
 
     #[test]
