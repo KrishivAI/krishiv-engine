@@ -31,11 +31,12 @@ Per run: wall time, peak resident memory of the container (anonymous + shared + 
 cgroup's `memory.stat`; the cgroup `memory.peak`, which includes page cache, is kept too), peak bytes under `/work`
 (spill), and a state: `finished`, `killed` (the container's OOM kill count or exit 137), `errored` (non-zero exit, no
 result, or an error word in the log: exit codes lie), `timeout` or `wrong`. A finished run's result is checked against
-DuckDB's answer at the largest cap: row count, integer columns exactly, float sums within a relative 1e-9 and, for the
+DuckDB's answer at the largest cap: row count and integer column sums exactly, float sums within a relative 1e-9 and, for the
 sort, an order checksum.
 
-Disk: `run_matrix.py` stops when `/data` has under 15 GB free; the data, spill, logs and build live under one folder
-(`--root`) that is deleted afterwards.
+Disk: `run_matrix.py` stops when the filesystem of `--root` has under 15 GB free. The data, spill, logs and results
+live under that one folder; the script empties the spill and result folders after each run, and whoever ran it
+deletes `--root` when done.
 
 ```text
 uv venv --python 3.12 venv && uv pip install --python venv/bin/python polars==2.2.0 duckdb==2.0.0 pyarrow

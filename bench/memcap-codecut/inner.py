@@ -2,8 +2,10 @@
 """Runs one (engine, query) inside the container and prints one `RESULT {json}` line.
 
 usage: inner.py <engine: krishiv|duckdb|polars> <query> <cap_bytes>
+
 Reads /data (read-only), spills to /work, writes the result Parquet to /out/<query>.parquet. Measured here: wall time,
-the container's own peak memory (cgroup `memory.peak`), the peak bytes under /work (spill) and the child's exit code.
+the container's peak resident memory (anon + shmem + file_mapped sampled from `memory.stat`; `memory.peak` too), the
+peak bytes under /work (spill) and the child's exit code.
 """
 
 import contextlib

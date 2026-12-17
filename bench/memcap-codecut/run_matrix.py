@@ -6,11 +6,12 @@ usage: run_matrix.py --root /data/krishiv/memcap --krishiv /path/to/krishiv [--e
 
 Per run: `docker run --memory=<cap> --memory-swap=<cap>` (no swap), data mounted read-only, spill in /work and the
 result Parquet in /out (both host folders under --root, emptied after the run). Recorded: wall time, the container's
-peak memory (cgroup `memory.peak`), peak spill bytes, and the state: finished | killed | errored | timeout | wrong.
-A run is `finished` only when the engine exited 0, wrote its result, the log holds no error line and the result matches
-DuckDB's at the largest cap (row count, integer-exact, floats within a relative 1e-9). Exit codes lie, so the log
-is read.
-The disk guard stops the matrix when `/data` has less than 15 GB free.
+peak resident memory (`peak_bytes`: anon + shmem + file_mapped sampled from the cgroup's `memory.stat`; the cgroup's
+`memory.peak`, page cache included, is kept as `cgroup_peak_bytes`), peak spill bytes, and the state: finished |
+killed | errored | timeout | wrong. A run is `finished` only when the engine exited 0, wrote its result, the log holds
+no error line and the result matches DuckDB's at the largest cap (row count, integer sums and the sort's order
+checksum exactly, floats within a relative 1e-9). Exit codes lie, so the log is read. The disk guard stops the matrix
+when the filesystem of --root has less than 15 GB free.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ MIN_FREE_GB = 15
 GIB = 1 << 30
 
 
-def free_gb(path: str = "/data") -> float:
+def free_gb(path: str) -> float:
     return shutil.disk_usage(path).free / GIB
 
 
@@ -44,8 +45,8 @@ def cap_bytes(cap: str) -> int:
 
 def run_one(args, engine: str, query: str, cap: str, rep: int, digest_ref: Path | None) -> dict:
     root = Path(args.root)
-    if free_gb() < MIN_FREE_GB:
-        sys.exit(f"STOP: /data has {free_gb():.1f} GB free (< {MIN_FREE_GB} GB); tell engine-lead")
+    if free_gb(str(root)) < MIN_FREE_GB:
+        sys.exit(f"STOP: {root} has {free_gb(str(root)):.1f} GB free (< {MIN_FREE_GB} GB); tell engine-lead")
     work, out = root / "run" / "work", root / "run" / "out"
     for d in (work, out):
         shutil.rmtree(d, ignore_errors=True)
@@ -133,25 +134,40 @@ def run_one(args, engine: str, query: str, cap: str, rep: int, digest_ref: Path 
 
 
 def digest(parquet: Path, query: str) -> dict:
-    """Row count, per-column sums (floats compared with a tolerance) and, for the sort, an order checksum."""
+    """Row count, per-column sums (integer sums exact, the others compared with a tolerance) and, for the sort, an
+    order checksum.
+
+    Krishiv writes a directory of part files (`INSERT OVERWRITE DIRECTORY`), DuckDB and Polars one file. Rows are
+    taken in file-name order, then in their order within the file: the sort's order checksum assumes an engine
+    writes its sorted parts in name order."""
     import duckdb
 
+    files = f"{parquet}/*.parquet" if parquet.is_dir() else str(parquet)
     con = duckdb.connect()
-    con.execute(f"CREATE VIEW r AS SELECT * FROM read_parquet('{parquet}')")
+    con.execute(f"CREATE VIEW r AS SELECT * FROM read_parquet('{files}', filename = true, file_row_number = true)")
 
     def scalar(sql: str) -> float:
         row = con.execute(sql).fetchone()
         return float(row[0]) if row and row[0] is not None else 0.0
 
-    d: dict = {"rows": int(scalar("SELECT count(*) FROM r"))}
+    def exact(sql: str) -> int:
+        row = con.execute(sql).fetchone()
+        return int(row[0]) if row and row[0] is not None else 0
+
+    d: dict = {"rows": exact("SELECT count(*) FROM r")}
     for name, typ, *_ in con.execute("DESCRIBE r").fetchall():
-        if re.match(r"(TINY|SMALL|BIG|U|HUGE)?INT|DECIMAL|DOUBLE|FLOAT", typ):
+        if name in ("filename", "file_row_number"):
+            continue
+        if re.fullmatch(r"(TINY|SMALL|BIG|U|HUGE|UTINY|USMALL|UBIG|UHUGE)?INT(EGER)?", typ):
+            d[f"sum_{name.lower()}"] = exact(f'SELECT sum("{name}"::HUGEINT) FROM r')
+        elif re.match(r"DECIMAL|DOUBLE|FLOAT", typ):
             d[f"sum_{name.lower()}"] = scalar(f'SELECT sum("{name}"::DOUBLE) FROM r')
         elif typ.startswith("TIMESTAMP") or typ == "DATE":
             d[f"sum_{name.lower()}"] = scalar(f'SELECT sum(epoch("{name}")) FROM r')
     if query == "q3_orderby":
-        d["order"] = scalar(
-            "SELECT sum(trip_id::DOUBLE * (rn % 1000003)) FROM (SELECT trip_id, row_number() OVER () AS rn FROM r)"
+        d["order"] = exact(
+            "SELECT sum(trip_id::HUGEINT * (rn % 1000003)) FROM "
+            "(SELECT trip_id, row_number() OVER (ORDER BY filename, file_row_number) AS rn FROM r)"
         )
     return d
 
@@ -161,12 +177,15 @@ def verify(parquet: Path, query: str, ref_path: Path | None) -> dict | None:
     if ref_path is None:
         return {"match": True, "reference": True, "digest": got}
     ref = json.loads(ref_path.read_text())
-    bad = [k for k in ref if k not in got or not close(ref[k], got[k], exact=k == "rows")]
+    bad = [k for k in ref if k not in got or not close(ref[k], got[k])]
     return {"match": not bad, "differs": bad, "digest": got}
 
 
-def close(a: float, b: float, exact: bool) -> bool:
-    return a == b if exact else abs(a - b) <= 1e-9 * max(abs(a), abs(b), 1.0)
+def close(a: float, b: float) -> bool:
+    """Integers (row counts, integer sums, the order checksum) exactly; the others within a relative 1e-9."""
+    if isinstance(a, int) and isinstance(b, int):
+        return a == b
+    return abs(a - b) <= 1e-9 * max(abs(a), abs(b), 1.0)
 
 
 def main() -> None:
