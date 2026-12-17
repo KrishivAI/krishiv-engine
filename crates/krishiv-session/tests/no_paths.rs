@@ -252,3 +252,114 @@ fn a_granted_tables_directory_is_not_reachable_by_path() {
     }
     assert_eq!(rows(&root, "SELECT * FROM granted"), 2, "data untouched");
 }
+
+/// Fable review of d98503a4c, finding 1: a path the user writes is refused when it lies in the
+/// statement's own target, whatever the principal's policy allows.
+#[test]
+fn a_path_inside_the_statements_own_target_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().to_str().unwrap();
+    let rt = EngineRuntime::builder()
+        .config("spark.sql.warehouse.dir", p)
+        .build()
+        .unwrap();
+    let full = Session::builder().runtime(rt).build().unwrap();
+    run(&full, "CREATE TABLE t (a INT) USING parquet").unwrap();
+    run(&full, "INSERT INTO t VALUES (1), (2)").unwrap();
+    let s = full.new_no_paths_session_with_profile(full.spark_profile());
+    for sql in [
+        format!("INSERT INTO t SELECT a FROM parquet.`{p}/t`"),
+        format!("INSERT INTO t SELECT a FROM parquet.`{p}/t/*`"),
+        format!("INSERT OVERWRITE t SELECT a FROM parquet.`{p}/t`"),
+        format!("EXECUTE IMMEDIATE 'INSERT INTO t SELECT a FROM parquet.`{p}/t`'"),
+        format!("CREATE TABLE own (a INT) USING parquet LOCATION '{p}/own'"),
+        format!("CREATE TABLE own2 USING parquet LOCATION '{p}/own2/sub' AS SELECT 1 AS a"),
+        format!("INSERT OVERWRITE DIRECTORY '{p}/t' USING parquet SELECT 9 AS a"),
+    ] {
+        refused(&s, &sql);
+    }
+    assert_eq!(rows(&full, "SELECT * FROM t"), 2, "data untouched");
+    assert!(!dir.path().join("own").exists() && !dir.path().join("own2").exists());
+}
+
+/// Fable review of d98503a4c, finding 2: DataFrame and ingest writes to managed tables name no
+/// path, so they run.
+#[test]
+fn data_frame_and_ingest_writes_to_managed_tables_run() {
+    let (_dir, _base, s) = sessions();
+    run(&s, "CREATE TABLE t (a INT) USING parquet").unwrap();
+    futures::executor::block_on(async {
+        let five = || async { s.sql("SELECT 5 AS a").await.unwrap() };
+        five().await.write().insert_into("t").await.unwrap();
+        let df = five().await;
+        df.write()
+            .format("parquet")
+            .save_as_table("sat")
+            .await
+            .unwrap();
+        let df = five().await;
+        df.write()
+            .mode("append")
+            .format("parquet")
+            .save_as_table("sat")
+            .await
+            .unwrap();
+        let df = five().await;
+        df.write_to_table("v2")
+            .using("parquet")
+            .create()
+            .await
+            .unwrap();
+        let schema = Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+            "a",
+            arrow_schema::DataType::Int32,
+            true,
+        )]));
+        let target = krishiv_session::IngestTarget {
+            catalog: None,
+            schema: None,
+            table: "ing".to_owned(),
+            temporary: false,
+            if_missing: krishiv_session::IfTableMissing::Create,
+            if_exists: krishiv_session::IfTableExists::Fail,
+        };
+        let batch = arrow_array::RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(arrow_array::Int32Array::from(vec![1]))],
+        )
+        .unwrap();
+        s.ingest(target, schema, futures::stream::iter(vec![Ok(batch)]))
+            .await
+            .unwrap();
+    });
+    assert_eq!(rows(&s, "SELECT * FROM sat"), 2);
+    assert_eq!(rows(&s, "SELECT * FROM v2"), 1);
+    assert_eq!(rows(&s, "SELECT * FROM ing"), 1);
+}
+
+/// Fable review of d98503a4c, finding 3: `DROP NAMESPACE ... CASCADE` drops managed tables; a
+/// write to an external table is a write by path and stays refused.
+#[test]
+fn cascade_drops_managed_tables_and_an_external_write_is_refused() {
+    let (dir, base, s) = sessions();
+    let out = dir.path().join("outside");
+    run(
+        &base,
+        &format!(
+            "CREATE TABLE ext (a INT) USING parquet LOCATION '{}'",
+            out.display()
+        ),
+    )
+    .unwrap();
+    refused(&s, "INSERT INTO ext VALUES (6)");
+    for sql in [
+        "CREATE NAMESPACE nc",
+        "CREATE TABLE nc.t1 (a INT) USING parquet",
+        "INSERT INTO nc.t1 VALUES (1)",
+        "CREATE TABLE nc.t2 (a INT) USING parquet",
+        "DROP NAMESPACE nc CASCADE",
+    ] {
+        run(&s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    assert_eq!(rows(&s, "SHOW NAMESPACES LIKE 'nc'"), 0);
+}

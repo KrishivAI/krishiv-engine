@@ -73,7 +73,8 @@ every request. The server then gives it a session that runs `SELECT`, `INSERT`, 
 `CREATE TABLE`, `CREATE TABLE AS` and `DROP TABLE` under the caller's own grants, so nothing is widened, and that refuses:
 
 - every read or write by path (`parquet.`/p``, a glob, `file:` paths, `LOCATION`, `INSERT OVERWRITE DIRECTORY`, DataFrame
-  `load` and `save`, `ADD FILE`);
+  `load` and `save`, `ADD FILE`), also a path inside the directory of the table the statement writes;
+- a write to an external table, whose files are at a path outside the warehouse (reading it follows the grants);
 - client code (Python UDFs, artifacts);
 - every change of the session itself, such as `SET`, temporary views and variables, `CACHE TABLE`; the one exception is
   `USE`, which moves only the session's own current catalog and namespace.

@@ -474,9 +474,12 @@ impl Session {
         if table.managed {
             self.allow_managed_location(&table.namespace, &table.name, &table.location);
         }
-        let checked = self
-            .authorize_location(&table.location, table.managed)
-            .await?;
+        let checked = crate::grants::engine_dir(
+            table.managed,
+            &table.location,
+            self.authorize_location(&table.location, table.managed),
+        )
+        .await?;
         // Spark creates the directory of a managed table only; an external table's location is
         // made by its first write. The directory made is the canonical one checked, verified level by
         // level, so a link swapped in after the check makes nothing outside it.
@@ -578,18 +581,25 @@ impl Session {
         // the table directory on the way to being refused (the writer asks again for the files it writes).
         let owned = if replace.is_some() {
             // The replaced table's directory: written, never made.
-            self.authorize_path(&table.location, &[Privilege::Modify], StatementClass::Write)
-                .await?;
+            crate::grants::engine_dir(
+                table.managed,
+                &table.location,
+                self.authorize_path(&table.location, &[Privilege::Modify], StatementClass::Write),
+            )
+            .await?;
             None
         } else if table.managed {
             self.allow_managed_location(&table.namespace, &table.name, &table.location);
-            let checked = self
-                .authorize_path(
+            let checked = crate::grants::engine_dir(
+                true,
+                &table.location,
+                self.authorize_path(
                     &table.location,
                     &[Privilege::Modify, Privilege::Create],
                     StatementClass::Write,
-                )
-                .await?;
+                ),
+            )
+            .await?;
             // The canonical directory checked is the one made: its parents level by level, each verified,
             // then the directory itself, verified again (a link swapped in after the check makes nothing
             // that stays outside; the writer re-checks every path it writes).

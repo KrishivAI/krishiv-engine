@@ -1,48 +1,65 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The directories a no-paths session may still ask about (WR-1): those of the tables the running
-//! statement itself creates, writes or drops.
+//! The path questions a no-paths session may still ask (WR-1): the engine's own, about the
+//! directory of a managed table it is creating, writing, renaming or dropping.
 //!
-//! A no-paths session refuses every question about a path ([`crate::ReadOnlyPolicy`]), but the
-//! engine itself asks about a managed table's directory when a statement creates, writes, renames
-//! or drops that table, and the table's grants cover those questions (a managed table's directory
-//! is its table's, [`super::GrantsPolicy`]). So a path is let through to the principal's own policy
-//! only when it lies inside the managed location of a table the running statement names
-//! ([`ManagedDirs::expect`]). The list belongs to that statement (its [`StatementContext`]), never
-//! to the session or its clones, and ends with it. Any other path (a read by path, a `LOCATION`, a
-//! directory write, a path inside an existing table's directory) is refused, whoever holds grants
-//! on the table.
+//! A no-paths session refuses every question about a path ([`crate::ReadOnlyPolicy`]). A managed
+//! table's directory is its table's, so the engine marks the questions it asks about one
+//! ([`engine_dir`]) and only those reach the principal's own policy. A path the user wrote is
+//! never marked, wherever it points: not inside the statement's own target, and not as a
+//! `LOCATION` that happens to be a table's managed location.
 
-use std::path::PathBuf;
+use std::future::Future;
+use std::path::Path;
 
+use futures::future::Either;
+use krishiv_common::secret::OptionValue;
 use krishiv_plan::analyzer::Securable;
 
 use super::ObjectKey;
 use super::physical_key;
-use crate::access::StatementContext;
 
-/// The rule of one no-paths session; the directories live in the running statement.
+tokio::task_local! {
+    static ENGINE_DIR: ObjectKey;
+}
+
+/// Runs `work`, the engine's own operation on the directory `location` of a table, with its path
+/// questions about that directory marked as the engine's. Nothing is marked for a table that is
+/// not `managed`: an external table's location is a path somebody wrote.
+pub(crate) fn engine_dir<F: Future>(
+    managed: bool,
+    location: &Path,
+    work: F,
+) -> impl Future<Output = F::Output> {
+    let key = (managed && location.is_absolute())
+        .then(|| key_of(location))
+        .flatten();
+    match key {
+        Some(key) => Either::Left(ENGINE_DIR.scope(key, work)),
+        None => Either::Right(work),
+    }
+}
+
+/// `work` under the calling task's mark, if it has one: for a task the operation starts.
+pub(crate) fn carried<F: Future>(work: F) -> impl Future<Output = F::Output> {
+    match ENGINE_DIR.try_with(Clone::clone) {
+        Ok(key) => Either::Left(ENGINE_DIR.scope(key, work)),
+        Err(_) => Either::Right(work),
+    }
+}
+
+fn key_of(location: &Path) -> Option<ObjectKey> {
+    let text = krishiv_exec::files::file_display(location);
+    let path = Securable::Path(OptionValue::from_user("path", text));
+    ObjectKey::of(&path).and_then(physical_key)
+}
+
+/// The managed-directory rule of one no-paths session.
 #[derive(Debug, Default)]
 pub(crate) struct ManagedDirs;
 
 impl ManagedDirs {
-    /// The managed locations the statement about to run creates, writes or drops, in place of
-    /// the statement's earlier ones. Without a running statement (no context) nothing is expected.
-    pub(crate) fn expect(&self, dirs: &[PathBuf]) {
-        let keys: Vec<ObjectKey> = dirs
-            .iter()
-            .filter(|d| d.is_absolute())
-            .filter_map(|d| {
-                let text = krishiv_exec::files::file_display(d);
-                let path =
-                    Securable::Path(krishiv_common::secret::OptionValue::from_user("path", text));
-                ObjectKey::of(&path).and_then(physical_key)
-            })
-            .collect();
-        StatementContext::expect_dirs(keys);
-    }
-
-    /// Whether `securable` is a path inside a location the running statement expects. Any other
-    /// securable, a path that cannot be placed, and a check outside a statement are not.
+    /// Whether `securable` is a path inside the directory the engine is operating on now. Any
+    /// other securable, a path that cannot be placed and an unmarked question are not.
     pub(crate) fn covers(&self, securable: &Securable) -> bool {
         if !matches!(securable, Securable::Path(_)) {
             return false;
@@ -50,53 +67,36 @@ impl ManagedDirs {
         let Some(key) = ObjectKey::of(securable).and_then(physical_key) else {
             return false;
         };
-        StatementContext::expects(|dir| key.covered_by(dir, true))
+        ENGINE_DIR
+            .try_with(|dir| key.covered_by(dir, true))
+            .unwrap_or(false)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
 
-    fn statement() -> StatementContext {
-        StatementContext::new("DDL", None, Arc::new(Mutex::new(None)))
-    }
-
-    fn path(text: &str) -> Securable {
-        Securable::Path(krishiv_common::secret::OptionValue::from_user(
+    fn covers(text: &str) -> bool {
+        ManagedDirs.covers(&Securable::Path(OptionValue::from_user(
             "path",
             text.to_owned(),
-        ))
+        )))
     }
 
-    /// Review P2 (rev-o1 at 21a219ab9): the expected directories are the running statement's,
-    /// not the session's or its clones': a second statement, a clone running at once and a check
-    /// after the statement ended all see none.
     #[tokio::test]
-    async fn the_expected_directories_belong_to_one_statement() {
-        let dirs = Arc::new(ManagedDirs);
-        let other = Arc::clone(&dirs); // a clone shares the one `Arc<ManagedDirs>`
-        let inside = path("/wh/n/part-0");
-        let a = statement().scope({
-            let dirs = Arc::clone(&dirs);
-            let inside = inside.clone();
-            async move {
-                dirs.expect(&[PathBuf::from("/wh/n")]);
-                assert!(dirs.covers(&inside), "its own statement's table");
-                // A concurrent statement of the same session is its own scope.
-                statement()
-                    .scope(async { assert!(!other.covers(&inside), "another statement") })
-                    .await;
-                assert!(dirs.covers(&inside), "unchanged by the other");
-            }
-        });
-        a.await;
-        assert!(!dirs.covers(&inside), "after the statement ended");
-        dirs.expect(&[PathBuf::from("/wh/n")]);
-        assert!(
-            !dirs.covers(&inside),
-            "outside any statement nothing is expected"
-        );
+    async fn only_the_engines_own_operation_on_a_managed_directory_is_marked() {
+        let dir = Path::new("/wh/n");
+        assert!(!covers("/wh/n/part-0"), "unmarked");
+        engine_dir(true, dir, async {
+            assert!(covers("/wh/n/part-0"));
+            assert!(!covers("/wh/other/part-0"), "another directory");
+        })
+        .await;
+        assert!(!covers("/wh/n/part-0"), "after the operation");
+        engine_dir(false, dir, async {
+            assert!(!covers("/wh/n/part-0"), "an external table");
+        })
+        .await;
     }
 }

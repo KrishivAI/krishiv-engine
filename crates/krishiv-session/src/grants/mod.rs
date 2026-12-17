@@ -30,7 +30,7 @@ mod managed_dirs;
 mod model;
 mod store;
 
-pub(crate) use managed_dirs::ManagedDirs;
+pub(crate) use managed_dirs::{ManagedDirs, carried as carry_engine_dir, engine_dir};
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

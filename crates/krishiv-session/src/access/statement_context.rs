@@ -17,9 +17,6 @@ pub struct StatementContext {
     class: &'static str,
     operation: Option<Arc<str>>,
     row: Arc<Mutex<Option<String>>>,
-    /// The managed locations of the tables this statement itself creates, writes or drops (WR-1):
-    /// what a no-paths session lets its inner policy decide. Per statement, never per session.
-    expected: Arc<Mutex<Vec<crate::grants::ObjectKey>>>,
 }
 
 impl StatementContext {
@@ -34,31 +31,7 @@ impl StatementContext {
             class,
             operation: operation.map(Arc::from),
             row,
-            expected: Arc::default(),
         }
-    }
-
-    /// Replaces the current statement's expected managed locations; without a statement, nothing
-    /// is expected (a path then stays refused).
-    pub(crate) fn expect_dirs(keys: Vec<crate::grants::ObjectKey>) {
-        if let Some(context) = Self::current() {
-            *context
-                .expected
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = keys;
-        }
-    }
-
-    /// Whether `matches` holds for one of the current statement's expected locations.
-    pub(crate) fn expects(matches: impl Fn(&crate::grants::ObjectKey) -> bool) -> bool {
-        Self::current().is_some_and(|context| {
-            context
-                .expected
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .iter()
-                .any(matches)
-        })
     }
 
     /// The statement's class as `system.queries.statement_class` shows it (`READ`, `WRITE`,

@@ -40,6 +40,7 @@ pub(crate) struct Listing {
 pub(super) fn in_running_command<F: Future>(work: F) -> impl Future<Output = F::Output> {
     // The statement a policy provider is told of goes with it too.
     let work = crate::access::StatementContext::carried(work);
+    let work = crate::grants::carry_engine_dir(work);
     match COMMAND.try_with(Arc::clone) {
         Ok(command) => futures::future::Either::Left(COMMAND.scope(command, work)),
         Err(_) => futures::future::Either::Right(work),

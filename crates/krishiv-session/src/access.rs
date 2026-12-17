@@ -479,7 +479,6 @@ impl Session {
             SessionMode::NoPaths => {
                 no_paths_statement(class, statement)
                     .map_err(|e| audit_read_only(&self.state, class, e))?;
-                self.expect_managed_dirs(statement, env);
             }
             SessionMode::Full => {}
         }

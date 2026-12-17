@@ -1386,7 +1386,12 @@ impl Session {
         writer.overwrite_dynamic = decided.map(|r| r.is_none());
         // Boxed: every statement that writes a table holds this future.
         let location = table.location.display().to_string();
-        Box::pin(writer.save_reporting(&location, pre.take())).await
+        Box::pin(crate::grants::engine_dir(
+            table.managed,
+            &table.location,
+            writer.save_reporting(&location, pre.take()),
+        ))
+        .await
     }
 
     /// The checks [`Self::write_table_rows`] makes before it writes, without writing.
@@ -1398,9 +1403,13 @@ impl Session {
         key: Option<&str>,
     ) -> Result<(), KrishivError> {
         let mode = if overwrite { "overwrite" } else { "append" };
-        table_writer(table, df, mode, key)?
-            .check_save(&table.location.display().to_string())
-            .await
+        let location = table.location.display().to_string();
+        Box::pin(crate::grants::engine_dir(
+            table.managed,
+            &table.location,
+            table_writer(table, df, mode, key)?.check_save(&location),
+        ))
+        .await
     }
 }
 

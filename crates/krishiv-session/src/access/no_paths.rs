@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The no-paths session mode's own rules (WR-1): which statement classes it runs, its refusal
-//! error, how its policy decides a question and which managed directories it expects.
+//! error and how its policy decides a question.
 
 use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::{AccessPolicy, Privilege, Securable};
+use krishiv_sql::StatementClass;
 use krishiv_sql::ast::Statement;
-use krishiv_sql::{StatementClass, TargetObject};
 
-use super::{READ_ONLY_PRIVILEGES, ReadOnlyPolicy, required_targets};
-use crate::session::{QueryEnv, Session, SessionMode};
+use super::{READ_ONLY_PRIVILEGES, ReadOnlyPolicy};
+use crate::session::SessionMode;
 
 /// `KRISHIV_SESSION_MODE_NOT_ALLOWED`: what a restricted session of `mode` refuses, by name.
 pub(super) fn mode_not_allowed(mode: SessionMode, what: String) -> KrishivError {
@@ -56,47 +56,6 @@ pub(super) fn no_paths_statement(
             SessionMode::NoPaths,
             format!("a statement of class {}", class.name()),
         )),
-    }
-}
-
-impl Session {
-    /// A no-paths session (WR-1): tells its managed-directory rule which managed locations the
-    /// statement about to run creates or writes, so the engine's own questions about them reach the
-    /// principal's policy. A target that cannot be placed adds none (the statement then fails on
-    /// its own checks).
-    pub(super) fn expect_managed_dirs(&self, statement: &Statement, env: &QueryEnv) {
-        let Some(managed) = &self.state.managed else {
-            return;
-        };
-        let warehouse = self.warehouse_path();
-        let mut dirs = Vec::new();
-        for target in required_targets(statement, &env.parser) {
-            if !matches!(
-                target.privilege,
-                Privilege::Create | Privilege::Modify | Privilege::Drop
-            ) {
-                continue;
-            }
-            // `CREATE TABLE` asks `Create` on the namespace that will hold the table: its table is
-            // the one whose managed location the engine then asks about.
-            let object = match target.object {
-                TargetObject::ParentOf(name) => TargetObject::Table(name),
-                other => other,
-            };
-            let Ok(securables) = self.securables_of(object, env) else {
-                continue;
-            };
-            for securable in securables {
-                if let Securable::Table(t) = securable
-                    && let [namespace] = t.namespace.as_slice()
-                {
-                    dirs.push(crate::store::managed_location(
-                        &warehouse, namespace, &t.name,
-                    ));
-                }
-            }
-        }
-        managed.expect(&dirs);
     }
 }
 
