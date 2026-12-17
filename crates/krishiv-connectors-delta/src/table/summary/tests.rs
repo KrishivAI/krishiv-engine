@@ -153,6 +153,34 @@ fn dates_are_read_strictly() {
 }
 
 #[test]
+fn a_bound_in_the_other_form_proves_nothing() {
+    // A date string on an integer column, and a number on a date column.
+    let s = merged(&[&stats("l", 0, "\"2020-01-01\"", "\"2020-01-02\"")]);
+    assert_eq!(s.bounds("l"), None);
+    assert_eq!(s.count("l"), Some(Literal::Long(4)));
+    let s = merged(&[&stats("d", 0, "1", "2")]);
+    assert_eq!(s.bounds("d"), None);
+    assert_eq!(s.count("d"), Some(Literal::Long(4)));
+    // One form for the minimum and the other for the maximum.
+    assert_eq!(
+        merged(&[&stats("d", 0, "\"1970-01-01\"", "2")]).bounds("d"),
+        None
+    );
+    assert_eq!(
+        merged(&[&stats("l", 0, "0", "\"1970-01-03\"")]).bounds("l"),
+        None
+    );
+}
+
+#[test]
+fn a_date_string_is_not_a_null_count() {
+    let file = r#"{"numRecords":4,"minValues":{"col-l":1},"maxValues":{"col-l":2},"nullCount":{"col-l":"1970-01-01"}}"#;
+    let s = merged(&[file]);
+    assert_eq!(s.bounds("l"), None);
+    assert_eq!(s.count("l"), None);
+}
+
+#[test]
 fn a_file_without_the_statistic_ends_the_column() {
     let whole = stats("l", 0, "1", "2");
     let no_nulls = r#"{"numRecords":4,"minValues":{"col-l":1},"maxValues":{"col-l":2}}"#;

@@ -130,7 +130,11 @@ enum Stat {
     Missing,
     /// Present, in a form that proves nothing.
     Other,
+    /// A JSON integer.
     Is(i64),
+    /// A strict `yyyy-MM-dd` string, as days since the epoch: a bound of a
+    /// date column only.
+    Date(i64),
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -308,8 +312,12 @@ impl Summarizer {
 
 /// `range` with the bounds of one more file.
 fn extend(range: Range, bound: Bound, file: &FileColumn) -> Range {
-    let (Stat::Is(min), Stat::Is(max)) = (file.min, file.max) else {
-        return Range::Unknown;
+    // A date column's bounds are date strings and the others' are integers:
+    // a bound in the other form proves nothing.
+    let (min, max) = match (file.min, file.max) {
+        (Stat::Date(min), Stat::Date(max)) if bound == Bound::Date => (min, max),
+        (Stat::Is(min), Stat::Is(max)) if bound != Bound::Date => (min, max),
+        _ => return Range::Unknown,
     };
     if min > max || bound.literal(min).is_none() || bound.literal(max).is_none() {
         return Range::Unknown;
@@ -529,7 +537,8 @@ impl Visitor<'_> for KeySeed<'_> {
 }
 
 /// One statistic: an integer read as 64 bits, never through a double, or a date's days since the
-/// epoch. A column's type says later whether it can be its bound.
+/// epoch, kept apart: [`extend`] takes a date only as a date column's bound and an integer only as
+/// another's, and a null count is an integer only.
 struct StatSeed;
 
 impl<'de> DeserializeSeed<'de> for StatSeed {
@@ -568,7 +577,7 @@ impl<'de> Visitor<'de> for StatSeed {
     }
 
     fn visit_str<E: Error>(self, v: &str) -> Result<Stat, E> {
-        Ok(days(v).map_or(Stat::Other, Stat::Is))
+        Ok(days(v).map_or(Stat::Other, Stat::Date))
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Stat, A::Error> {
