@@ -396,7 +396,13 @@ impl Expander<'_> {
                 // Debug-quoted parts keep the part boundaries: `a.b` (one part) and `a`.`b` differ.
                 let key = format!(
                     "{:?}",
-                    name.iter().map(|p| p.to_lowercase()).collect::<Vec<_>>()
+                    name.iter()
+                        .map(|p| if self.case_sensitive {
+                            p.clone()
+                        } else {
+                            p.to_lowercase()
+                        })
+                        .collect::<Vec<_>>()
                 );
                 if self.path.contains(&key) {
                     return Err(InternalError {

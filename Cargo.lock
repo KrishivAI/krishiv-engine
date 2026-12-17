@@ -3157,6 +3157,7 @@ dependencies = [
  "krishiv",
  "krishiv-alloc",
  "krishiv-catalogs",
+ "krishiv-client",
  "krishiv-common",
  "krishiv-connect-server",
  "krishiv-flight-sql",
@@ -3177,6 +3178,19 @@ dependencies = [
  "tempfile",
  "tokio",
  "tonic",
+]
+
+[[package]]
+name = "krishiv-client"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b87547a12a7cdbe30e30f278fb50813e169b56154dc1335a0ccd9e4bab461ed"
+dependencies = [
+ "clap",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
