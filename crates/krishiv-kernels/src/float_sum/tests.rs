@@ -252,7 +252,12 @@ fn fold_grouped_refuses_bad_shapes() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(500))]
+    // No failure persistence: it needs the working directory (not under Miri).
+    #![proptest_config(ProptestConfig {
+        cases: if cfg!(miri) { 2 } else { 500 },
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
 
     /// The grouped fold (cells for few groups, rows for many) equals adding each row to its group.
     #[test]
