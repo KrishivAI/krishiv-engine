@@ -150,6 +150,13 @@ impl Resolver<'_> {
             return Err(unsupported("views", p.origin));
         }
         let mut parts = meta.ident.parts();
+        // A temporary table marked as one is scanned as `catalog.name`, so its scan is never taken
+        // for a scan of the table of that name in its namespace.
+        if let [mark, _] = name
+            && mark == crate::TEMPORARY_TABLE_PART
+        {
+            parts = vec![meta.ident.catalog.clone(), meta.ident.name.clone()];
+        }
         // Under `spark.sql.caseSensitive` two temporary views can differ only in case, and the
         // catalog's identifier folds them: the scan keeps the spelling written.
         if cs

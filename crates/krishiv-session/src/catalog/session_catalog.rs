@@ -389,6 +389,18 @@ impl SessionCatalog {
         Self::holds(&tables, name, case_sensitive)
     }
 
+    /// Whether the `default` database has a table (not a view) `name`.
+    pub(crate) fn has_default_table(&self, name: &str, case_sensitive: bool) -> bool {
+        let name = if case_sensitive {
+            Cow::Borrowed(name)
+        } else {
+            Cow::Owned(name.to_lowercase())
+        };
+        self.store
+            .table(NAMESPACE, &name)
+            .is_some_and(|t| t.view.is_none())
+    }
+
     /// The name the entry `name` finds was created with, when it [`exists`](Self::exists): what
     /// errors call it, as Spark's view description does. A rename keeps it.
     pub(crate) fn registered_name(&self, name: &str, case_sensitive: bool) -> Option<String> {

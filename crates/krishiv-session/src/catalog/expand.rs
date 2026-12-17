@@ -443,6 +443,21 @@ impl Expander<'_> {
                 ));
             }
         }
+        // Where a table of `default` has the name of the temporary table a bare name reads, their
+        // scans would carry one name: the analyzer is told this one is the temporary table.
+        if let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node
+            && let [view] = name.as_slice()
+            && self.view_namespace.is_none()
+            && !scope
+                .iter()
+                .any(|c| same_name(c, view, self.case_sensitive))
+            && self.catalog.exists(view, self.case_sensitive)
+            && self.catalog.has_default_table(view, self.case_sensitive)
+        {
+            // A change to the plan, so a `SQL` relation holding it is replaced.
+            self.inlined_temp += 1;
+            return Ok(temporary_read(view, options, plan.origin));
+        }
         // A temporary table that is no view is read by its bare name. Where a `WITH` definition of
         // that name would capture it, the analyzer is told it is the temporary table.
         if let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node
@@ -453,16 +468,7 @@ impl Expander<'_> {
                 .iter()
                 .any(|c| same_name(c, view, self.case_sensitive))
             {
-                let temporary = ReadSource::Table {
-                    name: vec![
-                        krishiv_plan::TEMPORARY_TABLE_PART.to_owned(),
-                        view.to_owned(),
-                    ],
-                    options: options.clone(),
-                };
-                return Ok(Arc::new(
-                    LogicalPlan::new(PlanNode::Read(temporary)).with_origin(plan.origin),
-                ));
+                return Ok(temporary_read(view, options, plan.origin));
             }
             let bare = ReadSource::Table {
                 name: vec![view.to_owned()],
@@ -1140,4 +1146,21 @@ fn with_cast_modes(plan: &Arc<LogicalPlan>, ansi: bool) -> Arc<LogicalPlan> {
     let done: Result<Arc<LogicalPlan>, std::convert::Infallible> =
         Arc::clone(plan).transform_up(&mut |n| n.map_expressions(|e| Ok(cast_modes(e, ansi))));
     done.unwrap_or_else(|never| match never {})
+}
+
+/// A read of the temporary table `view`, marked as one for the analyzer
+/// ([`krishiv_plan::TEMPORARY_TABLE_PART`]).
+fn temporary_read(
+    view: &str,
+    options: &BTreeMap<String, krishiv_common::secret::OptionValue>,
+    origin: Origin,
+) -> Arc<LogicalPlan> {
+    let read = ReadSource::Table {
+        name: vec![
+            krishiv_plan::TEMPORARY_TABLE_PART.to_owned(),
+            view.to_owned(),
+        ],
+        options: options.clone(),
+    };
+    Arc::new(LogicalPlan::new(PlanNode::Read(read)).with_origin(origin))
 }

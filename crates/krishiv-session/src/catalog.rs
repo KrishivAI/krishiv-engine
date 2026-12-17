@@ -534,7 +534,11 @@ impl QueryCatalog {
         let last = name.last()?;
         // A bare name is tried as written first: with `spark.sql.caseSensitive`, names that
         // differ in case are two entries.
-        let qualified = (name.len() > 1).then(|| entry_key(name)).flatten();
+        // `spark_catalog.name` is a temporary table's scan: no table's scan has two parts.
+        let temporary = matches!(name, [catalog, _] if catalog == CATALOG);
+        let qualified = (name.len() > 1 && !temporary)
+            .then(|| entry_key(name))
+            .flatten();
         let written = qualified.iter().cloned().chain([last.clone()]);
         let folded = qualified
             .iter()

@@ -438,3 +438,49 @@ async fn replacing_a_file_view_keeps_the_cache_of_one_that_differs_in_case() {
     assert!(s.catalog().is_cached("low").await.expect("isCached"));
     assert_eq!(ints(&s, "SELECT * FROM LOW").await, [3]);
 }
+
+// Spark 4.2.0: a bare name reads the temporary table, `default.<name>` the table of the database.
+#[tokio::test]
+async fn a_temporary_table_and_the_default_table_of_its_name_are_two_reads() {
+    let dir = tempfile::tempdir().expect("dir");
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", dir.path().display().to_string())
+        .build()
+        .expect("session");
+    let (schema, batch) = one_int(7);
+    s.register_batches("t", schema, vec![batch])
+        .expect("register");
+    run(&s, "CREATE TABLE t (a INT) USING parquet").await;
+    run(&s, "INSERT INTO default.t VALUES (8)").await;
+    for sql in [
+        "SELECT * FROM t UNION ALL SELECT * FROM default.t",
+        "SELECT * FROM default.t UNION ALL SELECT * FROM t",
+        "WITH c AS (SELECT * FROM t) SELECT * FROM c UNION ALL SELECT * FROM default.t",
+    ] {
+        let mut got = ints(&s, sql).await;
+        got.sort_unstable();
+        assert_eq!(got, [7, 8], "{sql}");
+    }
+    assert_eq!(ints(&s, "SELECT t.a FROM t").await, [7]);
+    assert_eq!(ints(&s, "SELECT a FROM default.t").await, [8]);
+
+    // A temporary view over the temporary table, a cached one, and a frame analyzed again.
+    run(&s, "CREATE TEMPORARY VIEW v AS SELECT * FROM t").await;
+    let both = "SELECT * FROM v UNION ALL SELECT * FROM default.t ORDER BY a";
+    assert_eq!(ints(&s, both).await, [7, 8]);
+    run(&s, "CACHE TABLE t").await;
+    assert_eq!(ints(&s, both).await, [7, 8]);
+    let frame = s.sql("SELECT * FROM t").await.expect("t");
+    let other = s.sql("SELECT * FROM default.t").await.expect("default.t");
+    let batches = frame.union(&other).collect().await.expect("collect");
+    let mut got: Vec<i32> = batches
+        .iter()
+        .flat_map(|b| b.column(0).as_primitive::<Int32Type>().values().to_vec())
+        .collect();
+    got.sort_unstable();
+    assert_eq!(got, [7, 8]);
+
+    run(&s, "INSERT INTO default.t SELECT * FROM t").await;
+    assert_eq!(ints(&s, "SELECT a FROM default.t ORDER BY a").await, [7, 8]);
+    assert_eq!(ints(&s, "SELECT * FROM t").await, [7]);
+}

@@ -42,12 +42,16 @@ pub(super) fn column_reads(
     hinted: &(HashSet<u64>, bool),
 ) -> Vec<Reads> {
     let mut by_name: HashMap<Vec<String>, Vec<usize>> = HashMap::new();
-    for bound in b.tables.values() {
+    for (name, bound) in &b.tables {
         if let BoundTable::Found { meta, securable } = bound {
-            by_name
-                .entry(meta.ident.parts())
-                .or_default()
-                .push(*securable);
+            // The name its scan carries (`Resolver::read`).
+            let scanned = match name.as_slice() {
+                [mark, _] if mark == crate::TEMPORARY_TABLE_PART => {
+                    vec![meta.ident.catalog.clone(), meta.ident.name.clone()]
+                }
+                _ => meta.ident.parts(),
+            };
+            by_name.entry(scanned).or_default().push(*securable);
         }
     }
     for (name, securable) in &b.scans {

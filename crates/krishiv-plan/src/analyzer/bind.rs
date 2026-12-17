@@ -1305,8 +1305,12 @@ async fn load(
         }
         // A temporary table named past a `WITH` definition is bound as its bare name, keyed by the
         // parts the plan holds.
+        // Such a table's scan is `catalog.name`: a session catalog table's has three parts.
         let (parts, temporary) = match name {
             [mark, bare] if mark == crate::TEMPORARY_TABLE_PART => {
+                (std::slice::from_ref(bare), true)
+            }
+            [catalog, bare] if scan && catalog == "spark_catalog" => {
                 (std::slice::from_ref(bare), true)
             }
             _ => (crate::table_parts(name), false),
