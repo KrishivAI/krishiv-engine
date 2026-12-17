@@ -179,11 +179,11 @@ mod tests {
         ignore = "builds the table of every zone in the database, hours under miri"
     )]
     fn table_matches_jiff_in_every_zone() {
-        let names = jiff::tz::db().available();
+        let names = crate::datetime::bundled_db().available();
         let mut zones = 0;
         for name in names {
             let name = name.as_str().to_owned();
-            let Ok(zone) = TimeZone::get(name.as_str()) else {
+            let Ok(zone) = crate::datetime::bundled_db().get(name.as_str()) else {
                 continue;
             };
             let Some(table) = Periods::build(&zone) else {
@@ -212,7 +212,9 @@ mod tests {
 
     #[test]
     fn outside_the_table_is_none() {
-        let zone = TimeZone::get("Europe/Stockholm").unwrap();
+        let zone = crate::datetime::bundled_db()
+            .get("Europe/Stockholm")
+            .unwrap();
         let table = Periods::build(&zone).unwrap();
         assert_eq!(table.offset_at_utc(FROM - 1), None);
         assert_eq!(table.offset_at_utc(TO), None);

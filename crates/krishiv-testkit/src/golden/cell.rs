@@ -205,7 +205,7 @@ fn parse_zone(name: &str) -> Option<TimeZone> {
             return fixed(secs);
         }
     }
-    TimeZone::get(name).ok()
+    krishiv_kernels::datetime::bundled_db().get(name).ok()
 }
 
 impl CellFormat {

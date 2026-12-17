@@ -15,7 +15,10 @@ impl JiffZone {
     /// The zone named `name`, or `None` if the tz database has no such zone.
     #[must_use]
     pub fn new(name: &str) -> Option<Self> {
-        TimeZone::get(name).ok().map(Self)
+        krishiv_kernels::datetime::bundled_db()
+            .get(name)
+            .ok()
+            .map(Self)
     }
 }
 
