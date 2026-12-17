@@ -366,7 +366,9 @@ const CELL_BLOCK: usize = 512;
 const EXPONENTS: usize = 2048;
 /// Cells per group in the scratch: 64 bytes over [`EXPONENTS`], so the groups' cells for one exponent are not
 /// a multiple of 4 KiB apart (4K aliasing makes their stores look dependent).
-const GROUP_STRIDE: usize = EXPONENTS + 8;
+const GROUP_STRIDE: usize = GROUP_STRIDE_U32 as usize;
+/// [`GROUP_STRIDE`] as the decode buffer's index type.
+const GROUP_STRIDE_U32: u32 = 2048 + 8;
 
 /// Adds row `i` of `values` with its weight to `states[groups[i]]`, for every row: the grouped form of
 /// [`ExactSum::add_column`]. With few groups, rows of weight `±1` are first summed per exponent in `i64`
@@ -420,28 +422,52 @@ pub fn fold_grouped(
             _ => None,
         };
         if let Some(flip) = fast_sign {
-            // Every row valid, weight ±1: no per-row branch but the rare special value.
-            for (v, g) in raw[start..end].iter().zip(&groups[start..end]) {
+            // Every row valid, weight ±1. Decode first, branch-free so it vectorises: a cell index and a signed
+            // mantissa per row (a special value adds 0 to its group's exponent-2047 cell, which no flush
+            // reads); then scatter the block into the cells.
+            let mut at_buf = [0_u32; CELL_BLOCK];
+            let mut m_buf = [0_i64; CELL_BLOCK];
+            let mut specials = false;
+            for ((v, g), (at_out, m_out)) in raw[start..end]
+                .iter()
+                .zip(&groups[start..end])
+                .zip(at_buf.iter_mut().zip(m_buf.iter_mut()))
+            {
                 let bits = v.to_bits();
-                let exp = ((bits >> 52) & 0x7ff) as usize;
-                if exp == 0x7ff {
-                    let w = flip.wrapping_mul(2).wrapping_add(1);
-                    states[*g as usize].add(*v, w)?;
-                    // `add` counted the row; the rows pass below counts it again.
-                    rows[*g as usize] = rows[*g as usize].wrapping_sub(w);
-                    continue;
-                }
+                let exp = (bits >> 52) & 0x7ff;
+                let special = exp == 0x7ff;
+                specials |= special;
                 let frac = bits & ((1 << 52) - 1);
                 let implicit = u64::from(exp != 0) << 52;
-                // < 2^53: fits i64.
-                let m = i64::try_from(frac | implicit).unwrap_or(0);
+                // < 2^53: fits i64; zero for a special value.
+                let m = i64::try_from((frac | implicit) & 0_u64.wrapping_sub(u64::from(!special)))
+                    .unwrap_or(0);
                 // sign = -1 when the value's sign bit differs from the weight's: (m ^ s) - s negates.
                 let s = flip ^ (0_i64.wrapping_sub(i64::try_from(bits >> 63).unwrap_or(0)));
-                let m = (m ^ s).wrapping_sub(s);
-                let at = (*g as usize).wrapping_mul(GROUP_STRIDE).wrapping_add(exp);
-                cells[at] = cells[at].wrapping_add(m);
-                low = low.min(exp);
-                high = high.max(exp);
+                *m_out = (m ^ s).wrapping_sub(s);
+                // g < 8 and exp < 2048: fits u32.
+                *at_out = g
+                    .wrapping_mul(GROUP_STRIDE_U32)
+                    .wrapping_add(u32::try_from(exp).unwrap_or(0));
+                let e = exp as usize;
+                low = low.min(if special { EXPONENTS } else { e });
+                high = high.max(if special { 0 } else { e });
+            }
+            let block = end.wrapping_sub(start);
+            for (at, m) in at_buf[..block].iter().zip(&m_buf[..block]) {
+                if let Some(c) = cells.get_mut(*at as usize) {
+                    *c = c.wrapping_add(*m);
+                }
+            }
+            if specials {
+                for (v, g) in raw[start..end].iter().zip(&groups[start..end]) {
+                    if (v.to_bits() >> 52) & 0x7ff == 0x7ff {
+                        let w = flip.wrapping_mul(2).wrapping_add(1);
+                        states[*g as usize].add(*v, w)?;
+                        // `add` counted the row; the rows pass below counts it again.
+                        rows[*g as usize] = rows[*g as usize].wrapping_sub(w);
+                    }
+                }
             }
             let w = flip.wrapping_mul(2).wrapping_add(1);
             for g in &groups[start..end] {

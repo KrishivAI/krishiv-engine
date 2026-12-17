@@ -291,6 +291,38 @@ proptest! {
         }
     }
 
+    /// Without NULLs and with a constant weight of ±1 the fold takes its branch-free decode; special values
+    /// in a block still go to their group, and blocks past the first start clean.
+    #[test]
+    fn fold_grouped_fast_path_equals_row_adds(
+        rows in prop::collection::vec((
+            prop_oneof![
+                16 => mixed_double(),
+                1 => Just(f64::NAN),
+                1 => Just(f64::INFINITY),
+                1 => Just(f64::NEG_INFINITY),
+            ],
+            0..8_u32,
+        ), 0..1_300),
+        group_count in 1..9_u32,
+        retract in any::<bool>(),
+    ) {
+        let w = if retract { -1 } else { 1 };
+        let values = Float64Array::from(rows.iter().map(|r| r.0).collect::<Vec<_>>());
+        let groups: Vec<u32> = rows.iter().map(|r| r.1 % group_count).collect();
+        let n = group_count as usize;
+        let mut folded = vec![ExactSum::new(); n];
+        fold_grouped(&mut folded, &groups, &values, &Weights::Const(w)).unwrap();
+        let mut want = vec![ExactSum::new(); n];
+        for (r, g) in rows.iter().zip(&groups) {
+            want[*g as usize].add(r.0, w).unwrap();
+        }
+        for (a, b) in folded.iter().zip(&want) {
+            prop_assert!(same(a.value(), b.value()));
+            prop_assert_eq!(a.rows(), b.rows());
+        }
+    }
+
     /// Two finite doubles: IEEE addition is correctly rounded, so the accumulator must equal it.
     #[test]
     fn two_terms_equal_ieee_add(a in mixed_double(), b in mixed_double()) {
