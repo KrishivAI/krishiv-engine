@@ -502,15 +502,15 @@ impl<'a> Eval<'a> {
                 } else {
                     node.parent.unwrap_or(0)
                 };
-                let mut anc = vec![false; base + 1];
+                let mut ancestor_seen = vec![false; base + 1];
                 let mut cur = d.node(base).parent;
                 while let Some(p) = cur {
-                    anc[p] = true;
+                    ancestor_seen[p] = true;
                     cur = d.node(p).parent;
                 }
                 (0..base)
                     .rev()
-                    .filter(|&m| content(d.node(m).kind) && !anc[m])
+                    .filter(|&m| content(d.node(m).kind) && !ancestor_seen[m])
                     .collect()
             }
         };

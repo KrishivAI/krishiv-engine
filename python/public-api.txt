@@ -1722,7 +1722,7 @@ DataFrameWriter.def save(self, path: str | None=None, format: str | None=None, m
 DataFrameWriter.def saveAsTable(self, name: str, format: str | None=None, mode: str | None=None, partitionBy: str | list[str] | tuple[str, ...] | None=None, **options: object) -> None
 DataFrameWriter.def sortBy(self, col: str | list[str] | tuple[str, ...], *cols: str) -> DataFrameWriter
 DataFrameWriter.def text(self, path: str, compression: str | None=None, lineSep: str | None=None) -> None
-DataFrameWriter.def xml(self, path: str, **options: object) -> None
+DataFrameWriter.def xml(self, path: str, rowTag: str | None=None, mode: str | None=None, partitionBy: str | list[str] | tuple[str, ...] | None=None, **options: object) -> None
 DataFrameWriterV2.def __init__(self, df: DataFrame, table: str) -> None
 DataFrameWriterV2.def append(self) -> None
 DataFrameWriterV2.def clusterBy(self, col: str, *cols: str) -> DataFrameWriterV2
