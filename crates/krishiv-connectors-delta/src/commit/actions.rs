@@ -4,9 +4,9 @@
 //! delta_kernel 0.30.1 writes `txn`, `domainMetadata` and additive schema changes
 //! (`add_column(_at)`, `set_nullable`) itself; it cannot write a `metaData` that changes anything
 //! else, a `protocol` on an existing table, or `cdc`. A statement stages those as
-//! [`TableActions`] on its [`super::StagedCommit`]; [`prepare`] checks them against the snapshot
-//! the statement read **before anything is committed**, and [`super::committer::KrishivCommitter`]
-//! writes them into the kernel transaction's commit file (§3.2).
+//! [`TableActions`] on its [`super::StagedCommit`]; `prepare` checks them against the snapshot
+//! the statement read **before anything is committed**, and `KrishivCommitter`
+//! (`commit/committer.rs`) writes them into the kernel transaction's commit file (§3.2).
 //!
 //! What goes where (§3.1):
 //!
@@ -19,12 +19,12 @@
 //! | `cdc` files of a change-data-feed table | injected `cdc` ([`CdcFile`]) |
 //! | CHECK constraint, generated column, identity column | refused (§3.3, decision (a)) |
 //!
-//! Rules [`prepare`] enforces:
+//! Rules `prepare` enforces:
 //! - **One `metaData`, one `protocol` per commit** (§3.2): kernel schema operations and an
 //!   injected `metaData` never meet in one commit (internal error). A [`super::StagedCommit`]
 //!   only ever commits an update transaction (creates and replaces have their own paths), so the
 //!   kernel never emits a `protocol` beside an injected one.
-//! - **Protocol closure** ([`super::protocol::close`]).
+//! - **Protocol closure** (`protocol::close` in `commit/protocol.rs`).
 //! - **Shape rule** (§3.2, §2.8): a commit that carries adds or removes may change only
 //!   properties other than row tracking, In-Commit Timestamps, column mapping and partitioning;
 //!   comments; and, on a column-mapped table, rename, drop and widening of non-partition columns.
@@ -33,9 +33,11 @@
 //!   physical name and type (the adds are keyed by them).
 //! - **Refusals**, each before any commit: CHECK/generated/identity metadata and their features
 //!   (`DELTA_UNSUPPORTED_FEATURES_FOR_WRITE`, §3.3); a feature Krishiv's writer does not honour
-//!   (the same class); enabling In-Commit Timestamps on an existing table
-//!   (`KRISHIV_UNSUPPORTED_FEATURE`); a replace with files changing partitioning, the mapping
-//!   mode or a partition column's physical name or type (`UNSUPPORTED_FEATURE.TABLE_OPERATION`); widening a partition column inside a write
+//!   (the same class); `variant` columns (the same class); enabling In-Commit Timestamps on an
+//!   existing table (`KRISHIV_UNSUPPORTED_FEATURE`); a replace with files changing
+//!   partitioning, the mapping mode or a partition column's physical name or type
+//!   (`UNSUPPORTED_FEATURE.TABLE_OPERATION`); widening a partition column inside a write
+//!   (`KRISHIV_UNSUPPORTED_FEATURE`); a column mapping mode change other than none to name
 //!   (`KRISHIV_UNSUPPORTED_FEATURE`); rename or drop without column mapping
 //!   (`DELTA_UNSUPPORTED_RENAME_COLUMN`, `DELTA_UNSUPPORTED_DROP_COLUMN`, as delta-spark).
 //!
