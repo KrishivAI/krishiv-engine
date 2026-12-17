@@ -73,6 +73,9 @@ fn check_snapshot(ns: &StateNamespace, groups: &Range<u32>, s: &StateSnapshot) -
             "cannot restore state {ns:?} from snapshot: {why}"
         )))
     };
+    if !s.checksum_ok() {
+        return fail("checksum mismatch");
+    }
     if &*s.backend != MEMORY_BACKEND {
         return fail(&format!(
             "backend `{}` is not `{MEMORY_BACKEND}`",
@@ -84,9 +87,6 @@ fn check_snapshot(ns: &StateNamespace, groups: &Range<u32>, s: &StateSnapshot) -
             "format version {} is not {MEMORY_FORMAT_VERSION}",
             s.format_version
         ));
-    }
-    if !s.checksum_ok() {
-        return fail("checksum mismatch");
     }
     if &s.namespace != ns {
         return fail(&format!("snapshot namespace {:?}", s.namespace));

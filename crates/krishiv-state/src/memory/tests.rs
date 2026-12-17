@@ -179,11 +179,24 @@ fn restore_refuses_a_foreign_snapshot() {
     let mut bad = snap.clone();
     bad.handle = Arc::from(&b"tampered-handle!"[..]);
     assert!(refused(&bad, 0..8, &n), "checksum");
-    let mut other = snap.clone();
-    other.backend = Arc::from("slatedb");
+    let mut flipped = snap.clone();
+    flipped.format_version = MEMORY_FORMAT_VERSION + 1;
+    assert!(refused(&flipped, 0..8, &n), "version outside the checksum");
+    let other = StateSnapshot::new(
+        n.clone(),
+        0..8,
+        "slatedb",
+        snap.format_version,
+        &snap.handle,
+    );
     assert!(refused(&other, 0..8, &n), "backend");
-    let mut newer = snap;
-    newer.format_version = MEMORY_FORMAT_VERSION + 1;
+    let newer = StateSnapshot::new(
+        n.clone(),
+        0..8,
+        MEMORY_BACKEND,
+        MEMORY_FORMAT_VERSION + 1,
+        &snap.handle,
+    );
     assert!(refused(&newer, 0..8, &n), "format version");
     let short = StateSnapshot::new(
         n.clone(),

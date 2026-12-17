@@ -121,6 +121,36 @@ async fn delete_range_and_narrower_restore() {
     let mut bad = s.clone();
     bad.checksum ^= 1;
     assert!(b.open(&ns, 0..16, Some(&bad)).await.is_err());
+
+    // D5: the checksum covers the version. A version flipped in place is damage (a fall-back),
+    // a newer version with its checksum intact is the hard version error.
+    let class = |snap: StateSnapshot| {
+        let b = &b;
+        let ns = &ns;
+        async move {
+            match b.open(ns, 0..16, Some(&snap)).await {
+                Ok(_) => panic!("opened a snapshot of format {}", snap.format_version),
+                Err(e) => e.error_class(),
+            }
+        }
+    };
+    let mut flipped = s.clone();
+    flipped.format_version = SLATEDB_FORMAT_VERSION + 1;
+    assert_eq!(
+        class(flipped).await,
+        ErrorClass::CannotLoadStateStoreUncategorized
+    );
+    let newer = StateSnapshot::new(
+        ns.clone(),
+        s.groups.clone(),
+        &s.backend,
+        SLATEDB_FORMAT_VERSION + 1,
+        &s.handle,
+    );
+    assert_eq!(
+        class(newer).await,
+        ErrorClass::CannotLoadStateStoreUnexpectedVersion
+    );
 }
 
 /// The fencing test (S0 §5.1; named in the PR for S7's review): a second SlateDB writer on the same

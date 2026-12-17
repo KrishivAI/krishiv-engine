@@ -253,6 +253,11 @@ fn check_snapshot(
 ) -> Result<SlateHandle> {
     let fail =
         |why: &str| -> Result<SlateHandle> { Err(load_err(&format!("restore of {ns:?}"), &why)) };
+    // The checksum covers the backend and the version, so a flipped version is damage, not a
+    // newer build (D5).
+    if !s.checksum_ok() {
+        return fail("snapshot checksum mismatch");
+    }
     if &*s.backend != SLATEDB_BACKEND {
         return fail(&format!(
             "snapshot backend `{}` is not `{SLATEDB_BACKEND}`",
@@ -267,9 +272,6 @@ fn check_snapshot(
             "restore of {ns:?}: SlateDB snapshot format {} is not {SLATEDB_FORMAT_VERSION}",
             s.format_version
         ))));
-    }
-    if !s.checksum_ok() {
-        return fail("snapshot checksum mismatch");
     }
     if &s.namespace != ns {
         return fail(&format!("snapshot of another state, {:?}", s.namespace));
