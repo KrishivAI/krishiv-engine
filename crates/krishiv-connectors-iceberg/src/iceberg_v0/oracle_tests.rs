@@ -24,19 +24,19 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/iceberg-1.12.0")
 }
 
-fn expected() -> Value {
+pub(super) fn expected() -> Value {
     let text = std::fs::read_to_string(root().join("wh/EXPECTED.json")).expect("EXPECTED.json");
     serde_json::from_str(&text).expect("EXPECTED.json is JSON")
 }
 
 /// A fixture table loaded through a registration whose file system is rooted at the fixture directory.
-struct Oracle {
-    rt: tokio::runtime::Runtime,
-    table: IcebergTable,
+pub(super) struct Oracle {
+    pub(super) rt: tokio::runtime::Runtime,
+    pub(super) table: IcebergTable,
     _sched: Arc<krishiv_io::IoScheduler>,
 }
 
-fn open_table(name: &str, exp: &Value) -> Oracle {
+pub(super) fn open_table(name: &str, exp: &Value) -> Oracle {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

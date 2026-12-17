@@ -3,6 +3,14 @@
 //! is private: what leaves it is Krishiv types only.
 
 pub(crate) mod append;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "P4-T025: the row reader that calls it is the next unit"
+    )
+)]
+pub(crate) mod changelog;
 pub(crate) mod commit;
 pub(crate) mod data_file;
 pub(crate) mod delete_write;
