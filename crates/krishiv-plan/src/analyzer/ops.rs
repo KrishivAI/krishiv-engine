@@ -149,7 +149,15 @@ impl Resolver<'_> {
         if !matches!(meta.kind, TableKind::Table) {
             return Err(unsupported("views", p.origin));
         }
-        let parts = meta.ident.parts();
+        let mut parts = meta.ident.parts();
+        // Under `spark.sql.caseSensitive` two temporary views can differ only in case, and the
+        // catalog's identifier folds them: the scan keeps the spelling written.
+        if cs
+            && let (Some(part), Some(written)) = (parts.last_mut(), name.last())
+            && part.eq_ignore_ascii_case(written)
+        {
+            part.clone_from(written);
+        }
         let qual: Arc<[String]> = Arc::from(parts.clone());
         let mut out = Vec::new();
         for c in &meta.columns {
