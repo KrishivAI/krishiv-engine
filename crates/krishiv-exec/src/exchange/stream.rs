@@ -46,10 +46,12 @@ use crate::error::{Result, internal};
 use crate::sync::{Mutex, lock};
 
 mod bridge;
+mod reader;
 mod route;
 mod writer;
 
 pub use bridge::BridgedInput;
+pub use reader::StreamExchangeReader;
 pub use route::{route, stream_targets};
 pub use writer::StreamExchangeWriter;
 
