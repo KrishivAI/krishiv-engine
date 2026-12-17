@@ -47,8 +47,15 @@ impl Session {
         }
         let mut explain = IncrementalExplain::default();
         let mut lints: Vec<Lint> = Vec::new();
-        match incrementalize(&plan, &IvmOptions::default())? {
-            Rewrite::Incremental(incremental) => {
+        let rewrite = incrementalize(&plan, &IvmOptions::default())?;
+        if let Rewrite::Full(reason) = &rewrite
+            && !reasons.contains(reason)
+        {
+            reasons.push(reason.clone());
+        }
+        match rewrite {
+            // A NEVER view recomputes on every refresh and keeps no state (ADR 0018).
+            Rewrite::Incremental(incremental) if mode_of(maintenance) != IncrementalMode::Never => {
                 let delta = incremental.delta();
                 explain.plan = delta.to_string().lines().map(str::to_owned).collect();
                 explain.state = state_lines(delta, &incremental.retention().to_string())?;
@@ -70,10 +77,7 @@ impl Session {
                 lints.extend(lint_implicit_cast_join_keys(&cast_join_keys(delta)));
                 explain.lints = Some(lints);
             }
-            Rewrite::Full(reason) => {
-                if !reasons.contains(&reason) {
-                    reasons.push(reason);
-                }
+            Rewrite::Incremental(_) | Rewrite::Full(_) => {
                 let none = vec!["(none: every refresh recomputes the whole result)".to_owned()];
                 explain.plan.clone_from(&none);
                 explain.state.clone_from(&none);
@@ -121,7 +125,14 @@ impl Session {
                 .join("."),
             _ => String::from("IDENTIFIER(...)"),
         };
-        match refresh_reasons(&plan).mode_error(&name, mode) {
+        // The rewrite can refuse a plan the classification accepts; EXPLAIN shows both.
+        let mut reasons = refresh_reasons(&plan).as_slice().to_vec();
+        if let Rewrite::Full(reason) = incrementalize(&plan, &IvmOptions::default())?
+            && !reasons.contains(&reason)
+        {
+            reasons.push(reason);
+        }
+        match RefreshReasons::new(reasons).mode_error(&name, mode) {
             Some(e) => Err(e),
             None => Ok(()),
         }

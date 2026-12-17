@@ -395,11 +395,21 @@ fn explain_incremental_of_a_never_view_names_the_mode() {
     let text = explain_sql(
         &s,
         "EXPLAIN INCREMENTAL CREATE MATERIALIZED VIEW v INCREMENTAL NEVER \
-         AS SELECT n_name FROM nation",
+         AS SELECT n_regionkey, count(*) AS c FROM nation GROUP BY n_regionkey",
     );
     assert_eq!(
         section(&text, "Refresh-Level Reasons"),
         ["incremental_never"],
+        "{text}"
+    );
+    assert_eq!(
+        section(&text, "Incremental Plan"),
+        ["(none: every refresh recomputes the whole result)"],
+        "{text}"
+    );
+    assert_eq!(
+        section(&text, "State per Operator"),
+        ["(none: every refresh recomputes the whole result)"],
         "{text}"
     );
 }
