@@ -326,24 +326,78 @@ fn register(s: &Session, name: &str, value: i32) {
         .expect("register");
 }
 
+async fn sorted(s: &Session, sql: &str) -> Vec<i32> {
+    let mut out = ints(s, sql).await;
+    out.sort_unstable();
+    out
+}
+
 #[tokio::test]
-async fn one_query_never_reads_one_of_two_views_that_differ_in_case_for_both() {
+async fn one_query_reads_both_views_that_differ_in_case() {
     let s = Session::builder().build().expect("session");
     case_sensitive(&s, true).await;
     register(&s, "Foo", 1);
     register(&s, "foo", 2);
     assert_eq!(ints(&s, "SELECT * FROM Foo").await, [1]);
     assert_eq!(ints(&s, "SELECT * FROM foo").await, [2]);
-    for sql in [
-        "SELECT * FROM Foo UNION ALL SELECT * FROM foo",
-        "SELECT a.a + b.a * 10 FROM foo a, Foo b",
-    ] {
-        assert_eq!(fails(&s, sql).await, "KRISHIV_CATALOG_FAILURE", "{sql}");
-    }
     assert_eq!(
-        ints(&s, "SELECT * FROM foo UNION ALL SELECT * FROM foo").await,
-        [2, 2]
+        sorted(&s, "SELECT * FROM Foo UNION ALL SELECT * FROM foo").await,
+        [1, 2]
     );
+    assert_eq!(
+        ints(&s, "SELECT a.a + b.a * 10 FROM foo a, Foo b").await,
+        [12]
+    );
+    // A view over both keeps each.
+    run(
+        &s,
+        "CREATE TEMPORARY VIEW both_views AS SELECT a.a + b.a * 10 AS x FROM foo a, Foo b",
+    )
+    .await;
+    assert_eq!(ints(&s, "SELECT * FROM both_views").await, [12]);
+}
+
+#[tokio::test]
+async fn one_query_reads_a_table_and_a_temporary_view_that_differ_in_case() {
+    let dir = tempfile::tempdir().expect("dir");
+    let s = Session::builder()
+        .config(
+            "spark.sql.warehouse.dir",
+            dir.path().to_str().expect("utf8"),
+        )
+        .build()
+        .expect("session");
+    case_sensitive(&s, true).await;
+    run(&s, "CREATE TABLE t(a INT) USING parquet").await;
+    run(&s, "INSERT INTO t VALUES (7)").await;
+    register(&s, "T", 3);
+    for sql in [
+        "SELECT * FROM t UNION ALL SELECT * FROM T",
+        "SELECT * FROM T UNION ALL SELECT * FROM t",
+    ] {
+        assert_eq!(sorted(&s, sql).await, [3, 7], "{sql}");
+    }
+}
+
+#[tokio::test]
+async fn replacing_a_cached_view_by_a_file_view_uncaches_it() {
+    let s = Session::builder().build().expect("session");
+    case_sensitive(&s, true).await;
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("f.csv");
+    std::fs::write(&path, "5\n").expect("write");
+    run(&s, "CREATE TEMPORARY VIEW low AS SELECT 2 a").await;
+    run(&s, "CACHE TABLE low").await;
+    run(
+        &s,
+        &format!(
+            "CREATE OR REPLACE TEMPORARY VIEW low (a INT) USING csv OPTIONS (path '{}')",
+            path.display()
+        ),
+    )
+    .await;
+    assert!(!s.catalog().is_cached("low").await.expect("isCached"));
+    assert_eq!(ints(&s, "SELECT * FROM low").await, [5]);
 }
 
 #[tokio::test]

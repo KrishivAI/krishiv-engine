@@ -149,7 +149,15 @@ impl Resolver<'_> {
         if !matches!(meta.kind, TableKind::Table) {
             return Err(unsupported("views", p.origin));
         }
-        let parts = meta.ident.parts();
+        let mut parts = meta.ident.parts();
+        // Under `spark.sql.caseSensitive` two temporary views can differ only in case, and the
+        // catalog's identifier folds them: the scan keeps the spelling written.
+        if cs
+            && let (Some(part), Some(written)) = (parts.last_mut(), name.last())
+            && part.eq_ignore_ascii_case(written)
+        {
+            part.clone_from(written);
+        }
         // The table behind a local Arrow DataFrame has a generated name that means nothing to
         // the user: its columns are bare, as Spark's local relation's are.
         let local = parts
