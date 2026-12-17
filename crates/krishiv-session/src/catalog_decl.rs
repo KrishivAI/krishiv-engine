@@ -5,8 +5,9 @@
 //! connects: a catalog that is down does not stop the server.
 //!
 //! ```text
-//! krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sqlite | memory
+//! krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | memory
 //! krishiv.catalog.<name>.uri             = https://catalog.example.com/api/catalog
+//!                                          (sql: sqlite:///path/to/catalog.db or jdbc:sqlite:/path/to/catalog.db)
 //! krishiv.catalog.<name>.warehouse       = analytics
 //! krishiv.catalog.<name>.auth            = none | token | client-credentials | delegated (default none)
 //! krishiv.catalog.<name>.token           = env:NAME | file:/path               (auth=token)
@@ -22,6 +23,7 @@
 //! krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 //! krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
 //! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue; default false: read-only)
+//! krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 //! krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
 //!                                                                                  principal's name only: for a catalog that binds each session's user itself;
 //!                                                                                  with auth off or in the server's base session it is the local OS user's name, which nobody authenticated)
@@ -115,7 +117,8 @@ pub enum CatalogType {
     Unity,
     /// AWS Glue.
     Glue,
-    /// A SQLite catalog file.
+    /// Iceberg's JDBC ("SQL") catalog on a SQLite file, the one PyIceberg's `SqlCatalog` opens
+    /// (`type = sql`, or `sqlite`).
     Sqlite,
     /// An in-memory catalog.
     Memory,
@@ -141,7 +144,7 @@ impl CatalogType {
             "hive" => Self::Hive,
             "unity" => Self::Unity,
             "glue" => Self::Glue,
-            "sqlite" => Self::Sqlite,
+            "sql" | "sqlite" => Self::Sqlite,
             "memory" => Self::Memory,
             _ => return None,
         })
@@ -168,12 +171,16 @@ impl CatalogType {
                 "glue.skip-archive",
             ],
             Self::Unity => &["write"],
-            Self::Sqlite | Self::Memory => &[],
+            Self::Sqlite => &["catalogName"],
+            Self::Memory => &[],
         }
     }
 
     fn needs_uri(self) -> bool {
-        matches!(self, Self::IcebergRest | Self::Unity | Self::Hive)
+        matches!(
+            self,
+            Self::IcebergRest | Self::Unity | Self::Hive | Self::Sqlite
+        )
     }
 }
 
@@ -422,9 +429,11 @@ impl CatalogDecl {
     /// `uri` and token endpoint, and nothing a catalog response names.
     #[must_use]
     pub fn declared_hosts(&self) -> Vec<String> {
+        // A SQL catalog's uri names a local file, no host.
         let mut hosts: Vec<String> = self
             .uri
             .iter()
+            .filter(|_| self.kind != CatalogType::Sqlite)
             .map(String::as_str)
             .chain(self.auth.token_endpoint())
             .filter_map(krishiv_io::egress::host_of)
@@ -712,7 +721,8 @@ fn map_spark(
                     "rest" => "iceberg-rest",
                     "hive" => "hive",
                     "glue" => "glue",
-                    _ => return Err(invalid(key, value, "expected rest, hive or glue")),
+                    "jdbc" => "sql",
+                    _ => return Err(invalid(key, value, "expected rest, hive, glue or jdbc")),
                 };
                 put("type", key, kind);
             }
@@ -945,7 +955,7 @@ fn decl(
         invalid(
             type_key,
             type_text,
-            "expected iceberg-rest, hive, unity, glue, sqlite or memory",
+            "expected iceberg-rest, hive, unity, glue, sql, sqlite or memory",
         )
     })?;
     if !compiled.contains(&kind) {
@@ -1009,6 +1019,9 @@ fn decl(
         let lower = u.to_ascii_lowercase();
         let scheme_ok = match kind {
             CatalogType::Hive => lower.starts_with("thrift://"),
+            CatalogType::Sqlite => {
+                lower.starts_with("sqlite:") || lower.starts_with("jdbc:sqlite:")
+            }
             _ => lower.starts_with("https://") || lower.starts_with("http://"),
         };
         if !scheme_ok {

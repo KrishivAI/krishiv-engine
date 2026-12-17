@@ -442,3 +442,155 @@ fn refresh_table_drops_the_vended_answer() {
     assert_eq!(ids(&s), vec![1, 2]);
     assert_eq!(calls.load(Ordering::SeqCst), 3);
 }
+
+/// A UC server for a delegated catalog: its token endpoint exchanges `subject_token=<jwt>` for the bearer `ex-<jwt>`,
+/// and the credential routes vend `AKIA<JWT>` (upper case) to the bearer that asks, so a scan's key says whose
+/// credential signed it. The second value is the `Authorization` header of every credential call, in order.
+fn delegated_uc_server(managed: bool) -> (Server, Arc<Mutex<Vec<String>>>) {
+    let kind = if managed { "MANAGED" } else { "EXTERNAL" };
+    let table = format!(
+        r#"{{"name": "t", "catalog_name": "lake", "schema_name": "db", "table_type": "{kind}",
+            "data_source_format": "PARQUET", "storage_location": "{LOCATION}", "table_id": "id-1",
+            "columns": [{{"name": "id", "type_text": "bigint", "position": 0, "nullable": true}},
+                        {{"name": "name", "type_text": "string", "position": 1, "nullable": true}}]}}"#
+    );
+    let bearers = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&bearers);
+    let server = serve(move |r| {
+        let key_of = |r: &crate::http_test_server::Seen| {
+            let bearer = r.header("authorization").unwrap_or_default().to_owned();
+            let user = bearer.strip_prefix("Bearer ex-").unwrap_or("nobody");
+            (
+                bearer.clone(),
+                format!("AKIA{}", user.trim_end_matches("-jwt").to_ascii_uppercase()),
+            )
+        };
+        match path(r) {
+            "/idp/token" => {
+                let jwt = r
+                    .body
+                    .split('&')
+                    .find_map(|p| p.strip_prefix("subject_token="))
+                    .unwrap_or("none");
+                Reply::Json(
+                    200,
+                    format!(
+                        r#"{{"access_token": "ex-{jwt}", "token_type": "Bearer", "expires_in": 3600}}"#
+                    ),
+                )
+            }
+            TABLE => Reply::Json(200, table.clone()),
+            CREDENTIALS if !managed => {
+                let (bearer, key) = key_of(r);
+                recorded.lock().unwrap().push(bearer);
+                Reply::Json(
+                    200,
+                    format!(
+                        r#"{{"aws_temp_credentials": {{"access_key_id": "{key}", "secret_access_key": "s",
+                        "session_token": "t"}}, "url": "{LOCATION}"}}"#
+                    ),
+                )
+            }
+            DELTA_CREDENTIALS if managed => {
+                let (bearer, key) = key_of(r);
+                recorded.lock().unwrap().push(bearer);
+                Reply::Json(
+                    200,
+                    format!(
+                        r#"{{"storage-credentials": [{{"prefix": "{LOCATION}", "operation": "READ",
+                        "config": {{"s3.access-key-id": "{key}", "s3.secret-access-key": "s",
+                        "s3.session-token": "t"}}, "expiration-time-ms": null}}]}}"#
+                    ),
+                )
+            }
+            _ => Reply::Json(
+                404,
+                r#"{"error_code": "TABLE_NOT_FOUND", "message": "no"}"#.into(),
+            ),
+        }
+    });
+    (server, bearers)
+}
+
+/// Review 18015c6df F1: on a delegated `unity` catalog with `storage = vended`, one caller's vended answer never signs
+/// another's scan of the same table, though the cache is process-wide. Alice and Bob (two sessions of one runtime, each
+/// with its own subject token) scan one table: the server sees each caller's exchanged bearer, each scan is signed with
+/// that caller's key only, and Alice's second scan within the TTL asks for nothing.
+fn delegated_users_get_their_own_vended_answers(managed: bool) {
+    use krishiv_common::principal::{Principal, PrincipalKind};
+    use krishiv_session::auth::{CredentialKind, ExchangeClaims, InboundCredential, Method};
+
+    let s3 = serve_s3();
+    write_s3_table(&s3, false);
+    let (server, bearers) = delegated_uc_server(managed);
+    let cache = Arc::new(VendedCache::with_clock(Arc::new(VendedClock::default())));
+    let token_endpoint = format!("{}/idp/token", server.base);
+    let setup = [
+        ("type", "unity"),
+        ("uri", server.base.as_str()),
+        ("allowInsecure", "true"),
+        ("auth", "delegated"),
+        ("audience", "uc"),
+        ("actorToken", "none"),
+        ("tokenEndpoint", token_endpoint.as_str()),
+        ("storage", "vended"),
+    ]
+    .iter()
+    .fold(
+        CatalogSetup::new(DeclMode::Embedded).factory(Arc::new(ClockedUnity(cache))),
+        |s, (k, v)| s.setting(format!("krishiv.catalog.lake.{k}"), *v),
+    );
+    let runtime = EngineRuntime::builder()
+        .catalogs(setup)
+        .config("fs.s3a.endpoint", s3.endpoint.as_str())
+        .config("fs.s3a.region", "us-east-1")
+        .build()
+        .unwrap();
+    let user = |name: &str| {
+        let s = Session::builder()
+            .runtime(std::sync::Arc::clone(&runtime))
+            .principal(Principal::new(name, PrincipalKind::User))
+            .build()
+            .unwrap();
+        s.set_inbound_credential(
+            Method::Oidc,
+            Some(InboundCredential::new(
+                CredentialKind::Oidc,
+                krishiv_common::secret::SecretString::new(format!("{name}-jwt")),
+                ExchangeClaims::with_audiences(vec!["krishiv".to_owned()]),
+                std::time::SystemTime::now() + Duration::from_secs(3600),
+            )),
+        );
+        s
+    };
+    let (alice, bob) = (user("alice"), user("bob"));
+    for (who, s, key) in [
+        ("alice", &alice, "AKIAALICE"),
+        ("bob", &bob, "AKIABOB"),
+        ("alice", &alice, "AKIAALICE"),
+    ] {
+        s3.clear_seen();
+        assert_eq!(ids(s), vec![1, 2], "{who}");
+        let signed: BTreeSet<Option<String>> = BTreeSet::from([Some(key.to_owned())]);
+        assert_eq!(
+            s3.key_ids(),
+            signed,
+            "{who}: a scan signed with another caller's key"
+        );
+    }
+    assert_eq!(
+        *bearers.lock().unwrap(),
+        ["Bearer ex-alice-jwt", "Bearer ex-bob-jwt"],
+        "one credential call per caller, each with that caller's exchanged bearer; Alice's second scan asks nothing"
+    );
+}
+
+#[test]
+fn vended_answers_are_not_shared_across_delegated_unity_users() {
+    delegated_users_get_their_own_vended_answers(false);
+}
+
+#[test]
+fn a_managed_tables_vended_answers_are_not_shared_across_delegated_unity_users() {
+    delegated_users_get_their_own_vended_answers(true);
+}

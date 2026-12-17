@@ -304,7 +304,9 @@ fn a_write_and_dml_are_refused_by_the_capability_check() {
     assert!(
         matches!(
             e.error_class(),
-            ErrorClass::UnsupportedFeatureCatalogOperation | ErrorClass::KrishivUnsupportedFeature
+            ErrorClass::UnsupportedFeatureCatalogOperation
+                | ErrorClass::UnsupportedFeatureTableOperation
+                | ErrorClass::KrishivUnsupportedFeature
         ),
         "{e}"
     );

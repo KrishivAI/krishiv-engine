@@ -20,10 +20,7 @@ const FILES: &[&str] = &[
 
 /// `file#n` (1-based statement number) the engine does not match yet; each is a Spark quirk or a missing feature named in the
 /// golden README.
-const KNOWN_GAPS: &[&str] = &[
-    // TIMESTAMP beside TIMESTAMP_NTZ: Spark casts the NTZ bound; the registry's input rule does not yet.
-    "sequence_timestamps#49",
-];
+const KNOWN_GAPS: &[&str] = &[];
 
 struct Case {
     sql: String,

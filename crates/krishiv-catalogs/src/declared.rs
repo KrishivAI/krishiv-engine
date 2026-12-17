@@ -88,14 +88,13 @@ fn rest_auth(
     };
     Ok(match &decl.auth {
         CatalogAuth::None => RestAuth::None,
-        // A token file is read again for every request, so a token its issuer rotates is
-        // used at once; it is read here too, so a missing or
-        // unreadable file still stops the start.
+        // A token file is read again for every request, so a token its issuer rotates is used at
+        // once; it is read here too, so a missing or unreadable file still stops the start.
         CatalogAuth::Token(r @ krishiv_session::auth::SecretRef::File(path)) => {
             secret(r, "token")?;
             let (r, key) = (r.clone(), key_of(decl, "token"));
-            // The reason goes to the log and, on a commit, into the user's error: the
-            // server's secret path is replaced, the reason (missing, not private, too long) kept.
+            // The reason goes to the log and, on a commit, into the user's error: the server's
+            // secret path is replaced, the reason (missing, not private, too long) kept.
             let shown = format!("file:{}", path.display());
             RestAuth::Reread(crate::iceberg_rest::TokenSource::new(move || {
                 r.resolve(&key)
@@ -353,6 +352,8 @@ mod hive_commit_tests;
 mod hive_write_tests;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore;
+#[cfg(feature = "sqlite")]
+mod sql;
 mod table;
 #[cfg(feature = "unity-session")]
 mod unity;
@@ -368,6 +369,8 @@ mod vended;
 pub use glue::GlueFactory;
 #[cfg(feature = "hive-session")]
 pub use hive::HiveFactory;
+#[cfg(feature = "sqlite")]
+pub use sql::IcebergSqlFactory;
 pub(crate) use table::RestCatalog;
 #[cfg(feature = "unity-session")]
 pub use unity::UnityFactory;
@@ -386,6 +389,9 @@ mod hive_tests;
 mod metastore_test_tables;
 #[cfg(test)]
 mod read_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod sql_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "unity-session"))]

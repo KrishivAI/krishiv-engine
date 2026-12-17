@@ -74,6 +74,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.io.maxRequestBytes", &IO_MAX_REQUEST_BYTES),
     ("krishiv.optimizer.joinCost", &JOIN_COST),
     ("krishiv.python.udf.threads", &PYTHON_UDF_THREADS),
+    ("krishiv.query.maxScanBytes", &QUERY_MAX_SCAN_BYTES),
     ("spark.sql.session.timeZone", &SESSION_TIME_ZONE),
     ("spark.sql.timeType.enabled", &TIME_TYPE),
     ("krishiv.advisor.skew.factor", &ADVISOR_SKEW_FACTOR),

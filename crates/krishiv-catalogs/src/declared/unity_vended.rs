@@ -21,6 +21,9 @@
 //!   location's, a negative expiry, a credential for a location that is no object store) is the same refusal with the
 //!   detail in the `krishiv::catalog` log, keys only, never a value. No credential is accepted only for `file:`: any
 //!   other location without one is refused here, whatever another crate's parser would make of it.
+//! - **Scope.** The answer's `url` is the store scope of the scan, so a `url` that is a parent of the table location
+//!   (allowed, §4.2) lets the scan read any path the Delta log names under that parent, absolute `add` paths included.
+//!   That is the credential's own reach, and it is how Iceberg REST's prefixes are handled.
 //! - **`file:`.** UC answers a `file:` table with no credential at all: that is the empty answer, and the read uses
 //!   the embedded session's own paths.
 //! - **One table per answer.** The cache key names a table by its name; an answer serves only the location it was

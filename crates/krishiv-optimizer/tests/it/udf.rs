@@ -545,6 +545,7 @@ fn udf_folding_leaves_unfoldables_in_the_plan() {
             L::Integer(1),
         )]),
         aggregates: vec![],
+        unsorted_map_keys_from: None,
     }));
     let p = Plan::try_new((*agg).clone()).unwrap();
     let out = optimize_with_udfs(&p, &NoStatistics, &lib, &config).unwrap();

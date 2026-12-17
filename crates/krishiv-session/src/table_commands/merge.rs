@@ -703,7 +703,8 @@ impl Session {
             std::mem::take(&mut request.options),
             &analysis.env.config,
         );
-        let plan = physical.into_table_write(target, TableWriteRequest::RowLevel(request));
+        let plan =
+            physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
         let written = async {
             let mut stream = self.run(&plan, &analysis.env).await?;
             while let Some(batch) = stream.next().await {

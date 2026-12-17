@@ -54,6 +54,8 @@ mod data_file_tests;
 #[cfg(test)]
 mod delete_tests;
 #[cfg(test)]
+mod delete_where_tests;
+#[cfg(test)]
 mod dst_tests;
 #[cfg(test)]
 mod evolution_tests;
@@ -66,14 +68,14 @@ mod maintenance_tests;
 #[cfg(test)]
 mod merge_tests;
 #[cfg(test)]
+mod metastore_commit_tests;
+#[cfg(test)]
 mod mor_fault_tests;
 #[cfg(test)]
 mod mor_sink_tests;
 #[cfg(test)]
 mod mor_tests;
 // The fixtures name `file:/wh/...`, a rooted path that on Windows is on the working drive, not under the fixture directory.
-#[cfg(test)]
-mod metastore_commit_tests;
 #[cfg(test)]
 #[cfg(unix)]
 mod oracle_tests;

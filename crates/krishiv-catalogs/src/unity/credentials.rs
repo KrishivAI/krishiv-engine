@@ -196,7 +196,10 @@ pub(crate) fn parse(answer: Value) -> Result<UcTemporaryCredentials, UnityError>
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if s.is_empty() => None,
         Some(Value::String(s)) => Some(s),
-        Some(_) => return Err(protocol("a url that is not a string")),
+        Some(other) => {
+            wipe(other);
+            return Err(protocol("a url that is not a string"));
+        }
     };
     Ok(UcTemporaryCredentials {
         credential,
@@ -280,7 +283,10 @@ pub(crate) fn parse_delta(
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if s.is_empty() => None,
         Some(Value::String(s)) => Some(s),
-        Some(_) => return Err(protocol("a prefix that is not a string")),
+        Some(other) => {
+            wipe(other);
+            return Err(protocol("a prefix that is not a string"));
+        }
     };
     Ok(UcTemporaryCredentials {
         credential,

@@ -32,6 +32,10 @@ fn call(base: &Url, method: &str, path: &str, body: &str) -> (u16, String) {
         base.port_or_known_default().unwrap()
     );
     let mut s = TcpStream::connect(&host).unwrap();
+    // A server that accepts and goes quiet fails the test; it does not hang the nightly job.
+    let deadline = Some(std::time::Duration::from_secs(30));
+    s.set_read_timeout(deadline).unwrap();
+    s.set_write_timeout(deadline).unwrap();
     write!(
         s,
         "{method} /api/2.1/unity-catalog{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\

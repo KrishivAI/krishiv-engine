@@ -330,6 +330,7 @@ impl Interp<'_> {
                 input,
                 grouping,
                 aggregates,
+                unsorted_map_keys_from: _,
             } => {
                 let Grouping::GroupBy(keys) = grouping else {
                     panic!("grouping sets")

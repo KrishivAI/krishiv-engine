@@ -233,11 +233,26 @@ async fn run_case(
     threads: usize,
     limit: usize,
 ) -> (Result<Vec<String>>, Arc<krishiv_exec::QueryContext>) {
+    run_seeded(case, probe, build, batch_rows, threads, limit, None).await
+}
+
+/// [`run_case`] with `ExecConfig::seed` set: scans hand out their morsels
+/// in an order shuffled by the seed.
+async fn run_seeded(
+    case: &Case,
+    probe: &[Row],
+    build: &[Row],
+    batch_rows: usize,
+    threads: usize,
+    limit: usize,
+    seed: Option<u64>,
+) -> (Result<Vec<String>>, Arc<krishiv_exec::QueryContext>) {
     let root = root(limit);
     let (_manager, scope) = spill();
     let config = ExecConfig {
         batch_size: if probe.len() < 1000 { 5 } else { 1024 },
         join_row_layout: case.row_layout,
+        seed,
         ..ExecConfig::default()
     };
     let q = query(&root, 1, config);
@@ -457,6 +472,14 @@ fn skewed(rows: usize, keys: i64, null_every: i64) -> Vec<Row> {
 /// A tiny budget forces the existence join through grace spill
 /// (partitions, deferred probe rows, repartitioning): the answer is the
 /// reference's, in both key formats.
+///
+/// The seed shuffles the scans' morsels, so the three build drivers grow
+/// evenly: each holds about 225 KiB of the 768 KiB limit when the pool
+/// runs out, less than a 64 KiB write slice's scratch bound, with too
+/// little left in the pool to make up the rest. Every spill used to be
+/// declined and the build failed `UNABLE_TO_ACQUIRE_MEMORY` (every seed
+/// from 0 to 15, and now and then with no seed); a spill now writes
+/// narrower slices when the wide one's scratch cannot be funded.
 #[tokio::test(start_paused = true)]
 async fn spilling_existence_joins_match_the_reference() {
     let build = skewed(30_000, 20_000, 17);
@@ -466,7 +489,7 @@ async fn spilling_existence_joins_match_the_reference() {
         for row_layout in [false, true] {
             let case = Case::existence(false, filter, row_layout);
             let expect = case.reference(&probe, &build);
-            let (got, q) = run_case(&case, &probe, &build, 1024, 3, 768 << 10).await;
+            let (got, q) = run_seeded(&case, &probe, &build, 1024, 3, 768 << 10, Some(0)).await;
             assert!(got.unwrap() == expect, "{case:?}: grace result differs");
             assert!(
                 metric(&q, "HashJoinBuild", "spilled_partitions") > 0,

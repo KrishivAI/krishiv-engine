@@ -43,7 +43,8 @@ pub(crate) enum HttpError {
     },
     /// The egress policy refused the host, before anything was sent.
     Egress(krishiv_store::egress::EgressRefusal),
-    /// The declared token file could not be read, or is empty (Krishiv's own text, never the token or its path).
+    /// The catalog's `token = file:` could not be read when a request needed it (nothing was sent; the reason names
+    /// no path and no token).
     TokenFile(String),
     /// A delegated catalog has no usable user token, or the IdP refused the exchange (Krishiv's own text).
     Delegation(String),

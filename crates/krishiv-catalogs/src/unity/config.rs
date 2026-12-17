@@ -150,7 +150,7 @@ impl UnityConfig {
     /// `KRISHIV_UNSUPPORTED_FEATURE` for `http://` without `allow_http`; `KRISHIV_INVALID_CONFIG_VALUE` for a
     /// malformed URI, token endpoint or limit, or a client-credentials grant without a token endpoint.
     pub fn validate(&self) -> Result<(), KrishivError> {
-        check_url(&self.uri, self.allow_http, "uri")?;
+        check_url(&self.uri, self.allow_http, "uri", false)?;
         if !is_name(&self.catalog) {
             return Err(invalid("catalog", "it is not a usable catalog name"));
         }
@@ -162,7 +162,7 @@ impl UnityConfig {
             | RestAuth::Delegated {
                 token_endpoint: Some(endpoint),
                 ..
-            } => check_url(endpoint, self.allow_http, "tokenEndpoint")?,
+            } => check_url(endpoint, self.allow_http, "tokenEndpoint", true)?,
             RestAuth::ClientCredentials {
                 token_endpoint: None,
                 ..
@@ -215,7 +215,13 @@ pub(crate) fn no_token_endpoint() -> KrishivError {
     )
 }
 
-fn check_url(url: &Url, allow_http: bool, what: &str) -> Result<(), KrishivError> {
+/// `allow_query`: an OAuth token endpoint may carry a query (RFC 6749 section 3.2); the catalog base URI may not.
+fn check_url(
+    url: &Url,
+    allow_http: bool,
+    what: &str,
+    allow_query: bool,
+) -> Result<(), KrishivError> {
     match url.scheme() {
         "https" => {}
         "http" if allow_http => {}
@@ -235,7 +241,7 @@ fn check_url(url: &Url, allow_http: bool, what: &str) -> Result<(), KrishivError
     if !url.username().is_empty() || url.password().is_some() {
         return Err(invalid(what, "it carries credentials"));
     }
-    if url.query().is_some() || url.fragment().is_some() {
+    if url.fragment().is_some() || (!allow_query && url.query().is_some()) {
         return Err(invalid(what, "it carries a query or fragment"));
     }
     Ok(())
@@ -291,6 +297,18 @@ mod tests {
         assert!(c.validate().is_err());
         c.limits.max_depth = 129;
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn a_token_endpoint_may_carry_a_query_the_base_uri_may_not() {
+        let with = Url::parse("https://idp.example/token?tenant=analytics").unwrap();
+        let without = Url::parse("https://idp.example/token").unwrap();
+        check_url(&with, false, "tokenEndpoint", true).unwrap();
+        check_url(&without, false, "tokenEndpoint", true).unwrap();
+        assert!(check_url(&with, false, "uri", false).is_err());
+        check_url(&without, false, "uri", false).unwrap();
+        let fragment = Url::parse("https://idp.example/token?t=1#f").unwrap();
+        assert!(check_url(&fragment, false, "tokenEndpoint", true).is_err());
     }
 
     #[test]

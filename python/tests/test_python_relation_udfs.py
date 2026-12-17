@@ -442,6 +442,34 @@ print("rows", len(ok))
     assert out == "rows 5"
 
 
+def test_a_time_limit_during_a_long_group_stops_the_udf_and_frees_the_pool() -> None:
+    # AGN1: `krishiv.query.maxExecutionTime` cancels the Python work as an interrupt does; the
+    # worker is free for the next query (300 groups of 0.2 s would take a minute).
+    out = _run_isolated(
+        1,
+        """
+import time
+def slow(pdf):
+    time.sleep(0.2)
+    return pdf
+
+spark.conf.set("krishiv.query.maxExecutionTime", "1s")
+res = spark.range(300).repartition(1).groupBy("id").applyInPandas(slow, "id long")
+start = time.monotonic()
+try:
+    res.collect()
+    raise AssertionError("the query ran past its time limit")
+except Exception as e:
+    assert "KRISHIV_QUERY_TIMEOUT" in str(e), str(e)
+assert time.monotonic() - start < 30, "the query did not stop at its time limit"
+spark.conf.set("krishiv.query.maxExecutionTime", "0")
+ok = spark.range(5).mapInPandas(lambda it: it, "id long").collect()
+print("rows", len(ok))
+""",
+    )
+    assert out == "rows 5"
+
+
 def test_a_zero_column_frame_keeps_its_row_count_into_a_map() -> None:
     spark = _spark()
     df = spark.range(5).select()
