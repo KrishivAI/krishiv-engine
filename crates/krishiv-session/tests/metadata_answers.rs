@@ -1098,3 +1098,71 @@ fn a_frame_opened_before_all_agrees_with_the_scan() {
     assert_eq!(format!("{:?}", block_on(df.collect()).unwrap()), before);
     assert!(answered(&s, "all", sql));
 }
+
+/// Zeroes every byte of each Parquet file below `dir` between its leading magic and its footer
+/// (row groups, page indexes, Bloom filters): what is left is what a store serving only the footer
+/// range would give. Returns the files changed.
+fn keep_only_footers(dir: &std::path::Path) -> usize {
+    let mut changed = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            changed += keep_only_footers(&path);
+        } else if path.extension().is_some_and(|e| e == "parquet") {
+            let mut bytes = std::fs::read(&path).unwrap();
+            let n = bytes.len();
+            assert_eq!(&bytes[n - 4..], b"PAR1", "{}", path.display());
+            let len = u32::from_le_bytes(bytes[n - 8..n - 4].try_into().unwrap());
+            let footer = n - 8 - usize::try_from(len).unwrap();
+            bytes[4..footer].fill(0);
+            std::fs::write(&path, bytes).unwrap();
+            changed += 1;
+        }
+    }
+    changed
+}
+
+/// A Parquet answer reads the footers only (section 7 of the F5-MD design): with everything but
+/// the footers zeroed, every answered shape still gives the scan's rows, and a scan fails.
+#[test]
+fn a_parquet_answer_reads_only_the_footers() {
+    let (dir, s) = table("parquet");
+    let queries = [
+        ("spark", "SELECT count(*) FROM t", "100|"),
+        (
+            "spark",
+            "SELECT min(d), max(d), count(d) FROM t",
+            "0|3|100|",
+        ),
+        ("spark", "SELECT count(*) FROM t WHERE d = 2", "25|"),
+        ("all", "SELECT count(v), count(s) FROM t", "100|100|"),
+        (
+            "all",
+            "SELECT min(id), max(id), min(v), max(v) FROM t",
+            "0|99|0|198|",
+        ),
+    ];
+    for (mode, sql, _) in queries {
+        assert!(answered(&s, mode, sql), "{mode}: {sql}");
+    }
+    assert!(keep_only_footers(&dir.path().join("t")) > 0);
+    // A fresh session: no footer or block the first one cached.
+    let s = Session::new().unwrap();
+    let path = dir.path().join("t").display().to_string();
+    run(
+        &s,
+        &[&format!(
+            "CREATE TEMPORARY VIEW t AS SELECT * FROM parquet.`{path}`"
+        )],
+    );
+    for (mode, sql, expected) in queries {
+        let got = rows(&s, mode, sql);
+        assert!(
+            got.ends_with(&format!("\n{expected}")),
+            "{mode}: {sql}: {got}"
+        );
+    }
+    run(&s, &["SET krishiv.optimizer.metadataAnswers = off"]);
+    let scanned = block_on(s.sql("SELECT sum(v) FROM t")).and_then(|df| block_on(df.collect()));
+    assert!(scanned.is_err(), "the data pages are gone: {scanned:?}");
+}
