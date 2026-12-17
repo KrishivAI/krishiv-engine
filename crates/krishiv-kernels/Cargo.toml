@@ -78,3 +78,7 @@ harness = false
 [[bench]]
 name = "datetime_zone"
 harness = false
+
+[[bench]]
+name = "float_sum"
+harness = false
