@@ -33,7 +33,8 @@ fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
 }
 
-/// One scan of one file and the weight of its rows.
+/// One scan and the weight of its rows: of all the files a snapshot added, of all it removed, or
+/// of one file whose deletes changed.
 struct Part {
     rows: Arc<dyn Source>,
     /// The same file under the other side's deletes: its live positions are left out of `rows`.
@@ -51,6 +52,14 @@ pub(in crate::iceberg_v0) async fn snapshot_source(
     changes: &SnapshotChanges,
     config: &Config,
 ) -> krishiv_exec::Result<Arc<dyn Source>> {
+    Ok(Arc::new(source_of(table, changes, config).await?))
+}
+
+async fn source_of(
+    table: &IcebergTable,
+    changes: &SnapshotChanges,
+    config: &Config,
+) -> krishiv_exec::Result<ChangelogSource> {
     let read = table.snapshot(&VersionSpec::Current)?;
     let parent = table
         .table
@@ -93,19 +102,32 @@ pub(in crate::iceberg_v0) async fn snapshot_source(
             ..ScanPushdowns::default()
         })
     };
-    let mut parts = Vec::new();
+    let (mut added, mut removed) = (Vec::new(), Vec::new());
     for change in &changes.changes {
         match change {
-            FileChange::Added { file, .. } => parts.push(Part {
-                rows: whole(&side(&after, &file.file.path)?, false)?,
+            FileChange::Added { file, .. } => added.push(file.file.path.as_str()),
+            FileChange::Removed { file, .. } => removed.push(file.file.path.as_str()),
+            FileChange::DeletesChanged { .. } => {}
+        }
+    }
+    // One scan per side, not per file: a scan costs memory and time to build.
+    let mut parts = Vec::new();
+    for (provider, paths, weight) in [(&before, removed, -1), (&after, added, 1)] {
+        if let Some(first) = paths.first() {
+            let scan = provider
+                .as_ref()
+                .ok_or_else(|| internal(format!("no snapshot to read {first} from")))?
+                .files_scan_of(&paths)?;
+            parts.push(Part {
+                rows: whole(&scan, false)?,
                 except: None,
-                weight: 1,
-            }),
-            FileChange::Removed { file, .. } => parts.push(Part {
-                rows: whole(&side(&before, &file.file.path)?, false)?,
-                except: None,
-                weight: -1,
-            }),
+                weight,
+            });
+        }
+    }
+    for change in &changes.changes {
+        match change {
+            FileChange::Added { .. } | FileChange::Removed { .. } => {}
             FileChange::DeletesChanged { file, .. } => {
                 let old = side(&before, &file.file.path)?;
                 let new = side(&after, &file.file.path)?;
@@ -132,11 +154,11 @@ pub(in crate::iceberg_v0) async fn snapshot_source(
         ),
         None => open(changes.snapshot_id).await?.scan()?.table_schema(),
     };
-    Ok(Arc::new(ChangelogSource {
+    Ok(ChangelogSource {
         schema,
         columns: columns.len(),
         parts,
-    }))
+    })
 }
 
 async fn open_under(
@@ -370,7 +392,7 @@ pub(super) mod tests {
     use krishiv_types::batch::{Batch, Weights};
 
     use super::super::file_changes;
-    use super::{ChangelogSource, Part, snapshot_source};
+    use super::{ChangelogSource, Part, snapshot_source, source_of};
     use crate::iceberg_v0::oracle_tests::{expected, open_table};
     use crate::iceberg_v0::provider::IcebergTableProvider;
     use crate::iceberg_v0::provider_tests::{cell, provider_session};
@@ -703,6 +725,24 @@ pub(super) mod tests {
             changes,
             Rows::from([("1".to_owned(), -1), ("4".to_owned(), -1)])
         );
+    }
+
+    #[test]
+    fn the_files_of_one_side_are_one_scan() {
+        let o = open_table("basic", &expected());
+        let last = *ids("basic").last().unwrap();
+        let mut all = o.rt.block_on(file_changes(&o.table, None, last)).unwrap();
+        let mut s = all.pop().unwrap();
+        let first = all.pop().unwrap();
+        s.changes.extend(first.changes);
+        assert!(s.changes.len() > 1);
+        let source =
+            o.rt.block_on(source_of(&o.table, &s, &Config::new()))
+                .unwrap();
+        assert_eq!(source.parts.len(), 1);
+        let mut rows = Rows::new();
+        read(&o.rt, Arc::new(source), &mut rows);
+        assert_eq!(rows, table_at(&o.rt, &o.table, last));
     }
 
     #[test]
