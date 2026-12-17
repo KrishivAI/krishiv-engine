@@ -32,11 +32,13 @@ pub(super) enum Walk {
     /// length.
     Chunk(u64, u64, String, u64),
     /// A record outside a chunk whose buffer in the reader passes what is
-    /// reserved for that buffer, or an attachment the read copies into its
-    /// batch: its offset, its length, and whether the read copies it (an
-    /// attachment, a message's payload or a schema's data). The reader
-    /// buffers it whole, so it is reserved first, with the copy.
-    Record(u64, u64, bool),
+    /// reserved for that buffer, an attachment the read copies into its
+    /// batch, or a record whose string map takes more to parse than is
+    /// reserved for maps: its offset, its length, whether the read copies
+    /// it (an attachment, a message's payload or a schema's data), and the
+    /// memory its map takes once parsed ([`check::record`]). The reader
+    /// buffers it whole, so it is reserved first, with the copy and the map.
+    Record(u64, u64, bool, usize),
     /// The header of the record at this offset is not wholly in the window:
     /// the reader is fed up to it, then the window is fetched again from it.
     Blocked(u64),
@@ -50,14 +52,18 @@ pub(super) enum Walk {
 /// its batch. `copied` is the opcode of the records the read copies out of
 /// the reader (attachments, messages with their payloads, or schemas with
 /// their data): such a record is reserved with its copy before the reader
-/// reads it. `None` once past the footer, or on a header that cannot be
-/// read (the reader reports the damage).
+/// reads it. A Channel or Metadata record whose map takes more than `maps`
+/// bytes to parse is reserved with them too: as [`check::record`] counts
+/// them when the window holds the record, else as many entries as its
+/// length could hold. `None` once past the footer, or on a header that
+/// cannot be read (the reader reports the damage).
 pub(super) fn next_chunk(
     lin: &mut Linear,
     start: u64,
     b: &Bytes,
     share: usize,
     copied: Option<u8>,
+    maps: usize,
 ) -> Option<Walk> {
     loop {
         let at = lin.next_record?;
@@ -75,8 +81,23 @@ pub(super) fn next_chunk(
         let buffer =
             usize::try_from(len).map_or(usize::MAX, |n| linear_buffer(n.saturating_add(9)));
         let copy = copied == Some(opcode);
-        if opcode != 0x06 && (buffer > share || (copy && opcode == 0x09)) && lin.pos <= at {
-            return Some(Walk::Record(at, len, copy));
+        let map = if matches!(opcode, 0x04 | 0x0C) {
+            let body = usize::try_from(len)
+                .ok()
+                .and_then(|n| b.get(i + 9..).and_then(|r| r.get(..n)));
+            match body {
+                // A damaged record is the reader's to report.
+                Some(body) => check::record(opcode, body).unwrap_or(0),
+                None => check::map_bound(len),
+            }
+        } else {
+            0
+        };
+        if opcode != 0x06
+            && (buffer > share || (copy && opcode == 0x09) || map > maps)
+            && lin.pos <= at
+        {
+            return Some(Walk::Record(at, len, copy, map));
         }
         if opcode == 0x06 {
             // message_start_time, message_end_time, uncompressed_size,
@@ -228,6 +249,9 @@ pub(super) struct Checked {
     /// The most scratch a Channel record's keys take to check
     /// ([`check::distinct_scratch`]).
     pub(super) scratch: usize,
+    /// The memory the string maps of its Channel records take once parsed
+    /// ([`check::record`]), all of them: a linear read keeps each channel.
+    pub(super) maps: usize,
 }
 
 /// Checks that the records of a chunk tile it, each with its fields within
@@ -253,6 +277,7 @@ pub(super) fn check_records(
         messages: 0,
         payload: 0,
         scratch: 0,
+        maps: 0,
     };
     while pos < records.len() {
         let head = records
@@ -266,7 +291,7 @@ pub(super) fn check_records(
             .filter(|e| *e <= records.len())
             .ok_or("a record past the end of its chunk")?;
         let body = &records[pos + 9..end];
-        check::record(head[0], body)?;
+        c.maps = c.maps.saturating_add(check::record(head[0], body)?);
         if let Some(reserved) = scratch
             && head[0] == 0x04
         {

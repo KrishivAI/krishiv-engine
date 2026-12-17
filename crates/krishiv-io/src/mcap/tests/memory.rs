@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Memory a read holds beyond its bytes, reserved before it is built: the
+//! typed `message` column of messages with many list elements, and the
+//! string maps of Metadata and Channel records. Each read is refused under
+//! a pool too small for it and goes through under one that holds it.
+
+use arrow_array::cast::AsArray;
+use arrow_array::{Array, RecordBatch};
+use krishiv_common::error::{ErrorClass, KrishivError};
+
+use super::build::{self, Chan, Layout, Msg};
+use super::{Env, rows};
+use crate::io::{ByteRange, FileRef};
+use crate::request::ScanRequest;
+
+/// A pool too small for the reads below.
+const SMALL: usize = 32 << 20;
+/// A pool that holds them.
+const LARGE: usize = 1 << 30;
+
+/// Whether `e`, or one of its causes, is a refused reservation.
+fn out_of_memory(e: &KrishivError) -> bool {
+    std::iter::once(e)
+        .chain(e.causes())
+        .any(|c| c.error_class() == ErrorClass::UnableToAcquireMemory)
+}
+
+/// Every batch of `file` under a pool of `limit` bytes.
+fn scan(
+    env: &Env,
+    file: &FileRef,
+    kv: &[(&str, &str)],
+    limit: usize,
+) -> Result<Vec<RecordBatch>, KrishivError> {
+    let o = env.options(kv);
+    let schema = env.try_schema_of(std::slice::from_ref(file), &o)?;
+    env.scan_in(
+        file,
+        &ScanRequest::all(schema),
+        &o,
+        ByteRange::whole(file.size),
+        Some(limit),
+    )
+}
+
+/// The layouts each read is tried with: indexed (with a summary) and
+/// linear (without one).
+fn layouts() -> [Layout; 2] {
+    [Layout::indexed("zstd", 10), Layout::bare("zstd", 10)]
+}
+
+/// `n` messages on channel 1, each `data`.
+fn messages(n: u32, data: &[u8]) -> Vec<Msg> {
+    (0..n)
+        .map(|i| Msg {
+            channel: 1,
+            sequence: i,
+            log_time: 10 + u64::from(i),
+            publish_time: 10 + u64::from(i),
+            data: data.to_vec(),
+        })
+        .collect()
+}
+
+#[test]
+fn a_json_list_of_wide_elements_is_reserved_before_it_is_decoded() {
+    let env = Env::new();
+    // Each payload is a list of 20,000 empty objects (60 KB), typed as a
+    // struct of 100 BIGINT fields: each message decodes to about 18 MB.
+    let fields: Vec<String> = (0..100).map(|i| format!("f{i}: BIGINT")).collect();
+    let schema = format!("items ARRAY<STRUCT<{}>>", fields.join(", "));
+    let kv = [("decode", "typed"), ("messageSchema", schema.as_str())];
+    let mut payload = b"{\"items\":[".to_vec();
+    payload.extend_from_slice(&b"{},".repeat(20_000));
+    payload.pop();
+    payload.extend_from_slice(b"]}");
+    for layout in layouts() {
+        let schemas: &[build::Sch<'_>] = &[(1, "A", "jsonschema", b"{}")];
+        let channels: &[Chan] = &[(1, 1, "/a", "json", &[])];
+        let w = build::write(layout, schemas, channels, &messages(4, &payload));
+        let file = env.put(&format!("wide-list-{}.mcap", layout.summary), w.bytes);
+        let e = scan(&env, &file, &kv, SMALL).expect_err("the typed column is reserved");
+        assert!(out_of_memory(&e), "{layout:?}: {e}");
+        let batches = scan(&env, &file, &kv, LARGE).unwrap();
+        // The batches close by the column's bound, as well as by rows and
+        // payload bytes: two messages reach 32 MiB.
+        let sizes: Vec<usize> = batches.iter().map(RecordBatch::num_rows).collect();
+        assert_eq!(sizes, [2, 2], "{layout:?}");
+        let list = batches[0].column_by_name("message").unwrap().as_struct();
+        assert_eq!(list.column(0).as_list::<i32>().value(0).len(), 20_000);
+    }
+}
+
+#[test]
+fn a_json_list_of_narrow_elements_reads_in_a_small_pool() {
+    let env = Env::new();
+    // The same list with one field per element: about 400 KB a message.
+    let kv = [
+        ("decode", "typed"),
+        ("messageSchema", "items ARRAY<STRUCT<f0: BIGINT>>"),
+    ];
+    let mut payload = b"{\"items\":[".to_vec();
+    payload.extend_from_slice(&b"{},".repeat(20_000));
+    payload.pop();
+    payload.extend_from_slice(b"]}");
+    for layout in layouts() {
+        let schemas: &[build::Sch<'_>] = &[(1, "A", "jsonschema", b"{}")];
+        let channels: &[Chan] = &[(1, 1, "/a", "json", &[])];
+        let w = build::write(layout, schemas, channels, &messages(4, &payload));
+        let file = env.put(&format!("narrow-list-{}.mcap", layout.summary), w.bytes);
+        assert_eq!(
+            rows(&scan(&env, &file, &kv, SMALL).unwrap()),
+            4,
+            "{layout:?}"
+        );
+    }
+}
+
+fn varint(out: &mut Vec<u8>, mut v: u64) {
+    while v >= 0x80 {
+        out.push(v.to_le_bytes()[0] | 0x80);
+        v >>= 7;
+    }
+    out.push(v.to_le_bytes()[0]);
+}
+
+fn bytes_field(out: &mut Vec<u8>, field: u64, b: &[u8]) {
+    varint(out, field << 3 | 2);
+    varint(out, b.len() as u64);
+    out.extend_from_slice(b);
+}
+
+fn int_field(out: &mut Vec<u8>, field: u64, v: u64) {
+    varint(out, field << 3);
+    varint(out, v);
+}
+
+/// A descriptor set for `package t; message Inner { int64 f0 = 1; ... }`
+/// with `width` fields, and `message Outer { repeated Inner items = 1; }`.
+fn repeated_descriptor(width: u64) -> &'static [u8] {
+    let field = |name: &str, number: u64, label: u64, ty: u64, type_name: &str| {
+        let mut f = Vec::new();
+        bytes_field(&mut f, 1, name.as_bytes());
+        int_field(&mut f, 3, number);
+        int_field(&mut f, 4, label);
+        int_field(&mut f, 5, ty);
+        if !type_name.is_empty() {
+            bytes_field(&mut f, 6, type_name.as_bytes());
+        }
+        f
+    };
+    let mut inner = Vec::new();
+    bytes_field(&mut inner, 1, b"Inner");
+    for i in 0..width {
+        bytes_field(&mut inner, 2, &field(&format!("f{i}"), i + 1, 1, 3, ""));
+    }
+    let mut outer = Vec::new();
+    bytes_field(&mut outer, 1, b"Outer");
+    bytes_field(&mut outer, 2, &field("items", 1, 3, 11, ".t.Inner"));
+    let mut file = Vec::new();
+    bytes_field(&mut file, 1, b"t.proto");
+    bytes_field(&mut file, 2, b"t");
+    bytes_field(&mut file, 4, &inner);
+    bytes_field(&mut file, 4, &outer);
+    bytes_field(&mut file, 12, b"proto3");
+    let mut set = Vec::new();
+    bytes_field(&mut set, 1, &file);
+    Box::leak(set.into_boxed_slice())
+}
+
+#[test]
+fn a_protobuf_list_of_wide_elements_is_reserved_before_it_is_decoded() {
+    let env = Env::new();
+    // Each payload repeats an empty `Inner` 10,000 times (20 KB); each
+    // element decodes to 50 BIGINT fields.
+    let wide = repeated_descriptor(50);
+    let narrow = repeated_descriptor(1);
+    let payload = [0x0A, 0x00].repeat(10_000);
+    let kv = [("decode", "typed")];
+    for layout in layouts() {
+        for (name, set, small) in [("wide", wide, false), ("narrow", narrow, true)] {
+            let schemas: &[build::Sch<'_>] = &[(1, "t.Outer", "protobuf", set)];
+            let channels: &[Chan] = &[(1, 1, "/a", "protobuf", &[])];
+            let w = build::write(layout, schemas, channels, &messages(3, &payload));
+            let file = env.put(&format!("{name}-pb-{}.mcap", layout.summary), w.bytes);
+            let read = scan(&env, &file, &kv, SMALL);
+            if small {
+                assert_eq!(rows(&read.unwrap()), 3, "{name} {layout:?}");
+            } else {
+                let e = read.expect_err("the typed column is reserved");
+                assert!(out_of_memory(&e), "{name} {layout:?}: {e}");
+            }
+            let batches = scan(&env, &file, &kv, LARGE).unwrap();
+            assert_eq!(rows(&batches), 3, "{name} {layout:?}");
+            let list = batches[0].column_by_name("message").unwrap().as_struct();
+            assert_eq!(list.column(0).as_list::<i32>().value(0).len(), 10_000);
+        }
+    }
+}
+
+/// `n` keys, short and in order, with empty values.
+fn keys(n: usize) -> &'static [(&'static str, &'static str)] {
+    let kv: Vec<(&'static str, &'static str)> = (0..n)
+        .map(|i| (&*Box::leak(format!("k{i:07}").into_boxed_str()), ""))
+        .collect();
+    Box::leak(kv.into_boxed_slice())
+}
+
+#[test]
+fn a_metadata_records_map_is_reserved_before_it_is_parsed() {
+    let env = Env::new();
+    // 400,000 short keys: 6 MB of record, about 70 MB once parsed.
+    let big = keys(400_000);
+    let small = keys(1_000);
+    for layout in layouts() {
+        for (name, kv, fits) in [("big", big, false), ("small", small, true)] {
+            let at = std::cell::Cell::new((0, 0));
+            let w = build::write_side(
+                layout,
+                build::ROBOT_SCHEMAS,
+                build::ROBOT_CHANNELS,
+                &build::robot_messages(),
+                |out| {
+                    let start = out.len();
+                    build::metadata_record(out, "calibration", kv);
+                    at.set((start as u64, (out.len() - start) as u64));
+                },
+                (0, 1),
+                |out| build::metadata_index(out, at.get(), "calibration"),
+            );
+            let file = env.put(&format!("meta-{name}-{}.mcap", layout.summary), w.bytes);
+            let opts = [("table", "metadata")];
+            let read = scan(&env, &file, &opts, SMALL);
+            if fits {
+                assert_eq!(rows(&read.unwrap()), 1, "{name} {layout:?}");
+            } else {
+                let e = read.expect_err("the map is reserved");
+                assert!(out_of_memory(&e), "{name} {layout:?}: {e}");
+            }
+            let batches = scan(&env, &file, &opts, LARGE).unwrap();
+            assert_eq!(rows(&batches), 1, "{name} {layout:?}");
+            let map = batches[0].column_by_name("metadata").unwrap().as_map();
+            assert_eq!(map.value(0).len(), kv.len(), "{name} {layout:?}");
+        }
+    }
+}
+
+/// The metadata of `file`, read in a memory pool of `limit` bytes.
+fn metadata(env: &Env, file: &FileRef, limit: usize) -> Result<usize, KrishivError> {
+    use crate::format::FileFormat;
+    use crate::{McapFormat, MetadataNeeds};
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    let pool = TreePool::new(&MemoryConfig {
+        limit: Some(limit),
+        ..MemoryConfig::default()
+    });
+    let io = env.io.clone().with_memory(pool.child("q", None));
+    env.rt
+        .block_on(McapFormat.read_metadata(&io, file, MetadataNeeds::default(), &env.options(&[])))
+        .map(|m| m.schema().fields().len())
+        .map_err(|e| e.into_error("channel.mcap"))
+}
+
+#[test]
+fn a_channels_map_is_reserved_before_it_is_parsed() {
+    let env = Env::new();
+    // A channel with 400,000 metadata keys (6 MB, about 70 MB parsed).
+    let kv = keys(400_000);
+    let channels: &'static [Chan] = Box::leak(Box::new([(1, 0, "/a", "json", kv)]));
+    let data = b"{}".to_vec();
+    // In the summary, read with the file's metadata.
+    let w = build::write(
+        Layout::indexed("zstd", 10),
+        &[],
+        channels,
+        &messages(2, &data),
+    );
+    let file = env.put("channel-summary.mcap", w.bytes);
+    let e = metadata(&env, &file, SMALL).expect_err("the summary's map is reserved");
+    assert!(out_of_memory(&e), "{e}");
+    assert!(metadata(&env, &file, LARGE).unwrap() > 0);
+    assert_eq!(rows(&scan(&env, &file, &[], LARGE).unwrap()), 2);
+    // Read linearly: in the data section, and inside a chunk.
+    let cases = [
+        ("data", Layout::bare("zstd", 10), channels),
+        (
+            "chunk",
+            Layout {
+                chunk_channels: channels,
+                ..Layout::bare("", 10)
+            },
+            &[][..],
+        ),
+    ];
+    for (name, layout, top) in cases {
+        let w = build::write(layout, &[], top, &messages(2, &data));
+        let file = env.put(&format!("channel-{name}.mcap"), w.bytes);
+        let Err(e) = scan(&env, &file, &[], SMALL) else {
+            panic!("{name}: the map is not reserved");
+        };
+        assert!(out_of_memory(&e), "{name}: {e}");
+        assert_eq!(rows(&scan(&env, &file, &[], LARGE).unwrap()), 2, "{name}");
+    }
+}

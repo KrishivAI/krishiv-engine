@@ -202,7 +202,7 @@ impl Catalog {
                         + c.message_encoding.len()
                         + c.metadata
                             .iter()
-                            .map(|(k, v)| k.len() + v.len() + 48)
+                            .map(|(k, v)| k.len() + v.len() + check::MAP_ENTRY_BYTES)
                             .sum::<usize>()
                         + 96
                 })
@@ -510,7 +510,8 @@ pub(crate) async fn fetch(
 
 /// The summary section of `file`, if it has one. The records it keeps (up
 /// to the summary bytes read) are reserved in `kept` as they are read,
-/// twice: once as parsed, once for the catalog copied from them.
+/// twice: once as parsed, once for the catalog copied from them; so are
+/// the string maps its Channel records parse into, before any is parsed.
 async fn read_summary(
     io: &IoContext,
     file: &FileRef,
@@ -528,7 +529,8 @@ async fn read_summary(
     window
         .read(io, file, file.size.saturating_sub(WINDOW), usize::MAX)
         .await?;
-    check_summary(io, file, &mut window, limit).await?;
+    let maps = check_summary(io, file, &mut window, limit).await?;
+    let maps = maps.saturating_mul(2);
     let mut pos = 0_u64;
     let mut fed = 0_usize;
     while let Some(event) = reader.next_event() {
@@ -550,7 +552,8 @@ async fn read_summary(
                 let k =
                     usize::try_from(file.size.saturating_sub(pos)).map_or(n, |left| n.min(left));
                 fed = fed.saturating_add(k);
-                io.resize_reservation(kept, fed.saturating_mul(2)).await?;
+                io.resize_reservation(kept, fed.saturating_mul(2).saturating_add(maps))
+                    .await?;
                 let data = window.read(io, file, pos, n).await?;
                 let k = data.len();
                 reader.insert(k).copy_from_slice(data);
@@ -579,24 +582,25 @@ async fn read_summary(
 /// and the summary's CRC when the footer records one (a zero CRC means
 /// none). A footer record must be 20 bytes long, whether or not the file
 /// has a summary. A file whose footer cannot be read is left to the
-/// summary reader, which reports it.
+/// summary reader, which reports it. Returns the memory the summary's
+/// string maps (its Channel records' metadata) take once parsed.
 async fn check_summary(
     io: &IoContext,
     file: &FileRef,
     window: &mut Window,
     limit: usize,
-) -> FormatResult<()> {
+) -> FormatResult<usize> {
     // Footer record (opcode, length, 20 bytes) and the end magic.
     const TAIL: u64 = 1 + 8 + 20 + 8;
     let Some(footer_at) = file.size.checked_sub(TAIL) else {
-        return Ok(());
+        return Ok(0);
     };
     // The footer up to its CRC: opcode, length, summary start, summary
     // offset start; then the CRC.
     const SIGNED: usize = 1 + 8 + 8 + 8;
     let footer = window.read(io, file, footer_at, SIGNED + 4).await?;
     if footer.len() < SIGNED + 4 || footer[0] != 0x02 {
-        return Ok(());
+        return Ok(0);
     }
     let field = |r: Range<usize>| -> [u8; 8] {
         let mut b = [0; 8];
@@ -610,12 +614,13 @@ async fn check_summary(
     let crc = u64::from_le_bytes(field(SIGNED..SIGNED + 4));
     let signed = footer[..SIGNED].to_vec();
     if pos == 0 {
-        return Ok(());
+        return Ok(0);
     }
     if pos < MIN_FILE - TAIL || pos > footer_at {
         return Err(corrupt_footer("a summary start outside the file"));
     }
     let mut sum = 0_u32;
+    let mut maps = 0_usize;
     while pos < footer_at {
         let head = window.read(io, file, pos, 9).await?;
         if head.len() < 9 {
@@ -640,14 +645,15 @@ async fn check_summary(
         sum = crc32_extend(sum, &head[..9]);
         let data = window.read(io, file, body, n).await?;
         sum = crc32_extend(sum, data);
-        check::record(opcode, data)
+        let map = check::record(opcode, data)
             .map_err(|e| corrupt_footer(format!("a damaged summary record: {e}")))?;
+        maps = maps.saturating_add(map);
         pos = end;
     }
     if crc != 0 && u64::from(crc32_extend(sum, &signed)) != crc {
         return Err(corrupt_footer("a summary whose CRC does not match"));
     }
-    Ok(())
+    Ok(maps)
 }
 
 /// Whether `range` lies within a file of `size` bytes.

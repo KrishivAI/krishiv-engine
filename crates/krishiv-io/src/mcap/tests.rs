@@ -16,6 +16,7 @@ mod build;
 mod conformance;
 mod damage;
 mod grants;
+mod memory;
 mod pushdown;
 mod typed;
 

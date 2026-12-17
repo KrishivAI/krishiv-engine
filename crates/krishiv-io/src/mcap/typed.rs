@@ -46,6 +46,9 @@ pub(crate) enum Typed {
         /// Whether a selected channel set `target` (false: the file has no
         /// selected channel, and `target` is `messageSchema` or empty).
         from_channel: bool,
+        /// The bytes of the widest element of a list, and of the widest
+        /// entry of a map, in `target` ([`width`]).
+        widest: (usize, usize),
     },
 }
 
@@ -105,10 +108,7 @@ impl Typed {
         let Some(((encoding, schema), topics)) = each.next() else {
             // No channel: an empty read, its message the struct the user
             // named or an empty one.
-            return Ok(Self::Json {
-                target: json_target(None, opts)?.to_arrow(),
-                from_channel: false,
-            });
+            return Ok(Self::json(json_target(None, opts)?.to_arrow(), false));
         };
         if let Some((_, other)) = each.next() {
             let list = |t: BTreeSet<String>| t.into_iter().collect::<Vec<_>>().join(", ");
@@ -158,14 +158,20 @@ impl Typed {
                         ))));
                     }
                 };
-                Ok(Self::Json {
-                    target: json_target(mapped, opts)?.to_arrow(),
-                    from_channel: true,
-                })
+                Ok(Self::json(json_target(mapped, opts)?.to_arrow(), true))
             }
             other => Err(FormatError::Other(unsupported(format!(
                 "decode=typed on MCAP '{other}' messages (protobuf and json are decoded; read the others with decode=envelope)"
             )))),
+        }
+    }
+
+    fn json(target: ArrowType, from_channel: bool) -> Self {
+        let widest = widest(&target);
+        Self::Json {
+            target,
+            from_channel,
+            widest,
         }
     }
 
@@ -177,11 +183,46 @@ impl Typed {
         }
     }
 
-    /// Bytes the `message` column takes per row, roughly: each field's
-    /// value and validity, one element per list or map. Strings and binary
-    /// count their offsets only, as their text is bounded by the payload's.
-    pub(crate) fn row_bytes(&self) -> usize {
-        width(&self.arrow_type())
+    /// An upper bound, roughly, on the memory decoding the message
+    /// `payload` takes, for its row of the `message` column: the row's
+    /// fields (each value and validity), and each element of a list or map
+    /// the payload holds, at any depth, and the payload's length, which
+    /// bounds the text of its strings and binary values.
+    ///
+    /// A protobuf message is walked with its descriptor
+    /// ([`protobuf::Decoder::decode_bytes`], which also counts the
+    /// decoder's own cells). A JSON document is not parsed: each list
+    /// element is the first of its array or follows a comma, and each map
+    /// entry the first of its object or follows a comma, so the `[`, `{`
+    /// and `,` bytes bound them (more, as those in strings and between
+    /// struct fields count too), each at the widest element of its kind.
+    pub(crate) fn message_bytes(&self, payload: &[u8]) -> usize {
+        match self {
+            Self::Protobuf { decoder, .. } => decoder.decode_bytes(payload),
+            Self::Json {
+                target,
+                widest: (list, map),
+                ..
+            } => {
+                // The text of its strings is at most the payload.
+                let row = width(target).saturating_add(payload.len());
+                if *list == 0 && *map == 0 {
+                    return row;
+                }
+                let (mut arrays, mut objects, mut commas) = (0usize, 0usize, 0usize);
+                for b in payload {
+                    match b {
+                        b'[' => arrays += 1,
+                        b'{' => objects += 1,
+                        b',' => commas += 1,
+                        _ => {}
+                    }
+                }
+                row.saturating_add(arrays.saturating_mul(*list))
+                    .saturating_add(objects.saturating_mul(*map))
+                    .saturating_add(commas.saturating_mul((*list).max(*map)))
+            }
+        }
     }
 
     /// Memory the decoder holds, roughly: for each node of the type its
@@ -259,6 +300,23 @@ impl Typed {
 /// Bytes [`Typed::heap_size`] counts for each node of the type.
 const TYPE_NODE_BYTES: usize = 256;
 
+/// The bytes ([`width`]) of the widest element of a list (`.0`), and of the
+/// widest entry of a map (`.1`), in `t`.
+fn widest(t: &ArrowType) -> (usize, usize) {
+    let max = |a: (usize, usize), b: (usize, usize)| (a.0.max(b.0), a.1.max(b.1));
+    match t {
+        ArrowType::Struct(fields) => fields
+            .iter()
+            .map(|f| widest(f.data_type()))
+            .fold((0, 0), max),
+        ArrowType::List(f) | ArrowType::LargeList(f) => {
+            max((width(f.data_type()), 0), widest(f.data_type()))
+        }
+        ArrowType::Map(f, _) => max((0, width(f.data_type())), widest(f.data_type())),
+        _ => (0, 0),
+    }
+}
+
 /// The nodes of the type `t`: itself and every field and element under it.
 fn nodes(t: &ArrowType) -> usize {
     let under = match t {
@@ -276,7 +334,7 @@ fn nodes(t: &ArrowType) -> usize {
 }
 
 /// Bytes a value of `t` takes in a column, roughly (see
-/// [`Typed::row_bytes`]).
+/// [`Typed::message_bytes`]): one element per list or map.
 fn width(t: &ArrowType) -> usize {
     let child = match t {
         ArrowType::Null => return 0,

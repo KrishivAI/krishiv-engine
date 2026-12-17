@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `from_protobuf`: a column of messages into one Arrow array of the Spark type of the message (see `schema`).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::desc::{DefaultValue, FieldDescriptor, Kind, MessageDescriptor};
@@ -20,7 +21,7 @@ use super::DescriptorSet;
 use super::json;
 use super::options::{ParseMode, ProtoOptions};
 use super::schema::{self, FieldConv, Out, PlanField, Shape, StructPlan};
-use super::wire::{Malformed, Parsed, Raw, Slot, collect};
+use super::wire::{Malformed, Parsed, Raw, Slot, collect, each_value, packable, wire_type};
 use crate::error::unsupported;
 
 /// A decoded value, before it is put in an Arrow array.
@@ -67,6 +68,8 @@ pub struct Decoder {
     set: DescriptorSet,
     /// Two fields of a message that differ only by case: Spark's field matching fails on the first message it reads.
     ambiguous: bool,
+    /// What decoding the repeated and nested fields of a message costs ([`Self::decode_bytes`]).
+    cost: Cost,
 }
 
 /// Whether any struct of `plan` has two proto fields whose names differ only by case.
@@ -126,8 +129,10 @@ impl Decoder {
         let (spark, plan) = schema::build(msg, &opts)?;
         let arrow = spark.to_arrow();
         let ambiguous = has_case_clash(&plan);
+        let cost = Cost::of(&plan, &arrow);
         Ok(Self {
             ambiguous,
+            cost,
             plan,
             spark,
             arrow,
@@ -184,6 +189,18 @@ impl Decoder {
         build(&self.arrow, &cells).map_err(|e| unsupported(format!("from_protobuf result: {e}")))
     }
 
+    /// An upper bound, roughly, on the memory [`Self::decode`] takes for the message `bytes` and its part of the result:
+    /// for the message and each element of a repeated or map field, at any depth (counted from the wire, packed ones
+    /// included), its decoded cells and its Arrow form; and the strings and bytes it copies, twice. A message that does not
+    /// parse is counted as far as it parses, as the decode fails on it.
+    pub(crate) fn decode_bytes(&self, bytes: &[u8]) -> usize {
+        bytes
+            .len()
+            .saturating_mul(2)
+            .saturating_add(value_bytes(&self.arrow))
+            .saturating_add(self.cost.walk(bytes))
+    }
+
     fn message(&self, bytes: &[u8]) -> Result<Cell, Failure> {
         if self.ambiguous {
             return Err(Failure::Malformed);
@@ -198,6 +215,145 @@ impl Decoder {
             return Err(Failure::Malformed);
         }
         convert_struct(&ctx, &self.plan, &parsed, 0)
+    }
+}
+
+/// Bytes decoding one value takes beside its Arrow form: its cell and its raw wire value.
+const NODE_BYTES: usize = size_of::<Cell>() + size_of::<Raw<'static>>();
+
+/// Bytes decoding one value of `t` takes, roughly: for it and each value under it (one element per list or map) a cell, a
+/// raw wire value, a value and a validity byte (or an offset or a view for a nested or variable-width one).
+fn value_bytes(t: &ArrowType) -> usize {
+    let under = match t {
+        ArrowType::Struct(fields) => fields
+            .iter()
+            .map(|f| value_bytes(f.data_type()))
+            .fold(0, usize::saturating_add),
+        ArrowType::List(f) | ArrowType::LargeList(f) | ArrowType::Map(f, _) => {
+            value_bytes(f.data_type())
+        }
+        _ => 0,
+    };
+    let own = match t {
+        ArrowType::Utf8View | ArrowType::BinaryView => 16,
+        _ => t.primitive_width().unwrap_or(8),
+    };
+    NODE_BYTES
+        .saturating_add(own)
+        .saturating_add(1)
+        .saturating_add(under)
+}
+
+/// What decoding the repeated and nested fields of a message costs, by field number ([`Decoder::decode_bytes`]).
+#[derive(Debug, Clone, Default)]
+struct Cost {
+    fields: BTreeMap<u32, FieldCost>,
+}
+
+#[derive(Debug, Clone)]
+enum FieldCost {
+    /// A repeated field: the bytes of each element, the wire type of a packed element (for a kind that packs), and the
+    /// cost of the fields of an element message.
+    List {
+        each: usize,
+        packed: Option<u8>,
+        sub: Option<Cost>,
+    },
+    /// A map: the bytes of each entry, and the cost of the fields of a message value.
+    Map { each: usize, sub: Option<Cost> },
+    /// A singular message: the cost of its fields (its own value is counted with its parent's).
+    Single(Cost),
+}
+
+impl Cost {
+    /// The cost of the message `plan` read into `arrow` (its struct type).
+    fn of(plan: &StructPlan, arrow: &ArrowType) -> Self {
+        let mut fields = BTreeMap::new();
+        let ArrowType::Struct(types) = arrow else {
+            return Self { fields };
+        };
+        if plan.dummy {
+            return Self { fields };
+        }
+        let sub = |c: &FieldConv, t: &ArrowType| match &c.out {
+            Out::Struct(p) => Some(Self::of(p, t)),
+            _ => None,
+        };
+        for (pf, f) in plan.fields.iter().zip(types.iter()) {
+            let cost = match (&pf.shape, f.data_type()) {
+                (Shape::List(c), ArrowType::List(e) | ArrowType::LargeList(e)) => {
+                    let kind = c.fd.kind();
+                    FieldCost::List {
+                        each: value_bytes(e.data_type()),
+                        packed: packable(&kind).then(|| wire_type(&kind, false)),
+                        sub: sub(c, e.data_type()),
+                    }
+                }
+                (Shape::Map(_, v, _), ArrowType::Map(e, _)) => {
+                    let value = match e.data_type() {
+                        ArrowType::Struct(kv) => kv.get(1).map(|f| f.data_type()),
+                        _ => None,
+                    };
+                    FieldCost::Map {
+                        each: value_bytes(e.data_type()),
+                        sub: value.and_then(|t| sub(v, t)),
+                    }
+                }
+                (Shape::Single(c), t) => match sub(c, t) {
+                    Some(s) => FieldCost::Single(s),
+                    None => continue,
+                },
+                _ => continue,
+            };
+            fields.insert(pf.fd.number(), cost);
+        }
+        Self { fields }
+    }
+
+    /// The bytes the repeated and nested fields of the message `buf` take to decode: each element of a repeated or map
+    /// field, and the fields of each element and nested message, as far as `buf` parses.
+    fn walk(&self, buf: &[u8]) -> usize {
+        if self.fields.is_empty() {
+            return 0;
+        }
+        let mut total = 0usize;
+        // A malformed message fails the decode: what parsed is counted.
+        let _ = each_value(buf, |number, wt, raw| {
+            let more = match (self.fields.get(&number), raw) {
+                (None, _) => 0,
+                (Some(FieldCost::List { each, packed, .. }), Raw::Len(body))
+                    if wt == 2 && packed.is_some() =>
+                {
+                    // One element per varint (each ends in a byte without the continuation bit), or per 8 or 4 bytes.
+                    let n = match packed {
+                        Some(0) => body.iter().filter(|b| **b & 0x80 == 0).count(),
+                        Some(1) => body.len() / 8,
+                        _ => body.len() / 4,
+                    };
+                    each.saturating_mul(n)
+                }
+                (Some(FieldCost::List { each, sub, .. }), raw) => match (sub, raw) {
+                    (Some(sub), Raw::Len(b)) => each.saturating_add(sub.walk(b)),
+                    _ => *each,
+                },
+                (Some(FieldCost::Map { each, sub }), raw) => match (sub, raw) {
+                    (Some(sub), Raw::Len(entry)) => {
+                        let mut value = 0usize;
+                        let _ = each_value(entry, |n, _, r| {
+                            if let (2, Raw::Len(v)) = (n, r) {
+                                value = value.saturating_add(sub.walk(v));
+                            }
+                        });
+                        each.saturating_add(value)
+                    }
+                    _ => *each,
+                },
+                (Some(FieldCost::Single(sub)), Raw::Len(b)) => sub.walk(b),
+                (Some(FieldCost::Single(_)), _) => 0,
+            };
+            total = total.saturating_add(more);
+        });
+        total
     }
 }
 

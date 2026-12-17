@@ -73,16 +73,19 @@ impl<'a> Body<'a> {
         self.skip(n)
     }
 
-    /// A u32 byte-length-prefixed map of strings to strings.
-    fn string_map(&mut self) -> Result<(), String> {
+    /// A u32 byte-length-prefixed map of strings to strings: the memory
+    /// parsing it takes ([`map_bytes`]).
+    fn string_map(&mut self) -> Result<usize, String> {
         let n = self.u32()?;
         let inner = self.take(n)?;
         let mut m = Body { b: inner, at: 0 };
+        let mut entries = 0usize;
         while m.left() > 0 {
             m.string()?;
             m.string()?;
+            entries += 1;
         }
-        Ok(())
+        Ok(map_bytes(entries, n))
     }
 
     /// A u32 byte-length-prefixed array or map of fixed-size entries.
@@ -93,6 +96,28 @@ impl<'a> Body<'a> {
         }
         self.skip(n)
     }
+}
+
+/// Bytes one entry of a parsed string map takes beyond its text, roughly:
+/// its key and value `String`s and their allocations, and its share of the
+/// `BTreeMap`'s nodes.
+pub(crate) const MAP_ENTRY_BYTES: usize = 160;
+
+/// The memory parsing a string map of `entries` entries in `bytes` bytes
+/// into a `BTreeMap<String, String>` takes, roughly: each entry, and the
+/// text, which is at most the map's bytes.
+fn map_bytes(entries: usize, bytes: usize) -> usize {
+    entries
+        .saturating_mul(MAP_ENTRY_BYTES)
+        .saturating_add(bytes)
+}
+
+/// An upper bound on [`record`]'s map memory for a Channel or Metadata
+/// record of `len` bytes not yet read: as many entries as its length holds
+/// (each takes at least its two length prefixes).
+pub(crate) fn map_bound(len: u64) -> usize {
+    let n = usize::try_from(len).unwrap_or(usize::MAX);
+    map_bytes(n / 8, n)
 }
 
 /// Maps of at most this many entries are checked for a repeated key pair by
@@ -219,9 +244,15 @@ pub(crate) fn distinct_keys(body: &[u8]) -> Result<(), String> {
 /// never parsed. The footer and data end records must be exactly their
 /// fields' length: the spec says they will not be extended (other records
 /// may gain fields, which readers ignore).
-pub(crate) fn record(opcode: u8, body: &[u8]) -> Result<(), String> {
+///
+/// Returns the memory the parser's string map takes for the record: what
+/// a Channel's or Metadata record's map is parsed into (a `BTreeMap` of
+/// `String`s, many times the bytes of a map of short entries), so it can be
+/// reserved before the record is parsed; 0 for other records.
+pub(crate) fn record(opcode: u8, body: &[u8]) -> Result<usize, String> {
     let mut b = Body { b: body, at: 0 };
     let r = &mut b;
+    let mut map = 0;
     match opcode {
         0x00 => return Err("a record of the reserved opcode 0x00".to_owned()),
         // Header: profile, library.
@@ -243,7 +274,7 @@ pub(crate) fn record(opcode: u8, body: &[u8]) -> Result<(), String> {
             r.skip(4)?;
             r.string()?;
             r.string()?;
-            r.string_map()?;
+            map = r.string_map()?;
         }
         // Message: channel, sequence, log time, publish time, then data.
         0x05 => r.skip(22)?,
@@ -290,7 +321,7 @@ pub(crate) fn record(opcode: u8, body: &[u8]) -> Result<(), String> {
         // Metadata: name, map.
         0x0C => {
             r.string()?;
-            r.string_map()?;
+            map = r.string_map()?;
         }
         // Metadata index: offset, length, name.
         0x0D => {
@@ -309,7 +340,7 @@ pub(crate) fn record(opcode: u8, body: &[u8]) -> Result<(), String> {
             if opcode == 0x02 { "footer" } else { "data end" }
         ));
     }
-    Ok(())
+    Ok(map)
 }
 
 #[cfg(test)]
@@ -418,5 +449,27 @@ mod tests {
         // is no repeat.
         let keys = ["unit".to_owned(), "units".to_owned(), "v".to_owned()];
         assert!(distinct_keys(&channel(&keys)).is_ok());
+    }
+
+    #[test]
+    fn a_records_map_memory_counts_its_entries_and_text() {
+        use super::{MAP_ENTRY_BYTES, map_bound};
+
+        // Three keys of 2 bytes and values of 1: 3 * (4 + 2 + 4 + 1) bytes.
+        let keys: Vec<String> = (0..3).map(|i| format!("k{i}")).collect();
+        assert_eq!(record(0x04, &channel(&keys)), Ok(3 * MAP_ENTRY_BYTES + 33));
+        assert_eq!(record(0x04, &channel(&[])), Ok(0));
+        // A metadata record: name `m`, then the same map.
+        let map = &channel(&keys)[18..];
+        let mut meta = 1u32.to_le_bytes().to_vec();
+        meta.push(b'm');
+        meta.extend_from_slice(map);
+        assert_eq!(record(0x0C, &meta), Ok(3 * MAP_ENTRY_BYTES + 33));
+        // Records without a map take none.
+        assert_eq!(record(0x05, &[0; 30]), Ok(0));
+        // The bound for a record not yet read holds the parsed record: each
+        // entry takes at least 8 bytes.
+        assert!(map_bound(meta.len() as u64) >= 3 * MAP_ENTRY_BYTES + 33);
+        assert_eq!(map_bound(0), 0);
     }
 }
