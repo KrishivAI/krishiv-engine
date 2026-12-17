@@ -394,3 +394,107 @@ fn unique_keys_only_run_as_one_hash_aggregate() {
     })
     .unwrap();
 }
+
+/// The incremental (stream) nodes walk their inputs as children, and batch instantiation refuses each of them with
+/// an internal error (they run only under the incremental refresh, never as batch tasks).
+#[test]
+fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
+    use crate::physical::{
+        DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDeltaJoinPlan,
+        StreamDeltaScanPlan, StreamDistinctPlan,
+    };
+    use krishiv_common::error::ErrorClass;
+    use krishiv_plan::{ReadSource, Scan};
+
+    let feed = || {
+        PhysNode::StreamDeltaScan(Box::new(StreamDeltaScanPlan {
+            scan: crate::physical::ScanNode {
+                decided: None,
+                id: crate::physical::ScanId(0),
+                scan: Scan {
+                    source: ReadSource::Table {
+                        name: vec!["t".to_owned()],
+                        options: std::collections::BTreeMap::new(),
+                    },
+                    output: Vec::new(),
+                    version: None,
+                },
+                projection: Vec::new(),
+                filter: None,
+                runtime_filters: Vec::new(),
+                row_stage: crate::operators::RowStageSettings::default(),
+                row_id: false,
+            },
+            from: None,
+            to: None,
+        }))
+    };
+    let aggregate = || StreamAggregatePlan {
+        input: Box::new(feed()),
+        operator_id: OperatorId(1),
+        aggregate: single(),
+    };
+    let cases = [
+        (feed(), 0),
+        (
+            PhysNode::StreamDeltaJoin(StreamDeltaJoinPlan {
+                operator_id: OperatorId(1),
+                inputs: (0..3)
+                    .map(|_| DeltaJoinInput {
+                        input: feed(),
+                        keys: vec![0],
+                        projection: vec![0],
+                    })
+                    .collect(),
+                null_safe: vec![false],
+                residual: None,
+            }),
+            3,
+        ),
+        (PhysNode::StreamIncAggregate(aggregate()), 1),
+        (PhysNode::StreamRecomputeGroups(aggregate()), 1),
+        (
+            PhysNode::StreamDistinct(StreamDistinctPlan {
+                input: Box::new(feed()),
+                operator_id: OperatorId(1),
+                keys: vec![0],
+                args: Vec::new(),
+            }),
+            1,
+        ),
+    ];
+    let worker = super::WorkerContext::new(Arc::new(crate::planner::MemoryTables::new()));
+    for (mut node, inputs) in cases {
+        assert_eq!(node.children().len(), inputs, "{node:?}");
+        assert!(
+            node.children()
+                .iter()
+                .all(|c| matches!(c, PhysNode::StreamDeltaScan(_)))
+        );
+        assert_eq!(node.children_mut().len(), inputs, "{node:?}");
+        let plan = crate::physical::PhysicalPlan::new(
+            node,
+            Arc::new(arrow_schema::Schema::empty()),
+            crate::planner::ExplainNode::leaf("Stream", ""),
+            crate::physical::ExprEnv {
+                ansi: true,
+                legacy_statistical_aggregate: false,
+                zone: Some(0),
+                zone_name: None,
+                query_start_micros: 0,
+                user: Arc::from("u"),
+                map_key_dedup_last_win: false,
+                legacy_java_charsets: false,
+                legacy_coding_error_action: false,
+                legacy_time_parser: false,
+                exception_time_parser: false,
+                no_second_offsets: false,
+                binary_output_style: None,
+                spark_version: None,
+            },
+        );
+        let e = super::instantiate(&plan, &worker).err().unwrap();
+        assert_eq!(e.error_class(), ErrorClass::InternalError, "{e}");
+        assert!(e.to_string().contains("batch instantiation"), "{e}");
+    }
+}
