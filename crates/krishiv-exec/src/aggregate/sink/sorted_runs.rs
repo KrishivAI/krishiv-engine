@@ -608,7 +608,7 @@ impl HashAggregate {
             .iter()
             .map(|a| {
                 let at = |n: usize| a.args().get(n).and_then(|&i| cols.get(i));
-                a.projected(new, at(0), at(1), false)
+                a.projected(new, &at, false)
             })
             .sum();
         let keys = (runs.keys.len() + new).max(runs.keys.capacity()) * 2 * size_of::<i64>();

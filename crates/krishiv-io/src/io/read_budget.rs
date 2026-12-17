@@ -5,9 +5,12 @@
 //! whatever else reports the query's reads (a coordinator summing its tasks' bytes), which trips
 //! once past its limit.
 
+use std::collections::HashSet;
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use super::FileRef;
 
 /// What a budget calls, once, when a charge takes it past its limit: the total read then.
 pub type OnExceeded = Box<dyn Fn(u64) + Send + Sync>;
@@ -20,6 +23,9 @@ pub struct ReadBudget {
     used: AtomicU64,
     exceeded: AtomicBool,
     on_exceeded: OnExceeded,
+    /// The files this query's own footer reads fetched whole: their bytes are charged already, so
+    /// a scan that takes them from memory charges nothing more.
+    whole: Mutex<HashSet<FileRef>>,
 }
 
 impl fmt::Debug for ReadBudget {
@@ -42,6 +48,7 @@ impl ReadBudget {
             used: AtomicU64::new(0),
             exceeded: AtomicBool::new(false),
             on_exceeded,
+            whole: Mutex::default(),
         })
     }
 
@@ -57,6 +64,22 @@ impl ReadBudget {
         if total > self.limit && !self.exceeded.swap(true, Ordering::AcqRel) {
             (self.on_exceeded)(total);
         }
+    }
+
+    /// Notes that a read charged here fetched all of `file`.
+    pub(crate) fn read_whole(&self, file: &FileRef) {
+        self.whole
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(file.clone());
+    }
+
+    /// Whether a read charged here fetched all of `file` ([`Self::read_whole`]).
+    pub(crate) fn has_read_whole(&self, file: &FileRef) -> bool {
+        self.whole
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(file)
     }
 
     /// The limit in bytes.

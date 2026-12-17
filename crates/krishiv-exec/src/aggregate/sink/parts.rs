@@ -30,7 +30,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use arrow_array::RecordBatch;
 use krishiv_common::error::KrishivError;
 use krishiv_memory::{ConsumerHandle, SpillError, SpillFile, SpillWriter};
-use krishiv_types::batch::Batch;
 
 use super::{HEADROOM, Run, Spiller, Table, bump, chunks, writer_panicked};
 use crate::error::Result;
@@ -356,8 +355,8 @@ impl Spiller {
     pub(super) fn panic_in_test(&self) {}
 
     /// Writes the groups `ids` with writer `w` as one partition file. The
-    /// inner error is the writer's (a refused scratch among them: nothing
-    /// of that batch was written, and the dropped writer leaves no file).
+    /// inner error is the writer's (a refused scratch among them: the dropped
+    /// writer leaves no file, so the partition can be written again).
     fn write_part(
         &self,
         mut w: SpillWriter,
@@ -370,20 +369,13 @@ impl Spiller {
             self.query.check_cancelled()?;
             // A chunk of large sketch states is cut by bytes, so its `binary` column stays under the offset limit.
             let mut rest = c;
-            // A refused scratch writes nothing and leaves the writer usable: the same groups are tried again in a
-            // smaller prefix (down to one group) before the refusal is the caller's.
-            let mut limit = rest.len();
             while !rest.is_empty() {
-                let n = table.state_cut(rest).clamp(1, rest.len()).min(limit.max(1));
+                let n = table.state_cut(rest).clamp(1, rest.len());
                 let (now, later) = rest.split_at(n);
-                match w.write(&Batch::new(state(now)?)) {
-                    Ok(()) => {
-                        rest = later;
-                        limit = rest.len();
-                    }
-                    Err(SpillError::Memory(_)) if n > 1 => limit = n / 2,
-                    Err(e) => return Ok(Err(e)),
+                if let Err(e) = self.write_states(&mut w, state(now)?)? {
+                    return Ok(Err(e));
                 }
+                rest = later;
             }
         }
         Ok(Ok(self.finish(w)?))

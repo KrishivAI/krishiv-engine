@@ -94,8 +94,9 @@ Paths are relative to this crate.
   flag is part of `SessionOwner`, so a cookie or prepared handle made with it is unknown to the same caller without it
   (and the reverse); read statements and prepared reads run; every statement that is not a `READ` (as a statement, an
   update or a prepared statement or update) and reads by path are refused with
-  `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`; `SetSessionOptions` succeeds as the protocol says and names every option
-  in `errors` as `ERROR` (`catalog`/`schema` too, `use_error`), which carries no class: the class is in the audit
+  `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, except a top-level `USE`; `SetSessionOptions` succeeds as the protocol says,
+  takes `catalog` and `schema` (the session's own position) and names every setting in `errors` as `ERROR`, which
+  carries no class: the class is in the audit
   record and the log (`tests/service/read_only.rs`); each refusal leaves one `krishiv::audit` record
   (the session's and Connect's shared refusal, `Session::refuse_read_only`: krishiv-session `tests/access_audit.rs`,
   krishiv-connect-server `tests/read_only.rs` `each_connect_read_only_refusal_leaves_one_audit_record`)
@@ -109,8 +110,10 @@ Paths are relative to this crate.
 - `src/xdbc_info.rs` `xdbc_type_info_data()` (design §5): the `GetXdbcTypeInfo` table, built once in `Inner`, one row
   per Spark type a column can have (Spark SQL names; all 13 interval field ranges, each with its subcode; complex,
   variant, geo and `VOID` types have no XDBC code and are not listed); served without a session, counted `xdbc_type_info`
-- `src/sql_info.rs` `sql_info_data(&ServerInfo)` (design §5): the `GetSqlInfo` table (arrow-flight `SqlInfoDataBuilder`):
-  name `Krishiv`, not read-only, SQL yes, Substrait no, transactions none (ADBC reads it at connect), cancel yes,
+- `src/sql_info.rs` `sql_info_data(&ServerInfo)` (public) / `sql_info_data_for(&ServerInfo, read_only)` (crate-private)
+  (design §5): the `GetSqlInfo` table (arrow-flight `SqlInfoDataBuilder`): name `Krishiv`, `READ_ONLY` false (true in
+  the table a read-only caller gets, ON-E1; the server builds both), SQL yes, Substrait no, transactions none (ADBC
+  reads it at connect), cancel yes,
   backtick quotes, `\` as the search-string escape (the metadata patterns' escape; without it Arrow's JDBC driver answers `""` and DBeaver sends `_` unescaped, IE-8c), case-insensitive identifiers, bulk ingestion yes without transactions; versions, keywords and the four function lists come from the caller
 - `src/status.rs` `flight_status` / `code_of` (design §6): a `KrishivError` as the Flight SQL gRPC status, from its
   client-safe form (`KrishivError::for_client`); Spark's message text capped at 2 KiB (`... [truncated; error id <id>]`), the full error logged under the id, trailing metadata `x-krishiv-error-class`,

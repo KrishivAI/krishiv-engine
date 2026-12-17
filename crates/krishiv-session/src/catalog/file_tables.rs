@@ -35,8 +35,15 @@ impl QueryCatalog {
     /// # Errors
     /// Listing errors (`PATH_NOT_FOUND` once a view's files are gone, ...)
     /// and errors reading the files' footers.
-    pub(crate) async fn open_files(&self, plan: &LogicalPlan) -> Result<(), KrishivError> {
-        self.open_files_with(plan, true).await
+    ///
+    /// With `hold` (a plan that is run), the ranges a distinct-value sample
+    /// fetched are kept for the table's scan until the query ends.
+    pub(crate) async fn open_files(
+        &self,
+        plan: &LogicalPlan,
+        hold: bool,
+    ) -> Result<(), KrishivError> {
+        self.open_files_with(plan, true, hold).await
     }
 
     /// As [`Self::open_files`], taking no distinct-value samples: they read column values, which a
@@ -45,10 +52,15 @@ impl QueryCatalog {
         &self,
         plan: &LogicalPlan,
     ) -> Result<(), KrishivError> {
-        self.open_files_with(plan, false).await
+        self.open_files_with(plan, false, false).await
     }
 
-    async fn open_files_with(&self, plan: &LogicalPlan, sample: bool) -> Result<(), KrishivError> {
+    async fn open_files_with(
+        &self,
+        plan: &LogicalPlan,
+        sample: bool,
+        hold: bool,
+    ) -> Result<(), KrishivError> {
         self.check_reference_options(plan)?;
         let scans = self.file_scans(plan);
         for (key, source, table, _, partitions) in &scans {
@@ -138,7 +150,7 @@ impl QueryCatalog {
         // Boxed: the sample's future would otherwise nest inside every
         // caller's state machine (the MCP server's overflows the layout depth).
         if sample {
-            Box::pin(self.sample_distinct(plan, &scans)).await;
+            Box::pin(self.sample_distinct(plan, &scans, hold)).await;
         }
         Ok(())
     }
