@@ -15,7 +15,8 @@ use super::{
     agg_output_filter::EXEC_AGG_OUTPUT_FILTER, agg_sorted_runs::EXEC_AGG_SORTED_RUNS,
     agg_top_n_bound::EXEC_AGG_TOP_N_BOUND, build_projection::EXEC_JOIN_BUILD_PROJECTION,
     direct_keys::EXEC_AGG_DIRECT_KEYS, distinct_count::EXEC_AGG_DISTINCT_COUNT_AT_MERGE,
-    join_cost::JOIN_COST, partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION,
+    ivm_late_retraction::IVM_LATE_RETRACTION, join_cost::JOIN_COST,
+    partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION,
     scan_instance::EXEC_SCAN_INSTANCE_PROJECTION,
 };
 
@@ -287,6 +288,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &IO_LATE_MATERIALIZATION,
     &STREAM_LATE_ROWS,
     &STREAM_DELIVERY,
+    &IVM_LATE_RETRACTION,
     &IO_PARQUET_PAGE_INDEX_ENABLED,
     &IO_PARQUET_BLOOM_FILTER_ENABLED,
     &IO_PARQUET_DICTIONARY_FILTER_ENABLED,
@@ -910,8 +912,9 @@ pub static QUERY_MAX_SCAN_BYTES: ConfigEntry = ConfigEntry {
     default: Some(ConfigValue::Size(0)),
     doc: "The most bytes a query may read from storage (files and object stores, and the rows a \
           Python data source returns, counted by their Arrow size; not cached results, in-memory \
-          tables or the metadata read while planning): past it the query is cancelled and fails \
-          with `KRISHIV_QUERY_SCAN_LIMIT`. The limit is read when the query starts and holds for \
+          tables or the metadata read while planning; file data that planning or an earlier query \
+          already holds in memory counts when a scan takes it): past it the query is cancelled and \
+          fails with `KRISHIV_QUERY_SCAN_LIMIT`. The limit is read when the query starts and holds for \
           that one execution: one DataFrame collected twice at once is two queries with a limit \
           each, and each statement of a SQL script has its own (unlike \
           `krishiv.query.maxExecutionTime`, which times the whole script). Reads on this process \

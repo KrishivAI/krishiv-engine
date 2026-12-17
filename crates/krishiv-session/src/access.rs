@@ -447,14 +447,18 @@ impl Session {
     /// In a read-only session (ON-E1) every statement that is not a `READ`, and every target that
     /// needs a privilege outside [`READ_ONLY_PRIVILEGES`], is refused here first with
     /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`: the one check both `Session::sql` and the catalog API
-    /// (`spark.catalog.*`, through `authorize_as`) pass.
+    /// (`spark.catalog.*`, through `authorize_as`) pass. The one exception is a statement that is
+    /// itself a `USE` (`setCurrentCatalog` and `setCurrentDatabase` run one): it changes only which
+    /// names this session writes short, and `Session::exec_use` answers for an object the principal
+    /// may not see as for a missing one. A `USE` inside a script, an `EXECUTE IMMEDIATE` or an
+    /// `EXPLAIN ANALYZE` is refused with the statement that holds it.
     pub(crate) async fn authorize_statement(
         &self,
         statement: &Statement,
         class: StatementClass,
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
-        if self.state.read_only {
+        if self.state.read_only && !matches!(statement, Statement::Use(_)) {
             read_only_statement(
                 class,
                 required_targets(statement, &env.parser)
