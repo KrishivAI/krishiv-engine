@@ -1270,7 +1270,7 @@ krishiv.catalog.<name>.tenants         = acme, globex                         (a
 krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest; default false: read-only)
+krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity; default false: read-only)
 krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
                                                                                  principal's name only: for a catalog that binds each session's user itself;
@@ -3521,6 +3521,15 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
 ###### Required Methods
 
 - `open`: The table's provider, read with `inputs`.
+
+##### Provided Methods
+
+- ```rust
+  fn open_for_write(self: Arc<Self>, inputs: ScanInputs) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> { /* ... */ }
+  ```
+  The table's provider as the target of a write (Spark's `loadTable(ident, writePrivileges)`):
+  a catalog that grants storage access per operation asks for write access here, never in
+  `open`, whose provider may then refuse writes. The default opens it as a scan does.
 
 #### Trait `CallerSoftDelete`
 

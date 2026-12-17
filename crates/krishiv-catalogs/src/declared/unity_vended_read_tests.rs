@@ -548,7 +548,7 @@ fn delegated_users_get_their_own_vended_answers(managed: bool) {
         .unwrap();
     let user = |name: &str| {
         let s = Session::builder()
-            .runtime(std::sync::Arc::clone(&runtime))
+            .runtime(Arc::clone(&runtime))
             .principal(Principal::new(name, PrincipalKind::User))
             .build()
             .unwrap();

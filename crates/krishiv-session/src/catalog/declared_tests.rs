@@ -689,3 +689,12 @@ fn use_of_a_hidden_declared_namespace_is_schema_not_found() {
     assert_eq!(position(&ana), ["lake", "db", "lake", "db"]);
     block_on(async { root.sql("USE lake.ops").await?.collect().await }).unwrap();
 }
+
+/// A catalog that grants no per-operation access opens a write target as it opens a scan.
+#[test]
+fn open_for_write_defaults_to_open() {
+    let opens = Arc::new(AtomicUsize::new(0));
+    let s = session(&Arc::new(Lake::default()));
+    block_on(Arc::new(Rows(Arc::clone(&opens))).open_for_write(s.procedure_inputs())).unwrap();
+    assert_eq!(opens.load(Ordering::SeqCst), 1);
+}
