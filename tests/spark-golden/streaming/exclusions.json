@@ -1,0 +1,230 @@
+{
+ "format_version": 1,
+ "exclusions": [
+  {
+   "case": "batch-ids/empty-file",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S2"
+  },
+  {
+   "case": "batch-ids/empty-source",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S2"
+  },
+  {
+   "case": "batch-ids/failed-first-batch-is-replayed",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S2"
+  },
+  {
+   "case": "batch-ids/failed-middle-batch-is-replayed",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S2"
+  },
+  {
+   "case": "batch-ids/filter-removes-every-row",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S2"
+  },
+  {
+   "case": "batch-ids/ids-continue-across-runs",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S2"
+  },
+  {
+   "case": "batch-ids/once-without-new-data",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S2"
+  },
+  {
+   "case": "batch-ids/rerun-without-new-data",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S2"
+  },
+  {
+   "case": "errors/batch-write-on-stream",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "errors/collect-on-stream",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "errors/duplicate-active-query-name",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "errors/file-source-without-schema",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "errors/max-files-per-trigger-negative",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "errors/max-files-per-trigger-text",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "errors/max-files-per-trigger-zero",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "errors/memory-sink-without-query-name",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "errors/output-mode-unknown",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "errors/parquet-sink-complete-aggregate",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "errors/parquet-sink-update",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "errors/parquet-sink-without-checkpoint",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "errors/sink-format-unknown",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "errors/trigger-available-now-false",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "errors/trigger-continuous-file-source",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "errors/trigger-once-false",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "errors/trigger-processing-time-empty",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "errors/trigger-processing-time-month",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "errors/trigger-processing-time-negative",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "errors/trigger-processing-time-unparsable",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "errors/trigger-two-kinds",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "errors/write-stream-on-batch",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "foreach-batch/always-raises",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "foreach-batch/batch-is-not-streaming",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "foreach-batch/no-action-commits",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "foreach-batch/raises-after-an-action",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "foreach-batch/raises-in-both-runs",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "foreach-batch/two-actions-same-rows",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "triggers/available-now-latest-first",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "triggers/available-now-max-files-1",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "triggers/available-now-max-files-2",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "triggers/available-now-max-files-above-count",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "triggers/available-now-no-limit",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "triggers/available-now-target-is-captured",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "triggers/max-files-changed-between-runs",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "triggers/once-ignores-max-files",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  },
+  {
+   "case": "triggers/once-then-once",
+   "reason": "no streaming runtime on main; Krishiv cannot start this query",
+   "owner_step": "S1"
+  }
+ ]
+}
