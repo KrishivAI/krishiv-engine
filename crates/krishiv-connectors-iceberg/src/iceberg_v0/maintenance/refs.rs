@@ -60,13 +60,6 @@ pub(crate) struct Retention {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CreateMode {
     /// `CREATE`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "W5b: ALTER TABLE .. CREATE BRANCH|TAG has no SQL syntax yet; the tests build it"
-        )
-    )]
     Create,
     /// `CREATE .. IF NOT EXISTS`.
     IfNotExists,
@@ -80,13 +73,6 @@ pub(crate) enum CreateMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RefChange {
     /// `ALTER TABLE t CREATE|REPLACE BRANCH|TAG`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "W5b: ALTER TABLE .. CREATE BRANCH|TAG has no SQL syntax yet; the tests build it"
-        )
-    )]
     Put {
         kind: RefKind,
         name: String,
@@ -96,13 +82,6 @@ pub(crate) enum RefChange {
         retention: Retention,
     },
     /// `ALTER TABLE t DROP BRANCH|TAG`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "W5b: ALTER TABLE .. DROP BRANCH|TAG has no SQL syntax yet; the tests build it"
-        )
-    )]
     Drop {
         kind: RefKind,
         name: String,

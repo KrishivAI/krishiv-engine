@@ -826,3 +826,35 @@ fn rewrite_data_files_refuses_what_it_does_not_run_yet() {
     );
     assert!(e.to_string().contains("read-only"), "{e}");
 }
+
+/// `ALTER TABLE .. CREATE|REPLACE|DROP BRANCH|TAG` (W5b) through a declared REST catalog: each
+/// statement commits `set-snapshot-ref` / `remove-snapshot-ref`, and Iceberg's refusals come back.
+#[test]
+fn branch_and_tag_ddl_runs_through_the_rest_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = krishiv_connectors_iceberg::testing::write_table(dir.path()).unwrap();
+    let (server, lake) = super::write_tests::catalog(&table, &[]);
+    let s = lake_session(&server, true);
+    let run = |sql: &str| block_on(async { s.sql(sql).await?.collect().await });
+    let refs = || lake.lock().unwrap().metadata["refs"].clone();
+    run("ALTER TABLE lake.db.t CREATE BRANCH b1 RETAIN 2 DAYS").unwrap();
+    run("ALTER TABLE lake.db.t CREATE TAG t1").unwrap();
+    let after = refs();
+    assert_eq!(after["b1"]["type"], "branch", "{after}");
+    assert_eq!(after["b1"]["max-ref-age-ms"], 2 * 86_400_000, "{after}");
+    assert_eq!(after["t1"]["type"], "tag", "{after}");
+    assert_eq!(after["b1"]["snapshot-id"], after["t1"]["snapshot-id"]);
+    // `IF NOT EXISTS` leaves it; a plain `CREATE` of an existing ref is Iceberg's refusal.
+    run("ALTER TABLE lake.db.t CREATE BRANCH IF NOT EXISTS b1").unwrap();
+    let e = run("ALTER TABLE lake.db.t CREATE BRANCH b1").unwrap_err();
+    assert!(e.to_string().contains("Ref b1 already exists"), "{e}");
+    run("ALTER TABLE lake.db.t DROP TAG t1").unwrap();
+    run("ALTER TABLE lake.db.t DROP TAG IF EXISTS t1").unwrap();
+    assert!(refs().get("t1").is_none());
+    let e = run("ALTER TABLE lake.db.t DROP TAG t1").unwrap_err();
+    assert!(e.to_string().contains("Tag does not exist: t1"), "{e}");
+    run("ALTER TABLE lake.db.t DROP BRANCH b1").unwrap();
+    assert!(refs().get("b1").is_none());
+    let e = run("ALTER TABLE lake.db.t DROP BRANCH main").unwrap_err();
+    assert!(e.to_string().contains("Cannot remove main branch"), "{e}");
+}

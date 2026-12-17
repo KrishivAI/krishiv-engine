@@ -31,7 +31,7 @@ fn quote(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
-fn quote_all(parts: &[String]) -> String {
+pub(crate) fn quote_all(parts: &[String]) -> String {
     parts.iter().map(|p| quote(p)).collect::<Vec<_>>().join(".")
 }
 
@@ -755,7 +755,7 @@ fn rearrange(
 /// `e` naming the catalog `catalog` when it is a catalog's refusal of procedures: Spark's
 /// `missingCatalogProceduresAbilityError(plugin)` names `plugin.name` (v4.3.0
 /// `QueryCompilationErrors.scala`), which a catalog's own default refusal cannot know.
-fn names_plugin(e: KrishivError, catalog: &str) -> KrishivError {
+pub(crate) fn names_plugin(e: KrishivError, catalog: &str) -> KrishivError {
     if e.error_class() == krishiv_common::error::ErrorClass::MissingCatalogAbilityProcedures {
         return MissingCatalogAbilityProcedures {
             plugin: catalog.to_owned(),

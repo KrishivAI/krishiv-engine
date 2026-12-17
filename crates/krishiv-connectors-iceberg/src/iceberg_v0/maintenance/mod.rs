@@ -112,6 +112,19 @@ const REMOVE_ORPHAN_FILES: &[ProcedureParameter] = &[
     opt("stream_results", T::Boolean),
 ];
 
+/// `op` is `create` or `drop`; `kind` `branch` or `tag`; `mode` is `create`, `if_not_exists`,
+/// `replace` or `create_or_replace` for `create`, `if_exists` or `must_exist` for `drop`.
+const ALTER_REFS_PARAMETERS: &[ProcedureParameter] = &[
+    req("table", T::String),
+    req("op", T::String),
+    req("kind", T::String),
+    req("name", T::String),
+    req("mode", T::String),
+    opt("snapshot_id", T::Long),
+    opt("retain_ms", T::Long),
+    opt("min_snapshots", T::Long),
+    opt("max_snapshot_age_ms", T::Long),
+];
 const FAST_FORWARD: &[ProcedureParameter] = &[
     req("table", T::String),
     req("branch", T::String),
@@ -164,7 +177,7 @@ const REMOVE_ORPHAN_FILES_ORDER: &[&str] = &[
 ];
 
 /// The procedures of an Iceberg catalog's `system` namespace.
-const NAMES: [&str; 9] = [
+const NAMES: [&str; 10] = [
     "expire_snapshots",
     "rewrite_manifests",
     "rewrite_data_files",
@@ -174,7 +187,13 @@ const NAMES: [&str; 9] = [
     "rollback_to_snapshot",
     "rollback_to_timestamp",
     "ancestors_of",
+    ALTER_REFS,
 ];
+
+/// The internal procedure behind `ALTER TABLE .. CREATE|REPLACE|DROP BRANCH|TAG`: the session fills
+/// its arguments from the statement. It changes what `CALL` of its name does no more than the
+/// statement does (the same privilege, the same commit).
+pub(crate) const ALTER_REFS: &str = "__alter_refs";
 
 /// The procedure `name` (lower-case) over `tables`; `None` for a name Iceberg's `system`
 /// namespace does not have in this build (Spark's other procedures are not offered).
@@ -239,6 +258,7 @@ impl Procedure for Maintenance {
             "rollback_to_snapshot" => ROLLBACK_TO_SNAPSHOT,
             "rollback_to_timestamp" => ROLLBACK_TO_TIMESTAMP,
             "ancestors_of" => ANCESTORS_OF,
+            ALTER_REFS => ALTER_REFS_PARAMETERS,
             _ => REMOVE_ORPHAN_FILES,
         }
     }
@@ -294,6 +314,7 @@ impl Procedure for Maintenance {
                 }
                 "remove_orphan_files" => self.orphans(table, &args, ctx.memory.as_ref()).await,
                 "ancestors_of" => self.ancestors(table, &args).await,
+                ALTER_REFS => self.alter_refs(table, &args).await,
                 "fast_forward"
                 | "set_current_snapshot"
                 | "rollback_to_snapshot"
@@ -402,6 +423,58 @@ impl Maintenance {
         columns.push(Arc::new(Int64Array::from(vec![moved.before])));
         columns.push(Arc::new(Int64Array::from(vec![moved.after])));
         batch(self.name, fields, columns)
+    }
+
+    /// `ALTER TABLE .. CREATE|REPLACE|DROP BRANCH|TAG`: one commit of ref updates, no rows.
+    async fn alter_refs(
+        &self,
+        table: &str,
+        args: &[ProcedureValue],
+    ) -> Result<RecordBatch, KrishivError> {
+        let text = |i: usize| match args.get(i) {
+            Some(ProcedureValue::String(s)) => s.as_str(),
+            _ => "",
+        };
+        let number = |i: usize| args.get(i).and_then(long);
+        let kind = if text(2) == "tag" {
+            refs::RefKind::Tag
+        } else {
+            refs::RefKind::Branch
+        };
+        let name = text(3).to_owned();
+        let change = if text(1) == "drop" {
+            refs::RefChange::Drop {
+                kind,
+                name,
+                if_exists: text(4) == "if_exists",
+            }
+        } else {
+            refs::RefChange::Put {
+                kind,
+                name,
+                mode: match text(4) {
+                    "if_not_exists" => refs::CreateMode::IfNotExists,
+                    "replace" => refs::CreateMode::Replace,
+                    "create_or_replace" => refs::CreateMode::CreateOrReplace,
+                    _ => refs::CreateMode::Create,
+                },
+                snapshot_id: number(5),
+                retention: refs::Retention {
+                    max_ref_age_ms: number(6),
+                    min_snapshots_to_keep: number(7).and_then(|n| i32::try_from(n).ok()),
+                    max_snapshot_age_ms: number(8),
+                },
+            }
+        };
+        let t = self.tables.open(table).await?;
+        let (committer, io, clock) = t.maintenance_parts(io_clock)?;
+        let cx = super::commit::CommitContext {
+            io: &io,
+            clock: clock.as_ref(),
+            max_metadata_bytes: t.max_metadata_bytes(),
+        };
+        refs::change_refs(committer.as_ref(), cx, &change).await?;
+        Ok(RecordBatch::new_empty(Arc::new(Schema::empty())))
     }
 
     /// `rewrite_data_files` runs in the session, which has the query context its scans and

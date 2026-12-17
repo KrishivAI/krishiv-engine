@@ -1330,6 +1330,12 @@ impl Session {
                 return Ok(done);
             }
         }
+        if matches!(
+            a.action,
+            AlterTableAction::CreateRef(_) | AlterTableAction::DropRef { .. }
+        ) {
+            return self.exec_alter_refs(a).await;
+        }
         let (name, table) = self.altered_table(a, &env)?;
         #[cfg(feature = "delta")]
         if is_delta_table(&table) {
@@ -1970,6 +1976,7 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 #[cfg(test)]
 mod owned_directory_tests;
 
+mod declared_refs;
 mod declared_writes;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
