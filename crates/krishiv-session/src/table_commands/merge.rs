@@ -390,7 +390,7 @@ impl Session {
             // counts `numSourceRows` in the same pass (`incrSourceRowCountExpr`).
             None if insert_only => None,
             // Only the metric needs it.
-            None => Some(held.frame.count().await?),
+            None => Some(held.frame.clone().internal().count().await?),
         };
         let materialize_ms = if held.kind == super::merge_source::SourceKind::Spilled {
             materialize_started.elapsed().as_millis()
@@ -491,7 +491,7 @@ impl Session {
             ]);
             // Folded a batch at a time: the summary (a row per file and action) is not held.
             let mut fold = FoundFold::new(resolved.len());
-            let mut stream = per_file.execute_stream().await?;
+            let mut stream = per_file.internal().execute_stream().await?;
             while let Some(batch) = stream.next().await {
                 fold.add(&batch?)?;
             }
@@ -706,7 +706,7 @@ impl Session {
         let plan =
             physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
         let written = async {
-            let mut stream = self.run(&plan, &analysis.env).await?;
+            let mut stream = self.run_internal(&plan, &analysis.env).await?;
             while let Some(batch) = stream.next().await {
                 batch?;
             }

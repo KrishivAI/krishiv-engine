@@ -401,7 +401,7 @@
   },
   "KRISHIV_MCP_STATEMENT_NOT_ALLOWED" : {
     "message" : [
-      "The read-only MCP server runs one read statement; this statement is of class <statementClass>."
+      "A read-only session runs read statements only; this statement is of class <statementClass>."
     ],
     "sqlState" : "42501"
   },
@@ -502,15 +502,21 @@
     ],
     "sqlState" : "HY008"
   },
+  "KRISHIV_QUERY_RESULT_LIMIT" : {
+    "message" : [
+      "The query <queryId> returned more than its limit of <limit> <unit>, and was cancelled. The limit is its resource group's \"<setting>\", which only an administrator can raise: return less, with a LIMIT, a filter, an aggregate or fewer columns."
+    ],
+    "sqlState" : "HY008"
+  },
   "KRISHIV_QUERY_SCAN_LIMIT" : {
     "message" : [
-      "The query <queryId> read <bytesRead> bytes from storage, past its limit of <limit> bytes, and was cancelled. Raise \"krishiv.query.maxScanBytes\" (0 is no limit), or make the query read less: filter on partition columns, or select fewer columns."
+      "The query <queryId> read <bytesRead> bytes from storage, past its limit of <limit> bytes, set by \"<setting>\", and was cancelled. <advice>"
     ],
     "sqlState" : "HY008"
   },
   "KRISHIV_QUERY_TIMEOUT" : {
     "message" : [
-      "The query <queryId> ran longer than its limit of <limit> and was cancelled. Raise \"krishiv.query.maxExecutionTime\", or make the query cheaper."
+      "The query <queryId> ran longer than its limit of <limit>, set by \"<setting>\", and was cancelled. <advice>"
     ],
     "sqlState" : "HY008"
   },

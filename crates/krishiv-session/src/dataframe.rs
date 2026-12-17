@@ -112,10 +112,12 @@ impl StorageLevel {
         replication: 2,
         ..Self::DISK_ONLY
     };
-    /// `OFF_HEAP`: accepted as `MEMORY_ONLY`.
+    /// `OFF_HEAP`: Spark's disk, memory and off-heap level, serialized; accepted as
+    /// `MEMORY_AND_DISK`.
     pub const OFF_HEAP: Self = Self {
         use_off_heap: true,
-        ..Self::MEMORY_ONLY
+        deserialized: false,
+        ..Self::MEMORY_AND_DISK
     };
 }
 
@@ -254,6 +256,10 @@ pub struct DataFrame {
     statement_spans: bool,
     /// Owns what the plan reads by a name no SQL spells (a script result's table), as long as it lives.
     pub(crate) keep: Vec<Arc<dyn std::any::Any + Send + Sync>>,
+    /// Whether the engine runs this frame for itself (a cache fill, a checkpoint's snapshot, a
+    /// row-level command's find query, a script's intermediate result): its rows never reach a
+    /// caller, so a resource group's result caps do not apply ([`Self::internal`]).
+    internal: bool,
 }
 
 impl fmt::Debug for DataFrame {
@@ -284,7 +290,23 @@ impl DataFrame {
             statement: None,
             statement_spans: false,
             keep: Vec::new(),
+            internal: false,
         }
+    }
+
+    /// This frame as a query the engine runs for itself: its rows are consumed by the engine
+    /// (a cache fill, a checkpoint, a command's find query, a script's intermediate result),
+    /// never delivered to a caller, so a resource group's result-row and result-byte caps
+    /// (`perQueryResultRowsLimit`, `perQueryResultBytesLimit`) do not stop it. Every other limit
+    /// holds. Frames derived from this one stay internal.
+    pub(crate) fn internal(mut self) -> Self {
+        self.internal = true;
+        self
+    }
+
+    /// Whether [`Self::internal`] was called on this frame or the one it derives from.
+    pub(crate) fn is_internal(&self) -> bool {
+        self.internal
     }
 
     /// A frame over `plan`, which keeps its plan id, owning `keep`: the frame a registration's
@@ -326,6 +348,7 @@ impl DataFrame {
             statement: self.statement_for_derived(),
             statement_spans: false,
             keep: self.keep.clone(),
+            internal: self.internal,
         }
     }
 
@@ -1195,6 +1218,23 @@ impl DataFrame {
         self.pin_substituted(a, &a.analyzed, sub)
     }
 
+    /// [`cache_substituted`](Self::cache_substituted) as `EXPLAIN` shows it, the registered
+    /// caches without data included. The plan is not for execution.
+    pub(crate) fn cache_shown(
+        &self,
+        a: &Arc<Analysis>,
+    ) -> Result<(Option<AnalyzedPlan>, SnapshotLease), KrishivError> {
+        let stats = krishiv_exec::planner::ProviderStatistics(
+            Arc::clone(&a.env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
+        );
+        let sub = self
+            .session
+            .state
+            .cache
+            .substitute_shown(&a.analyzed, &stats);
+        self.pin_substituted(a, &a.analyzed, sub)
+    }
+
     /// [`cache_substituted`](Self::cache_substituted) of the nodes below the root of `analyzed`,
     /// a subplan of `a`'s: what a cached plan itself reads from the cache.
     pub(crate) fn cache_substituted_below(
@@ -1294,8 +1334,9 @@ impl DataFrame {
                     cap: a.env.cache_cap,
                     claim,
                     tables: {
-                        let mut tables = crate::cache::read_tables(a.analyzed.plan.root());
-                        tables.extend(crate::cache::unresolved_tables(&self.plan));
+                        let cased = a.env.analysis.conf.case_sensitive;
+                        let mut tables = crate::cache::read_tables(a.analyzed.plan.root(), cased);
+                        tables.extend(crate::cache::unresolved_tables(&self.plan, cased));
                         tables.sort();
                         tables.dedup();
                         tables
@@ -1372,10 +1413,12 @@ impl DataFrame {
     /// [`persist`](Self::persist) under the name `CACHE TABLE` or `catalog.cacheTable` was given.
     pub(crate) fn persist_as(&self, level: StorageLevel, label: Option<&str>) -> Self {
         if self.invalid.is_none() {
+            let case_sensitive = self.session.query_env().analysis.conf.case_sensitive;
             self.session.state.cache.request(
                 Arc::clone(&self.plan),
                 self.keep.clone(),
                 level,
+                case_sensitive,
                 label.map(Arc::from),
             );
         }
