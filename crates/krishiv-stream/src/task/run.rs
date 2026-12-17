@@ -10,6 +10,21 @@
 //! Each wait races the query's cancellation: cancelling the query ends [`StreamTask::run`] with the
 //! query's cancellation error at its next await, and dropping the task (or the `run` future)
 //! drops its reader and writer, which release their credit reservations.
+//!
+//! **Cancel safety.** A pending output send is never dropped except when the task itself is
+//! cancelled: a `Data` send hands over its slices (and routed parts) across awaits, so a dropped
+//! send would deliver part of a batch and lose the rest. The loop therefore races a send only
+//! against the query's cancellation, which ends the task; the receivers then see their sender gone
+//! without `End` and fail the epoch. Barrier requests, timers and coordinator messages reach a task
+//! through its [`FrameInput`] (a source's [`SourceInput`](super::SourceInput)), which the loop
+//! reads only between sends. Head-of-line blocking follows: a writer sends its routed parts in task
+//! order, so one slow downstream task stalls the others, and that time is the whole task's
+//! *backpressured* time (as in Flink; skew shows up as backpressure).
+//!
+//! **Memory.** The receivers' credit reservations bound what is queued between tasks. What a task
+//! holds while it waits for credit (the step's output, up to a whole routed batch) is charged to
+//! its in-flight reservation ([`StreamTask::with_in_flight`]) until each frame is sent, so the
+//! memory pool sees it and the bound is real: credit plus one output per task.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,7 +34,7 @@ use futures::future::{BoxFuture, Either, select};
 use krishiv_common::error::KrishivError;
 use krishiv_exec::QueryContext;
 use krishiv_exec::exchange::stream::{StreamExchangeReader, StreamExchangeWriter, StreamFrame};
-use krishiv_memory::Clock;
+use krishiv_memory::{Clock, Reservation};
 use krishiv_types::batch::Batch;
 
 /// Where a task's frames come from: the merged, aligned input of a stream exchange, or (S2) a
@@ -98,12 +113,14 @@ impl FrameOutput for StreamExchangeWriter {
 #[derive(Debug, Default)]
 pub struct TaskMeter {
     busy_ns: AtomicU64,
+    barrier_ns: AtomicU64,
     backpressured_ns: AtomicU64,
     idle_ns: AtomicU64,
     rows_in: AtomicU64,
     bytes_in: AtomicU64,
     rows_out: AtomicU64,
     bytes_out: AtomicU64,
+    held_bytes: AtomicU64,
 }
 
 /// A reading of a [`TaskMeter`]. Bytes are the Arrow memory size of the frames' batches.
@@ -111,6 +128,9 @@ pub struct TaskMeter {
 pub struct TaskTimes {
     /// Nanoseconds in the step.
     pub busy_ns: u64,
+    /// The part of `busy_ns` spent on `Barrier` frames (the per-epoch work S3-B's epoch sizing
+    /// weighs).
+    pub barrier_ns: u64,
     /// Nanoseconds waiting to send (no credit downstream).
     pub backpressured_ns: u64,
     /// Nanoseconds waiting for input.
@@ -123,6 +143,8 @@ pub struct TaskTimes {
     pub rows_out: u64,
     /// Bytes sent.
     pub bytes_out: u64,
+    /// Bytes of the step's output the task holds now, not yet sent (a gauge, not a total).
+    pub held_bytes: u64,
 }
 
 impl TaskMeter {
@@ -131,12 +153,14 @@ impl TaskMeter {
         let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
         TaskTimes {
             busy_ns: get(&self.busy_ns),
+            barrier_ns: get(&self.barrier_ns),
             backpressured_ns: get(&self.backpressured_ns),
             idle_ns: get(&self.idle_ns),
             rows_in: get(&self.rows_in),
             bytes_in: get(&self.bytes_in),
             rows_out: get(&self.rows_out),
             bytes_out: get(&self.bytes_out),
+            held_bytes: get(&self.held_bytes),
         }
     }
 }
@@ -166,6 +190,7 @@ pub struct StreamTask<I, S, O> {
     output: O,
     clock: Arc<dyn Clock>,
     meter: Arc<TaskMeter>,
+    in_flight: Option<Reservation>,
 }
 
 impl<I, S, O> std::fmt::Debug for StreamTask<I, S, O> {
@@ -186,7 +211,16 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
             output,
             clock,
             meter: Arc::default(),
+            in_flight: None,
         }
+    }
+
+    /// The same task, charging the batches it holds until they are sent to `reservation` (see
+    /// the module docs). Waiting for that memory counts as backpressured time.
+    #[must_use]
+    pub fn with_in_flight(mut self, reservation: Reservation) -> Self {
+        self.in_flight = Some(reservation);
+        self
     }
 
     /// The task's meter, readable while it runs.
@@ -220,30 +254,75 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
                 add(&self.meter.rows_in, rows);
                 add(&self.meter.bytes_in, bytes);
             }
+            let barrier = matches!(frame, StreamFrame::Barrier(_));
             let stepped = match frame {
                 StreamFrame::Data(batch) => self.step.on_data(batch, &mut out),
                 control => self.step.on_control(control, &mut out),
             };
             let t2 = self.clock.now();
             add(&self.meter.busy_ns, nanos(t1, t2));
-            stepped?;
-            for frame in out.drain(..) {
-                ended |= matches!(frame, StreamFrame::End);
-                if let Some((rows, bytes)) = rows_and_bytes(&frame) {
-                    add(&self.meter.rows_out, rows);
-                    add(&self.meter.bytes_out, bytes);
-                }
-                let sent = cancellable(query, self.output.send(frame)).await;
-                if let Err(e) = sent {
-                    add(&self.meter.backpressured_ns, nanos(t2, self.clock.now()));
-                    return Err(e);
-                }
+            if barrier {
+                add(&self.meter.barrier_ns, nanos(t1, t2));
             }
+            stepped?;
+            let sent = self.send_all(query, &mut out, &mut ended).await;
             add(&self.meter.backpressured_ns, nanos(t2, self.clock.now()));
+            sent?;
             if ended {
                 return Ok(self.meter.read());
             }
         }
+    }
+}
+
+impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
+    /// Sends `out` in order, holding its unsent batches in the in-flight reservation.
+    async fn send_all(
+        &mut self,
+        query: &QueryContext,
+        out: &mut Vec<StreamFrame>,
+        ended: &mut bool,
+    ) -> Result<(), KrishivError> {
+        let mut held: usize = out
+            .iter()
+            .filter_map(rows_and_bytes)
+            .map(|(_, bytes)| usize::try_from(bytes).unwrap_or(usize::MAX))
+            .fold(0, usize::saturating_add);
+        self.meter.held_bytes.store(held as u64, Ordering::Relaxed);
+        if let Some(reservation) = self.in_flight.as_mut()
+            && held > 0
+        {
+            let grow = async { reservation.grow(held).await.map_err(KrishivError::from) };
+            if let Err(e) = cancellable(query, Box::pin(grow)).await {
+                out.clear();
+                self.meter.held_bytes.store(0, Ordering::Relaxed);
+                return Err(e);
+            }
+        }
+        let mut sent = Ok(());
+        for frame in out.drain(..) {
+            *ended |= matches!(frame, StreamFrame::End);
+            let counted = rows_and_bytes(&frame);
+            if sent.is_err() {
+                continue;
+            }
+            sent = cancellable(query, self.output.send(frame)).await;
+            if let (Ok(()), Some((rows, bytes))) = (&sent, counted) {
+                add(&self.meter.rows_out, rows);
+                add(&self.meter.bytes_out, bytes);
+                let bytes = usize::try_from(bytes).unwrap_or(usize::MAX).min(held);
+                held -= bytes;
+                self.meter.held_bytes.store(held as u64, Ordering::Relaxed);
+                if let Some(reservation) = self.in_flight.as_mut() {
+                    reservation.shrink(bytes);
+                }
+            }
+        }
+        if let Some(reservation) = self.in_flight.as_mut() {
+            reservation.shrink(held);
+        }
+        self.meter.held_bytes.store(0, Ordering::Relaxed);
+        sent
     }
 }
 

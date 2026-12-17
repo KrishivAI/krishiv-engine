@@ -2,7 +2,9 @@
 //! End-to-end backpressure across two simulated hosts (0.4 S3, ADR 0015 §6): a source task
 //! (`krishiv_stream::task::StreamTask`) sends over krishiv-shuffle's remote stream channel to a
 //! slow sink. The source's read rate falls to the sink's, its time is counted as backpressured,
-//! the sink's receiver never reserves past its budget, and cancelling a stalled source ends it.
+//! the rows held between the two tasks (queued, on the wire, in flight) stay within the receiver's
+//! credit plus one frame, the batch the source holds while it waits is charged to its in-flight
+//! reservation, and cancelling a stalled source ends it.
 
 #![expect(clippy::unwrap_used, reason = "test code")]
 
@@ -20,7 +22,9 @@ use krishiv_exec::{ExecConfig, QueryContext, QueryId, TokioClock, WorkloadClass}
 use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
 use krishiv_shuffle::stream_remote::{RemoteSender, bridge};
 use krishiv_sim::stream::tcp_wire;
-use krishiv_stream::task::{FrameInput, FrameOutput, PassThrough, StreamTask, TaskTimes};
+use krishiv_stream::task::{
+    FrameInput, FrameOutput, PassThrough, StreamTask, TaskMeter, TaskTimes,
+};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::EdgeId;
 use turmoil::net::{TcpListener, TcpStream};
@@ -62,12 +66,21 @@ fn pool() -> Arc<dyn MemoryPool> {
 }
 
 fn query() -> Arc<QueryContext> {
+    query_on(pool())
+}
+
+fn query_on(pool: Arc<dyn MemoryPool>) -> Arc<QueryContext> {
     QueryContext::new(
         QueryId(1),
         WorkloadClass::Interactive,
         ExecConfig::default(),
-        pool(),
+        pool,
     )
+}
+
+/// The Arrow memory size of one row of [`batch`].
+fn bytes_per_row() -> usize {
+    batch(0).data().get_array_memory_size().div_ceil(ROWS_N)
 }
 
 fn sim() -> turmoil::Sim<'static> {
@@ -130,6 +143,14 @@ struct Run {
     reserved_max: usize,
     /// The sink pool's reservation after the reader and bridge were dropped.
     reserved_end: Option<usize>,
+    /// The source's meter, so the sink can see how far ahead it is.
+    source_meter: Option<Arc<TaskMeter>>,
+    /// The most rows sent by the source and not yet taken by the sink (queued, on the wire).
+    backlog_max_rows: u64,
+    /// The most the source held unsent (its meter's gauge), and whether its pool was charged
+    /// meanwhile, sampled every millisecond.
+    source_held_max: u64,
+    source_pool_charged: bool,
 }
 
 /// The sink host: bridges the one input onto a local channel and reads it through an
@@ -167,6 +188,11 @@ async fn sink(pause: Option<Duration>, run: Arc<Mutex<Run>>) -> turmoil::Result 
             {
                 let mut r = run.lock().unwrap();
                 r.reserved_max = r.reserved_max.max(root.reserved());
+                if let Some(meter) = &r.source_meter {
+                    let taken = r.keys.len() as u64;
+                    let backlog = meter.read().rows_out.saturating_sub(taken);
+                    r.backlog_max_rows = r.backlog_max_rows.max(backlog);
+                }
                 if let StreamFrame::Data(b) = &frame {
                     let col = b.data().column(0).as_any().downcast_ref::<Int64Array>();
                     r.keys.extend(col.unwrap().values().iter().copied());
@@ -193,14 +219,36 @@ fn a_fast_source_slows_to_a_slow_sink_and_its_time_is_backpressured() {
     let r = Arc::clone(&run);
     sim.client("source", async move {
         let output = Remote(connect("sink").await?);
+        let root = pool();
+        let held = root.child("source", None);
+        let id = held.register("in-flight", None);
         let mut task = StreamTask::new(
             Generator { next: 0 },
             PassThrough,
             output,
             Arc::new(TokioClock),
-        );
+        )
+        .with_in_flight(Reservation::new(held, id));
+        r.lock().unwrap().source_meter = Some(task.meter());
         let start = tokio::time::Instant::now();
-        let result = task.run(&query()).await.map_err(|e| e.to_string());
+        let q = query_on(Arc::clone(&root));
+        let sampled = Arc::clone(&r);
+        let meter = task.meter();
+        let sampler = Box::pin(async move {
+            loop {
+                {
+                    let held = meter.read().held_bytes;
+                    let mut s = sampled.lock().unwrap();
+                    s.source_held_max = s.source_held_max.max(held);
+                    s.source_pool_charged |= held > 0 && root.reserved() as u64 >= held;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        });
+        let result = match futures::future::select(Box::pin(task.run(&q)), sampler).await {
+            futures::future::Either::Left((result, _)) => result.map_err(|e| e.to_string()),
+            futures::future::Either::Right(((), _)) => unreachable!("the sampler never ends"),
+        };
         let mut r = r.lock().unwrap();
         r.source_elapsed = start.elapsed();
         r.taken_at_source_end = Some(r.keys.len() / ROWS_N);
@@ -229,10 +277,26 @@ fn a_fast_source_slows_to_a_slow_sink_and_its_time_is_backpressured() {
     // And it spent that time waiting to send.
     let total = times.busy_ns + times.backpressured_ns + times.idle_ns;
     assert!(times.backpressured_ns * 10 >= total * 9, "{times:?}");
-    // The sink's receiver never reserved past its budget.
+    // The rows held between the tasks, measured (sent by the source, not yet taken by the sink),
+    // fit in the receiver's credit plus one frame: the receiver's budget is the real bound.
+    let config = config();
+    let bound = config.min_input_bytes + config.receiver_bytes + config.max_frame_bytes;
+    let held = usize::try_from(r.backlog_max_rows).unwrap() * bytes_per_row();
+    assert!(
+        r.backlog_max_rows > 0 && held <= bound,
+        "{held} bytes held, bound {bound}"
+    );
     assert!(r.reserved_open >= 1024 + 4096);
     assert_eq!(r.reserved_max, r.reserved_open);
     assert_eq!(r.reserved_end, Some(0));
+    // The source's batch, held while it waited for credit, was in its pool, and only that.
+    let one = batch(0).data().get_array_memory_size() as u64;
+    assert!(r.source_pool_charged);
+    assert!(
+        r.source_held_max > 0 && r.source_held_max <= one,
+        "{} held at the source, one batch is {one}",
+        r.source_held_max
+    );
 }
 
 #[test]

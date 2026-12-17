@@ -4,8 +4,10 @@
 
 mod config;
 mod run;
+mod source;
 #[cfg(test)]
 mod tests;
 
 pub use config::channel_config;
 pub use run::{FrameInput, FrameOutput, FrameStep, PassThrough, StreamTask, TaskMeter, TaskTimes};
+pub use source::{DEFAULT_IDLE_BACKOFF, SourceInput};

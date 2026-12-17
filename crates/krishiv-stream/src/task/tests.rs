@@ -11,14 +11,16 @@ use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::stream::{
-    LocalStreamChannel, StreamChannelConfig, StreamExchangeReader, StreamExchangeWriter,
-    StreamFrame,
+    BarrierFrame, BarrierKind, LocalStreamChannel, StreamChannelConfig, StreamExchangeReader,
+    StreamExchangeWriter, StreamFrame,
 };
 use krishiv_exec::physical::{PhysNode, StreamExchangePlan};
 use krishiv_exec::{ExecConfig, QueryContext, QueryId, WorkloadClass};
 use krishiv_memory::{Clock, MemoryConfig, MemoryError, MemoryPool, Reservation, TreePool};
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::EdgeId;
+use krishiv_types::stream::{EdgeId, EpochId, SourceOffset};
+
+use crate::source::{SplitEvent, SplitReader};
 
 use super::*;
 
@@ -204,6 +206,7 @@ async fn each_wait_is_timed_as_idle_busy_or_backpressured() {
     let mut input = ListInput::new([
         StreamFrame::Data(batch(1)),
         StreamFrame::Data(batch(1)),
+        barrier(1),
         StreamFrame::End,
     ]);
     input.clock = Some((Arc::clone(&clock), 5));
@@ -218,10 +221,12 @@ async fn each_wait_is_timed_as_idle_busy_or_backpressured() {
     let mut task = StreamTask::new(input, step, output, Arc::clone(&clock) as Arc<dyn Clock>);
     let meter = task.meter();
     let times = task.run(&query(pool(1 << 20))).await.unwrap();
-    // Three reads, three steps, five sends (two frames per data frame, one End).
-    assert_eq!(times.idle_ns, 3 * 5);
-    assert_eq!(times.busy_ns, 3 * 100);
-    assert_eq!(times.backpressured_ns, 5 * 7);
+    // Four reads, four steps (one on the barrier), six sends (two frames per data frame, the
+    // barrier, End).
+    assert_eq!(times.idle_ns, 4 * 5);
+    assert_eq!(times.busy_ns, 4 * 100);
+    assert_eq!(times.barrier_ns, 100);
+    assert_eq!(times.backpressured_ns, 6 * 7);
     assert_eq!((times.rows_in, times.rows_out), (2, 4));
     assert_eq!(meter.read(), times);
 }
@@ -363,4 +368,220 @@ async fn rows_pass_a_chain_of_tasks_under_backpressure() {
     assert_eq!(m.unwrap().rows_out, 50 * 16);
     assert_eq!(rows, 50 * 16);
     assert!(mid_meter.read().backpressured_ns > 0);
+}
+
+// ---- Source input (review F2), cancel safety (F1), in-flight memory (F3) ----
+
+/// A reader of `batch(1)` rows, `every` apart on tokio's clock, then `End` after `limit` rows;
+/// `Idle` forever when `idle`. Cancel-safe: a row counts only once its sleep has finished.
+struct TickReader {
+    every: Duration,
+    limit: u64,
+    rows: Arc<AtomicU64>,
+    polls: Arc<AtomicU64>,
+    idle: bool,
+}
+
+impl TickReader {
+    fn new(every: Duration, limit: u64) -> Self {
+        Self {
+            every,
+            limit,
+            rows: Arc::default(),
+            polls: Arc::default(),
+            idle: false,
+        }
+    }
+}
+
+impl SplitReader for TickReader {
+    fn next(&mut self) -> BoxFuture<'_, krishiv_exec::Result<SplitEvent>> {
+        self.polls.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move {
+            if self.idle {
+                return Ok(SplitEvent::Idle);
+            }
+            if self.rows.load(Ordering::Relaxed) >= self.limit {
+                return Ok(SplitEvent::End);
+            }
+            tokio::time::sleep(self.every).await;
+            self.rows.fetch_add(1, Ordering::Relaxed);
+            Ok(SplitEvent::Data(batch(1)))
+        })
+    }
+
+    fn position(&self) -> SourceOffset {
+        SourceOffset {
+            version: 1,
+            bytes: self.rows.load(Ordering::Relaxed).to_le_bytes().into(),
+        }
+    }
+}
+
+/// Control frames at fixed times (from the first read) on tokio's clock. Cancel-safe: the
+/// deadlines are absolute and a frame is taken only once its time has come.
+struct TimedControl {
+    start: Option<tokio::time::Instant>,
+    frames: VecDeque<(Duration, StreamFrame)>,
+}
+
+impl TimedControl {
+    fn new(frames: impl IntoIterator<Item = (u64, StreamFrame)>) -> Self {
+        Self {
+            start: None,
+            frames: frames
+                .into_iter()
+                .map(|(ms, f)| (Duration::from_millis(ms), f))
+                .collect(),
+        }
+    }
+}
+
+impl FrameInput for TimedControl {
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<StreamFrame>, KrishivError>> {
+        let start = *self.start.get_or_insert_with(tokio::time::Instant::now);
+        Box::pin(async move {
+            let Some((at, _)) = self.frames.front() else {
+                return futures::future::pending().await;
+            };
+            tokio::time::sleep_until(start + *at).await;
+            Ok(self.frames.pop_front().map(|(_, f)| f))
+        })
+    }
+}
+
+fn barrier(epoch: u64) -> StreamFrame {
+    StreamFrame::Barrier(BarrierFrame {
+        epoch: EpochId(epoch),
+        kind: BarrierKind::EpochOnly,
+    })
+}
+
+fn rows_at(offset: &SourceOffset) -> u64 {
+    u64::from_le_bytes(offset.bytes.as_ref().try_into().unwrap())
+}
+
+/// A reader that always has rows does not starve a barrier request, and the reader's position
+/// when the barrier comes out covers exactly the rows returned before it (the dropped read
+/// lost none).
+#[tokio::test(start_paused = true)]
+async fn a_barrier_comes_through_a_busy_reader_with_an_exact_cut() {
+    let reader = TickReader::new(Duration::from_millis(3), u64::MAX);
+    let control = TimedControl::new([(10, barrier(1)), (20, StreamFrame::End)]);
+    let clock: Arc<dyn Clock> = Arc::new(krishiv_exec::TokioClock);
+    let mut input = SourceInput::new(reader, control, clock);
+    let mut returned = 0u64;
+    let mut cut = None;
+    loop {
+        match input.next().await.unwrap().unwrap() {
+            StreamFrame::Data(b) => returned += b.num_rows() as u64,
+            StreamFrame::Barrier(_) => {
+                cut = Some(rows_at(&input.position()));
+                assert_eq!(cut, Some(returned));
+            }
+            StreamFrame::End => break,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(
+        cut,
+        Some(3),
+        "rows at 3, 6 and 9 ms come before the 10 ms barrier"
+    );
+    assert_eq!(rows_at(&input.position()), returned);
+    assert!(!input.reader_done());
+}
+
+/// An idle reader is asked again only after the backoff, the wait counts as idle time, and the
+/// control input's frames still come through.
+#[tokio::test(start_paused = true)]
+async fn an_idle_source_backs_off_and_its_wait_is_idle_time() {
+    let mut reader = TickReader::new(Duration::ZERO, 0);
+    reader.idle = true;
+    let polls = Arc::clone(&reader.polls);
+    let control = TimedControl::new([(1_000, barrier(1)), (1_000, StreamFrame::End)]);
+    let clock: Arc<dyn Clock> = Arc::new(krishiv_exec::TokioClock);
+    let input = SourceInput::new(reader, control, Arc::clone(&clock));
+    let mut task = StreamTask::new(input, PassThrough, ListOutput::default(), clock);
+    let times = task.run(&query(pool(1 << 20))).await.unwrap();
+    let polls = polls.load(Ordering::Relaxed);
+    let most = 1_000 / u64::try_from(DEFAULT_IDLE_BACKOFF.as_millis()).unwrap() + 2;
+    assert!(polls > 1 && polls <= most, "{polls} polls, at most {most}");
+    assert!(times.idle_ns >= 1_000_000_000, "{times:?}");
+    assert_eq!(kinds(&task.into_parts().2.sent), ["barrier1", "end"]);
+}
+
+/// After the reader's unit ends, only control frames follow, and the task ends at their `End`.
+#[tokio::test(start_paused = true)]
+async fn a_finished_reader_leaves_the_control_input() {
+    let reader = TickReader::new(Duration::from_millis(1), 2);
+    let control = TimedControl::new([(50, barrier(1)), (60, StreamFrame::End)]);
+    let clock: Arc<dyn Clock> = Arc::new(krishiv_exec::TokioClock);
+    let input =
+        SourceInput::new(reader, control, Arc::clone(&clock)).with_idle_backoff(Duration::ZERO);
+    let mut task = StreamTask::new(input, PassThrough, ListOutput::default(), clock);
+    task.run(&query(pool(1 << 20))).await.unwrap();
+    let (input, _, output) = task.into_parts();
+    assert!(input.reader_done());
+    assert_eq!(input.watermark_hint_us(), None);
+    assert_eq!(kinds(&output.sent), ["data1", "data1", "barrier1", "end"]);
+}
+
+/// Cancelling a task in the middle of a sliced send (F1): the receiver gets the slices that went,
+/// then fails because its sender is gone without `End`; it never sees the epoch's barrier. The
+/// batch the task held was charged to its in-flight reservation (F3) and is freed with the task.
+#[tokio::test(start_paused = true)]
+async fn cancel_during_a_sliced_send_fails_the_receivers_epoch() {
+    let root = pool(1 << 20);
+    let q = query(Arc::clone(&root));
+    let channel = LocalStreamChannel::new(small());
+    let mut reader =
+        StreamExchangeReader::open(&channel, EDGE, 0, 0..1, reservation(&root, "r")).unwrap();
+    let writer = StreamExchangeWriter::open(&channel, &plan(), 0, 1).unwrap();
+    let credit = root.reserved();
+    let big = batch(4096);
+    let big_bytes = big.data().get_array_memory_size();
+    assert!(
+        big_bytes > 4 * 4096,
+        "{big_bytes}: the batch needs several slices"
+    );
+    let frames = [StreamFrame::Data(big), barrier(1), StreamFrame::End];
+    let mut task = StreamTask::new(
+        ListInput::new(frames),
+        PassThrough,
+        writer,
+        Arc::new(krishiv_exec::TokioClock),
+    )
+    .with_in_flight(reservation(&root, "task"));
+    let meter = task.meter();
+    let stalled = tokio::time::timeout(Duration::from_secs(5), task.run(&q)).await;
+    assert!(
+        stalled.is_err(),
+        "the task should wait for credit mid-batch"
+    );
+    assert!(
+        root.reserved() >= credit + big_bytes,
+        "the held batch is charged"
+    );
+    assert_eq!(
+        usize::try_from(meter.read().held_bytes).unwrap(),
+        big_bytes,
+        "nothing went whole"
+    );
+    q.cancel();
+    task.run(&q).await.unwrap_err();
+    drop(task);
+    let mut rows = 0;
+    let e = loop {
+        match reader.recv().await {
+            Ok(Some(StreamFrame::Data(b))) => rows += b.num_rows(),
+            Ok(Some(other)) => panic!("only slices of the batch went: {other:?}"),
+            Ok(None) => panic!("the input must not finish cleanly"),
+            Err(e) => break e,
+        }
+    };
+    assert!(rows > 0 && rows < 4096, "{rows}");
+    assert!(e.to_string().contains("without End"), "{e}");
+    drop(reader);
+    assert_eq!(root.reserved(), 0);
 }
