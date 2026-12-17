@@ -300,7 +300,14 @@ impl Session {
 
         // A `DELETE` the table can commit from metadata alone removes whole files without reading
         // a row (Spark's `OptimizeMetadataOnlyDeleteFromTable`, before the rewrite is planned).
+        // Never with a subquery in the condition: analysis turns it into a join, after which no
+        // `Filter` of the plan is the whole condition.
+        let subquery = match condition {
+            Some(c) => has_subquery(&crate::functions::expr_with(c, parser)?.expr),
+            None => false,
+        };
         if op == RowLevelOperation::Delete
+            && !subquery
             && let Some(done) = self
                 .delete_where(&table, quoted, alias, condition, &key_options)
                 .await?
@@ -607,7 +614,7 @@ impl Session {
         };
         let predicate = match condition {
             None => None,
-            Some(_) => match filter_predicate(root) {
+            Some(_) => match target_filter(root) {
                 Some(p) if !has_subquery(&p) => Some(p),
                 _ => return Ok(None),
             },
@@ -666,18 +673,28 @@ fn logical_scan(plan: &krishiv_plan::LogicalPlan) -> Option<krishiv_plan::Scan> 
     found
 }
 
-/// The predicate of the first `Filter` of `plan`, depth first.
-fn filter_predicate(plan: &krishiv_plan::LogicalPlan) -> Option<Arc<krishiv_plan::Expr>> {
-    if let krishiv_plan::PlanNode::Filter { predicate, .. } = &plan.node {
-        return Some(Arc::clone(predicate));
-    }
-    let mut found = None;
-    plan.for_each_child(&mut |c| {
-        if found.is_none() {
-            found = filter_predicate(c);
+/// The predicate of the `Filter` directly over the target's scan, under the projection and limit
+/// of the binding query. `None` for any other plan (a join, a second filter): a predicate found
+/// elsewhere is not the statement's condition, and a metadata-only `DELETE` by it removes rows
+/// the statement keeps.
+fn target_filter(plan: &krishiv_plan::LogicalPlan) -> Option<Arc<krishiv_plan::Expr>> {
+    use krishiv_plan::PlanNode;
+    fn is_target(plan: &krishiv_plan::LogicalPlan) -> bool {
+        match &plan.node {
+            PlanNode::Scan(_) => true,
+            PlanNode::SubqueryAlias { input, .. } => is_target(input),
+            _ => false,
         }
-    });
-    found
+    }
+    match &plan.node {
+        PlanNode::Filter {
+            input, predicate, ..
+        } => is_target(input).then(|| Arc::clone(predicate)),
+        PlanNode::Limit { input, .. }
+        | PlanNode::Project { input, .. }
+        | PlanNode::SubqueryAlias { input, .. } => target_filter(input),
+        _ => None,
+    }
 }
 
 /// The rewrite of a `DELETE` or `UPDATE` and what its request and result need.

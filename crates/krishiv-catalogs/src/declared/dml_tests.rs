@@ -126,3 +126,32 @@ fn dml_into_a_read_only_declared_table_is_refused() {
     let e = run(&s, "DELETE FROM lake.db.missing WHERE id = 1").unwrap_err();
     assert_eq!(e.error_class().name(), "TABLE_OR_VIEW_NOT_FOUND", "{e}");
 }
+
+/// A condition with a subquery never takes the metadata-only path: the subquery is a join by the
+/// time the condition is bound, so any `Filter` of the plan is only part of it (first statement)
+/// or a condition on another table (second). Neither statement matches a row. The filter that would be
+/// taken is `true` in both: the fixture's files have no bounds that decide anything else.
+#[test]
+fn a_delete_with_a_subquery_in_its_condition_is_never_metadata_only() {
+    for condition in [
+        "true AND id IN (SELECT 99L)",
+        "id IN (SELECT id FROM s WHERE true)",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let table = write_table(dir.path()).unwrap();
+        let (server, _lake) = catalog(&table, &[]);
+        let s = writable(&server);
+        run(&s, "CREATE TEMPORARY VIEW s AS SELECT 99L AS id").unwrap();
+        run(&s, &format!("DELETE FROM lake.db.t WHERE {condition}")).unwrap();
+        assert_eq!(
+            read_back(&s),
+            pairs(&[(1, "a"), (2, "b"), (3, "c")]),
+            "{condition}"
+        );
+        assert!(
+            operations(&server).iter().all(|op| op == "overwrite"),
+            "{condition}: {:?}",
+            operations(&server)
+        );
+    }
+}
