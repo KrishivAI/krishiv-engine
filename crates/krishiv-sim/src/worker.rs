@@ -248,10 +248,9 @@ impl Host {
     /// Runs one map task to its end; its output is committed by then. Its
     /// exchange's filter partials, encoded, and the bytes it read from storage.
     ///
-    /// The bytes are counted by a budget of the task's own bound to the host's I/O context, which
-    /// the host's tables read through: each read is charged to the newest live task's budget, so
-    /// the reports of one job's tasks add up to what the job read on this host (while one job runs
-    /// here at a time; tasks of two jobs at once would trade bytes between their reports).
+    /// The bytes are counted by a budget of the task's own, set on the task's `QueryContext`: its
+    /// scans charge it through `IoContext::charging`, so each task reports only what it read, and
+    /// the reports of one job's tasks add up to what the job read on this host.
     async fn run(&self, job: u64, fragment: &[u8], task: &[u8]) -> Result<(Vec<u8>, u64)> {
         let plan = krishiv_plan_codec::decode(fragment)
             .map_err(|e| internal(format!("a fragment: {e}")))?;

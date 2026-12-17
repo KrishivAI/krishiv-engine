@@ -502,6 +502,12 @@ join follows Spark's dynamic partition pruning, with these differences:
 - The extraction moves into the scan only for queries planned through a session (SQL, DataFrames, Spark Connect);
   a plan optimized without session settings keeps it above the scan.
 
+## Temporary views whose names differ only in case
+
+With `spark.sql.caseSensitive=true`, `Foo` and `foo` are two temporary views, as in Spark. One query that reads
+both through `register_batches`, a bulk load or a `USING` view fails with `KRISHIV_CATALOG_FAILURE`; Spark
+answers it. Read each in its own query.
+
 ## `schema_of_variant` with `spark.sql.caseSensitive=true`
 
 Spark's `schema_of_variant` merges two objects of the same size whose sorted field names match under the session's

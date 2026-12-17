@@ -174,12 +174,96 @@ impl std::fmt::Debug for ReplaceParts {
     }
 }
 
+/// The `metaData` action `data` with its `description` set to `description` (kept when
+/// `None`): the kernel's create writes no description, where delta-spark writes the table's
+/// comment.
+///
+/// # Errors
+/// A `metaData` batch without a `description` string column.
+pub(crate) fn with_description(
+    data: FilteredEngineData,
+    description: Option<&str>,
+) -> KernelResult<FilteredEngineData> {
+    let Some(text) = description else {
+        return Ok(data);
+    };
+    let bad = || KernelError::internal_error("a metaData action without a description column");
+    let batch = KrishivEngineData::batch_of(data.data())?;
+    let meta = batch.column(0).as_struct_opt().ok_or_else(bad)?;
+    let (fields, mut columns, nulls) = meta.clone().into_parts();
+    let at = fields
+        .iter()
+        .position(|f| f.name() == "description")
+        .ok_or_else(bad)?;
+    columns[at] = Arc::new(StringArray::from(vec![text])) as ArrayRef;
+    let meta = StructArray::try_new(fields, columns, nulls).map_err(arrow)?;
+    let batch = RecordBatch::from(
+        StructArray::try_new(
+            batch.schema().fields().clone(),
+            vec![Arc::new(meta) as ArrayRef],
+            None,
+        )
+        .map_err(arrow)?,
+    );
+    Ok(FilteredEngineData::with_all_rows_selected(Box::new(
+        KrishivEngineData::new(batch),
+    )))
+}
+
+/// The kernel's file-system committer with the table's comment written as the `description` of
+/// the create's `metaData` (a new table's version 0).
+#[derive(Debug)]
+pub(crate) struct DescribedCommitter {
+    inner: delta_kernel::committer::FileSystemCommitter,
+    description: Option<String>,
+}
+
+impl DescribedCommitter {
+    /// The committer of a create whose table has the comment `description`.
+    pub(crate) fn new(description: Option<String>) -> Self {
+        Self {
+            inner: delta_kernel::committer::FileSystemCommitter::new(),
+            description,
+        }
+    }
+}
+
+impl Committer for DescribedCommitter {
+    fn commit(
+        &self,
+        engine: &dyn Engine,
+        actions: KernelResultIterator<'_, FilteredEngineData>,
+        commit_metadata: CommitMetadata,
+    ) -> KernelResult<CommitResponse> {
+        let description = self.description.clone();
+        let actions = actions.map(move |data| {
+            let data = data?;
+            if action_name(&data)? == "metaData" {
+                with_description(data, description.as_deref())
+            } else {
+                Ok(data)
+            }
+        });
+        self.inner
+            .commit(engine, Box::new(actions), commit_metadata)
+    }
+
+    fn is_catalog_committer(&self) -> bool {
+        self.inner.is_catalog_committer()
+    }
+
+    fn publish(&self, engine: &dyn Engine, publish_metadata: PublishMetadata) -> KernelResult<()> {
+        self.inner.publish(engine, publish_metadata)
+    }
+}
+
 /// The state [`ReplaceCommitter`] shares with the write that built it.
 #[derive(Debug)]
 pub(crate) struct ReplaceState {
     root: Url,
     read_version: u64,
     read_protocol: ProtocolSummary,
+    description: Option<String>,
     parts: Mutex<Option<ReplaceParts>>,
     landed: AtomicBool,
 }
@@ -187,11 +271,17 @@ pub(crate) struct ReplaceState {
 impl ReplaceState {
     /// The state of a replace of the table at `root` read at `read_version` with
     /// `read_protocol`.
-    pub(crate) fn new(root: Url, read_version: u64, read_protocol: ProtocolSummary) -> Arc<Self> {
+    pub(crate) fn new(
+        root: Url,
+        read_version: u64,
+        read_protocol: ProtocolSummary,
+        description: Option<String>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             root,
             read_version,
             read_protocol,
+            description,
             parts: Mutex::new(None),
             landed: AtomicBool::new(false),
         })
@@ -306,6 +396,7 @@ impl Committer for ReplaceCommitter {
                         )));
                     }
                 }
+                "metaData" => out.push(with_description(data, state.description.as_deref())?),
                 _ => out.push(data),
             }
         }

@@ -33,8 +33,49 @@ pub struct CreatePipelineDataset {
     pub kind: PipelineDatasetKind,
     /// The name, columns, clauses and query, as a `CREATE TABLE` reads them.
     pub table: CreateTable,
+    /// The incremental maintenance clauses of a materialized view (a Krishiv extension, ADR 0018); `None` when
+    /// none is written, which is Spark's own pipeline form.
+    pub maintenance: Option<ViewMaintenance>,
     /// Source text, from `CREATE` to the end of the statement.
     pub span: Span,
+}
+
+/// `[PRIMARY KEY (columns)] [REFRESH ...] [INCREMENTAL ...]` of a `CREATE MATERIALIZED VIEW`, in any order
+/// among the table clauses.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct ViewMaintenance {
+    /// `PRIMARY KEY (columns)` written as a clause; empty when not written.
+    pub primary_key: Vec<Ident>,
+    /// `REFRESH ...`.
+    pub refresh: Option<RefreshSchedule>,
+    /// `INCREMENTAL ...`.
+    pub incremental: Option<IncrementalMode>,
+    /// The first of these clauses written a second time (`DUPLICATE_CLAUSES`).
+    pub duplicate_clause: Option<&'static str>,
+}
+
+/// When a materialized view is refreshed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RefreshSchedule {
+    /// `REFRESH MANUAL`.
+    Manual,
+    /// `REFRESH EVERY '<interval>'`: the interval text as written.
+    Every(String),
+    /// `REFRESH CONTINUOUS`: parsed so the refusal can name it.
+    Continuous,
+}
+
+/// How a refresh may compute a materialized view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum IncrementalMode {
+    /// `INCREMENTAL AUTO`: incremental when possible, else a full recompute.
+    Auto,
+    /// `INCREMENTAL ALWAYS`: a view that cannot be maintained incrementally is refused.
+    Always,
+    /// `INCREMENTAL NEVER`: every refresh recomputes.
+    Never,
 }
 
 /// `CREATE FLOW name [COMMENT '...'] AS INSERT INTO|OVERWRITE target query`.
