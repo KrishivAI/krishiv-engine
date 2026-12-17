@@ -16,6 +16,7 @@ pub(crate) mod manifest_cache;
 pub(crate) mod merge;
 pub(crate) mod mor_sink;
 pub(crate) mod mv;
+pub(crate) mod mv_sink;
 pub(crate) mod overwrite;
 pub(crate) mod provider;
 pub(crate) mod puffin_stats;

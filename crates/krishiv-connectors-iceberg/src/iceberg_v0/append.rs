@@ -384,9 +384,8 @@ pub(crate) struct WriteIds<'a> {
     ///
     /// The key is matched over every snapshot of the table, not only the
     /// branch's ancestry, so a key is one write to one branch: a caller must
-    /// never reuse it for a write to another branch (re-review nit 2; only
-    /// `main` is written today, and branch writes, PR-36d, must either keep
-    /// this or restrict the match to the target branch's ancestry).
+    /// never reuse it for a write to another branch (re-review nit 2; the MV
+    /// sink, `mv_sink.rs`, writes its ref with a fresh id per write).
     pub(crate) write_id: &'a str,
     /// The query that wrote, when known.
     pub(crate) query_id: Option<&'a str>,

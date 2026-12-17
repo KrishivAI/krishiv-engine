@@ -35,6 +35,7 @@ use krishiv_exec::mv_table::{
 };
 
 use super::commit::CommitTable;
+use super::mv_sink::MvWriter;
 use super::scan::snapshot_refs;
 use super::table::IcebergTable;
 
@@ -57,8 +58,10 @@ const KRISHIV_PREFIX: &str = "krishiv.";
     reason = "the commit endpoint is a trait object without Debug"
 )]
 pub struct IcebergMvTable {
-    committer: Arc<dyn CommitTable>,
-    ref_name: String,
+    pub(super) committer: Arc<dyn CommitTable>,
+    pub(super) ref_name: String,
+    /// The write path: `None` for the check-only calls of [`IcebergTable::mv_table`].
+    pub(super) writer: Option<MvWriter>,
 }
 
 impl IcebergTable {
@@ -69,6 +72,7 @@ impl IcebergTable {
         self.committer.clone().map(|committer| IcebergMvTable {
             committer,
             ref_name: ref_name.to_owned(),
+            writer: None,
         })
     }
 }
@@ -79,6 +83,7 @@ impl IcebergMvTable {
         Self {
             committer,
             ref_name: ref_name.to_owned(),
+            writer: None,
         }
     }
 
@@ -146,7 +151,10 @@ impl MvTable for IcebergMvTable {
 ///
 /// # Errors
 /// As [`snapshot_refs`].
-fn head_id(metadata: &TableMetadata, ref_name: &str) -> Result<Option<i64>, KrishivError> {
+pub(super) fn head_id(
+    metadata: &TableMetadata,
+    ref_name: &str,
+) -> Result<Option<i64>, KrishivError> {
     let refs = snapshot_refs(metadata)?;
     Ok(match refs.get(ref_name) {
         Some(r) => Some(r.snapshot_id),
@@ -156,7 +164,11 @@ fn head_id(metadata: &TableMetadata, ref_name: &str) -> Result<Option<i64>, Kris
 }
 
 /// The table version of `metadata` at a ref whose head is `head`.
-fn version_at(metadata: &TableMetadata, ref_name: &str, head: Option<i64>) -> TableVersion {
+pub(super) fn version_at(
+    metadata: &TableMetadata,
+    ref_name: &str,
+    head: Option<i64>,
+) -> TableVersion {
     TableVersion::Iceberg {
         table_uuid: metadata.uuid().to_string(),
         ref_name: ref_name.to_owned(),
@@ -450,6 +462,6 @@ pub(crate) fn newest_own(
     Ok(None)
 }
 
-fn internal(message: String) -> KrishivError {
+pub(super) fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
 }
