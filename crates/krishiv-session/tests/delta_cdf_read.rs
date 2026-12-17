@@ -490,6 +490,67 @@ fn delta_cdf_refused_bound_types() {
     assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
 }
 
+/// The function answers to its built-in qualified names and to no other qualifier.
+#[test]
+fn delta_cdf_builtin_qualified_names() {
+    let t = Table::copy("basic");
+    let s = session_with_table(&t);
+    let feed = count(&s, "SELECT count(*) FROM table_changes('t', 0)");
+    assert!(feed > 0);
+    for name in ["builtin.table_changes", "system.builtin.table_changes"] {
+        let text = format!("SELECT count(*) FROM {name}('t', 0)");
+        assert_eq!(count(&s, &text), feed, "{text}");
+    }
+    let e = sql_error(&s, "SELECT * FROM other.table_changes('t', 0)");
+    assert_eq!(
+        e.error_class().name(),
+        "UNRESOLVABLE_TABLE_VALUED_FUNCTION",
+        "{e}"
+    );
+}
+
+/// Arguments `table_changes` does not take: a literal of a refused type names it, anything else
+/// is refused by name.
+#[test]
+fn delta_cdf_refused_arguments() {
+    let t = Table::copy("basic");
+    let s = session_with_table(&t);
+    for (bound, shown) in [
+        ("1Y", "ByteType"),
+        ("1S", "ShortType"),
+        ("1.5F", "FloatType"),
+        ("1.5D", "DoubleType"),
+        ("1.5BD", "DecimalType(2,1)"),
+        ("X'01'", "BinaryType"),
+        ("DATE'2020-01-01'", "DateType"),
+        ("TIMESTAMP_NTZ'2020-01-01 00:00:00'", "TimestampNTZType"),
+    ] {
+        let e = sql_error(&s, &format!("SELECT * FROM table_changes('t', {bound})"));
+        assert_eq!(
+            e.error_class().name(),
+            "DELTA_UNSUPPORTED_EXPRESSION",
+            "{bound}: {e}"
+        );
+        assert!(e.to_string().contains(shown), "{bound}: {e}");
+    }
+    for function in ["table_changes", "table_changes_by_path"] {
+        let e = sql_error(&s, &format!("SELECT * FROM {function}(1, 0)"));
+        assert_eq!(
+            e.error_class().name(),
+            "DELTA_UNSUPPORTED_EXPRESSION",
+            "{e}"
+        );
+        assert!(e.to_string().contains("IntegerType"), "{e}");
+        let e = sql_error(&s, &format!("SELECT * FROM {function}(NULL, 0)"));
+        assert!(e.to_string().contains("a NULL table"), "{e}");
+        let e = sql_error(&s, &format!("SELECT * FROM {function}(upper('t'), 0)"));
+        assert!(e.to_string().contains("not a string literal"), "{e}");
+    }
+    let e = sql_error(&s, "SELECT * FROM table_changes('t', TIMESTAMP'now')");
+    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+    assert!(e.to_string().contains("TIMESTAMP 'now'"), "{e}");
+}
+
 fn register(s: &Session, name: &str, t: &Table) {
     block_on(async {
         s.sql(&format!(

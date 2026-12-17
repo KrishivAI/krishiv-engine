@@ -549,3 +549,17 @@ fn twice(name: &str) -> KrishivError {
     }
     .into()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::utc_text;
+
+    /// A `TIMESTAMP` argument held as microseconds is written as UTC text, on both sides of
+    /// the epoch and across a leap day.
+    #[test]
+    fn utc_text_writes_the_instant() {
+        assert_eq!(utc_text(0), "1970-01-01 00:00:00.000000Z");
+        assert_eq!(utc_text(-1), "1969-12-31 23:59:59.999999Z");
+        assert_eq!(utc_text(951_827_696_123_456), "2000-02-29 12:34:56.123456Z");
+    }
+}

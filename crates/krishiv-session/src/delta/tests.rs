@@ -358,3 +358,19 @@ fn a_secret_range_option_is_refused_by_name() {
         assert!(e.to_string().contains("from a secret"), "{key}: {e}");
     }
 }
+
+/// `readChangeFeed` itself is refused by name from a secret or when it is no boolean.
+#[test]
+fn a_change_feed_switch_that_is_no_plain_boolean_is_refused() {
+    for (value, shown) in [
+        (OptionValue::reference("scope", "key"), "from a secret"),
+        (
+            OptionValue::from_user("readChangeFeed", "yes"),
+            "not true or false",
+        ),
+    ] {
+        let options = std::collections::BTreeMap::from([("readChangeFeed".to_owned(), value)]);
+        let e = super::reads::reads_change_feed(&options).unwrap_err();
+        assert!(e.to_string().contains(shown), "{e}");
+    }
+}
