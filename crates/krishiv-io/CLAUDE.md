@@ -91,3 +91,6 @@ conformance: `cargo nextest run -p krishiv-testkit --test file_format_mock` · b
 
 ## Vector carrier (P3-T075)
 Parquet keeps the vector carrier. `schema_map` `Conv::List` accepts a file column stored as a fixed-size list for a `List` table column (`vectors_as_list_parts`); `(List, FixedSizeList)` resolves. `arrow-select` is a regular dependency for it.
+
+## binaryFile (I4a)
+`binary_file/` Spark's `binaryFile` source, read only: one row per file, never split, metadata from the listing (a scan without `content` opens nothing). Goldens: `tests/fixtures/spark-{4.2.1,4.3.0}/binary-file.json`, replayed by `krishiv-session/tests/binary_file_goldens.rs` (`GAPS` lists what is not matched yet).

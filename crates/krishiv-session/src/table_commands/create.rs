@@ -128,7 +128,13 @@ impl Session {
                 table.columns = self.declared_columns(t, original, &typed_partitions)?;
                 // `CREATE TABLE t USING fmt LOCATION 'dir'` without columns: Spark reads the schema, and the partition
                 // columns of `key=value` directories, from the files (SQL-19).
-                let discovered: Vec<String> = if table.columns.is_empty() {
+                let fixed = fixed_columns(&table.provider)
+                    .filter(|_| table.columns.is_empty() && !external)
+                    .filter(|_| layout.partition_by.is_empty() && layout.bucket.is_none());
+                let discovered: Vec<String> = if let Some(columns) = fixed {
+                    table.columns = columns;
+                    Vec::new()
+                } else if table.columns.is_empty() {
                     check_inferable(&layout, external, &table.provider_written)?;
                     let unable = || -> KrishivError {
                         krishiv_common::error::UnableToInferSchema {
@@ -1444,6 +1450,29 @@ pub(super) fn new_table_location(
         None => managed_location(warehouse, &name.namespace, &name.name),
     };
     Ok((external, location))
+}
+
+/// The columns of a source whose schema does not come from its files: Spark creates a
+/// `binaryFile` table with them even when it names no location.
+fn fixed_columns(provider: &str) -> Option<Vec<StoreColumn>> {
+    use krishiv_types::DataType;
+    let column = |name: &str, data_type| StoreColumn {
+        name: name.to_owned(),
+        data_type,
+        nullable: true,
+        default: None,
+        comment: None,
+        char_varchar: None,
+        metric: None,
+    };
+    provider.eq_ignore_ascii_case("binaryfile").then(|| {
+        vec![
+            column("path", DataType::String),
+            column("modificationTime", DataType::Timestamp),
+            column("length", DataType::Long),
+            column("content", DataType::Binary),
+        ]
+    })
 }
 
 /// The refusals of a `CREATE TABLE` without columns before its schema is read from the files: Spark infers

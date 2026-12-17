@@ -287,6 +287,9 @@ pub struct Capabilities {
     pub page_checksums: bool,
     /// Whether [`FileFormat::writer`] is implemented.
     pub write: bool,
+    /// Whether [`FileFormat::infer_schema`] answers without reading a file, so
+    /// a read that lists no files still has a schema (`binaryFile`).
+    pub fixed_schema: bool,
     /// Whether a row can be read by its position, and how much is read for
     /// it. The row index is then positional: its value doesn't depend on
     /// how much of the file was read before, so a split may be cut finer.
@@ -320,6 +323,7 @@ impl Capabilities {
             page_pruning: false,
             page_checksums: false,
             write: false,
+            fixed_schema: false,
             random_access: None,
             suffixes: CompressionSuffixes::default(),
         }

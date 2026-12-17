@@ -21,6 +21,7 @@ build checks that each registered format has a page here (`cargo xtask docs-io -
 | JSON Lines | yes | yes | yes, when uncompressed and not `multiLine` | none | [JSON](json.md) |
 | Avro | yes | yes | yes (blocks) | `snappy` | [Avro](avro.md) |
 | Text | yes | yes | yes, when uncompressed and not `wholetext` | none | [Text](text.md) |
+| Binary files | yes | no | no | none | [Binary files](binaryFile.md) |
 
 **Not available.** The other Spark file sources (`orc`, `binaryfile`, `image`, `libsvm`) are recognised by name and refused with
 `KRISHIV_UNSUPPORTED_FEATURE` ("the orc file format"); any other name is `DATA_SOURCE_NOT_FOUND`. There is no Arrow IPC (Feather),

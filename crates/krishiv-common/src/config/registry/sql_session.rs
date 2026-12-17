@@ -307,3 +307,16 @@ pub static MAP_KEY_DEDUP_POLICY: ConfigEntry = ConfigEntry {
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.mapKeyDedupPolicy"),
 };
+
+/// Longest file the `binaryFile` source reads into its `content` column.
+pub static BINARY_FILE_MAX_LENGTH: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.binaryFile.maxLength",
+    value_type: ValueType::Int32 { min: i32::MIN },
+    default: Some(ConfigValue::Int(2_147_483_647)),
+    doc: "The longest file, in bytes, whose content the `binaryFile` data source reads: a query \
+          that reads the `content` of a longer file fails.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.sources.binaryFile.maxLength"),
+};
