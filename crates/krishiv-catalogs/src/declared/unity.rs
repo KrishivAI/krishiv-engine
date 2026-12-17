@@ -16,13 +16,16 @@ use std::sync::Arc;
 use krishiv_common::error::{KrishivCatalogFailure, KrishivError, KrishivInvalidConfigValue};
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{BoxFuture, NameForm, TableIdent, TableMeta};
+use krishiv_plan::analyzer::{CreateMode, NamespaceInfo, TableInfo};
 use krishiv_session::catalog_decl::{
     CatalogAuth, CatalogDecl, CatalogStorage, CatalogType, DeclMode,
 };
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory, IdentityKey, LoadedDeclared,
+    CallerCatalog, CallerWrite, CatalogCaller, CatalogDeps, CatalogFactory, IdentityKey,
+    LoadedDeclared,
 };
 use krishiv_store::{PolicyConnector, Redirects};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::table::{RestCatalog, is_metadata_table};
 use super::unity_scan::UnityScan;
@@ -123,6 +126,7 @@ impl UnityFactory {
             storage: decl.storage,
             delegated: matches!(decl.auth, CatalogAuth::Delegated { .. }),
             writes: writes(decl)?,
+            changes: AtomicU64::new(0),
             vended,
             instance: owner,
         }))
@@ -139,6 +143,8 @@ struct UnityDeclared {
     delegated: bool,
     /// `option.write = true` (UC-6): an `EXTERNAL` Delta table opened as a write target writes.
     writes: bool,
+    /// Changes made through this catalog (UC-8 DDL): part of the epoch, so plans analyzed before one are analyzed again.
+    changes: AtomicU64,
     /// The Iceberg tables, through UC's Iceberg REST endpoint.
     iceberg: RestCatalog,
     /// The vended answers (one cache per process), keyed with `instance`.
@@ -268,7 +274,14 @@ fn folded(part: &str, case_sensitive: bool) -> String {
 impl CallerCatalog for UnityDeclared {
     /// Only an Iceberg table's metadata is kept, so only its cache moves.
     fn epoch(&self) -> u64 {
-        self.iceberg.epoch()
+        self.iceberg
+            .epoch()
+            .wrapping_add(self.changes.load(Ordering::Acquire))
+    }
+
+    /// With `option.write = true` (UC-8): `CREATE`/`DROP SCHEMA`, `CREATE`/`DROP TABLE` of `EXTERNAL` tables.
+    fn as_write(&self) -> Option<&dyn CallerWrite> {
+        self.writes.then_some(self)
     }
 
     fn invalidate(&self, caller: &CatalogCaller, id: &TableIdent) {
@@ -448,6 +461,111 @@ impl CallerCatalog for UnityDeclared {
             let relation = format!("{}.{}", quoted(&self.name), quoted(&schema));
             self.blocking(relation, move |c| c.client().find_tables_as(&who, &schema))
                 .await
+        })
+    }
+}
+
+impl UnityDeclared {
+    /// Drops what is kept of `id` (vended answers, both spellings) and moves the epoch: after a change that succeeded.
+    fn changed(&self, caller: &CatalogCaller, id: Option<&TableIdent>) {
+        if let Some(id) = id {
+            self.invalidate(caller, id);
+        }
+        self.changes.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+impl CallerWrite for UnityDeclared {
+    fn create_namespace<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        namespace: &'a [String],
+        info: NamespaceInfo,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let who = rest_caller(caller);
+            let namespace = namespace.to_vec();
+            let extra = info.location.is_some() || !info.properties.is_empty();
+            self.blocking(quoted(&self.name), move |c| {
+                c.create_schema_as(&who, &namespace, info.comment.as_deref(), extra)
+            })
+            .await?;
+            self.changed(caller, None);
+            Ok(())
+        })
+    }
+
+    fn drop_namespace<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        namespace: &'a [String],
+        cascade: bool,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let who = rest_caller(caller);
+            let owned = namespace.to_vec();
+            let (dropped, result) = self
+                .blocking(quoted(&self.name), move |c| {
+                    let mut dropped = Vec::new();
+                    let result = c.drop_schema_as(&who, &owned, cascade, &mut dropped);
+                    Ok((dropped, result))
+                })
+                .await?;
+            // Tables CASCADE dropped are gone even when a later request failed.
+            for name in dropped {
+                let id = TableIdent {
+                    catalog: self.name.clone(),
+                    namespace: namespace.to_vec(),
+                    name,
+                };
+                self.changed(caller, Some(&id));
+            }
+            result?;
+            self.changed(caller, None);
+            Ok(())
+        })
+    }
+
+    fn create_table<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        info: TableInfo,
+        mode: CreateMode,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        Box::pin(async move {
+            let ignore = matches!(mode, CreateMode::IgnoreIfExists);
+            let who = rest_caller(caller);
+            let id = info.ident.clone();
+            let created = self
+                .blocking(quoted(&self.name), move |c| {
+                    c.create_table_as(&who, &info, ignore)
+                })
+                .await?;
+            if created {
+                self.changed(caller, Some(&id));
+            }
+            Ok(created)
+        })
+    }
+
+    fn drop_table<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        _purge: bool,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        Box::pin(async move {
+            let who = rest_caller(caller);
+            let (namespace, table) = (id.namespace.clone(), id.name.clone());
+            let dropped = self
+                .blocking(quoted(&self.name), move |c| {
+                    c.drop_table_as(&who, &namespace, &table)
+                })
+                .await?;
+            if dropped {
+                self.changed(caller, Some(id));
+            }
+            Ok(dropped)
         })
     }
 }

@@ -43,8 +43,9 @@ use krishiv_io::IoContext;
 use krishiv_io::egress::EgressPolicy;
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
-    BoxFuture, Catalog, CatalogSoftDelete, DroppedKind, DroppedObject, NameForm, Securable,
-    TableIdent, TableMeta,
+    BoxFuture, Catalog, CatalogCapabilities, CatalogSoftDelete, CatalogWrite, CreateMode,
+    DroppedKind, DroppedObject, NameForm, NamespaceChange, NamespaceInfo, Securable, TableChange,
+    TableIdent, TableInfo, TableMeta,
 };
 
 use crate::auth::{InboundCredential, Method};
@@ -341,8 +342,51 @@ pub trait CallerSoftDelete: Send + Sync {
     ) -> BoxFuture<'a, Result<(), KrishivError>>;
 }
 
+/// The write half of a declared catalog (UC-8), with the caller of each call: the part of
+/// [`CatalogWrite`] a caller-aware catalog offers. `alter_*` and `rename_table` are not here: the
+/// declared catalog refuses them by name.
+pub trait CallerWrite: Send + Sync {
+    /// As [`CatalogWrite::create_namespace`], for `caller`.
+    fn create_namespace<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        namespace: &'a [String],
+        info: NamespaceInfo,
+    ) -> BoxFuture<'a, Result<(), KrishivError>>;
+
+    /// As [`CatalogWrite::drop_namespace`], for `caller`.
+    fn drop_namespace<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        namespace: &'a [String],
+        cascade: bool,
+    ) -> BoxFuture<'a, Result<(), KrishivError>>;
+
+    /// As [`CatalogWrite::create_table`], for `caller`.
+    fn create_table<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        info: TableInfo,
+        mode: CreateMode,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>>;
+
+    /// As [`CatalogWrite::drop_table`], for `caller`.
+    fn drop_table<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        purge: bool,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>>;
+}
+
 /// A built declared catalog: the analyzer's `Catalog` with the caller of each call (§3.2).
 pub trait CallerCatalog: fmt::Debug + Send + Sync {
+    /// The write half, when the catalog has one (a declared Unity catalog with `option.write`).
+    /// The default is read-only.
+    fn as_write(&self) -> Option<&dyn CallerWrite> {
+        None
+    }
+
     /// The soft-delete half, when the catalog keeps dropped objects. The default keeps none.
     fn as_soft_delete(&self) -> Option<&dyn CallerSoftDelete> {
         None
@@ -930,10 +974,127 @@ impl Catalog for DeclaredCatalog {
         })
     }
 
+    fn capabilities(&self) -> CatalogCapabilities {
+        let mut capabilities = CatalogCapabilities::default();
+        if self.writer().is_some() {
+            capabilities.namespaces = true;
+            capabilities.writes = true;
+        }
+        capabilities
+    }
+
+    fn as_write(&self) -> Option<&dyn CatalogWrite> {
+        // A build that fails is not "no write half": the forwarding call raises the real failure
+        // (a secret that does not resolve) instead of a refusal naming `option.write`.
+        match self.0.catalog() {
+            Ok(c) => c.as_write().is_some().then_some(self),
+            Err(_) => Some(self),
+        }
+    }
+
     fn as_soft_delete(&self) -> Option<&dyn CatalogSoftDelete> {
         // Whether the built catalog keeps dropped objects is known once it is built, which a
         // lookup must not do: the calls below refuse when it does not.
         Some(self)
+    }
+}
+
+impl DeclaredCatalog {
+    /// The built catalog when it has a write half. Building connects to nothing; a build that fails
+    /// is no write half here, and the call that follows raises the failure.
+    fn writer(&self) -> Option<Arc<dyn CallerCatalog>> {
+        self.0.catalog().ok().filter(|c| c.as_write().is_some())
+    }
+
+    fn refuse(&self, operation: &str) -> KrishivError {
+        krishiv_common::error::UnsupportedFeatureCatalogOperation {
+            catalog_name: format!("`{}`", self.0.decl.name),
+            operation: operation.to_owned(),
+        }
+        .into()
+    }
+}
+
+impl CatalogWrite for DeclaredCatalog {
+    fn create_namespace<'a>(
+        &'a self,
+        namespace: &'a [String],
+        info: NamespaceInfo,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            let Some(w) = catalog.as_write() else {
+                return Err(self.refuse("CREATE SCHEMA"));
+            };
+            w.create_namespace(&self.1, namespace, info).await
+        })
+    }
+
+    fn alter_namespace<'a>(
+        &'a self,
+        _namespace: &'a [String],
+        _changes: &'a [NamespaceChange],
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move { Err(self.refuse("ALTER SCHEMA")) })
+    }
+
+    fn drop_namespace<'a>(
+        &'a self,
+        namespace: &'a [String],
+        cascade: bool,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            let Some(w) = catalog.as_write() else {
+                return Err(self.refuse("DROP SCHEMA"));
+            };
+            w.drop_namespace(&self.1, namespace, cascade).await
+        })
+    }
+
+    fn create_table<'a>(
+        &'a self,
+        info: TableInfo,
+        mode: CreateMode,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            let Some(w) = catalog.as_write() else {
+                return Err(self.refuse("CREATE TABLE"));
+            };
+            w.create_table(&self.1, info, mode).await
+        })
+    }
+
+    fn alter_table<'a>(
+        &'a self,
+        _id: &'a TableIdent,
+        _expected: TableVersion,
+        _changes: &'a [TableChange],
+    ) -> BoxFuture<'a, Result<TableMeta, KrishivError>> {
+        Box::pin(async move { Err(self.refuse("ALTER TABLE")) })
+    }
+
+    fn drop_table<'a>(
+        &'a self,
+        id: &'a TableIdent,
+        purge: bool,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            let Some(w) = catalog.as_write() else {
+                return Err(self.refuse("DROP TABLE"));
+            };
+            w.drop_table(&self.1, id, purge).await
+        })
+    }
+
+    fn rename_table<'a>(
+        &'a self,
+        _from: &'a TableIdent,
+        _to: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move { Err(self.refuse("ALTER TABLE .. RENAME")) })
     }
 }
 
