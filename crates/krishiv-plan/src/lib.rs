@@ -167,6 +167,10 @@ pub const NEAREST_BY_ID_COLUMN: &str = "__nearest_qid__";
 /// session writes it during view expansion and refuses a read that already holds it.
 pub const TEMPORARY_TABLE_PART: &str = "\u{1}krishiv_temporary";
 
+/// The namespace a catalog names a temporary table in, in an analyzed plan, when a stored table
+/// has the same name: the two would otherwise be one name to a scan and to the relation cache.
+pub const SHADOWING_TEMPORARY_NAMESPACE: &str = "__krishiv_temporary";
+
 /// The first part of a four-part table name `[this, catalog, format, path]`: a temporary view's text
 /// wrote `format.path`, and the session put the view's catalog before it. The analyzer binds the
 /// table `catalog.format.path`, and where the catalog has none reads `format.path` as written, as files
