@@ -26,7 +26,8 @@ groups:
           summary: "No checkpoint for over 10 minutes on {{ $labels.instance }}"
           description: >-
             A running stream has not completed a checkpoint for {{ $value }} ms. A failure now replays
-            everything since that checkpoint.
+            everything since that checkpoint. A stream that has never completed a checkpoint is not
+            covered: find it with last_checkpoint_at IS NULL in system.streams.
 
       - alert: KrishivStreamStale
         expr: max by (job, instance) (krishiv_stream_freshness_max_ms) > 900000

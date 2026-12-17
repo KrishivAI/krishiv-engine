@@ -32,6 +32,10 @@ Use the gauges to notice a problem and `system.streams` to find which stream has
 | How much state is held? | `krishiv_stream_state_size_bytes` | `state_size_bytes` |
 | Are late events being lost? | `krishiv_stream_late_rows_dropped` | `late_rows_dropped` |
 
+`krishiv_stream_checkpoint_age_max_ms` and its alert start counting at a stream's first completed checkpoint. A stream whose
+checkpoints have failed since it started is not in them; find it with
+`SELECT stream_id, name FROM system.streams WHERE state = 'running' AND last_checkpoint_at IS NULL`.
+
 How far a backfill has got is per stream only: `backfill_ratio` goes from 0 to 1 and is NULL for a stream with no
 backfill.
 

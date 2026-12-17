@@ -51,6 +51,16 @@ impl StreamState {
         }
     }
 
+    /// The slot of this state in [`StreamSummary::count`]; a new variant does not compile until it has one.
+    fn slot(self) -> usize {
+        match self {
+            Self::Starting => 0,
+            Self::Running => 1,
+            Self::Stopped => 2,
+            Self::Failed => 3,
+        }
+    }
+
     /// Whether the stream still runs (or is about to).
     #[must_use]
     pub fn is_live(self) -> bool {
@@ -247,7 +257,7 @@ impl StreamRegistry {
         let g = self.lock();
         let mut out = StreamSummary::default();
         for s in g.values() {
-            out.count[s.state as usize] += 1;
+            out.count[s.state.slot()] += 1;
             out.late_rows_dropped = out
                 .late_rows_dropped
                 .saturating_add(unsigned(s.late_rows_dropped));
@@ -340,7 +350,7 @@ pub(crate) fn register_gauges(
         metrics.add_gauge(
             "krishiv.stream.queries",
             vec![("state".to_owned(), state.as_str().to_owned())],
-            move || Some(streams.summary(now_ms()).count[state as usize]),
+            move || Some(streams.summary(now_ms()).count[state.slot()]),
         )?;
     }
     let gauges: &[(&str, SummaryRead)] = &[
