@@ -177,3 +177,186 @@ fn writes_are_refused() {
         "UNSUPPORTED_FEATURE.WRITE_FOR_BINARY_SOURCE"
     );
 }
+
+/// Whole-file reads and the query's memory limit: a file is reserved before it is fetched and
+/// stays charged until its stream is asked for the next batch.
+mod memory {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use arrow_array::RecordBatch;
+    use bytes::Bytes;
+    use krishiv_common::config::Config;
+    use krishiv_common::error::ErrorClass;
+    use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
+    use object_store::path::Path;
+    use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory};
+
+    use super::super::{BinaryFileFormat, OPTIONS, data_schema};
+    use crate::request::{ColumnPath, ScanRequest};
+    use crate::{
+        ByteRange, FileRef, IoConfig, IoContext, IoScheduler, ScanGate, ScanOptions, ScanStream,
+        StoreId,
+    };
+
+    const STORE: &str = "memory://binary";
+    const FILE: usize = 64 << 10;
+
+    async fn files(n: usize, size: usize) -> (IoContext, Vec<FileRef>) {
+        let store = Arc::new(InMemory::new());
+        let sched = IoScheduler::new(IoConfig::default());
+        sched.register_store(
+            StoreId::new(STORE),
+            Arc::clone(&store) as Arc<dyn ObjectStore>,
+        );
+        let mut out = Vec::new();
+        for i in 0..n {
+            let path = Path::from(format!("d/{i}.bin"));
+            store
+                .put(&path, Bytes::from(vec![7u8; size]).into())
+                .await
+                .unwrap();
+            let meta = store.head(&path).await.unwrap();
+            out.push(FileRef::from_meta(StoreId::new(STORE), &meta));
+        }
+        (sched.context(), out)
+    }
+
+    fn query_pool(limit: usize) -> (Arc<TreePool>, Arc<dyn MemoryPool>) {
+        let root = TreePool::new(&MemoryConfig {
+            limit: Some(limit),
+            quantum: 1,
+            spill_scratch_reserve: 0,
+            ..MemoryConfig::default()
+        });
+        let query = root.child("query", None);
+        (root, query)
+    }
+
+    async fn stream(
+        io: &IoContext,
+        file: &FileRef,
+        pool: &Arc<dyn MemoryPool>,
+        gate: Option<&Arc<ScanGate>>,
+    ) -> ScanStream {
+        let (o, _) = OPTIONS
+            .parse(&std::collections::BTreeMap::new(), &Config::new())
+            .unwrap();
+        let req = ScanRequest::new(data_schema(), vec![ColumnPath::new("content")]);
+        let id = pool.register("FileScan", None);
+        let s = ScanStream::open(
+            io,
+            &BinaryFileFormat,
+            file.clone(),
+            ByteRange::whole(file.size),
+            &req,
+            &o,
+            Reservation::new(Arc::clone(pool), id),
+            ScanOptions {
+                prefetch_bytes: 0,
+                ..ScanOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        match gate {
+            Some(gate) => s.with_gate(Arc::clone(gate)),
+            None => s,
+        }
+    }
+
+    fn assert_refused(got: crate::error::Result<Option<RecordBatch>>) {
+        let e = got.expect_err("a file that does not fit must not be read");
+        assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory, "{e}");
+    }
+
+    #[tokio::test]
+    async fn a_file_larger_than_the_limit_is_refused() {
+        let (io, files) = files(1, FILE).await;
+        let (_root, pool) = query_pool(FILE / 2);
+        let gate = Arc::new(ScanGate::new(&pool, usize::MAX));
+        let mut s = stream(&io, &files[0], &pool, Some(&gate)).await;
+        assert_refused(s.next_batch().await);
+        assert_eq!(s.read_stats().reads, 0, "refused before the fetch");
+        assert_eq!(gate.overcommitted(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_file_larger_than_the_limit_is_refused_without_a_gate() {
+        let (io, files) = files(1, FILE).await;
+        let (_root, pool) = query_pool(FILE / 2);
+        let mut s = stream(&io, &files[0], &pool, None).await;
+        assert_refused(s.next_batch().await);
+        assert_eq!(s.read_stats().reads, 0, "refused before the fetch");
+    }
+
+    #[tokio::test]
+    async fn content_is_charged_until_the_next_batch_is_asked_for() {
+        let (io, files) = files(1, FILE).await;
+        let (_root, pool) = query_pool(4 * FILE);
+        let gate = Arc::new(ScanGate::new(&pool, usize::MAX));
+        let mut s = stream(&io, &files[0], &pool, Some(&gate)).await;
+        let batch = s.next_batch().await.unwrap().unwrap();
+        assert_eq!(gate.reserved(), FILE);
+        assert_eq!(pool.reserved(), FILE);
+        drop(batch);
+        assert!(s.next_batch().await.unwrap().is_none());
+        assert_eq!((gate.bytes(), pool.reserved()), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn content_is_charged_until_the_next_batch_without_a_gate() {
+        let (io, files) = files(1, FILE).await;
+        let (_root, pool) = query_pool(4 * FILE);
+        let mut s = stream(&io, &files[0], &pool, None).await;
+        s.next_batch().await.unwrap().unwrap();
+        assert_eq!(pool.reserved(), FILE);
+        assert!(s.next_batch().await.unwrap().is_none());
+        assert_eq!(pool.reserved(), 0);
+    }
+
+    #[tokio::test]
+    async fn held_content_is_not_revoked() {
+        let (io, files) = files(1, FILE).await;
+        let (_root, pool) = query_pool(FILE + FILE / 2);
+        let gate = Arc::new(ScanGate::new(&pool, usize::MAX));
+        let mut s = stream(&io, &files[0], &pool, Some(&gate)).await;
+        s.next_batch().await.unwrap().unwrap();
+        let id = pool.register("other", None);
+        let mut other = Reservation::new(Arc::clone(&pool), id);
+        assert!(other.grow_without_abort(FILE).await.is_err());
+        assert_eq!((gate.reserved(), gate.revoked()), (FILE, 0));
+    }
+
+    #[tokio::test]
+    async fn many_files_under_a_small_limit_are_read_within_it() {
+        let (io, files) = files(16, FILE).await;
+        let (_root, pool) = query_pool(3 * FILE);
+        let gate = Arc::new(ScanGate::new(&pool, 2 * FILE));
+        let held = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let mut tasks = Vec::new();
+        for file in files {
+            let mut s = stream(&io, &file, &pool, Some(&gate)).await;
+            let (held, peak) = (Arc::clone(&held), Arc::clone(&peak));
+            tasks.push(tokio::spawn(async move {
+                let batch = s.next_batch().await.unwrap().unwrap();
+                let now = held.fetch_add(FILE, Ordering::SeqCst) + FILE;
+                peak.fetch_max(now, Ordering::SeqCst);
+                // The operators above use the batch for a while.
+                for _ in 0..50 {
+                    tokio::task::yield_now().await;
+                }
+                drop(batch);
+                held.fetch_sub(FILE, Ordering::SeqCst);
+                assert!(s.next_batch().await.unwrap().is_none());
+            }));
+        }
+        for t in tasks {
+            t.await.unwrap();
+        }
+        assert!(peak.load(Ordering::SeqCst) <= 3 * FILE, "{peak:?}");
+        assert_eq!(gate.overcommitted(), 0);
+        assert_eq!(pool.reserved(), 0);
+    }
+}
