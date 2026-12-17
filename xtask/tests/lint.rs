@@ -2,8 +2,9 @@
 //! Tests for the workflow, SPDX and banned-identifier lints.
 
 use xtask::lint::{
-    banned_idents_in, confined_idents_in, has_spdx_header, plan_handles_in, unjustified_admin_arms,
-    unsafe_allowed_in, unsafe_lines, unsafe_sites_per_crate, workflow_violations,
+    banned_idents_in, confined_idents_in, global_tz_lookups_in, has_spdx_header, plan_handles_in,
+    unjustified_admin_arms, unsafe_allowed_in, unsafe_lines, unsafe_sites_per_crate,
+    workflow_violations,
 };
 
 #[test]
@@ -155,6 +156,15 @@ fn spdx_header_must_be_near_the_top() {
     assert!(!has_spdx_header(
         "a\nb\nc\nd\ne\n// SPDX-License-Identifier: Apache-2.0\n"
     ));
+}
+
+#[test]
+fn global_zone_lookups_are_found() {
+    let src = "let z = TimeZone::get(name);\nuse jiff::tz::TimeZone as Zone;\nlet y = Zone::get(n);\nlet all = jiff::tz::db().available();\nlet ok = bundled_db().get(n);\n";
+    assert_eq!(
+        global_tz_lookups_in(src),
+        [(1, "Zone::get("), (3, "Zone::get("), (4, "tz::db()")]
+    );
 }
 
 #[test]

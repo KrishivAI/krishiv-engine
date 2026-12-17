@@ -326,6 +326,28 @@ pub fn unjustified_admin_arms(text: &str) -> Vec<usize> {
     out
 }
 
+/// `jiff`'s global zone database: it prefers the host's tzdata as soon as
+/// any crate in the build turns on `jiff`'s `tzdb-zoneinfo` (Vortex does, by
+/// its default features), so zone results would depend on the host (ADR
+/// 0028). Zone names resolve through `TimeZoneDatabase::bundled()`
+/// (`krishiv_kernels::datetime::bundled_db`). `Zone::get(` also matches
+/// `TimeZone::get(` and an alias of it.
+pub const GLOBAL_TZ_LOOKUPS: &[&str] = &["Zone::get(", "tz::db()"];
+
+/// Uses of `jiff`'s global zone database in `text`, as `(line, pattern)`.
+#[must_use]
+pub fn global_tz_lookups_in(text: &str) -> Vec<(usize, &'static str)> {
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        for pattern in GLOBAL_TZ_LOOKUPS {
+            if line.contains(pattern) {
+                out.push((n + 1, *pattern));
+            }
+        }
+    }
+    out
+}
+
 /// Banned identifiers found in `text` as `(line number, identifier)`.
 #[must_use]
 pub fn banned_idents_in(text: &str) -> Vec<(usize, &'static str)> {
