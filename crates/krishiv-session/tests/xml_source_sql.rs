@@ -568,3 +568,49 @@ fn a_large_file_of_good_records_is_read_in_full_batches() {
     assert_eq!(sizes.iter().sum::<usize>(), 9000);
     assert!(sizes.len() <= 3, "{sizes:?}");
 }
+
+#[test]
+fn inference_over_files_gives_time_under_the_4_3_gate() {
+    use krishiv_plan::analyzer::SparkProfile;
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("f.xml");
+    std::fs::write(&doc, "<r><row><t>14:30:45</t></row></r>").unwrap();
+    for (enabled, time) in [(false, false), (true, true)] {
+        let s = Session::builder()
+            .profile(SparkProfile::V4_3)
+            .build()
+            .unwrap();
+        block_on(s.sql(&format!("SET spark.sql.timeType.enabled = {enabled}"))).unwrap();
+        let df = s.read().format("xml").option("rowTag", "row");
+        let schema = block_on(df.load([doc.to_str().unwrap()]).schema()).unwrap();
+        let ty = schema.field(0).data_type().clone();
+        assert_eq!(
+            matches!(ty, arrow_schema::DataType::Time64(_)),
+            time,
+            "{enabled}: {ty}"
+        );
+    }
+}
+
+#[test]
+fn a_write_trims_its_row_tag_as_a_read_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let s = Session::new().unwrap();
+    let df = block_on(s.sql("SELECT 'x' AS a")).unwrap();
+    block_on(
+        df.write()
+            .option("rowTag", " book ")
+            .xml(out.to_str().unwrap()),
+    )
+    .unwrap();
+    let r = s.read().format("xml").option("rowTag", "book");
+    let batches = block_on(r.load([out.to_str().unwrap()]).collect()).unwrap();
+    assert_eq!(
+        batches
+            .iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum::<usize>(),
+        1
+    );
+}

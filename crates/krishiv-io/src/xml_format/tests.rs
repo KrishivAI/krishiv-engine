@@ -47,7 +47,11 @@ fn a_prefixed_row_is_found_only_by_its_local_name_when_asked() {
 #[test]
 fn the_charset_follows_the_mark_then_the_declaration() {
     let bom = [&[0xEF, 0xBB, 0xBF][..], "<r>é</r>".as_bytes()].concat();
-    assert_eq!(decode(bom, Charset::Utf8).unwrap(), "<r>é</r>");
+    // The mark wins over the option and over the declaration.
+    assert_eq!(decode(bom, Charset::Latin1).unwrap(), "<r>é</r>");
+    let text = "<?xml version='1.0' encoding='ISO-8859-1'?><r>é</r>";
+    let declared = [&[0xEF, 0xBB, 0xBF][..], text.as_bytes()].concat();
+    assert_eq!(decode(declared, Charset::Ascii).unwrap(), text);
     let latin = [
         &b"<?xml version='1.0' encoding='ISO-8859-1'?><r>"[..],
         &[0xE9],
@@ -166,5 +170,57 @@ fn comments_and_cdata_hide_row_tags() {
     assert_eq!(
         texts(t, "row", false),
         [("<row><![CDATA[</row>]]>1</row>".to_owned(), false)]
+    );
+}
+
+#[test]
+fn a_stylesheet_instruction_is_not_the_xml_declaration() {
+    let text = "<?xml-stylesheet href='a' encoding='ISO-8859-1'?><r>é</r>";
+    assert_eq!(
+        decode(text.as_bytes().to_vec(), Charset::Utf8).unwrap(),
+        text
+    );
+}
+
+#[test]
+fn a_utf_32_mark_is_not_read_as_a_utf_16_one() {
+    let text = "<r>é</r>";
+    let le: Vec<u8> = "\u{FEFF}<r>é</r>"
+        .chars()
+        .flat_map(|c| u32::from(c).to_le_bytes())
+        .collect();
+    let be: Vec<u8> = "\u{FEFF}<r>é</r>"
+        .chars()
+        .flat_map(|c| u32::from(c).to_be_bytes())
+        .collect();
+    assert_eq!(decode(le, Charset::Utf8).unwrap(), text);
+    assert_eq!(decode(be, Charset::Utf8).unwrap(), text);
+}
+
+#[test]
+fn malformed_utf_16_and_utf_32_are_errors() {
+    let utf16 = |units: &[u16]| -> Vec<u8> { units.iter().flat_map(|u| u.to_le_bytes()).collect() };
+    let utf32 = |units: &[u32]| -> Vec<u8> { units.iter().flat_map(|u| u.to_be_bytes()).collect() };
+    for bad in [
+        &[0xFEFF, 0xDC00][..],
+        &[0xFEFF, 0xD800, 0x61],
+        &[0xFEFF, 0xD800],
+    ] {
+        assert!(decode(utf16(bad), Charset::Utf8).is_err(), "{bad:x?}");
+    }
+    let mut odd = utf16(&[0xFEFF, 0x61]);
+    odd.push(0x61);
+    assert!(decode(odd, Charset::Utf8).is_err());
+    assert!(decode(utf16(&[0xD800]), Charset::Utf16Le).is_err());
+    assert!(decode(utf32(&[0x0011_0000]), Charset::Utf32).is_err());
+    assert!(decode(vec![0, 0, 0], Charset::Utf32).is_err());
+    // U+FFFD written in the file, and a surrogate pair, are text.
+    assert_eq!(
+        decode(utf16(&[0xFEFF, 0xFFFD, 0xD834, 0xDD1E]), Charset::Utf8).unwrap(),
+        "\u{FFFD}\u{1D11E}"
+    );
+    assert_eq!(
+        decode(utf32(&[0xFFFD]), Charset::Utf32).unwrap(),
+        "\u{FFFD}"
     );
 }

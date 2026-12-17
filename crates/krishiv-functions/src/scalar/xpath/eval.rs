@@ -5,7 +5,7 @@
 //! truncated result.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::dom::{Dom, Kind, NodeId};
 use super::expr::{Axis, Expr, Func, Op, Step, Test};
@@ -32,7 +32,7 @@ type Res<T> = Result<T, String>;
 /// The evaluation state.
 pub(super) struct Eval<'a> {
     dom: &'a Dom,
-    work: usize,
+    work: Cell<usize>,
     /// Bytes of string-values built so far.
     copied: Cell<usize>,
 }
@@ -92,20 +92,22 @@ impl<'a> Eval<'a> {
     pub(super) fn new(dom: &'a Dom) -> Self {
         Self {
             dom,
-            work: 0,
+            work: Cell::new(0),
             copied: Cell::new(0),
         }
     }
 
-    fn spend(&mut self, n: usize) -> Res<()> {
-        self.work = self.work.saturating_add(n);
-        if self.work > MAX_WORK {
-            return Err("The XPath expression visits too many nodes.".to_owned());
-        }
-        self.check_copied()
+    fn spend(&self, n: usize) -> Res<()> {
+        self.work.set(self.work.get().saturating_add(n));
+        self.check_bounds()
     }
 
-    fn check_copied(&self) -> Res<()> {
+    /// Fails when a bound of the evaluation has been passed, including by a conversion that could not
+    /// report it.
+    pub(super) fn check_bounds(&self) -> Res<()> {
+        if self.work.get() > MAX_WORK {
+            return Err("The XPath expression visits too many nodes.".to_owned());
+        }
         if self.copied.get() > MAX_COPIED {
             return Err("The XPath expression builds too much text.".to_owned());
         }
@@ -121,7 +123,7 @@ impl<'a> Eval<'a> {
     /// The string-value of `id`, charged to the copy bound, which is read before the copy is made.
     fn sv(&self, id: NodeId) -> Res<String> {
         self.charge_text(id);
-        self.check_copied()?;
+        self.spend(self.dom.walk_len(id))?;
         Ok(self.dom.string_value(id))
     }
 
@@ -141,7 +143,7 @@ impl<'a> Eval<'a> {
                 size: 0,
             },
         )?;
-        self.check_copied()?;
+        self.check_bounds()?;
         Ok(v)
     }
 
@@ -284,22 +286,30 @@ impl<'a> Eval<'a> {
         let eq_like = matches!(op, Op::Eq | Op::Ne);
         match (x, y) {
             (Val::Nodes(a), Val::Nodes(b)) => {
+                if a.is_empty() || b.is_empty() {
+                    return Ok(false);
+                }
                 self.spend(a.len().saturating_mul(b.len()))?;
                 let held: usize = b.iter().map(|n| self.dom.string_len(*n)).sum();
                 if held > MAX_HELD {
                     return Err("The XPath comparison holds too much text.".to_owned());
                 }
                 if eq_like {
-                    let bs: Vec<String> = b
+                    // By set membership: a comparison per pair would read both texts once per pair.
+                    let bs: HashSet<String> = b
                         .iter()
                         .map(|n| self.sv(*n))
-                        .collect::<Res<Vec<String>>>()?;
+                        .collect::<Res<HashSet<String>>>()?;
                     for n in a {
                         let s = self.sv(*n)?;
-                        for t in &bs {
-                            if (op == Op::Eq) == (s == *t) {
-                                return Ok(true);
-                            }
+                        // Some text of `b` differs from `s` unless `s` is the only one.
+                        let hit = if op == Op::Eq {
+                            bs.contains(&s)
+                        } else {
+                            bs.len() > 1 || !bs.contains(&s)
+                        };
+                        if hit {
+                            return Ok(true);
                         }
                     }
                     return Ok(false);
@@ -338,7 +348,10 @@ impl<'a> Eval<'a> {
                     if let Val::Str(t) = other
                         && eq_like
                     {
-                        // Compared in place: no copy of a large subtree's text.
+                        // Compared in place: no copy of a large subtree's text. Texts of one length walk it.
+                        if self.dom.string_len(*n) == t.len() {
+                            self.spend(self.dom.walk_len(*n))?;
+                        }
                         let same = self.dom.string_is(*n, t);
                         if same == (op == Op::Eq) {
                             return Ok(true);
@@ -477,7 +490,8 @@ impl<'a> Eval<'a> {
                     return Ok(Vec::new());
                 };
                 let sib = &d.node(p).children;
-                let at = sib.iter().position(|&s| s == n).unwrap_or(0);
+                // Children are in document order, which is id order.
+                let at = sib.binary_search(&n).unwrap_or(0);
                 if axis == Axis::FollowingSibling {
                     sib[at + 1..].to_vec()
                 } else {

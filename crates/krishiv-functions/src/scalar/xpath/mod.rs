@@ -8,8 +8,8 @@
 //! is not a node-set fails `xpath` (`Can not convert #STRING to a NodeList!` in Spark). The numeric forms
 //! narrow a double as Java does (`(short) (int) d`, saturating, NaN is 0).
 //!
-//! Where this differs from Spark, on purpose: see `dom` (external DTD refused, entity and depth limits) and
-//! `eval` (node-visit limit); past a limit is an error, never a truncated result.
+//! Where this differs from Spark, on purpose: see `dom` (external DTD refused, entity and depth limits),
+//! `expr` (path length, nesting, operator and step limits) and `eval` (node-visit and copy limits); past a limit is an error, never a truncated result.
 
 mod dom;
 mod eval;
@@ -95,7 +95,7 @@ fn evaluate(
     let doc = dom::parse(xml, compiled.namespaces).map_err(|e| failed(function, e))?;
     let mut ev = Eval::new(&doc);
     let v = ev.run(&compiled.expr).map_err(|e| failed(function, e))?;
-    Ok(match function {
+    let row = match function {
         "xpath" => match v {
             Val::Nodes(n) => Row::List(
                 n.iter()
@@ -112,7 +112,17 @@ fn evaluate(
         "xpath_boolean" => Row::Bool(Eval::to_bool(&v)),
         "xpath_string" => Row::Str(ev.to_str(&v)),
         _ => Row::Num(ev.to_num(&v)),
-    })
+    };
+    // The conversion of a node-set copies its string-value: a bound it passed fails the call.
+    ev.check_bounds().map_err(|e| failed(function, e))?;
+    Ok(row)
+}
+
+/// Adds `n` to the running Arrow offset `total` of a batch's output; `false` past `i32::MAX`, where the
+/// builder would panic.
+fn fits_offset(total: &mut usize, n: usize) -> bool {
+    *total = total.saturating_add(n);
+    i32::try_from(*total).is_ok()
 }
 
 /// Binds the XPath function `name`.
@@ -146,10 +156,23 @@ fn binding(function: &'static str) -> Binding {
         let (xml, path) = (x.strings(0)?, x.strings(1)?);
         let mut paths = Paths { last: None };
         let mut rows = Vec::with_capacity(xml.len());
+        let mut offset = 0usize;
         for i in 0..xml.len() {
             let xml_i = xml.is_valid(i).then(|| xml.value(i));
             let path_i = path.is_valid(i).then(|| path.value(i));
-            rows.push(evaluate(function, &mut paths, xml_i, path_i)?);
+            let row = evaluate(function, &mut paths, xml_i, path_i)?;
+            let grows = match &row {
+                Row::Str(s) => s.len(),
+                Row::List(items) => items.len(),
+                _ => 0,
+            };
+            if !fits_offset(&mut offset, grows) {
+                return Err(failed(
+                    function,
+                    "The results of one batch exceed Arrow's 2 GiB offset limit.".to_owned(),
+                ));
+            }
+            rows.push(row);
         }
         let num = |r: &Row| match r {
             Row::Num(n) => Some(*n),
@@ -258,6 +281,15 @@ fn java_float(d: f64) -> f32 {
 #[cfg(test)]
 mod limits_tests {
     use super::dom::parse_with;
+
+    #[test]
+    fn a_batch_offset_past_i32_is_refused() {
+        let max = usize::try_from(i32::MAX).unwrap();
+        let mut total = 0;
+        assert!(super::fits_offset(&mut total, max - 1));
+        assert!(super::fits_offset(&mut total, 1));
+        assert!(!super::fits_offset(&mut total, 1));
+    }
 
     #[test]
     fn the_node_bound_is_an_error_just_past_it_and_not_before() {

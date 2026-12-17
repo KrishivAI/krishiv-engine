@@ -48,7 +48,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `dateFormat` | string | unset | — | The pattern of DATE values. |
 | `declaration` | string | unset | — | Write: the text of the XML declaration (`version="1.0" encoding="UTF-8" standalone="yes"` by default); empty writes none. |
 | `encoding` | string | unset | — | The charset of a write (UTF-8, ISO-8859-1, US-ASCII); a read follows the file's XML declaration (or a byte order mark), else this option, else UTF-8. |
-| `excludeAttribute` | string | unset | — | Read no attributes. |
+| `excludeAttribute` | string | unset | — | Spark's switch to read no attributes; `true` is refused on a read. |
 | `ignoreNamespace` | string | unset | — | Drop namespace prefixes of names. |
 | `ignoreSurroundingSpaces` | string | unset | — | Trim the values read (default true). |
 | `indent` | string | unset | — | The indent of written elements. |

@@ -159,6 +159,8 @@ fn function(name: &str) -> Option<(Func, usize, usize)> {
     })
 }
 
+/// The longest path text compiled: tokens and the tree are built from all of it.
+const MAX_EXPR_BYTES: usize = 1 << 20;
 /// How deeply expressions may nest.
 const MAX_EXPR_DEPTH: usize = 100;
 /// Binary and union operators in one expression: a chain `1+1+...` builds a tree as deep as it is long, and
@@ -394,6 +396,9 @@ pub(super) struct Compiled {
 
 /// Compiles `src`.
 pub(super) fn compile(src: &str) -> Result<Compiled, String> {
+    if src.len() > MAX_EXPR_BYTES {
+        return Err("The XPath expression is too long.".to_owned());
+    }
     let mut p = Parser {
         toks: lex(src)?,
         at: 0,

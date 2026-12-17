@@ -58,6 +58,7 @@ pub(crate) fn infer<'a>(
         env(o)?;
         let mut acc = crate::xml::InferAcc::new(&pairs, legacy, &opts.corrupt_column)
             .map_err(FormatError::Other)?;
+        acc.set_time_type(crate::text::infers_time(o));
         for f in files {
             let bytes = read_file(io, f, o).await?;
             let text = charset::decode(bytes, charset)?;

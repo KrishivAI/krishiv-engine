@@ -341,6 +341,11 @@ impl InferAcc {
         true
     }
 
+    /// Whether a text that reads as a time infers as `TIME` (off until set).
+    pub(crate) fn set_time_type(&mut self, time_type: bool) {
+        self.opts.time_type = time_type;
+    }
+
     /// Notes that a record was not a document (one the file's markup broke).
     pub fn add_malformed(&mut self) {
         self.malformed = true;

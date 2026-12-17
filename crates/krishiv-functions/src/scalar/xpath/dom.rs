@@ -62,6 +62,8 @@ pub(super) struct Node {
     pub(super) namespaces: Vec<NodeId>,
     /// The length of the string-value of a document or an element (summed once the document is read).
     sv_len: usize,
+    /// The nodes a walk of that string-value visits below the node.
+    sv_nodes: usize,
 }
 
 /// A parsed document; node 0 is the document node.
@@ -107,6 +109,11 @@ impl Dom {
             Kind::Document | Kind::Element => n.sv_len,
             _ => n.value.len(),
         }
+    }
+
+    /// The nodes building or comparing the string-value of `id` visits.
+    pub(super) fn walk_len(&self, id: NodeId) -> usize {
+        self.node(id).sv_nodes
     }
 
     /// Whether the string-value of `id` is `s`, compared without building it.
@@ -433,13 +440,23 @@ fn expand_entity(
     attr: bool,
     out: &mut String,
 ) -> Parsed<()> {
-    match name {
-        "lt" => out.push('<'),
-        "gt" => out.push('>'),
-        "amp" => out.push('&'),
-        "quot" => out.push('"'),
-        "apos" => out.push('\''),
-        _ => {
+    let predefined = match name {
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "amp" => Some('&'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        _ => None,
+    };
+    match predefined {
+        Some(c) => {
+            // One written in the document is bounded by it; one in replacement text is expansion.
+            if depth > 0 {
+                budget.charge(1)?;
+            }
+            out.push(c);
+        }
+        None => {
             let Some(def) = dtd.entities.get(name) else {
                 return Err(format!(
                     "The entity \"{name}\" was referenced, but not declared."
@@ -530,6 +547,7 @@ impl Builder {
             attrs: Vec::new(),
             namespaces: Vec::new(),
             sv_len: 0,
+            sv_nodes: 0,
         });
         Ok(self.nodes.len() - 1)
     }
@@ -753,6 +771,7 @@ pub(super) fn parse_with(text: &str, want_ns: bool, max_nodes: usize) -> Parsed<
             attrs: Vec::new(),
             namespaces: Vec::new(),
             sv_len: 0,
+            sv_nodes: 0,
         }],
         want_ns,
         dtd: Dtd::default(),
@@ -913,7 +932,13 @@ pub(super) fn parse_with(text: &str, want_ns: bool, max_nodes: usize) -> Parsed<
                     _ => 0,
                 })
                 .sum();
+            let walked = b.nodes[i]
+                .children
+                .iter()
+                .map(|&c| 1 + b.nodes[c].sv_nodes)
+                .sum();
             b.nodes[i].sv_len = total;
+            b.nodes[i].sv_nodes = walked;
         }
     }
     Ok(Dom { nodes: b.nodes })

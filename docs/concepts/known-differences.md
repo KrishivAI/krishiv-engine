@@ -1300,6 +1300,22 @@ The corrupt-record column, partial results and `FAILFAST` follow Spark. These di
   `VARCHAR` as `UNSUPPORTED_CHAR_OR_VARCHAR_AS_STRING` and reads a collated string.
 - A `VOID` field whose JSON value is an object: Spark then reads the fields after it as NULL, Krishiv reads them.
 
+## `xpath` functions: refused documents, paths and evaluations
+
+The `xpath` family raises `KRISHIV_XPATH_FAILED` in these cases, so that one row cannot use unbounded memory or time,
+or read a file. A limit is always an error, never a shortened result.
+
+- A document with an external DTD (`<!DOCTYPE a SYSTEM ...>`) is refused and nothing is opened.
+- An internal DTD subset that references a parameter entity, and an entity whose replacement text holds markup, are
+  refused.
+- A document nested deeper than 1,000 elements, with more than 4,000,000 nodes, with more than 64,000 entity
+  expansions or entities nested deeper than 16 levels, or whose entity expansions, default attributes or namespace
+  nodes exceed 16 MiB.
+- A path longer than 1 MiB, nested deeper than 100 levels, or with more than 256 operators or 4,096 location steps.
+- An evaluation that visits more than 50 million nodes, builds more than 1 GiB of string-values, or compares a
+  node-set whose string-values exceed 64 MiB with another node-set.
+- A batch whose results pass Arrow's 2 GiB offset limit.
+
 ## A killed write leaves finished files that a Spark reader counts
 Krishiv writes each data file under its final name and records the write in `_krishiv_log`; it never renames. A
 write killed (`kill -9`) after some files were finished leaves those files in the directory without a `_SUCCESS`

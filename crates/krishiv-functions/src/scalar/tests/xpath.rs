@@ -105,7 +105,16 @@ fn check(version: &str) {
             continue;
         }
         let ok = match run_case(function, xml, path) {
-            Err(_) => case.get("error").is_some(),
+            // Every failure Spark records here is a document or a path it refuses.
+            Err(class) => {
+                if case.get("error").is_some() && class != ErrorClass::KrishivXpathFailed {
+                    bad.push(format!(
+                        "{function} {xml:?} {path:?}: failed with {class:?}"
+                    ));
+                    continue;
+                }
+                case.get("error").is_some()
+            }
             Ok(got) => case.get("value").is_some_and(|v| same(function, &got, v)),
         };
         if !ok {
@@ -464,7 +473,8 @@ fn string_values_are_charged_where_they_are_copied() {
         "9".repeat(8 << 20),
         "</a>".repeat(200)
     );
-    let doc = format!("<r>{nested}</r>");
+    // `x` equals every `a`, so `!=` finds no differing pair and has to copy them all.
+    let doc = format!("<r>{nested}<x>{}</x></r>", "9".repeat(8 << 20));
     for path in [
         "sum(//a)",
         "//a = 1",
@@ -502,4 +512,125 @@ fn a_long_path_of_descendant_steps_compiles_in_linear_time_or_is_refused() {
         text_of("<r><a><a/></a></r>", &format!("count({path})")).unwrap(),
         "0"
     );
+}
+
+#[test]
+fn predefined_references_in_replacement_text_are_charged() {
+    // Each use of `e` produces 100,000 bytes out of `&amp;` references only.
+    let body = "&amp;".repeat(100_000);
+    let doc = |n: usize, attr: bool| {
+        let uses = "&e;".repeat(n);
+        let root = if attr {
+            format!("<a v=\"{uses}\"/>")
+        } else {
+            format!("<a>{uses}</a>")
+        };
+        format!("<!DOCTYPE a [<!ENTITY e \"{body}\">]>{root}")
+    };
+    assert_eq!(
+        text_of(&doc(40, false), "string-length(/a)").unwrap(),
+        "4000000"
+    );
+    assert!(text_of(&doc(200, false), "string-length(/a)").is_err());
+    assert!(text_of(&doc(200, true), "string-length(/a/@v)").is_err());
+}
+
+#[test]
+fn the_walk_of_an_empty_string_value_is_charged() {
+    // 200 nested `a` around 400,000 empty elements: no text to copy, 80 million nodes to walk.
+    let doc = format!(
+        "<r>{}{}{}</r>",
+        "<a>".repeat(200),
+        "<e/>".repeat(400_000),
+        "</a>".repeat(200)
+    );
+    assert!(text_of(&doc, "sum(//a)").is_err());
+    assert!(text_of(&doc, "count(//a[. = ''])").is_err());
+}
+
+#[test]
+fn an_empty_node_set_compares_false_whatever_the_other_side_holds() {
+    // Eight nested `a` around 10 MiB: 80 MiB of string-values, past what a comparison holds.
+    let doc = format!(
+        "<r>{}{}{}</r>",
+        "<a>".repeat(8),
+        "t".repeat(10 << 20),
+        "</a>".repeat(8)
+    );
+    for op in ["=", "!=", "<", "<=", ">", ">="] {
+        for path in [format!("//none {op} //a"), format!("//a {op} //none")] {
+            assert_eq!(text_of(&doc, &path).unwrap(), "false", "{path}");
+        }
+    }
+}
+
+#[test]
+fn node_set_equality_does_not_compare_every_pair() {
+    // 42 million pairs of 10 KiB strings that differ in the last byte: 400 GB if compared pair by
+    // pair. The test timeout is the guard.
+    let same = "x".repeat(10_239);
+    let doc = format!(
+        "<r>{}{}</r>",
+        format!("<a>{same}a</a>").repeat(6500),
+        format!("<b>{same}b</b>").repeat(6500)
+    );
+    assert_eq!(text_of(&doc, "/r/a = /r/b").unwrap(), "false");
+    assert_eq!(text_of(&doc, "/r/a != /r/a").unwrap(), "false");
+    assert_eq!(text_of(&doc, "/r/a != /r/b").unwrap(), "true");
+}
+
+#[test]
+fn node_set_equality_is_existential() {
+    let doc = "<r><a>1</a><a>2</a><b>2</b><b>3</b><c>2</c><d>9</d></r>";
+    for (path, want) in [
+        ("/r/a = /r/b", "true"),
+        ("/r/a = /r/d", "false"),
+        ("/r/c = /r/c", "true"),
+        ("/r/c != /r/c", "false"),
+        ("/r/c != /r/b", "true"),
+        ("/r/a != /r/c", "true"),
+        ("/r/c != /r/a", "true"),
+    ] {
+        assert_eq!(text_of(doc, path).unwrap(), want, "{path}");
+    }
+}
+
+#[test]
+fn a_sibling_step_does_not_scan_the_siblings_before_it() {
+    // 2,000 context nodes at the end of 2 million siblings: 4 billion comparisons if each step
+    // searches from the first sibling. The test timeout is the guard.
+    let doc = format!("<r>{}</r>", "<a/>".repeat(2_000_000));
+    assert_eq!(
+        text_of(
+            &doc,
+            "count(/r/a[position() > 1998000]/following-sibling::*[1])"
+        )
+        .unwrap(),
+        "1999"
+    );
+}
+
+#[test]
+fn a_path_past_the_length_bound_is_an_error() {
+    let path = |n: usize| format!("concat('a'{})", ",'a'".repeat(n));
+    assert_eq!(text_of("<a/>", &path(1000)).unwrap(), "a".repeat(1001));
+    assert!(text_of("<a/>", &path(300_000)).is_err());
+}
+
+#[test]
+fn the_copy_bound_holds_for_the_conversion_of_the_result() {
+    // The predicate copies 1,016 MiB; the string-value of the selected `b` (9 MiB) passes 1 GiB.
+    let doc = |b: usize| {
+        format!(
+            "<r><c>{}{}{}</c><b>{}</b></r>",
+            "<a>".repeat(127),
+            "9".repeat(8 << 20),
+            "</a>".repeat(127),
+            "1".repeat(b)
+        )
+    };
+    let path = "/r/b[count(/r/c//a[string-length(.) > 0]) > 0]";
+    assert_eq!(text_of(&doc(1), path).unwrap(), "1");
+    assert!(text_of(&doc(9 << 20), path).is_err());
+    assert!(run_case("xpath_double", Some(&doc(9 << 20)), path).is_err());
 }

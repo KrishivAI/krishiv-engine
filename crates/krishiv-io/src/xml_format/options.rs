@@ -55,7 +55,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         string("nullValue", "Text read as NULL, and written for a NULL field.");
         string("ignoreSurroundingSpaces", "Trim the values read (default true).");
         string("ignoreNamespace", "Drop namespace prefixes of names.");
-        string("excludeAttribute", "Read no attributes.");
+        string("excludeAttribute", "Spark's switch to read no attributes; `true` is refused on a read.");
         string("prefersDecimal", "Infer decimals for numbers with a fraction.");
         string("dateFormat", "The pattern of DATE values.");
         string("timeFormat", "The pattern of TIME values.");
@@ -215,6 +215,8 @@ impl XmlOptions {
                 {
                     continue;
                 }
+                // `rowTag` goes on as it was validated: trimmed.
+                let v = if spec.name == "rowTag" { &row_tag } else { v };
                 pairs.push((spec.name.to_owned(), v.to_owned()));
             }
         }
