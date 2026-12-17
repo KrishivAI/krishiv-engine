@@ -413,6 +413,171 @@ impl Column {
         self.ordered(SortDirection::Descending, NullOrdering::NullsFirst)
     }
 
+    /// Ascending, nulls first: the same as [`Self::asc`], as PySpark's `asc_nulls_first`.
+    ///
+    /// ```
+    /// # use krishiv_session::functions::{col, lit};
+    /// let c = col("a").asc_nulls_first();
+    /// ```
+    #[must_use]
+    pub fn asc_nulls_first(self) -> Self {
+        self.asc()
+    }
+
+    /// Descending, nulls last: the same as [`Self::desc`], as PySpark's `desc_nulls_last`.
+    ///
+    /// ```
+    /// # use krishiv_session::functions::{col, lit};
+    /// let c = col("a").desc_nulls_last();
+    /// ```
+    #[must_use]
+    pub fn desc_nulls_last(self) -> Self {
+        self.desc()
+    }
+
+    /// The same as [`Self::cast`], as PySpark's `astype`.
+    ///
+    /// ```
+    /// # use krishiv_session::functions::{col, lit};
+    /// let c = col("a").astype(krishiv_types::DataType::Long);
+    /// ```
+    #[must_use]
+    pub fn astype(self, to: DataType) -> Self {
+        self.cast(to)
+    }
+
+    /// The same as [`Self::alias`], as PySpark's `name`.
+    ///
+    /// ```
+    /// # use krishiv_session::functions::{col, lit};
+    /// let c = col("a").name("b");
+    /// ```
+    #[must_use]
+    pub fn name(self, name: &str) -> Self {
+        self.alias(name)
+    }
+
+    /// `self ILIKE pattern`: `LIKE` ignoring case.
+    ///
+    /// ```
+    /// # use krishiv_session::functions::{col, lit};
+    /// let c = col("s").ilike("a%");
+    /// ```
+    #[must_use]
+    pub fn ilike(self, pattern: &str) -> Self {
+        Self::call(Builtin::ILike, vec![self, lit_str(pattern)])
+    }
+
+    /// `self RLIKE pattern`: whether the string matches the regular expression.
+    ///
+    /// ```
+    /// # use krishiv_session::functions::{col, lit};
+    /// let c = col("s").rlike("^a");
+    /// ```
+    #[must_use]
+    pub fn rlike(self, pattern: &str) -> Self {
+        Self::call(Builtin::RLike, vec![self, lit_str(pattern)])
+    }
+
+    /// Whether the string holds `other`. Pass a string constant as `lit(..)`.
+    ///
+    /// ```
+    /// # use krishiv_session::functions::{col, lit};
+    /// let c = col("s").contains(lit("a"));
+    /// ```
+    #[must_use]
+    pub fn contains(self, other: Self) -> Self {
+        Self::function("contains", vec![self, other], false)
+    }
+
+    /// Whether the string starts with `other`. Pass a string constant as `lit(..)`.
+    ///
+    /// ```
+    /// # use krishiv_session::functions::{col, lit};
+    /// let c = col("s").startswith(lit("a"));
+    /// ```
+    #[must_use]
+    pub fn startswith(self, other: Self) -> Self {
+        Self::function("startswith", vec![self, other], false)
+    }
+
+    /// Whether the string ends with `other`. Pass a string constant as `lit(..)`.
+    ///
+    /// ```
+    /// # use krishiv_session::functions::{col, lit};
+    /// let c = col("s").endswith(lit("a"));
+    /// ```
+    #[must_use]
+    pub fn endswith(self, other: Self) -> Self {
+        Self::function("endswith", vec![self, other], false)
+    }
+
+    /// The substring of `length` characters from the 1-based position `start`.
+    ///
+    /// ```
+    /// # use krishiv_session::functions::{col, lit};
+    /// let c = col("s").substr(lit(1), lit(3));
+    /// ```
+    #[must_use]
+    pub fn substr(self, start: Self, length: Self) -> Self {
+        Self::function("substr", vec![self, start, length], false)
+    }
+
+    /// Whether the value is NaN, as PySpark's `isNaN`.
+    ///
+    /// ```
+    /// # use krishiv_session::functions::{col, lit};
+    /// let c = col("x").is_nan();
+    /// ```
+    #[must_use]
+    pub fn is_nan(self) -> Self {
+        Self::function("isnan", vec![self], false)
+    }
+
+    /// The element at `key`: a 0-based index of an array or a key of a map (SQL's `self[key]`).
+    ///
+    /// ```
+    /// # use krishiv_session::functions::{col, lit};
+    /// let c = col("l").get_item(lit(0));
+    /// ```
+    #[must_use]
+    pub fn get_item(self, key: Self) -> Self {
+        Self::function("__subscript", vec![self, key], false)
+    }
+
+    /// `self & other`, bit by bit, as PySpark's `bitwiseAND`.
+    ///
+    /// ```
+    /// # use krishiv_session::functions::{col, lit};
+    /// let c = col("a").bitwise_and(lit(1));
+    /// ```
+    #[must_use]
+    pub fn bitwise_and(self, other: impl Into<Self>) -> Self {
+        Self::function("&", vec![self, other.into()], false)
+    }
+
+    /// `self | other`, bit by bit, as PySpark's `bitwiseOR`.
+    ///
+    /// ```
+    /// # use krishiv_session::functions::{col, lit};
+    /// let c = col("a").bitwise_or(lit(1));
+    /// ```
+    #[must_use]
+    pub fn bitwise_or(self, other: impl Into<Self>) -> Self {
+        Self::function("|", vec![self, other.into()], false)
+    }
+
+    /// `self ^ other`, bit by bit, as PySpark's `bitwiseXOR`.
+    ///
+    /// ```
+    /// # use krishiv_session::functions::{col, lit};
+    /// let c = col("a").bitwise_xor(lit(1));
+    /// ```
+    #[must_use]
+    pub fn bitwise_xor(self, other: impl Into<Self>) -> Self {
+        Self::function("^", vec![self, other.into()], false)
+    }
+
     fn ordered(mut self, direction: SortDirection, nulls: NullOrdering) -> Self {
         self.order = Some((direction, nulls));
         self

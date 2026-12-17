@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: Apache-2.0
+//! PySpark-named conveniences of the Rust DataFrame API (IE-4b): each is compared with the SQL
+//! that says the same, values and column names.
+#![cfg(test)]
+
+use arrow_array::RecordBatch;
+use futures::executor::block_on;
+use krishiv_session::functions::{col, lit, sum};
+use krishiv_session::{DataFrame, Session, WindowSpec};
+
+const ROWS: &str = "SELECT * FROM VALUES \
+    (1, 'Alice', 2.0D, array(10, 20)), (2, 'bob', double('NaN'), array(30, 40)), \
+    (2, 'bob', double('NaN'), array(30, 40)), (3, CAST(NULL AS STRING), 4.0D, array(50, 60)) \
+    AS t(id, name, x, l)";
+
+fn session() -> Session {
+    let s = Session::new().unwrap();
+    let df = block_on(s.sql(ROWS)).unwrap();
+    block_on(df.create_or_replace_temp_view("t")).unwrap();
+    s
+}
+
+fn rows(batches: &[RecordBatch]) -> Vec<String> {
+    let mut out = Vec::new();
+    for b in batches {
+        for i in 0..b.num_rows() {
+            let row: Vec<String> = b
+                .schema()
+                .fields()
+                .iter()
+                .zip(b.columns())
+                .map(|(f, c)| {
+                    let v = arrow_cast::display::array_value_to_string(c, i).unwrap();
+                    let v = if c.is_null(i) { "NULL".to_owned() } else { v };
+                    format!("{}={v}", f.name())
+                })
+                .collect();
+            out.push(row.join(", "));
+        }
+    }
+    out.sort();
+    out
+}
+
+#[track_caller]
+fn same(df: &DataFrame, sql: &str) {
+    let expected = block_on(block_on(df.spark_session().sql(sql)).unwrap().collect()).unwrap();
+    let actual = block_on(df.collect()).unwrap();
+    assert_eq!(rows(&actual), rows(&expected), "{sql}");
+}
+
+#[test]
+fn column_predicates_match_sql() {
+    let t = session().table("t");
+    let pick = |c: krishiv_session::Column| t.select([c.alias("r")]);
+    same(
+        &pick(col("name").contains(lit("o"))),
+        "SELECT contains(name, 'o') AS r FROM t",
+    );
+    same(
+        &pick(col("name").startswith(lit("A"))),
+        "SELECT startswith(name, 'A') AS r FROM t",
+    );
+    same(
+        &pick(col("name").endswith(lit("b"))),
+        "SELECT endswith(name, 'b') AS r FROM t",
+    );
+    same(
+        &pick(col("name").ilike("%ICE")),
+        "SELECT name ILIKE '%ICE' AS r FROM t",
+    );
+    same(
+        &pick(col("name").rlike("^b")),
+        "SELECT name RLIKE '^b' AS r FROM t",
+    );
+    same(
+        &pick(col("name").substr(lit(1), lit(2))),
+        "SELECT substr(name, 1, 2) AS r FROM t",
+    );
+    same(&pick(col("x").is_nan()), "SELECT isnan(x) AS r FROM t");
+    same(&pick(col("l").get_item(lit(1))), "SELECT l[1] AS r FROM t");
+    same(
+        &pick(col("id").astype(krishiv_types::DataType::Long)),
+        "SELECT CAST(id AS BIGINT) AS r FROM t",
+    );
+    same(&t.select([col("id").name("k")]), "SELECT id AS k FROM t");
+}
+
+#[test]
+fn bitwise_operators_do_what_sql_does() {
+    let s = session();
+    let t = s.table("t");
+    for (column, op) in [
+        (col("id").bitwise_and(lit(1)), "&"),
+        (col("id").bitwise_or(lit(1)), "|"),
+        (col("id").bitwise_xor(lit(1)), "^"),
+    ] {
+        let api = block_on(t.select([column.alias("r")]).collect());
+        let sql = block_on(async {
+            s.sql(&format!("SELECT id {op} 1 AS r FROM t"))
+                .await?
+                .collect()
+                .await
+        });
+        match (api, sql) {
+            (Ok(a), Ok(b)) => assert_eq!(rows(&a), rows(&b)),
+            (Err(a), Err(b)) => assert_eq!(a.error_class(), b.error_class()),
+            (a, b) => panic!("{op}: {a:?} against {b:?}"),
+        }
+    }
+}
+
+#[test]
+fn null_ordering_aliases() {
+    assert_eq!(col("a").asc_nulls_first(), col("a").asc());
+    assert_eq!(col("a").desc_nulls_last(), col("a").desc());
+}
+
+#[test]
+fn drop_and_rename() {
+    let t = session().table("t");
+    same(&t.drop(["l", "x", "absent"]), "SELECT id, name FROM t");
+    same(
+        &t.with_column_renamed("id", "k").drop(["l", "x"]),
+        "SELECT id AS k, name FROM t",
+    );
+    same(
+        &t.with_columns_renamed([("id", "a"), ("name", "b"), ("absent", "c")])
+            .drop(["l", "x"]),
+        "SELECT id AS a, name AS b FROM t",
+    );
+    same(
+        &t.with_columns([("a", col("id") + 1), ("b", col("id") + 2)])
+            .drop(["l", "x"]),
+        "SELECT id, name, id + 1 AS a, id + 2 AS b FROM t",
+    );
+}
+
+#[test]
+fn na_operations() {
+    let t = session().table("t").drop(["l"]);
+    let none: [&str; 0] = [];
+    same(
+        &t.dropna(none, None),
+        "SELECT id, name, x FROM t WHERE name IS NOT NULL AND NOT isnan(x)",
+    );
+    same(
+        &t.dropna(["name"], Some(1)),
+        "SELECT id, name, x FROM t WHERE name IS NOT NULL",
+    );
+    same(
+        &t.fillna(lit("?"), ["name"]),
+        "SELECT id, coalesce(name, '?') AS name, x FROM t",
+    );
+    same(
+        &t.replace([(lit("bob"), lit("Bob"))], ["name"]),
+        "SELECT id, if(name = 'bob', 'Bob', name) AS name, x FROM t",
+    );
+}
+
+#[test]
+fn duplicates_and_unions() {
+    let t = session().table("t").drop(["l", "x"]);
+    let none: [&str; 0] = [];
+    same(&t.drop_duplicates(none), "SELECT DISTINCT id, name FROM t");
+    same(
+        &t.drop_duplicates(["id"]),
+        "SELECT DISTINCT id, name FROM t",
+    );
+    same(
+        &t.union_all(&t),
+        "SELECT id, name FROM t UNION ALL SELECT id, name FROM t",
+    );
+    same(
+        &t.transform(|df| df.filter(col("id").gt(lit(2)))),
+        "SELECT id, name FROM t WHERE id > 2",
+    );
+}
+
+#[test]
+fn melt_is_unpivot() {
+    let t = session().table("t");
+    same(
+        &t.melt([col("name")], [("id".to_owned(), col("id"))], "k", "v"),
+        "SELECT name, 'id' AS k, id AS v FROM t",
+    );
+}
+
+#[test]
+fn schema_actions() {
+    let t = session().table("t").select([col("id"), col("name")]);
+    assert_eq!(block_on(t.columns()).unwrap(), ["id", "name"]);
+    let expected = [
+        ("id".to_owned(), "int".to_owned()),
+        ("name".to_owned(), "string".to_owned()),
+    ];
+    assert_eq!(block_on(t.dtypes()).unwrap(), expected);
+    assert!(block_on(t.select([col("nope")]).columns()).is_err());
+    assert!(block_on(t.select([col("nope")]).dtypes()).is_err());
+}
+
+#[test]
+fn row_actions() {
+    let t = session()
+        .table("t")
+        .select([col("id")])
+        .order_by([col("id")]);
+    let count = |b: &[RecordBatch]| b.iter().map(RecordBatch::num_rows).sum::<usize>();
+    assert_eq!(count(&block_on(t.take(3)).unwrap()), 3);
+    assert_eq!(rows(&block_on(t.head(1)).unwrap()), ["id=1"]);
+    assert_eq!(rows(&[block_on(t.first()).unwrap().unwrap()]), ["id=1"]);
+    assert_eq!(rows(&block_on(t.tail(1)).unwrap()), ["id=3"]);
+    assert!(!block_on(t.is_empty()).unwrap());
+    let none = t.filter(col("id").gt(lit(99)));
+    assert!(block_on(none.first()).unwrap().is_none());
+    assert!(block_on(none.is_empty()).unwrap());
+}
+
+#[test]
+fn grouped_shortcuts() {
+    let t = session().table("t").select([col("id"), col("name")]);
+    let g = t.group_by(["name"]);
+    same(
+        &g.count(),
+        "SELECT name, count(*) AS count FROM t GROUP BY name",
+    );
+    same(&g.sum(["id"]), "SELECT name, sum(id) FROM t GROUP BY name");
+    same(&g.avg(["id"]), "SELECT name, avg(id) FROM t GROUP BY name");
+    same(&g.mean(["id"]), "SELECT name, avg(id) FROM t GROUP BY name");
+    same(&g.min(["id"]), "SELECT name, min(id) FROM t GROUP BY name");
+    same(&g.max(["id"]), "SELECT name, max(id) FROM t GROUP BY name");
+}
+
+#[test]
+fn window_bounds() {
+    let t = session().table("t").select([col("id")]);
+    let w = WindowSpec::new()
+        .order_by(["id"])
+        .rows_between(WindowSpec::unbounded_preceding(), WindowSpec::current_row());
+    same(
+        &t.select([col("id"), sum(col("id")).over(w).alias("s")]),
+        "SELECT id, sum(id) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS s FROM t",
+    );
+    assert_eq!(WindowSpec::unbounded_following(), i64::MAX);
+}
+
+#[test]
+fn reader_shortcuts() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let s = session();
+    let csv = s
+        .read()
+        .options([("header", "true"), ("sep", ";")])
+        .csv([write("t.csv", "a;b\nx;y\n")]);
+    same(&csv, "SELECT 'x' AS a, 'y' AS b");
+    let json = s.read().json([write("t.json", "{\"a\":\"x\"}\n")]);
+    same(&json, "SELECT 'x' AS a");
+    let text = s.read().text([write("t.txt", "hello\n")]);
+    same(&text, "SELECT 'hello' AS value");
+    same(&s.read().table("t").select([col("id")]), "SELECT id FROM t");
+}
