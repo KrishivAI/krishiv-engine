@@ -3,6 +3,8 @@
 //! window-first, `(key_group, window_end_us, key)`. Signed key parts are order-preserving:
 //! big-endian with the sign bit flipped, so negative values sort before positive ones.
 
+use std::ops::Range;
+
 use bytes::Bytes;
 
 use crate::snapshot::KeyGroup;
@@ -39,6 +41,12 @@ pub fn key_group_of(key: &[u8]) -> Option<KeyGroup> {
         [a, b, ..] => KeyGroup::new(u32::from(u16::from_be_bytes([*a, *b]))),
         _ => None,
     }
+}
+
+/// Whether `key` belongs to one of the key groups `groups`.
+#[must_use]
+pub fn in_groups(key: &[u8], groups: &Range<u32>) -> bool {
+    key_group_of(key).is_some_and(|g| groups.contains(&u32::from(g.get())))
 }
 
 /// An `i64` encoded so that the byte order of the encodings is the numeric order.

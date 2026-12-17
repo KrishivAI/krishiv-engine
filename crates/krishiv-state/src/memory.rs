@@ -12,12 +12,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use bytes::Bytes;
 use futures::future::{self, BoxFuture, FutureExt as _};
 use futures::stream::{self, BoxStream, StreamExt as _};
-use krishiv_common::error::{KrishivError, KrishivStateKeyTooLarge};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_types::stream::EpochId;
 
-use crate::backend::{Result, StateBackend, StateHandle, internal};
-use crate::key::{KeyRef, MAX_KEY_BYTES, key_group_of};
+use crate::backend::{InvalidWrite, Result, StateBackend, StateHandle, internal};
+use crate::key::{KeyRef, in_groups};
 use crate::snapshot::{StateNamespace, StateSnapshot};
 
 /// The backend name a `Memory` snapshot carries.
@@ -49,10 +48,6 @@ fn lock(store: &Store) -> Result<MutexGuard<'_, HashMap<StateNamespace, Table>>>
     store
         .lock()
         .map_err(|_| internal("memory state store lock poisoned".to_owned()))
-}
-
-fn in_groups(key: &[u8], groups: &Range<u32>) -> bool {
-    key_group_of(key).is_some_and(|g| groups.contains(&u32::from(g.get())))
 }
 
 /// The handle bytes: epoch, groups start, groups end (big-endian).
@@ -179,33 +174,6 @@ struct MemoryHandle {
     invalid: Option<InvalidWrite>,
 }
 
-/// Why a handle refused a write. `put` and `delete` cannot fail (S0 §4), so the refusal is kept
-/// and returned by every later `flush` and `commit_epoch`.
-#[derive(Debug, Clone)]
-enum InvalidWrite {
-    /// A key outside the handle's key groups: an engine bug.
-    OutsideGroups(String),
-    /// A key longer than [`MAX_KEY_BYTES`]: the query's key values are too long.
-    KeyTooLarge { key_bytes: usize, namespace: String },
-}
-
-impl InvalidWrite {
-    fn to_error(&self) -> KrishivError {
-        match self {
-            Self::OutsideGroups(why) => internal(why.clone()),
-            Self::KeyTooLarge {
-                key_bytes,
-                namespace,
-            } => KrishivStateKeyTooLarge {
-                key_bytes: key_bytes.to_string(),
-                namespace: namespace.clone(),
-                max_bytes: MAX_KEY_BYTES.to_string(),
-            }
-            .into(),
-        }
-    }
-}
-
 /// The value of `versions` visible at `at`.
 fn visible(versions: &Versions, at: EpochId) -> Option<&Bytes> {
     versions
@@ -230,19 +198,8 @@ impl MemoryHandle {
     }
 
     fn check_key(&mut self, key: &[u8]) {
-        if self.invalid.is_some() {
-            return;
-        }
-        if key.len() > MAX_KEY_BYTES {
-            self.invalid = Some(InvalidWrite::KeyTooLarge {
-                key_bytes: key.len(),
-                namespace: format!("{:?}", self.ns),
-            });
-        } else if !in_groups(key, &self.groups) {
-            self.invalid = Some(InvalidWrite::OutsideGroups(format!(
-                "state write of a key outside key groups {:?} of {:?}",
-                self.groups, self.ns
-            )));
+        if self.invalid.is_none() {
+            self.invalid = InvalidWrite::check(key, &self.groups, &self.ns);
         }
     }
 

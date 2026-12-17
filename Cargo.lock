@@ -4107,14 +4107,18 @@ dependencies = [
 name = "krishiv-state"
 version = "0.3.0"
 dependencies = [
+ "async-trait",
  "bytes",
+ "codspeed-criterion-compat",
  "futures",
  "krishiv-common",
  "krishiv-kernels",
  "krishiv-types",
  "object_store",
+ "proptest",
  "slatedb",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

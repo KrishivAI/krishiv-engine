@@ -9,7 +9,7 @@ use krishiv_common::error::ErrorClass;
 use krishiv_types::stream::QueryId;
 
 use super::*;
-use crate::key::{encode_key, encode_window_key, group_start, window_bound};
+use crate::key::{MAX_KEY_BYTES, encode_key, encode_window_key, group_start, window_bound};
 use crate::snapshot::{KeyGroup, StateOperatorId};
 
 fn ns(name: &str) -> StateNamespace {
