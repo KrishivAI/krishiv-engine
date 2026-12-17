@@ -6,7 +6,7 @@
 //! is not masked (`<varies>`) must be Krishiv's, and the operation must match. Keys Krishiv adds
 //! (`krishiv.write-id`, ...) are ignored. A difference is listed in [`KNOWN`] with its reason, never loosened. DELETE is planned as the session plans it:
 //! metadata-only (`delete_where`) when the table takes the filter whole, else a row-level rewrite. Not yet driven: MERGE,
-//! INSERT OVERWRITE, CTAS and the empty INSERT.
+//! INSERT OVERWRITE (dynamic).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -143,7 +143,9 @@ fn variant(key: &str, golden: &Value, bad: &mut BTreeMap<String, Vec<String>>) {
         ("write.merge.mode", mode),
     ];
     for name in [
+        "ctas",
         "insert",
+        "insert_empty",
         "delete_partition",
         "delete_rows",
         "delete_none",
@@ -153,13 +155,25 @@ fn variant(key: &str, golden: &Value, bad: &mut BTreeMap<String, Vec<String>>) {
         let env = env();
         let t = create(&env, version, partitioned, &props);
         let catalog = Catalog::new(&t);
-        append(&env, &catalog, base_rows());
+        // CTAS is the statement that fills the table: its snapshot is the first one.
+        if name != "ctas" {
+            append(&env, &catalog, base_rows());
+        }
         let before: HashSet<i64> = catalog
             .metadata()
             .snapshots()
             .map(|s| s.snapshot_id())
             .collect();
         let result = match name {
+            "ctas" => {
+                // The oracle's CTAS selects two rows, one per partition.
+                append(&env, &catalog, batch(&[(1, 1, "a"), (2, 2, "b")]));
+                Ok(())
+            }
+            "insert_empty" => {
+                append(&env, &catalog, batch(&[]));
+                Ok(())
+            }
             "insert" => {
                 append(&env, &catalog, batch(&[(5, 3, "e"), (6, 3, "f")]));
                 Ok(())
