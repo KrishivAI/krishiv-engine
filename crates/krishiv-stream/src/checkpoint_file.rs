@@ -1,16 +1,49 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The file form of every checkpoint file (S0 §5.1): a one-line JSON header with the file's kind,
-//! format version, body length and the CRC32C of the body, then the JSON body. An unreadable file
-//! or a bad checksum is never read as valid; the caller decides what that means for recovery.
+//! format version, body length, the writer's id and a CRC32C, then the JSON body.
 //!
 //! ```text
-//! {"kind":"manifest","format_version":1,"length":1234,"crc32c":"e3069283"}\n<body>
+//! {"kind":"manifest","format_version":1,"length":1234,"writer":"<32 hex>","crc32c":"e3069283"}\n<body>
 //! ```
+//!
+//! The checksum covers the header's other fields and the body (S0 r28), so a flipped version
+//! digit reads as damage ([`CheckpointFileError::is_corrupt`], a fall-back), never as a newer
+//! format (the hard error of design D5). The checksum is checked before the kind and the version.
+//!
+//! `writer` (D6) is drawn per generation. A create answered "already exists" may be the writer's
+//! own create, landed before a retried PUT; only identical bytes, `writer` included, are its own
+//! ([`is_own_create`]).
 
 use krishiv_common::checksum::crc32c;
-use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_common::error::{
+    ConcurrentStreamLogUpdate, InternalError, InvalidLogVersionMaxSupportedVersion, KrishivError,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+
+/// The id of the coordinator generation that writes a file (S0 §5.1 `writer`, design D6): a
+/// UUID v4, drawn per generation (a new start and an in-run retry each draw one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WriterId(pub [u8; 16]);
+
+impl WriterId {
+    /// A new random id.
+    #[must_use]
+    pub fn random() -> Self {
+        Self(uuid::Uuid::new_v4().into_bytes())
+    }
+
+    fn hex(self) -> String {
+        uuid::Uuid::from_bytes(self.0).simple().to_string()
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        if s.len() != 32 {
+            return None;
+        }
+        uuid::Uuid::try_parse(s).ok().map(|u| Self(u.into_bytes()))
+    }
+}
 
 /// Why a checkpoint file could not be read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -18,6 +51,9 @@ pub enum CheckpointFileError {
     /// The header line is missing or not the expected JSON.
     #[error("checkpoint file header is unreadable: {0}")]
     Header(String),
+    /// The length or checksum does not match (a torn or corrupt file).
+    #[error("checkpoint {0} does not match its header length or checksum")]
+    Checksum(&'static str),
     /// The file is of another kind.
     #[error("checkpoint file is a {found}, expected a {expected}")]
     Kind {
@@ -26,7 +62,8 @@ pub enum CheckpointFileError {
         /// The header's kind.
         found: String,
     },
-    /// The format version is outside what this build reads.
+    /// The format version is outside what this build reads. The file is intact: this build
+    /// cannot use it (a hard error under both `onCorruptCheckpoint` values, D5).
     #[error(
         "checkpoint {kind} format version {found} is not readable (this build reads {min} to {max})"
     )]
@@ -40,9 +77,6 @@ pub enum CheckpointFileError {
         /// The newest version this build reads.
         max: u16,
     },
-    /// The body's length or checksum does not match the header (a torn or corrupt file).
-    #[error("checkpoint {0} body does not match its header length or checksum")]
-    Checksum(&'static str),
     /// The body is not the expected JSON.
     #[error("checkpoint {kind} body is unreadable: {message}")]
     Body {
@@ -53,14 +87,56 @@ pub enum CheckpointFileError {
     },
 }
 
-impl From<CheckpointFileError> for KrishivError {
-    /// An `INTERNAL_ERROR`; S7 gives recovery's cases their own classes (S0 §5.4).
-    fn from(e: CheckpointFileError) -> Self {
-        InternalError {
-            message: e.to_string(),
-        }
-        .into()
+impl CheckpointFileError {
+    /// Whether the file is damaged (recovery may fall back past it, S0 §5.4 step 3a), as
+    /// opposed to an intact file this build cannot read ([`CheckpointFileError::Version`]).
+    #[must_use]
+    pub fn is_corrupt(&self) -> bool {
+        !matches!(self, Self::Version { .. })
     }
+}
+
+impl From<CheckpointFileError> for KrishivError {
+    /// A newer format is Spark's `INVALID_LOG_VERSION.MAX_SUPPORTED_VERSION` (D5); everything
+    /// else is an `INTERNAL_ERROR` that recovery maps to its own cases (S0 §5.4).
+    fn from(e: CheckpointFileError) -> Self {
+        match e {
+            CheckpointFileError::Version { found, max, .. } if found > max => {
+                KrishivError::from(InvalidLogVersionMaxSupportedVersion {
+                    max_supported_version: max.to_string(),
+                    version: found.to_string(),
+                })
+                .with_cause(
+                    InternalError {
+                        message: e.to_string(),
+                    }
+                    .into(),
+                )
+            }
+            e => InternalError {
+                message: e.to_string(),
+            }
+            .into(),
+        }
+    }
+}
+
+/// The error for a create that another coordinator won (S0 §5.1): Spark's
+/// `CONCURRENT_STREAM_LOG_UPDATE`, naming the file.
+#[must_use]
+pub fn concurrent_update(path: &str) -> KrishivError {
+    ConcurrentStreamLogUpdate {
+        batch_id: path.to_owned(),
+    }
+    .into()
+}
+
+/// Whether `found`, read back after a create answered "already exists", is the writer's own
+/// create (D6): only identical bytes, `writer` included, are. Comparing without `writer` would
+/// be unsafe, since two coordinators can write the same epoch record.
+#[must_use]
+pub fn is_own_create(mine: &[u8], found: &[u8]) -> bool {
+    mine == found
 }
 
 #[derive(Serialize, Deserialize)]
@@ -68,28 +144,48 @@ impl From<CheckpointFileError> for KrishivError {
 struct Header {
     kind: String,
     format_version: u16,
-    length: usize,
+    length: u64,
+    writer: String,
     crc32c: String,
 }
 
-/// Encodes `body` as a checkpoint file of `kind` at `format_version`.
+/// CRC32C of the kind, a zero byte, the version and the length (little-endian), the writer's
+/// 16 bytes and the body.
+fn digest(kind: &str, format_version: u16, length: u64, writer: WriterId, body: &[u8]) -> u32 {
+    let mut bytes = Vec::with_capacity(kind.len() + 27 + body.len());
+    bytes.extend_from_slice(kind.as_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(&format_version.to_le_bytes());
+    bytes.extend_from_slice(&length.to_le_bytes());
+    bytes.extend_from_slice(&writer.0);
+    bytes.extend_from_slice(body);
+    crc32c(&bytes)
+}
+
+/// Encodes `body` as a checkpoint file of `kind` at `format_version`, written by `writer`.
 ///
 /// # Errors
 /// When `body` cannot be serialized (a bug: every body type serializes).
 pub fn encode<T: Serialize>(
     kind: &'static str,
     format_version: u16,
+    writer: WriterId,
     body: &T,
 ) -> Result<Vec<u8>, CheckpointFileError> {
     let body = serde_json::to_vec(body).map_err(|e| CheckpointFileError::Body {
         kind,
         message: e.to_string(),
     })?;
+    let length = body.len() as u64;
     let header = Header {
         kind: kind.to_owned(),
         format_version,
-        length: body.len(),
-        crc32c: format!("{:08x}", crc32c(&body)),
+        length,
+        writer: writer.hex(),
+        crc32c: format!(
+            "{:08x}",
+            digest(kind, format_version, length, writer, &body)
+        ),
     };
     let mut out =
         serde_json::to_vec(&header).map_err(|e| CheckpointFileError::Header(e.to_string()))?;
@@ -99,10 +195,10 @@ pub fn encode<T: Serialize>(
 }
 
 /// Decodes a checkpoint file of `kind` whose version is in `versions`; returns the version and
-/// the body.
+/// the body. The checksum is checked first, then the kind, then the version.
 ///
 /// # Errors
-/// [`CheckpointFileError`] for a wrong kind, an unreadable version, a torn or corrupt body.
+/// [`CheckpointFileError`]: see [`CheckpointFileError::is_corrupt`] for which ones are damage.
 pub fn decode<T: DeserializeOwned>(
     kind: &'static str,
     versions: std::ops::RangeInclusive<u16>,
@@ -116,6 +212,21 @@ pub fn decode<T: DeserializeOwned>(
     let body = rest.get(1..).unwrap_or_default();
     let header: Header =
         serde_json::from_slice(head).map_err(|e| CheckpointFileError::Header(e.to_string()))?;
+    let writer = WriterId::parse(&header.writer)
+        .ok_or_else(|| CheckpointFileError::Header(format!("writer `{}`", header.writer)))?;
+    let crc = format!(
+        "{:08x}",
+        digest(
+            &header.kind,
+            header.format_version,
+            header.length,
+            writer,
+            body
+        )
+    );
+    if header.length != body.len() as u64 || header.crc32c != crc {
+        return Err(CheckpointFileError::Checksum(kind));
+    }
     if header.kind != kind {
         return Err(CheckpointFileError::Kind {
             expected: kind,
@@ -130,9 +241,6 @@ pub fn decode<T: DeserializeOwned>(
             max: *versions.end(),
         });
     }
-    if header.length != body.len() || header.crc32c != format!("{:08x}", crc32c(body)) {
-        return Err(CheckpointFileError::Checksum(kind));
-    }
     let value = serde_json::from_slice(body).map_err(|e| CheckpointFileError::Body {
         kind,
         message: e.to_string(),
@@ -141,48 +249,4 @@ pub fn decode<T: DeserializeOwned>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[derive(Debug, PartialEq, Serialize, Deserialize)]
-    struct Body {
-        a: u32,
-    }
-
-    #[test]
-    fn round_trip_and_refusals() {
-        let bytes = encode("test", 2, &Body { a: 7 }).unwrap_or_default();
-        assert_eq!(
-            decode::<Body>("test", 1..=2, &bytes),
-            Ok((2, Body { a: 7 }))
-        );
-        assert!(matches!(
-            decode::<Body>("other", 1..=2, &bytes),
-            Err(CheckpointFileError::Kind { .. })
-        ));
-        assert!(matches!(
-            decode::<Body>("test", 3..=3, &bytes),
-            Err(CheckpointFileError::Version { found: 2, .. })
-        ));
-        let mut torn = bytes.clone();
-        torn.pop();
-        assert_eq!(
-            decode::<Body>("test", 1..=2, &torn),
-            Err(CheckpointFileError::Checksum("test"))
-        );
-        let mut flipped = bytes;
-        if let Some(b) = flipped.iter_mut().rev().find(|b| **b == b'7') {
-            *b = b'8';
-        }
-        assert_eq!(
-            decode::<Body>("test", 1..=2, &flipped),
-            Err(CheckpointFileError::Checksum("test"))
-        );
-        assert!(matches!(
-            decode::<Body>("test", 1..=2, b"no newline"),
-            Err(CheckpointFileError::Header(_))
-        ));
-        let e: KrishivError = CheckpointFileError::Checksum("manifest").into();
-        assert!(e.to_string().contains("manifest"));
-    }
-}
+mod tests;

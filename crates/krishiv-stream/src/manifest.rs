@@ -14,7 +14,7 @@ use krishiv_types::stream::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::checkpoint_file::{self, CheckpointFileError};
+use crate::checkpoint_file::{self, CheckpointFileError, WriterId};
 use crate::sink::{PreparedTxn, TxnPayload};
 
 /// The manifest format version this build writes; it reads this one and the one before (ADR 0026).
@@ -91,18 +91,19 @@ impl Manifest {
         format!("epochs/{}.json", self.epoch.0)
     }
 
-    /// The file's bytes, at [`MANIFEST_FORMAT_VERSION`].
+    /// The file's bytes, at [`MANIFEST_FORMAT_VERSION`], written by `writer` (the generation's
+    /// id, S0 §5.1).
     ///
     /// # Errors
     /// When a sink lists an at-least-once txn (`TxnPayload::None` never goes into a manifest).
-    pub fn encode(&self) -> Result<Vec<u8>, CheckpointFileError> {
+    pub fn encode(&self, writer: WriterId) -> Result<Vec<u8>, CheckpointFileError> {
         let json = wire::ManifestJson::from_manifest(self).map_err(|message| {
             CheckpointFileError::Body {
                 kind: KIND,
                 message,
             }
         })?;
-        checkpoint_file::encode(KIND, MANIFEST_FORMAT_VERSION, &json)
+        checkpoint_file::encode(KIND, MANIFEST_FORMAT_VERSION, writer, &json)
     }
 
     /// Reads a manifest file.

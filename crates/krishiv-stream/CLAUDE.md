@@ -19,7 +19,11 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 - `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
   `Delivery` (S0 §6.2).
-- `checkpoint_file.rs`: the file form of every checkpoint file (header line: kind, format version, length, CRC32C).
+- `checkpoint_file.rs` (+ `checkpoint_file/tests.rs`): the file form of every checkpoint file (header line: kind,
+  format version, length, `writer`, CRC32C over the header and the body, S0 r28); `WriterId` (design D6); a newer
+  version is `INVALID_LOG_VERSION.MAX_SUPPORTED_VERSION`, damage is `is_corrupt` (D5).
+- `generation.rs` (+ `generation/tests.rs`): `generations/<g>`, `.restore`, `.end` (S0 §5.1) and the downgrade
+  check of S0 §5.4 step 3 (`check_downgrade`, design D5).
 - `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2); its JSON form lives only in the private `wire` module.
 
 ## ADRs (in `../krishiv-internal/adr/`)

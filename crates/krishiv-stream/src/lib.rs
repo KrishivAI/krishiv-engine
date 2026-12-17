@@ -12,12 +12,14 @@
 pub mod ack;
 pub mod checkpoint_file;
 pub mod context;
+pub mod generation;
 pub mod manifest;
 pub mod operator;
 pub mod sink;
 pub mod source;
 
 pub use ack::{BarrierAck, EventTimeStats};
+pub use checkpoint_file::WriterId;
 pub use context::StreamTaskContext;
 pub use manifest::{MANIFEST_FORMAT_VERSION, Manifest, SinkGroup, SinkManifest};
 pub use operator::{EmitStep, EmitTrigger, StreamStateOp};
