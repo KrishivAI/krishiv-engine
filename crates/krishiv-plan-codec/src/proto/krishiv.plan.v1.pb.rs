@@ -469,7 +469,8 @@ pub struct TailNode {
 /// feature: ivm_v1
 /// A source's change feed between two table versions, `(from_version,
 /// to_version]`, for an incremental refresh. `scan` is the source scan as a
-/// batch scan writes it (never a row-id scan).
+/// batch scan writes it (never a row-id scan). The versions are not compared:
+/// an Iceberg snapshot id is not ordered (the change reader knows the order).
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct StreamDeltaScanNode {
     #[prost(message, optional, tag = "1")]
@@ -512,7 +513,9 @@ pub struct StreamDeltaJoinNode {
 /// feature: ivm_v1
 /// An aggregate maintained per touched group (`stream_inc_aggregate`:
 /// invertible accumulators; `stream_recompute_groups`: recomputed from the
-/// stored input). `aggregate.input` is the input change stream.
+/// stored input). `aggregate.input` is the input change stream. Its batch-only
+/// settings are refused on both sides: `output` is always final, `unique_keys`
+/// false (a retraction repeats its key) and `sorted_key` absent.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct StreamAggregateNode {
     /// The stateful operator's stable id in its query (at least 1).

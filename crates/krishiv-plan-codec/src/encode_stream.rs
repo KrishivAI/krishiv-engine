@@ -6,6 +6,7 @@ use krishiv_exec::physical::{
     StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
 };
 
+use crate::decode_stream::batch_only_setting;
 use crate::encode::{Encoder, indexes};
 use crate::error::{CodecError, Result};
 use crate::proto as pb;
@@ -53,11 +54,17 @@ impl Encoder {
         })
     }
 
-    /// An incremental or recompute-per-group aggregate: its operator id and the batch aggregate over its input.
+    /// An incremental or recompute-per-group aggregate: its operator id and the batch aggregate over its input. A
+    /// batch-only setting (partial output, unique keys, a sorted-runs key) is refused.
     pub(crate) fn stream_aggregate(
         &self,
         a: &StreamAggregatePlan,
     ) -> Result<pb::StreamAggregateNode> {
+        if let Some(setting) = batch_only_setting(&a.aggregate) {
+            return Err(CodecError::Unsupported(format!(
+                "a stream aggregate with {setting}"
+            )));
+        }
         Ok(pb::StreamAggregateNode {
             operator_id: a.operator_id.0,
             aggregate: Some(self.aggregate(&a.input, &a.aggregate)?),

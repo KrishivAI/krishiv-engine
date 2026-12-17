@@ -3032,7 +3032,8 @@ fn corrupted(name: &str, change: impl FnOnce(&mut pb::node::Kind)) -> CodecError
 }
 
 /// A decoder refuses stream nodes no encoder writes: operator id 0, a delta join of one input or of key lists that
-/// differ in length, a change feed whose start is past its end or that scans by row id.
+/// differ in length, a change feed without a scan, a stream aggregate with a batch-only setting (partial output,
+/// unique keys, a sorted-runs key).
 #[test]
 fn malformed_stream_nodes_are_refused() {
     use pb::node::Kind;
@@ -3093,19 +3094,62 @@ fn malformed_stream_nodes_are_refused() {
     corrupt(
         corrupted("ivm_delta_scan", |k| {
             if let Kind::StreamDeltaScan(s) = k {
-                s.from_version = Some(8);
-            }
-        }),
-        "start is past its end",
-    );
-    corrupt(
-        corrupted("ivm_delta_scan", |k| {
-            if let Kind::StreamDeltaScan(s) = k {
                 s.scan = None;
             }
         }),
         "scan",
     );
+    for case in ["ivm_inc_aggregate", "ivm_recompute_groups"] {
+        let setting = |change: fn(&mut pb::AggregateNode), what: &str| {
+            corrupt(
+                corrupted(case, |k| {
+                    if let Kind::StreamIncAggregate(a) | Kind::StreamRecomputeGroups(a) = k {
+                        change(a.aggregate.as_mut().unwrap());
+                    }
+                }),
+                what,
+            );
+        };
+        setting(
+            |a| a.output = pb::AggregateOutput::Partial as i32,
+            "partial output",
+        );
+        setting(|a| a.unique_keys = true, "unique keys");
+        setting(|a| a.sorted_key = Some(0), "sorted-runs key");
+    }
+}
+
+/// A change to one setting of a stream aggregate's batch aggregate.
+type SettingChange = fn(&mut krishiv_exec::physical::AggregatePlan);
+
+/// An encoder refuses a stream aggregate with a batch-only setting, as the decoder does.
+#[test]
+fn a_stream_aggregate_has_no_batch_only_setting() {
+    use krishiv_exec::aggregate::AggregateOutput;
+    for case in ["ivm_inc_aggregate", "ivm_recompute_groups"] {
+        let plan = decode(&message(case).encode_to_vec()).unwrap();
+        let changes: [(SettingChange, &str); 3] = [
+            (|a| a.output = AggregateOutput::Partial, "partial output"),
+            (|a| a.unique_keys = true, "unique keys"),
+            (|a| a.sorted_key = Some(0), "sorted-runs key"),
+        ];
+        for (change, what) in changes {
+            let mut root = plan.root().clone();
+            match &mut root {
+                PhysNode::StreamIncAggregate(a) | PhysNode::StreamRecomputeGroups(a) => {
+                    change(&mut a.aggregate);
+                }
+                other => panic!("{case}: {other:?}"),
+            }
+            assert!(
+                matches!(
+                    encode(&plan_of(root)).unwrap_err(),
+                    CodecError::Unsupported(m) if m.contains(what)
+                ),
+                "{case}: {what}"
+            );
+        }
+    }
 }
 
 /// An equal start and end is an empty feed, not a corrupt one.
@@ -3120,6 +3164,26 @@ fn a_change_feed_may_be_empty() {
         plan.root(),
         PhysNode::StreamDeltaScan(s) if s.from == s.to
     ));
+}
+
+/// Versions are not ordered on the wire: an Iceberg snapshot id is not ordered, so a feed from a later snapshot
+/// with a smaller id round-trips (the change reader, not the codec, knows the source's version order).
+#[test]
+fn a_change_feed_keeps_unordered_versions() {
+    let mut m = message("ivm_delta_scan");
+    if let pb::node::Kind::StreamDeltaScan(s) = ivm_node(&mut m) {
+        s.from_version = Some(8_924_773_182_163_421_000);
+        s.to_version = Some(3_051_729_675_574_597_004);
+    }
+    let bytes = m.encode_to_vec();
+    let plan = decode(&bytes).unwrap();
+    assert!(matches!(
+        plan.root(),
+        PhysNode::StreamDeltaScan(s)
+            if s.from.map(|v| v.0) == Some(8_924_773_182_163_421_000)
+                && s.to.map(|v| v.0) == Some(3_051_729_675_574_597_004)
+    ));
+    assert_eq!(encode(&plan).unwrap(), bytes);
 }
 
 /// A row-id scan never reaches a change feed: encoding refuses it, and so does decoding one written by hand.

@@ -2,8 +2,9 @@
 //! The stream nodes of an incremental plan from their wire forms (feature `ivm_v1`, 0.4 M1 design §8), checked on
 //! decode (kept out of `decode.rs`, which is near the file-size cap).
 
+use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{
-    DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDeltaJoinPlan,
+    AggregatePlan, DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDeltaJoinPlan,
     StreamDeltaScanPlan, StreamDistinctPlan,
 };
 use krishiv_plan::TableVersion;
@@ -11,6 +12,21 @@ use krishiv_plan::TableVersion;
 use crate::decode::{Decoder, aggregate, required, usizes};
 use crate::error::{Result, corrupt};
 use crate::proto as pb;
+
+/// The batch-only setting of a stream aggregate's [`AggregatePlan`], if it has one: partial output, unique keys
+/// (a change stream repeats a key in its retraction) or a sorted-runs key. None means anything to the incremental or
+/// recompute-per-group aggregate, so the encoder and the decoder both refuse them.
+pub(crate) fn batch_only_setting(a: &AggregatePlan) -> Option<&'static str> {
+    if a.output != AggregateOutput::Final {
+        Some("partial output")
+    } else if a.unique_keys {
+        Some("unique keys")
+    } else if a.sorted_key.is_some() {
+        Some("a sorted-runs key")
+    } else {
+        None
+    }
+}
 
 /// A stateful operator's id: the incrementalization pass numbers them from 1 (0 is the serving-index slot).
 fn operator_id(id: u32) -> Result<OperatorId> {
@@ -21,16 +37,13 @@ fn operator_id(id: u32) -> Result<OperatorId> {
 }
 
 impl Decoder {
-    /// A change feed: a scan that is not a row-id scan, `from` not past `to`.
+    /// A change feed: a scan that is not a row-id scan. `from` and `to` are not compared: a version is an Iceberg
+    /// snapshot id or a Delta table version, and Iceberg snapshot ids are not ordered (the change reader knows the
+    /// source's order).
     pub(crate) fn stream_delta_scan(&self, s: &pb::StreamDeltaScanNode) -> Result<PhysNode> {
         let scan = self.scan(required(&s.scan, "a change feed's scan")?)?;
         if scan.row_id {
             return Err(corrupt("a row-id scan in a change feed"));
-        }
-        if let (Some(from), Some(to)) = (s.from_version, s.to_version)
-            && from > to
-        {
-            return Err(corrupt("a change feed whose start is past its end"));
         }
         Ok(PhysNode::StreamDeltaScan(Box::new(StreamDeltaScanPlan {
             scan,
@@ -75,10 +88,14 @@ impl Decoder {
     ) -> Result<StreamAggregatePlan> {
         let operator_id = operator_id(a.operator_id)?;
         let node = required(&a.aggregate, "a stream aggregate's aggregate")?;
+        let aggregate = aggregate(node)?;
+        if let Some(setting) = batch_only_setting(&aggregate) {
+            return Err(corrupt(format!("a stream aggregate with {setting}")));
+        }
         Ok(StreamAggregatePlan {
             input: self.boxed(node.input)?,
             operator_id,
-            aggregate: aggregate(node)?,
+            aggregate,
         })
     }
 
