@@ -47,6 +47,7 @@ struct Lake {
 /// The writes `db.w` committed: each write's mode and rows.
 type Written = Arc<Mutex<Vec<(&'static str, Vec<i32>)>>>;
 
+mod ddl;
 mod writes;
 
 #[derive(Debug)]
