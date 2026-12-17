@@ -44,3 +44,7 @@ Renovate groups Arrow family, tonic+prost, OpenTelemetry weekly. Adopt each new 
 Bumps are mechanical (Haiku/Sonnet) but still get review; never mix a bump with feature work.
 object_store bumps: re-list `ClientConfigKey` in `crates/krishiv-store/src/http_clients.rs` (`KEYS`); the enum is
 non-exhaustive, so a new key is not caught by the compiler.
+`icu_*` crate or ICU data bumps (and any change to krishiv-kernels' collation keys): bump `COLLATION_DATA` in
+`crates/krishiv-exec/src/rows/norm_key.rs` in the same PR and re-pin its collated goldens. Collated IVM state keys are
+ICU sort-key bytes and carry `COLLATION_DATA` in their state name, so the bump makes an MV refresh in full
+(`missing_operator_state`) instead of reading keys an older ICU wrote (design 0.4-M1 §3 r8 F3).
