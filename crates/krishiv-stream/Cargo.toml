@@ -23,3 +23,5 @@ krishiv-types = { path = "../krishiv-types" }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
 thiserror.workspace = true
+# The checkpoint files' `writer` id (S0 §5.1, design D6).
+uuid = { workspace = true, features = ["v4"] }

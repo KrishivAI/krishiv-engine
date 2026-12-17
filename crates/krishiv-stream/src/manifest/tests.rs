@@ -11,7 +11,9 @@ use krishiv_types::stream::{
 };
 
 use super::*;
-use crate::checkpoint_file::CheckpointFileError;
+use crate::checkpoint_file::{CheckpointFileError, WriterId};
+
+const W: WriterId = WriterId([1; 16]);
 use crate::sink::{PreparedTxn, TxnPayload};
 
 fn split(source: u32, name: &str) -> SourceSplit {
@@ -101,7 +103,7 @@ fn sample() -> Manifest {
 #[test]
 fn round_trip() {
     let m = sample();
-    let bytes = m.encode().unwrap();
+    let bytes = m.encode(W).unwrap();
     assert_eq!(Manifest::decode(&bytes).unwrap(), m);
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.starts_with("{\"kind\":\"manifest\",\"format_version\":1,"));
@@ -117,12 +119,12 @@ fn at_least_once_txn_is_refused() {
     if let Some(s) = m.sinks.get_mut(&sink) {
         s.open.push(txn(&sink, 12, TxnPayload::None));
     }
-    assert!(matches!(m.encode(), Err(CheckpointFileError::Body { .. })));
+    assert!(matches!(m.encode(W), Err(CheckpointFileError::Body { .. })));
 }
 
 #[test]
 fn corrupt_and_inconsistent_bodies_are_refused() {
-    let bytes = sample().encode().unwrap();
+    let bytes = sample().encode(W).unwrap();
     let text = String::from_utf8(bytes).unwrap();
     // A changed body fails the checksum.
     let tampered = text.replace("epochs/12.json", "epochs/13.json");
@@ -134,14 +136,15 @@ fn corrupt_and_inconsistent_bodies_are_refused() {
     let m = sample();
     let mut json = wire::ManifestJson::from_manifest(&m).unwrap();
     json.set_epoch_record_ref("epochs/1.json");
-    let bad = crate::checkpoint_file::encode("manifest", MANIFEST_FORMAT_VERSION, &json).unwrap();
+    let bad =
+        crate::checkpoint_file::encode("manifest", MANIFEST_FORMAT_VERSION, W, &json).unwrap();
     assert!(matches!(
         Manifest::decode(&bad),
         Err(CheckpointFileError::Body { .. })
     ));
     // A newer format version is not read.
     let newer =
-        crate::checkpoint_file::encode("manifest", MANIFEST_FORMAT_VERSION + 1, &json).unwrap();
+        crate::checkpoint_file::encode("manifest", MANIFEST_FORMAT_VERSION + 1, W, &json).unwrap();
     assert!(matches!(
         Manifest::decode(&newer),
         Err(CheckpointFileError::Version { .. })
@@ -151,7 +154,7 @@ fn corrupt_and_inconsistent_bodies_are_refused() {
 #[test]
 fn bad_fields_are_refused() {
     let m = sample();
-    let good = String::from_utf8(m.encode().unwrap()).unwrap();
+    let good = String::from_utf8(m.encode(W).unwrap()).unwrap();
     let body = good.split_once('\n').unwrap().1;
     for (from, to) in [
         ("\"lake_1\"", "\"bad sink\""),
@@ -176,5 +179,5 @@ fn bad_fields_are_refused() {
 /// `body` with a fresh header (valid length and checksum).
 fn reframe(body: &str) -> Vec<u8> {
     let value: serde_json::Value = serde_json::from_str(body).unwrap();
-    crate::checkpoint_file::encode("manifest", MANIFEST_FORMAT_VERSION, &value).unwrap()
+    crate::checkpoint_file::encode("manifest", MANIFEST_FORMAT_VERSION, W, &value).unwrap()
 }

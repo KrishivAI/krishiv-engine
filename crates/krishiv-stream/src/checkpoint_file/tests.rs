@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Tests of the checkpoint file form: the checksum covers the header (S0 r28), the version error
+//! is apart from damage (design D5), and a create is its own only with its own `writer` (D6).
+
+use krishiv_common::error::ErrorClass;
+
+use super::*;
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Body {
+    a: u32,
+}
+
+const W: WriterId = WriterId([7; 16]);
+
+fn file(version: u16) -> Vec<u8> {
+    encode("test", version, W, &Body { a: 7 }).unwrap_or_default()
+}
+
+/// Replaces the first `from` in the header line with `to`, keeping the body.
+fn edit_header(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
+    let newline = bytes.iter().position(|&b| b == b'\n').unwrap_or_default();
+    let (head, body) = bytes.split_at(newline);
+    let head = String::from_utf8_lossy(head).replacen(from, to, 1);
+    let mut out = head.into_bytes();
+    out.extend_from_slice(body);
+    out
+}
+
+#[test]
+fn round_trip_and_refusals() {
+    let bytes = file(2);
+    assert_eq!(
+        decode::<Body>("test", 1..=2, &bytes),
+        Ok((2, Body { a: 7 }))
+    );
+    assert!(matches!(
+        decode::<Body>("other", 1..=2, &bytes),
+        Err(CheckpointFileError::Kind { .. })
+    ));
+    let mut torn = bytes.clone();
+    torn.pop();
+    assert_eq!(
+        decode::<Body>("test", 1..=2, &torn),
+        Err(CheckpointFileError::Checksum("test"))
+    );
+    let mut flipped = bytes;
+    if let Some(b) = flipped.iter_mut().rev().find(|b| **b == b'7') {
+        *b = b'8';
+    }
+    assert_eq!(
+        decode::<Body>("test", 1..=2, &flipped),
+        Err(CheckpointFileError::Checksum("test"))
+    );
+    assert!(matches!(
+        decode::<Body>("test", 1..=2, b"no newline"),
+        Err(CheckpointFileError::Header(_))
+    ));
+}
+
+/// D5: a version digit flipped in the header is damage (it falls back); an intact file of a newer
+/// format is the hard version error, Spark's `INVALID_LOG_VERSION.MAX_SUPPORTED_VERSION`.
+#[test]
+fn a_flipped_version_is_damage_and_a_newer_one_is_the_version_error() {
+    let flipped = edit_header(&file(1), "\"format_version\":1", "\"format_version\":3");
+    let e = decode::<Body>("test", 1..=1, &flipped).err();
+    assert_eq!(e, Some(CheckpointFileError::Checksum("test")));
+    assert!(e.is_some_and(|e| e.is_corrupt()));
+
+    let e = decode::<Body>("test", 1..=1, &file(3)).err();
+    assert!(matches!(
+        e,
+        Some(CheckpointFileError::Version {
+            found: 3,
+            max: 1,
+            ..
+        })
+    ));
+    let Some(e) = e else { return };
+    assert!(!e.is_corrupt());
+    let k = KrishivError::from(e);
+    assert_eq!(
+        k.error_class(),
+        ErrorClass::InvalidLogVersionMaxSupportedVersion
+    );
+    assert!(k.to_string().contains("v1"), "{k}");
+
+    // The kind and the length are under the checksum too.
+    let renamed = edit_header(&file(1), "\"kind\":\"test\"", "\"kind\":\"tess\"");
+    assert_eq!(
+        decode::<Body>("tess", 1..=1, &renamed),
+        Err(CheckpointFileError::Checksum("tess"))
+    );
+}
+
+/// D6: the writer is in the header and under the checksum; a read-back is the writer's own create
+/// only with identical bytes, so another generation writing the same body is a concurrent update.
+#[test]
+fn a_create_is_its_own_only_with_its_own_writer() {
+    let mine = file(1);
+    let theirs = encode("test", 1, WriterId([8; 16]), &Body { a: 7 }).unwrap_or_default();
+    assert!(is_own_create(&mine, &mine));
+    assert!(!is_own_create(&mine, &theirs));
+    assert_eq!(
+        decode::<Body>("test", 1..=1, &theirs),
+        Ok((1, Body { a: 7 }))
+    );
+    let other_writer = edit_header(&mine, &"07".repeat(16), &"08".repeat(16));
+    assert_eq!(
+        decode::<Body>("test", 1..=1, &other_writer),
+        Err(CheckpointFileError::Checksum("test"))
+    );
+    let bad_writer = edit_header(&mine, &"07".repeat(16), "zz");
+    assert!(matches!(
+        decode::<Body>("test", 1..=1, &bad_writer),
+        Err(CheckpointFileError::Header(_))
+    ));
+    assert_ne!(WriterId::random(), WriterId::random());
+    assert_eq!(
+        concurrent_update("epochs/3.json").error_class(),
+        ErrorClass::ConcurrentStreamLogUpdate
+    );
+}
