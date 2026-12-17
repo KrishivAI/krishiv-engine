@@ -301,3 +301,27 @@ fn when_and_otherwise_refuse_a_column_that_is_not_an_open_case() {
         assert!(text.contains("INVALID_PARAMETER_VALUE"), "{text}");
     }
 }
+
+#[test]
+fn schema_tree_string_is_print_schema() {
+    let s = session();
+    let df = block_on(s.sql(
+        "SELECT named_struct('a', 1, 'b', array('x')) AS s, map('k', CAST(1.5 AS DECIMAL(4,1))) AS m, \
+         CAST(NULL AS DATE) AS d",
+    ))
+    .unwrap();
+    assert_eq!(
+        block_on(df.schema_tree_string()).unwrap(),
+        "root\n\
+         \x20|-- s: struct (nullable = false)\n\
+         \x20|    |-- a: integer (nullable = false)\n\
+         \x20|    |-- b: array (nullable = false)\n\
+         \x20|    |    |-- element: string (containsNull = false)\n\
+         \x20|-- m: map (nullable = false)\n\
+         \x20|    |-- key: string\n\
+         \x20|    |-- value: decimal(4,1) (valueContainsNull = false)\n\
+         \x20|-- d: date (nullable = true)\n"
+    );
+    block_on(df.print_schema()).unwrap();
+    assert!(block_on(s.table("missing").schema_tree_string()).is_err());
+}

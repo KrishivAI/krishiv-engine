@@ -220,6 +220,55 @@ impl DataFrame {
         f(self)
     }
 
+    /// The schema as the tree PySpark's `printSchema` prints (`StructType.treeString`).
+    /// Analyzes the frame.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let df = futures::executor::block_on(s.sql("SELECT 'x' AS a"))?;
+    /// let tree = futures::executor::block_on(df.schema_tree_string())?;
+    /// assert_eq!(tree, "root\n |-- a: string (nullable = false)\n");
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Self::schema`], and if a column's type has no Spark form.
+    pub async fn schema_tree_string(&self) -> Result<String, KrishivError> {
+        let schema = self.schema().await?;
+        let types = schema
+            .fields()
+            .iter()
+            .map(|f| krishiv_types::DataType::from_arrow_field(f))
+            .collect::<Result<Vec<_>, _>>()?;
+        let fields: Vec<_> = schema
+            .fields()
+            .iter()
+            .zip(&types)
+            .map(|(f, t)| (f.name().as_str(), t, f.is_nullable()))
+            .collect();
+        Ok(crate::introspection::tree_string(&fields))
+    }
+
+    /// Prints [`Self::schema_tree_string`] and a blank line to standard output, as PySpark's
+    /// `printSchema`.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let df = futures::executor::block_on(s.sql("SELECT 1 AS a"))?;
+    /// futures::executor::block_on(df.print_schema())?;
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Self::schema_tree_string`]. A failed write to standard output is not reported.
+    pub async fn print_schema(&self) -> Result<(), KrishivError> {
+        use std::io::Write as _;
+        let tree = self.schema_tree_string().await?;
+        // A closed standard output (`| head`) is not an error of the frame.
+        drop(writeln!(std::io::stdout(), "{tree}"));
+        Ok(())
+    }
+
     /// The session this frame belongs to (PySpark's `sparkSession`).
     ///
     /// ```
