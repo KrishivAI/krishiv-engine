@@ -34,9 +34,10 @@ docker run --rm -it --entrypoint /busybox/sh krishiv:debug
 Every published tag also exists as a `-debug` tag (`ghcr.io/krishivai/krishiv:<version>-debug`, `:latest-debug`):
 the same image on that base.
 
-Release binaries for Linux (`krishiv-linux-x86_64`, `krishiv-compat-linux-x86_64`, `krishiv-linux-aarch64`) are
-stripped. Their line tables are a separate release asset, `<binary>.debug`: put it beside the binary (gdb, lldb and
-perf find it through the binary's debuglink), or `perf report --symfs`/`addr2line -e <binary>.debug <address>`.
+Release binaries for Linux are stripped. The line tables of `krishiv-linux-aarch64` are a separate release asset,
+`krishiv-linux-aarch64.debug`: put it beside the binary (gdb, lldb and perf find it through the binary's debuglink),
+or use `perf report --symfs`/`addr2line -e krishiv-linux-aarch64.debug <address>`. The x86-64 binaries
+(`krishiv-linux-x86_64`, `krishiv-compat-linux-x86_64`) have no `.debug` asset yet.
 
 ## Licenses
 

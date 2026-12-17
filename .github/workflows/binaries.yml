@@ -141,8 +141,9 @@ jobs:
           fi
           export RUSTFLAGS
           # No line tables on the x86-64 CLI: the fat-LTO link with them kept needs more memory than this runner
-          # has (the runner is lost 30 to 60 minutes into the build, with or without swap). The image keeps its
-          # symbols (docker/Dockerfile); the aarch64 CLI ships a `.debug` asset.
+          # has (the runner is lost 30 to 60 minutes into the build, with or without swap). Only the aarch64
+          # CLI ships a `.debug` asset. The image binary is stripped too (`--profile dist`); the `-debug` image
+          # adds a shell, not symbols.
           # --target as in training: it is part of every crate id the profile is keyed by.
           cargo build --profile dist --locked --target x86_64-unknown-linux-gnu -p krishiv-cli --features "$RELEASE_FEATURES"
           mkdir -p out
