@@ -73,6 +73,8 @@ mod mor_sink_tests;
 #[cfg(test)]
 mod mor_tests;
 #[cfg(test)]
+mod mv_sink_tests;
+#[cfg(test)]
 mod mv_tests;
 // The fixtures name `file:/wh/...`, a rooted path that on Windows is on the working drive, not under the fixture directory.
 #[cfg(test)]
