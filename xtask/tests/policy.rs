@@ -1533,8 +1533,16 @@ fn release_publishing_is_manual_and_gated() {
                 assert!(
                     publish.contains("id-token: write")
                         && publish.contains("rust-lang/crates-io-auth-action@")
-                        && publish.contains("steps.auth.outputs.token"),
-                    "{file}: crates.io trusted publishing (OIDC token, auth action, its output first)"
+                        && publish.contains("OIDC_TOKEN: ${{ steps.auth.outputs.token }}")
+                        && publish.contains(r#"200) token="$OIDC_TOKEN""#),
+                    "{file}: crates.io trusted publishing (auth action, its token for a crate that exists)"
+                );
+                assert!(
+                    publish.contains(r#"404) token="$FIRST_UPLOAD_TOKEN""#)
+                        && publish.contains(r#"CARGO_REGISTRY_TOKEN="$token" cargo"#)
+                        && !publish.contains("steps.auth.outputs.token ||")
+                        && !publish.contains("continue-on-error"),
+                    "{file}: the secret is only for a crate name crates.io does not know, and a failed exchange stops the job"
                 );
                 assert!(
                     publish.contains("publish-crates.txt"),
