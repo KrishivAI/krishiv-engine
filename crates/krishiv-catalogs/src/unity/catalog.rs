@@ -388,6 +388,7 @@ impl UnityCatalog {
                 position: None,
                 partition_index: None,
                 comment: None,
+                data_type: Some(c.data_type.clone()),
             })
             .collect();
         let new = UcNewTable {

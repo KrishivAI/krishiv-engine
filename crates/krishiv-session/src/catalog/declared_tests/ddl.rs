@@ -244,6 +244,7 @@ fn clauses_a_catalog_table_cannot_hold_are_refused_before_the_call() {
         "CREATE TABLE lake.db.a (x INT) USING parquet OPTIONS (k 'v')",
         "CREATE TABLE lake.db.a (x INT) PARTITIONED BY (p INT)",
         "CREATE TABLE lake.db.a (x INT COMMENT 'c') USING delta",
+        "CREATE TABLE lake.db.a (x INT NOT NULL) USING delta",
         "CREATE SCHEMA lake.s DEFAULT COLLATION UNICODE",
     ] {
         assert!(run(&s, sql).is_err(), "{sql}");

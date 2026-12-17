@@ -32,6 +32,7 @@ fn new_table() -> UcNewTable {
                 position: None,
                 partition_index: None,
                 comment: None,
+                data_type: None,
             },
             UcColumn {
                 name: "amt".into(),
@@ -40,6 +41,7 @@ fn new_table() -> UcNewTable {
                 position: None,
                 partition_index: None,
                 comment: Some("money".into()),
+                data_type: None,
             },
         ],
         location: "s3://bucket/wh/t1".into(),
@@ -180,6 +182,7 @@ fn col(name: &str, type_text: &str) -> UcColumn {
         position: None,
         partition_index: None,
         comment: None,
+        data_type: None,
     }
 }
 
@@ -225,6 +228,30 @@ fn column_types_use_uc_names_and_spark_json() {
     assert_eq!(json(3)["type"]["fields"][1]["type"]["type"], "array");
     assert_eq!(json(4)["type"]["elementType"], "long");
     assert_eq!(json(5)["type"]["type"], "map");
+}
+
+/// A decimal carries its precision and scale as fields of their own, and a type given with the column keeps
+/// the nullability of nested fields that `type_text` cannot say.
+#[test]
+fn a_decimal_has_precision_and_scale_and_a_given_type_keeps_nested_nullability() {
+    let server = serve(|_| Reply::Json(200, "{}".into()));
+    let client = client_of(&server);
+    let mut t = new_table();
+    let strict = krishiv_types::DataType::Struct(krishiv_types::StructType::new([
+        krishiv_types::StructField::new("x", krishiv_types::DataType::Integer, false),
+    ]));
+    let mut s = col("s", "struct<x:int>");
+    s.data_type = Some(strict);
+    t.columns = vec![col("d", "decimal(10,2)"), col("i", "int"), s];
+    client.create_table_as(&RestCaller::server(), &t).unwrap();
+    let body = serde_json::from_str::<serde_json::Value>(&server.seen()[0].body).unwrap();
+    let cols = body["columns"].as_array().unwrap();
+    assert_eq!(cols[0]["type_precision"], 10);
+    assert_eq!(cols[0]["type_scale"], 2);
+    assert!(cols[1].get("type_precision").is_none());
+    let json: serde_json::Value =
+        serde_json::from_str(cols[2]["type_json"].as_str().unwrap()).unwrap();
+    assert_eq!(json["type"]["fields"][0]["nullable"], false, "{json}");
 }
 
 #[test]

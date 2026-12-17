@@ -52,6 +52,9 @@ pub struct UcColumn {
     pub partition_index: Option<i64>,
     /// The column comment, if any.
     pub comment: Option<String>,
+    /// The type a write was given: its `type_json` is built from this when set, so nested nullability survives
+    /// (`type_text` loses it). Reads leave it `None`.
+    pub data_type: Option<krishiv_types::DataType>,
 }
 
 /// One table as UC reports it, parsed and not yet checked against a location policy or a format policy.
@@ -739,7 +742,10 @@ fn uc_type_name(text: &str, t: &krishiv_types::DataType) -> Option<&'static str>
 /// both taken from the parsed type text (`bigint` is `LONG` and `"long"`, a struct is a nested object).
 fn new_column(c: &UcColumn, index: usize) -> Result<Value, UnityError> {
     let unusable = || protocol("a column type UC cannot take");
-    let data_type = krishiv_types::parse_data_type(&c.type_text).map_err(|_| unusable())?;
+    let data_type = match &c.data_type {
+        Some(given) => given.clone(),
+        None => krishiv_types::parse_data_type(&c.type_text).map_err(|_| unusable())?,
+    };
     let type_name = uc_type_name(&c.type_text, &data_type).ok_or_else(unusable)?;
     let type_value: Value = serde_json::from_str(&data_type.json()).map_err(|_| unusable())?;
     let type_json = serde_json::json!({
@@ -756,6 +762,11 @@ fn new_column(c: &UcColumn, index: usize) -> Result<Value, UnityError> {
     });
     if let (Some(comment), Some(map)) = (&c.comment, v.as_object_mut()) {
         map.insert("comment".to_owned(), Value::String(comment.clone()));
+    }
+    // UC stores a decimal's precision and scale apart; it does not derive them from `type_text`.
+    if let (krishiv_types::DataType::Decimal(d), Some(map)) = (&data_type, v.as_object_mut()) {
+        map.insert("type_precision".to_owned(), Value::from(d.precision()));
+        map.insert("type_scale".to_owned(), Value::from(d.scale()));
     }
     Ok(v)
 }
@@ -802,6 +813,7 @@ fn parse_table(v: &Value, max_columns: usize) -> Result<UcTable, UnityError> {
             position: c.get("position").and_then(Value::as_i64),
             partition_index: c.get("partition_index").and_then(Value::as_i64),
             comment: opt_str(c, "comment"),
+            data_type: None,
         });
     }
     let properties = v

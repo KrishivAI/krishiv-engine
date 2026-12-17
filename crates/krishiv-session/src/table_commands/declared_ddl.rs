@@ -148,6 +148,13 @@ impl Session {
         if !typed.is_empty() {
             return Err(unsupported("partition column types in CREATE TABLE"));
         }
+        // A declared catalog's table keeps every column nullable until the write half can carry NOT NULL.
+        if t.elements
+            .iter()
+            .any(|e| matches!(e, krishiv_sql::ast::TableElement::Column(def) if def.not_null))
+        {
+            return Err(unsupported("NOT NULL columns in a declared catalog"));
+        }
         let mut columns: Vec<TableColumn> = Vec::new();
         for c in self.columns_of(t, original)? {
             if c.default.is_some() || c.comment.is_some() {
