@@ -214,3 +214,196 @@ pub(crate) fn parse_name_mapping(text: &str) -> Result<krishiv_io::NameMapping, 
         fields.into_iter().map(Into::into).collect(),
     ))
 }
+
+/// The Iceberg schema an MV overwrite writes for Q's Arrow schema `q` (design
+/// `0.4-M3-lake-mvs.md` §2.5, §2.4): Spark types as Iceberg's `SparkTypeToType` maps them
+/// (apache-iceberg 1.12.0: `byte` and `short` are `int`, `timestamp` is `timestamptz`,
+/// `timestamp_ntz` is `timestamp`), every field optional at every level (a map key required,
+/// as the format makes it; Q's own nullability is never carried, r11 F1). A field keeps the id
+/// of `head`'s field at the same name path when their types are of one kind (equal
+/// primitives, or both structs, lists or maps), so a column that stays keeps its id; any
+/// other field takes a fresh id after `last_column_id`. A head field's doc is carried over
+/// when its name and type stay (r11 nit 3). Ids and docs are not part of §2.5's equality
+/// ([`same_columns`]).
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a type Iceberg cannot hold (Java's "Cannot convert
+/// unknown type to Iceberg" types, plus Krishiv's collated strings, nanosecond timestamps
+/// and variants, which the MV table refuses until its writer takes them); an internal error
+/// when the ids run out.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the MV overwrite (P4-T043 commit 2e) calls it next"
+    )
+)]
+pub(crate) fn mv_schema(
+    q: &arrow_schema::Schema,
+    head: &Schema,
+    last_column_id: i32,
+) -> Result<Schema, KrishivError> {
+    let fields = q
+        .fields()
+        .iter()
+        .map(|f| DataType::from_arrow_field(f).map(|t| StructField::new(f.name().clone(), t, true)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut ids = FreshIds {
+        next: last_column_id,
+    };
+    let s = mv_struct(&fields, Some(head.as_struct()), &mut ids)?;
+    Schema::builder()
+        .with_fields(s.fields().iter().cloned())
+        .build()
+        .map_err(|e| unsupported(format!("the MV's schema as an Iceberg schema: {e}")))
+}
+
+/// §2.5's schema equality (r10 F1): the same column names, case-sensitive, in the same order,
+/// with the same types, nested fields alike. Field ids, docs and `required` are not compared.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the MV overwrite (P4-T043 commit 2e) calls it next"
+    )
+)]
+pub(crate) fn same_columns(a: &Schema, b: &Schema) -> bool {
+    same_struct(a.as_struct(), b.as_struct())
+}
+
+fn same_struct(a: &iceberg::spec::StructType, b: &iceberg::spec::StructType) -> bool {
+    a.fields().len() == b.fields().len()
+        && a.fields()
+            .iter()
+            .zip(b.fields())
+            .all(|(x, y)| x.name == y.name && same_type(&x.field_type, &y.field_type))
+}
+
+fn same_type(a: &Type, b: &Type) -> bool {
+    match (a, b) {
+        (Type::Primitive(x), Type::Primitive(y)) => x == y,
+        (Type::Struct(x), Type::Struct(y)) => same_struct(x, y),
+        (Type::List(x), Type::List(y)) => {
+            same_type(&x.element_field.field_type, &y.element_field.field_type)
+        }
+        (Type::Map(x), Type::Map(y)) => {
+            same_type(&x.key_field.field_type, &y.key_field.field_type)
+                && same_type(&x.value_field.field_type, &y.value_field.field_type)
+        }
+        (Type::Variant(_), Type::Variant(_)) => true,
+        _ => false,
+    }
+}
+
+/// Whether a field of type `b` keeps the id of a field of type `a` ([`mv_schema`]).
+fn same_kind(a: &Type, b: &Type) -> bool {
+    match (a, b) {
+        (Type::Primitive(x), Type::Primitive(y)) => x == y,
+        (Type::Struct(_), Type::Struct(_))
+        | (Type::List(_), Type::List(_))
+        | (Type::Map(_), Type::Map(_)) => true,
+        _ => false,
+    }
+}
+
+/// The ids after a table's `last-column-id`.
+struct FreshIds {
+    next: i32,
+}
+
+impl FreshIds {
+    fn take(&mut self) -> Result<i32, KrishivError> {
+        self.next = self.next.checked_add(1).ok_or_else(|| {
+            KrishivError::from(krishiv_common::error::InternalError {
+                message: "the table's column ids are exhausted".to_owned(),
+            })
+        })?;
+        Ok(self.next)
+    }
+
+    /// `head`'s id when it keeps one for `ty`, else a fresh one.
+    fn id_for(&mut self, head: Option<&NestedField>, ty: &Type) -> Result<i32, KrishivError> {
+        match head {
+            Some(h) if same_kind(&h.field_type, ty) => Ok(h.id),
+            _ => self.take(),
+        }
+    }
+}
+
+fn mv_struct(
+    fields: &[StructField],
+    head: Option<&iceberg::spec::StructType>,
+    ids: &mut FreshIds,
+) -> Result<iceberg::spec::StructType, KrishivError> {
+    let mut out = Vec::with_capacity(fields.len());
+    for f in fields {
+        let h = head.and_then(|s| s.fields().iter().find(|h| h.name == f.name()));
+        let ty = mv_type(f.data_type(), h.map(|h| h.field_type.as_ref()), ids)?;
+        let id = ids.id_for(h.map(AsRef::as_ref), &ty)?;
+        let doc = h
+            .filter(|h| same_type(&h.field_type, &ty))
+            .and_then(|h| h.doc.clone());
+        let mut field = NestedField::optional(id, f.name(), ty);
+        if let Some(doc) = doc {
+            field = field.with_doc(doc);
+        }
+        out.push(std::sync::Arc::new(field));
+    }
+    Ok(iceberg::spec::StructType::new(out))
+}
+
+fn mv_type(t: &DataType, head: Option<&Type>, ids: &mut FreshIds) -> Result<Type, KrishivError> {
+    let p = |p: PrimitiveType| Ok(Type::Primitive(p));
+    match t {
+        DataType::Boolean => p(PrimitiveType::Boolean),
+        DataType::Byte | DataType::Short | DataType::Integer => p(PrimitiveType::Int),
+        DataType::Long => p(PrimitiveType::Long),
+        DataType::Float => p(PrimitiveType::Float),
+        DataType::Double => p(PrimitiveType::Double),
+        DataType::Decimal(d) => p(PrimitiveType::Decimal {
+            precision: u32::from(d.precision()),
+            scale: u32::from(d.scale()),
+        }),
+        DataType::Date => p(PrimitiveType::Date),
+        DataType::Timestamp => p(PrimitiveType::Timestamptz),
+        DataType::TimestampNtz => p(PrimitiveType::Timestamp),
+        DataType::String => p(PrimitiveType::String),
+        DataType::Binary => p(PrimitiveType::Binary),
+        DataType::Struct(s) => {
+            let h = match head {
+                Some(Type::Struct(h)) => Some(h),
+                _ => None,
+            };
+            Ok(Type::Struct(mv_struct(s.fields(), h, ids)?))
+        }
+        DataType::Array(a) => {
+            let h = match head {
+                Some(Type::List(l)) => Some(&l.element_field),
+                _ => None,
+            };
+            let ty = mv_type(a.element_type(), h.map(|h| h.field_type.as_ref()), ids)?;
+            let id = ids.id_for(h.map(AsRef::as_ref), &ty)?;
+            Ok(Type::List(iceberg::spec::ListType::new(
+                NestedField::list_element(id, ty, false).into(),
+            )))
+        }
+        DataType::Map(m) => {
+            let (hk, hv) = match head {
+                Some(Type::Map(h)) => (Some(&h.key_field), Some(&h.value_field)),
+                _ => (None, None),
+            };
+            let key = mv_type(m.key_type(), hk.map(|h| h.field_type.as_ref()), ids)?;
+            let key_id = ids.id_for(hk.map(AsRef::as_ref), &key)?;
+            let value = mv_type(m.value_type(), hv.map(|h| h.field_type.as_ref()), ids)?;
+            let value_id = ids.id_for(hv.map(AsRef::as_ref), &value)?;
+            Ok(Type::Map(iceberg::spec::MapType::new(
+                NestedField::map_key_element(key_id, key).into(),
+                NestedField::map_value_element(value_id, value, false).into(),
+            )))
+        }
+        other => Err(unsupported(format!(
+            "an MV column of type {} in an Iceberg table",
+            other.sql()
+        ))),
+    }
+}

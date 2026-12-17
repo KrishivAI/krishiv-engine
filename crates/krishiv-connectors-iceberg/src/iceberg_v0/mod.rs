@@ -73,6 +73,8 @@ mod mor_sink_tests;
 #[cfg(test)]
 mod mor_tests;
 #[cfg(test)]
+mod mv_schema_tests;
+#[cfg(test)]
 mod mv_sink_tests;
 #[cfg(test)]
 mod mv_tests;
