@@ -934,8 +934,9 @@ impl Session {
         if is_global_key(name) {
             return false;
         }
-        let dropped = self.state.catalog.drop_table(name);
-        self.state.cache.forget_table(name);
+        let case_sensitive = self.query_env().analysis.conf.case_sensitive;
+        let dropped = self.state.catalog.drop_table(name, case_sensitive);
+        self.state.cache.forget_view(name, case_sensitive);
         dropped
     }
 
@@ -963,7 +964,7 @@ impl Session {
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// ```
     pub fn uncache_table(&self, name: &str) {
-        self.state.cache.forget_table(name);
+        self.forget_cached_relation(name);
     }
 
     /// Drops the cached relations reading the table `name` (Spark's
@@ -1397,6 +1398,7 @@ impl Session {
             udtfs,
             spill_failure: Arc::default(),
             planning: Arc::default(),
+            internal: false,
         }
     }
 
@@ -1806,6 +1808,8 @@ impl Session {
                 .await?
                 .into_parts(),
         };
+        // The limits the admission fixed (a resource group's), which the session cannot raise.
+        let limits = permit.limits();
         // The plan is made: what the statement spent planning, the queue excluded (MODES-2).
         self.state
             .queries
@@ -1872,9 +1876,9 @@ impl Session {
         held.bound();
         // Closed after `check_open`: the pending fold cancels the query
         // and records it as it drops.
-        self.attach(&query, &row_id, &env.config)?;
+        self.attach(&query, &row_id, &env.config, limits.max_execution_time)?;
         // Before any task reads: every byte from here on counts toward `maxScanBytes`.
-        self.watch_scan_bytes(&query, &env.config, &row_id);
+        self.watch_scan_bytes(&query, &env.config, limits.max_scan_bytes, &row_id);
         // A plan the wire format cannot carry fails as a submit failure does:
         // its row records the error.
         let submitted = match crate::plan_round_trip::round_trip(physical, &env.config) {
@@ -1939,6 +1943,7 @@ impl Session {
                     Arc::clone(&query),
                     &env.observers,
                 );
+                let stream = self.cap_result(stream, &query, limits, &row_id);
                 Ok((stream, query, row_id))
             }
         }

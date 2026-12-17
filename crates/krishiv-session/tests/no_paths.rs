@@ -238,8 +238,15 @@ fn a_granted_tables_directory_is_not_reachable_by_path() {
     for sql in [
         format!("SELECT * FROM parquet.`{p}/granted`"),
         format!("SELECT * FROM parquet.`{p}/granted/*`"),
+        // The statement's own write target does not open its directory to a path it names itself.
+        format!("INSERT INTO granted SELECT * FROM parquet.`{p}/granted`"),
+        format!("INSERT OVERWRITE granted SELECT * FROM parquet.`{p}/granted/*`"),
+        format!(
+            "INSERT INTO granted SELECT a FROM granted WHERE EXISTS (SELECT 1 FROM parquet.`{p}/granted`)"
+        ),
         format!("INSERT OVERWRITE DIRECTORY '{p}/granted' USING parquet SELECT 99 AS a"),
         format!("CREATE TABLE inside (a INT) USING parquet LOCATION '{p}/granted/inside'"),
+        format!("CREATE TABLE own (a INT) USING parquet LOCATION '{p}/own'"),
     ] {
         refused(&ana, &sql);
     }

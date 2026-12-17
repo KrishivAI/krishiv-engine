@@ -124,7 +124,10 @@ impl ReadOnlyPolicy {
         (self.reads_only && !READ_ONLY_PRIVILEGES.contains(&privilege))
             || (self.refuse_paths
                 && matches!(securable, Securable::Path(_))
-                && !self.managed.as_ref().is_some_and(|m| m.covers(securable)))
+                // A read by path is never the engine's own question, even inside a table the
+                // statement writes: it would skip what the table read applies.
+                && (READ_ONLY_PRIVILEGES.contains(&privilege)
+                    || !self.managed.as_ref().is_some_and(|m| m.covers(securable))))
             || (self.refuse_client_code
                 && matches!(securable, Securable::System(n) if n == crate::auth::SYSTEM_UDF))
     }

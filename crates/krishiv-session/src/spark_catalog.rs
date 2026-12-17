@@ -182,6 +182,25 @@ pub struct Catalog<'a> {
 }
 
 impl Session {
+    /// Drops the cached relations behind `name` for `uncache_table`: a temporary view (also
+    /// `global_temp.<view>`) by its case-keyed name, any other table by its plain name.
+    pub(crate) fn forget_cached_relation(&self, name: &str) {
+        let case_sensitive = self.query_env().analysis.conf.case_sensitive;
+        // `global_temp.<view>` names a global temporary view.
+        let global = name
+            .split_once('.')
+            .filter(|(ns, _)| ns.eq_ignore_ascii_case(GLOBAL_NAMESPACE))
+            .map(|(_, view)| view)
+            .filter(|view| self.state.catalog.exists(&global_key(view), case_sensitive));
+        if let Some(view) = global {
+            self.state.cache.forget_view(view, case_sensitive); // the cache holds the bare name
+        } else if self.state.catalog.exists(name, case_sensitive) {
+            self.state.cache.forget_view(name, case_sensitive);
+        } else {
+            self.state.cache.forget_table(name);
+        }
+    }
+
     /// Spark's `spark.catalog`.
     ///
     /// ```
@@ -1218,7 +1237,9 @@ impl Catalog<'_> {
         }
         let catalog = &self.session.state.catalog;
         let key = global_key(name);
-        if !catalog.exists(&key, self.case_sensitive()) {
+        // Read once: a concurrent `conf().set` must not make the steps use different keys.
+        let case_sensitive = self.case_sensitive();
+        if !catalog.exists(&key, case_sensitive) {
             return Ok(false);
         }
         self.authorize_as(&format!(
@@ -1226,8 +1247,8 @@ impl Catalog<'_> {
             quote(name)
         ))
         .await?;
-        let dropped = catalog.drop_table(&key);
-        self.session.state.cache.invalidate_table(name);
+        let dropped = catalog.drop_table(&key, case_sensitive);
+        self.session.state.cache.forget_view(name, case_sensitive);
         Ok(dropped)
     }
 

@@ -797,8 +797,12 @@ impl Session {
         }
         let parts = crate::access::ddl_parts(&d.name, &env)?;
         if let Some(view) = self.session_view_target(&parts, &env)? {
-            self.state.catalog.drop_table(&view.name);
-            self.state.cache.forget_table(&view.name);
+            self.state
+                .catalog
+                .drop_table(&view.name, env.analysis.conf.case_sensitive);
+            self.state
+                .cache
+                .forget_view(&view.name, env.analysis.conf.case_sensitive);
             return self.empty_frame().await;
         }
         let name = self.table_name(&d.name, &env)?;
@@ -983,9 +987,12 @@ impl Session {
                 permanent: false,
                 partitions: (!has_files).then(Default::default),
             },
+            env.analysis.conf.case_sensitive,
         );
         // A replaced view must not keep serving the rows of the old one.
-        self.state.cache.invalidate_table(name);
+        self.state
+            .cache
+            .forget_view(name, env.analysis.conf.case_sensitive);
         self.empty_frame().await
     }
 
@@ -1037,8 +1044,8 @@ impl Session {
         let key = crate::catalog::global_key(name);
         let cs = self.query_env().analysis.conf.case_sensitive;
         if self.state.catalog.exists(&key, cs) {
-            self.state.catalog.drop_table(&key);
-            self.state.cache.invalidate_table(name);
+            self.state.catalog.drop_table(&key, cs);
+            self.state.cache.forget_view(name, cs);
             return Some(Ok(()));
         }
         Some(if if_exists {
@@ -1324,13 +1331,19 @@ impl Session {
             }
         }
         let (name, table) = self.altered_table(a, &env)?;
+        #[cfg(feature = "delta")]
+        if is_delta_table(&table) {
+            return self
+                .alter_delta_table(a, &name, &table, original, &env)
+                .await;
+        }
         let mut changed = (*table).clone();
         match &a.action {
             AlterTableAction::AddColumns(defs, positions) => {
                 let mut added = Vec::with_capacity(defs.len());
                 for def in defs {
                     let ColumnName::Ident(ident) = &def.name else {
-                        return Err(unsupported("IDENTIFIER() column names"));
+                        return Err(unsupported_column_name(&def.name));
                     };
                     added.push(ident);
                 }
@@ -1707,6 +1720,10 @@ impl Session {
         } else {
             "ALTER TABLE"
         };
+        #[cfg(feature = "delta")]
+        if let Some(table) = self.delta_alterable(a, &name, operation, env)? {
+            return Ok((name, table));
+        }
         let table = self.table_for_write(&name, operation, env)?;
         Ok((name, table))
     }
@@ -1926,7 +1943,7 @@ mod resolve_column;
 use crate::catalog::TempRename;
 use partition_fields::partition_fields;
 use rename::written_view_target;
-use resolve_column::resolve_column;
+use resolve_column::{resolve_column, unsupported_column_name};
 mod provider;
 pub(crate) use provider::short_provider;
 mod assign;
@@ -1965,6 +1982,8 @@ mod delta;
 mod metric_view;
 #[cfg(feature = "delta")]
 pub(crate) use delta::{delta_write_refused, is_delta_table};
+#[cfg(feature = "delta")]
+mod delta_alter;
 #[cfg(feature = "delta")]
 mod delta_options;
 #[cfg(feature = "delta")]
