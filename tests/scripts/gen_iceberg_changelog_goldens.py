@@ -67,7 +67,7 @@ def cow() -> str:
         f"MERGE INTO {t} t USING (SELECT * FROM VALUES (3L, 'm3'), (9L, 'm9') AS v(id, name)) s ON t.id = s.id "
         "WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *"
     )
-    sql(f"CALL o.system.rewrite_data_files(table => 'db.cow', options => map('rewrite-all', 'true'))")
+    sql("CALL o.system.rewrite_data_files(table => 'db.cow', options => map('rewrite-all', 'true'))")
     rows_of(t, 10, 11)
     return "cow"
 
