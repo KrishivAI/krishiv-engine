@@ -166,6 +166,8 @@ deny = [
     # object_store is Krishiv's version to coordinate with delta_kernel (ADR 0028
     # update 2026-10-17): pinned to =0.14.2 in Cargo.toml, never two versions.
     { crate = "object_store", deny-multiple-versions = true },
+    # One jiff: its bundled tzdb gives Spark-observable results (ADR 0028); Vortex needs 1.x (V1 note D8).
+    { crate = "jiff", deny-multiple-versions = true },
 ]
 
 # EXCEPTION (ADR 0029 update 2026-11-13, ADR 0028; design/P3-lakehouse.md §5.2):

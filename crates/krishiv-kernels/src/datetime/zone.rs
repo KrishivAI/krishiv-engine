@@ -146,8 +146,8 @@ impl TimeZoneRules for ZoneRef {
                 // time and the resulting instant.
                 let local = fold_seconds(local_seconds);
                 let resolved = Timestamp::from_second(local)
-                    .map(|t| t.to_zoned(TimeZone::UTC).datetime())
-                    .and_then(|dt| zone.to_ambiguous_zoned(dt).compatible());
+                    .map(|t| t.to_zoned_datetime(TimeZone::UTC).datetime())
+                    .and_then(|dt| zone.to_ambiguous_zoned_datetime(dt).compatible());
                 resolved
                     .ok()
                     .and_then(|z| i32::try_from(local.checked_sub(z.timestamp().as_second())?).ok())
@@ -805,7 +805,7 @@ mod tests {
         let local = |y, m, d, h, mi| {
             jiff::civil::date(y, m, d)
                 .at(h, mi, 0, 0)
-                .to_zoned(TimeZone::UTC)
+                .to_zoned_datetime(TimeZone::UTC)
                 .expect("test date")
                 .timestamp()
                 .as_second()
@@ -859,7 +859,7 @@ mod tests {
         let utc = |y, mo, d, h, mi| {
             jiff::civil::date(y, mo, d)
                 .at(h, mi, 0, 0)
-                .to_zoned(TimeZone::UTC)
+                .to_zoned_datetime(TimeZone::UTC)
                 .expect("test date")
                 .timestamp()
                 .as_second()
@@ -867,7 +867,7 @@ mod tests {
         let local = |y, mo, d, h, mi| {
             jiff::civil::date(y, mo, d)
                 .at(h, mi, 0, 0)
-                .to_zoned(TimeZone::UTC)
+                .to_zoned_datetime(TimeZone::UTC)
                 .expect("test date")
                 .timestamp()
                 .as_second()
@@ -899,7 +899,7 @@ mod tests {
         let utc = |y, mo, d| {
             jiff::civil::date(y, mo, d)
                 .at(12, 0, 0, 0)
-                .to_zoned(TimeZone::UTC)
+                .to_zoned_datetime(TimeZone::UTC)
                 .expect("test date")
                 .timestamp()
                 .as_second()

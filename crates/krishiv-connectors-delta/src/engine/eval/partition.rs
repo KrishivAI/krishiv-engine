@@ -128,7 +128,7 @@ fn in_named_reader_zone(raw: &str, zone: &Zone) -> Option<i64> {
 fn offset_at(zone: &Zone, wall: i64) -> Option<AmbiguousOffset> {
     let civil = jiff::Timestamp::from_microsecond(wall)
         .ok()?
-        .to_zoned(Zone::UTC)
+        .to_zoned_datetime(Zone::UTC)
         .datetime();
     Some(zone.to_ambiguous_timestamp(civil).offset())
 }

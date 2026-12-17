@@ -131,8 +131,8 @@ mod tests {
 
     fn jiff_for_local(zone: &TimeZone, local: i64) -> i32 {
         Timestamp::from_second(local)
-            .map(|t| t.to_zoned(TimeZone::UTC).datetime())
-            .and_then(|dt| zone.to_ambiguous_zoned(dt).compatible())
+            .map(|t| t.to_zoned_datetime(TimeZone::UTC).datetime())
+            .and_then(|dt| zone.to_ambiguous_zoned_datetime(dt).compatible())
             .ok()
             .and_then(|z| i32::try_from(local - z.timestamp().as_second()).ok())
             .unwrap_or(0)

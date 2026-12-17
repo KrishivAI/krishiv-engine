@@ -32,8 +32,8 @@ impl TimeZoneRules for JiffZone {
         // forward by the gap's length in a gap. The offset to apply is then
         // the difference between the local time and the resulting instant.
         let resolved = Timestamp::from_second(local_seconds)
-            .map(|t| t.to_zoned(TimeZone::UTC).datetime())
-            .and_then(|dt| self.0.to_ambiguous_zoned(dt).compatible());
+            .map(|t| t.to_zoned_datetime(TimeZone::UTC).datetime())
+            .and_then(|dt| self.0.to_ambiguous_zoned_datetime(dt).compatible());
         resolved
             .ok()
             .and_then(|z| i32::try_from(local_seconds.checked_sub(z.timestamp().as_second())?).ok())
@@ -53,7 +53,7 @@ mod tests {
         let local = |y, m, d, h, mi| {
             jiff::civil::date(y, m, d)
                 .at(h, mi, 0, 0)
-                .to_zoned(TimeZone::UTC)
+                .to_zoned_datetime(TimeZone::UTC)
                 .unwrap()
                 .timestamp()
                 .as_second()
