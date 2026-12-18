@@ -500,3 +500,30 @@ fn generated_queries_share_scans() {
         "only {fired} of 64 generated queries share a scan"
     );
 }
+
+/// Seed 4271510047996207406 of the proptest above (CI run 50078292139): a `LEFT SEMI` join on a
+/// `RIGHT JOIN`'s key under the `count(*)` aggregate was added again on every optimization.
+#[test]
+fn a_semi_join_on_a_right_join_key_is_added_once() {
+    let seed = 4_271_510_047_996_207_406u64;
+    let sql = Gen::new(seed).top();
+    assert_eq!(
+        sql,
+        "SELECT x4.c1 AS c0, x3.a + 1 AS c1, x4.c0 AS c2 FROM (SELECT x2.c AS c0 FROM t AS x2 \
+         WHERE ((x2.c IN (-2, 1) AND x2.b <> 'x') OR (x2.b IN ('y', 'y') AND x2.a IS NULL))) AS x1 \
+         RIGHT JOIN t AS x3 ON x1.c0 = x3.a LEFT JOIN (SELECT x5.a AS c0, count(*) AS c1 FROM u \
+         AS x5 LEFT JOIN u AS x6 ON x5.a = x6.a AND NOT (x6.a <= 2) GROUP BY x5.a) AS x4 ON \
+         x1.c0 = x4.c0 AND (x3.c <> 2 OR x4.c0 <> -2)"
+    );
+    let plan = support::resolve(&sql, &support::ctx());
+    let once = optimize_with_udfs(&plan, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    let again = optimize_with_udfs(&once, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    assert!(
+        again.structurally_eq(&once),
+        "not a fixed point:\n{}\n{}",
+        once.root(),
+        again.root()
+    );
+    let db = data::small(seed);
+    assert_eq!(eval::rows(&db, once.root()), eval::rows(&db, plan.root()));
+}
