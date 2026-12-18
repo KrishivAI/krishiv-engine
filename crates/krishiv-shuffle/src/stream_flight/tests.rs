@@ -4,18 +4,19 @@
 
 use std::sync::Arc;
 
-use arrow_array::{Int64Array, RecordBatch};
+use arrow_array::{Int64Array, RecordBatch, StringArray};
 use arrow_flight::Ticket;
 use arrow_flight::flight_service_client::FlightServiceClient;
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::future::join;
+use krishiv_common::error::KrishivError;
 use krishiv_exec::exchange::stream::{
-    BarrierFrame, BarrierKind, LocalStreamChannel, StreamChannel, StreamChannelConfig, StreamFrame,
-    StreamReceiver, StreamSender,
+    BarrierFrame, BarrierKind, LocalStreamChannel, StreamChannel, StreamChannelConfig,
+    StreamExchangeReader, StreamFrame, StreamReceiver, StreamSender,
 };
 use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{EdgeId, EpochId, QueryId};
+use krishiv_types::stream::{EdgeId, EpochContext, EpochId, QueryId, WatermarkView};
 use tokio::net::TcpListener;
 use tonic::transport::server::TcpIncoming;
 use tonic::transport::{Channel, Endpoint, Server};
@@ -145,6 +146,7 @@ async fn frames_cross_in_order_from_two_hosts_inputs() {
         tokio::spawn(async move {
             let mut tx = connect(channel, key(from, 0), small()).await?;
             tx.send(barrier(1)).await?;
+            tx.send(epoch_start(2)).await?;
             tx.send(StreamFrame::Data(batch(1000))).await?;
             tx.send(barrier(2)).await?;
             tx.send(StreamFrame::End).await
@@ -313,4 +315,84 @@ async fn other_methods_are_unimplemented() {
         .await
         .unwrap_err();
     assert_eq!(status.code(), tonic::Code::Unimplemented);
+}
+
+fn text_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![Field::new("s", DataType::Utf8, false)]))
+}
+
+/// `rows` strings of 100 bytes.
+fn text(rows: usize) -> Batch {
+    let col = StringArray::from_iter_values((0..rows).map(|i| format!("{i:0>100}")));
+    Batch::new(RecordBatch::try_new(text_schema(), vec![Arc::new(col)]).unwrap())
+}
+
+fn epoch_start(e: u64) -> StreamFrame {
+    StreamFrame::EpochStart(Arc::new(EpochContext {
+        epoch: EpochId(e),
+        batch_timestamp_us: 0,
+        watermark: WatermarkView::default(),
+    }))
+}
+
+/// Review finding 3: input 0 is blocked by its barrier while its sender
+/// fills the shared connection with the next epoch's rows; input 1's
+/// barrier must still get through. The hang was intermittent (6 of 50).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_inputs_on_one_connection_align_with_a_late_input() {
+    for round in 0..10_u32 {
+        let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+        let (_root, mem) = memory(1 << 30);
+        let mut reader = StreamExchangeReader::open(&ch, EDGE, 0, 0..2, mem).unwrap();
+        let inputs = StreamInputs::new();
+        for from in 0..2 {
+            let input = ch.bridged_input(EDGE, from, 0, text_schema()).unwrap();
+            inputs.register(key(from, 0), input).unwrap();
+        }
+        // One channel: both calls share its HTTP/2 connection.
+        let channel = serve(&inputs).await;
+        let early = {
+            let channel = channel.clone();
+            tokio::spawn(async move {
+                let mut tx = connect(channel, key(0, 0), StreamChannelConfig::default()).await?;
+                tx.send(StreamFrame::Data(text(1000))).await?;
+                tx.send(barrier(1)).await?;
+                tx.send(epoch_start(2)).await?;
+                for _ in 0..30 {
+                    tx.send(StreamFrame::Data(text(1000))).await?;
+                }
+                tx.send(barrier(2)).await?;
+                tx.send(StreamFrame::End).await
+            })
+        };
+        let late = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let mut tx = connect(channel, key(1, 0), StreamChannelConfig::default()).await?;
+            tx.send(StreamFrame::Data(text(1000))).await?;
+            tx.send(barrier(1)).await?;
+            tx.send(epoch_start(2)).await?;
+            tx.send(barrier(2)).await?;
+            tx.send(StreamFrame::End).await
+        });
+        let read = async {
+            let mut rows = 0;
+            let mut barriers = Vec::new();
+            while let Some(f) = reader.recv().await? {
+                match f {
+                    StreamFrame::Data(b) => rows += b.num_rows(),
+                    StreamFrame::Barrier(b) => barriers.push(b.epoch.0),
+                    _ => {}
+                }
+            }
+            Ok::<_, KrishivError>((rows, barriers))
+        };
+        let (rows, barriers) = tokio::time::timeout(std::time::Duration::from_secs(20), read)
+            .await
+            .unwrap_or_else(|_| panic!("round {round}: alignment hung"))
+            .unwrap();
+        early.await.unwrap().unwrap();
+        late.await.unwrap().unwrap();
+        assert_eq!(rows, 32_000, "round {round}");
+        assert_eq!(barriers, [1, 2], "round {round}");
+    }
 }
