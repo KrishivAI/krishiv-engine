@@ -162,7 +162,6 @@
   "DataFrame.asTable",
   "DataFrame.coalesce",
   "DataFrame.colRegex",
-  "DataFrame.crosstab",
   "DataFrame.dropDuplicatesWithinWatermark",
   "DataFrame.executionInfo",
   "DataFrame.exists",

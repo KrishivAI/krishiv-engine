@@ -416,3 +416,18 @@ fn describe_and_summary_print_the_statistics_as_text() {
     assert!(block_on(t.summary(&["count", "count"])).is_err());
     assert!(block_on(t.describe(&["nope"])).is_err());
 }
+
+#[test]
+fn crosstab_counts_the_pairs_with_nulls_as_text() {
+    let t = session().table("t");
+    let c = block_on(t.crosstab("id", "name")).unwrap();
+    assert_eq!(
+        rows(&block_on(c.collect()).unwrap()),
+        [
+            "id_name=1, Alice=1, bob=0, null=0",
+            "id_name=2, Alice=0, bob=2, null=0",
+            "id_name=3, Alice=0, bob=0, null=1",
+        ]
+    );
+    assert!(block_on(t.crosstab("nope", "name")).is_err());
+}

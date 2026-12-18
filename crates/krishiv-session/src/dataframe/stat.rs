@@ -4,13 +4,15 @@
 
 use arrow_array::cast::AsArray as _;
 use arrow_array::types::Float64Type;
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivUnsupportedFeature, LegacyErrorTemp1324,
+};
 use krishiv_plan::{Expr, Literal};
 use krishiv_types::DataType;
 
 use super::DataFrame;
 use crate::column::Column;
-use crate::functions::{col, corr, covar_samp, lit, rand, when};
+use crate::functions::{col, corr, count, covar_samp, lit, rand, when};
 
 impl DataFrame {
     /// The sample covariance of the numeric columns `col1` and `col2`, NULL read as 0.0 and 0.0
@@ -49,6 +51,88 @@ impl DataFrame {
     pub async fn corr(&self, col1: &str, col2: &str) -> Result<f64, KrishivError> {
         let value = corr(zero_filled(col1), zero_filled(col2));
         self.double_of(or_double(value, f64::NAN)).await
+    }
+
+    /// The contingency table of two columns: one row per value of `col1`, one count column per
+    /// value of `col2` (PySpark's `crosstab`). The first column is named `<col1>_<col2>`, the
+    /// others by the values of `col2`, sorted as UTF-8 bytes; NULL reads as `null` and backquotes
+    /// are removed from the names, as Spark does. Eager: runs a query for the values of `col2`.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// # let df = futures::executor::block_on(s.sql("SELECT * FROM VALUES (1, 'x'), (1, 'y'), (2, 'x') t(a, b)"))?;
+    /// let c = futures::executor::block_on(df.crosstab("a", "b"))?;
+    /// assert_eq!(futures::executor::block_on(c.collect())?[0].num_columns(), 3);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// An unknown column; more distinct values of `col2` than `spark.sql.pivotMaxValues`; a value
+    /// of `col2` that is the name of the first column.
+    pub async fn crosstab(&self, col1: &str, col2: &str) -> Result<Self, KrishivError> {
+        const LABEL: &str = "__krishiv_crosstab_label";
+        let max = self
+            .session
+            .conf()
+            .get("spark.sql.pivotMaxValues")
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(10_000);
+        let key_name = format!("{col1}_{col2}");
+        let or_null = |c: Column, value: Column| when(c.is_null(), lit("null")).otherwise(value);
+        let text = |name: &str| col(&quoted(name)).cast(DataType::String);
+        let key = or_null(col(&quoted(col1)), text(col1))?;
+        let label = or_null(
+            col(&quoted(col2)),
+            Column::function("regexp_replace", vec![text(col2), lit("`"), lit("")], false),
+        )?;
+        let pairs = self.select([key.alias(&key_name), label.alias(LABEL)]);
+        let batches = pairs
+            .select([col(LABEL)])
+            .distinct()
+            .limit(i32::try_from(max).unwrap_or(i32::MAX).saturating_add(1))
+            .collect()
+            .await?;
+        let mut values = Vec::new();
+        for batch in &batches {
+            if let Some(array) = batch.columns().first() {
+                let strings =
+                    arrow_cast::cast(array, &arrow_schema::DataType::Utf8).map_err(|e| {
+                        InternalError {
+                            message: format!("a crosstab value is not text: {e}"),
+                        }
+                    })?;
+                values.extend(
+                    strings
+                        .as_string::<i32>()
+                        .iter()
+                        .flatten()
+                        .map(str::to_owned),
+                );
+            }
+        }
+        if values.len() > max {
+            return Err(LegacyErrorTemp1324 {
+                pivot_column: col2.to_owned(),
+                max_values: max.to_string(),
+                config: "spark.sql.pivotMaxValues".to_owned(),
+            }
+            .into());
+        }
+        // Spark sorts the values as their UTF-8 bytes.
+        values.sort_unstable();
+        if values.contains(&key_name) {
+            return Err(KrishivUnsupportedFeature {
+                feature: "a crosstab whose value of the second column is the name of the first \
+                          column"
+                    .to_owned(),
+            }
+            .into());
+        }
+        let counts: Vec<Column> = values
+            .iter()
+            .map(|v| count(when(col(LABEL).eq(lit(v.as_str())), lit(1))).alias(v))
+            .collect();
+        Ok(pairs.group_by([col(&quoted(&key_name))]).agg(counts))
     }
 
     async fn double_of(&self, value: Column) -> Result<f64, KrishivError> {
@@ -107,6 +191,10 @@ impl DataFrame {
         }
         Ok(self.filter(rand(seed).lt(case.otherwise(lit(0.0))?)))
     }
+}
+
+fn quoted(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
 }
 
 fn zero_filled(name: &str) -> Column {
