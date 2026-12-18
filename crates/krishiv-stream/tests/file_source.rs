@@ -1,0 +1,432 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The file directory source against the Spark 4.2.0 goldens in `tests/spark-golden/streaming/file-source/`
+//! (S10b, P4-T022).
+
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::future::Future;
+use std::pin::pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+
+use arrow_array::{Array, Int64Array, RecordBatch};
+use arrow_schema::{DataType, Field, Schema};
+use futures::FutureExt;
+use futures::future::{BoxFuture, ready};
+use krishiv_exec::Result as ExecResult;
+use krishiv_stream::sources::file::{
+    FileDecoder, FileEntry, FileSource, FileSourceOptions, FileStore,
+};
+use krishiv_stream::{ReadLimit, SplitEvent, StreamSource};
+use krishiv_types::batch::Batch;
+use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
+use serde_json::Value;
+
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+type Offsets = BTreeMap<SplitId, SourceOffset>;
+
+const GOLDEN: &str =
+    include_str!("../../../tests/spark-golden/streaming/file-source/spark-4.2.0.json");
+
+fn now<F: Future>(future: F) -> F::Output {
+    let mut future = pin!(future);
+    loop {
+        if let Poll::Ready(out) = future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            return out;
+        }
+    }
+}
+
+fn observed(id: &str) -> TestResult<Value> {
+    let golden: Value = serde_json::from_str(GOLDEN)?;
+    let cases = golden["cases"].as_array().ok_or("no cases")?;
+    let case = cases.iter().find(|c| c["id"] == id).ok_or("no such case")?;
+    Ok(case["observed"].clone())
+}
+
+/// The rows of every batch the golden shows, in order, over all runs.
+fn golden_batches(id: &str) -> TestResult<Vec<Vec<i64>>> {
+    let observed = observed(id)?;
+    let calls: Vec<Value> = match observed["runs"].as_array() {
+        Some(runs) => runs
+            .iter()
+            .flat_map(|r| r["calls"].as_array().cloned().unwrap_or_default())
+            .collect(),
+        None => observed["calls"].as_array().cloned().unwrap_or_default(),
+    };
+    calls
+        .iter()
+        .map(|c| {
+            c["rows"]
+                .as_array()
+                .ok_or("no rows")?
+                .iter()
+                .map(|v| v.as_i64().ok_or_else(|| "not an int".into()))
+                .collect()
+        })
+        .collect()
+}
+
+fn golden_message(id: &str) -> TestResult<String> {
+    Ok(observed(id)?["error"]["parameters"]["message"]
+        .as_str()
+        .ok_or("no error")?
+        .to_owned())
+}
+
+#[derive(Debug, Default)]
+struct MemStore {
+    /// path -> (size, modified ms, value).
+    files: Mutex<BTreeMap<String, (u64, i64, i64)>>,
+    archived: Mutex<Vec<String>>,
+}
+
+impl MemStore {
+    fn put(&self, path: &str, size: u64, modified_ms: i64, value: i64) {
+        if let Ok(mut f) = self.files.lock() {
+            f.insert(path.to_owned(), (size, modified_ms, value));
+        }
+    }
+    fn left(&self) -> Vec<String> {
+        self.files
+            .lock()
+            .map(|f| f.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+    fn archived(&self) -> Vec<String> {
+        self.archived.lock().map(|a| a.clone()).unwrap_or_default()
+    }
+}
+
+impl FileStore for MemStore {
+    fn list(&self) -> BoxFuture<'_, ExecResult<Vec<FileEntry>>> {
+        let all = self.files.lock().map(|f| {
+            f.iter()
+                .map(|(p, (size, ms, _))| FileEntry {
+                    path: p.clone(),
+                    size: *size,
+                    modified_ms: *ms,
+                })
+                .collect()
+        });
+        ready(Ok(all.unwrap_or_default())).boxed()
+    }
+    fn read<'a>(&'a self, path: &'a str) -> BoxFuture<'a, ExecResult<Vec<u8>>> {
+        let value = self
+            .files
+            .lock()
+            .ok()
+            .and_then(|f| f.get(path).map(|v| v.2));
+        ready(Ok(value.unwrap_or(-1).to_string().into_bytes())).boxed()
+    }
+    fn delete<'a>(&'a self, path: &'a str) -> BoxFuture<'a, ExecResult<()>> {
+        if let Ok(mut f) = self.files.lock() {
+            f.remove(path);
+        }
+        ready(Ok(())).boxed()
+    }
+    fn rename<'a>(&'a self, path: &'a str, to: &'a str) -> BoxFuture<'a, ExecResult<()>> {
+        if let Ok(mut f) = self.files.lock() {
+            f.remove(path);
+        }
+        if let Ok(mut a) = self.archived.lock() {
+            a.push(to.to_owned());
+        }
+        ready(Ok(())).boxed()
+    }
+}
+
+fn schema() -> Arc<Schema> {
+    Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, true)]))
+}
+
+fn options(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect()
+}
+
+fn source(store: &Arc<MemStore>, pairs: &[(&str, &str)]) -> ExecResult<FileSource> {
+    let schema = schema();
+    let into = Arc::clone(&schema);
+    let decoder: FileDecoder = Arc::new(move |_: &str, bytes: &[u8]| {
+        let value: i64 = String::from_utf8_lossy(bytes).parse().unwrap_or(-1);
+        let batch = RecordBatch::try_new(
+            Arc::clone(&into),
+            vec![Arc::new(Int64Array::from(vec![value]))],
+        )
+        .map_err(|e| {
+            krishiv_common::error::KrishivError::from(krishiv_common::error::InternalError {
+                message: e.to_string(),
+            })
+        })?;
+        Ok(Batch::new(batch))
+    });
+    let dir: Arc<dyn FileStore> = Arc::clone(store) as Arc<dyn FileStore>;
+    Ok(FileSource::new(
+        SourceId(0),
+        schema,
+        dir,
+        decoder,
+        FileSourceOptions::parse(&options(pairs))?,
+    ))
+}
+
+struct Run {
+    source: FileSource,
+    offsets: Offsets,
+}
+
+impl Run {
+    fn new(source: FileSource) -> TestResult<Self> {
+        let split = SplitId::new("0");
+        let first = now(source.initial_offset(split.clone(), true))?;
+        Ok(Self {
+            source,
+            offsets: Offsets::from([(split, first)]),
+        })
+    }
+
+    /// One epoch: cut, read, commit. `None` when the cut holds no new batch.
+    fn epoch(&mut self) -> TestResult<Option<Vec<i64>>> {
+        let split = SplitId::new("0");
+        let end = now(self.source.latest_offset(&self.offsets, &ReadLimit::All))?;
+        let (from, to) = (self.offsets[&split].clone(), end[&split].clone());
+        if from == to {
+            return Ok(None);
+        }
+        let mut rows = Vec::new();
+        for unit in now(self.source.read_units(split, from, Some(to)))? {
+            let mut reader = now(self.source.reader(unit))?;
+            loop {
+                match now(reader.next())? {
+                    SplitEvent::Data(batch) => {
+                        let col = batch
+                            .data()
+                            .column(0)
+                            .as_any()
+                            .downcast_ref::<Int64Array>()
+                            .ok_or("type")?;
+                        rows.extend((0..col.len()).map(|i| col.value(i)));
+                    }
+                    SplitEvent::End => break,
+                    _ => {}
+                }
+            }
+        }
+        rows.sort_unstable();
+        now(self.source.committed(&end))?;
+        self.offsets = end;
+        Ok(Some(rows))
+    }
+
+    fn drain(&mut self) -> TestResult<Vec<Vec<i64>>> {
+        let mut out = Vec::new();
+        while let Some(rows) = self.epoch()? {
+            out.push(rows);
+        }
+        Ok(out)
+    }
+}
+
+fn four_files(store: &MemStore) {
+    for i in 0..4 {
+        store.put(&format!("in/f{i}.json"), 100, 1000 + i, i);
+    }
+}
+
+#[test]
+fn max_bytes_cases_match_spark() -> TestResult {
+    for (id, limit) in [
+        ("max-bytes-one-file-each", "100"),
+        ("max-bytes-between-files", "250"),
+        ("max-bytes-below-one-file", "1"),
+    ] {
+        let store = Arc::new(MemStore::default());
+        four_files(&store);
+        let mut run = Run::new(source(&store, &[("maxBytesPerTrigger", limit)])?)?;
+        assert_eq!(run.drain()?, golden_batches(id)?, "{id}");
+    }
+    Ok(())
+}
+
+#[test]
+fn option_errors_carry_spark_messages() -> TestResult {
+    for (id, pairs) in [
+        ("max-bytes-zero", vec![("maxBytesPerTrigger", "0")]),
+        ("max-bytes-text", vec![("maxBytesPerTrigger", "abc")]),
+        (
+            "max-bytes-with-max-files",
+            vec![("maxBytesPerTrigger", "10"), ("maxFilesPerTrigger", "1")],
+        ),
+        ("max-file-age-text", vec![("maxFileAge", "abc")]),
+        ("file-name-only-text", vec![("fileNameOnly", "yes")]),
+        ("latest-first-text", vec![("latestFirst", "yes")]),
+        (
+            "clean-source-archive-without-dir",
+            vec![("cleanSource", "archive")],
+        ),
+        ("clean-source-unknown", vec![("cleanSource", "purge")]),
+    ] {
+        let err = FileSourceOptions::parse(&options(&pairs)).err().ok_or(id)?;
+        let text = err.to_string();
+        assert!(text.contains(&golden_message(id)?), "{id}: {text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn max_file_age_is_open_on_the_first_batch_and_follows_the_newest_file_later() -> TestResult {
+    let hour = 3_600_000;
+    let store = Arc::new(MemStore::default());
+    store.put("in/old.json", 10, 0, 1);
+    store.put("in/new.json", 10, 10 * hour, 2);
+    let mut run = Run::new(source(&store, &[("maxFileAge", "1h")])?)?;
+    assert_eq!(
+        run.drain()?,
+        vec![golden_batches("max-file-age-first-run")?.concat()]
+    );
+
+    let store = Arc::new(MemStore::default());
+    store.put("in/a.json", 10, 10 * hour, 2);
+    let mut run = Run::new(source(&store, &[("maxFileAge", "1h")])?)?;
+    let mut got = run.drain()?;
+    store.put("in/late.json", 10, 0, 99);
+    store.put("in/b.json", 10, 10 * hour + 1, 3);
+    got.extend(run.drain()?);
+    assert_eq!(got, golden_batches("max-file-age-later-run")?);
+    Ok(())
+}
+
+#[test]
+fn a_seen_file_is_not_read_again_and_file_name_only_widens_the_identity() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    store.put("in/a.json", 10, 1, 1);
+    let mut run = Run::new(source(&store, &[])?)?;
+    let mut got = run.drain()?;
+    store.put("in/a.json", 10, 99, 7);
+    got.extend(run.drain()?);
+    assert_eq!(got, golden_batches("same-path-rewritten")?);
+
+    for (id, name_only) in [
+        ("file-name-only-true", "true"),
+        ("file-name-only-false", "false"),
+    ] {
+        let store = Arc::new(MemStore::default());
+        store.put("d1/a.json", 10, 1, 1);
+        let mut run = Run::new(source(&store, &[("fileNameOnly", name_only)])?)?;
+        let mut got = run.drain()?;
+        store.put("d2/a.json", 10, 2, 2);
+        got.extend(run.drain()?);
+        assert_eq!(got, golden_batches(id)?, "{id}");
+    }
+    Ok(())
+}
+
+#[test]
+fn hidden_files_are_skipped() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    store.put("in/.hidden.json", 10, 1, 8);
+    store.put("in/_meta.json", 10, 2, 9);
+    store.put("in/f0.json", 10, 3, 0);
+    let mut run = Run::new(source(&store, &[])?)?;
+    assert_eq!(run.drain()?, golden_batches("hidden-files")?);
+    Ok(())
+}
+
+#[test]
+fn latest_first_reads_the_newest_file_first() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    four_files(&store);
+    let mut run = Run::new(source(
+        &store,
+        &[("latestFirst", "true"), ("maxFilesPerTrigger", "1")],
+    )?)?;
+    assert_eq!(run.drain()?, vec![vec![3], vec![2], vec![1], vec![0]]);
+    Ok(())
+}
+
+#[test]
+fn clean_source_acts_on_earlier_batches_only() -> TestResult {
+    for (id, pairs) in [
+        ("clean-source-off", vec![("cleanSource", "off")]),
+        ("clean-source-delete", vec![("cleanSource", "delete")]),
+        (
+            "clean-source-archive",
+            vec![("cleanSource", "archive"), ("sourceArchiveDir", "arch")],
+        ),
+    ] {
+        let store = Arc::new(MemStore::default());
+        for i in 0..3 {
+            store.put(&format!("in/f{i}.json"), 10, 1000 + i, i);
+        }
+        let mut pairs = pairs;
+        pairs.push(("maxFilesPerTrigger", "1"));
+        let src = source(&store, &pairs)?;
+        assert_eq!(src.committed_is_destructive(), id != "clean-source-off");
+        let mut run = Run::new(src)?;
+        assert_eq!(run.drain()?, golden_batches(id)?, "{id}");
+        let expected = observed(id)?;
+        let names = |key: &str| -> Vec<String> {
+            expected[key]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let strip = |v: Vec<String>| -> Vec<String> {
+            v.iter()
+                .map(|p| p.rsplit('/').next().unwrap_or(p).to_owned())
+                .collect()
+        };
+        assert_eq!(strip(store.left()), names("left"), "{id} left");
+        assert_eq!(strip(store.archived()), names("archived"), "{id} archived");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_cut_adopts_a_batch_above_its_start_and_the_offset_renders_as_spark() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    four_files(&store);
+    let src = source(&store, &[("maxFilesPerTrigger", "2")])?;
+    let split = SplitId::new("0");
+    let start = Offsets::from([(split.clone(), now(src.initial_offset(split.clone(), true))?)]);
+    let first = now(src.latest_offset(&start, &ReadLimit::All))?;
+    // A second cut from the same start (a crash before the epoch record) returns the same end.
+    let again = now(src.latest_offset(&start, &ReadLimit::All))?;
+    assert_eq!(first, again);
+    assert_eq!(src.log().len(), 1);
+    assert_eq!(
+        FileSource::offset_json(&first[&split])?,
+        "{\"logOffset\":0}"
+    );
+    assert_eq!(
+        FileSource::offset_json(&start[&split])?,
+        "{\"logOffset\":-1}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_restored_log_does_not_select_its_files_again() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    four_files(&store);
+    let src = source(&store, &[("maxFilesPerTrigger", "2")])?;
+    let mut run = Run::new(src)?;
+    assert!(run.epoch()?.is_some());
+    let log = run.source.log();
+    let again = source(&store, &[("maxFilesPerTrigger", "2")])?;
+    again.restore(log, 0);
+    let mut resumed = Run::new(again)?;
+    resumed.offsets = run.offsets.clone();
+    assert_eq!(resumed.epoch()?, Some(vec![2, 3]));
+    Ok(())
+}

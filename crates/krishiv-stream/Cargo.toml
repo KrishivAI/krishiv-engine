@@ -11,8 +11,12 @@ publish = false
 [lints]
 workspace = true
 
+[dev-dependencies]
+krishiv-memory = { path = "../krishiv-memory" }
+
 [dependencies]
 arrow-array.workspace = true
+arrow-cast.workspace = true
 arrow-schema.workspace = true
 futures = { workspace = true, features = ["alloc"] }
 krishiv-common = { path = "../krishiv-common" }

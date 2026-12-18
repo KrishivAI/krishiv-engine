@@ -15,6 +15,7 @@ pub mod context;
 pub mod manifest;
 pub mod operator;
 pub mod sink;
+pub mod sinks;
 pub mod source;
 pub mod sources;
 

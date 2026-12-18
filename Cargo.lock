@@ -3855,10 +3855,12 @@ name = "krishiv-stream"
 version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
+ "arrow-cast 60.2.0",
  "arrow-schema 60.2.0",
  "futures",
  "krishiv-common",
  "krishiv-exec",
+ "krishiv-memory",
  "krishiv-state",
  "krishiv-types",
  "serde",
