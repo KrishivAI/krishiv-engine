@@ -2,9 +2,8 @@
 //! D1 and D2 against Spark 4.2.0 (`tests/fixtures/spark-4.2.0/stream-state-schema.json`, generator
 //! `tests/scripts/gen_stream_state_schema_goldens.py`).
 //!
-//! SKELETON (2026-12-18, st-state): not in `lib.rs` yet, never compiled. The fixture is real; the
-//! descriptors below restate each case's base and restarted query as the manifest's stored
-//! operators and the plan's operators. Wire up with `plan_check.rs` in the S7a step 2 build.
+//! The descriptors below restate each case's base and restarted query as the manifest's stored
+//! operators and the plan's operators, with the field names Spark stored.
 //!
 //! What the fixture fixes:
 //! - Every refusal is `STREAM_FAILED` (XXKST) wrapping the class below; the runtime wraps, so
@@ -22,12 +21,20 @@
 
 use krishiv_types::{DataType, StructField};
 
+use krishiv_common::error::ErrorClass;
+
 use super::*;
 
-const FIXTURE: &str = include_str!("../../../../tests/fixtures/spark-4.2.0/stream-state-schema.json");
+const FIXTURE: &str =
+    include_str!("../../../../tests/fixtures/spark-4.2.0/stream-state-schema.json");
 
 fn key(nullable: bool, ty: DataType) -> Vec<StructField> {
     vec![StructField::new("k", ty, nullable)]
+}
+
+/// A key Spark computed (`coalesce(k, 0)`, `cast(k AS long)`): stored as `_groupingexpression`.
+fn grouping(nullable: bool, ty: DataType) -> Vec<StructField> {
+    vec![StructField::new("_groupingexpression", ty, nullable)]
 }
 
 fn count() -> StructField {
@@ -44,7 +51,11 @@ fn sum_double() -> StructField {
 
 /// `groupBy(<key>).agg(<values>)`: one `stateStoreSave` operator.
 fn agg(key: Vec<StructField>, values: Vec<StructField>) -> Vec<OperatorDescriptor> {
-    vec![OperatorDescriptor::new(OperatorKind::StateStoreSave, key, values)]
+    vec![OperatorDescriptor::new(
+        OperatorKind::StateStoreSave,
+        key,
+        values,
+    )]
 }
 
 /// `dropDuplicates(<keys>)`: one `dedupe` operator, value schema Spark's empty-placeholder row.
@@ -60,7 +71,10 @@ fn descriptors(name: &str) -> (Vec<OperatorDescriptor>, Vec<OperatorDescriptor>)
         StructField::new("k2", DataType::Integer, true),
     ];
     match name {
-        "same_query" | "aggregate_alias_renamed" | "key_renamed" | "filter_added_before_aggregate" => {
+        "same_query"
+        | "aggregate_alias_renamed"
+        | "key_renamed"
+        | "filter_added_before_aggregate" => {
             (agg(int(true), vec![count()]), agg(int(true), vec![count()]))
         }
         "aggregate_to_dropDuplicates" => (agg(int(true), vec![count()]), dedupe(int(true))),
@@ -72,23 +86,43 @@ fn descriptors(name: &str) -> (Vec<OperatorDescriptor>, Vec<OperatorDescriptor>)
             stored.extend(dedupe(k_k2));
             (stored, agg(int(true), vec![count()]))
         }
-        "key_not_null_to_nullable" | "no_check_key_not_null_to_nullable" => {
-            (agg(int(false), vec![count()]), agg(int(true), vec![count()]))
-        }
-        "key_nullable_to_not_null" => (agg(int(true), vec![count()]), agg(int(false), vec![count()])),
-        "value_not_null_to_nullable_count_to_sum" => (agg(int(true), vec![count()]), agg(int(true), vec![sum_long()])),
-        "value_nullable_to_not_null_sum_to_count" => (agg(int(true), vec![sum_long()]), agg(int(true), vec![count()])),
+        "key_not_null_to_nullable" | "no_check_key_not_null_to_nullable" => (
+            agg(grouping(false, DataType::Integer), vec![count()]),
+            agg(int(true), vec![count()]),
+        ),
+        "key_nullable_to_not_null" => (
+            agg(int(true), vec![count()]),
+            agg(int(false), vec![count()]),
+        ),
+        "value_not_null_to_nullable_count_to_sum" => (
+            agg(int(true), vec![count()]),
+            agg(int(true), vec![sum_long()]),
+        ),
+        "value_nullable_to_not_null_sum_to_count" => (
+            agg(int(true), vec![sum_long()]),
+            agg(int(true), vec![count()]),
+        ),
         "key_int_to_long" | "no_check_key_int_to_long" => (
             agg(int(true), vec![count()]),
-            agg(key(true, DataType::Long), vec![count()]),
+            agg(grouping(true, DataType::Long), vec![count()]),
         ),
-        "key_int_to_string" => (agg(int(true), vec![count()]), agg(key(true, DataType::String), vec![count()])),
+        "key_int_to_string" => (
+            agg(int(true), vec![count()]),
+            agg(grouping(true, DataType::String), vec![count()]),
+        ),
         "key_field_added" => (agg(int(true), vec![count()]), agg(k_k2, vec![count()])),
-        "value_nullable_field_added" => (agg(int(true), vec![count()]), agg(int(true), vec![count(), sum_long()])),
-        "value_field_removed" => (agg(int(true), vec![count(), sum_long()]), agg(int(true), vec![count()])),
-        "value_type_long_to_double" | "no_check_value_long_to_double" => {
-            (agg(int(true), vec![sum_long()]), agg(int(true), vec![sum_double()]))
-        }
+        "value_nullable_field_added" => (
+            agg(int(true), vec![count()]),
+            agg(int(true), vec![count(), sum_long()]),
+        ),
+        "value_field_removed" => (
+            agg(int(true), vec![count(), sum_long()]),
+            agg(int(true), vec![count()]),
+        ),
+        "value_type_long_to_double" | "no_check_value_long_to_double" => (
+            agg(int(true), vec![sum_long()]),
+            agg(int(true), vec![sum_double()]),
+        ),
         "dropDuplicates_key_added" => (dedupe(int(true)), dedupe(k_k2)),
         other => panic!("fixture case {other} has no descriptors; add them here"),
     }
@@ -102,15 +136,24 @@ fn spark_api_restarts_match_spark_4_2_0() {
     for case in fixture["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let (stored, plan) = descriptors(name);
-        let schema_check = case["conf"]["spark.sql.streaming.stateStore.stateSchemaCheck"] != "false";
+        let schema_check =
+            case["conf"]["spark.sql.streaming.stateStore.stateSchemaCheck"] != "false";
         let got = check_operators(&stored, &plan, Matching::Ordinal, schema_check);
         match case["outcome"].as_str().unwrap() {
             "started" => assert!(got.is_ok(), "{name}: {got:?}"),
             "refused" => {
                 let want = case["errors"][1]["error_class"].as_str().unwrap();
                 let err = got.expect_err(name);
-                assert_eq!(err.error_class(), want, "{name}");
-                // TODO(S7a step 2): compare the params, rendered in Spark's StructType form.
+                assert_eq!(err.error_class().name(), want, "{name}");
+                let params = case["errors"][1]["params"].as_object().unwrap();
+                for (k, v) in params {
+                    let got = err
+                        .message_parameters()
+                        .iter()
+                        .find(|(n, _)| n == k)
+                        .map(|(_, v)| v.as_str());
+                    assert_eq!(got, v.as_str(), "{name}: {k}");
+                }
             }
             other => panic!("{name}: outcome {other}"),
         }
@@ -120,8 +163,106 @@ fn spark_api_restarts_match_spark_4_2_0() {
 /// D1, pipelines: match by lineage; an unrelated change keeps the id (E22), an operator with two
 /// equal lineages is told apart by order, and no unique match refuses.
 #[test]
-#[ignore = "skeleton: lineage matching is S7a step 2"]
-fn pipelines_match_by_lineage() {}
+fn pipelines_match_by_lineage() {
+    let int = key(true, DataType::Integer);
+    let a = |l| {
+        OperatorDescriptor::new(OperatorKind::StateStoreSave, int.clone(), vec![count()])
+            .with_lineage(l)
+    };
+    let d = |l| OperatorDescriptor::new(OperatorKind::Dedupe, int.clone(), vec![]).with_lineage(l);
+    let stored = [a(7), d(9)];
+    // Reordered, and a new operator: pairs by lineage, the new one has no pair.
+    let plan = [d(9), d(3), a(7)];
+    assert_eq!(
+        match_operators(&stored, &plan, Matching::Lineage, true).unwrap(),
+        vec![(0, 2), (1, 0)]
+    );
+    // Ordinal matching refuses the same plan.
+    assert!(check_operators(&stored, &plan, Matching::Ordinal, true).is_err());
+    // Equal lineages pair in order.
+    let twins = [a(7), a(7)];
+    assert_eq!(
+        match_operators(&twins, &twins, Matching::Lineage, true).unwrap(),
+        vec![(0, 0), (1, 1)]
+    );
+    // A stored lineage with fewer plan operators, a removed one, or a changed kind: refused.
+    let not_match = |plan: &[OperatorDescriptor]| {
+        check_operators(&twins, plan, Matching::Lineage, true)
+            .unwrap_err()
+            .error_class()
+    };
+    assert_eq!(
+        not_match(&[a(7)]),
+        ErrorClass::StreamingStatefulOperatorNotMatchInStateMetadata
+    );
+    assert_eq!(
+        not_match(&[a(8), a(8)]),
+        ErrorClass::StreamingStatefulOperatorNotMatchInStateMetadata
+    );
+    assert_eq!(
+        not_match(&[d(7), d(7)]),
+        ErrorClass::StreamingStatefulOperatorNotMatchInStateMetadata
+    );
+    // A paired operator's schemas are still compared.
+    let long = OperatorDescriptor::new(
+        OperatorKind::StateStoreSave,
+        key(true, DataType::Long),
+        vec![count()],
+    )
+    .with_lineage(7);
+    let err = check_operators(&[a(7)], &[long], Matching::Lineage, true).unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::StateStoreKeySchemaNotCompatible
+    );
+    // No stored operators: nothing to match.
+    assert!(
+        match_operators(&[], &plan, Matching::Lineage, true)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// D2 on nested types: array elements and map values follow the nullability rule, struct field
+/// names are ignored, and a state only the plan has is new.
+#[test]
+fn nested_schemas_follow_the_nullability_rule() {
+    use krishiv_types::{ArrayType, MapType, StructType};
+    let one = |ty| {
+        vec![OperatorDescriptor::new(
+            OperatorKind::StateStoreSave,
+            vec![StructField::new("k", ty, true)],
+            vec![],
+        )]
+    };
+    let ok = |old, new| check_operators(&one(old), &one(new), Matching::Ordinal, true).is_ok();
+    let arr = |n| DataType::Array(ArrayType::new(DataType::Integer, n).into());
+    let map = |n| DataType::Map(MapType::new(DataType::String, DataType::Long, n).into());
+    let st = |name: &str, n| {
+        DataType::Struct(StructType::new([StructField::new(
+            name,
+            DataType::Integer,
+            n,
+        )]))
+    };
+    assert!(ok(arr(true), arr(false)));
+    assert!(!ok(arr(false), arr(true)));
+    assert!(ok(map(true), map(false)));
+    assert!(!ok(map(false), map(true)));
+    assert!(ok(st("a", true), st("b", false)));
+    assert!(!ok(st("a", false), st("a", true)));
+    assert!(!ok(arr(true), map(true)));
+    // A join-like operator gains a state: the new state is not compared.
+    let mut plan = one(DataType::Integer);
+    let right = plan[0].states["default"].clone();
+    plan[0].states.insert("right".into(), right);
+    assert!(check_operators(&one(DataType::Integer), &plan, Matching::Ordinal, true).is_ok());
+    // Every kind has Spark's name.
+    assert_eq!(
+        OperatorKind::TransformWithState.spark_name(),
+        "transformWithStateExec"
+    );
+}
 
 /// D2: `stateSchemaCheck = false`, (long, long) read as (long, double) is refused at `open`.
 #[test]

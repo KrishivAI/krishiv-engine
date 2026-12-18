@@ -1,14 +1,285 @@
 // SPDX-License-Identifier: Apache-2.0
-//! D1 and D2: the plan's stateful operators against the manifest's (design `0.4-S6-S7-state.md`).
+//! D1 and D2 (design `0.4-S6-S7-state.md`): a restarted plan's stateful operators against the ones
+//! the manifest stored, before any state is read (S0 §5.4 step 3a).
 //!
-//! SKELETON (2026-12-18): not in `lib.rs` yet. Intended surface, fixed by `plan_check/tests.rs`:
-//! - `OperatorKind` (`StateStoreSave`, `Dedupe`, ... with Spark's `OperatorName` strings).
-//! - `OperatorDescriptor { kind, lineage, key_schema, value_schema, value_encoding_version }`,
-//!   stored in the manifest's `operators` map with `next_operator_id` (format table, §4).
-//! - `Matching::{Ordinal, Lineage}`: Spark-API queries match by ordinal (numbered from the sink
-//!   end, as Spark does) and need an equal kind; pipelines match by lineage, unique or refused.
-//! - `check_operators(stored, plan, matching, schema_check) -> Result<(), KrishivError>`: operators
-//!   first, then key, then value; names ignored, types and field counts exact, only nullable to
-//!   not null passes. `schema_check == false` skips the schema comparison only.
+//! The order is Spark's (apache/spark v4.2.0, `IncrementalExecution.checkOperatorValidWithMetadata`
+//! then `StateSchemaCompatibilityChecker.check`): operators first, then each state's key schema,
+//! then its value schema.
+//! - **Operators** ([`Matching::Ordinal`], Spark-API queries): the operator at each ordinal, numbered
+//!   from the sink end as Spark numbers them, needs the stored kind. A removed or an added operator
+//!   is refused too (`not found` on one side). No stored operator skips the check, as in Spark.
+//!   [`Matching::Lineage`] (Krishiv pipelines) pairs operators by lineage; equal lineages pair in
+//!   order, and a stored lineage without exactly as many plan operators is refused, never guessed.
+//! - **Schemas** (`DataType.equalsIgnoreNameAndCompatibleNullability(new, stored)`): names are not
+//!   compared, types and field counts are; only a nullable field (array element, map value) that
+//!   becomes not null passes. `dedupe` stores an empty placeholder value, so its value schema is
+//!   not compared (Spark's `formatValidationCheckValue = false`). `stateSchemaCheck = false` skips
+//!   the schema comparison, never the operator one.
+
+use std::collections::BTreeMap;
+
+use krishiv_common::error::{
+    KrishivError, StateStoreKeySchemaNotCompatible, StateStoreValueSchemaNotCompatible,
+    StreamingStatefulOperatorNotMatchInStateMetadata,
+};
+use krishiv_types::{DataType, StructField, StructType};
+
+/// A stateful operator's kind, with Spark's `StateStoreWriter.shortName`
+/// (`StatefulOperatorsUtils` at v4.2.0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum OperatorKind {
+    /// A streaming aggregate (`StateStoreSaveExec`).
+    StateStoreSave,
+    /// A session-window aggregate (`SessionWindowStateStoreSaveExec`).
+    SessionWindowStateStoreSave,
+    /// `dropDuplicates` (`StreamingDeduplicateExec`).
+    Dedupe,
+    /// `dropDuplicatesWithinWatermark`.
+    DedupeWithinWatermark,
+    /// A stream-stream join.
+    SymmetricHashJoin,
+    /// `flatMapGroupsWithState` / `mapGroupsWithState`.
+    FlatMapGroupsWithState,
+    /// A streaming `limit`.
+    GlobalLimit,
+    /// `transformWithState`.
+    TransformWithState,
+}
+
+impl OperatorKind {
+    /// Spark's name for the kind, as its errors and state metadata print it.
+    #[must_use]
+    pub fn spark_name(self) -> &'static str {
+        match self {
+            Self::StateStoreSave => "stateStoreSave",
+            Self::SessionWindowStateStoreSave => "sessionWindowStateStoreSaveExec",
+            Self::Dedupe => "dedupe",
+            Self::DedupeWithinWatermark => "dedupeWithinWatermark",
+            Self::SymmetricHashJoin => "symmetricHashJoin",
+            Self::FlatMapGroupsWithState => "flatMapGroupsWithState",
+            Self::GlobalLimit => "globalLimit",
+            Self::TransformWithState => "transformWithStateExec",
+        }
+    }
+
+    /// Whether the value schema is compared: `dedupe` stores a placeholder value.
+    fn checks_value(self) -> bool {
+        self != Self::Dedupe
+    }
+}
+
+/// One named state of an operator (a join has several): its schemas and value format.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateSchemas {
+    /// The key's fields.
+    pub key: Vec<StructField>,
+    /// The value's fields.
+    pub value: Vec<StructField>,
+    /// The value encoding's format version byte.
+    pub value_encoding_version: u8,
+}
+
+/// A stateful operator as the manifest stores it and as the restarted plan declares it (D1, D2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperatorDescriptor {
+    /// The kind.
+    pub kind: OperatorKind,
+    /// The lineage hash (D1): kind, sources, upstream operators and keys; not names, not the
+    /// operator's own aggregate functions. Only [`Matching::Lineage`] reads it.
+    pub lineage: u64,
+    /// The states, by name.
+    pub states: BTreeMap<String, StateSchemas>,
+}
+
+impl OperatorDescriptor {
+    /// The name of an operator's only state, as Spark names it.
+    pub const DEFAULT_STATE: &'static str = "default";
+
+    /// An operator with one state, [`Self::DEFAULT_STATE`], value encoding version 1, lineage 0.
+    #[must_use]
+    pub fn new(kind: OperatorKind, key: Vec<StructField>, value: Vec<StructField>) -> Self {
+        let states = BTreeMap::from([(
+            Self::DEFAULT_STATE.to_owned(),
+            StateSchemas {
+                key,
+                value,
+                value_encoding_version: 1,
+            },
+        )]);
+        Self {
+            kind,
+            lineage: 0,
+            states,
+        }
+    }
+
+    /// This operator with `lineage`.
+    #[must_use]
+    pub fn with_lineage(mut self, lineage: u64) -> Self {
+        self.lineage = lineage;
+        self
+    }
+}
+
+/// How stored operators pair with the plan's (D1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Matching {
+    /// Spark-API queries: by position, numbered from the sink end; kinds must be equal.
+    Ordinal,
+    /// Krishiv pipelines: by lineage and kind; equal lineages pair in order.
+    Lineage,
+}
+
+/// Pairs `stored` with `plan` (D1) and compares each pair's schemas (D2) unless `schema_check` is
+/// off. Operators are in Spark's order, the one nearest the sink first.
+///
+/// Returns `(stored index, plan index)` for every pair; a plan operator in no pair is new and
+/// starts with empty state (only under [`Matching::Lineage`]).
+///
+/// # Errors
+/// `STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA` when the operators do not pair, then
+/// `STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE` or `STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE` for the
+/// first state whose schema changed in a way Spark refuses.
+pub fn match_operators(
+    stored: &[OperatorDescriptor],
+    plan: &[OperatorDescriptor],
+    matching: Matching,
+    schema_check: bool,
+) -> Result<Vec<(usize, usize)>, KrishivError> {
+    if stored.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pairs = match matching {
+        Matching::Ordinal => ordinal_pairs(stored, plan),
+        Matching::Lineage => lineage_pairs(stored, plan),
+    }
+    .ok_or_else(|| not_match(stored, plan))?;
+    if schema_check {
+        for &(s, p) in &pairs {
+            check_schemas(&stored[s], &plan[p])?;
+        }
+    }
+    Ok(pairs)
+}
+
+/// [`match_operators`] without the pairs.
+///
+/// # Errors
+/// As [`match_operators`].
+pub fn check_operators(
+    stored: &[OperatorDescriptor],
+    plan: &[OperatorDescriptor],
+    matching: Matching,
+    schema_check: bool,
+) -> Result<(), KrishivError> {
+    match_operators(stored, plan, matching, schema_check).map(drop)
+}
+
+fn ordinal_pairs(
+    stored: &[OperatorDescriptor],
+    plan: &[OperatorDescriptor],
+) -> Option<Vec<(usize, usize)>> {
+    (stored.len() == plan.len() && stored.iter().zip(plan).all(|(s, p)| s.kind == p.kind))
+        .then(|| (0..stored.len()).map(|i| (i, i)).collect())
+}
+
+fn lineage_pairs(
+    stored: &[OperatorDescriptor],
+    plan: &[OperatorDescriptor],
+) -> Option<Vec<(usize, usize)>> {
+    let group = |ops: &[OperatorDescriptor]| {
+        let mut by: BTreeMap<(u64, OperatorKind), Vec<usize>> = BTreeMap::new();
+        for (i, op) in ops.iter().enumerate() {
+            by.entry((op.lineage, op.kind)).or_default().push(i);
+        }
+        by
+    };
+    let in_plan = group(plan);
+    let mut pairs = Vec::with_capacity(stored.len());
+    for (key, s) in group(stored) {
+        let p = in_plan.get(&key).filter(|p| p.len() == s.len())?;
+        pairs.extend(s.into_iter().zip(p.iter().copied()));
+    }
+    pairs.sort_unstable();
+    Some(pairs)
+}
+
+fn not_match(stored: &[OperatorDescriptor], plan: &[OperatorDescriptor]) -> KrishivError {
+    let render = |ops: &[OperatorDescriptor]| {
+        ops.iter()
+            .enumerate()
+            .map(|(i, op)| {
+                format!(
+                    "(OperatorId: {i} -> OperatorName: {})",
+                    op.kind.spark_name()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    StreamingStatefulOperatorNotMatchInStateMetadata {
+        ops_in_metadata_seq: render(stored),
+        ops_in_cur_batch_seq: render(plan),
+    }
+    .into()
+}
+
+/// Key, then value, for every state both sides have. A state only the plan has is new.
+fn check_schemas(
+    stored: &OperatorDescriptor,
+    plan: &OperatorDescriptor,
+) -> Result<(), KrishivError> {
+    for (name, new) in &plan.states {
+        let Some(old) = stored.states.get(name) else {
+            continue;
+        };
+        if !fields_compatible(&new.key, &old.key) {
+            return Err(StateStoreKeySchemaNotCompatible {
+                stored_key_schema: struct_string(&old.key),
+                new_key_schema: struct_string(&new.key),
+            }
+            .into());
+        }
+        if plan.kind.checks_value() && !fields_compatible(&new.value, &old.value) {
+            return Err(StateStoreValueSchemaNotCompatible {
+                stored_value_schema: struct_string(&old.value),
+                new_value_schema: struct_string(&new.value),
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Spark's `StructType.toString`.
+fn struct_string(fields: &[StructField]) -> String {
+    DataType::Struct(StructType::new(fields.iter().cloned())).scala_string()
+}
+
+/// `equalsIgnoreNameAndCompatibleNullability(from = new, to = stored)` over a struct's fields.
+fn fields_compatible(from: &[StructField], to: &[StructField]) -> bool {
+    from.len() == to.len()
+        && from.iter().zip(to).all(|(f, t)| {
+            (t.nullable() || !f.nullable()) && compatible(f.data_type(), t.data_type())
+        })
+}
+
+fn compatible(from: &DataType, to: &DataType) -> bool {
+    match (from, to) {
+        (DataType::Array(f), DataType::Array(t)) => {
+            (t.contains_null() || !f.contains_null())
+                && compatible(f.element_type(), t.element_type())
+        }
+        (DataType::Map(f), DataType::Map(t)) => {
+            (t.value_contains_null() || !f.value_contains_null())
+                && compatible(f.key_type(), t.key_type())
+                && compatible(f.value_type(), t.value_type())
+        }
+        (DataType::Struct(f), DataType::Struct(t)) => fields_compatible(f.fields(), t.fields()),
+        (f, t) => f == t,
+    }
+}
+
 #[cfg(test)]
 mod tests;
