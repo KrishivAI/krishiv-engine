@@ -409,9 +409,6 @@ fn subquery_plans(e: &Arc<Expr>, out: &mut Vec<Arc<LogicalPlan>>) {
     }
 }
 
-/// Calls `f` on every relation of `plan` and of the subquery plans in its expressions, with the
-/// `WITH` names in scope there (lower case): a definition sees the ones before it, the main
-/// query all of them.
 /// A `WITH` name as analysis compares it.
 fn fold(name: &str, case_sensitive: bool) -> String {
     if case_sensitive {
@@ -421,6 +418,9 @@ fn fold(name: &str, case_sensitive: bool) -> String {
     }
 }
 
+/// Calls `f` on every relation of `plan` and of the subquery plans in its expressions, with the
+/// `WITH` names in scope there (lower case): a definition sees the ones before it, the main
+/// query all of them.
 fn walk(
     plan: &Arc<LogicalPlan>,
     case_sensitive: bool,
