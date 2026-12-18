@@ -148,12 +148,16 @@ impl Session {
         if !typed.is_empty() {
             return Err(unsupported("partition column types in CREATE TABLE"));
         }
-        // A declared catalog's table keeps every column nullable until the write half can carry NOT NULL.
-        if t.elements
-            .iter()
-            .any(|e| matches!(e, krishiv_sql::ast::TableElement::Column(def) if def.not_null))
-        {
-            return Err(unsupported("NOT NULL columns in a declared catalog"));
+        // Registering a Delta table writes no `_delta_log`, so a later read or write of it would fail: refused until
+        // the initial commit is written (Spark's DeltaCatalog does). File sources drop NOT NULL, as Spark does.
+        let is_delta = t
+            .using
+            .as_ref()
+            .is_some_and(|u| u.parts.len() == 1 && u.parts[0].value.eq_ignore_ascii_case("delta"));
+        if is_delta {
+            return Err(unsupported(
+                "CREATE TABLE USING delta in a declared catalog (the Delta log is not written yet)",
+            ));
         }
         let mut columns: Vec<TableColumn> = Vec::new();
         for c in self.columns_of(t, original)? {

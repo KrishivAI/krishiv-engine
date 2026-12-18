@@ -380,7 +380,7 @@ fn sql_ddl_through_a_session_creates_and_drops_on_the_server() {
     let run = |sql: &str| block_on(async { s.sql(sql).await?.collect().await });
 
     run("CREATE SCHEMA lake.fresh").unwrap();
-    run("CREATE TABLE lake.fresh.t (id BIGINT, name STRING) USING delta LOCATION 's3://b/fresh/t'")
+    run("CREATE TABLE lake.fresh.t (id BIGINT, name STRING) USING parquet LOCATION 's3://b/fresh/t'")
         .unwrap();
     run("DROP TABLE lake.db.ext").unwrap();
     // A managed table is refused by name and nothing is deleted.

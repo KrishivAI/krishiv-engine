@@ -426,7 +426,11 @@ impl UnityCatalog {
         .into())
     }
 
-    /// `DROP TABLE` of an `EXTERNAL` table (its files are never touched). Whether it existed. A `MANAGED` table (or
+    /// `DROP TABLE` of an `EXTERNAL` table (its files are never touched). Whether it existed.
+    ///
+    /// The type check is a GET and the delete a second call by name: UC v0.7.0 has no conditional delete (no table id
+    /// or etag precondition), so a table dropped and recreated as MANAGED between the two is deleted with its data. A
+    /// server version that takes a `table_id` precondition should use it. A `MANAGED` table (or
     /// one of another type) is refused by name before the delete: dropping it deletes data (UC-7).
     ///
     /// # Errors
