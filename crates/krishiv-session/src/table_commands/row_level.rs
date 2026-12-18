@@ -271,8 +271,12 @@ impl Session {
         });
         // A table may refuse a subquery in the condition (delta-spark does, after resolution:
         // `PreprocessTableDelete.scala:35-45`, `PreprocessTableUpdate.scala:44`).
+        let subquery = match condition {
+            Some(c) => has_subquery(&crate::functions::expr_with(c, parser)?.expr),
+            None => false,
+        };
         if let Some(c) = condition
-            && has_subquery(&crate::functions::expr_with(c, parser)?.expr)
+            && subquery
             && let Some(e) = table.error(
                 op,
                 &RowLevelProblem::Subquery {
@@ -302,10 +306,6 @@ impl Session {
         // a row (Spark's `OptimizeMetadataOnlyDeleteFromTable`, before the rewrite is planned).
         // Never with a subquery in the condition: analysis turns it into a join, after which no
         // `Filter` of the plan is the whole condition.
-        let subquery = match condition {
-            Some(c) => has_subquery(&crate::functions::expr_with(c, parser)?.expr),
-            None => false,
-        };
         if op == RowLevelOperation::Delete
             && table.supports_delete_where()
             && !subquery
