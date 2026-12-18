@@ -680,7 +680,7 @@ impl Loop<'_> {
     /// `snapshots=all` load holds the branch's ancestry and every other
     /// snapshot), deterministically: the snapshot of this write's id when it
     /// carries this write's key, else the lowest id carrying the key (a
-    /// replayed write, R:S1). Nothing in a replaced table (another UUID than
+    /// replayed write, R:S1); an MV sink's replay by [`Validation::replay_in`]. Nothing in a replaced table (another UUID than
     /// S0's): a replacement carrying this write's key or id is not this
     /// table, and [`Self::check_rebase`] refuses it next. An MV sink's key
     /// is its mark at its epoch or above ([`Validation::own_mark`]).
@@ -709,11 +709,14 @@ impl Loop<'_> {
         if let Some(s) = by_id.filter(|s| ours(s)) {
             return Ok(Some(s));
         }
-        let by_key = m
-            .snapshots()
-            .map(AsRef::as_ref)
-            .filter(|s| ours(s))
-            .min_by_key(|s| s.snapshot_id());
+        // An MV sink's replay first (its epoch before a later one, design §3.2 step 5), else
+        // the lowest id carrying this write's key.
+        let by_key = self.validation.replay_in(m).or_else(|| {
+            m.snapshots()
+                .map(AsRef::as_ref)
+                .filter(|s| ours(s))
+                .min_by_key(|s| s.snapshot_id())
+        });
         match (by_key, by_id) {
             (Some(s), _) => Ok(Some(s)),
             (None, None) => Ok(None),

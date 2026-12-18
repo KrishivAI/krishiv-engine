@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Races of the MV sink (design `0.4-M3-lake-mvs.md` §3.2 step 5, §2.4, §2.5; review of
-//! a9c8783a0 P2-3, P2-4, P2-5) on `mv_sink_tests`' fixture, the other commit landing between
-//! the sink's load and its request: the sink's own group below `c` passes an append's
-//! validation; its own group at `c` (a replay that landed first) is this one, the append
-//! answering its version and the overwrite `NoOp`, neither writing a snapshot or leaving a
-//! file; an overwrite of a Q with a new column whose fresh ids a foreign `ADD COLUMN` took is a
-//! conflict, never a schema reusing ids; a full refresh puts the writer's retention back.
+//! Races of the MV sink (design `0.4-M3-lake-mvs.md` §3.2 step 5, §2.4, §2.5; review of a9c8783a0
+//! P2-3, P2-4, P2-5) on `mv_sink_tests`' fixture, the other commit landing between the sink's load
+//! and its request: the sink's own group below `c` passes an append's validation; its own group at
+//! `c` (a replay that landed first) is this one, the append answering its version and the overwrite
+//! `NoOp`, neither writing a snapshot or leaving a file; an overwrite of a Q with a new column
+//! whose fresh ids a foreign `ADD COLUMN` took is mapped again on the new head, never a schema
+//! reusing ids; a full refresh puts the writer's retention back.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use arrow_schema::{DataType as A, Field, Schema as ArrowSchema, SchemaRef};
 use iceberg::spec::{
     NestedField, PrimitiveType, Schema, TableMetadata, TableMetadataBuilder, Type,
 };
-use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_common::error::KrishivError;
 use krishiv_exec::mv_table::{ICEBERG_EPOCH, MvSink as _, SinkCommit, commit_overwrite};
 
 use super::mv::IcebergMvTable;
@@ -143,6 +143,53 @@ fn an_own_group_at_c_landing_in_the_window_is_this_append() {
     assert_eq!(f.pool.reserved(), 0);
 }
 
+/// Review of 0a3a8ada6 finding 1: the replay of `c` and the replaying process's next group
+/// `c + 1` both land in the window. Snapshot ids are random, so the fixture is redrawn until
+/// `c + 1` holds the lower id; the append still answers the snapshot of `c`.
+#[test]
+fn the_replay_at_c_wins_over_a_later_group_with_a_lower_id() {
+    for _ in 0..64 {
+        let f = Fixture::new(ixn_schema());
+        let sink = f.sink("main");
+        let head = f
+            .append(&sink, &commit(own(), 1), vec![range(0, 2)])
+            .unwrap();
+        let other = f.sink("main");
+        let mut at_c = None;
+        let landed = staged(&f, || {
+            at_c = Some(
+                f.append(&other, &commit(own(), 2), vec![range(2, 4)])
+                    .unwrap(),
+            );
+            f.append(&other, &commit(own(), 3), vec![range(4, 6)])
+                .unwrap();
+        });
+        let at_c = snapshot_of(&at_c.unwrap());
+        if landed.0.current_snapshot_id().unwrap() > at_c {
+            continue;
+        }
+        let fired = in_the_window(&f.catalog, landed);
+        let version = f
+            .env
+            .rt
+            .block_on(sink.append(&commit(own(), 2), head, vec![range(2, 4)]))
+            .unwrap();
+        assert!(
+            fired.load(Ordering::SeqCst),
+            "both groups landed in the window"
+        );
+        assert_eq!(snapshot_of(&version), at_c, "the replay of c, not c + 1");
+        assert_eq!(
+            f.catalog.metadata().snapshots().count(),
+            3,
+            "no fourth commit"
+        );
+        assert_eq!(read_back(&f.env, &f.catalog), expected(0..6));
+        return;
+    }
+    panic!("64 draws never gave c + 1 the lower snapshot id");
+}
+
 #[test]
 fn an_own_group_at_c_found_on_the_base_is_this_append() {
     let f = Fixture::new(ixn_schema());
@@ -262,8 +309,10 @@ fn foreign_change(
     (next, path)
 }
 
+/// Review of 0a3a8ada6 finding 2: the refresh maps Q again on the new head and commits, `y`
+/// taking the id after the foreign `z`; no id is used twice.
 #[test]
-fn a_foreign_add_column_taking_q_s_fresh_ids_is_a_conflict() {
+fn a_foreign_add_column_taking_q_s_fresh_ids_is_retried_on_the_new_head() {
     let f = Fixture::new(ixn_schema());
     let sink = f.sink("main");
     f.append(&sink, &commit(own(), 1), vec![range(0, 2)])
@@ -279,28 +328,23 @@ fn a_foreign_add_column_taking_q_s_fresh_ids_is_a_conflict() {
     let fired = in_the_window(&f.catalog, landed);
 
     let (q, rows) = q_with_y();
-    let err = overwrite(&f, &sink, 2, q, vec![rows]).unwrap_err();
+    let out = overwrite(&f, &sink, 2, q, vec![rows]).unwrap();
     assert!(
         fired.load(Ordering::SeqCst),
-        "the ADD COLUMN landed in the window: {err}"
+        "the ADD COLUMN landed in the window"
     );
-    assert_eq!(
-        err.error_class(),
-        ErrorClass::KrishivIcebergCommitConflict,
-        "{err}"
-    );
-    assert!(err.to_string().contains("last column id"), "{err}");
+    assert!(matches!(out, SinkCommit::Committed { .. }), "{out:?}");
     let m = f.catalog.metadata();
-    assert_eq!(
-        m.snapshots().count(),
-        before.snapshots().count(),
-        "nothing committed"
-    );
-    assert!(m.current_schema().field_by_name("y").is_none());
+    assert_eq!(m.snapshots().count(), before.snapshots().count() + 1);
+    let y = m.current_schema().field_by_name("y").map(|f| f.id);
+    assert_eq!(y, Some(last + 2), "y follows the foreign z");
+    assert!(m.current_schema().field_by_name("z").is_none());
     // Every id is used once in the table's schemas.
     for s in m.schemas_iter() {
         let z = s.field_by_name("z").map(|f| f.id);
         assert!(z.is_none() || z == Some(last + 1));
+        let y = s.field_by_name("y").map(|f| f.id);
+        assert!(y.is_none() || y == Some(last + 2));
     }
 }
 

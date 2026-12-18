@@ -128,6 +128,8 @@ fn an_append_is_one_commit_with_the_mark_and_source_versions() {
     );
     let info = actions.iter().find_map(|a| a.get("commitInfo")).unwrap();
     assert_eq!(info["operation"], "WRITE");
+    // The table's partition columns (none here), the form the overwrite writes.
+    assert_eq!(info["operationParameters"]["partitionBy"], "[]");
     assert_eq!(
         info["tags"]["krishiv.mv.sourceVersions"],
         r#"{"cat.db.src":"7"}"#

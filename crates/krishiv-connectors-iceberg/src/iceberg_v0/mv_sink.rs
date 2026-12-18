@@ -8,27 +8,28 @@
 //! through the shared commit loop, its summary carrying the mark (`krishiv.query-id`,
 //! `krishiv.sink-id`, `krishiv.epoch`) and `krishiv.mv.source-versions`. The base must be the
 //! checked `head`; the loop validates from it (§3.2 step 6): a foreign (not the sink's own)
-//! `append`, `overwrite` or `delete` after `head` fails the commit (added data or delete files, or removed data files,
-//! anywhere in the table), so no foreign data change is absorbed into the MV's lineage.
-//! Compactions (`replace`) pass. Until the files are handed to the commit loop a failure deletes
-//! them (the `Written` guard); after that the loop owns them.
+//! `append`, `overwrite` or `delete` after `head` fails the commit (added data or delete files, or
+//! removed data files, anywhere in the table), so no foreign data change is absorbed into the MV's
+//! lineage. Compactions (`replace`) pass. Until the files are handed to the commit loop a failure
+//! deletes them (the `Written` guard); after that the loop owns them.
 //!
-//! `overwrite(commit, table_id, q, rows)` is a full refresh (§2.5). It classifies the loaded
-//! head first: a table UUID other than `table_id` is `TableReplaced`, a `required` field
-//! anywhere but a map key `Constraint(NotNull)`; both are `NotClean(MetadataChanged)` and
-//! write nothing. Otherwise the table schema is Q's as [`mv_schema`] maps it (ids kept by
-//! path, docs carried, every field optional) unless the head's is §2.5-equal to it
-//! ([`same_columns`]), when the head's is kept as it is. Q's rows are written under that
-//! schema and committed as one overwrite of every live file (a row filter `true`, re-applied
-//! to every attempt's base) with no data validation; every attempt sets the schema (an
-//! equal schema of the base is made current, else it is added) and stamps it on the
-//! snapshot, and the schema requirements make a foreign schema change in the window a rebase,
+//! `overwrite(commit, table_id, q, rows)` is a full refresh (§2.5). It classifies the loaded head
+//! first: a table UUID other than `table_id` is `TableReplaced`, a `required` field anywhere but a
+//! map key `Constraint(NotNull)`; both are `NotClean(MetadataChanged)` and write nothing. Otherwise
+//! the table schema is Q's as [`mv_schema`] maps it (ids kept by path, docs carried, every field
+//! optional) unless the head's is §2.5-equal to it ([`same_columns`]), when the head's is kept as
+//! it is. Q's rows are written under that schema and committed as one overwrite of every live file
+//! (a row filter `true`, re-applied to every attempt's base) with no data validation; every attempt
+//! sets the schema (an equal schema of the base is made current, else it is added) and stamps it on
+//! the snapshot, and the schema requirements make a foreign schema change in the window a rebase,
 //! which puts Q's back (a reverted kind) unless it made a field `required`: that rebase is a
-//! conflict, answered as the refusal it is. Empty `rows` still commit. Every attempt also sets
-//! §2.4's properties: the merge-on-read row-level modes and, when the writer carries the
-//! catalog's retention ([`IcebergMvTable::with_retention_ms`]), `history.expire.max-snapshot-age-ms`.
-//! Not done yet (P4-T043): the sort order (§2.4's output key) is not put back; the sink is not
-//! given the key.
+//! conflict, answered as the refusal it is. A rebase past the last column id Q's fresh ids follow
+//! (a foreign `ADD COLUMN` took them) is a conflict too: the refresh maps Q's schema again on the
+//! new head and writes once more, once. Empty `rows` still commit. Every attempt also sets §2.4's
+//! properties: the merge-on-read row-level modes and, when the writer carries the catalog's
+//! retention ([`IcebergMvTable::with_retention_ms`]), `history.expire.max-snapshot-age-ms`. Not
+//! done yet (P4-T043): the sort order (§2.4's output key) is not put back; the sink is not given
+//! the key.
 //!
 //! The sink's own commits (§3.2 step 5) are found by the mark in the summary
 //! ([`Validation::own_mark`]): the append's validation passes the sink's own group below `c`
@@ -43,8 +44,8 @@ use arrow_schema::SchemaRef;
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use iceberg::io::FileIO;
-use iceberg::spec::TableMetadata;
 use iceberg::spec::{Schema, TableMetadataBuilder};
+use iceberg::spec::{Snapshot, TableMetadata};
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::mv_table::{
     ConstraintChange, ICEBERG_MV_SOURCE_VERSIONS, MetadataChange, MvCommit, MvSink, SinkCommit,
@@ -76,7 +77,8 @@ pub(crate) struct MvWriter {
     pub(super) clock: Arc<dyn CommitClock>,
     pub(super) pool: Arc<dyn MemoryPool>,
     /// The catalog's computed retention in milliseconds (§2.4), put back in
-    /// `history.expire.max-snapshot-age-ms` by a full refresh ([`IcebergMvTable::with_retention_ms`]).
+    /// `history.expire.max-snapshot-age-ms` by a full refresh
+    /// ([`IcebergMvTable::with_retention_ms`]).
     pub(super) retention_ms: Option<u64>,
 }
 
@@ -278,47 +280,62 @@ impl IcebergMvTable {
         rows: Vec<RecordBatch>,
     ) -> Result<SinkCommit, KrishivError> {
         let w = self.writer()?;
-        let base = self.committer.load(false).await?;
-        if let Some(refused) = refused_head(&base, &self.ref_name, table_id)? {
-            return Ok(SinkCommit::NotClean(refused));
-        }
-        let head_schema = base.current_schema();
-        let target = mv_schema(&q, head_schema, base.last_column_id())?;
-        let (schema, writing) = if same_columns(&target, head_schema) {
-            (head_schema.as_ref().clone(), base.clone())
-        } else {
-            (target.clone(), with_current_schema(&base, target)?)
-        };
-        // Fresh ids were assigned after the base's last column id (review P2-4).
-        let fresh_after =
-            (schema.highest_field_id() > base.last_column_id()).then(|| base.last_column_id());
-        let result = self
-            .write_and_commit(
-                w,
-                commit,
-                &base,
-                Some((&writing, schema, fresh_after)),
-                rows,
-                overwrite_validation(commit),
-            )
-            .await;
-        match result {
-            Ok(made @ Made::Ours(_)) => Ok(SinkCommit::Committed {
-                version: made.version(&self.ref_name)?,
-            }),
-            Ok(made @ Made::Replay(..)) => Ok(SinkCommit::NoOp {
-                version: made.version(&self.ref_name)?,
-            }),
-            // A rebase refused by `no_required_fields` (or onto another table): the head now
-            // holds a kind §3.1 refuses. Any other failure, an unknown outcome above all, stays.
-            Err(e) if e.error_class() == ErrorClass::KrishivIcebergCommitConflict => {
-                let now = self.committer.load(false).await?;
-                match refused_head(&now, &self.ref_name, table_id)? {
-                    Some(refused) => Ok(SinkCommit::NotClean(refused)),
-                    None => Err(e),
-                }
+        let mut base = self.committer.load(false).await?;
+        // At most one retry: a foreign `ADD COLUMN` in the window took the fresh ids Q's new
+        // columns were given (review of 0a3a8ada6 finding 2); Q's schema is mapped again on
+        // the new head, as Delta's loop rebuilds it.
+        let mut retried = false;
+        loop {
+            if let Some(refused) = refused_head(&base, &self.ref_name, table_id)? {
+                return Ok(SinkCommit::NotClean(refused));
             }
-            Err(e) => Err(e),
+            let head_schema = base.current_schema();
+            let target = mv_schema(&q, head_schema, base.last_column_id())?;
+            let (schema, writing) = if same_columns(&target, head_schema) {
+                (head_schema.as_ref().clone(), base.clone())
+            } else {
+                (target.clone(), with_current_schema(&base, target)?)
+            };
+            // Fresh ids were assigned after the base's last column id (review P2-4).
+            let fresh_after =
+                (schema.highest_field_id() > base.last_column_id()).then(|| base.last_column_id());
+            let result = self
+                .write_and_commit(
+                    w,
+                    commit,
+                    &base,
+                    Some((&writing, schema, fresh_after)),
+                    rows.clone(),
+                    overwrite_validation(commit),
+                )
+                .await;
+            return match result {
+                Ok(made @ Made::Ours(_)) => Ok(SinkCommit::Committed {
+                    version: made.version(&self.ref_name)?,
+                }),
+                Ok(made @ Made::Replay(..)) => Ok(SinkCommit::NoOp {
+                    version: made.version(&self.ref_name)?,
+                }),
+                // A rebase refused by `no_required_fields` (or onto another table): the head
+                // now holds a kind §3.1 refuses. A rebase past Q's fresh ids: once more on
+                // the new head. Any other failure, an unknown outcome above all, stays.
+                Err(e) if e.error_class() == ErrorClass::KrishivIcebergCommitConflict => {
+                    let now = self.committer.load(false).await?;
+                    if let Some(refused) = refused_head(&now, &self.ref_name, table_id)? {
+                        return Ok(SinkCommit::NotClean(refused));
+                    }
+                    if !retried
+                        && fresh_after.is_some()
+                        && now.last_column_id() != base.last_column_id()
+                    {
+                        retried = true;
+                        base = now;
+                        continue;
+                    }
+                    Err(e)
+                }
+                Err(e) => Err(e),
+            };
         }
     }
 
@@ -441,13 +458,11 @@ impl IcebergMvTable {
         if ours {
             return Ok(Made::Ours(m));
         }
-        // Not ours: the loop found this group landed by a replay (the lowest id carrying the
-        // mark at `c` or above, as its own-key search picks it) and deleted this write's files.
-        let replay = m
-            .snapshots()
-            .filter(|s| validation.is_own_at_or_above(&s.summary().additional_properties))
-            .map(|s| s.snapshot_id())
-            .min()
+        // Not ours: the loop found this group landed by a replay (`Validation::replay_in`, as
+        // its own-key search picks it) and deleted this write's files.
+        let replay = validation
+            .replay_in(&m)
+            .map(Snapshot::snapshot_id)
             .ok_or_else(|| {
                 internal(format!(
                     "the MV commit to the Iceberg table {} landed no snapshot of its own nor of \

@@ -207,6 +207,14 @@ impl DeltaMvTable {
         let txn = sink_txn(commit_of)?;
         let snapshot = self.snapshot(version).await?;
         let plan = self.plan_on(&self.engine, &snapshot).await?;
+        // The table's partition columns, as the overwrite writes them (review of 0a3a8ada6 nit 1).
+        let partition_by = serde_json::to_string(
+            snapshot
+                .table_configuration()
+                .metadata()
+                .partition_columns(),
+        )
+        .map_err(|e| internal(format!("partitionBy as JSON: {e}")))?;
         let written = Self::write_rows(&self.engine, w, &plan, &rows).await?;
         let staged = StagedCommit {
             table: self.label(),
@@ -215,7 +223,7 @@ impl DeltaMvTable {
             operation: CommitOperation::Write,
             operation_parameters: vec![
                 ("mode".to_owned(), Some("Append".to_owned())),
-                ("partitionBy".to_owned(), Some("[]".to_owned())),
+                ("partitionBy".to_owned(), Some(partition_by)),
             ],
             operation_metrics: output_metrics(&written),
             adds: written.adds,

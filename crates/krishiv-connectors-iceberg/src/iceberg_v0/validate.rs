@@ -94,7 +94,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use iceberg::io::FileIO;
-use iceberg::spec::{FormatVersion, Operation, TableMetadata};
+use iceberg::spec::{FormatVersion, Operation, Snapshot, TableMetadata};
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::mv_table::SinkMark;
 use krishiv_io::PushdownExpr;
@@ -279,6 +279,23 @@ impl Validation {
         self.own_mark.as_ref().is_some_and(|(mark, epoch)| {
             marked(summary).is_some_and(|(m, e)| m == *mark && e >= *epoch)
         })
+    }
+
+    /// The landed replay of this group in `m` (§3.2 step 5), deterministically: a snapshot
+    /// marked at this write's epoch before one above it (a replaying process may have gone on
+    /// to commit the next epoch), then the lowest sequence number, then the lowest id.
+    /// Snapshot ids are random, so the id alone would name the later epoch's snapshot.
+    pub(crate) fn replay_in<'m>(&self, m: &'m TableMetadata) -> Option<&'m Snapshot> {
+        let (mark, epoch) = self.own_mark.as_ref()?;
+        m.snapshots()
+            .map(AsRef::as_ref)
+            .filter_map(|s| {
+                let (sm, e) = marked(&s.summary().additional_properties)?;
+                (sm == *mark && e >= *epoch)
+                    .then_some(((e != *epoch, s.sequence_number(), s.snapshot_id()), s))
+            })
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, s)| s)
     }
 
     fn added_data(&self) -> bool {
