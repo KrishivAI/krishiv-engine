@@ -364,7 +364,7 @@ def test_xml_writer_round_trips(spark: SparkSession, df, tmp_path) -> None:
     schema = df.schema
     assert sorted(spark.read.xml(positional, rowTag="row", schema=schema).collect()) == sorted(df.collect())
     with pytest.raises(TypeError):
-        spark.read.xml(positional, rowtag="row")  # type: ignore[call-arg]
+        spark.read.xml(positional, rowtag="row")  # ty: ignore[unknown-argument]
 
 
 # session (PY-035) ------------------------------------------------------------------------------------
