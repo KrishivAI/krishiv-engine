@@ -19,8 +19,9 @@
 //! drops its reader and writer, which release their credit reservations.
 //!
 //! **Cancel safety.** A pending output send is never dropped except when the task itself is
-//! cancelled, and a task whose `run` was dropped mid-send refuses to run again: a `Data` send hands over its slices (and routed parts) across awaits, so a dropped
-//! send would deliver part of a batch and lose the rest. The loop therefore races a send only
+//! cancelled, and a task whose `run` was dropped mid-send refuses to run again: a `Data` send
+//! hands over its slices (and routed parts) across awaits, so a dropped send would deliver part
+//! of a batch and lose the rest. The loop therefore races a send only
 //! against the query's cancellation, which ends the task; the receivers then see their sender gone
 //! without `End` and fail the epoch. Barrier requests, timers and coordinator messages reach a task
 //! through its [`FrameInput`] (a source's [`SourceInput`](super::SourceInput)), which the loop
