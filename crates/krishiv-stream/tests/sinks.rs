@@ -11,6 +11,7 @@ use std::task::{Context, Poll, Waker};
 
 use arrow_array::{Array, Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
+use krishiv_common::error::ErrorClass;
 use krishiv_stream::sinks::console::{ConsoleSink, render};
 use krishiv_stream::sinks::foreach::{ForeachBatchSink, ForeachSink, ForeachWriter};
 use krishiv_stream::sinks::memory::{MemorySink, MemoryTables, OutputMode};
@@ -176,6 +177,7 @@ fn memory_restart_rules_match_spark() -> TestResult {
         .ok_or("message")?
         .replace("<dir>/", "");
     assert!(err.to_string().contains(&message), "{err}");
+    assert_eq!(err.error_class(), ErrorClass::LegacyErrorTemp1299);
 
     let complete = MemorySink::open(
         &tables,
@@ -310,7 +312,10 @@ fn foreach_closes_with_the_error_and_the_epoch_fails() -> TestResult {
     let sink = foreach(&events, true, Some(2));
     let mut writer = sink.task_writer(0);
     now(writer.write(&ints(vec![1, 2, 3])?))?;
-    assert!(now(writer.prepare(EpochId(0))).is_err());
+    let err = now(writer.prepare(EpochId(0)))
+        .err()
+        .ok_or("epoch passed")?;
+    assert_eq!(err.error_class(), ErrorClass::ForeachUserFunctionError);
     assert_eq!(
         *events.lock().map_err(|_| "lock")?,
         golden_events("foreach-process-raises")?
@@ -350,6 +355,28 @@ fn foreach_batch_replays_the_same_batch_id_and_rows() -> TestResult {
     }
     let calls = calls.lock().map_err(|_| "lock")?.clone();
     assert_eq!(calls, vec![(5, vec![vec![7], vec![8]]); 2]);
+    Ok(())
+}
+
+#[test]
+fn foreach_batch_function_error_has_its_class() -> TestResult {
+    let sink = ForeachBatchSink::new(
+        SinkId::default_single(),
+        Arc::new(|_: u64, _: &[RecordBatch]| Err("boom".to_owned())),
+    );
+    let key = StreamCommit {
+        query_id: QueryId(1),
+        sink_id: SinkId::default_single(),
+        c: EpochId(0),
+        committed_through: None,
+        recovered: false,
+        recovered_set_has_files: false,
+    };
+    run_epoch(sink.task_writer(), 0, vec![1])?;
+    let err = now(sink.commit(key, Vec::new()))
+        .err()
+        .ok_or("function error swallowed")?;
+    assert_eq!(err.error_class(), ErrorClass::ForeachBatchUserFunctionError);
     Ok(())
 }
 
