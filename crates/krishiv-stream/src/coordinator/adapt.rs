@@ -13,8 +13,10 @@
 //!
 //! **Checkpoints** (amends S0 §2.4): a barrier is a checkpoint barrier when
 //! `krishiv.checkpointInterval` of time has passed since the last one ([`CheckpointTimer`]), not
-//! every k-th barrier, so a grown epoch never stretches the checkpoint interval. The ceiling
-//! (`krishiv.stream.maxEpochInterval`) is at most the checkpoint interval ([`epoch_ceiling`]).
+//! every k-th barrier, so a grown epoch does not multiply the checkpoint interval. A checkpoint
+//! falls on a barrier, so the gap between two is the interval plus at most one epoch; the
+//! ceiling (`krishiv.stream.maxEpochInterval`) is at most the checkpoint interval
+//! ([`epoch_ceiling`]), so the gap stays under twice the interval.
 
 use std::collections::BTreeMap;
 use std::time::Duration;

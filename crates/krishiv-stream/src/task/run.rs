@@ -280,8 +280,11 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
         if result.is_err() {
             self.poisoned = true;
         }
-        if let Some((op, metrics)) = self.operator.as_mut() {
-            query.merge_operator_metrics(*op, &std::mem::take(metrics));
+        // `run` returns only once the task is done (its input ended, `End`
+        // went out, or it failed), so its counters are one driver's, merged
+        // once: a later `run` adds no driver.
+        if let Some((op, metrics)) = self.operator.take() {
+            query.merge_operator_metrics(op, &metrics);
         }
         result
     }

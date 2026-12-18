@@ -79,7 +79,9 @@ pub static STREAM_MAX_EPOCH_INTERVAL: ConfigEntry = ConfigEntry {
           `krishiv.checkpointInterval`, and at least `krishiv.stream.epochInterval`, when \
           set; the default is lowered to `krishiv.checkpointInterval` when that is shorter. \
           Continuous queries adapt; epoch-batched ones only with \
-          `krishiv.experimental.stream.adaptEpochs`. Fixed for a run when it starts.",
+          `krishiv.experimental.stream.adaptEpochs`. Fixed for a run when it starts. Nothing \
+          reads it yet: it takes effect with the epoch coordinator (0.4 S2), which also adds \
+          `krishiv.stream.epochInterval` and `krishiv.checkpointInterval`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.4.0",
@@ -94,7 +96,8 @@ pub static EXPERIMENTAL_STREAM_ADAPT_EPOCHS: ConfigEntry = ConfigEntry {
     doc: "Experimental: let an epoch-batched streaming query's epochs grow under load, as a \
           continuous query's do (see `krishiv.stream.maxEpochInterval`). Off by default \
           because the trigger interval is observable there: batch ids and \
-          `processingTime` follow it as in Spark.",
+          `processingTime` follow it as in Spark. Nothing reads it yet: it takes effect with \
+          the epoch coordinator (0.4 S2).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.4.0",

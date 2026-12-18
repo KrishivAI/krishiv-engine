@@ -260,10 +260,10 @@ async fn an_operator_task_reports_its_busy_time_as_compute_time_once() {
     assert_eq!((m.rows_in, m.batches_in), (3, 2));
     assert_eq!((m.rows_out, m.batches_out), (6, 4));
     assert_eq!((m.drivers, m.max_driver_compute_time), (1, m.compute_time));
-    // A second run (the input is finished) adds a driver and nothing else: no double count.
+    // A second run (the input is finished) adds nothing: one task, one driver.
     task.run(&query).await.unwrap();
     let again = &query.metrics().operators[&OperatorId(7)].metrics;
-    assert_eq!((again.drivers, again.compute_time), (2, m.compute_time));
+    assert_eq!((again.drivers, again.compute_time), (1, m.compute_time));
     assert_eq!(again.rows_in, 3);
 }
 
