@@ -827,6 +827,14 @@ SQLSTATE `22023`.
 requirement failed: Percentiles must be in the range [0, 1]
 ~~~
 
+## KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES
+
+SQLSTATE `0A000`.
+
+~~~text
+The streaming query refused to start: checkpoint <file> was written by Krishiv <version> for a plan that uses features [<missing>], which this build does not implement. Start the query with Krishiv <version> or a newer build.
+~~~
+
 ## KRISHIV_STREAM_FAILED_STARTS_LIMIT
 
 SQLSTATE `54000`.

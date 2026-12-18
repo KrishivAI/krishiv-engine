@@ -110,6 +110,7 @@ fn config() -> StartConfig {
         max_ancestors: 64,
         destructive_hold_back: false,
         state_format_version: 1,
+        plan_features: ReaderFeatures::all(),
         started_at_ms: 1_765_000_000_000,
     }
 }
@@ -417,6 +418,57 @@ async fn a_newer_builds_manifest_is_the_version_error_under_previous_too() {
         class(&r),
         Some(ErrorClass::InvalidLogVersionMaxSupportedVersion)
     );
+}
+
+/// E22, D5: a manifest whose plan needs a feature this build lacks is refused under both
+/// `onCorruptCheckpoint` values, never fallen back from, and before the plan check.
+#[tokio::test]
+async fn a_manifest_needing_a_missing_plan_feature_is_refused_never_fallen_back_from() {
+    for config in [config(), fail()] {
+        let (_, log) = ran(&[1]).await;
+        let mut newer = manifest(2, 0);
+        newer.engine_version = "0.9.0".to_owned();
+        newer
+            .plan_features
+            .insert("zz_from_a_newer_build".to_owned());
+        assert!(log.create_manifest(&newer).await.is_ok());
+        let fake = Fake {
+            refuse_plan_at: Some(2),
+            ..Fake::default()
+        };
+        let r = start(&log, &config, &fake).await;
+        assert_eq!(
+            class(&r),
+            Some(ErrorClass::KrishivStreamCheckpointPlanFeatures)
+        );
+        let msg = r.unwrap_err().to_string();
+        assert!(msg.contains("[zz_from_a_newer_build]"), "{msg}");
+        assert!(msg.contains("Krishiv 0.9.0"), "{msg}");
+        assert!(msg.contains("`manifests/2.json`"), "{msg}");
+        let ended = log.end(1).await.unwrap().unwrap().unwrap();
+        assert!(matches!(ended.reason, EndReason::Failed { .. }));
+        let generations = log.generations(Some(0)).await.unwrap();
+        assert!(generations.iter().all(|g| !g.restored));
+    }
+}
+
+/// E22: an older reader, simulated by a smaller feature set, refuses a plan feature it knows of
+/// but does not implement; with every feature it starts.
+#[tokio::test]
+async fn an_older_reader_refuses_a_feature_it_lacks() {
+    let (_, log) = ran(&[1]).await;
+    let older = StartConfig {
+        plan_features: ReaderFeatures::only([krishiv_plan_codec::Feature::LimitOffset]),
+        ..config()
+    };
+    let r = start(&log, &older, &Fake::default()).await;
+    assert_eq!(
+        class(&r),
+        Some(ErrorClass::KrishivStreamCheckpointPlanFeatures)
+    );
+    assert!(r.unwrap_err().to_string().contains("[window]"));
+    let started = start(&log, &config(), &Fake::default()).await.unwrap();
+    assert_eq!(started.restored.map(|m| m.epoch), Some(EpochId(1)));
 }
 
 #[tokio::test]
