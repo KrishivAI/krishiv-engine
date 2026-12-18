@@ -32,6 +32,7 @@ export function int(v: Column | number | bigint): Column {
 /** A floating-point parameter: a DOUBLE literal, also for a whole number. */
 export function double(v: Column | number): Column {
   if (v instanceof Column) return v;
+  if (typeof v !== "number") throw new TypeError(`expected a number, got ${typeof v}`);
   if (!Number.isFinite(v)) return new Column(`CAST('${v}' AS DOUBLE)`);
   if (Object.is(v, -0)) return new Column("-0.0D");
   const text = String(v);
@@ -48,7 +49,11 @@ export function nameOrDouble(v: ColumnOrName | number): Column {
 
 export function options(o: Record<string, string>): Column {
   if (o instanceof Column) throw new TypeError("expected an object of option names to values, got a Column");
-  return call("map", Object.entries(o).flatMap(([k, v]) => [lit(k), lit(v)]));
+  const entries = Object.entries(o);
+  for (const [k, v] of entries) {
+    if (typeof v !== "string") throw new TypeError(`option ${k} must be a string, got ${typeof v}`);
+  }
+  return call("map", entries.flatMap(([k, v]) => [lit(k), lit(v)]));
 }
 
 /** A random INT seed, as PySpark draws one for `count_min_sketch` when none is given. */

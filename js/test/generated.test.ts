@@ -58,9 +58,15 @@ function callArgs(text: string): { fn: string; args: string[] } | null {
   return null;
 }
 
-/** An INT or boolean literal as the JS value a user would pass, so the typed path renders it. */
+/**
+ * An INT, DOUBLE, boolean or plain string literal as the JS value a user would pass, so the typed path
+ * (`lit`, `int`, `double`) renders it. The caller keeps the value only when the builder renders the example's text.
+ */
 function argument(sql: string): unknown {
   if (/^-?(0|[1-9]\d{0,8})$/.test(sql)) return Number(sql);
+  if (/^-?(0|[1-9]\d*)\.\d+D$/.test(sql)) return Number(sql.slice(0, -1));
+  const quoted = /^'([^'\\$]*)'$/.exec(sql);
+  if (quoted) return quoted[1];
   if (/^(true|false)$/i.test(sql)) return sql.toLowerCase() === "true";
   return new SqlColumn(sql);
 }
@@ -125,8 +131,8 @@ describe.skipIf(!real)("generated builders against Spark's examples (real addon)
     try {
       for (const e of examples()) {
         for (const [name, f] of byFunction.get(e.fn) ?? []) {
-          // INT and boolean literals go in as JS values where that renders the example's own text; a parameter
-          // of another kind (a name, a DOUBLE) takes every argument as a Column.
+          // INT, DOUBLE, boolean and string literals go in as JS values where that renders the example's own
+          // text; a parameter of another kind (a name) takes every argument as a Column.
           const written = `${e.fn}(${e.args.join(", ")})`;
           let call: Column | undefined;
           for (const args of [e.args.map(argument), e.args.map((a) => new SqlColumn(a))]) {
@@ -163,7 +169,9 @@ describe.skipIf(!real)("string literals on the engine", () => {
   it.each(["false", "true"])("read back with escapedStringLiterals %s", async (escaped) => {
     const s = await Session.builder().config("spark.sql.parser.escapedStringLiterals", escaped).getOrCreate();
     try {
-      for (const value of ["plain", "", "grüße", "a'b", "a\\b", "a\\nb", "a\nb"]) {
+      // `${...}` is rewritten by the engine's variable substitution unless `lit` sends it as bytes.
+      const values = ["plain", "", "grüße", "a'b", "a\\b", "a\\nb", "a\nb", "${spark.sql.ansi.enabled}", "${env:HOME}", "$5"];
+      for (const value of values) {
         const t = await s.sql(`SELECT ${lit(value).sql} AS v`).toArrow();
         expect(t.getChildAt(0)!.get(0)).toBe(value);
       }
