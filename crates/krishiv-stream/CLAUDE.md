@@ -38,7 +38,9 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   `check_manifest_operators` (the manifest's operators in ordinal order; `LINEAGE_VERSION`); Spark 4.2.0 goldens
   `tests/fixtures/spark-4.2.0/stream-state-schema.json`.
 - `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2) with `operators` / `next_operator_id` (D1, D2; schemas
-  as Spark's `DataType.json` strings); its JSON form lives only in the private `wire` module.
+  as Spark's `DataType.json` strings), `engine_version` and `plan_features` (E22: ADR 0040 ids; `start` refuses a
+  manifest whose features this build lacks, `KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES`, never falling back); its JSON form
+  lives only in the private `wire` module.
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0015, 0016, 0017, 0018

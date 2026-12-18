@@ -4,10 +4,11 @@
 //! create-if-absent, as `manifests/<e>.json` in the [`checkpoint_file`] form. The JSON uses lists
 //! of entries (never maps with encoded keys) and hex for opaque bytes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use krishiv_exec::exchange::stream::InputState;
+use krishiv_plan_codec::ReaderFeatures;
 use krishiv_state::{StateNamespace, StateOperatorId, StateSnapshot};
 use krishiv_types::stream::{
     EpochId, QueryId, SinkId, SourceId, SourceOffset, SourceSplit, SplitId, WatermarkId,
@@ -61,6 +62,23 @@ pub struct Manifest {
     /// The id the next new operator gets; ids are never reused, so every id in `operators` (and
     /// in `state`) is below it.
     pub next_operator_id: u32,
+    /// The version of the build that wrote this manifest (`ENGINE_VERSION`); named in a refusal.
+    pub engine_version: String,
+    /// The ADR 0040 plan features the query's plan uses (E22). A build that lacks one refuses to
+    /// restore, under both `onCorruptCheckpoint` values (design D5). Unknown ids are kept, so the
+    /// refusal can name them.
+    pub plan_features: BTreeSet<String>,
+}
+
+/// The version of this build, written into every manifest it creates.
+pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+impl Manifest {
+    /// The plan features of this manifest that `reader` does not implement, sorted (E22).
+    #[must_use]
+    pub fn missing_plan_features(&self, reader: &ReaderFeatures) -> Vec<String> {
+        reader.missing(self.plan_features.iter().map(String::as_str))
+    }
 }
 
 /// One sink's part of a [`Manifest`].
@@ -177,6 +195,9 @@ mod wire {
         sinks: Vec<SinkJson>,
         operators: Vec<OperatorJson>,
         next_operator_id: u32,
+        engine_version: String,
+        /// Sorted and unique (ADR 0040).
+        plan_features: Vec<String>,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -633,6 +654,8 @@ mod wire {
                     .map(|(id, op)| OperatorJson::from_operator(*id, op))
                     .collect::<Parse<_>>()?,
                 next_operator_id: m.next_operator_id,
+                engine_version: m.engine_version.clone(),
+                plan_features: m.plan_features.iter().cloned().collect(),
             })
         }
 
@@ -669,6 +692,15 @@ mod wire {
                 }
             }
             check_operators(&operators, self.next_operator_id)?;
+            if self.engine_version.is_empty() {
+                return Err("engine_version is empty".to_owned());
+            }
+            if self.plan_features.windows(2).any(|w| w[0] >= w[1]) {
+                return Err("plan_features are not sorted and unique".to_owned());
+            }
+            if self.plan_features.iter().any(String::is_empty) {
+                return Err("a plan feature id is empty".to_owned());
+            }
             let sinks = unique(
                 "sinks",
                 self.sinks.into_iter().map(|s| {
@@ -765,6 +797,8 @@ mod wire {
                 sinks,
                 operators,
                 next_operator_id: self.next_operator_id,
+                engine_version: self.engine_version,
+                plan_features: self.plan_features.into_iter().collect(),
             })
         }
     }

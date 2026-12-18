@@ -100,6 +100,8 @@ pub(crate) fn sample() -> Manifest {
         ]),
         operators: sample_operators(),
         next_operator_id: 6,
+        engine_version: "0.4.0-test".to_owned(),
+        plan_features: ["limit_offset".to_owned(), "window".to_owned()].into(),
     }
 }
 
@@ -179,6 +181,10 @@ fn round_trip() {
         r#""key_schema":"{\"type\":\"struct\",\"fields\":[{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}""#
     ));
     assert!(text.contains("\"lineage\":\"fffffffffffffffe\""));
+    // E22: the writing build and the plan's features, sorted.
+    assert!(text.contains(
+        "\"engine_version\":\"0.4.0-test\",\"plan_features\":[\"limit_offset\",\"window\"]"
+    ));
     assert_eq!(Manifest::path(EpochId(12)), "manifests/12.json");
 }
 
@@ -248,6 +254,17 @@ fn bad_fields_are_refused() {
         ("\"id\":5", "\"id\":4"),
         ("\"ordinal\":1", "\"ordinal\":2"),
         ("\"ordinal\":1", "\"ordinal\":0"),
+        (
+            "\"engine_version\":\"0.4.0-test\"",
+            "\"engine_version\":\"\"",
+        ),
+        // Plan features are sorted, unique and named (ADR 0040).
+        (
+            "[\"limit_offset\",\"window\"]",
+            "[\"window\",\"limit_offset\"]",
+        ),
+        ("[\"limit_offset\",\"window\"]", "[\"window\",\"window\"]"),
+        ("[\"limit_offset\",\"window\"]", "[\"\",\"window\"]"),
     ] {
         assert!(body.contains(from), "{from}");
         let changed = body.replacen(from, to, 1);
@@ -260,6 +277,26 @@ fn bad_fields_are_refused() {
             "{from} -> {to}"
         );
     }
+}
+
+#[test]
+fn missing_plan_features_names_unknown_and_unimplemented_ids() {
+    let mut m = sample();
+    assert!(m.missing_plan_features(&ReaderFeatures::all()).is_empty());
+    m.plan_features.insert("zz_from_a_newer_build".to_owned());
+    assert_eq!(
+        m.missing_plan_features(&ReaderFeatures::all()),
+        ["zz_from_a_newer_build"]
+    );
+    // A reader without `window` (an older or partial build) misses it too, in sorted order.
+    let older = ReaderFeatures::only([krishiv_plan_codec::Feature::LimitOffset]);
+    assert_eq!(
+        m.missing_plan_features(&older),
+        ["window", "zz_from_a_newer_build"]
+    );
+    // An unknown id survives a round trip, so the refusal can name it.
+    let back = Manifest::decode(&m.encode(W).unwrap()).unwrap();
+    assert_eq!(back.plan_features, m.plan_features);
 }
 
 /// `body` with a fresh header (valid length and checksum).

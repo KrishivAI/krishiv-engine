@@ -21,8 +21,10 @@ use std::future::Future;
 
 use krishiv_common::error::{
     CannotLoadStateStoreUncategorized, InternalError, KrishivError,
-    KrishivStreamStateAncestryLimit, StreamingCheckpointMissingMetadataFile,
+    KrishivStreamCheckpointPlanFeatures, KrishivStreamStateAncestryLimit,
+    StreamingCheckpointMissingMetadataFile,
 };
+use krishiv_plan_codec::ReaderFeatures;
 use krishiv_state::StateSnapshot;
 use krishiv_types::stream::EpochId;
 
@@ -54,6 +56,9 @@ pub struct StartConfig {
     pub destructive_hold_back: bool,
     /// The highest `StateSnapshot` format version this build writes and reads (D5).
     pub state_format_version: u16,
+    /// The ADR 0040 plan features this build implements (E22); a manifest that needs another one
+    /// is refused, never fallen back from (D5). `ReaderFeatures::all()` outside tests.
+    pub plan_features: ReaderFeatures,
     /// When the start began, in milliseconds since the Unix epoch.
     pub started_at_ms: i64,
 }
@@ -262,6 +267,16 @@ pub async fn start<C: StartChecks + Sync>(
             }
             Err(e) => (Manifest::path(EpochId(epoch)), e.to_string(), false),
             Ok(manifest) => {
+                let missing = manifest.missing_plan_features(&config.plan_features);
+                if !missing.is_empty() {
+                    // A newer build's plan: the version error's kind, never fallen back from (D5).
+                    let err = KrishivStreamCheckpointPlanFeatures {
+                        file: format!("`{}`", Manifest::path(EpochId(epoch))),
+                        missing: missing.join(", "),
+                        version: manifest.engine_version.clone(),
+                    };
+                    return Err(refusal.failed(err.into()).await);
+                }
                 if let Err(e) = checks.check_plan(manifest) {
                     return Err(refusal.failed(e).await);
                 }
