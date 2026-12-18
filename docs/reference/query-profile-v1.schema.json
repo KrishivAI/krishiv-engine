@@ -107,7 +107,9 @@
           "additionalProperties": false,
           "properties": {
             "limit_bytes": { "oneOf": [{ "$ref": "#/$defs/u64" }, { "type": "null" }], "description": "The pool's own limit, summed over workers; null when unlimited." },
-            "peak_reserved_bytes": { "$ref": "#/$defs/u64", "description": "The most bytes held reserved at once, summed over workers." }
+            "peak_reserved_bytes": { "$ref": "#/$defs/u64", "description": "The most bytes held reserved at once, summed over workers." },
+            "scan_unreserved_peak_bytes": { "$ref": "#/$defs/u64", "description": "Added within v1 (absent means 0): the most bytes the scans' decoders held at once without a reservation (over-committed or revoked decode shares), memory in use that the pool did not count; summed over workers." },
+            "scan_revoked_bytes": { "$ref": "#/$defs/u64", "description": "Added within v1 (absent means 0): bytes of the scans' decode shares the arbitrator revoked to fund other operators; they stay in use until their row groups are decoded." }
           }
         }
       }
