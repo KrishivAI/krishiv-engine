@@ -255,6 +255,7 @@ pub enum Surface {
     Metrics,
     Ui,
     FlightSql,
+    Statement,
 }
 ```
 
@@ -280,6 +281,10 @@ The web UI and its `/api/internal` routes.
 
 The Arrow Flight SQL service (on the Spark Connect listener).
 
+###### `Statement`
+
+The SQL statement API (`/api/sql/v1/`, on the Spark Connect listener).
+
 ##### Implementations
 
 ###### Methods
@@ -292,7 +297,7 @@ The Arrow Flight SQL service (on the Spark Connect listener).
 - ```rust
   pub fn as_str(self: Self) -> &'static str { /* ... */ }
   ```
-  The label value: `connect`, `admin`, `metrics`, `ui` or `flight-sql`.
+  The label value: `connect`, `admin`, `metrics`, `ui`, `flight-sql` or `statement`.
 
 ###### Trait Implementations
 
