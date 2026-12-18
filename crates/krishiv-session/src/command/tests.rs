@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use futures::executor::block_on;
 use krishiv_plan::SourceId;
+use krishiv_sql::ast::{Expr, ExprKind};
 
 use super::*;
 
