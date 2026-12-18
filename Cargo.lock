@@ -3442,6 +3442,7 @@ dependencies = [
  "arrow-schema 60.2.0",
  "arrow-select 60.2.0",
  "async-trait",
+ "brotli-decompressor 6.0.1",
  "bytes",
  "bzip2",
  "chrono",
@@ -3503,6 +3504,8 @@ dependencies = [
 name = "krishiv-mcp"
 version = "0.3.0"
 dependencies = [
+ "arrow-array 60.2.0",
+ "arrow-schema 60.2.0",
  "futures",
  "krishiv-common",
  "krishiv-functions",

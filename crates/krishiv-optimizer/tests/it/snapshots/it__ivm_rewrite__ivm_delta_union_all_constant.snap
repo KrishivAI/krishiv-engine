@@ -1,0 +1,8 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_rewrite.rs
+expression: SELECT a FROM t UNION ALL VALUES (1)
+---
+Linear #1: Union
+:- DeltaScan #2 (-, -]: Scan spark_catalog.default.t [a#0]
++- Linear #3: Project [1 AS col1#3]
+   +- Constant #4: OneRowRelation

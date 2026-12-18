@@ -409,3 +409,51 @@ fn mv_primary_key_duplicates_follow_case_sensitivity() {
     let e = parse_statement(dup, &sensitive).expect_err(dup);
     assert_eq!(e.error.error_class(), ErrorClass::ColumnAlreadyExists);
 }
+
+#[test]
+fn or_replace_materialized_view() {
+    // A Krishiv extension (design 0.4 M4 §4.3): Spark 4.2.0 is PARSE_SYNTAX_ERROR at 'MATERIALIZED', pos 18.
+    let Statement::CreatePipelineDataset(c) =
+        parse("CREATE OR REPLACE MATERIALIZED VIEW mv AS SELECT 1")
+    else {
+        panic!("not a pipeline dataset")
+    };
+    assert_eq!(c.kind, PipelineDatasetKind::MaterializedView);
+    assert!(c.table.or_replace);
+    assert_eq!(c.maintenance, None);
+
+    let view = maintenance(
+        "CREATE OR REPLACE MATERIALIZED VIEW mv ON DEFINITION CHANGE ERROR AS SELECT 1",
+    );
+    assert!(view.on_definition_change_error);
+    let view = maintenance(
+        "create or replace materialized view mv refresh manual on definition change error \
+         incremental always as select 1",
+    );
+    assert!(view.on_definition_change_error);
+    assert_eq!(view.incremental, Some(IncrementalMode::Always));
+}
+
+#[test]
+fn or_replace_materialized_view_rejects() {
+    let syntax = [
+        // Spark's own answer: without OR REPLACE the clause does not exist (4.2.0: at 'ON', pos 28).
+        "CREATE MATERIALIZED VIEW mv ON DEFINITION CHANGE ERROR AS SELECT 1",
+        "CREATE OR REPLACE MATERIALIZED VIEW mv ON DEFINITION CHANGE REPLACE AS SELECT 1",
+        "CREATE OR REPLACE MATERIALIZED VIEW mv ON DEFINITION ERROR AS SELECT 1",
+        "CREATE OR REPLACE MATERIALIZED VIEW IF NOT EXISTS mv AS SELECT 1",
+        "CREATE OR REPLACE STREAMING TABLE st AS SELECT 1",
+        "CREATE OR REPLACE TEMPORARY MATERIALIZED VIEW mv AS SELECT 1",
+        "CREATE OR REPLACE TABLE t ON DEFINITION CHANGE ERROR AS SELECT 1",
+    ];
+    for sql in syntax {
+        assert_eq!(fails(sql).0, ErrorClass::ParseSyntaxError, "{sql}");
+    }
+    assert_eq!(
+        fails("CREATE MATERIALIZED VIEW mv ON DEFINITION CHANGE ERROR AS SELECT 1").2,
+        28
+    );
+    let sql = "CREATE OR REPLACE MATERIALIZED VIEW mv ON DEFINITION CHANGE ERROR \
+               ON DEFINITION CHANGE ERROR AS SELECT 1";
+    assert_eq!(fails(sql).0, ErrorClass::DuplicateClauses);
+}

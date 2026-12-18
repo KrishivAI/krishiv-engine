@@ -43,6 +43,7 @@ use parquet::arrow::push_decoder::{
     ParquetPushDecoder, ParquetPushDecoderBuilder, RowGroupSelection,
 };
 use parquet::arrow::{ProjectionMask, RowNumber};
+use parquet::basic::Compression;
 use parquet::errors::ParquetError;
 use parquet::file::metadata::ParquetMetaDataBuilder;
 use parquet::file::metadata::page_index::PageIndexBuilder;
@@ -142,8 +143,9 @@ pub(crate) struct ParquetDecoder {
     planned: Vec<Unit>,
     /// The column chunk ranges of every unit planned at the start, sorted
     /// by start: what [`Self::check_page_headers`] looks pushed ranges up
-    /// in (pruned units may stay; checking their chunks is harmless).
-    chunk_ranges: Vec<Range<u64>>,
+    /// in (pruned units may stay; checking their chunks is harmless), with
+    /// the codec their pages are compressed with.
+    chunk_ranges: Vec<(Range<u64>, Compression)>,
     meta: Arc<ParquetMetadata>,
     /// Runtime filters (file level) and the generation each had when the
     /// remaining units were last pruned with it.
@@ -177,7 +179,7 @@ pub(crate) struct ParquetDecoder {
     sparse_units: Vec<usize>,
     /// The attached offset indexes' pages by column chunk (sorted by start):
     /// what [`Self::check_page_headers`] walks in a sparse range.
-    sparse: Vec<(Range<u64>, Vec<PageLocation>)>,
+    sparse: Vec<SparseChunk>,
     /// Heap bytes of the footer copy the attached offset indexes live in
     /// (held by the reader; the cached footer is not shared with it).
     attached_bytes: usize,
@@ -261,10 +263,17 @@ fn projection_mask(meta: &ParquetMetadata, paths: &[ColumnPath]) -> (ProjectionM
     )
 }
 
+/// A column chunk with an attached offset index.
+struct SparseChunk {
+    range: Range<u64>,
+    codec: Compression,
+    pages: Vec<PageLocation>,
+}
+
 /// The footer with the offset indexes attached, and the pages they list.
 struct Attached {
     reader: ArrowReaderMetadata,
-    sparse: Vec<(Range<u64>, Vec<PageLocation>)>,
+    sparse: Vec<SparseChunk>,
     /// Heap bytes of the footer copy with the offset indexes.
     bytes: usize,
 }
@@ -307,6 +316,7 @@ impl ParquetDecoder {
         let (mask, leaves) = projection_mask(meta, &req.projection);
         let mask_kept = mask.clone();
         let mut planned = Vec::with_capacity(units.units.len());
+        let mut chunk_ranges: Vec<(Range<u64>, Compression)> = Vec::new();
         let mut pruned = 0u64;
         for u in &units.units {
             let rows = usize::try_from(u.rows)
@@ -326,16 +336,18 @@ impl ParquetDecoder {
                 }
             };
             let rg = meta.reader.metadata().row_group(u.index);
-            let chunks: Vec<Range<u64>> = leaves
+            let first = chunk_ranges.len();
+            chunk_ranges.extend(leaves.iter().filter_map(|&l| {
+                let c = rg.columns().get(l)?;
+                let start =
+                    u64::try_from(c.dictionary_page_offset().unwrap_or(c.data_page_offset()))
+                        .ok()?;
+                let len = u64::try_from(c.compressed_size()).ok()?;
+                Some((start..start.checked_add(len)?, c.compression()))
+            }));
+            let chunks: Vec<Range<u64>> = chunk_ranges[first..]
                 .iter()
-                .filter_map(|&l| {
-                    let c = rg.columns().get(l)?;
-                    let start =
-                        u64::try_from(c.dictionary_page_offset().unwrap_or(c.data_page_offset()))
-                            .ok()?;
-                    let len = u64::try_from(c.compressed_size()).ok()?;
-                    Some(start..start.checked_add(len)?)
-                })
+                .map(|(r, _)| r.clone())
                 .collect();
             let chunk_bytes = chunks
                 .iter()
@@ -423,11 +435,7 @@ impl ParquetDecoder {
             units_pruned: pruned,
             ..ScanUnitMetrics::default()
         };
-        let mut chunk_ranges: Vec<Range<u64>> = planned
-            .iter()
-            .flat_map(|u| u.chunks.iter().cloned())
-            .collect();
-        chunk_ranges.sort_by_key(|r| (r.start, r.end));
+        chunk_ranges.sort_by_key(|(r, _)| (r.start, r.end));
         // The page index answers only what statistics left undecided, for a
         // scan that pushes a filter, and attaches the offset indexes of a
         // unit that has a selection (a take, a deletion vector: W2a), when
@@ -746,29 +754,38 @@ impl ParquetDecoder {
         // Pages of a chunk whose offset index is attached arrive in sparse
         // ranges: walk the headers of the pages each range holds.
         for (range, held) in ranges.iter().zip(bytes) {
-            let first = self.sparse.partition_point(|(c, _)| c.end <= range.start);
-            for (chunk, pages) in self.sparse[first..]
+            let first = self.sparse.partition_point(|s| s.range.end <= range.start);
+            for s in self.sparse[first..]
                 .iter()
-                .take_while(|(c, _)| c.start < range.end)
+                .take_while(|s| s.range.start < range.end)
             {
-                super::index_guard::sparse_pages(held, range.start, chunk.start, pages).map_err(
-                    |why| FormatError::Corrupt(format!("a page header is malformed: {}", why.0)),
-                )?;
+                super::index_guard::sparse_pages(
+                    held,
+                    range.start,
+                    s.range.start,
+                    &s.pages,
+                    s.codec,
+                )
+                .map_err(|why| {
+                    FormatError::Corrupt(format!("a page header is malformed: {}", why.0))
+                })?;
             }
         }
         for (range, held) in ranges.iter().zip(bytes) {
-            let first = self.chunk_ranges.partition_point(|c| c.start < range.start);
+            let first = self
+                .chunk_ranges
+                .partition_point(|(c, _)| c.start < range.start);
             let inside = self.chunk_ranges[first..]
                 .iter()
-                .take_while(|c| c.start < range.end)
-                .filter(|c| c.end <= range.end);
-            for c in inside {
+                .take_while(|(c, _)| c.start < range.end)
+                .filter(|(c, _)| c.end <= range.end);
+            for (c, codec) in inside {
                 let at = |offset: u64| usize::try_from(offset - range.start).ok();
                 if let Some(chunk) = at(c.start)
                     .zip(at(c.end))
                     .and_then(|(from, to)| held.get(from..to))
                 {
-                    super::thrift_guard::check_pages(chunk).map_err(|why| {
+                    super::thrift_guard::check_pages(chunk, *codec).map_err(|why| {
                         FormatError::Corrupt(format!("a page header is malformed: {why}"))
                     })?;
                 }
@@ -896,12 +913,16 @@ impl ParquetDecoder {
             for o in offsets.iter().filter(|o| planned.contains(&o.index)) {
                 let rg = footer.row_group(o.index);
                 for (leaf, index) in &o.leaves {
-                    if let Some(range) = chunk(rg, *leaf) {
-                        sparse.push((range, index.page_locations().clone()));
+                    if let Some((range, c)) = chunk(rg, *leaf).zip(rg.columns().get(*leaf)) {
+                        sparse.push(SparseChunk {
+                            range,
+                            codec: c.compression(),
+                            pages: index.page_locations().clone(),
+                        });
                     }
                 }
             }
-            sparse.sort_by_key(|(r, _)| (r.start, r.end));
+            sparse.sort_by_key(|s: &SparseChunk| (s.range.start, s.range.end));
             Ok(Some(Attached {
                 reader,
                 sparse,
@@ -1448,10 +1469,10 @@ fn spark_read_array(a: &ArrayRef) -> FormatResult<ArrayRef> {
 /// The bytes the page locations kept for the sparse header checks hold:
 /// a copy of each attached chunk's offset index, alive while the decoder
 /// is, so it counts toward the decoder's buffered bytes.
-fn sparse_bytes(sparse: &[(Range<u64>, Vec<PageLocation>)]) -> usize {
+fn sparse_bytes(sparse: &[SparseChunk]) -> usize {
     sparse
         .iter()
-        .map(|(_, pages)| pages.capacity() * std::mem::size_of::<PageLocation>())
+        .map(|s| s.pages.capacity() * std::mem::size_of::<PageLocation>())
         .sum::<usize>()
         .saturating_add(std::mem::size_of_val(sparse))
 }
