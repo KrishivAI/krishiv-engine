@@ -6,6 +6,7 @@
 //! the map check. Expected values: Spark 4.2.0 runs (2026-12-09, Spark
 //! Connect for the maps, `spark-sql` for the variants).
 
+use arrow_array::Array;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Int32Type, Int64Type};
 use futures::executor::block_on;
@@ -52,13 +53,23 @@ fn a_map_argument_is_refused_by_default() {
 fn the_legacy_switch_hashes_maps() {
     let s = Session::new().unwrap();
     one(&s, "set spark.sql.legacy.allowHashOnMapType=true").unwrap();
-    let int = |sql: &str| one(&s, sql).unwrap().as_primitive::<Int32Type>().value(0);
+    let int = |sql: &str| {
+        let a = one(&s, sql).unwrap();
+        let a = a.as_primitive::<Int32Type>();
+        assert!(a.is_valid(0), "{sql} is NULL");
+        a.value(0)
+    };
     assert_eq!(int("select hash(map(1,1))"), 245_521_047);
     assert_eq!(int("select hash(array(map(1,1)))"), 245_521_047);
     assert_eq!(int("select hash(named_struct('a',map(1,1)))"), 245_521_047);
     assert_eq!(int("select hash(cast(null as map<int,int>))"), 42);
     assert_eq!(int("select hash(map(1,1), map(1,1))"), 902_231_825);
-    let long = |sql: &str| one(&s, sql).unwrap().as_primitive::<Int64Type>().value(0);
+    let long = |sql: &str| {
+        let a = one(&s, sql).unwrap();
+        let a = a.as_primitive::<Int64Type>();
+        assert!(a.is_valid(0), "{sql} is NULL");
+        a.value(0)
+    };
     assert_eq!(long("select xxhash64(map(1,1))"), 9_083_826_852_238_114_423);
     assert_eq!(
         long("select xxhash64(1, map('a',1))"),
@@ -75,6 +86,7 @@ fn a_map_free_argument_still_hashes() {
     let s = Session::new().unwrap();
     let a = one(&s, "select hash(array(1), named_struct('a', 1))").unwrap();
     // The seed runs through both arguments, as through the key and value of `hash(map(1,1))`'s oracle.
+    assert!(a.as_primitive::<Int32Type>().is_valid(0));
     assert_eq!(a.as_primitive::<Int32Type>().value(0), 245_521_047);
 }
 

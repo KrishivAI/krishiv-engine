@@ -164,3 +164,17 @@ fn an_unset_fallback_entry_reads_its_parent() {
         "[]"
     );
 }
+
+#[test]
+fn an_unset_environment_name_reads_the_profiles_spark_default() {
+    // `spark.sql.ansi.enabled` is false in Spark 3.5 and true in 4.x: the release's default stands,
+    // not the registered entry's.
+    for (profile, expected) in [(SparkProfile::V3_5, "false"), (SparkProfile::V4_3, "true")] {
+        let s = Session::builder().profile(profile).build().unwrap();
+        assert_eq!(
+            select(&s, "${env:spark.sql.ansi.enabled}"),
+            expected,
+            "{profile:?}"
+        );
+    }
+}

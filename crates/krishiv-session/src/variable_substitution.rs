@@ -95,17 +95,17 @@ impl crate::Session {
                         )
                     },
                     default: &|k| {
-                        // A hint entry has no default of its own (`spark.sql.shuffle.partitions`): the
-                        // release's Spark default stands, as in `ConfigEntry.defaultValueString`.
-                        crate::conf::registered_default(k).or_else(|| {
-                            match krishiv_common::config::spark_default(profile.line(), k)?.default
-                            {
-                                krishiv_common::config::SparkDefault::Value(v) => {
-                                    Some(v.to_owned())
-                                }
-                                _ => None,
+                        // The profile's Spark release default stands first (`spark.sql.ansi.enabled` is
+                        // false in 3.5, true in 4.x), as in `ConfigEntry.defaultValueString`; the
+                        // registered default answers a key the release does not list.
+                        match krishiv_common::config::spark_default(profile.line(), k)
+                            .map(|e| e.default)
+                        {
+                            Some(krishiv_common::config::SparkDefault::Value(v)) => {
+                                Some(v.to_owned())
                             }
-                        })
+                            _ => crate::conf::registered_default(k),
+                        }
                     },
                     environment: self.reads_environment(config),
                 },
