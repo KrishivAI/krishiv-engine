@@ -465,7 +465,44 @@ impl CallerCatalog for UnityDeclared {
     }
 }
 
+/// Held across a DDL request: dropped before `done`, the caller's future was cancelled while the request ran on the
+/// blocking pool and may still complete, so what is kept of the table is dropped and the epoch moves as if it had.
+struct IfCancelled<'a> {
+    catalog: &'a UnityDeclared,
+    caller: &'a CatalogCaller,
+    id: Option<&'a TableIdent>,
+    armed: bool,
+}
+
+impl IfCancelled<'_> {
+    /// The request answered (done or refused): the caller handles the outcome.
+    fn done(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for IfCancelled<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.catalog.changed(self.caller, self.id);
+        }
+    }
+}
+
 impl UnityDeclared {
+    fn guard<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: Option<&'a TableIdent>,
+    ) -> IfCancelled<'a> {
+        IfCancelled {
+            catalog: self,
+            caller,
+            id,
+            armed: true,
+        }
+    }
+
     /// Drops what is kept of `id` (vended answers, both spellings) and moves the epoch: after a change that succeeded.
     fn changed(&self, caller: &CatalogCaller, id: Option<&TableIdent>) {
         if let Some(id) = id {
@@ -486,10 +523,14 @@ impl CallerWrite for UnityDeclared {
             let who = rest_caller(caller);
             let namespace = namespace.to_vec();
             let extra = info.location.is_some() || !info.properties.is_empty();
-            self.blocking(quoted(&self.name), move |c| {
-                c.create_schema_as(&who, &namespace, info.comment.as_deref(), extra)
-            })
-            .await?;
+            let guard = self.guard(caller, None);
+            let created = self
+                .blocking(quoted(&self.name), move |c| {
+                    c.create_schema_as(&who, &namespace, info.comment.as_deref(), extra)
+                })
+                .await;
+            guard.done();
+            created?;
             self.changed(caller, None);
             Ok(())
         })
@@ -504,13 +545,16 @@ impl CallerWrite for UnityDeclared {
         Box::pin(async move {
             let who = rest_caller(caller);
             let owned = namespace.to_vec();
-            let (dropped, result) = self
+            let guard = self.guard(caller, None);
+            let answer = self
                 .blocking(quoted(&self.name), move |c| {
                     let mut dropped = Vec::new();
                     let result = c.drop_schema_as(&who, &owned, cascade, &mut dropped);
                     Ok((dropped, result))
                 })
-                .await?;
+                .await;
+            guard.done();
+            let (dropped, result) = answer?;
             // Tables CASCADE dropped are gone even when a later request failed.
             for name in dropped {
                 let id = TableIdent {
@@ -536,11 +580,14 @@ impl CallerWrite for UnityDeclared {
             let ignore = matches!(mode, CreateMode::IgnoreIfExists);
             let who = rest_caller(caller);
             let id = info.ident.clone();
+            let guard = self.guard(caller, Some(&id));
             let created = self
                 .blocking(quoted(&self.name), move |c| {
                     c.create_table_as(&who, &info, ignore)
                 })
-                .await?;
+                .await;
+            guard.done();
+            let created = created?;
             if created {
                 self.changed(caller, Some(&id));
             }
@@ -557,11 +604,14 @@ impl CallerWrite for UnityDeclared {
         Box::pin(async move {
             let who = rest_caller(caller);
             let (namespace, table) = (id.namespace.clone(), id.name.clone());
+            let guard = self.guard(caller, Some(id));
             let dropped = self
                 .blocking(quoted(&self.name), move |c| {
                     c.drop_table_as(&who, &namespace, &table)
                 })
-                .await?;
+                .await;
+            guard.done();
+            let dropped = dropped?;
             if dropped {
                 self.changed(caller, Some(id));
             }

@@ -177,6 +177,25 @@ fn create_schema_sends_once_and_moves_the_epoch_only_on_success() {
     assert_eq!(c.epoch(), after);
 }
 
+/// A DDL future dropped while its request runs on the blocking pool may still complete there: the epoch moves.
+#[test]
+fn a_cancelled_create_schema_moves_the_epoch() {
+    use futures::FutureExt as _;
+    let server = uc();
+    let c = built(&server, true);
+    let w = c.as_write().unwrap();
+    let before = c.epoch();
+    run(async {
+        let who = caller();
+        let late = ["Late".to_owned()];
+        let mut f = w.create_namespace(&who, &late, NamespaceInfo::default());
+        // One poll starts the request and leaves the future pending; then the caller gives up.
+        assert!((&mut f).now_or_never().is_none());
+        drop(f);
+    });
+    assert_ne!(c.epoch(), before);
+}
+
 /// A location or properties on a schema are refused before any request.
 #[test]
 fn create_schema_refuses_what_uc_cannot_hold() {
