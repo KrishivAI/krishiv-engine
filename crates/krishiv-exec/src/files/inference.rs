@@ -30,15 +30,17 @@ pub(super) fn scanned_files(
 }
 
 impl FileReads {
-    /// Whether `format`'s schema inference leaves zero-byte files out: Parquet's under the Spark 4.3
-    /// profile (`krishiv.io.parquet.inferFromEmptyFiles` off). Up to 4.2 it opens them and fails; CSV,
-    /// JSON and text infer from them what an empty file gives.
+    /// Whether `format`'s schema inference leaves zero-byte files out: ORC's always (Spark's
+    /// `OrcUtils.readSchema` skips a zero-length file, so one alone is `UNABLE_TO_INFER_SCHEMA`),
+    /// Parquet's under the Spark 4.3 profile (`krishiv.io.parquet.inferFromEmptyFiles` off). Up to
+    /// 4.2 Parquet opens them and fails; CSV, JSON and text infer from them what an empty file gives.
     pub(super) fn skips_empty_files(&self, format: &str) -> bool {
-        format == "parquet"
-            && !matches!(
-                self.session.get(&IO_PARQUET_INFER_EMPTY_FILES),
-                Some(ConfigValue::Bool(true))
-            )
+        format == "orc"
+            || (format == "parquet"
+                && !matches!(
+                    self.session.get(&IO_PARQUET_INFER_EMPTY_FILES),
+                    Some(ConfigValue::Bool(true))
+                ))
     }
 
     /// Whether the read asks to merge the files' schemas: the

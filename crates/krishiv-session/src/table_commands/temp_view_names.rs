@@ -5,6 +5,12 @@
 use super::*;
 
 impl Session {
+    /// Whether `DROP TABLE name` drops a temporary entry: [`Self::temp_entry_of`], but never a Python
+    /// data source's derived name, which the user did not make and cannot drop.
+    pub(crate) fn drops_temp_entry(&self, name: &TableName, env: &QueryEnv) -> bool {
+        self.temp_entry_of(name, env) && !crate::python_sources::is_python_source_name(&name.name)
+    }
+
     /// The name a temporary view is created under: one part, or from Spark 4.2 on the view of
     /// `session.view` or `system.session.view`.
     pub(super) fn own_temp_view_name<'n>(&self, parts: &'n [String]) -> Option<&'n str> {
