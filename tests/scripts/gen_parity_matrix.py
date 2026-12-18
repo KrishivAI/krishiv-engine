@@ -8,12 +8,17 @@ Nothing is imported or built. The matrix is not checked in: most feature changes
     python3 -I tests/scripts/gen_parity_matrix.py --out DIR   # parity-matrix.md and .json
     python3 -I tests/scripts/gen_parity_matrix.py --check     # CI: every source still parses, no new P1 gap
     python3 -I tests/scripts/gen_parity_matrix.py --write-baseline   # accept the current P1 gaps
+    python3 -I tests/scripts/gen_parity_matrix.py --write-capabilities   # rewrite tests/parity/capabilities.json
 
 ``--check`` fails when a source yields no names (its format changed, so a column would read "no"
 everywhere), when a statement pairs with a method PySpark does not have, or when a P1 gap (a PySpark
 name a surface lacks) is not in ``tests/parity/gap-baseline.json``. The baseline only shrinks: close a
 gap and delete its line; ``--write-baseline`` rewrites it, and a diff that adds names needs a reason in
-the PR. For a new Spark release,
+the PR. ``tests/parity/exceptions.json`` lists capabilities no Krishiv surface will have (``name``,
+``surfaces``, ``reason``, ``decided``): they read ``exception`` instead of ``no`` or ``stub``, are never
+gaps, and ``--check`` fails on a name the matrix does not know or a surface that has it after all.
+``tests/parity/capabilities.json`` is the matrix as data for the tools that check against it (MCP, CLI,
+web console); ``--check`` fails when it is stale and ``--write-capabilities`` rewrites it. For a new Spark release,
 rewrite the snapshot from an unpacked ``pyspark`` package:
 
     python3 -I tests/scripts/gen_parity_matrix.py --snapshot-from $SPARK_HOME/python/pyspark
@@ -31,6 +36,8 @@ from collections import Counter
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SNAPSHOT = ROOT / "tests/parity/pyspark-names.json"
 BASELINE = ROOT / "tests/parity/gap-baseline.json"
+EXCEPTIONS = ROOT / "tests/parity/exceptions.json"
+CAPABILITIES = ROOT / "tests/parity/capabilities.json"
 SURFACES = ("python", "rust", "js")
 
 # Method tables: PySpark class -> (PySpark file, Rust types, JS classes, JS exports counted too).
@@ -375,11 +382,64 @@ def build(snapshot: dict) -> tuple[dict, list[str]]:
     return data, source_problems(snapshot, found)
 
 
+def apply_exceptions(data: dict, exceptions: list[dict]) -> list[str]:
+    """Marks each excepted capability `exception` on its surfaces; the problems of the list."""
+    problems = []
+    rows = {f["name"]: f for f in data["functions"]}
+    rows.update({f"{m['class']}.{m['name']}": m for m in data["methods"]})
+    seen = set()
+    for entry in exceptions:
+        name = entry.get("name", "")
+        missing = [k for k in ("name", "surfaces", "reason", "decided") if not entry.get(k)]
+        if missing:
+            problems.append(f"exceptions.json {name or entry}: no {', '.join(missing)}")
+            continue
+        if name in seen:
+            problems.append(f"exceptions.json {name}: listed twice")
+        seen.add(name)
+        row = rows.get(name)
+        if row is None:
+            problems.append(f"exceptions.json {name}: not a function or class.method of the matrix")
+            continue
+        for surface in entry["surfaces"]:
+            if surface not in SURFACES:
+                problems.append(f"exceptions.json {name}: unknown surface {surface}")
+            elif row[surface] == "yes":
+                problems.append(f"exceptions.json {name}: {surface} has it, drop the exception")
+            else:
+                row[surface] = "exception"
+    return problems
+
+
+def capabilities(data: dict, exceptions: list[dict]) -> dict:
+    """The matrix as data: one entry per function or class method, its kind and each surface's state."""
+    entries = [
+        {"name": f["name"], "kind": "function", "sql": f["sql"], **{s: f[s] for s in SURFACES}}
+        for f in data["functions"]
+    ] + [
+        {"name": f"{m['class']}.{m['name']}", "kind": "method", **{s: m[s] for s in SURFACES}} for m in data["methods"]
+    ]
+    return {
+        "schema": "krishiv.parity-capabilities.v1",
+        "pyspark_version": data["pyspark_version"],
+        "states": ["yes", "no", "stub", "exception"],
+        "exceptions": exceptions,
+        "capabilities": entries,
+    }
+
+
+def capabilities_text(caps: dict) -> str:
+    """One capability per line, so a diff shows the capability that changed."""
+    head = {k: v for k, v in caps.items() if k != "capabilities"}
+    body = ",\n".join(" " + json.dumps(e, separators=(",", ":")) for e in caps["capabilities"])
+    return json.dumps(head, indent=1)[:-2] + ',\n "capabilities": [\n' + body + "\n ]\n}\n"
+
+
 def gaps(rows: list[dict], surface: str) -> dict[str, list[str]]:
     """The rows `surface` lacks (a stub is lacking), by rank. A Rust-only name is P3 for the others."""
     out: dict[str, list[str]] = {"P1": [], "P2": [], "P3": []}
     for row in rows:
-        if row[surface] == "yes":
+        if row[surface] in ("yes", "exception"):
             continue
         label = f"{row['class']}.{row['name']}" if "class" in row else row["name"]
         present = row["pyspark"] or row.get("sql") in ("supported", "partial") or row["rust"] == "yes"
@@ -480,6 +540,7 @@ def main() -> None:
     mode.add_argument("--out", type=pathlib.Path, help="write the matrix into this directory")
     mode.add_argument("--check", action="store_true", help="fail when a source no longer parses")
     mode.add_argument("--write-baseline", action="store_true", help="accept the current P1 gaps")
+    mode.add_argument("--write-capabilities", action="store_true", help="rewrite tests/parity/capabilities.json")
     mode.add_argument("--snapshot-from", type=pathlib.Path, help="rewrite the PySpark names snapshot")
     opts = args.parse_args()
     if opts.snapshot_from:
@@ -488,11 +549,17 @@ def main() -> None:
         SNAPSHOT.write_text(text + "\n", encoding="utf-8")
         return
     data, problems = build(json.loads(SNAPSHOT.read_text(encoding="utf-8")))
+    exceptions = json.loads(EXCEPTIONS.read_text(encoding="utf-8")) if EXCEPTIONS.exists() else []
+    problems += apply_exceptions(data, exceptions)
     if problems:
         raise SystemExit("parity matrix sources:\n" + "\n".join(f"  {p}" for p in problems))
     # `markdown` also adds the ranked gaps to `data`, so it runs before the JSON is written.
     text = markdown(data, data["pyspark_version"])
     current = p1_gaps(data)
+    caps = capabilities_text(capabilities(data, exceptions))
+    if opts.write_capabilities:
+        CAPABILITIES.write_text(caps, encoding="utf-8")
+        return
     if opts.write_baseline:
         BASELINE.write_text(json.dumps(current, indent=1) + "\n", encoding="utf-8")
         return
@@ -503,6 +570,13 @@ def main() -> None:
             raise SystemExit(
                 "new P1 parity gaps (a PySpark name a surface lacks; implement it or, with a reason in the PR, "
                 "run --write-baseline):\n" + "\n".join(f"  {a}" for a in added)
+            )
+    if opts.check:
+        have = CAPABILITIES.read_text(encoding="utf-8") if CAPABILITIES.exists() else ""
+        if have != caps:
+            raise SystemExit(
+                "tests/parity/capabilities.json is stale: run "
+                "`python3 -I tests/scripts/gen_parity_matrix.py --write-capabilities` and commit it"
             )
     if opts.out:
         opts.out.mkdir(parents=True, exist_ok=True)
