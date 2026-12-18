@@ -52,6 +52,11 @@ def _plus_one_calls(*sessions: SparkSession) -> int:
     return total
 
 
+def _plus_one_counted(*sessions: SparkSession) -> int:
+    """The profiler's own exact call count of every ``plus_one`` entry in the ``perf`` registries of ``sessions``."""
+    return sum(e.calls for s in sessions for e in s._profile_registry.perf.values() if e.name == "plus_one")
+
+
 def test_off_by_default_collects_nothing(spark: SparkSession, capsys: pytest.CaptureFixture[str]) -> None:
     plus_one = _plus_one()
     assert [r[0] for r in spark.range(3).select(plus_one("id")).collect()] == [1, 2, 3]
@@ -195,6 +200,7 @@ def test_two_sessions_profiling_at_once_do_not_raise(spark: SparkSession) -> Non
 
     # The UDF expression reads the active session's mode when it is built: set it before any thread.
     spark.conf.set("spark.sql.pyspark.udf.profiler", "perf")
+    counted_before = _plus_one_counted(spark, other)
 
     def run(session: SparkSession) -> None:
         try:
@@ -208,7 +214,10 @@ def test_two_sessions_profiling_at_once_do_not_raise(spark: SparkSession) -> Non
     for t in threads:
         t.join()
     assert errors == []
-    # Every call is profiled once, in the registry of one of the two sessions (today the active one's).
+    # Every call is counted once, exactly, in the registry of one of the two sessions (today the active one's).
+    counted = _plus_one_counted(spark, other) - counted_before
+    assert counted == 4 * 30
+    # cProfile's own count is exact only with a GIL.
     gil = getattr(sys, "_is_gil_enabled", lambda: True)()
     assert _count_is_plausible(_plus_one_calls(spark, other), 4 * 30, gil=gil)
     other.profile.clear()
