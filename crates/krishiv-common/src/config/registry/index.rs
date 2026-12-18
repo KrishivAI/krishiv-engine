@@ -60,6 +60,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.io.text.timeNanos", &IO_TEXT_TIME_NANOS),
     ("krishiv.spill.compression", &SPILL_COMPRESSION),
     ("krishiv.sql.timestampType", &SQL_TIMESTAMP_TYPE),
+    ("krishiv.statement.enabled", &STATEMENT_ENABLED),
     ("krishiv.ui.allowedOrigins", &UI_ALLOWED_ORIGINS),
     ("krishiv.catalog.maxColumns", &CATALOG_MAX_COLUMNS),
     ("krishiv.deterministicOrder", &DETERMINISTIC_ORDER),
@@ -92,6 +93,8 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.resultCache.enabled", &RESULT_CACHE_ENABLED),
     ("krishiv.server.allowedHosts", &SERVER_ALLOWED_HOSTS),
     ("krishiv.session.memoryLimit", &SESSION_MEMORY_LIMIT),
+    ("krishiv.statement.resultDir", &STATEMENT_RESULT_DIR),
+    ("krishiv.statement.resultTtl", &STATEMENT_RESULT_TTL),
     ("spark.sql.binaryOutputStyle", &BINARY_OUTPUT_STYLE),
     ("spark.sql.mapKeyDedupPolicy", &MAP_KEY_DEDUP_POLICY),
     ("krishiv.advisor.skew.minRows", &ADVISOR_SKEW_MIN_ROWS),
@@ -109,6 +112,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.sql.session.timeZone", &SESSION_TIME_ZONE),
     ("krishiv.sql.timeType.enabled", &TIME_TYPE),
     ("krishiv.state.putBufferBytes", &STATE_PUT_BUFFER_BYTES),
+    ("krishiv.statement.chunkBytes", &STATEMENT_CHUNK_BYTES),
     ("krishiv.write.idempotencyKey", &WRITE_IDEMPOTENCY_KEY),
     ("spark.sql.shuffle.partitions", &SHUFFLE_PARTITIONS_HINT),
     ("krishiv.access.external.token", &ACCESS_EXTERNAL_TOKEN),
@@ -158,6 +162,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &MEMORY_SPILL_WAIT_TIMEOUT,
     ),
     ("krishiv.sql.legacy.javaCharsets", &LEGACY_JAVA_CHARSETS),
+    (
+        "krishiv.statement.maxStoreBytes",
+        &STATEMENT_MAX_STORE_BYTES,
+    ),
     ("krishiv.system.queries.capacity", &SYSTEM_QUERIES_CAPACITY),
     ("spark.connect.grpc.binding.port", &CONNECT_PORT),
     ("spark.sql.files.maxPartitionNum", &FILES_MAX_PARTITION_NUM),
@@ -463,6 +471,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STATE_MAX_INSTANCES_PER_WORKER,
     ),
     (
+        "krishiv.statement.streamIdleTimeout",
+        &STATEMENT_STREAM_IDLE_TIMEOUT,
+    ),
+    (
         "spark.sql.pyspark.plotting.max_rows",
         &PYSPARK_PLOTTING_MAX_ROWS,
     ),
@@ -513,6 +525,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.legacy.codingErrorAction",
         &LEGACY_CODING_ERROR_ACTION,
+    ),
+    (
+        "krishiv.statement.maxActivePerCaller",
+        &STATEMENT_MAX_ACTIVE_PER_CALLER,
     ),
     (
         "krishiv.workload.resourceGroups.file",

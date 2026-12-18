@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The `krishiv.spill.*` config entries: where operators spill, the byte cap and the file
-//! compression. All are fixed when the process starts.
+//! The spill entries (`krishiv.spill.*`), re-exported by `registry.rs`: where operators spill, how much, and how the files are compressed and kept out of the page cache.
 
 use std::borrow::Cow;
 

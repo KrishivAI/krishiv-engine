@@ -20,9 +20,16 @@ impl Session {
     ///
     /// Spark raises `INTERNAL_ERROR` for `CREATE STREAMING TABLE st` without a query; here it is this
     /// refusal, like the form with a query.
-    pub(crate) fn exec_create_pipeline_dataset(
+    ///
+    /// A materialized view declared `INCREMENTAL ALWAYS` whose query has a refresh-level reason is
+    /// refused for that first (`KRISHIV_MV_NOT_INCREMENTALIZABLE`), so the reason is what the caller sees.
+    pub(crate) async fn exec_create_pipeline_dataset(
+        &self,
         c: &CreatePipelineDataset,
+        env: &crate::session::QueryEnv,
+        redacted: &krishiv_common::redact::RedactedSql,
     ) -> Result<DataFrame, KrishivError> {
+        self.check_incremental_always(c, env, redacted).await?;
         Err(UnsupportedFeatureCreatePipelineDatasetQueryExecution {
             pipeline_dataset_type: c.kind.name().to_owned(),
         }
