@@ -117,7 +117,8 @@ impl Session {
         built.invalidate(&caller, &id);
         result.map_err(|e| match e.error_class() {
             ErrorClass::KrishivIcebergProcedureTableNotFound => TableOrViewNotFound {
-                relation_name: krishiv_common::names::quote_parts(&named),
+                // Iceberg's `NoSuchTableException` prints the identifier plain (golden `create-branch.missing-table`).
+                relation_name: named.join("."),
                 search_path: self.search_path(),
             }
             .into(),

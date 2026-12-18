@@ -860,6 +860,12 @@ fn branch_and_tag_ddl_runs_through_the_rest_catalog() {
     // Golden `create-branch.missing-table`: Spark's class, not the procedure's.
     let e = run("ALTER TABLE lake.db.nope CREATE BRANCH b").unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
+    // The golden's message names the table plain: `The table or view db.nope cannot be found.`
+    assert!(
+        e.to_string()
+            .contains("The table or view db.nope cannot be found."),
+        "{e}"
+    );
     // The internal procedure is callable, so it checks its words and numbers itself.
     let before = refs();
     for args in [
