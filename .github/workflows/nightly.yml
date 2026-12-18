@@ -95,6 +95,8 @@ jobs:
         uses: $/.github/actions/install-tool
         with:
           tool: sccache@0.18.0,cargo-nextest@0.9.148
+      # `--all-features` turns on krishiv-format-vortex's `vortex` (C++ compiler and libclang; option B, 2026-12-17).
+      - uses: $/.github/actions/setup-vortex-build
       - name: clippy (all features)
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: nextest (all features)
@@ -881,6 +883,8 @@ jobs:
       # rustdoc JSON ships only on nightly; pinning keeps runs reproducible.
       - name: Nightly toolchain
         run: rustup toolchain install nightly-2026-08-12 --profile minimal
+      # krishiv-format-vortex's snapshot is taken with its `vortex` feature (C++ compiler and libclang).
+      - uses: $/.github/actions/setup-vortex-build
       - name: Pinned tools (sccache, cargo-public-api)
         uses: $/.github/actions/install-tool
         with:
@@ -888,7 +892,10 @@ jobs:
       - name: Diff against the snapshots
         run: |
           for crate in krishiv krishiv-session krishiv-udf-sdk krishiv-format-vortex; do
-            cargo +nightly-2026-08-12 public-api -ss -p "$crate" \
+            features=""
+            [ "$crate" = krishiv-format-vortex ] && features="--features vortex"
+            # shellcheck disable=SC2086
+            cargo +nightly-2026-08-12 public-api -ss -p "$crate" $features \
               > "$RUNNER_TEMP/$crate.txt"
             diff -u "crates/$crate/public-api.txt" "$RUNNER_TEMP/$crate.txt"
           done

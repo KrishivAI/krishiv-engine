@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `read_metadata` over files Vortex wrote at the pin, through a real
-//! `IoContext` on an in-memory store.
+//! `IoContext` on an in-memory store. Built only with the `vortex` feature.
+#![cfg(feature = "vortex")]
 
 use std::sync::Arc;
 
