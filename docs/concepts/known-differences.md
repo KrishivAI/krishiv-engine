@@ -163,6 +163,37 @@ and a map key shows it as `?`. On those reads only (the profiles before 4.2, or 
 of those private-use characters itself reads as the surrogate it stands for. Every other read keeps such a character
 as it is, and leaves a record with a lone surrogate in a name malformed, as Spark 4.2 and later do.
 
+## Delta change data feed reads
+
+`readChangeFeed`, `table_changes` and `table_changes_by_path` follow delta-spark 4.4.1 (and 3.2.0 under the Spark 3.5
+profile: see below). Krishiv refuses, by name (`KRISHIV_UNSUPPORTED_FEATURE`), where delta-spark reads:
+
+- `startingVersion`, `startingTimestamp`, `endingVersion` or `endingTimestamp` without `readChangeFeed`, and a
+  `readChangeFeed` value other than `true` or `false`.
+- The same table read as a feed and as a table, or as two different ranges, in one query; a feed read of a temporary
+  table or view; a bare table name that may be the same table as a qualified one read another way.
+- An argument of `table_changes` that is not a literal (delta-spark folds constant expressions such as `1 + 1`), and a
+  NULL table name.
+- A range option whose value is a secret.
+
+`table_changes` takes an `INT`, `BIGINT`, string or `TIMESTAMP` argument; any other literal type is
+`DELTA_UNSUPPORTED_EXPRESSION`, as in delta-spark (a bare `TIMESTAMP` literal under `spark.sql.timestampType =
+TIMESTAMP_NTZ` is the no-zone type, so it is refused too). A `TIMESTAMP` argument is cut to milliseconds; the special
+values `TIMESTAMP'epoch'`, `'now'`, `'today'`, `'yesterday'` and `'tomorrow'` are refused by name. A read of a catalog
+table or of ``delta.`path` `` in SQL with both `startingVersion` and `startingTimestamp` (or both ending keys) is
+`DELTA_MULTIPLE_CDC_BOUNDARY`; only `spark.read.format("delta").load(path)` takes the version over the timestamp.
+Calls and feed reads work inside views (permanent and temporary), CTEs and subquery expressions; a name a `WITH`
+defines is no table read.
+
+Under the Spark 3.5 profile (delta-spark 3.2.0) Krishiv gives the delta-spark 4.4.1 answer, so these differ there:
+a start version past the latest commit, `startingVersion = latest` and an end timestamp after the latest commit are
+errors without a class in 3.2.0 (Krishiv reads them as 4.4.1 does); a negative start version is `DELTA_EMPTY_DIRECTORY`
+(Krishiv: `DELTA_LOG_FILE_NOT_FOUND`); a NULL start is `DELTA_UNSUPPORTED_EXPRESSION` and `table_changes(t)` is
+`INCORRECT_NUMBER_OF_ARGUMENTS` (Krishiv gives the 4.4.1 answer for both: `DELTA_CDC_READ_NULL_RANGE_BOUNDARY` for a
+NULL start). delta-spark
+3.2.0 reads in-commit timestamps only under `delta.enableInCommitTimestamps-preview`; Krishiv reads the plain key, so
+a timestamp bound on a table with only the preview key resolves against file times.
+
 ## `TRUNCATE TABLE ... PARTITION` of a partition outside the table's directory
 
 Spark deletes the files of every matched partition wherever its location points. Krishiv refuses (`KRISHIV_UNSUPPORTED_FEATURE`)
