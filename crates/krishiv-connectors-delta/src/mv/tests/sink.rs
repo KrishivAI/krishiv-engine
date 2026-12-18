@@ -82,17 +82,24 @@ impl Env {
         }
     }
 
+    /// The Parquet files under the table's folder, in any subfolder but the log.
     pub(super) fn data_files(&self) -> usize {
-        std::fs::read_dir(self.log.parent().unwrap())
-            .unwrap()
-            .filter(|e| {
-                e.as_ref()
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .ends_with(".parquet")
-            })
-            .count()
+        fn count(dir: &std::path::Path) -> usize {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .map(|p| {
+                    if p.ends_with("_delta_log") {
+                        0
+                    } else if p.is_dir() {
+                        count(&p)
+                    } else {
+                        usize::from(p.extension().is_some_and(|x| x == "parquet"))
+                    }
+                })
+                .sum()
+        }
+        count(self.log.parent().unwrap())
     }
 }
 

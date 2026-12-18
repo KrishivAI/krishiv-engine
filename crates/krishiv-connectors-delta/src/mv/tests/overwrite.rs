@@ -18,7 +18,7 @@ fn q() -> SchemaRef {
 }
 
 impl Env {
-    fn overwrite_as(
+    pub(super) fn overwrite_as(
         &self,
         epoch: u64,
         table_id: &str,
@@ -203,7 +203,7 @@ fn nullability_and_comments_are_not_compared() {
     );
 }
 
-fn wider() -> SchemaRef {
+pub(super) fn wider() -> SchemaRef {
     Arc::new(Schema::new(vec![
         Field::new("k", DataType::Int64, false),
         Field::new("v", DataType::Int64, true),
@@ -211,7 +211,7 @@ fn wider() -> SchemaRef {
     ]))
 }
 
-fn wider_rows(keys: &[i64]) -> Vec<RecordBatch> {
+pub(super) fn wider_rows(keys: &[i64]) -> Vec<RecordBatch> {
     let b = batch(keys);
     let mut columns = b.columns().to_vec();
     columns.push(Arc::clone(&columns[1]));
@@ -219,7 +219,7 @@ fn wider_rows(keys: &[i64]) -> Vec<RecordBatch> {
 }
 
 /// The `metaData` action of the commit at `version`, its schema parsed.
-fn new_metadata(env: &Env, version: u64) -> (Value, Value) {
+pub(super) fn new_metadata(env: &Env, version: u64) -> (Value, Value) {
     let actions = env.actions(version);
     let meta = actions
         .iter()
@@ -303,9 +303,8 @@ fn lost_mv_properties_are_put_back_with_the_schema_kept() {
     assert_eq!(schema["fields"][0]["metadata"]["comment"], "the key");
 }
 
-#[test]
-fn a_column_mapped_revert_keeps_ids_by_path_and_writes_physical_names() {
-    let mut env = Env::new();
+/// A foreign commit that turns on column mapping by name over `k` and `v` (ids 1 and 2).
+pub(super) fn map_columns(env: &mut Env) {
     let mapped = |name: &str, id: i64| {
         json!({"name": name, "type": "long", "nullable": true, "metadata": {
             "delta.columnMapping.id": id,
@@ -330,6 +329,12 @@ fn a_column_mapped_revert_keeps_ids_by_path_and_writes_physical_names() {
             &config,
         ),
     ]);
+}
+
+#[test]
+fn a_column_mapped_revert_keeps_ids_by_path_and_writes_physical_names() {
+    let mut env = Env::new();
+    map_columns(&mut env);
     let version = committed(&env.overwrite_as(1, TABLE_ID, wider(), wider_rows(&[1])));
     let (meta, schema) = new_metadata(&env, version);
     let ids: Vec<_> = schema["fields"]
@@ -364,4 +369,29 @@ fn a_column_mapped_revert_keeps_ids_by_path_and_writes_physical_names() {
         has("col-k") && has("col-v") && has(w),
         "physical names in the footer"
     );
+}
+
+#[test]
+fn a_legacy_protocol_head_gets_the_deletion_vectors_feature_with_its_implied_features() {
+    let mut env = Env::new();
+    env.commit(&[
+        info("WRITE", &json!({})),
+        json!({"protocol": {"minReaderVersion": 1, "minWriterVersion": 2}}),
+    ]);
+    let version = committed(&env.overwrite_as(1, TABLE_ID, wider(), wider_rows(&[1])));
+    let actions = env.actions(version);
+    let protocol = actions
+        .iter()
+        .find_map(|a| a.get("protocol"))
+        .unwrap_or_else(|| panic!("no protocol in {actions:?}"));
+    assert_eq!(protocol["minReaderVersion"], 3);
+    assert_eq!(protocol["minWriterVersion"], 7);
+    assert_eq!(protocol["readerFeatures"], json!(["deletionVectors"]));
+    assert_eq!(
+        protocol["writerFeatures"],
+        json!(["appendOnly", "deletionVectors", "invariants"]),
+        "writer version 2's features stay listed"
+    );
+    assert!(actions[1].get("protocol").is_some(), "{actions:?}");
+    assert!(actions[2].get("metaData").is_some(), "{actions:?}");
 }

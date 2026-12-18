@@ -150,10 +150,25 @@ impl Committer for RevertCommitter {
         text.extend(encode(Box::new(rest.into_iter().map(Ok)))?);
         let path = commit_url(&state.root, state.head + 1)?;
         let size = text.len() as u64;
-        match engine
+        #[cfg(test)]
+        let hooked = test_hooks::at(&state.root, state.head + 1, &text);
+        #[cfg(test)]
+        if hooked == test_hooks::Put::FailBefore {
+            return Err(KernelError::generic(
+                "test: the store failed before the put",
+            ));
+        }
+        let put = engine
             .storage_handler()
-            .put(&path, Bytes::from(text), false)
-        {
+            .put(&path, Bytes::from(text), false);
+        #[cfg(test)]
+        let put = match put {
+            Ok(()) if hooked == test_hooks::Put::FailAfter => {
+                Err(KernelError::generic("test: the store failed after the put"))
+            }
+            other => other,
+        };
+        match put {
             Ok(()) => {
                 state.landed.store(true, Ordering::Release);
                 Ok(CommitResponse::Committed {
@@ -388,5 +403,50 @@ impl JsonHandler for VirtualJson {
         overwrite: bool,
     ) -> KernelResult<u64> {
         self.inner.write_json_file(path, data, overwrite)
+    }
+}
+
+/// Test-only hooks of the revert's put, keyed by table root: a test writes a foreign commit at
+/// the revert's version before its put (a lost race), or makes the store fail before or after
+/// it.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use url::Url;
+
+    /// What the put does after its hook.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Put {
+        /// Puts as usual.
+        Normal,
+        /// Fails without putting.
+        FailBefore,
+        /// Puts, then reports a failure.
+        FailAfter,
+    }
+
+    /// A hook: given the version about to be put and the commit file's text.
+    pub(crate) type Hook = Arc<dyn Fn(u64, &[u8]) -> Put + Send + Sync>;
+
+    static HOOKS: Mutex<BTreeMap<String, Hook>> = Mutex::new(BTreeMap::new());
+
+    /// Runs `hook` before every revert put of the table at `root`.
+    pub(crate) fn set(root: &Url, hook: Hook) {
+        HOOKS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(root.to_string(), hook);
+    }
+
+    /// The revert of the table at `root` is about to put `text` at `version`.
+    pub(crate) fn at(root: &Url, version: u64, text: &[u8]) -> Put {
+        let hook = HOOKS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(root.as_str())
+            .cloned();
+        hook.map_or(Put::Normal, |h| h(version, text))
     }
 }
