@@ -20,7 +20,7 @@ use crate::{EngineRuntime, Session};
 
 /// A catalog that only writes: it logs each call. `taken` exists already, `gone` does not.
 #[derive(Debug, Default)]
-struct Writer(Mutex<Vec<String>>);
+struct Writer(Mutex<Vec<String>>, Mutex<Vec<String>>);
 
 impl Writer {
     fn log(&self, line: String) {
@@ -28,6 +28,11 @@ impl Writer {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(line);
+    }
+
+    /// The columns of each created table: name, nullability and type, nested fields included.
+    fn columns(&self) -> Vec<String> {
+        std::mem::take(&mut *self.1.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn take(&self) -> Vec<String> {
@@ -81,6 +86,15 @@ impl CallerWrite for Writer {
         mode: CreateMode,
     ) -> BoxFuture<'a, Result<bool, KrishivError>> {
         let provider = info.properties.get("provider").cloned();
+        for c in &info.columns {
+            self.1
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(format!(
+                    "{} nullable={} {:?}",
+                    c.name, c.nullable, c.data_type
+                ));
+        }
         self.log(format!(
             "create table {} {provider:?} {mode:?}",
             info.ident.name
@@ -227,6 +241,36 @@ fn table_ddl_reaches_the_write_half() {
             "drop table gone purge=false",
             "drop table gone purge=false",
         ]
+    );
+}
+
+#[test]
+fn a_file_source_reaches_the_catalog_nullable_at_every_level() {
+    let w = Arc::new(Writer::default());
+    let s = with(Some(&w));
+    run(
+        &s,
+        "CREATE TABLE lake.db.a (x INT NOT NULL, s STRUCT<y: INT NOT NULL>) USING parquet LOCATION 'file:///t/a'",
+    )
+    .unwrap();
+    let columns = w.columns();
+    assert_eq!(columns.len(), 2, "{columns:?}");
+    for c in &columns {
+        assert!(c.contains("nullable=true"), "{c}");
+        assert!(!c.contains("nullable: false"), "{c}");
+    }
+}
+
+#[test]
+fn the_default_provider_is_checked_for_delta_too() {
+    let w = Arc::new(Writer::default());
+    let s = with(Some(&w));
+    run(&s, "SET spark.sql.sources.default=delta").unwrap();
+    let e = run(&s, "CREATE TABLE lake.db.a (x INT) LOCATION 'file:///t/a'").unwrap_err();
+    assert!(e.to_string().contains("delta"), "{e}");
+    assert!(
+        w.take().is_empty(),
+        "the refused CREATE reached the catalog"
     );
 }
 

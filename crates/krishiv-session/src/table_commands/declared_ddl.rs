@@ -150,11 +150,17 @@ impl Session {
         }
         // Registering a Delta table writes no `_delta_log`, so a later read or write of it would fail: refused until
         // the initial commit is written (Spark's DeltaCatalog does). File sources drop NOT NULL, as Spark does.
-        let is_delta = t
-            .using
-            .as_ref()
-            .is_some_and(|u| u.parts.len() == 1 && u.parts[0].value.eq_ignore_ascii_case("delta"));
-        if is_delta {
+        let provider = match &t.using {
+            Some(using) => using
+                .parts
+                .iter()
+                .map(|p| p.value.as_str())
+                .collect::<Vec<_>>()
+                .join("."),
+            // Spark resolves a missing USING from spark.sql.sources.default.
+            None => self.provider_of(None)?,
+        };
+        if provider.eq_ignore_ascii_case("delta") {
             return Err(unsupported(
                 "CREATE TABLE USING delta in a declared catalog (the Delta log is not written yet)",
             ));
@@ -168,24 +174,14 @@ impl Session {
             }
             columns.push(TableColumn {
                 name: c.name,
-                data_type: c.data_type,
+                // A file source's schema is nullable at every level, as Spark's `asNullable` makes it.
+                data_type: c.data_type.as_nullable(),
                 nullable: c.nullable,
                 char_varchar: c.char_varchar,
             });
         }
         let mut properties: BTreeMap<String, String> = options_of(&t.tblproperties, original);
-        if let Some(using) = &t.using {
-            let provider = using
-                .parts
-                .iter()
-                .map(|p| p.value.as_str())
-                .collect::<Vec<_>>()
-                .join(".");
-            properties.insert("provider".to_owned(), provider);
-        } else {
-            // Spark resolves a missing USING from spark.sql.sources.default.
-            properties.insert("provider".to_owned(), self.provider_of(None)?);
-        }
+        properties.insert("provider".to_owned(), provider);
         let mut info = krishiv_plan::analyzer::TableInfo::new(id, columns);
         info.comment.clone_from(&t.comment);
         info.location.clone_from(&t.location);
