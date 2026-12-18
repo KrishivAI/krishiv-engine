@@ -6,7 +6,6 @@
 //! the map check. Expected values: Spark 4.2.0 runs (2026-12-09, Spark
 //! Connect for the maps, `spark-sql` for the variants).
 
-use arrow_array::Array;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Int32Type, Int64Type};
 use futures::executor::block_on;
@@ -75,7 +74,8 @@ fn the_legacy_switch_hashes_maps() {
 fn a_map_free_argument_still_hashes() {
     let s = Session::new().unwrap();
     let a = one(&s, "select hash(array(1), named_struct('a', 1))").unwrap();
-    assert!(!a.is_null(0));
+    // The seed runs through both arguments, as through the key and value of `hash(map(1,1))`'s oracle.
+    assert_eq!(a.as_primitive::<Int32Type>().value(0), 245_521_047);
 }
 
 /// (call, Spark's SQL text of the call in the message): a variant at the top,

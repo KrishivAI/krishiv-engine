@@ -627,6 +627,12 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_SUBSTITUTION_LIMIT" : {
+    "message" : [
+      "The <what> of a ${..} substitution exceeds <limit>."
+    ],
+    "sqlState" : "54000"
+  },
   "KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE" : {
     "message" : [
       "requirement failed: Circular reference in <text>: <reference>"

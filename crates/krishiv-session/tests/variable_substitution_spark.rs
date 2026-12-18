@@ -78,10 +78,10 @@ fn a_circular_reference_fails() {
         e.error_class(),
         ErrorClass::KrishivSubstitutionCircularReference
     );
-    assert!(
-        e.to_string()
-            .contains("requirement failed: Circular reference in ${loop}: loop"),
-        "{e}"
+    assert_eq!(
+        e.to_string(),
+        "[KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE] requirement failed: Circular reference in ${loop}: loop \
+         SQLSTATE: 22023"
     );
 }
 
@@ -145,9 +145,11 @@ fn an_unset_fallback_entry_reads_its_parent() {
         "SELECT '${spark.sql.optimizer.singleTaskExecution.sort}'",
     );
     assert_eq!(class, ErrorClass::InvalidConfValueTypeMismatch);
-    assert!(
-        text.contains("\"spark.sql.optimizer.singleTaskExecution.enabled\""),
-        "{text}"
+    assert_eq!(
+        text,
+        "[INVALID_CONF_VALUE.TYPE_MISMATCH] The value '' in the config \
+         \"spark.sql.optimizer.singleTaskExecution.enabled\" is invalid. It should be a/an 'boolean' value. \
+         SQLSTATE: 22022"
     );
     s.conf()
         .set("spark.sql.optimizer.singleTaskExecution.enabled", "true")

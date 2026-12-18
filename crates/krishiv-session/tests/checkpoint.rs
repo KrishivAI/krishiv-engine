@@ -171,6 +171,10 @@ fn within_a_minute<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) ->
 /// Two lazy checkpoints read at once from two threads, each with two queued registrations: the
 /// drain inside one checkpoint's snapshot query defers the registration standing on the other
 /// (being taken by the other thread) instead of waiting for it, so neither waits for the other.
+///
+/// A stress test: 100 rounds make the cross-chain deferral likely, not certain (a round where one
+/// checkpoint finishes before the other starts passes without it). A deterministic version needs a
+/// test-only barrier between the two materializations.
 #[test]
 fn two_lazy_checkpoints_read_at_once_do_not_deadlock() {
     for round in 0..100 {

@@ -119,8 +119,11 @@ fn without_the_environment_env_and_system_stay_as_written() {
         substitute(text, &sources(false)).ok().as_deref(),
         Some("${env:PATH} ${system:PATH} ${env:PATH} ${env:spark.sql.shuffle.partitions}")
     );
-    let read = substitute(text, &sources(true)).unwrap_or_default();
-    assert!(!read.contains("${env:PATH}"), "{read}");
+    let path = std::env::var("PATH").expect("PATH is set in every test environment");
+    assert_eq!(
+        substitute(text, &sources(true)).ok().as_deref(),
+        Some(format!("{path} {path} {path} 200").as_str())
+    );
 }
 
 #[test]
@@ -152,5 +155,69 @@ fn a_refused_read_fails_the_text_even_inside_a_value() {
     assert_eq!(
         ok("${env:typed_unset_var_x}|${other:typed}"),
         "${env:typed_unset_var_x}|${other:typed}"
+    );
+}
+
+/// The `${..}` references of `n` values, each naming its predecessor `times` times.
+fn chain(
+    n: usize,
+    times: usize,
+    head: &str,
+) -> impl Fn(&str) -> Result<Option<String>, KrishivError> {
+    let head = head.to_owned();
+    move |k: &str| {
+        let i: usize = k
+            .strip_prefix('v')
+            .and_then(|i| i.parse().ok())
+            .unwrap_or(usize::MAX);
+        Ok(Some(match i {
+            0 => head.clone(),
+            i if i <= n => format!("${{v{}}}", i - 1).repeat(times),
+            _ => String::new(),
+        }))
+    }
+}
+
+fn limit_of(conf: &dyn Fn(&str) -> Result<Option<String>, KrishivError>, text: &str) -> String {
+    let sources = Sources {
+        conf,
+        default: &default,
+        environment: true,
+    };
+    let e = substitute(text, &sources).expect_err("a limit");
+    assert_eq!(
+        e.error_class(),
+        krishiv_common::error::ErrorClass::KrishivSubstitutionLimit
+    );
+    e.to_string()
+}
+
+#[test]
+fn a_long_chain_of_values_ends_in_an_error_not_a_stack_overflow() {
+    // 100 000 values, each naming the one before: acyclic, so no circular reference.
+    let text = limit_of(&chain(100_000, 1, "a"), "${v100000}");
+    assert!(
+        text.contains("nesting depth of a ${..} substitution exceeds 128"),
+        "{text}"
+    );
+    // A chain within the limit still expands.
+    let sources = Sources {
+        conf: &chain(100, 1, "a"),
+        default: &default,
+        environment: true,
+    };
+    assert_eq!(substitute("${v100}", &sources).ok().as_deref(), Some("a"));
+}
+
+#[test]
+fn values_that_name_their_predecessor_twice_end_in_an_error_not_a_gigabyte() {
+    // v30 would expand to 2^30 bytes; the work is cut at the limits.
+    let text = limit_of(&chain(30, 2, "a"), "${v30}");
+    assert!(text.contains("of a ${..} substitution exceeds"), "{text}");
+    // The same shape with an empty head makes 2^30 references and no output.
+    let text = limit_of(&chain(30, 2, ""), "${v30}");
+    assert!(
+        text.contains("number of references of a ${..} substitution exceeds 10000"),
+        "{text}"
     );
 }

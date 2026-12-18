@@ -372,8 +372,16 @@ async fn a_circular_reference_is_an_error_on_every_connect_text_path() {
         select_expr("'${loop}'"),
     ] {
         let status = run(&channel, plan).await.expect_err("circular");
+        assert_eq!(
+            status.message(),
+            "[KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE] requirement failed: Circular reference in ${loop}: loop \
+             SQLSTATE: 22023",
+            "{status:?}"
+        );
+        // The exception classes of the error info: Spark's classless `require`.
+        let details = String::from_utf8_lossy(status.details());
         assert!(
-            status.message().contains("Circular reference"),
+            details.contains("java.lang.IllegalArgumentException"),
             "{status:?}"
         );
     }

@@ -94,7 +94,19 @@ impl crate::Session {
                                 .then_some(v),
                         )
                     },
-                    default: &crate::conf::registered_default,
+                    default: &|k| {
+                        // A hint entry has no default of its own (`spark.sql.shuffle.partitions`): the
+                        // release's Spark default stands, as in `ConfigEntry.defaultValueString`.
+                        crate::conf::registered_default(k).or_else(|| {
+                            match krishiv_common::config::spark_default(profile.line(), k)?.default
+                            {
+                                krishiv_common::config::SparkDefault::Value(v) => {
+                                    Some(v.to_owned())
+                                }
+                                _ => None,
+                            }
+                        })
+                    },
                     environment: self.reads_environment(config),
                 },
             )
@@ -136,6 +148,27 @@ pub(crate) struct Sources<'l> {
     pub(crate) environment: bool,
 }
 
+/// The most nested values a substitution follows (a chain of values that name each other, no key twice).
+const MAX_DEPTH: usize = 128;
+/// The most references one substitution expands, so a chain whose values name their predecessor twice
+/// (`2^n` expansions) ends with an error instead of running for ever.
+const MAX_REFERENCES: usize = 10_000;
+/// The longest text one substitution produces, in bytes.
+const MAX_OUTPUT: usize = 16 << 20;
+
+/// What one substitution has spent of its limits.
+struct Spent {
+    references: usize,
+}
+
+fn limit(what: &str, limit: String) -> KrishivError {
+    krishiv_common::error::KrishivSubstitutionLimit {
+        what: what.to_owned(),
+        limit,
+    }
+    .into()
+}
+
 /// `text` with every `${name}` reference replaced from `sources`.
 pub(crate) fn substitute<'a>(
     text: &'a str,
@@ -144,11 +177,16 @@ pub(crate) fn substitute<'a>(
     if !text.contains("${") {
         return Ok(Cow::Borrowed(text));
     }
-    go(text, sources, &mut Vec::new()).map(Cow::Owned)
+    go(text, sources, &mut Vec::new(), &mut Spent { references: 0 }).map(Cow::Owned)
 }
 
 /// `text` substituted, `used` the references whose values it came from (Spark's `usedRefs`).
-fn go(text: &str, sources: &Sources<'_>, used: &mut Vec<String>) -> Result<String, KrishivError> {
+fn go(
+    text: &str,
+    sources: &Sources<'_>,
+    used: &mut Vec<String>,
+    spent: &mut Spent,
+) -> Result<String, KrishivError> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("${") {
@@ -175,12 +213,22 @@ fn go(text: &str, sources: &Sources<'_>, used: &mut Vec<String>) -> Result<Strin
         }
         match value(found.prefix, found.name, sources)? {
             Some(v) => {
+                spent.references += 1;
+                if spent.references > MAX_REFERENCES {
+                    return Err(limit("number of references", MAX_REFERENCES.to_string()));
+                }
+                if used.len() >= MAX_DEPTH {
+                    return Err(limit("nesting depth", MAX_DEPTH.to_string()));
+                }
                 used.push(key);
-                let replaced = go(&v, sources, used);
+                let replaced = go(&v, sources, used, spent);
                 used.pop();
                 out.push_str(&replaced?);
             }
             None => out.push_str(&rest[at..end]),
+        }
+        if out.len() > MAX_OUTPUT {
+            return Err(limit("length", format!("{MAX_OUTPUT} bytes")));
         }
         rest = &rest[end..];
     }
