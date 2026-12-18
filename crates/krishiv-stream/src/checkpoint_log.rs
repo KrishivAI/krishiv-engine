@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The typed layer over a [`CheckpointRoot`] (design D7): manifests and the three generation
+//! files, each created once by one generation's writer, listed and read back for a start
+//! (S0 §5.4). After S2 merges, S2's record and cut codec moves in here and the root becomes the
+//! object-store implementation of its `CheckpointStore`; this layer's API stays.
+//!
+//! A read keeps two failures apart: the store's error (the start fails, nothing is decided) and a
+//! file that does not decode (a [`CheckpointFileError`], which recovery weighs: a damaged manifest
+//! may be fallen back from, an intact newer one may not).
+
+use krishiv_common::error::KrishivError;
+
+use crate::checkpoint_file::{CheckpointFileError, WriterId};
+use crate::checkpoint_root::CheckpointRoot;
+use crate::generation::{self, GenerationEnd, GenerationFiles, GenerationRestore, GenerationStart};
+use crate::manifest::Manifest;
+
+/// A checkpoint root as one generation sees it: every file it creates carries `writer`.
+#[derive(Debug, Clone)]
+pub struct CheckpointLog {
+    root: CheckpointRoot,
+    writer: WriterId,
+}
+
+impl CheckpointLog {
+    /// The log of `root`, written by the generation whose id is `writer`.
+    #[must_use]
+    pub fn new(root: CheckpointRoot, writer: WriterId) -> Self {
+        Self { root, writer }
+    }
+
+    /// The writing generation's id.
+    #[must_use]
+    pub fn writer(&self) -> WriterId {
+        self.writer
+    }
+
+    /// Creates `manifests/<e>.json` (S0 §5.3).
+    ///
+    /// # Errors
+    /// `CONCURRENT_STREAM_LOG_UPDATE` when another writer created it; the store's error.
+    pub async fn create_manifest(&self, manifest: &Manifest) -> Result<(), KrishivError> {
+        let bytes = manifest.encode(self.writer)?;
+        self.root
+            .create(&Manifest::path(manifest.epoch), bytes)
+            .await
+    }
+
+    /// The epochs that have a manifest file, ascending. Other names in `manifests/` are ignored.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn manifest_epochs(&self) -> Result<Vec<u64>, KrishivError> {
+        let mut epochs: Vec<u64> = self
+            .root
+            .list("manifests")
+            .await?
+            .iter()
+            .filter_map(|name| name.strip_suffix(".json")?.parse().ok())
+            .collect();
+        epochs.sort_unstable();
+        Ok(epochs)
+    }
+
+    /// Reads `manifests/<epoch>.json`: `None` when absent, the decode error when it does not read.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn manifest(
+        &self,
+        epoch: u64,
+    ) -> Result<Option<Result<Manifest, CheckpointFileError>>, KrishivError> {
+        let path = format!("manifests/{epoch}.json");
+        Ok(self.root.get(&path).await?.map(|b| Manifest::decode(&b)))
+    }
+
+    /// Creates `generations/<g>` (S0 §5.4 step 2).
+    ///
+    /// # Errors
+    /// `CONCURRENT_STREAM_LOG_UPDATE` when another start took generation `g`; the store's error.
+    pub async fn create_start(&self, g: u32, start: &GenerationStart) -> Result<(), KrishivError> {
+        let bytes = start.encode(self.writer)?;
+        self.root.create(&GenerationStart::path(g), bytes).await
+    }
+
+    /// Creates `generations/<g>.restore` (step 3a's outcome).
+    ///
+    /// # Errors
+    /// As [`create_start`](Self::create_start).
+    pub async fn create_restore(
+        &self,
+        g: u32,
+        restore: &GenerationRestore,
+    ) -> Result<(), KrishivError> {
+        let bytes = restore.encode(self.writer)?;
+        self.root.create(&GenerationRestore::path(g), bytes).await
+    }
+
+    /// Creates `generations/<g>.end`.
+    ///
+    /// # Errors
+    /// As [`create_start`](Self::create_start).
+    pub async fn create_end(&self, g: u32, end: &GenerationEnd) -> Result<(), KrishivError> {
+        let bytes = end.encode(self.writer)?;
+        self.root.create(&GenerationEnd::path(g), bytes).await
+    }
+
+    /// The generations above `after` (all of them for `None`), ascending, with `generations/<g>`
+    /// decoded and whether its `.restore` and `.end` exist. Records at or below `after` are not
+    /// read, so an old damaged one does not stop a start. A `.restore` or `.end` without its
+    /// `generations/<g>` (always created first) reads as a damaged record.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn generations(
+        &self,
+        after: Option<u32>,
+    ) -> Result<Vec<GenerationFiles>, KrishivError> {
+        let mut seen = std::collections::BTreeMap::<u32, (bool, bool, bool)>::new();
+        for name in self.root.list("generations").await? {
+            let (g, which) = match name.split_once('.') {
+                None => (name.as_str(), 0),
+                Some((g, "restore")) => (g, 1),
+                Some((g, "end")) => (g, 2),
+                Some(_) => continue,
+            };
+            let Ok(g) = g.parse::<u32>() else { continue };
+            if after.is_some_and(|a| g <= a) {
+                continue;
+            }
+            let e = seen.entry(g).or_default();
+            match which {
+                0 => e.0 = true,
+                1 => e.1 = true,
+                _ => e.2 = true,
+            }
+        }
+        let mut out = Vec::with_capacity(seen.len());
+        for (g, (has_start, restored, ended)) in seen {
+            let start = if has_start {
+                match self.root.get(&GenerationStart::path(g)).await? {
+                    Some(b) => GenerationStart::decode(&b),
+                    None => Err(missing_start()),
+                }
+            } else {
+                Err(missing_start())
+            };
+            let end = if ended {
+                self.root
+                    .get(&GenerationEnd::path(g))
+                    .await?
+                    .map(|b| GenerationEnd::decode(&b))
+            } else {
+                None
+            };
+            out.push(GenerationFiles {
+                generation: g,
+                start,
+                restored,
+                end,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The root's location in its store, for error messages.
+    #[must_use]
+    pub fn location(&self) -> String {
+        self.root.location()
+    }
+
+    /// Whether the query's `metadata` file exists (S0 §5.4 step 1).
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn has_metadata(&self) -> Result<bool, KrishivError> {
+        Ok(self.root.get("metadata").await?.is_some())
+    }
+
+    /// Whether `epochs/` holds any file (S0 §5.4 step 1).
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn has_epoch_records(&self) -> Result<bool, KrishivError> {
+        Ok(!self.root.list("epochs").await?.is_empty())
+    }
+
+    /// The epochs that have a commit marker `commits/<c>` (S0 §5.4 step 3), ascending.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn commit_epochs(&self) -> Result<Vec<u64>, KrishivError> {
+        let mut epochs: Vec<u64> = self
+            .root
+            .list("commits")
+            .await?
+            .iter()
+            .filter_map(|name| name.strip_suffix(".json").unwrap_or(name).parse().ok())
+            .collect();
+        epochs.sort_unstable();
+        Ok(epochs)
+    }
+
+    /// The highest generation that has a record of any of its three files, from the listing only.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn newest_generation(&self) -> Result<Option<u32>, KrishivError> {
+        Ok(self
+            .root
+            .list("generations")
+            .await?
+            .iter()
+            .filter_map(|name| {
+                let g = name.split_once('.').map_or(name.as_str(), |(g, _)| g);
+                g.parse::<u32>().ok()
+            })
+            .max())
+    }
+
+    /// Reads `generations/<g>.end`: `None` when absent, the decode error when it does not read.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn end(
+        &self,
+        g: u32,
+    ) -> Result<Option<Result<GenerationEnd, CheckpointFileError>>, KrishivError> {
+        Ok(self
+            .root
+            .get(&GenerationEnd::path(g))
+            .await?
+            .map(|b| GenerationEnd::decode(&b)))
+    }
+
+    /// The downgrade check (S0 §5.4 step 3, design D5) against the store: the generations above
+    /// `after`, the generation of the newest readable manifest.
+    ///
+    /// # Errors
+    /// As [`generation::check_downgrade`], and the store's error.
+    pub async fn check_downgrade(
+        &self,
+        after: Option<u32>,
+        reads: u16,
+    ) -> Result<(), KrishivError> {
+        generation::check_downgrade(&self.generations(after).await?, after, reads)
+    }
+}
+
+fn missing_start() -> CheckpointFileError {
+    CheckpointFileError::Header("the generation record is missing".to_owned())
+}
+
+#[cfg(test)]
+mod tests;
