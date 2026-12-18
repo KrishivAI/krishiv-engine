@@ -104,7 +104,6 @@ fn value_bytes(a: &dyn Array, i: usize) -> usize {
     if a.is_null(i) {
         return 0;
     }
-    let pad = |n: usize| n.div_ceil(8) * 8;
     match a.data_type() {
         DataType::Utf8 => pad(a.as_string::<i32>().value(i).len()),
         DataType::LargeUtf8 => pad(a.as_string::<i64>().value(i).len()),
@@ -112,6 +111,13 @@ fn value_bytes(a: &dyn Array, i: usize) -> usize {
         DataType::Binary => pad(a.as_binary::<i32>().value(i).len()),
         DataType::LargeBinary => pad(a.as_binary::<i64>().value(i).len()),
         DataType::BinaryView => pad(a.as_binary_view().value(i).len()),
+        // Spark's `UnsafeWriter.write(int, VariantVal)`: a 4-byte length, then
+        // the value and the metadata, rounded up to 8 bytes.
+        t if is_variant_struct(t) => {
+            let s = a.as_struct();
+            let raw: usize = s.columns().iter().map(|c| raw_len(c.as_ref(), i)).sum();
+            pad(4 + raw)
+        }
         DataType::Struct(_) => {
             let s = a.as_struct();
             let fixed = s.num_columns().div_ceil(64) * 8 + s.num_columns() * 8;
@@ -120,12 +126,36 @@ fn value_bytes(a: &dyn Array, i: usize) -> usize {
                 .fold(fixed, |n, c| n.saturating_add(value_bytes(c.as_ref(), i)))
         }
         DataType::List(_) => {
+            // `UnsafeArrayData`: an 8-byte count, a null bitset of whole
+            // words, a slot per element (its width, 8 for a variable-length
+            // one) rounded to a word, then the variable-length data.
             let l = a.as_list::<i32>();
             let v = l.value(i);
-            (0..v.len()).fold(0, |n, j| n + 8 + value_bytes(v.as_ref(), j))
+            let n = v.len();
+            let slot = v.data_type().primitive_width().unwrap_or(8);
+            let data = (0..n).fold(0, |m, j| m + value_bytes(v.as_ref(), j));
+            8 + n.div_ceil(64) * 8 + pad(slot * n) + data
         }
         _ => 0,
     }
+}
+
+/// The unpadded length of a binary value (0 for anything else).
+fn raw_len(a: &dyn Array, i: usize) -> usize {
+    if a.is_null(i) {
+        return 0;
+    }
+    match a.data_type() {
+        DataType::Binary => a.as_binary::<i32>().value(i).len(),
+        DataType::LargeBinary => a.as_binary::<i64>().value(i).len(),
+        DataType::BinaryView => a.as_binary_view().value(i).len(),
+        _ => 0,
+    }
+}
+
+/// `n` rounded up to 8 bytes.
+fn pad(n: usize) -> usize {
+    n.div_ceil(8) * 8
 }
 
 #[cfg(test)]

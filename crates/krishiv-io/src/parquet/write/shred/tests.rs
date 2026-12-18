@@ -65,8 +65,8 @@ fn a_row_is_sized_by_its_data_not_by_the_buffers_it_sits_in() {
     let big = batch(&[b'a'; 1000]);
     let one = row_bytes(&big, 0);
     assert_eq!(one, row_bytes(&big.slice(500, 10), 0));
-    // bitset + slot + the variant's bitset, two slots and two padded values
-    assert_eq!(one, 8 + 8 + (8 + 16 + 8 + 8));
+    // Spark's UnsafeRow: bitset + slot + pad(4 + 5 metadata + 7 value)
+    assert_eq!(one, 8 + 8 + 16);
 }
 
 #[test]
