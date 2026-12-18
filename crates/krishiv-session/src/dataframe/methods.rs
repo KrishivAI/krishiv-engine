@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use arrow_array::RecordBatch;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{KrishivError, LegacyErrorTemp1323};
 use krishiv_plan::{ColumnNamesOp, Expr, Literal, PlanNode};
 
 use super::{DataFrame, GroupedData};
@@ -195,8 +195,6 @@ impl DataFrame {
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// ```
     ///
-    /// # Errors
-    /// As [`Self::unpivot`].
     #[must_use]
     pub fn melt(
         &self,
@@ -407,15 +405,43 @@ impl DataFrame {
 }
 
 impl GroupedData {
-    fn aggregate_each(
+    /// `name` over each of `cols`, or over every numeric column of the input when `cols` is
+    /// empty, as Spark's `aggregateNumericColumns`: a named column that is not numeric is refused.
+    async fn aggregate_each(
         &self,
         name: &str,
         cols: impl IntoIterator<Item = impl AsRef<str>>,
-    ) -> DataFrame {
-        self.agg(
-            cols.into_iter()
-                .map(|c| Column::function(name, vec![Column::from(c.as_ref())], false)),
-        )
+    ) -> Result<DataFrame, KrishivError> {
+        let schema = self.df.schema().await?;
+        let numeric = |field: &arrow_schema::Field| field.data_type().is_numeric();
+        let mut names: Vec<String> = cols.into_iter().map(|c| c.as_ref().to_owned()).collect();
+        if names.is_empty() {
+            names = schema
+                .fields()
+                .iter()
+                .filter(|f| numeric(f))
+                .map(|f| f.name().clone())
+                .collect();
+        }
+        for n in &names {
+            let field = schema
+                .fields()
+                .iter()
+                .find(|f| f.name().eq_ignore_ascii_case(n));
+            if let Some(field) = field
+                && !numeric(field)
+            {
+                return Err(LegacyErrorTemp1323 {
+                    col_name: n.clone(),
+                }
+                .into());
+            }
+        }
+        Ok(self.agg(
+            names
+                .iter()
+                .map(|c| Column::function(name, vec![Column::from(c.as_str())], false)),
+        ))
     }
 
     /// The number of rows of each group, in a column named `count` (PySpark's
@@ -431,64 +457,89 @@ impl GroupedData {
         self.agg([crate::functions::count_star().alias("count")])
     }
 
-    /// `sum` of each of `cols` per group (PySpark's `GroupedData.sum`). The columns are named
-    /// explicitly; there is no "all numeric columns" form.
+    /// `sum` of each of `cols` per group (PySpark's `GroupedData.sum`); no columns means every
+    /// numeric column of the input.
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
-    /// let df = s.table("t").group_by(["k"]).sum(["v"]);
+    /// let df = futures::executor::block_on(s.table("t").group_by(["k"]).sum(["v"]));
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// ```
-    #[must_use]
-    pub fn sum(&self, cols: impl IntoIterator<Item = impl AsRef<str>>) -> DataFrame {
-        self.aggregate_each("sum", cols)
+    ///
+    /// # Errors
+    /// A named column that is not numeric (`_LEGACY_ERROR_TEMP_1323`); the errors of analysing the input.
+    pub async fn sum(
+        &self,
+        cols: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Result<DataFrame, KrishivError> {
+        self.aggregate_each("sum", cols).await
     }
 
     /// `avg` of each of `cols` per group (PySpark's `GroupedData.avg`).
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
-    /// let df = s.table("t").group_by(["k"]).avg(["v"]);
+    /// let df = futures::executor::block_on(s.table("t").group_by(["k"]).avg(["v"]));
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// ```
-    #[must_use]
-    pub fn avg(&self, cols: impl IntoIterator<Item = impl AsRef<str>>) -> DataFrame {
-        self.aggregate_each("avg", cols)
+    ///
+    /// # Errors
+    /// A named column that is not numeric (`_LEGACY_ERROR_TEMP_1323`); the errors of analysing the input.
+    pub async fn avg(
+        &self,
+        cols: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Result<DataFrame, KrishivError> {
+        self.aggregate_each("avg", cols).await
     }
 
     /// The same as [`Self::avg`] (PySpark's `GroupedData.mean`).
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
-    /// let df = s.table("t").group_by(["k"]).mean(["v"]);
+    /// let df = futures::executor::block_on(s.table("t").group_by(["k"]).mean(["v"]));
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// ```
-    #[must_use]
-    pub fn mean(&self, cols: impl IntoIterator<Item = impl AsRef<str>>) -> DataFrame {
-        self.avg(cols)
+    ///
+    /// # Errors
+    /// A named column that is not numeric (`_LEGACY_ERROR_TEMP_1323`); the errors of analysing the input.
+    pub async fn mean(
+        &self,
+        cols: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Result<DataFrame, KrishivError> {
+        self.avg(cols).await
     }
 
     /// `min` of each of `cols` per group (PySpark's `GroupedData.min`).
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
-    /// let df = s.table("t").group_by(["k"]).min(["v"]);
+    /// let df = futures::executor::block_on(s.table("t").group_by(["k"]).min(["v"]));
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// ```
-    #[must_use]
-    pub fn min(&self, cols: impl IntoIterator<Item = impl AsRef<str>>) -> DataFrame {
-        self.aggregate_each("min", cols)
+    ///
+    /// # Errors
+    /// A named column that is not numeric (`_LEGACY_ERROR_TEMP_1323`); the errors of analysing the input.
+    pub async fn min(
+        &self,
+        cols: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Result<DataFrame, KrishivError> {
+        self.aggregate_each("min", cols).await
     }
 
     /// `max` of each of `cols` per group (PySpark's `GroupedData.max`).
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
-    /// let df = s.table("t").group_by(["k"]).max(["v"]);
+    /// let df = futures::executor::block_on(s.table("t").group_by(["k"]).max(["v"]));
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// ```
-    #[must_use]
-    pub fn max(&self, cols: impl IntoIterator<Item = impl AsRef<str>>) -> DataFrame {
-        self.aggregate_each("max", cols)
+    ///
+    /// # Errors
+    /// A named column that is not numeric (`_LEGACY_ERROR_TEMP_1323`); the errors of analysing the input.
+    pub async fn max(
+        &self,
+        cols: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Result<DataFrame, KrishivError> {
+        self.aggregate_each("max", cols).await
     }
 }

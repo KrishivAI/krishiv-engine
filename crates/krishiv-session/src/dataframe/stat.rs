@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! PySpark's `DataFrame.stat` functions in the Rust API (IE-4b), lowered as the Spark Connect
-//! translator lowers `StatCov`, `StatCorr` and `StatSampleBy`, so both surfaces answer the same.
+//! translator lowers `StatCov`, `StatCorr` and `StatSampleBy`, so both surfaces answer the same, but for the error class of a fraction outside `[0, 1]`.
 
 use arrow_array::cast::AsArray as _;
 use arrow_array::types::Float64Type;
 use krishiv_common::error::{
-    InternalError, KrishivError, KrishivUnsupportedFeature, LegacyErrorTemp1324,
+    InternalError, InvalidParameterValueString, KrishivError, KrishivUnsupportedFeature,
+    LegacyErrorTemp1324,
 };
 use krishiv_plan::{Expr, Literal};
 use krishiv_types::DataType;
@@ -166,7 +167,8 @@ impl DataFrame {
     /// ```
     ///
     /// # Errors
-    /// A fraction outside `[0, 1]`.
+    /// A fraction outside `[0, 1]` is `INVALID_PARAMETER_VALUE.STRING` (Spark's `require` failure; Connect
+    /// answers `CONNECT_INVALID_PLAN.ASSERTION_FAILURE`).
     pub fn sample_by(
         &self,
         column: &Column,
@@ -174,9 +176,11 @@ impl DataFrame {
         seed: Option<i64>,
     ) -> Result<Self, KrishivError> {
         let fractions: Vec<(Column, f64)> = fractions.into_iter().collect();
-        if fractions.iter().any(|(_, f)| !(0.0..=1.0).contains(f)) {
-            return Err(KrishivUnsupportedFeature {
-                feature: "sample_by with a fraction outside [0, 1]".to_owned(),
+        if let Some((_, f)) = fractions.iter().find(|(_, f)| !(0.0..=1.0).contains(f)) {
+            return Err(InvalidParameterValueString {
+                parameter: "fractions".to_owned(),
+                function_name: "sample_by".to_owned(),
+                invalid_value: format!("Fractions must be in [0, 1], but got {f}"),
             }
             .into());
         }

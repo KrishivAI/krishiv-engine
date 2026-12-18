@@ -102,11 +102,9 @@ fn bitwise_operators_do_what_sql_does() {
                 .collect()
                 .await
         });
-        match (api, sql) {
-            (Ok(a), Ok(b)) => assert_eq!(rows(&a), rows(&b)),
-            (Err(a), Err(b)) => assert_eq!(a.error_class(), b.error_class()),
-            (a, b) => panic!("{op}: {a:?} against {b:?}"),
-        }
+        let (api, sql) = (api.unwrap(), sql.unwrap());
+        assert_eq!(rows(&api), rows(&sql), "{op}");
+        assert!(!rows(&api).is_empty(), "{op}");
     }
 }
 
@@ -224,11 +222,26 @@ fn grouped_shortcuts() {
         &g.count(),
         "SELECT name, count(*) AS count FROM t GROUP BY name",
     );
-    same(&g.sum(["id"]), "SELECT name, sum(id) FROM t GROUP BY name");
-    same(&g.avg(["id"]), "SELECT name, avg(id) FROM t GROUP BY name");
-    same(&g.mean(["id"]), "SELECT name, avg(id) FROM t GROUP BY name");
-    same(&g.min(["id"]), "SELECT name, min(id) FROM t GROUP BY name");
-    same(&g.max(["id"]), "SELECT name, max(id) FROM t GROUP BY name");
+    same(
+        &block_on(g.sum(["id"])).unwrap(),
+        "SELECT name, sum(id) FROM t GROUP BY name",
+    );
+    same(
+        &block_on(g.avg(["id"])).unwrap(),
+        "SELECT name, avg(id) FROM t GROUP BY name",
+    );
+    same(
+        &block_on(g.mean(["id"])).unwrap(),
+        "SELECT name, avg(id) FROM t GROUP BY name",
+    );
+    same(
+        &block_on(g.min(["id"])).unwrap(),
+        "SELECT name, min(id) FROM t GROUP BY name",
+    );
+    same(
+        &block_on(g.max(["id"])).unwrap(),
+        "SELECT name, max(id) FROM t GROUP BY name",
+    );
 }
 
 #[test]
@@ -385,7 +398,8 @@ fn sample_by_keeps_the_listed_strata() {
     same(&last, "SELECT * FROM t WHERE id = 1");
     let none = t.sample_by(&col("id"), Vec::new(), None).unwrap();
     same(&none, "SELECT * FROM t WHERE false");
-    assert!(t.sample_by(&col("id"), [(lit(2), 1.5)], None).is_err());
+    let e = t.sample_by(&col("id"), [(lit(2), 1.5)], None).unwrap_err();
+    assert_eq!(e.error_class().name(), "INVALID_PARAMETER_VALUE.STRING");
 }
 
 #[test]
@@ -430,4 +444,17 @@ fn crosstab_counts_the_pairs_with_nulls_as_text() {
         ]
     );
     assert!(block_on(t.crosstab("nope", "name")).is_err());
+}
+
+#[test]
+fn grouped_numeric_aggregates_refuse_what_is_not_numeric() {
+    let t = session().table("t");
+    let g = t.group_by(["id"]);
+    let e = block_on(g.max(["name"])).unwrap_err();
+    assert_eq!(e.error_class().name(), "_LEGACY_ERROR_TEMP_1323");
+    assert!(block_on(g.sum(["x"])).is_ok());
+    // No columns: every numeric one (the grouping key and `x`; not `name` or the array `l`).
+    let all = block_on(block_on(g.sum(Vec::<&str>::new())).unwrap().schema()).unwrap();
+    let names: Vec<&str> = all.fields().iter().map(|f| f.name().as_str()).collect();
+    assert_eq!(names, ["id", "sum(id)", "sum(x)"]);
 }

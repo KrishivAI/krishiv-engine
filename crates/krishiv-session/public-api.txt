@@ -2719,12 +2719,12 @@ pub fn krishiv_session::GroupedData::agg(&self, impl core::iter::traits::collect
 impl krishiv_session::GroupedData
 pub fn krishiv_session::GroupedData::apply_in_python(&self, &krishiv_session::PythonUdfDef, u32) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
 impl krishiv_session::GroupedData
-pub fn krishiv_session::GroupedData::avg(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> krishiv_session::DataFrame
+pub async fn krishiv_session::GroupedData::avg(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
 pub fn krishiv_session::GroupedData::count(&self) -> krishiv_session::DataFrame
-pub fn krishiv_session::GroupedData::max(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> krishiv_session::DataFrame
-pub fn krishiv_session::GroupedData::mean(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> krishiv_session::DataFrame
-pub fn krishiv_session::GroupedData::min(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> krishiv_session::DataFrame
-pub fn krishiv_session::GroupedData::sum(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> krishiv_session::DataFrame
+pub async fn krishiv_session::GroupedData::max(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::GroupedData::mean(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::GroupedData::min(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::GroupedData::sum(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
 impl krishiv_session::GroupedData
 pub fn krishiv_session::GroupedData::pivot(&self, krishiv_session::Column, impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> Self
 impl core::clone::Clone for krishiv_session::GroupedData
