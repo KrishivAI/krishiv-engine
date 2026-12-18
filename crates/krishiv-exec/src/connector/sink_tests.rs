@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The connector write through the executor: begin once, one task writer per driver, one commit, abort on failure.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::{Int64Array, RecordBatch};
@@ -55,6 +55,8 @@ fn schema() -> SchemaRef {
 struct Sinkhole {
     log: Arc<Log>,
     fail_write: bool,
+    /// Where the connector fails: `begin`, `task_writer`, `finish`, `commit` or `unknown`.
+    fail_at: &'static str,
 }
 
 impl Table for Sinkhole {
@@ -89,8 +91,14 @@ impl Table for Sinkhole {
         _: WriteContext,
     ) -> BoxFuture<'a, Result<(Box<dyn Write>, WriteHandle), ConnectorError>> {
         self.log.push(format!("begin {}", req.write_id));
-        let job = Job(Arc::clone(&self.log));
-        Box::pin(async move { Ok((Box::new(job) as Box<dyn Write>, WriteHandle::default())) })
+        let job = Job(Arc::clone(&self.log), self.fail_at);
+        let fail = self.fail_at == "begin";
+        Box::pin(async move {
+            if fail {
+                return Err(ConnectorError::io("no such bucket"));
+            }
+            Ok((Box::new(job) as Box<dyn Write>, WriteHandle::default()))
+        })
     }
     fn task_writer<'a>(
         &'a self,
@@ -103,12 +111,19 @@ impl Table for Sinkhole {
             log: Arc::clone(&self.log),
             partition,
             fail: self.fail_write,
+            fail_finish: self.fail_at == "finish",
         };
-        Box::pin(async move { Ok(Box::new(w) as Box<dyn TaskWriter>) })
+        let fail = self.fail_at == "task_writer";
+        Box::pin(async move {
+            if fail {
+                return Err(ConnectorError::io("no writer slot"));
+            }
+            Ok(Box::new(w) as Box<dyn TaskWriter>)
+        })
     }
 }
 
-struct Job(Arc<Log>);
+struct Job(Arc<Log>, &'static str);
 
 impl Write for Job {
     fn commit_semantics(&self) -> krishiv_connector_sdk::CommitSemantics {
@@ -123,7 +138,12 @@ impl Write for Job {
             "commit {write_id} {}",
             msgs.iter().filter(|m| m.is_some()).count()
         ));
-        Box::pin(async { Ok(()) })
+        let outcome = match self.1 {
+            "commit" => Err(CommitError::Failed(ConnectorError::io("rejected"))),
+            "unknown" => Err(CommitError::StateUnknown(ConnectorError::io("timed out"))),
+            _ => Ok(()),
+        };
+        Box::pin(async move { outcome })
     }
     fn abort<'a>(
         &'a self,
@@ -143,6 +163,7 @@ struct Task {
     log: Arc<Log>,
     partition: u32,
     fail: bool,
+    fail_finish: bool,
 }
 
 impl TaskWriter for Task {
@@ -155,7 +176,13 @@ impl TaskWriter for Task {
     }
     fn finish(self: Box<Self>) -> BoxFuture<'static, Result<CommitMessage, ConnectorError>> {
         self.log.push(format!("finish {}", self.partition));
-        Box::pin(async { Ok(CommitMessage::default()) })
+        let fail = self.fail_finish;
+        Box::pin(async move {
+            if fail {
+                return Err(ConnectorError::io("flush failed"));
+            }
+            Ok(CommitMessage::default())
+        })
     }
     fn abort(self: Box<Self>) -> BoxFuture<'static, Result<(), ConnectorError>> {
         self.log.push("abort_writer");
@@ -188,11 +215,19 @@ impl ExecNode for Leaf {
     }
 }
 
+fn run(fail_write: bool, write_id: Option<&str>) -> (Arc<Log>, crate::Result<()>, Option<String>) {
+    run_at(fail_write, "", write_id)
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "a test drives one query to its end on its own thread"
 )]
-fn run(fail_write: bool, write_id: Option<&str>) -> (Arc<Log>, crate::Result<()>, Option<String>) {
+fn run_at(
+    fail_write: bool,
+    fail_at: &'static str,
+    write_id: Option<&str>,
+) -> (Arc<Log>, crate::Result<()>, Option<String>) {
     let log = Arc::new(Log::default());
     let provider = ConnectorTable::new(
         "sinkhole",
@@ -200,6 +235,7 @@ fn run(fail_write: bool, write_id: Option<&str>) -> (Arc<Log>, crate::Result<()>
         Arc::new(Sinkhole {
             log: Arc::clone(&log),
             fail_write,
+            fail_at,
         }),
     );
     let mut request = WriteRequest::new(WriteMode::Append, "`t`", schema());
@@ -289,6 +325,7 @@ fn only_declared_modes_are_writable() {
         Arc::new(Sinkhole {
             log: Arc::default(),
             fail_write: false,
+            fail_at: "",
         }),
     );
     let truncate = WriteRequest::new(WriteMode::Truncate, "`t`", schema());
@@ -297,4 +334,91 @@ fn only_declared_modes_are_writable() {
         err.error_class(),
         ErrorClass::UnsupportedFeatureTableOperation
     );
+}
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test drives one query to its end on its own thread"
+)]
+fn the_read_host_serves_cancellation_blocking_jobs_metrics_and_memory() {
+    use std::sync::atomic::AtomicBool;
+
+    use krishiv_connector_sdk::ContextHost as _;
+
+    use super::scan::ReadHost;
+    use crate::executor::Executor;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let query = QueryContext::new(
+            QueryId(2),
+            WorkloadClass::Interactive,
+            ExecConfig::default(),
+            TreePool::new(&MemoryConfig::default()),
+        );
+        let executor: Arc<dyn Executor> = TokioExecutor::deterministic(2).unwrap();
+        let rows = Arc::new(AtomicU64::new(0));
+        let host = ReadHost {
+            consumer: krishiv_memory::ConsumerHandle::register(
+                Arc::clone(query.pool()),
+                "host-test",
+                None,
+            ),
+            query: Arc::clone(&query),
+            executor,
+            rows: Arc::clone(&rows),
+        };
+
+        // Only the `rows` metric is the scan's row count.
+        host.add_metric("rows", 5);
+        host.add_metric("pages", 9);
+        assert_eq!(rows.load(Ordering::Relaxed), 5);
+
+        // A blocking job runs on the executor's pool.
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&ran);
+        host.run_blocking(Box::new(move || flag.store(true, Ordering::Relaxed)))
+            .await
+            .unwrap();
+        assert!(ran.load(Ordering::Relaxed));
+
+        // A lease holds query memory until it drops.
+        let lease = host.reserve(1024).unwrap();
+        drop(lease);
+
+        // Cancelling the query resolves the connector's cancellation future.
+        let cancelled = host.cancelled();
+        query.cancel();
+        cancelled.await;
+    });
+}
+
+#[test]
+fn a_connector_failing_at_any_step_fails_the_write_and_never_commits_it() {
+    for step in ["begin", "task_writer", "finish"] {
+        let (log, out, class) = run_at(false, step, Some("w-3"));
+        assert!(out.is_err(), "{step} must fail the write");
+        assert_eq!(
+            class.as_deref(),
+            Some(format!("{:?}", ErrorClass::KrishivConnectorIo).as_str()),
+            "{step}"
+        );
+        assert_eq!(log.count("commit"), 0, "{step}");
+    }
+}
+
+#[test]
+fn a_rejected_commit_aborts_the_job_and_an_unknown_one_does_not() {
+    let (log, out, _) = run_at(false, "commit", Some("w-4"));
+    assert!(out.is_err());
+    assert_eq!(log.count("abort w-4"), 1);
+
+    // The outcome is unknown: aborting could undo a commit that happened.
+    let (log, out, _) = run_at(false, "unknown", Some("w-5"));
+    assert!(out.is_err());
+    assert_eq!(log.count("abort w-5"), 0);
 }

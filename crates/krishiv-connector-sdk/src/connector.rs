@@ -163,7 +163,10 @@ pub trait Table: Send + Sync + fmt::Debug {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CompareOp, ContextHost, Filter, FilterSupport, Lease, Literal, WriteMode};
+    use crate::{
+        CommitError, CompareOp, ContextHost, Filter, FilterSupport, Lease, Literal, WriteHandle,
+        WriteMode,
+    };
     use arrow_array::{Int64Array, RecordBatch};
     use arrow_schema::{DataType, Field, Schema};
 
@@ -269,5 +272,56 @@ mod tests {
         let first =
             futures::executor::block_on(std::future::poll_fn(|cx| s.as_mut().poll_next(cx)));
         assert_eq!(first.unwrap().unwrap().num_rows(), 4);
+    }
+    /// A connector that declares nothing: `options` is the trait default.
+    struct Bare;
+    impl Connector for Bare {
+        fn name(&self) -> Cow<'_, str> {
+            Cow::Borrowed("bare")
+        }
+        fn version(&self) -> ConnectorVersion {
+            ConnectorVersion { major: 1, minor: 2 }
+        }
+        fn open<'a>(
+            &'a self,
+            _: &'a OpenRequest,
+        ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+            Box::pin(async { Ok(Arc::new(Range(1)) as Arc<dyn Table>) })
+        }
+    }
+
+    #[test]
+    fn every_default_and_host_call_behaves_as_documented() {
+        use futures::FutureExt as _;
+
+        let t = Range(2);
+        assert!(t.snapshot().is_none());
+        assert!(Bare.options().is_none());
+        assert_eq!(Bare.version().minor, 2);
+
+        let cx = WriteContext::new(Arc::new(Host));
+        let err = futures::executor::block_on(t.task_writer(&WriteHandle::default(), 0, 0, cx))
+            .err()
+            .expect("unsupported");
+        assert_eq!(err.class, "KRISHIV_UNSUPPORTED_FEATURE");
+
+        // Cancellation never resolves on this host; the blocking job runs inline.
+        let cx = ReadContext::new(Arc::new(Host));
+        assert!(cx.cancelled().now_or_never().is_none());
+        assert_eq!(
+            futures::executor::block_on(cx.spawn_blocking(|| 7)).unwrap(),
+            7
+        );
+        let lease = Host.reserve(8).unwrap();
+        assert_eq!(format!("{lease:?}"), "Lease");
+        Host.add_metric("rows", 1);
+
+        let failed = CommitError::Failed(ConnectorError::io("down"));
+        assert!(failed.to_string().starts_with("commit failed"));
+        let unknown = CommitError::StateUnknown(ConnectorError::io("slow"));
+        assert!(unknown.to_string().starts_with("commit state unknown"));
+
+        let plan = ScanPlan::new(Vec::new(), true).with_shared(vec![1, 2]);
+        assert_eq!(plan.shared, vec![1, 2]);
     }
 }
