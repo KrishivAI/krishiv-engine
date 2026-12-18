@@ -195,11 +195,8 @@ impl IcebergTable {
             Ok(m) => m,
             Err(e) => {
                 // The spec makes a reader refuse a format version it does not know, and says which.
-                if let Ok(bytes) = file_io
-                    .new_input(metadata_location)
-                    .map_err(from_iceberg)?
-                    .read()
-                    .await
+                if let Ok(input) = file_io.new_input(metadata_location)
+                    && let Ok(bytes) = input.read().await
                     && let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes)
                 {
                     refuse_newer_format(&doc)?;
