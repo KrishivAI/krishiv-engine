@@ -564,8 +564,11 @@ impl Restrict<'_> {
         // unread calls pruning drops later. Inferred join filters avoid a body read twice that
         // `ShareCte` could share, so a domain left wide is such a body in this optimization and a
         // narrowed one, which it no longer is, in the next: a filter added only then (not a fixed
-        // point; proptest seed 9318649201597630890). Its input stays the shared `Arc`, so a scan
-        // read elsewhere stays shared.
+        // point; proptest seed 9318649201597630890). The same holds one level down: an aggregate
+        // or `DISTINCT` under the domain's aggregate keeps outputs only the other reader reads,
+        // so the narrowing goes down the chain of filters, projections and aggregates (#1384
+        // review). Below that chain the domain stays the shared `Arc`, so a scan read elsewhere
+        // stays shared.
         let domain = crate::prune::narrow_aggregate_outputs(domain, want);
         let projected = Arc::new(LogicalPlan::new(PlanNode::Project {
             input: domain,

@@ -1188,3 +1188,64 @@ fn two_anti_joins_over_a_count_reach_a_fixed_point() {
         eval::rows(&db, plan.root())
     );
 }
+
+/// The second seed's shape with other derived tables as the aggregate the restriction's
+/// domain reads (#1384 review, P1): an aggregate or `DISTINCT` under it, whose outputs only
+/// the main query reads, kept the domain on a shared body in the first optimization and not in
+/// the second. Each variant is restricted, a fixed point, and returns the unoptimized rows.
+#[test]
+fn a_restriction_domain_over_nested_aggregates_reaches_a_fixed_point() {
+    let ctx = support::ctx();
+    let x1s = [
+        "SELECT x2.a AS c0, count(*) AS c1 FROM t AS x2 WHERE x2.b IS NULL GROUP BY x2.a",
+        "SELECT x2.a AS c0, sum(x2.c) AS c1 FROM t AS x2 WHERE x2.b IS NULL GROUP BY x2.a",
+        "SELECT x2.a AS c0, count(*) AS c1 FROM t AS x2 JOIN t AS x7 ON x2.a = x7.a WHERE x2.b IS \
+         NULL GROUP BY x2.a",
+        "SELECT x2.a AS c0, sum(x7.c) AS c1 FROM t AS x2 JOIN t AS x7 ON x2.a = x7.a WHERE x2.b IS \
+         NULL GROUP BY x2.a",
+        "SELECT x2.a AS c0, sum(x7.c) AS c1 FROM t AS x2 LEFT JOIN t AS x7 ON x2.a = x7.a WHERE \
+         x2.b IS NULL GROUP BY x2.a",
+        // The review's two failing shapes.
+        "SELECT x2.a AS c0, sum(x2.c) AS c1 FROM (SELECT DISTINCT a, b, c FROM t) AS x2 WHERE x2.b \
+         IS NULL GROUP BY x2.a",
+        "SELECT x2.a AS c0, sum(x2.c) AS c1 FROM (SELECT a, b, max(c) AS c FROM t GROUP BY a, b) \
+         AS x2 WHERE x2.b IS NULL GROUP BY x2.a",
+        "SELECT x2.a AS c0, count(*) AS c1 FROM (SELECT a, b, max(c) AS c FROM t GROUP BY a, b) AS \
+         x2 WHERE x2.b IS NULL GROUP BY x2.a",
+        "SELECT x2.a AS c0, count(*) AS c1 FROM t AS x2 WHERE x2.b IS NULL GROUP BY x2.a HAVING \
+         sum(x2.c) > 0",
+        "SELECT x2.a AS c0, count(*) AS c1, sum(x2.c) AS c9 FROM t AS x2 WHERE x2.b IS NULL GROUP \
+         BY x2.a",
+    ];
+    for x1 in x1s {
+        let sql = format!(
+            "SELECT x1.c0 + 1 AS c0, x1.c0 AS c1, x1.c0 + 1 AS c2 FROM ({x1}) AS x1 LEFT ANTI JOIN \
+             (SELECT x4.b AS c0 FROM t AS x4 WHERE x4.c <> 1) AS x3 ON x3.c0 = 'z' AND \
+             coalesce(x1.c1, 2) = 1 LEFT ANTI JOIN (SELECT x6.a AS c0, count(*) AS c1 FROM u AS x6 \
+             WHERE coalesce(x6.d, 'y') = 'x' GROUP BY x6.a) AS x5 ON x1.c0 = x5.c0 AND (x1.c0 <> 3 \
+             OR x1.c1 IS NULL) WHERE x1.c1 <=> 1"
+        );
+        let plan = support::resolve(&sql, &ctx);
+        let optimized = optimize(&plan).unwrap();
+        assert!(
+            format!("{}", optimized.root()).contains("Shift"),
+            "not restricted: {x1}\n{}",
+            optimized.root()
+        );
+        let again = optimize(&optimized).unwrap();
+        assert!(
+            again.structurally_eq(&optimized),
+            "not a fixed point: {x1}\n{}\n{}",
+            optimized.root(),
+            again.root()
+        );
+        for seed in 0..20u64 {
+            let db = data::small(seed);
+            assert_eq!(
+                eval::rows(&db, optimized.root()),
+                eval::rows(&db, plan.root()),
+                "{x1}, data seed {seed}"
+            );
+        }
+    }
+}
