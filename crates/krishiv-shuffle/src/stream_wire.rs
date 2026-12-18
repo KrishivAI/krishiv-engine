@@ -15,7 +15,7 @@
 //! | 3 `Watermark` | forward | event time `i64` (µs), state `u8` (0 active, 1 paused, 2 idle) | empty |
 //! | 4 `EpochStart` | forward | epoch `u64`, batch timestamp `i64`, late-events watermark `i64`, eviction watermark `i64` | empty |
 //! | 5 `End` | forward | none | empty |
-//! | 16 `Credit` | reverse | granted bytes `u64` | empty |
+//! | 16 `Credit` | reverse | granted bytes `u64`; frames of the sender seen `u64`; empty `u8` (1: the input's queue was empty and the input unblocked, so an oversized row may follow if the sender sent no frame past those seen) | empty |
 //! | 32 `Hello` | both | none (`frame_version` is the side's highest) | empty |
 //!
 //! Each side opens with `Hello`; both then use [`negotiate`]'s version (the
@@ -72,8 +72,15 @@ pub enum WireEvent {
     },
     /// A control frame (every kind but `Data`), sender to receiver.
     Frame(StreamFrame),
-    /// New credit in bytes, receiver to sender.
-    Credit(u64),
+    /// A grant, receiver to sender.
+    Credit {
+        /// New credit in bytes.
+        bytes: u64,
+        /// Frames of the sender the receiver had queued.
+        seen: u64,
+        /// The queue was empty and the input unblocked.
+        empty: bool,
+    },
     /// The peer's highest frame version.
     Hello(u8),
 }
@@ -98,11 +105,14 @@ pub fn hello() -> WireMessage {
     control(vec![FRAME_VERSION, KIND_HELLO])
 }
 
-/// A credit grant of `bytes`.
+/// A grant of `bytes` of credit made after `seen` frames of the sender,
+/// `empty` when the input's queue was empty and the input unblocked.
 #[must_use]
-pub fn credit(bytes: u64) -> WireMessage {
+pub fn credit(bytes: u64, seen: u64, empty: bool) -> WireMessage {
     let mut meta = vec![FRAME_VERSION, KIND_CREDIT];
     meta.extend_from_slice(&bytes.to_le_bytes());
+    meta.extend_from_slice(&seen.to_le_bytes());
+    meta.push(u8::from(empty));
     control(meta)
 }
 
@@ -312,8 +322,14 @@ pub fn decode(version: u8, msg: &WireMessage) -> Result<WireEvent, FrameError> {
         }
         KIND_CREDIT => {
             let bytes = r.u64()?;
+            let seen = r.u64()?;
+            let empty = match r.u8()? {
+                0 => false,
+                1 => true,
+                e => return Err(FrameError::Body(format!("credit empty flag {e}"))),
+            };
             r.done(&msg.body)?;
-            WireEvent::Credit(bytes)
+            WireEvent::Credit { bytes, seen, empty }
         }
         k => return Err(FrameError::Kind(k)),
     };

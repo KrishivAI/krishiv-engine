@@ -455,6 +455,19 @@ async fn an_oversized_row_of_a_blocked_input_goes_once_unblocked_without_new_cre
     assert_eq!(got, ["data1", "end"]);
 }
 
+/// Takes the grant to tell and records it told: its bytes and whether it
+/// told an empty queue (`(0, false)` for none).
+#[expect(clippy::unwrap_used, reason = "test helper")]
+fn tell(input: &mut BridgedInput) -> (u64, bool) {
+    match input.take_credit().unwrap() {
+        Some(g) => {
+            input.told(g);
+            (g.bytes, g.empty)
+        }
+        None => (0, false),
+    }
+}
+
 #[tokio::test]
 async fn a_bridged_input_advertises_its_grant_once_and_refuses_an_overcharge() {
     let ch = LocalStreamChannel::new(small());
@@ -466,22 +479,23 @@ async fn a_bridged_input_advertises_its_grant_once_and_refuses_an_overcharge() {
         "one sender per input"
     );
     // Its floor plus its part of the shared bytes, capped at a quarter of
-    // them (half the shared part over two inputs).
-    assert_eq!(input.take_credit().unwrap(), 1024 + 1024);
-    assert_eq!(input.take_credit().unwrap(), 0);
+    // them (half the shared part over two inputs); the queue is empty.
+    assert_eq!(tell(&mut input), (1024 + 1024, true));
+    assert_eq!(tell(&mut input), (0, false), "told once");
     let b = batch(10);
     let charge = 1100;
-    input.push_data(b.clone(), charge, 0).unwrap();
-    let err = input.push_data(b, 1 << 20, 0).unwrap_err();
+    input.push_data(b.clone(), charge, charge, 0).unwrap();
+    let err = input.push_data(b.clone(), 1 << 20, 1 << 20, 0).unwrap_err();
     assert!(err.to_string().contains("advertised"), "{err}");
+    let err = input.push_data(b, 11, 10, 0).unwrap_err();
+    assert!(err.to_string().contains("charged 10 + 0"), "{err}");
     assert!(input.push_control(StreamFrame::Data(batch(1))).is_err());
     let (_, f) = within(rx.recv()).await.unwrap().unwrap();
     assert_eq!(kind(&f), "data10");
-    // Reading the frame frees its bytes: they are advertised again, as the
-    // sender holds less than the floor.
-    assert_eq!(input.take_credit().unwrap(), charge as u64);
+    // Reading the frame frees its bytes and empties the queue.
+    assert_eq!(tell(&mut input), (charge as u64, true));
     input.push_control(StreamFrame::End).unwrap();
-    assert_eq!(input.take_credit().unwrap(), 0, "no credit after End");
+    assert!(input.take_credit().unwrap().is_none(), "nothing after End");
     drop(input);
     drop(rx);
 }
@@ -493,21 +507,26 @@ async fn a_bridged_input_merges_small_grants_while_its_sender_holds_the_floor() 
     let mut rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
     let mut input = ch.bridged_input(EDGE, 0, 0, schema()).unwrap();
     // The floor plus half the shared part (the cap of one input).
-    assert_eq!(input.take_credit().unwrap(), 1024 + 2048);
-    let mut read = async |input: &mut BridgedInput, charge: usize| {
-        input.push_data(batch(1), charge, 0).unwrap();
-        within(rx.recv()).await.unwrap().unwrap();
-        input.take_credit().unwrap()
-    };
-    // 100 bytes come free while the sender holds 2,972: not worth a message.
-    assert_eq!(read(&mut input, 100).await, 0);
+    assert_eq!(tell(&mut input), (1024 + 2048, true));
+    for charge in [100, 600, 5] {
+        input.push_data(batch(1), charge, charge, 0).unwrap();
+    }
+    // 100 bytes come free while the sender holds 2,367 and the queue is
+    // not empty: not worth a message.
+    within(rx.recv()).await.unwrap().unwrap();
+    assert_eq!(tell(&mut input), (0, false));
     // 600 more: 700 waiting, past half the floor.
-    assert_eq!(read(&mut input, 600).await, 700);
+    within(rx.recv()).await.unwrap().unwrap();
+    assert_eq!(tell(&mut input), (700, false));
+    // The queue empties: told even for 5 bytes, once.
+    within(rx.recv()).await.unwrap().unwrap();
+    assert_eq!(tell(&mut input), (5, true));
+    assert_eq!(tell(&mut input), (0, false));
     input.push_control(StreamFrame::End).unwrap();
     drop(rx);
 
     // No shared part: the sender holds less than the floor after any frame,
-    // so even 10 freed bytes are told.
+    // so even 10 freed bytes are told, with the queue not empty.
     let ch = LocalStreamChannel::new(StreamChannelConfig {
         receiver_bytes: 0,
         ..small()
@@ -515,15 +534,16 @@ async fn a_bridged_input_merges_small_grants_while_its_sender_holds_the_floor() 
     let (_root, mem) = memory(64 << 20);
     let mut rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
     let mut input = ch.bridged_input(EDGE, 0, 0, schema()).unwrap();
-    assert_eq!(input.take_credit().unwrap(), 1024);
-    input.push_data(batch(1), 10, 0).unwrap();
+    assert_eq!(tell(&mut input), (1024, true));
+    input.push_data(batch(1), 10, 10, 0).unwrap();
+    input.push_data(batch(1), 10, 10, 0).unwrap();
     within(rx.recv()).await.unwrap().unwrap();
-    assert_eq!(input.take_credit().unwrap(), 10);
+    assert_eq!(tell(&mut input), (10, false));
     input.push_control(StreamFrame::End).unwrap();
 }
 
 #[tokio::test]
-async fn a_bridged_oversized_row_is_queued_at_once_while_its_input_is_blocked() {
+async fn a_bridged_oversized_row_is_accepted_only_right_after_an_empty_grant() {
     let config = StreamChannelConfig {
         min_input_bytes: 16,
         receiver_bytes: 16,
@@ -533,24 +553,59 @@ async fn a_bridged_oversized_row_is_queued_at_once_while_its_input_is_blocked() 
     let (root, mem) = memory(64 << 20);
     let mut rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
     let mut input = ch.bridged_input(EDGE, 0, 0, schema()).unwrap();
-    let grant = usize::try_from(input.take_credit().unwrap()).unwrap();
-    assert_eq!(grant, 16 + 8);
-    rx.block(0);
-    input.push_control(barrier(1)).unwrap();
-    input.push_control(epoch_start(2)).unwrap();
+    let (grant, empty) = tell(&mut input);
+    assert_eq!((grant, empty), (16 + 8, true));
+    let grant = usize::try_from(grant).unwrap();
     let b = batch(1);
     let one = rows_bytes(&b, 1);
-    assert!(one > grant, "{one}");
-    // Neither the queued barrier nor the blocked input holds it back (the
-    // call does not wait): the bridge must keep reading its connection.
-    input.push_data(b, grant, one - grant).unwrap();
-    input.push_control(StreamFrame::End).unwrap();
+    assert!(one > grant && one > 16, "{one}");
+    let refused = |e: KrishivError| {
+        assert!(e.to_string().contains("empty-queue grant"), "{e}");
+    };
+    // The sender may not send what follows; the bridge says so.
+    refused(input.push_data(b.clone(), one, 0, one).unwrap_err());
+    refused(
+        input
+            .push_data(batch(2), one, grant, one - grant)
+            .unwrap_err(),
+    );
+    refused(input.push_data(b.clone(), 16, 8, 8).unwrap_err());
+    // A frame queued since the empty grant: the queue may not be empty.
+    input.push_control(barrier(1)).unwrap();
+    refused(
+        input
+            .push_data(b.clone(), one, grant, one - grant)
+            .unwrap_err(),
+    );
+    assert_eq!(tell(&mut input), (0, false));
+    // Read and blocked, as the reader blocks at a barrier: empty, but no
+    // empty grant while blocked.
+    let (_, f) = within(rx.recv()).await.unwrap().unwrap();
+    assert_eq!(kind(&f), "barrier1");
+    rx.block(0);
+    assert_eq!(tell(&mut input), (0, false));
     rx.unblock(0);
+    assert_eq!(tell(&mut input), (0, true));
+    input.push_control(epoch_start(2)).unwrap();
+    refused(
+        input
+            .push_data(b.clone(), one, grant, one - grant)
+            .unwrap_err(),
+    );
+    let (_, f) = within(rx.recv()).await.unwrap().unwrap();
+    assert_eq!(kind(&f), "start");
+    // Empty and unblocked again: told once, and the row may come.
+    assert_eq!(tell(&mut input), (0, true));
+    assert_eq!(tell(&mut input), (0, false));
+    input.push_data(b, one, grant, one - grant).unwrap();
+    // The pool reserves in steps: the excess is covered, not matched.
+    assert!(root.reserved() >= 16 + 16 + one - grant);
+    input.push_control(StreamFrame::End).unwrap();
     let mut got = Vec::new();
     while let Some((_, f)) = within(rx.recv()).await.unwrap() {
         got.push(kind(&f));
     }
-    assert_eq!(got, ["barrier1", "start", "data1", "end"]);
+    assert_eq!(got, ["data1", "end"]);
     drop(rx);
     assert_eq!(root.reserved(), 0);
 }
@@ -572,7 +627,7 @@ async fn a_dropped_bridged_input_fails_the_receiver_and_a_gone_receiver_fails_it
     drop(rx);
     within(changed).await;
     assert!(input.take_credit().is_err());
-    assert!(input.push_data(batch(1), 0, 0).is_err());
+    assert!(input.push_data(batch(1), 0, 0, 0).is_err());
 }
 
 fn stream_exchange(keys: Vec<usize>) -> crate::physical::StreamExchangePlan {
