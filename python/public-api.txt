@@ -1692,6 +1692,7 @@ def ui(source: Any, *, path: str | Path | None=None) -> ProfileView
 ## sql/readwriter.py
 DataFrameReader.def __init__(self, session: SparkSession) -> None
 DataFrameReader.def csv(self, path: str | list[str], **options: object) -> DataFrame
+DataFrameReader.def excel(self, path: str | list[str], **options: object) -> DataFrame
 DataFrameReader.def format(self, source: str) -> DataFrameReader
 DataFrameReader.def jdbc(self, *args: object, **kwargs: object) -> DataFrame
 DataFrameReader.def json(self, path: str | list[str], **options: object) -> DataFrame

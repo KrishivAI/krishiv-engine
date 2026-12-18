@@ -143,6 +143,17 @@ class DataFrameReader:
         """Reads JSON-lines file(s) at ``path``."""
         return self.load(path, format="json", **options)
 
+    def excel(self, path: str | list[str], **options: object) -> DataFrame:
+        """Reads the Excel workbook(s) (``.xlsx``, ``.xlsm``, ``.xls``) at ``path``: ``format("excel")``.
+
+        A Krishiv extension, not an Apache Spark API. It accepts the option names of ``spark.read.excel`` in
+        Databricks Runtime 17.1 (``dataAddress``, ``headerRows``, ``operation``, ``ignoreMissingSheet``,
+        ``dateFormat``, ``timestampNTZFormat``); ``headerRows`` above 1 and ``sheetIndex`` are Krishiv's own.
+        Macros are never run. Databricks is a trademark of Databricks, Inc.; Krishiv is not affiliated with or
+        endorsed by it.
+        """
+        return self.load(path, format="excel", **options)
+
     def text(
         self,
         paths: str | list[str],

@@ -118,6 +118,9 @@ http = { version = "1", default-features = false }
 # until 0.13.4 (the lock has 0.13.5 through iceberg's apache-avro 0.21), so
 # turning it on is now a plain feature decision.
 apache-avro = { version = "=0.22.0", default-features = false, features = ["bzip", "snappy"] }
+# Excel workbooks (IO-XL): .xlsx/.xlsm/.xls cell values in pure Rust (MIT), no
+# Office or LibreOffice; macros are never run (calamine does not execute them).
+calamine = { version = "=0.40.0", default-features = false }
 # Implementing `object_store::ObjectStore` (an `async_trait` trait) for store
 # wrappers; already in the tree through object_store itself.
 async-trait = { version = "0.1.89", default-features = false }

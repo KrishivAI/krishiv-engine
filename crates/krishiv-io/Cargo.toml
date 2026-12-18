@@ -24,6 +24,8 @@ async-trait.workspace = true
 # Measures a Brotli Parquet page before its declared size is trusted (thrift_guard).
 brotli-decompressor.workspace = true
 bytes.workspace = true
+# The Excel reader (`src/excel/`).
+calamine.workspace = true
 bzip2.workspace = true
 flate2.workspace = true
 # Not the `safe-encode`/`safe-decode` features: cargo unifies them workspace-wide and they switch arrow-ipc's LZ4 spill
