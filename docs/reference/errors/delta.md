@@ -42,6 +42,22 @@ Use `try_cast` on the input value to tolerate overflow and return NULL instead.
 If necessary, set <storeAssignmentPolicyFlag> to "LEGACY" to bypass this error or set <updateAndMergeCastingFollowsAnsiEnabledFlag> to true to revert to the old behaviour and follow <ansiEnabledFlag> in UPDATE and MERGE.
 ~~~
 
+## DELTA_CDC_READ_NULL_RANGE_BOUNDARY
+
+SQLSTATE `22004`.
+
+~~~text
+CDC read start/end parameters cannot be null. Please provide a valid version or timestamp.
+~~~
+
+## DELTA_CDC_START_VERSION_AFTER_LATEST
+
+SQLSTATE `22003`.
+
+~~~text
+Start version <start> for change data feed exceeds the latest table version <latest>.
+~~~
+
 ## DELTA_CONCURRENT_APPEND
 
 SQLSTATE `2D521`.
@@ -206,6 +222,14 @@ SQLSTATE `42802`.
 Cannot write to '<tableName>', <columnName>; target table has <numColumns> column(s) but the inserted data has <insertColumns> column(s)
 ~~~
 
+## DELTA_INVALID_CDC_RANGE
+
+SQLSTATE `22003`.
+
+~~~text
+CDC range from start <start> to end <end> was invalid. End cannot be before start.
+~~~
+
 ## DELTA_INVALID_CHARACTERS_IN_COLUMN_NAMES
 
 SQLSTATE `42K05`.
@@ -239,6 +263,14 @@ SQLSTATE `KD004`.
 
 ~~~text
 Unsupported Delta protocol version: table "<tableNameOrPath>" requires reader version <readerRequired> and writer version <writerRequired>, but Delta Lake "<deltaVersion>" supports reader versions <supportedReaders> and writer versions <supportedWriters>. Please upgrade to a newer release.
+~~~
+
+## DELTA_LOG_FILE_NOT_FOUND
+
+SQLSTATE `42K03`.
+
+~~~text
+Unable to retrieve the delta log files to construct table version <version> starting from checkpoint version <checkpointVersion> at <logPath>.
 ~~~
 
 ## DELTA_MAX_COMMIT_RETRIES_EXCEEDED
@@ -308,6 +340,26 @@ Data schema:
 <dataSchema>
 ~~~
 
+## DELTA_MISSING_CHANGE_DATA
+
+SQLSTATE `KD002`.
+
+~~~text
+Error getting change data for range [<startVersion> , <endVersion>] as change data was not
+recorded for version [<version>]. If you've enabled change data feed on this table,
+use `DESCRIBE HISTORY` to see when it was first enabled.
+Otherwise, to start recording change data, use `ALTER TABLE table_name SET TBLPROPERTIES
+(<key>=true)`.
+~~~
+
+## DELTA_MULTIPLE_CDC_BOUNDARY
+
+SQLSTATE `42614`.
+
+~~~text
+Multiple <startingOrEnding> arguments provided for CDC read. Please provide one of either <startingOrEnding>Timestamp or <startingOrEnding>Version.
+~~~
+
 ## DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE
 
 SQLSTATE `21506`.
@@ -344,6 +396,14 @@ SQLSTATE `23502`.
 
 ~~~text
 NOT NULL constraint violated for column: <columnName>.
+~~~
+
+## DELTA_NO_START_FOR_CDC_READ
+
+SQLSTATE `42601`.
+
+~~~text
+No startingVersion or startingTimestamp provided for CDC read.
 ~~~
 
 ## DELTA_OPERATION_NOT_ALLOWED
@@ -421,6 +481,14 @@ SQLSTATE `42816`.
 The provided timestamp (<expr>) cannot be converted to a valid timestamp.
 ~~~
 
+## DELTA_UNSUPPORTED_EXPRESSION
+
+SQLSTATE `0A000`.
+
+~~~text
+Unsupported expression type(<expType>) for <causedBy>. The supported types are [<supportedTypes>].
+~~~
+
 ## DELTA_UNSUPPORTED_FEATURES_FOR_READ
 
 SQLSTATE `56038`.
@@ -464,6 +532,14 @@ If no operations (insert, upsert, delete, optimize) are running, you can disable
 delta.retentionDurationCheck.enabled = false
 
 Otherwise, use a retention period of at least <configuredRetentionHours> hours.
+~~~
+
+## DELTA_VERSION_INVALID
+
+SQLSTATE `42815`.
+
+~~~text
+The provided version (<version>) is not a valid version.
 ~~~
 
 ## DELTA_VERSION_NOT_FOUND

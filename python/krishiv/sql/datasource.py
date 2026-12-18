@@ -15,7 +15,7 @@ How it runs here:
 * ``read`` may yield tuples, ``Row`` objects, lists or ``pyarrow.RecordBatch`` objects; they are cast to
   the declared schema.
 * A write runs as one task over every row of the DataFrame, then ``commit`` (or ``abort`` when the task
-  failed, with ``None`` for the failed task's message).
+  failed, with ``None`` for the failed task's message). A ``commit`` that raises is followed by ``abort``.
 * Filter pushdown: ``spark.sql.python.filterPushdown.enabled`` is off by default, as in Spark 4.3.0; a
   reader that overrides ``pushFilters`` then fails with ``DATA_SOURCE_PUSHDOWN_DISABLED``. With the
   switch on, ``pushFilters`` is **not called** yet (the engine applies every filter itself); the pushdown
@@ -39,6 +39,7 @@ How it runs here:
 
 from __future__ import annotations
 
+import inspect
 import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator, Sequence
@@ -48,6 +49,7 @@ from typing import TYPE_CHECKING, Any
 from krishiv.errors import (
     AnalysisException,
     PySparkAssertionError,
+    PySparkException,
     PySparkNotImplementedError,
     PySparkRuntimeError,
     PySparkTypeError,
@@ -335,6 +337,21 @@ def _guard(action: str, kind: str, call: Any) -> Any:
         raise _source_error(action, kind, error) from error
 
 
+def _instance_of(entry: _Registered, options: dict[str, str]) -> DataSource:
+    """A new instance of the registered class, after the check Spark's workers make when they load it (a class
+    whose ``name`` is a static method registers, and fails at its first read or write)."""
+    name = entry.cls.name
+    if not inspect.ismethod(name):
+        raise PySparkTypeError(
+            errorClass="DATA_SOURCE_TYPE_MISMATCH",
+            messageParameters={
+                "expected": "'name()' method to be a classmethod",
+                "actual": f"'{type(name).__name__}'",
+            },
+        )
+    return entry.cls(options=CaseInsensitiveDict(options))
+
+
 def _struct_of(schema: StructType | str) -> StructType:
     if isinstance(schema, StructType):
         return schema
@@ -381,11 +398,10 @@ class DataSourceRegistration:
                     "arg_type": type(dataSource).__name__,
                 },
             )
-        name = _guard("create", "instance", lambda: dataSource.name())
-        if not isinstance(name, str) or not name:
-            raise _mismatch(
-                "DATA_SOURCE_TYPE_MISMATCH", expected="name() to return a non-empty string", actual=repr(name)
-            )
+        # Runs in the caller, as in PySpark: what `name()` raises reaches the caller unchanged.
+        name = dataSource.name()
+        if not isinstance(name, str):
+            raise _mismatch("DATA_SOURCE_TYPE_MISMATCH", expected="name() to return a string", actual=repr(name))
         registry = _registry(self._session)
         old = registry.get(name.lower())
         registry[name.lower()] = _Registered(dataSource, name, (old.version + 1) if old else 1)
@@ -683,7 +699,7 @@ def load(session: SparkSession, entry: _Registered, options: dict[str, str], use
     from krishiv.sql.session import _pa_schema
 
     pa = _convert.require_pyarrow("a Python data source read")
-    source = _guard("create", "instance", lambda: entry.cls(options=CaseInsensitiveDict(options)))
+    source = _guard("create", "instance", lambda: _instance_of(entry, options))
     if user_schema is not None:
         schema = _struct_of(user_schema)
     else:
@@ -737,9 +753,9 @@ def save(session: SparkSession, entry: _Registered, df: DataFrame, mode: str, op
             messageParameters={"mode": mode},
         )
     overwrite = lowered == "overwrite"
-    source = _guard("create", "instance", lambda: entry.cls(options=CaseInsensitiveDict(options)))
     struct = df.schema
-    writer = _guard("initialize", "writer", lambda: _writer_of(source, struct, overwrite))
+    # One step in Spark's worker too: a constructor that raises is a writer that could not be initialized.
+    writer = _guard("initialize", "writer", lambda: _writer_of(_instance_of(entry, options), struct, overwrite))
     arrow_writer = isinstance(writer, DataSourceArrowWriter)
     message: WriterCommitMessage | None = None
     failure: BaseException | None = None
@@ -749,6 +765,12 @@ def save(session: SparkSession, entry: _Registered, df: DataFrame, mode: str, op
         data = iter(table.to_batches()) if arrow_writer else iter(_convert.rows_of(table))
         try:
             message = writer.write(data)
+            if not isinstance(message, WriterCommitMessage):
+                raise _mismatch(
+                    "DATA_SOURCE_TYPE_MISMATCH",
+                    expected="'WriterCommitMessage' as the return type of the `write` method",
+                    actual=type(message).__name__,
+                )
         except Exception:
             user_failure = True
             raise
@@ -756,7 +778,7 @@ def save(session: SparkSession, entry: _Registered, df: DataFrame, mode: str, op
         failure = error
         traced = traceback.format_exc()
     if failure is not None:
-        _guard("commit or abort", "write", lambda: writer.abort([None]))
+        _abort(writer, [None], failure)
         if not user_failure:
             raise failure  # an engine error or an interrupt reaches the caller unchanged
         raise PythonException(
@@ -764,7 +786,21 @@ def save(session: SparkSession, entry: _Registered, df: DataFrame, mode: str, op
             messageParameters={"msg": "An exception was thrown from the Python worker", "traceback": traced},
             sqlState="38000",
         ) from failure
-    _guard("commit or abort", "write", lambda: writer.commit([message]))
+    try:
+        _guard("commit or abort", "write", lambda: writer.commit([message]))
+    except AnalysisException as error:
+        _abort(writer, [message], error)  # a commit that failed is aborted, with the messages it was given
+        raise
+
+
+def _abort(writer: DataSourceWriter, messages: list[WriterCommitMessage | None], cause: BaseException) -> None:
+    """``writer.abort(messages)`` after ``cause`` failed the write. If it raises too, Spark's "Writing job failed."
+    with ``cause`` as its cause, so the first error is not lost (``V2TableWriteExec.writeWithV2``)."""
+    try:
+        writer.abort(messages)
+    except Exception as error:
+        cause.add_note(f"abort() failed as well: {_described(error)}")
+        raise PySparkException("Writing job failed.", errorClass="_LEGACY_ERROR_TEMP_2070") from cause
 
 
 def _writer_of(source: DataSource, schema: StructType, overwrite: bool) -> DataSourceWriter:
