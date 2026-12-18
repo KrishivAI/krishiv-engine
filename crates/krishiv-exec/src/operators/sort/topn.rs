@@ -537,4 +537,53 @@ mod tests {
         let strings = batch.data().column(1).as_string_view();
         assert_eq!(strings.value(1), format!("{:064}", 1));
     }
+
+    /// The same for views inside a struct and a list: the kept rows do not
+    /// keep the source batch's nested string buffers either.
+    #[test]
+    fn kept_rows_do_not_hold_nested_view_buffers() {
+        use arrow_array::{Array, ListArray, StructArray};
+        use arrow_buffer::OffsetBuffer;
+        let n = 10_000;
+        let strings = || {
+            let mut b = StringViewBuilder::new().with_fixed_block_size(1 << 20);
+            for i in 0..n {
+                b.append_value(format!("{i:064}"));
+            }
+            Arc::new(b.finish()) as ArrayRef
+        };
+        let inner = Arc::new(Field::new("s", DataType::Utf8View, false));
+        let item = Arc::new(Field::new("item", DataType::Utf8View, false));
+        let st =
+            StructArray::try_new(vec![Arc::clone(&inner)].into(), vec![strings()], None).unwrap();
+        let list = ListArray::try_new(
+            Arc::clone(&item),
+            OffsetBuffer::from_lengths(std::iter::repeat_n(1, n)),
+            strings(),
+            None,
+        )
+        .unwrap();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int64, false),
+            Field::new("st", st.data_type().clone(), false),
+            Field::new("l", list.data_type().clone(), false),
+        ]));
+        let keys = Int64Array::from_iter_values(0..n as i64);
+        let b = Batch::new(
+            RecordBatch::try_new(
+                Arc::clone(&schema),
+                vec![Arc::new(keys), Arc::new(st), Arc::new(list)],
+            )
+            .unwrap(),
+        );
+        let top = TopN::new(schema, &[SortKey::asc(0)], 0, 2).unwrap();
+        let rows = top.encoder.encode(b.data()).unwrap();
+        let (batch, rows) = top.merge(None, &b, &rows, &[0, 1]).unwrap();
+        let bytes = Top::bytes(&batch, &rows);
+        assert!(bytes < 16 * 1024, "{bytes} bytes for 2 rows");
+        let st = batch.data().column(1).as_struct();
+        assert_eq!(st.column(0).as_string_view().value(0), format!("{:064}", 0));
+        let l = batch.data().column(2).as_list::<i32>();
+        assert_eq!(l.value(1).as_string_view().value(0), format!("{:064}", 1));
+    }
 }
