@@ -125,7 +125,7 @@ def _filter(module: Any, spec: list[Any]) -> Any:
     cls = getattr(module, kind)
     if kind in ("IsNull", "IsNotNull"):
         return cls(tuple(path))
-    made = [_value(v) for v in value] if kind == "In" else _value(value)
+    made = tuple(_value(v) for v in value) if kind == "In" else _value(value)
     return cls(tuple(path), made)
 
 

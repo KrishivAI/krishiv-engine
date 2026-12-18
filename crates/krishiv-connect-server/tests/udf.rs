@@ -215,7 +215,7 @@ async fn execute(
     plan: pb::Plan,
     token: &str,
 ) -> Result<Vec<pb::ExecutePlanResponse>, tonic::Status> {
-    execute_in(channel, SESSION, plan, token).await
+    execute_in(channel, &session_of(token), plan, token).await
 }
 
 /// [`execute`] in the session `session`.
@@ -2193,6 +2193,11 @@ async fn a_udtf_is_client_code_and_a_viewer_starts_no_worker() {
             .await
             .expect_err("analyze is client code");
         assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+        assert_eq!(
+            run.pool.live_workers(),
+            0,
+            "no worker started for a refused caller"
+        );
         release(&run.channel, token).await;
     }
     assert_eq!(
@@ -2464,6 +2469,7 @@ async fn a_typed_analyze_plan_of_an_inline_udtf_leaves_no_udtf_behind() {
             "UNRESOLVABLE_TABLE_VALUED_FUNCTION",
             "{s:?}"
         );
+        assert_eq!(run.pool.live_workers(), 0, "analysis started no worker");
         release(&run.channel, token).await;
     }
     assert_eq!(run.pool.live_workers(), 0);

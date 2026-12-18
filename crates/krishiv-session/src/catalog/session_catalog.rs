@@ -134,13 +134,19 @@ impl SessionCatalog {
         if only_new && Self::holds(&tables, name, case_sensitive) {
             return false;
         }
+        // What the inserts displace and the collection removes is dropped after the lock goes: a dropped
+        // entry can run arbitrary drops (a Python source's closure owns the guards of the sources it reads,
+        // whose drop takes this lock again).
+        let mut dropped = Vec::new();
         for (hidden, table) in new_pins {
-            tables.insert(hidden.clone(), (hidden, table));
+            dropped.extend(tables.insert(hidden.clone(), (hidden, table)));
         }
         let key = key_of(name, case_sensitive).into_owned();
-        tables.insert(key, (name.to_owned(), Arc::new(table)));
-        Self::collect_garbage(&mut tables);
+        dropped.extend(tables.insert(key, (name.to_owned(), Arc::new(table))));
+        dropped.extend(Self::collect_garbage(&mut tables));
         epoch.fetch_add(1, Ordering::AcqRel);
+        drop(tables);
+        drop(dropped);
         true
     }
 
@@ -153,15 +159,19 @@ impl SessionCatalog {
         !is_hidden_name(name) && tables.contains_key(key_of(name, case_sensitive).as_ref())
     }
 
-    /// Removes the hidden entries nothing needs; the caller holds the write lock and bumps the epoch.
-    pub(super) fn collect_garbage(tables: &mut BTreeMap<String, (String, Arc<TempTable>)>) {
+    /// Takes out the hidden entries nothing needs; the caller holds the write lock, bumps the epoch, and
+    /// drops what comes back after releasing the lock.
+    #[must_use = "drop the entries after releasing the map's lock"]
+    pub(super) fn collect_garbage(
+        tables: &mut BTreeMap<String, (String, Arc<TempTable>)>,
+    ) -> Vec<(String, Arc<TempTable>)> {
         let mut live = BTreeSet::new();
         for (_, table) in tables.values() {
             if let TempTable::View { pins, .. } = &**table {
                 live.extend(pins.iter().cloned());
             }
         }
-        script_results::retain(tables, &live);
+        script_results::retain(tables, &live)
     }
 
     /// Hands out the next hidden name snapshot pins use: no SQL text
@@ -239,10 +249,13 @@ impl SessionCatalog {
         let (map, epoch) = self.map_of(name);
         let mut tables = map.write().unwrap_or_else(PoisonError::into_inner);
         let removed = tables.remove(key_of(name, case_sensitive).as_ref());
+        let mut dropped = Vec::new();
         if removed.is_some() {
-            Self::collect_garbage(&mut tables);
+            dropped = Self::collect_garbage(&mut tables);
             epoch.fetch_add(1, Ordering::AcqRel);
         }
+        drop(tables);
+        drop(dropped);
         removed.map(|(_, table)| table)
     }
 

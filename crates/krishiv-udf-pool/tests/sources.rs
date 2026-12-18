@@ -233,7 +233,7 @@ fn filters_are_offered_and_the_kept_ones_named() {
         "EqualTo(attribute=('a',), value=5)",
         "datetime.date(1970, 1, 1)",
         "IsNull(attribute=('a',))",
-        "[0.1, None]",
+        "(0.1, None)",
         "Decimal('1.25')",
         "datetime.datetime(1970, 1, 1, 0, 0, 0, 1, tzinfo=zoneinfo.ZoneInfo(key='UTC'))",
     ] {
