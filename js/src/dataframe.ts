@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { Table, Schema, RecordBatch } from "apache-arrow";
+import { Table, type Schema, type RecordBatch } from "apache-arrow";
 import type { Backend, ResultStream } from "./backend.js";
 import { collectTable, toObjects, type ObjectOptions, type Row } from "./result.js";
 
@@ -11,7 +11,8 @@ export type Operand = Column | string | number | boolean | bigint | null;
 
 /** A SQL expression. Built with `col`, `lit` and the functions; combine with the methods. */
 export class Column {
-  constructor(readonly sql: string) {}
+  /** @internal `caseBody` is the text of an open CASE (before its END), so `when` and `otherwise` can extend it. */
+  constructor(readonly sql: string, readonly caseBody?: string) {}
   private bin(op: string, other: Operand): Column {
     return new Column(`(${this.sql} ${op} ${lit(other).sql})`);
   }
@@ -33,6 +34,107 @@ export class Column {
   alias(name: string) { return new Column(`${this.sql} AS ${q(name)}`); }
   asc() { return new Column(`${this.sql} ASC`); }
   desc() { return new Column(`${this.sql} DESC`); }
+  ascNullsFirst() { return new Column(`${this.sql} ASC NULLS FIRST`); }
+  ascNullsLast() { return new Column(`${this.sql} ASC NULLS LAST`); }
+  descNullsFirst() { return new Column(`${this.sql} DESC NULLS FIRST`); }
+  descNullsLast() { return new Column(`${this.sql} DESC NULLS LAST`); }
+  /** Same as `alias`. */
+  name(name: string) { return this.alias(name); }
+
+  cast(type: string) { return new Column(`CAST(${this.sql} AS ${type})`); }
+  astype(type: string) { return this.cast(type); }
+  tryCast(type: string) { return new Column(`TRY_CAST(${this.sql} AS ${type})`); }
+
+  between(lower: Operand, upper: Operand) { return new Column(`(${this.sql} BETWEEN ${lit(lower).sql} AND ${lit(upper).sql})`); }
+  /** `<=>`: equal, and two NULLs are equal. */
+  eqNullSafe(o: Operand) { return this.bin("<=>", o); }
+  isNaN() { return new Column(`isnan(${this.sql})`); }
+  /** True when the value is one of `values` (or of the one array passed). */
+  isin(...values: (Operand | Operand[])[]) {
+    const list = (values.length === 1 && Array.isArray(values[0]) ? values[0] : values.flat()).map((v) => lit(v).sql);
+    // An empty list is false for a value and NULL for NULL, as Spark answers it; `IN ()` is a syntax error.
+    if (list.length === 0) return new Column(`(CASE WHEN ${this.sql} IS NULL THEN NULL ELSE FALSE END)`);
+    return new Column(`(${this.sql} IN (${list.join(", ")}))`);
+  }
+
+  like(pattern: string) { return this.bin("LIKE", pattern); }
+  ilike(pattern: string) { return this.bin("ILIKE", pattern); }
+  rlike(pattern: string) { return this.bin("RLIKE", pattern); }
+  contains(o: Operand) { return new Column(`contains(${this.sql}, ${lit(o).sql})`); }
+  startsWith(o: Operand) { return new Column(`startswith(${this.sql}, ${lit(o).sql})`); }
+  endsWith(o: Operand) { return new Column(`endswith(${this.sql}, ${lit(o).sql})`); }
+  /** `length` characters from the 1-based `start`. */
+  substr(start: number | Column, length: number | Column) { return new Column(`substr(${this.sql}, ${lit(start).sql}, ${lit(length).sql})`); }
+
+  bitwiseAND(o: Operand) { return this.bin("&", o); }
+  bitwiseOR(o: Operand) { return this.bin("|", o); }
+  bitwiseXOR(o: Operand) { return this.bin("^", o); }
+
+  /** The element at a 0-based index of an array, or the value at a key of a map. */
+  getItem(key: Operand) { return new Column(`${this.sql}[${lit(key).sql}]`); }
+  /** The field of a struct. */
+  getField(name: string) { return new Column(`${this.sql}.${q(name)}`); }
+
+  /** Adds a branch to a `when(...)` chain. */
+  when(cond: Column, value: Operand): Column {
+    if (this.caseBody === undefined) throw new RangeError("when() continues a when(...) chain; start one with when(cond, value)");
+    const body = `${this.caseBody} WHEN ${cond.sql} THEN ${lit(value).sql}`;
+    return new Column(`${body} END`, body);
+  }
+  /** Closes a `when(...)` chain with the value for every other row. */
+  otherwise(value: Operand): Column {
+    if (this.caseBody === undefined) throw new RangeError("otherwise() closes a when(...) chain; start one with when(cond, value)");
+    return new Column(`${this.caseBody} ELSE ${lit(value).sql} END`);
+  }
+
+  /** This window function over `spec`. */
+  over(spec: WindowSpec): Column { return new Column(`${this.sql} OVER (${spec.render()})`); }
+}
+
+/** `CASE WHEN cond THEN value ...`; continue with `.when(...)` and close with `.otherwise(...)`. */
+export function when(cond: Column, value: Operand): Column {
+  const body = `CASE WHEN ${cond.sql} THEN ${lit(value).sql}`;
+  return new Column(`${body} END`, body);
+}
+
+const MAX_BOUND = 2n ** 63n - 1n;
+
+/** One end of a frame: `Window.unboundedPreceding`, `Window.currentRow`, `Window.unboundedFollowing`, or an offset. */
+function frameBound(n: number | bigint): string {
+  if (typeof n === "number" && !Number.isSafeInteger(n)) throw new RangeError("a frame bound is an integer");
+  const v = BigInt(n);
+  if (v <= -MAX_BOUND) return "UNBOUNDED PRECEDING";
+  if (v >= MAX_BOUND) return "UNBOUNDED FOLLOWING";
+  return v === 0n ? "CURRENT ROW" : v < 0n ? `${-v} PRECEDING` : `${v} FOLLOWING`;
+}
+
+/** The partitioning, ordering and frame of a window function; start from `Window`. */
+export class WindowSpec {
+  /** @internal use `Window` */
+  constructor(private readonly by: string[] = [], private readonly order: string[] = [], private readonly frame = "") {}
+  partitionBy(...cols: Cols): WindowSpec { return new WindowSpec(cols.map(sql), this.order, this.frame); }
+  orderBy(...cols: Cols): WindowSpec { return new WindowSpec(this.by, cols.map(sql), this.frame); }
+  rowsBetween(start: number | bigint, end: number | bigint): WindowSpec {
+    return new WindowSpec(this.by, this.order, `ROWS BETWEEN ${frameBound(start)} AND ${frameBound(end)}`);
+  }
+  rangeBetween(start: number | bigint, end: number | bigint): WindowSpec {
+    return new WindowSpec(this.by, this.order, `RANGE BETWEEN ${frameBound(start)} AND ${frameBound(end)}`);
+  }
+  /** @internal */ render(): string {
+    return [this.by.length ? `PARTITION BY ${this.by.join(", ")}` : "", this.order.length ? `ORDER BY ${this.order.join(", ")}` : "", this.frame]
+      .filter(Boolean)
+      .join(" ");
+  }
+}
+
+export class Window {
+  static readonly unboundedPreceding: bigint = -(2n ** 63n);
+  static readonly unboundedFollowing: bigint = 2n ** 63n - 1n;
+  static readonly currentRow: bigint = 0n;
+  static partitionBy(...cols: Cols): WindowSpec { return new WindowSpec().partitionBy(...cols); }
+  static orderBy(...cols: Cols): WindowSpec { return new WindowSpec().orderBy(...cols); }
+  static rowsBetween(start: number | bigint, end: number | bigint): WindowSpec { return new WindowSpec().rowsBetween(start, end); }
+  static rangeBetween(start: number | bigint, end: number | bigint): WindowSpec { return new WindowSpec().rangeBetween(start, end); }
 }
 
 export function col(name: string): Column {
@@ -81,9 +183,43 @@ export class DataFrame {
     if (!Number.isInteger(n) || n < 0) throw new RangeError("limit takes a non-negative integer");
     return this.wrap("*", ` LIMIT ${n}`);
   }
+  /** Same as `orderBy`. */
+  sort(...cols: Cols): DataFrame { return this.orderBy(...cols); }
+  /** Skips the first `n` rows; Spark reads it after the ordering, so use it after `orderBy`. */
+  offset(n: number): DataFrame {
+    if (!Number.isInteger(n) || n < 0) throw new RangeError("offset takes a non-negative integer");
+    return this.wrap("*", ` OFFSET ${n}`);
+  }
   distinct(): DataFrame { return this.wrap("DISTINCT *"); }
+  selectExpr(...exprs: string[]): DataFrame { return this.wrap(exprs.length ? exprs.join(", ") : "*"); }
+  withColumns(cols: Record<string, Column>): DataFrame {
+    const items = Object.entries(cols).map(([n, c]) => `${c.sql} AS ${q(n)}`);
+    return this.wrap(["*", ...items].join(", "));
+  }
+  /** Applies `f` to this DataFrame; for chaining your own steps. */
+  transform(f: (df: DataFrame) => DataFrame): DataFrame { return f(this); }
+  /** A DataFrame built here is never a stream. */
+  get isStreaming(): boolean { return false; }
+
+  private setOp(op: string, other: DataFrame): DataFrame {
+    const a = `_l${++aliasSeq}`, b = `_r${aliasSeq}`;
+    return new DataFrame(this.backend, `SELECT * FROM (${this.text}) AS ${a} ${op} SELECT * FROM (${other.text}) AS ${b}`);
+  }
+  /** Rows of both, duplicates kept; columns match by position. */
+  union(other: DataFrame): DataFrame { return this.setOp("UNION ALL", other); }
+  unionAll(other: DataFrame): DataFrame { return this.union(other); }
+  intersect(other: DataFrame): DataFrame { return this.setOp("INTERSECT DISTINCT", other); }
+  intersectAll(other: DataFrame): DataFrame { return this.setOp("INTERSECT ALL", other); }
+  /** Rows of this one that are not in `other`, duplicates removed. */
+  subtract(other: DataFrame): DataFrame { return this.setOp("EXCEPT DISTINCT", other); }
+  exceptAll(other: DataFrame): DataFrame { return this.setOp("EXCEPT ALL", other); }
+  crossJoin(other: DataFrame): DataFrame { return this.join(other, [], "cross"); }
   withColumn(name: string, c: Column): DataFrame { return this.wrap(`*, ${c.sql} AS ${q(name)}`); }
   groupBy(...cols: Cols): GroupedData { return new GroupedData(this, cols.map(sql)); }
+  rollup(...cols: Cols): GroupedData { return new GroupedData(this, cols.map(sql), "ROLLUP"); }
+  cube(...cols: Cols): GroupedData { return new GroupedData(this, cols.map(sql), "CUBE"); }
+  /** Aggregates the whole DataFrame into one row. */
+  agg(...aggs: Column[]): DataFrame { return this.grouped([], aggs); }
 
   /** Join on a condition, or on shared column names (USING). */
   join(other: DataFrame, on: Column | string[], how: "inner" | "left" | "right" | "full" | "cross" = "inner"): DataFrame {
@@ -93,10 +229,21 @@ export class DataFrame {
     return new DataFrame(this.backend, `SELECT * FROM (${this.text}) AS ${a} ${kind} JOIN (${other.text}) AS ${b}${cond}`);
   }
 
-  /** @internal */ grouped(keys: string[], aggs: Column[]): DataFrame {
+  /** @internal */ grouped(keys: string[], aggs: Column[], mode?: "ROLLUP" | "CUBE"): DataFrame {
     const list = [...keys, ...aggs.map((a) => a.sql)].join(", ");
-    return this.wrap(list, keys.length ? ` GROUP BY ${keys.join(", ")}` : "");
+    const by = mode ? `${mode} (${keys.join(", ")})` : keys.join(", ");
+    return this.wrap(list, keys.length ? ` GROUP BY ${by}` : "");
   }
+
+  private async view(kind: string, name: string): Promise<void> {
+    const r = await this.backend.execute(`CREATE ${kind} VIEW ${name.split(".").map(q).join(".")} AS ${this.text}`);
+    for await (const _ of r.batches()) { /* a statement answers no rows; drain it */ }
+  }
+  /** A temporary view of this query; fails when the name is taken. */
+  createTempView(name: string): Promise<void> { return this.view("TEMPORARY", name); }
+  createOrReplaceTempView(name: string): Promise<void> { return this.view("OR REPLACE TEMPORARY", name); }
+  createGlobalTempView(name: string): Promise<void> { return this.view("GLOBAL TEMPORARY", name); }
+  createOrReplaceGlobalTempView(name: string): Promise<void> { return this.view("OR REPLACE GLOBAL TEMPORARY", name); }
 
   // actions
   private run(): Promise<ResultStream> { return this.backend.execute(this.text); }
@@ -104,6 +251,28 @@ export class DataFrame {
   async collect(options?: ObjectOptions): Promise<Row[]> { return toObjects(await this.toArrow(), options); }
   async schema(): Promise<Schema> { return (await this.limit(0).run()).schema; }
   async *stream(): AsyncIterable<RecordBatch> { yield* (await this.run()).batches(); }
+  /** The column names. */
+  async columns(): Promise<string[]> { return (await this.schema()).fields.map((f) => f.name); }
+  async isEmpty(): Promise<boolean> { return (await this.limit(1).toArrow()).numRows === 0; }
+  /** The first `n` rows. */
+  take(n: number, options?: ObjectOptions): Promise<Row[]> { return this.limit(n).collect(options); }
+  /** The first row (`undefined` when there is none), or with `n` the first `n` rows. */
+  head(): Promise<Row | undefined>;
+  head(n: number, options?: ObjectOptions): Promise<Row[]>;
+  async head(n?: number, options?: ObjectOptions): Promise<Row | Row[] | undefined> {
+    return n === undefined ? (await this.take(1))[0] : this.take(n, options);
+  }
+  async first(options?: ObjectOptions): Promise<Row | undefined> { return (await this.take(1, options))[0]; }
+  /** The last `n` rows. Reads every row, as Spark does. */
+  async tail(n: number, options?: ObjectOptions): Promise<Row[]> {
+    if (!Number.isInteger(n) || n < 0) throw new RangeError("tail takes a non-negative integer");
+    const rows = await this.collect(options);
+    return n === 0 ? [] : rows.slice(-n);
+  }
+  /** The rows one at a time, a batch in memory at once. */
+  async *toLocalIterator(options?: ObjectOptions): AsyncIterable<Row> {
+    for await (const b of this.stream()) yield* toObjects(new Table(b), options);
+  }
   async count(): Promise<number> {
     const [r] = await this.wrap("COUNT(*) AS n").collect({ bigint: "number" });
     return Number(r?.["n"] ?? 0);
@@ -125,7 +294,17 @@ export class DataFrame {
 
 export class GroupedData {
   /** @internal use `DataFrame.groupBy` */
-  constructor(private readonly df: DataFrame, private readonly keys: string[]) {}
-  agg(...aggs: Column[]): DataFrame { return this.df.grouped(this.keys, aggs); }
+  constructor(private readonly df: DataFrame, private readonly keys: string[], private readonly mode?: "ROLLUP" | "CUBE") {}
+  agg(...aggs: Column[]): DataFrame { return this.df.grouped(this.keys, aggs, this.mode); }
   count(): DataFrame { return this.agg(count().alias("count")); }
+  // The SQL text does not know the columns, so these need them named (Spark's no-argument form takes every numeric one).
+  private each(f: (c: Column | string) => Column, name: string, cols: string[]): DataFrame {
+    if (cols.length === 0) throw new RangeError(`${name}() needs the column names: the columns of a query are not known before it runs`);
+    return this.agg(...cols.map((c) => f(c).alias(`${name}(${c})`)));
+  }
+  sum(...cols: string[]): DataFrame { return this.each(sum, "sum", cols); }
+  avg(...cols: string[]): DataFrame { return this.each(avg, "avg", cols); }
+  mean(...cols: string[]): DataFrame { return this.each(avg, "avg", cols); }
+  min(...cols: string[]): DataFrame { return this.each(min, "min", cols); }
+  max(...cols: string[]): DataFrame { return this.each(max, "max", cols); }
 }

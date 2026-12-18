@@ -15,8 +15,8 @@ Everything the `@krishivai/krishiv` package exports. Start with the [JavaScript 
 A SQL expression. Built with `col`, `lit` and the functions; combine with the methods.
 
 ```ts
-constructor(sql: string)
 readonly sql: string
+readonly caseBody?: string
 eq(o: Operand): Column
 ne(o: Operand): Column
 gt(o: Operand): Column
@@ -35,7 +35,44 @@ isNotNull(): Column
 alias(name: string): Column
 asc(): Column
 desc(): Column
+ascNullsFirst(): Column
+ascNullsLast(): Column
+descNullsFirst(): Column
+descNullsLast(): Column
+name(name: string): Column
+cast(type: string): Column
+astype(type: string): Column
+tryCast(type: string): Column
+between(lower: Operand, upper: Operand): Column
+eqNullSafe(o: Operand): Column
+isNaN(): Column
+isin(...values: (Operand | Operand[])[]): Column
+like(pattern: string): Column
+ilike(pattern: string): Column
+rlike(pattern: string): Column
+contains(o: Operand): Column
+startsWith(o: Operand): Column
+endsWith(o: Operand): Column
+substr(start: number | Column, length: number | Column): Column
+bitwiseAND(o: Operand): Column
+bitwiseOR(o: Operand): Column
+bitwiseXOR(o: Operand): Column
+getItem(key: Operand): Column
+getField(name: string): Column
+when(cond: Column, value: Operand): Column
+otherwise(value: Operand): Column
+over(spec: WindowSpec): Column
 ```
+
+- `name`: Same as `alias`.
+- `eqNullSafe`: `<=>`: equal, and two NULLs are equal.
+- `isin`: True when the value is one of `values` (or of the one array passed).
+- `substr`: `length` characters from the 1-based `start`.
+- `getItem`: The element at a 0-based index of an array, or the value at a key of a map.
+- `getField`: The field of a struct.
+- `when`: Adds a branch to a `when(...)` chain.
+- `otherwise`: Closes a `when(...)` chain with the value for every other row.
+- `over`: This window function over `spec`.
 
 ### `Conf`
 
@@ -55,27 +92,74 @@ filter(cond: Column | string): DataFrame
 where(cond: Column | string): DataFrame
 orderBy(...cols: Cols): DataFrame
 limit(n: number): DataFrame
+sort(...cols: Cols): DataFrame
+offset(n: number): DataFrame
 distinct(): DataFrame
+selectExpr(...exprs: string[]): DataFrame
+withColumns(cols: Record<string, Column>): DataFrame
+transform(f: (df: DataFrame) => DataFrame): DataFrame
+isStreaming: boolean
+union(other: DataFrame): DataFrame
+unionAll(other: DataFrame): DataFrame
+intersect(other: DataFrame): DataFrame
+intersectAll(other: DataFrame): DataFrame
+subtract(other: DataFrame): DataFrame
+exceptAll(other: DataFrame): DataFrame
+crossJoin(other: DataFrame): DataFrame
 withColumn(name: string, c: Column): DataFrame
 groupBy(...cols: Cols): GroupedData
+rollup(...cols: Cols): GroupedData
+cube(...cols: Cols): GroupedData
+agg(...aggs: Column[]): DataFrame
 join(other: DataFrame, on: Column | string[], how?: "inner" | "left" | "right" | "full" | "cross"): DataFrame
+createTempView(name: string): Promise<void>
+createOrReplaceTempView(name: string): Promise<void>
+createGlobalTempView(name: string): Promise<void>
+createOrReplaceGlobalTempView(name: string): Promise<void>
 toArrow(): Promise<Table>
 collect(options?: ObjectOptions): Promise<Row[]>
 schema(): Promise<Schema>
 stream(): AsyncIterable<RecordBatch>
+columns(): Promise<string[]>
+isEmpty(): Promise<boolean>
+take(n: number, options?: ObjectOptions): Promise<Row[]>
+head(): Promise<Row | undefined>
+head(n: number, options?: ObjectOptions): Promise<Row[]>
+head(n?: number, options?: ObjectOptions): Promise<Row | Row[] | undefined>
+first(options?: ObjectOptions): Promise<Row | undefined>
+tail(n: number, options?: ObjectOptions): Promise<Row[]>
+toLocalIterator(options?: ObjectOptions): AsyncIterable<Row>
 count(): Promise<number>
 explain(): Promise<string>
 show(n?: number): Promise<string>
 ```
 
 - `toSQL`: The SQL this DataFrame stands for.
+- `sort`: Same as `orderBy`.
+- `offset`: Skips the first `n` rows; Spark reads it after the ordering, so use it after `orderBy`.
+- `transform`: Applies `f` to this DataFrame; for chaining your own steps.
+- `isStreaming`: A DataFrame built here is never a stream.
+- `union`: Rows of both, duplicates kept; columns match by position.
+- `subtract`: Rows of this one that are not in `other`, duplicates removed.
+- `agg`: Aggregates the whole DataFrame into one row.
 - `join`: Join on a condition, or on shared column names (USING).
+- `createTempView`: A temporary view of this query; fails when the name is taken.
+- `columns`: The column names.
+- `take`: The first `n` rows.
+- `head`: The first row (`undefined` when there is none), or with `n` the first `n` rows.
+- `tail`: The last `n` rows. Reads every row, as Spark does.
+- `toLocalIterator`: The rows one at a time, a batch in memory at once.
 
 ### `GroupedData`
 
 ```ts
 agg(...aggs: Column[]): DataFrame
 count(): DataFrame
+sum(...cols: string[]): DataFrame
+avg(...cols: string[]): DataFrame
+mean(...cols: string[]): DataFrame
+min(...cols: string[]): DataFrame
+max(...cols: string[]): DataFrame
 ```
 
 ### `KrishivError`
@@ -137,6 +221,29 @@ getOrCreate(): Promise<Session>
 
 - `remote`: Connect to a Krishiv server: `krishiv://host:port` (plaintext) or `krishivs://host:port` (TLS).
 - `token`: Bearer token for the server's authentication.
+
+### `Window`
+
+```ts
+readonly unboundedPreceding: bigint
+readonly unboundedFollowing: bigint
+readonly currentRow: bigint
+static partitionBy(...cols: Cols): WindowSpec
+static orderBy(...cols: Cols): WindowSpec
+static rowsBetween(start: number | bigint, end: number | bigint): WindowSpec
+static rangeBetween(start: number | bigint, end: number | bigint): WindowSpec
+```
+
+### `WindowSpec`
+
+The partitioning, ordering and frame of a window function; start from `Window`.
+
+```ts
+partitionBy(...cols: Cols): WindowSpec
+orderBy(...cols: Cols): WindowSpec
+rowsBetween(start: number | bigint, end: number | bigint): WindowSpec
+rangeBetween(start: number | bigint, end: number | bigint): WindowSpec
+```
 
 ## Functions
 
@@ -238,6 +345,14 @@ Rows as arrays in column order.
 
 ```ts
 toRows(table: Table, options?: ObjectOptions): unknown[][]
+```
+
+### `when`
+
+`CASE WHEN cond THEN value ...`; continue with `.when(...)` and close with `.otherwise(...)`.
+
+```ts
+when(cond: Column, value: Operand): Column
 ```
 
 ## Interfaces

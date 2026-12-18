@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: Apache-2.0
+// The SQL text each hand-written method renders (design/0.4-IE-0-builders.md D1a: the SQL text is the transport).
+import { describe, expect, it } from "vitest";
+import { tableFromArrays } from "apache-arrow";
+import type { Backend, ResultStream } from "../src/backend.js";
+import { Column, DataFrame, Window, col, lit, max, sum, when } from "../src/index.js";
+
+function recorder() {
+  const sql: string[] = [];
+  const backend: Backend = {
+    async execute(text): Promise<ResultStream> {
+      sql.push(text);
+      const t = tableFromArrays({ a: [1, 2, 3, 4] });
+      return { schema: t.schema, async *batches() { yield* t.batches; } };
+    },
+    async setConf() {},
+    async getConf() { return undefined; },
+    async close() {},
+  };
+  return { sql, df: new DataFrame(backend, "SELECT 1"), backend };
+}
+const c = (name: string): Column => col(name);
+
+describe("Column", () => {
+  it.each<[string, Column, string]>([
+    ["ascNullsFirst", c("a").ascNullsFirst(), "`a` ASC NULLS FIRST"],
+    ["ascNullsLast", c("a").ascNullsLast(), "`a` ASC NULLS LAST"],
+    ["descNullsFirst", c("a").descNullsFirst(), "`a` DESC NULLS FIRST"],
+    ["descNullsLast", c("a").descNullsLast(), "`a` DESC NULLS LAST"],
+    ["name", c("a").name("b"), "`a` AS `b`"],
+    ["cast", c("a").cast("decimal(10,2)"), "CAST(`a` AS decimal(10,2))"],
+    ["astype", c("a").astype("int"), "CAST(`a` AS int)"],
+    ["tryCast", c("a").tryCast("int"), "TRY_CAST(`a` AS int)"],
+    ["between", c("a").between(1, 5), "(`a` BETWEEN 1 AND 5)"],
+    ["eqNullSafe", c("a").eqNullSafe(null), "(`a` <=> NULL)"],
+    ["isNaN", c("a").isNaN(), "isnan(`a`)"],
+    ["isin", c("a").isin(1, 2, 3), "(`a` IN (1, 2, 3))"],
+    ["isin array", c("a").isin(["x", "it's"]), "(`a` IN ('x', 'it\\'s'))"],
+    ["isin none", c("a").isin(), "(CASE WHEN `a` IS NULL THEN NULL ELSE FALSE END)"],
+    ["like", c("a").like("x%"), "(`a` LIKE 'x%')"],
+    ["ilike", c("a").ilike("x%"), "(`a` ILIKE 'x%')"],
+    ["rlike", c("a").rlike("^\\d+$"), "(`a` RLIKE '^\\\\d+$')"],
+    ["contains", c("a").contains("x"), "contains(`a`, 'x')"],
+    ["startsWith", c("a").startsWith("x"), "startswith(`a`, 'x')"],
+    ["endsWith", c("a").endsWith(c("b")), "endswith(`a`, `b`)"],
+    ["substr", c("a").substr(2, 3), "substr(`a`, 2, 3)"],
+    ["bitwiseAND", c("a").bitwiseAND(6), "(`a` & 6)"],
+    ["bitwiseOR", c("a").bitwiseOR(6), "(`a` | 6)"],
+    ["bitwiseXOR", c("a").bitwiseXOR(6), "(`a` ^ 6)"],
+    ["getItem", c("a").getItem(0), "`a`[0]"],
+    ["getItem key", c("a").getItem("k"), "`a`['k']"],
+    ["getField", c("a").getField("f"), "`a`.`f`"],
+  ])("%s", (_name, column, text) => expect(column.sql).toBe(text));
+
+  it("chains when and otherwise", () => {
+    expect(when(c("a").gt(1), "big").when(c("a").gt(0), "small").otherwise("none").sql).toBe(
+      "CASE WHEN (`a` > 1) THEN 'big' WHEN (`a` > 0) THEN 'small' ELSE 'none' END",
+    );
+    expect(when(c("a").isNull(), 0).sql).toBe("CASE WHEN (`a` IS NULL) THEN 0 END");
+  });
+
+  it("refuses when and otherwise on a column that is no chain", () => {
+    expect(() => c("a").when(c("b"), 1)).toThrow(RangeError);
+    expect(() => c("a").otherwise(1)).toThrow(RangeError);
+  });
+
+  it("renders a window", () => {
+    const w = Window.partitionBy("k", c("j")).orderBy(c("a").desc()).rowsBetween(Window.unboundedPreceding, Window.currentRow);
+    expect(sum("a").over(w).sql).toBe(
+      "SUM(`a`) OVER (PARTITION BY `k`, `j` ORDER BY `a` DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
+    );
+    expect(max("a").over(Window.orderBy("a").rangeBetween(-2, 3)).sql).toBe(
+      "MAX(`a`) OVER (ORDER BY `a` RANGE BETWEEN 2 PRECEDING AND 3 FOLLOWING)",
+    );
+    expect(c("a").over(Window.partitionBy("k").rowsBetween(0, Window.unboundedFollowing)).sql).toBe(
+      "`a` OVER (PARTITION BY `k` ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)",
+    );
+    expect(c("a").over(Window.orderBy("a")).sql).toBe("`a` OVER (ORDER BY `a`)");
+    expect(() => Window.rowsBetween(1.5, 2)).toThrow(RangeError);
+  });
+});
+
+describe("DataFrame", () => {
+  const norm = (s: string) => s.replace(/_[tlr]\d+/g, "_x");
+  it.each<[string, (df: DataFrame, other: DataFrame) => DataFrame, string]>([
+    ["sort", (d) => d.sort("a", c("b").desc()), "SELECT * FROM (SELECT 1) AS _x ORDER BY `a`, `b` DESC"],
+    ["offset", (d) => d.orderBy("a").offset(5), "SELECT * FROM (SELECT * FROM (SELECT 1) AS _x ORDER BY `a`) AS _x OFFSET 5"],
+    ["selectExpr", (d) => d.selectExpr("a + 1 AS b", "c"), "SELECT a + 1 AS b, c FROM (SELECT 1) AS _x"],
+    ["withColumns", (d) => d.withColumns({ x: lit(1), y: c("a") }), "SELECT *, 1 AS `x`, `a` AS `y` FROM (SELECT 1) AS _x"],
+    ["transform", (d) => d.transform((x) => x.limit(2)), "SELECT * FROM (SELECT 1) AS _x LIMIT 2"],
+    ["union", (d, o) => d.union(o), "SELECT * FROM (SELECT 1) AS _x UNION ALL SELECT * FROM (SELECT 2) AS _x"],
+    ["unionAll", (d, o) => d.unionAll(o), "SELECT * FROM (SELECT 1) AS _x UNION ALL SELECT * FROM (SELECT 2) AS _x"],
+    ["intersect", (d, o) => d.intersect(o), "SELECT * FROM (SELECT 1) AS _x INTERSECT DISTINCT SELECT * FROM (SELECT 2) AS _x"],
+    ["intersectAll", (d, o) => d.intersectAll(o), "SELECT * FROM (SELECT 1) AS _x INTERSECT ALL SELECT * FROM (SELECT 2) AS _x"],
+    ["subtract", (d, o) => d.subtract(o), "SELECT * FROM (SELECT 1) AS _x EXCEPT DISTINCT SELECT * FROM (SELECT 2) AS _x"],
+    ["exceptAll", (d, o) => d.exceptAll(o), "SELECT * FROM (SELECT 1) AS _x EXCEPT ALL SELECT * FROM (SELECT 2) AS _x"],
+    ["crossJoin", (d, o) => d.crossJoin(o), "SELECT * FROM (SELECT 1) AS _x CROSS JOIN (SELECT 2) AS _x"],
+    ["agg", (d) => d.agg(sum("a").alias("s")), "SELECT SUM(`a`) AS `s` FROM (SELECT 1) AS _x"],
+    ["rollup", (d) => d.rollup("a", "b").count(), "SELECT `a`, `b`, COUNT(*) AS `count` FROM (SELECT 1) AS _x GROUP BY ROLLUP (`a`, `b`)"],
+    ["cube", (d) => d.cube("a").agg(sum("b")), "SELECT `a`, SUM(`b`) FROM (SELECT 1) AS _x GROUP BY CUBE (`a`)"],
+    ["sum", (d) => d.groupBy("k").sum("a", "b"), "SELECT `k`, SUM(`a`) AS `sum(a)`, SUM(`b`) AS `sum(b)` FROM (SELECT 1) AS _x GROUP BY `k`"],
+    ["avg", (d) => d.groupBy("k").avg("a"), "SELECT `k`, AVG(`a`) AS `avg(a)` FROM (SELECT 1) AS _x GROUP BY `k`"],
+    ["mean", (d) => d.groupBy("k").mean("a"), "SELECT `k`, AVG(`a`) AS `avg(a)` FROM (SELECT 1) AS _x GROUP BY `k`"],
+    ["min", (d) => d.groupBy("k").min("a"), "SELECT `k`, MIN(`a`) AS `min(a)` FROM (SELECT 1) AS _x GROUP BY `k`"],
+    ["max", (d) => d.groupBy("k").max("a"), "SELECT `k`, MAX(`a`) AS `max(a)` FROM (SELECT 1) AS _x GROUP BY `k`"],
+  ])("%s", (_name, f, text) => {
+    const { df, backend } = recorder();
+    expect(norm(f(df, new DataFrame(backend, "SELECT 2")).toSQL())).toBe(text);
+  });
+
+  it("refuses a grouped sum with no column, and a negative offset", () => {
+    const { df } = recorder();
+    expect(() => df.groupBy("k").sum()).toThrow(RangeError);
+    expect(() => df.offset(-1)).toThrow(RangeError);
+  });
+
+  it("creates views", async () => {
+    const { df, sql } = recorder();
+    await df.createTempView("v");
+    await df.createOrReplaceTempView("v");
+    await df.createGlobalTempView("g");
+    await df.createOrReplaceGlobalTempView("g");
+    expect(sql).toEqual([
+      "CREATE TEMPORARY VIEW `v` AS SELECT 1",
+      "CREATE OR REPLACE TEMPORARY VIEW `v` AS SELECT 1",
+      "CREATE GLOBAL TEMPORARY VIEW `g` AS SELECT 1",
+      "CREATE OR REPLACE GLOBAL TEMPORARY VIEW `g` AS SELECT 1",
+    ]);
+  });
+
+  it("reads rows", async () => {
+    const { df } = recorder();
+    expect(await df.columns()).toEqual(["a"]);
+    expect(await df.isEmpty()).toBe(false);
+    expect(await df.head()).toEqual({ a: 1 });
+    expect((await df.head(2)).length).toBe(4); // the fake answers 4 rows whatever the LIMIT says
+    expect(await df.first()).toEqual({ a: 1 });
+    expect(await df.tail(2)).toEqual([{ a: 3 }, { a: 4 }]);
+    expect(await df.tail(0)).toEqual([]);
+    const seen: unknown[] = [];
+    for await (const r of df.toLocalIterator()) seen.push(r);
+    expect(seen).toHaveLength(4);
+    expect(df.isStreaming).toBe(false);
+  });
+});
