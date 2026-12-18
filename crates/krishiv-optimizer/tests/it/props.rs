@@ -1249,3 +1249,22 @@ fn a_restriction_domain_over_nested_aggregates_reaches_a_fixed_point() {
         }
     }
 }
+
+/// Seed 13373787440887548686 of `random_queries_reach_the_lowest_operator`: `x1.c0 = x1.c2` is
+/// `a + 1 = a` until common-subexpression elimination names `a + 1`; the equality of columns then
+/// carried `a < 0` across (`krishiv_cse_0 < 0`) in a second optimization only: join ordering
+/// stacks the filters, and `Memo::constraints` read the `cse_*` columns as the expressions they
+/// name for the filter right over the projection alone. A stacked filter reads them the same way.
+#[test]
+fn a_literal_comparison_crosses_an_equality_made_of_a_common_subexpression() {
+    let seed = 13_373_787_440_887_548_686u64;
+    let ctx = support::ctx();
+    let plan = support::resolve(&Gen::new(seed).top(), &ctx);
+    let optimized = optimize(&plan).unwrap();
+    assert!(optimize(&optimized).unwrap().structurally_eq(&optimized));
+    let db = data::small(seed);
+    assert_eq!(
+        eval::rows(&db, optimized.root()),
+        eval::rows(&db, plan.root())
+    );
+}
