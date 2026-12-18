@@ -149,6 +149,7 @@ impl Translator<'_> {
                 let local = self.local_relation(|| Ok(super::LocalRequest::Catalog(call)))?;
                 match created {
                     Some(name) => PlanNode::Read(ReadSource::Table {
+                        time_travel: None,
                         name,
                         options: BTreeMap::new(),
                     }),
@@ -177,6 +178,7 @@ impl Translator<'_> {
             RelType::CachedRemoteRelation(c) => {
                 self.conf.cached_remote.record(&c.relation_id);
                 PlanNode::Read(ReadSource::Table {
+                    time_travel: None,
                     name: super::cached_remote_table(&c.relation_id),
                     options: std::collections::BTreeMap::new(),
                 })
@@ -836,6 +838,7 @@ impl Translator<'_> {
         };
         Ok(PlanNode::Read(match read_type {
             ReadType::NamedTable(t) => ReadSource::Table {
+                time_travel: None,
                 name: parse_multipart_identifier(&t.unparsed_identifier)?,
                 options: typed(&t.options),
             },
