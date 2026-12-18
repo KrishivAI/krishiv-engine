@@ -1032,6 +1032,62 @@ fn entry_key(name: &[String]) -> Option<String> {
 }
 
 impl QueryCatalog {
+    /// `meta` with the change feed's columns when the query reads this catalog table as a
+    /// feed (`table_changes`, or `readChangeFeed` on a table read; recorded before Bind):
+    /// the table's columns, then `_change_type`, `_commit_version`, `_commit_timestamp`.
+    #[cfg(feature = "delta")]
+    async fn feed_meta(&self, mut meta: TableMeta) -> Result<TableMeta, KrishivError> {
+        let Some(options) = self.delta.feed_reads.options(
+            meta.ident.namespace.first().map(String::as_str),
+            &meta.ident.name,
+        ) else {
+            return Ok(meta);
+        };
+        let key = format!(
+            "{}.{}",
+            meta.ident
+                .namespace
+                .first()
+                .map_or("", String::as_str)
+                .to_lowercase(),
+            meta.ident.name.to_lowercase()
+        );
+        let entry = self.loaded(&key);
+        let Some(TempTable::Files {
+            source,
+            known,
+            permanent,
+            ..
+        }) = entry.as_deref()
+        else {
+            return Err(unsupported("a change data feed read of this table"));
+        };
+        let (_, effective) = reference_key(key.clone(), *known, *permanent, source, &options);
+        // Only a catalog table over a Delta log has a feed; its options are checked here
+        // (`readChangeFeed`'s value) as the read will be.
+        if !crate::delta::is_delta(&effective) {
+            return Err(unsupported(&format!(
+                "a change data feed read of {key}, which is not a Delta table"
+            )));
+        }
+        // The feed itself is opened before planning (`open_files`), where its errors pass
+        // as they are: here, inside Bind, any error would be hidden as a catalog failure.
+        // Its columns there must be these (`DeltaReads::open_scanned`).
+        let column = |name: &str, data_type| TableColumn {
+            name: name.to_owned(),
+            data_type,
+            nullable: true,
+            char_varchar: None,
+        };
+        meta.columns.extend([
+            column("_change_type", krishiv_types::DataType::String),
+            column("_commit_version", krishiv_types::DataType::Long),
+            column("_commit_timestamp", krishiv_types::DataType::Timestamp),
+        ]);
+        meta.file_metadata = FileMetadata::None;
+        Ok(meta)
+    }
+
     /// Refuses a second spelling of a temporary view's name: the query would read one of the
     /// two views for both.
     fn one_spelling(&self, name: &str) -> Result<(), KrishivError> {
@@ -1221,8 +1277,31 @@ impl Catalog for QueryCatalog {
                 if form.temporary_only {
                     return Ok(None);
                 }
-                return Ok(self.load_stored(id, form));
+                let meta = self.load_stored(id, form);
+                #[cfg(feature = "delta")]
+                let meta = match meta {
+                    Some(meta) => Some(self.feed_meta(meta).await?),
+                    None => None,
+                };
+                return Ok(meta);
             };
+            #[cfg(feature = "delta")]
+            if self.delta.feed_reads.options(None, &id.name).is_some() {
+                // A permanent table an earlier lookup of this query cached under its bare name.
+                if matches!(
+                    &*table,
+                    TempTable::Files {
+                        permanent: true,
+                        ..
+                    }
+                ) && let Some(meta) = self.load_stored(id, form)
+                {
+                    return Ok(Some(self.feed_meta(meta).await?));
+                }
+                return Err(unsupported(
+                    "a change data feed read of a temporary table or view",
+                ));
+            }
             if form.case_sensitive {
                 self.one_spelling(&id.name)?;
             }

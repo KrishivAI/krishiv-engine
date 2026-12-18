@@ -299,6 +299,12 @@ fn a_lone_stream_over_commits_instead_of_failing() {
             gate.overcommitted()
         );
         assert_eq!((gate.active(), gate.bytes()), (0, 0));
+        assert_eq!(gate.unreserved(), 0, "returned when the unit ended");
+        assert!(
+            gate.peak_unreserved() >= shares[0],
+            "{}",
+            gate.peak_unreserved()
+        );
         assert_eq!(pool.reserved(), limit);
     });
 }
@@ -324,6 +330,10 @@ fn the_arbitrator_revokes_shares_instead_of_aborting_the_query() {
         assert!(pool.check_aborted().is_ok());
         assert_eq!(gate.revoked(), shares[0] as u64);
         assert_eq!((gate.reserved(), gate.bytes()), (0, shares[0]));
+        assert_eq!(
+            (gate.unreserved(), gate.peak_unreserved()),
+            (shares[0], shares[0])
+        );
         let mut rows = 4_096;
         while let Some(b) = s.next_batch().await.unwrap() {
             rows += b.num_rows();
@@ -334,6 +344,11 @@ fn the_arbitrator_revokes_shares_instead_of_aborting_the_query() {
             s.overcommitted(),
             shares[0] as u64,
             "the revoked share counts as over-committed once, when its unit ends"
+        );
+        assert_eq!(
+            (gate.unreserved(), gate.peak_unreserved()),
+            (0, shares[0]),
+            "the peak outlives the unit"
         );
         drop(join);
         drop(s);
