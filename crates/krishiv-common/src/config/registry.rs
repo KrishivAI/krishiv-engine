@@ -628,10 +628,12 @@ pub static MEMORY_LIMIT: ConfigEntry = ConfigEntry {
           (so 512 MiB in a 1 GiB container, about 1.39 GiB in 2 GiB, 80% from about 4.4 GiB), \
           or 2 GiB where that cannot be determined. A value above that effective limit is not \
           honoured (the kernel would kill the process before the engine spills): the default is \
-          used instead, with a warning. A value at or just under the effective limit is honoured \
-          but leaves no room for the memory the process uses \
-          outside the pool (allocator overhead, memory used without a reservation), so the \
-          kernel can still kill the process: leave headroom, as the default does.",
+          used instead, with a warning. A value at or under the effective limit that leaves \
+          less than 384 MiB under it once the eighth and 64 MiB the process may hold beyond \
+          the pool (allocator overhead, memory used without a reservation) are added is \
+          lowered to the largest value that leaves it, but never under half of the effective \
+          limit, with a warning: a limit equal to a container's memory cap becomes about \
+          1.39 GiB in 2 GiB and 4.94 GiB in 6 GiB, instead of an OOM kill.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.1.0",

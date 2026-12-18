@@ -31,13 +31,18 @@ pub(super) fn expected() -> Value {
 
 /// A fixture table loaded through a registration whose file system is rooted at the fixture directory.
 pub(super) struct Oracle {
-    rt: tokio::runtime::Runtime,
-    table: IcebergTable,
+    pub(super) rt: tokio::runtime::Runtime,
+    pub(super) table: IcebergTable,
     _sched: Arc<krishiv_io::IoScheduler>,
 }
 
-fn open_table(name: &str, exp: &Value) -> Oracle {
-    open_at(&root(), name, exp[name]["metadata"].as_str().unwrap())
+pub(super) fn open_table(name: &str, exp: &Value) -> Oracle {
+    open_table_in(&root(), name, exp)
+}
+
+/// [`open_table`] for the warehouse under `root`/`wh`.
+pub(super) fn open_table_in(root: &Path, name: &str, exp: &Value) -> Oracle {
+    open_at(root, name, exp[name]["metadata"].as_str().unwrap())
 }
 
 /// The table whose current metadata file is `metadata`, with `root` as the file system's root.

@@ -1482,3 +1482,53 @@ fn a_recursive_query_reads_each_footer_once() {
     assert!((4..=5).contains(&read), "{read} footer reads for 4 files");
     assert_eq!(session.state.io.pinned_metadata_bytes(), 0);
 }
+
+/// A provider whose drop reads the catalog, as the drop of a Python source's closure releases the guard of
+/// another source (`release_source`, which takes the map's lock).
+#[derive(Debug)]
+struct ReadsCatalogOnDrop(Arc<SessionCatalog>);
+
+impl krishiv_exec::planner::TableProvider for ReadsCatalogOnDrop {
+    fn scan(&self) -> krishiv_exec::Result<Arc<dyn krishiv_exec::ScanPushdown>> {
+        krishiv_exec::planner::MemoryTable::new(Arc::new(Schema::empty()), Vec::new()).scan()
+    }
+}
+
+impl Drop for ReadsCatalogOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.names();
+    }
+}
+
+#[test]
+fn a_replaced_entry_is_dropped_after_the_map_lock_is_released() {
+    let session = Session::new().unwrap();
+    let catalog = Arc::clone(&session.state.catalog);
+    let entry = |catalog: &Arc<SessionCatalog>| TempTable::Provider {
+        columns: Vec::new(),
+        table: Arc::new(ReadsCatalogOnDrop(Arc::clone(catalog))),
+    };
+    let plain = || TempTable::Provider {
+        columns: Vec::new(),
+        table: Arc::new(krishiv_exec::planner::MemoryTable::new(
+            Arc::new(Schema::empty()),
+            Vec::new(),
+        )),
+    };
+    catalog.put("v", entry(&catalog), false);
+    // The replaced entry's drop takes the lock again: held across it, this call never returns.
+    let (done, finished) = std::sync::mpsc::channel();
+    let worker = {
+        let catalog = Arc::clone(&catalog);
+        std::thread::spawn(move || {
+            catalog.put("v", plain(), false);
+            catalog.put("w", entry(&catalog), false);
+            assert!(catalog.drop_table("w", false));
+            let _ = done.send(());
+        })
+    };
+    finished
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("replacing and dropping views must not wait on the map's own lock");
+    worker.join().unwrap();
+}
