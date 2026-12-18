@@ -148,6 +148,8 @@ pub enum Surface {
     Ui,
     /// The Arrow Flight SQL service (on the Spark Connect listener).
     FlightSql,
+    /// The SQL statement API (`/api/sql/v1/`, on the Spark Connect listener).
+    Statement,
 }
 
 impl Surface {
@@ -171,11 +173,12 @@ impl Surface {
             crate::Transport::Connect => Some(Self::Connect),
             crate::Transport::FlightSql => Some(Self::FlightSql),
             crate::Transport::Ui => Some(Self::Ui),
+            crate::Transport::Statement => Some(Self::Statement),
             crate::Transport::Embedded | crate::Transport::Mcp => None,
         }
     }
 
-    /// The label value: `connect`, `admin`, `metrics`, `ui` or `flight-sql`.
+    /// The label value: `connect`, `admin`, `metrics`, `ui`, `flight-sql` or `statement`.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -184,6 +187,7 @@ impl Surface {
             Self::Metrics => "metrics",
             Self::Ui => "ui",
             Self::FlightSql => "flight-sql",
+            Self::Statement => "statement",
         }
     }
 }
@@ -339,6 +343,10 @@ pub struct Authenticated {
     /// The user token itself, kept for delegated catalogs: an OIDC token or a
     /// signed assertion; `None` for a static token, a certificate or plain act-as metadata.
     pub credential: Option<InboundCredential>,
+    /// Whether the caller asked for a session that only reads (ON-E1): its policy is then wrapped
+    /// in [`crate::access::ReadOnlyPolicy`] for the session's life. A caller may always ask for
+    /// less than its role allows.
+    pub read_only: bool,
 }
 
 impl Authenticated {
@@ -351,7 +359,15 @@ impl Authenticated {
             method,
             token_id: None,
             credential: None,
+            read_only: false,
         }
+    }
+
+    /// This result asking for a read-only session when `read_only` is true.
+    #[must_use]
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
     }
 
     /// This result keeping `credential`, the user token.

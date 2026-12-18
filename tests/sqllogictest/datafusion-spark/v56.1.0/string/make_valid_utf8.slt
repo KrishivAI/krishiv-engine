@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+query T
+SELECT make_valid_utf8(CAST('Spark' AS string));
+----
+Spark
+
+query T
+SELECT make_valid_utf8(CAST('' AS string));
+----
+(empty)
+
+query T
+SELECT make_valid_utf8(CAST(NULL AS string));
+----
+NULL
+
+query T
+SELECT make_valid_utf8(CAST(x'C3A9' AS BINARY));
+----
+é
+
+query T
+SELECT make_valid_utf8(CAST(x'F0908C80' AS BINARY));
+----
+𐌀
+
+query T
+SELECT make_valid_utf8(CAST(x'ED9FBF' AS BINARY));
+----
+퟿
+
+query T
+SELECT make_valid_utf8(CAST(x'FF' AS BINARY));
+----
+�
+
+query T
+SELECT make_valid_utf8(CAST(x'C0AF' AS BINARY));
+----
+��
+
+query T
+SELECT make_valid_utf8(CAST(x'F4808080' AS BINARY));
+----
+􀀀
+
+query T
+SELECT make_valid_utf8(CAST(x'EDA0BDEDB2A9' AS BINARY));
+----
+������
+
+query T
+SELECT make_valid_utf8(CAST(x'F0' AS BINARY));
+----
+�
+
+query T
+SELECT make_valid_utf8(CAST(x'E0' AS BINARY));
+----
+�
+
+query T
+SELECT make_valid_utf8(CAST(x'F0808080' AS BINARY));
+----
+����
+
+query T
+SELECT make_valid_utf8(CAST(x'61' AS BINARY));
+----
+a
+
+query T
+SELECT make_valid_utf8(CAST(x'61C262' AS BINARY));
+----
+a�b

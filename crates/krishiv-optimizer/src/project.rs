@@ -46,10 +46,12 @@ pub(crate) fn collapse(node: Arc<LogicalPlan>) -> Arc<LogicalPlan> {
             input: below,
             grouping: grouping @ Grouping::GroupBy(_),
             aggregates,
+            unsorted_map_keys_from,
         } => inline(exprs, aggregates, true).map(|aggregates| PlanNode::Aggregate {
             input: Arc::clone(below),
             grouping: grouping.clone(),
             aggregates,
+            unsorted_map_keys_from: *unsorted_map_keys_from,
         }),
         _ => None,
     };
@@ -184,6 +186,7 @@ mod tests {
         let (s1, s2) = (long(1, "sum_state"), long(2, "count_state"));
         let scan = plan(PlanNode::Scan(Scan {
             source: ReadSource::Table {
+                time_travel: None,
                 name: vec!["t".to_owned()],
                 options: BTreeMap::new(),
             },
@@ -195,6 +198,7 @@ mod tests {
             input: scan,
             grouping: Grouping::GroupBy(keys.clone()),
             aggregates: keys,
+            unsorted_map_keys_from: None,
         });
         plan(PlanNode::Project {
             input: aggregate,

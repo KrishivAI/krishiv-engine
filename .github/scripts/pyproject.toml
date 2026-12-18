@@ -1,0 +1,16 @@
+# Lint/type-check configuration only: the workflow helper scripts are run directly by the
+# workflows, they are not a package. CI's python-quality job runs ruff and ty here from the
+# `python/` dev environment.
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.ty.environment]
+python-version = "3.11"
+
+[tool.ty.analysis]
+# docs-preview.py runs under `uv run --with markdown==3.7` in its workflow, not in the lint environment.
+allowed-unresolved-imports = ["markdown"]

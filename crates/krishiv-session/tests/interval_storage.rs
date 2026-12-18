@@ -8,6 +8,7 @@ use literal_path::sql_path;
 use arrow_array::cast::AsArray;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
+use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::Session;
 
 type R<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -735,31 +736,38 @@ fn avro_schema_option_meets_intervals_as_spark_does() -> R {
     Ok(())
 }
 
-/// Spark 4.2.0 over `range`, so its generated code: the days aren't hashed
-/// (design P2-T001b Q3).
+/// Over `range` or a table, so Spark's generated code: 4.2.0 doesn't hash the
+/// days (design P2-T001b Q3), 4.3.0 does. Values from a run of each.
 #[test]
 fn a_calendar_interval_hashes_as_spark_s_generated_code() -> R {
-    let s = session()?;
-    let row = |id: i32, f: &str| -> R<String> {
-        let q = format!(
-            "SELECT CAST({f} AS STRING) FROM (SELECT {id}L id, \
-             make_interval(CAST({id}L AS INT), 2, 0, 3, 0, 0, 4.0) c)"
-        );
-        Ok(strings(&s, &q)?[0].clone().ok_or("null")?)
-    };
-    for (id, hash, xx) in [
-        (1, "-1178828624", "4189764414194776525"),
-        (2, "650588460", "30787519031835256"),
-    ] {
-        assert_eq!(row(id, "hash(c)")?, hash);
-        assert_eq!(row(id, "xxhash64(c)")?, xx);
-        assert_eq!(row(id, "hash(array(c))")?, hash);
-        assert_eq!(row(id, "hash(named_struct('a', c))")?, hash);
-        assert_eq!(row(id, "xxhash64(array(c))")?, xx);
+    // Per id: `hash(c)`, `xxhash64(c)`, `hash(id, c)`.
+    let v4_2 = [
+        ["-1178828624", "4189764414194776525", "260639151"],
+        ["650588460", "30787519031835256", "-137465629"],
+    ];
+    let v4_3 = [
+        ["-350795230", "4674350487180839689", "1651623763"],
+        ["1395546762", "5782509519030163298", "2047615223"],
+    ];
+    for (profile, expected) in [(SparkProfile::V4_2, v4_2), (SparkProfile::V4_3, v4_3)] {
+        let s = Session::builder().profile(profile).build()?;
+        let row = |id: i32, f: &str| -> R<String> {
+            let q = format!(
+                "SELECT CAST({f} AS STRING) FROM (SELECT {id}L id, \
+                 make_interval(CAST({id}L AS INT), 2, 0, 3, 0, 0, 4.0) c)"
+            );
+            Ok(strings(&s, &q)?[0].clone().ok_or("null")?)
+        };
+        for (id, [hash, xx, with_id]) in (1..).zip(expected) {
+            assert_eq!(row(id, "hash(c)")?, hash);
+            assert_eq!(row(id, "xxhash64(c)")?, xx);
+            assert_eq!(row(id, "hash(array(c))")?, hash);
+            assert_eq!(row(id, "hash(named_struct('a', c))")?, hash);
+            assert_eq!(row(id, "xxhash64(array(c))")?, xx);
+            assert_eq!(row(id, "hash(id, c)")?, with_id);
+        }
+        assert_eq!(row(1, "hash(cast(null as interval))")?, "42");
     }
-    assert_eq!(row(1, "hash(id, c)")?, "260639151");
-    assert_eq!(row(2, "hash(id, c)")?, "-137465629");
-    assert_eq!(row(1, "hash(cast(null as interval))")?, "42");
     Ok(())
 }
 

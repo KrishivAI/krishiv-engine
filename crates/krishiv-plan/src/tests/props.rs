@@ -430,11 +430,13 @@ impl Gen<'_> {
             .collect();
         if self.flag() {
             ReadSource::Table {
+                time_travel: None,
                 name: self.many(1, 2, Gen::name),
                 options,
             }
         } else {
             ReadSource::Files {
+                time_travel: None,
                 format: self.name(),
                 paths: self.many(1, 2, Gen::option),
                 options,
@@ -540,6 +542,7 @@ impl Gen<'_> {
                     },
                 },
                 aggregates: self.exprs(),
+                unsorted_map_keys_from: None,
             },
             7 => PlanNode::Join {
                 left: self.input(d),
@@ -1241,13 +1244,19 @@ fn m_window_spec(spec: &mut WindowSpec, w: &mut Walk) -> bool {
 
 fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
     let other = match s {
-        ReadSource::Table { name, options } => ReadSource::Files {
+        ReadSource::Table {
+            time_travel: _,
+            name,
+            options,
+        } => ReadSource::Files {
+            time_travel: None,
             format: "parquet".to_owned(),
             paths: name.iter().cloned().map(OptionValue::Plain).collect(),
             options: options.clone(),
             schema: None,
         },
         ReadSource::Files { paths, options, .. } => ReadSource::Table {
+            time_travel: None,
             name: paths.iter().map(ToString::to_string).collect(),
             options: options.clone(),
         },
@@ -1261,8 +1270,13 @@ fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
     };
     site!(w, *s = other);
     match s {
-        ReadSource::Table { name, options } => m_strings(name, w) || m_options(options, w),
+        ReadSource::Table {
+            time_travel: _,
+            name,
+            options,
+        } => m_strings(name, w) || m_options(options, w),
         ReadSource::Files {
+            time_travel: _,
             format,
             paths,
             options,
@@ -1624,7 +1638,17 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             input,
             grouping,
             aggregates,
-        } => m_grouping(grouping, w) || m_exprs(aggregates, w) || m_plan(input, w),
+            unsorted_map_keys_from,
+        } => {
+            site!(
+                w,
+                *unsorted_map_keys_from = match unsorted_map_keys_from {
+                    None => Some(0),
+                    Some(_) => None,
+                }
+            );
+            m_grouping(grouping, w) || m_exprs(aggregates, w) || m_plan(input, w)
+        }
         PlanNode::Join {
             left,
             right,

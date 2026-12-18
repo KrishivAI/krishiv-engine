@@ -511,8 +511,7 @@ fn time_from_name(name: &str) -> Option<Result<DataType>> {
     }
     Some(match inner.parse::<u32>() {
         Ok(p) => DataType::time(p),
-        Err(_) => Err(error::time_precision(&json_digits(inner))
-            .in_release(krishiv_common::error::SparkRelease::V4_3)),
+        Err(_) => Err(error::time_precision(&json_digits(inner))),
     })
 }
 

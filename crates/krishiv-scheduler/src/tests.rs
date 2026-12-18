@@ -30,6 +30,7 @@ fn env() -> ExprEnv {
         legacy_java_charsets: false,
         legacy_coding_error_action: false,
         legacy_time_parser: false,
+        exception_time_parser: false,
         no_second_offsets: false,
         binary_output_style: None,
         spark_version: None,
@@ -307,6 +308,7 @@ fn scan(id: u64) -> PhysNode {
         id: krishiv_exec::physical::ScanId(id),
         scan: krishiv_plan::Scan {
             source: krishiv_plan::ReadSource::Table {
+                time_travel: None,
                 name: vec!["t".to_owned()],
                 options: BTreeMap::new(),
             },

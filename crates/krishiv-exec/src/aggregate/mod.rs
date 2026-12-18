@@ -65,6 +65,7 @@
 
 mod accumulator;
 mod bitmap;
+mod chained;
 mod chunks;
 mod collect;
 mod count_min;
@@ -73,6 +74,7 @@ mod finalize;
 mod histogram;
 mod hll;
 mod hll_sketch;
+mod kept;
 mod kll_sketch;
 mod listagg;
 mod merge_index;
@@ -110,13 +112,18 @@ use krishiv_memory::SpillScope;
 
 #[cfg(all(test, not(loom)))]
 pub(crate) use accumulator::plain;
-pub(crate) use accumulator::{Accumulator, Running, avg_decimal_wide, wide_sum_value};
+pub(crate) use accumulator::{
+    Accumulator, Running, avg_decimal_wide, interval_mean, wide_sum_value,
+};
 pub(crate) use collect::{collect_set_supported, kept_bytes};
 pub(crate) use finalize::{FinalizeCall, FinalizeItem, FinalizeProject};
 pub(crate) use hll::precision_for;
+pub(crate) use kept::Kept;
+pub(crate) use mode::{RUNNING_BYTES, running_row_bytes};
 pub use moments::MomentRules;
 pub(crate) use moments::arity;
 pub(crate) use node::distinct_count_at_merge;
+pub(crate) use node::distinct_plan_keeping;
 pub use node::{AggregateNode, PartialNode, distinct_plan, distinct_plan_with, union_distinct};
 pub(crate) use observe::{CollectMetrics, Finalizer};
 pub(crate) use output_filter::{OutputBound, OutputFilter};
@@ -1218,6 +1225,11 @@ pub struct AggregateSpec {
     /// ones (`stddev_samp`, `var_samp`, `covar_samp`, `corr`, `skewness`,
     /// `kurtosis`) give NaN instead of NULL where Spark divides by zero.
     pub moments: MomentRules,
+    /// Grouping columns at this position of `group_by` and after it are not
+    /// map-sorted when encoded as keys: the arguments a `DISTINCT` plan
+    /// groups by, where Spark keeps `map('a',1,'b',2)` and
+    /// `map('b',2,'a',1)` apart (`usize::MAX`: sort every key's maps).
+    pub unsorted_map_keys_from: usize,
     /// The session's aggregate UDFs, for [`AggregateFunction::Udf`]
     /// aggregates (`None`: a plan calling one is refused with
     /// `KRISHIV_UDF_NOT_AVAILABLE`).

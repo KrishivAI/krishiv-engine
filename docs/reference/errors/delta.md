@@ -16,6 +16,22 @@ SQLSTATE `42809`.
 This table is configured to only allow appends. If you would like to permit updates or deletes, use 'ALTER TABLE <table_name> SET TBLPROPERTIES (<config>=false)'.
 ~~~
 
+## DELTA_CANNOT_VACUUM_LITE
+
+SQLSTATE `55000`.
+
+~~~text
+VACUUM LITE cannot delete all eligible files as some files are not referenced by the Delta log. Please run VACUUM FULL.
+~~~
+
+## DELTA_CANNOT_WRITE_INTO_VIEW
+
+SQLSTATE `0A000`.
+
+~~~text
+<table> is a view. Writes to a view are not supported.
+~~~
+
 ## DELTA_CAST_OVERFLOW_IN_TABLE_WRITE
 
 SQLSTATE `22003`.
@@ -190,6 +206,17 @@ SQLSTATE `42802`.
 Cannot write to '<tableName>', <columnName>; target table has <numColumns> column(s) but the inserted data has <insertColumns> column(s)
 ~~~
 
+## DELTA_INVALID_CHARACTERS_IN_COLUMN_NAMES
+
+SQLSTATE `42K05`.
+
+~~~text
+Found invalid character(s) among ' ,;{}()\n\t=' in the column names of your schema.
+Invalid column names: <invalidColumnNames>.
+Please use other characters and try again.
+Alternatively, enable Column Mapping to keep using these characters.
+~~~
+
 ## DELTA_INVALID_IDEMPOTENT_WRITES_OPTIONS
 
 SQLSTATE `42616`.
@@ -303,12 +330,28 @@ SQLSTATE `0AKDC`.
 Non-deterministic functions are not supported in the <operation> <expression>
 ~~~
 
+## DELTA_NOT_A_DELTA_TABLE
+
+SQLSTATE `0AKDD`.
+
+~~~text
+<tableName> is not a Delta table. Please drop this table first if you would like to recreate it with Delta Lake.
+~~~
+
 ## DELTA_NOT_NULL_CONSTRAINT_VIOLATED
 
 SQLSTATE `23502`.
 
 ~~~text
 NOT NULL constraint violated for column: <columnName>.
+~~~
+
+## DELTA_OPERATION_NOT_ALLOWED
+
+SQLSTATE `0AKDC`.
+
+~~~text
+Operation not allowed: `<operation>` is not supported for Delta tables
 ~~~
 
 ## DELTA_PATH_EXISTS
@@ -335,6 +378,14 @@ SQLSTATE `44000`.
 ~~~text
 Written data does not conform to partial table overwrite condition or constraint '<replaceWhere>'.
 <message>
+~~~
+
+## DELTA_TABLE_LOCATION_MISMATCH
+
+SQLSTATE `42613`.
+
+~~~text
+The location of the existing table <tableName> is <existingTableLocation>. It doesn't match the specified location <tableLocation>.
 ~~~
 
 ## DELTA_TABLE_NOT_FOUND
@@ -392,6 +443,27 @@ SQLSTATE `0AKDC`.
 
 ~~~text
 Subqueries are not supported in the <operation> (condition = <cond>).
+~~~
+
+## DELTA_VACUUM_RETENTION_PERIOD_NEGATIVE
+
+SQLSTATE `22003`.
+
+~~~text
+Retention period for Vacuum can't be less than 0 hours.
+~~~
+
+## DELTA_VACUUM_RETENTION_PERIOD_TOO_SHORT
+
+SQLSTATE `22003`.
+
+~~~text
+The specified VACUUM retention period is too low and may corrupt this Delta table if any writes are in progress.
+
+If no operations (insert, upsert, delete, optimize) are running, you can disable this safety check by setting:
+delta.retentionDurationCheck.enabled = false
+
+Otherwise, use a retention period of at least <configuredRetentionHours> hours.
 ~~~
 
 ## DELTA_VERSION_NOT_FOUND

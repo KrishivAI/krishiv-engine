@@ -704,11 +704,15 @@ impl crate::Session {
     ///
     /// # Errors
     /// `KRISHIV_INTERNAL_ERROR` when `def.eval_type` is not 300, 301 or 302
-    /// or the return type is not a struct.
+    /// or the return type is not a struct; `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` in a read-only
+    /// session (ON-E1).
     pub fn register_python_udtf(
         &self,
         def: PythonUdtfDef,
     ) -> Result<PythonUdtfEntry, KrishivError> {
+        if self.state.read_only {
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         self.state.python_udfs.register_udtf(def)
     }
 
@@ -769,6 +773,9 @@ impl crate::Session {
     /// version, which plans name the UDF by. The callable itself stays with
     /// the runtime set by [`set_python_udf_runtime`](Self::set_python_udf_runtime),
     /// keyed by name and version.
+    ///
+    /// It has no error to give, so it does not refuse in a read-only session (ON-E1): the transports
+    /// refuse client code before it is reached (Spark Connect's `register_function` and inline UDFs).
     pub fn register_python_udf(&self, def: PythonUdfDef) -> PythonUdfEntry {
         self.state.python_udfs.register(def)
     }

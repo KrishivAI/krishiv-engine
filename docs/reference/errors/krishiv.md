@@ -96,6 +96,14 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 The catalog <catalog> returned a location for <relationName> that Krishiv does not allow (<rule>), so the table was not loaded. This is a fault of the catalog, not a permission you can be granted: an administrator needs to check what the catalog returns for this table.
 ~~~
 
+## KRISHIV_CATALOG_SOFT_DELETE_UNSUPPORTED
+
+SQLSTATE `0A000`.
+
+~~~text
+<statement> needs a catalog that keeps dropped objects, and <catalog> does not. Dropped objects of this catalog cannot be listed or brought back; re-create the object or restore it from a backup.
+~~~
+
 ## KRISHIV_CATALOG_TABLE_UNSUPPORTED
 
 SQLSTATE `0A000`.
@@ -435,6 +443,46 @@ SQLSTATE `42000`.
 The Python relation (mapInPandas, applyInPandas and their Arrow forms) is invalid: <reason>.
 ~~~
 
+## KRISHIV_INVALID_STORAGE_LEVEL
+
+SQLSTATE `22023`.
+
+~~~text
+Invalid StorageLevel: <level>
+~~~
+
+## KRISHIV_IVM_LATE_RETRACTION
+
+SQLSTATE `22000`.
+
+~~~text
+An incremental refresh retracted a row that operator <operatorId> does not hold in its state <stateName>: the source removed or updated a row the materialized view never saw. Set "krishiv.ivm.lateRetraction" to "full_refresh" to recompute instead, or run REFRESH MATERIALIZED VIEW ... FULL.
+~~~
+
+## KRISHIV_IVM_STATE_CORRUPT
+
+SQLSTATE `XX001`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The incremental state <stateName> of operator <operatorId> (key group <keyGroup>) cannot be read: <reason>. It is corrupt or was written by a newer build. Run REFRESH MATERIALIZED VIEW ... FULL to rebuild the state.
+~~~
+
+## KRISHIV_IVM_STATE_KEY_TOO_LARGE
+
+SQLSTATE `54000`.
+
+~~~text
+An incremental refresh needs a state key of <size> bytes in the state <stateName> of operator <operatorId>, over the limit of <limit> bytes: the key holds the whole row the operator keeps, so a row this wide cannot be maintained incrementally. Remove the wide columns from the materialized view's query, or refresh it with REFRESH MATERIALIZED VIEW ... FULL.
+~~~
+
+## KRISHIV_IVM_WEIGHT_OVERFLOW
+
+SQLSTATE `22003`.
+
+~~~text
+An incremental refresh computed a row weight past the 64-bit range in the state <stateName> of operator <operatorId>: the multiplicity of equal rows, or of their join pairs, is too large to maintain incrementally. Refresh the materialized view with REFRESH MATERIALIZED VIEW ... FULL, or remove the duplicate rows from its query.
+~~~
+
 ## KRISHIV_JOIN_PARTITION_TOO_LARGE
 
 SQLSTATE `53200`.
@@ -480,7 +528,23 @@ The MCP server already has <maxQueued> calls waiting behind the running query, s
 SQLSTATE `42501`.
 
 ~~~text
-The read-only MCP server runs one read statement; this statement is of class <statementClass>.
+A read-only session runs read statements only; this statement is of class <statementClass>.
+~~~
+
+## KRISHIV_MV_INCREMENTAL_REFRESH_FAILED
+
+SQLSTATE `55000`.
+
+~~~text
+The materialized view <mvName> is declared INCREMENTAL ALWAYS, but this refresh cannot run incrementally: <reason>. Run REFRESH MATERIALIZED VIEW <mvName> FULL to recompute it.
+~~~
+
+## KRISHIV_MV_NOT_INCREMENTALIZABLE
+
+SQLSTATE `0A000`.
+
+~~~text
+The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER.
 ~~~
 
 ## KRISHIV_NATIVE_ENGINE_UNAVAILABLE
@@ -571,6 +635,14 @@ SQLSTATE `54000`.
 <operation> needs <needed> Python UDF workers at once, and at most <available> can serve it: "<setting>" is <value>, and one of those workers is kept for scalar Python UDFs when there are 2 or more. Raise "<setting>", or call fewer Python UDFs in one operator.
 ~~~
 
+## KRISHIV_PYTHON_WORKER_MODULE_MISSING
+
+SQLSTATE `0A000`.
+
+~~~text
+Python UDFs cannot run on this server: no interpreter for UDF workers has <modules> installed. Install pyspark-client (Spark 4.0 and later) or pyspark (3.5), of the clients' version, and pyarrow in an interpreter listed in "krishiv.python.worker.executables".
+~~~
+
 ## KRISHIV_QUERY_ABORTED_OUT_OF_MEMORY
 
 SQLSTATE `53200`.
@@ -587,12 +659,28 @@ SQLSTATE `HY008`.
 The query <queryId> was stopped by the engine: <reason>.
 ~~~
 
+## KRISHIV_QUERY_RESULT_LIMIT
+
+SQLSTATE `HY008`.
+
+~~~text
+The query <queryId> returned more than its limit of <limit> <unit>, and was cancelled. The limit is its resource group's "<setting>", which only an administrator can raise: return less, with a LIMIT, a filter, an aggregate or fewer columns.
+~~~
+
+## KRISHIV_QUERY_SCAN_LIMIT
+
+SQLSTATE `HY008`.
+
+~~~text
+The query <queryId> read <bytesRead> bytes from storage, past its limit of <limit> bytes, set by "<setting>", and was cancelled. <advice>
+~~~
+
 ## KRISHIV_QUERY_TIMEOUT
 
 SQLSTATE `HY008`.
 
 ~~~text
-The query <queryId> ran longer than its limit of <limit> and was cancelled. Raise "krishiv.query.maxExecutionTime", or make the query cheaper.
+The query <queryId> ran longer than its limit of <limit>, set by "<setting>", and was cancelled. <advice>
 ~~~
 
 ## KRISHIV_REGEXP_BACKTRACK_LIMIT_EXCEEDED
@@ -721,6 +809,102 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 
 ~~~text
 Spill I/O failed while trying to <operation> <path>: <reason>.
+~~~
+
+## KRISHIV_STATEMENT_ACCESS_DENIED
+
+SQLSTATE `42501`.
+
+~~~text
+The statement <statementId> does not exist or belongs to another caller.
+~~~
+
+## KRISHIV_STATEMENT_EXPIRED
+
+SQLSTATE `24000`.
+
+~~~text
+The result of statement <statementId> is no longer kept ("krishiv.statement.resultTtl"). Run the statement again.
+~~~
+
+## KRISHIV_STATEMENT_INVALID_REQUEST
+
+SQLSTATE `22023`.
+
+~~~text
+The statement request is invalid: <reason>.
+~~~
+
+## KRISHIV_STATEMENT_NOT_FINISHED
+
+SQLSTATE `55000`.
+
+~~~text
+The statement <statementId> is <state>; its result can be read once it has succeeded.
+~~~
+
+## KRISHIV_STATEMENT_RESULT_TOO_LARGE
+
+SQLSTATE `54000`.
+
+~~~text
+The result of the statement passed the limit of <limitBytes> bytes ("<limitKey>"). Write large results with INSERT INTO or an export instead.
+~~~
+
+## KRISHIV_STATEMENT_RESULT_TOO_LARGE_FOR_JSON
+
+SQLSTATE `54000`.
+
+~~~text
+The result has <rows> rows and <bytes> bytes; JSON serves at most <maxRows> rows and <maxBytes> bytes. Ask for application/vnd.apache.arrow.stream.
+~~~
+
+## KRISHIV_STATEMENT_TOO_LARGE
+
+SQLSTATE `54000`.
+
+~~~text
+The statement text is <bytes> bytes long, over the limit of <limit> bytes.
+~~~
+
+## KRISHIV_STATEMENT_TOO_MANY
+
+SQLSTATE `53400`.
+
+~~~text
+The caller has <active> statements pending or running, the limit of "krishiv.statement.maxActivePerCaller". Retry when one has finished.
+~~~
+
+## KRISHIV_STATEMENT_TOO_MANY_READS
+
+SQLSTATE `53400`.
+
+~~~text
+The caller has <reads> result reads of the statement API in progress, the most served at once. Retry when one has been read.
+~~~
+
+## KRISHIV_STATEMENT_UNAUTHENTICATED
+
+SQLSTATE `28000`.
+
+~~~text
+The statement API needs a valid bearer token: <reason>.
+~~~
+
+## KRISHIV_STATEMENT_UNAVAILABLE
+
+SQLSTATE `08001`.
+
+~~~text
+The statement API cannot serve the request now: <reason>. Retry later.
+~~~
+
+## KRISHIV_STATEMENT_UNSUPPORTED_FORMAT
+
+SQLSTATE `0A000`.
+
+~~~text
+The statement API cannot answer in <format>: <reason>.
 ~~~
 
 ## KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE

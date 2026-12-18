@@ -17,36 +17,12 @@
       "reason": "SELECT decode(X'01', 'utf-8') | string not null where Spark has string"
     },
     {
-      "id": "decode#15af533aa2de/ansi_off",
-      "reason": "SELECT decode(true, 6, 'Spark', NULL, 'SQL', 4, 'rocks') | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES"
-    },
-    {
       "id": "decode#20e90d982576/ansi_on",
       "reason": "SELECT decode('abc', 'utf-8') | string not null where Spark has string"
     },
     {
       "id": "decode#20e90d982576/ansi_off",
       "reason": "SELECT decode('abc', 'utf-8') | string not null where Spark has string"
-    },
-    {
-      "id": "decode#378a6d2d44be/ansi_off",
-      "reason": "SELECT decode(6, 1, 'Southlake', 2, 'San Francisco', 3, 'New Jersey', true, 'Seattle') | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES"
-    },
-    {
-      "id": "decode#458bdaa93167/ansi_off",
-      "reason": "SELECT decode(2, true, 'Southlake', 2, 'San Francisco', 3, 'New Jersey', 4, 'Seattle', 'Non domestic') | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES"
-    },
-    {
-      "id": "decode#53e034405166/ansi_off",
-      "reason": "SELECT decode(true, 1, 'Southlake', 2, 'San Francisco', 3, 'New Jersey', 4, 'Seattle', 'Non domestic') | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES"
-    },
-    {
-      "id": "decode#57c4698db3f6/ansi_off",
-      "reason": "SELECT decode(2, 1, 'Southlake', true, 'San Francisco', 3, 'New Jersey', 4, 'Seattle', 'Non domestic') | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES"
-    },
-    {
-      "id": "decode#8012b9fbe794/ansi_off",
-      "reason": "SELECT decode(2, 1, 'Southlake', 2, 'San Francisco', 3, 'New Jersey', true, 'Seattle', 'Non domestic') | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES"
     },
     {
       "id": "decode#8b1aad345c1f/ansi_on",
@@ -63,26 +39,6 @@
     {
       "id": "decode#a0624d399061/ansi_off",
       "reason": "SELECT decode('1', 'utf-8') | string not null where Spark has string"
-    },
-    {
-      "id": "decode#b491e3b323eb/ansi_off",
-      "reason": "SELECT decode(6, 1, 'Southlake', 2, 'San Francisco', true, 'New Jersey', 4, 'Seattle') | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES"
-    },
-    {
-      "id": "decode#be2298b9f565/ansi_off",
-      "reason": "SELECT decode(2, 1, 'Southlake', 2, 'San Francisco', true, 'New Jersey', 4, 'Seattle', 'Non domestic') | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES"
-    },
-    {
-      "id": "decode#d37b5333c9b6/ansi_off",
-      "reason": "SELECT decode(6, true, 'Southlake', 2, 'San Francisco', 3, 'New Jersey', 4, 'Seattle') | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES"
-    },
-    {
-      "id": "decode#da78c532361e/ansi_off",
-      "reason": "SELECT decode(true, 1, 'Southlake', 2, 'San Francisco', 3, 'New Jersey', 4, 'Seattle') | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES"
-    },
-    {
-      "id": "decode#e40af91b4c39/ansi_off",
-      "reason": "SELECT decode(6, 1, 'Southlake', true, 'San Francisco', 3, 'New Jersey', 4, 'Seattle') | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES"
     }
   ],
   "format_version": 1,

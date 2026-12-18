@@ -158,6 +158,41 @@ pub static IO_PARQUET_INFER_EMPTY_FILES: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// Whether Parquet writes annotate a VARIANT group with the `VARIANT(1)` logical type.
+pub static IO_PARQUET_VARIANT_ANNOTATE: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.variant.annotateLogicalType",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether a Parquet write annotates each VARIANT group (at any depth) with the Parquet \
+          `VARIANT(1)` logical type (Spark 4.1 and later) or writes it as a plain group that only \
+          the footer's Spark schema types `variant` (Spark 4.0, whose readers cannot open a file \
+          with the annotation). The session sets it from its Spark profile: `false` under \
+          profiles before 4.1. A write option of the Spark key's name overrides it for one \
+          write, as in Spark. Spark's \
+          `spark.sql.parquet.variant.annotateLogicalType.enabled`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.parquet.variant.annotateLogicalType.enabled"),
+};
+
+/// Whether Parquet reads treat a `VARIANT`-annotated group as its plain struct.
+pub static IO_PARQUET_IGNORE_VARIANT_ANNOTATION: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.ignoreVariantAnnotation",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether a Parquet read may read a group annotated `VARIANT` as a struct of its \
+          fields when the read schema asks for a struct there (`struct<value: binary, \
+          metadata: binary>`). Off, such a read fails with `FAILED_READ_FILE.NO_HINT`, as \
+          Spark 4.1 and later fail it. A column the read schema types `variant` reads as a \
+          variant either way. Spark reads it from the session only, so a read option of this \
+          name is ignored. Spark's `spark.sql.parquet.ignoreVariantAnnotation`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.parquet.ignoreVariantAnnotation"),
+};
+
 /// Whether CSV and JSON writes and `to_json` / `to_csv` / `to_xml` keep the seconds of a zone
 /// offset.
 pub static IO_TEXT_SECOND_OFFSETS: ConfigEntry = ConfigEntry {

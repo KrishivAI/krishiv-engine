@@ -7,6 +7,11 @@
 //! `krishiv server` (`krishiv-cli`).
 
 #![forbid(unsafe_code)]
+// The session future nests deeper with each statement path (UNDROP, SHOW DROPPED); the `Send` check of
+// `execute::catalog_call::run` overflows the default limit of 128
+// once the object-store listing of #1283 is in the same future. Boxing the awaits does not help (the
+// `Send` proof is still needed at the coercion); `krishiv-mcp` raises it the same way.
+#![recursion_limit = "256"]
 // Requests decode only through `krishiv_connect::wire` (the codec here).
 #![deny(clippy::disallowed_methods)]
 
@@ -29,6 +34,7 @@ pub mod operation;
 pub mod sender;
 pub mod server;
 pub mod service;
+pub mod statement;
 pub mod status;
 pub mod udf;
 #[cfg(feature = "function-catalog")]
@@ -47,5 +53,6 @@ pub use manager::{
 pub use operation::{ExecuteLimits, Operation, OperationState, Operations};
 pub use server::{ConnectServer, ConnectServerConfig};
 pub use service::ConnectService;
+pub use statement::{DEFAULT_MAX_READS_PER_CALLER, StatementApi, StatementConfig};
 pub use status::status_of;
 pub use udf::{FunctionStore, PythonArchive, RunnerConf, SessionUdfRuntime, StoreChange, UdfHost};

@@ -44,14 +44,34 @@ pub enum ColumnName {
     Ident(Ident),
     /// `IDENTIFIER('name')`, kept as written.
     Dynamic(DynamicName),
+    /// A dotted name of a nested field (`s.x`, `arr.element.a`), two parts or more: the name of a
+    /// column in `ALTER TABLE ... ADD COLUMNS`, `ALTER COLUMN` and `CHANGE COLUMN`, where Spark's
+    /// grammar takes a multipart identifier.
+    Path(Vec<Ident>),
+}
+
+impl ColumnName {
+    /// The name as Spark's errors show it: the identifier, or the last part of a path
+    /// (`name.last`); empty for `IDENTIFIER(..)`.
+    #[must_use]
+    pub fn error_label(&self) -> String {
+        match self {
+            Self::Ident(i) => i.value.clone(),
+            Self::Path(parts) => parts.last().map(|p| p.value.clone()).unwrap_or_default(),
+            Self::Dynamic(_) => String::new(),
+        }
+    }
 }
 
 /// `CREATE [OR REPLACE] [TEMPORARY] [EXTERNAL] TABLE [IF NOT EXISTS] name
 /// [(elements)] [USING provider] [clauses] [AS query]`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CreateTable {
-    /// `OR REPLACE`.
+    /// `OR REPLACE` (also set for `REPLACE TABLE`).
     pub or_replace: bool,
+    /// Written as `REPLACE TABLE` (no `CREATE OR`): a missing table is an
+    /// error (`TABLE_OR_VIEW_NOT_FOUND`) instead of being created.
+    pub replace_only: bool,
     /// `TEMPORARY` (`TEMP`).
     pub temporary: bool,
     /// `EXTERNAL`.
@@ -1454,6 +1474,16 @@ pub enum DescribeKind {
         /// Source text.
         span: Span,
     },
+    /// `DESCRIBE HISTORY table [LIMIT n]` (Delta Lake's SQL, a Krishiv extension: open Spark has no
+    /// such grammar and reads `HISTORY` as a table name).
+    History {
+        /// The table.
+        table: DdlName,
+        /// `LIMIT n`, if written.
+        limit: Option<Box<Expr>>,
+        /// Source text.
+        span: Span,
+    },
     /// `DESCRIBE [QUERY] query`.
     Query {
         /// The query.
@@ -1538,6 +1568,15 @@ pub struct Call {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum RefreshKind {
+    /// `REFRESH MATERIALIZED VIEW name [FULL]`.
+    MaterializedView {
+        /// The view.
+        name: DdlName,
+        /// `FULL`: recompute, whatever the view's incremental mode.
+        full: bool,
+        /// Source text.
+        span: Span,
+    },
     /// `REFRESH TABLE name`.
     Table {
         /// The table.
@@ -1560,6 +1599,18 @@ pub enum RefreshKind {
         /// Source text.
         span: Span,
     },
+}
+
+impl RefreshKind {
+    /// The name a `REFRESH` of a view, table or function writes.
+    pub(crate) fn name(&self) -> Option<&DdlName> {
+        match self {
+            Self::MaterializedView { name, .. }
+            | Self::Table { name, .. }
+            | Self::Function { name, .. } => Some(name),
+            _ => None,
+        }
+    }
 }
 
 /// `ANALYZE TABLE name [PARTITION ...] COMPUTE STATISTICS ...`.
@@ -1692,4 +1743,56 @@ impl Expr {
             }
         }
     }
+}
+
+/// What `UNDROP` brings back and `SHOW .. DROPPED` lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DroppedKind {
+    /// `TABLE` / `TABLES`.
+    Table,
+    /// `SCHEMA` / `SCHEMAS`.
+    Schema,
+    /// `CATALOG` / `CATALOGS`.
+    Catalog,
+}
+
+impl DroppedKind {
+    /// The keyword as the statement is written, in the singular.
+    #[must_use]
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            Self::Table => "TABLE",
+            Self::Schema => "SCHEMA",
+            Self::Catalog => "CATALOG",
+        }
+    }
+}
+
+/// `UNDROP TABLE|SCHEMA|CATALOG name` or `UNDROP TABLE|SCHEMA|CATALOG WITH ID 'id'` (Databricks
+/// SQL; a Krishiv extension: open Spark has no such grammar). The catalog decides whether it keeps
+/// dropped objects.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Undrop {
+    /// What is brought back.
+    pub kind: DroppedKind,
+    /// The name as written; none for `WITH ID`, where the id replaces the name.
+    pub name: Option<DdlName>,
+    /// `WITH ID '<id>'`: the dropped object's id.
+    pub id: Option<String>,
+    /// Source text.
+    pub span: Span,
+}
+
+/// `SHOW TABLES|SCHEMAS|CATALOGS DROPPED [{ FROM | IN } name] [LIMIT n]` (Databricks SQL; a
+/// Krishiv extension).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ShowDropped {
+    /// What is listed.
+    pub kind: DroppedKind,
+    /// `IN schema` (tables) or `IN catalog` (schemas); never for catalogs.
+    pub scope: Option<DdlName>,
+    /// `LIMIT n`.
+    pub limit: Option<u64>,
+    /// Source text.
+    pub span: Span,
 }

@@ -3,7 +3,6 @@
 //! action runs: analyze → optimize → physical plan → run.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fmt;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -142,6 +141,8 @@ pub(crate) struct SessionState {
     /// Decides when each query may start (E5); the default admits at once.
     pub(crate) admission: Arc<dyn AdmissionController>,
     pub(crate) policy: Arc<dyn AccessPolicy>,
+    /// Whether the session only reads (ON-E1): `policy` is a [`crate::ReadOnlyPolicy`] ([`Session::is_read_only`]).
+    pub(crate) read_only: bool,
     /// The grants provider this session's `GRANT`, `REVOKE` and `SHOW GRANTS` change and read
     /// (P3-T062); `None`: those statements are refused.
     pub(crate) grants: Option<Arc<crate::grants::GrantsPolicy>>,
@@ -223,15 +224,6 @@ pub struct SessionBuilder {
     runtime: Option<Arc<EngineRuntime>>,
     admission: Option<Arc<dyn AdmissionController>>,
     source: Option<String>,
-}
-
-impl fmt::Debug for SessionBuilder {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SessionBuilder")
-            .field("config", &self.pairs.len())
-            .field("profile", &self.profile)
-            .finish_non_exhaustive()
-    }
 }
 
 impl SessionBuilder {
@@ -426,6 +418,7 @@ impl SessionBuilder {
             grants: self.grants,
             functions: self.functions,
             admission: self.admission,
+            read_only: false,
         };
         let session = Session::on_runtime(runtime, config, parts);
         if let Some(source) = self.source.as_deref() {
@@ -444,6 +437,7 @@ struct SessionParts {
     grants: Option<Arc<crate::grants::GrantsPolicy>>,
     functions: Option<Arc<dyn FunctionRegistry>>,
     admission: Option<Arc<dyn AdmissionController>>,
+    read_only: bool,
 }
 
 impl Session {
@@ -488,7 +482,8 @@ impl Session {
         self.state.memory.reserved()
     }
 
-    /// The runtime configuration.
+    /// The runtime configuration. A read-only session's (ON-E1) refuses every `set` and `unset`
+    /// with `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, as `SET` is refused there.
     ///
     /// ```
     /// let session = krishiv_session::Session::new()?;
@@ -497,7 +492,7 @@ impl Session {
     /// ```
     #[must_use]
     pub fn conf(&self) -> RuntimeConf {
-        RuntimeConf::new(Arc::clone(&self.state.conf))
+        RuntimeConf::of(&self.state)
     }
 
     /// Runs `query` as Spark's `spark.sql` does: parses and analyzes it now
@@ -524,15 +519,23 @@ impl Session {
     }
 
     /// Runs `query` on the calling task as `sql` would, for text the session built from a
-    /// statement it already substituted (`CACHE TABLE t AS query`): `spans` are the substituted
-    /// names in `query`, kept while substituting again leaves the text as it is.
+    /// statement it already substituted (`CACHE TABLE t AS query`): `query` is not substituted again,
+    /// and `spans` are the substituted names in it.
     pub(crate) async fn sql_here_spanned(
         &self,
         query: &str,
         spans: Vec<krishiv_sql::ast::Span>,
     ) -> Result<DataFrame, KrishivError> {
         // Boxed: one more nested future level overflows the compiler's query depth in the binaries.
-        Box::pin(self.sql_here_inner(query, Arc::default(), spans, None, false))
+        let inner = self.sql_here_inner(
+            query,
+            Arc::default(),
+            spans,
+            None,
+            false,
+            Substitution::Done,
+        );
+        Box::pin(inner)
             .await
             .and_then(Ran::into_frame)
             .map(|(df, _)| df)
@@ -652,13 +655,17 @@ impl Session {
             }
             Statement::Analyze(a) => Box::pin(self.exec_analyze(&a, query)).await,
             Statement::AnalyzeTables(a) => Box::pin(self.exec_analyze_tables(&a)).await,
-            Statement::CreatePipelineDataset(c) => Self::exec_create_pipeline_dataset(&c),
+            Statement::CreatePipelineDataset(c) => {
+                Box::pin(self.exec_create_pipeline_dataset(&c, &env, redacted)).await
+            }
             Statement::CreateFlow(f) => self.exec_create_flow(&f),
             Statement::LoadData(l) => self.exec_load_data(&l),
             Statement::InsertDirectory(d) => {
                 Box::pin(self.exec_insert_directory(&d, &env.identifier_spans)).await
             }
             Statement::AccessControl(a) => Box::pin(self.exec_access_control(&a, &env)).await,
+            Statement::Undrop(u) => Box::pin(self.exec_undrop(&u, &env)).await,
+            Statement::ShowDropped(s) => Box::pin(self.exec_show_dropped(&s, &env)).await,
             Statement::AddResource(_) => Err(unsupported_statement("ADD JAR | FILE | ARCHIVE")),
             Statement::ListResource(_) => Err(unsupported_statement("LIST JAR | FILE | ARCHIVE")),
             Statement::Delete(d) => {
@@ -799,7 +806,7 @@ impl Session {
     /// for constructs the IR lacks.
     pub fn expr(&self, text: &str) -> Result<Column, KrishivError> {
         let lowered = krishiv_sql::parse_and_lower_named_expression(
-            text,
+            &self.substituted(text),
             &self.parser_options(),
             SourceId(0),
         )
@@ -857,10 +864,15 @@ impl Session {
     /// # Errors
     /// `FAILED_EXECUTE_UDF` (naming `unknown` if there is no name) when the
     /// UDF's `name` panics, is empty, or holds a `.` or a backtick.
+    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` in a read-only session (ON-E1), as
+    /// `CREATE TEMPORARY FUNCTION` is refused there.
     pub fn register_udf(
         &self,
         udf: impl krishiv_udf_sdk::ScalarUdf,
     ) -> Result<(), krishiv_common::error::KrishivError> {
+        if self.state.read_only {
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         let udf: Arc<dyn krishiv_udf_sdk::ScalarUdf> = Arc::new(udf);
         let named = || guard_call("unknown", "name", || udf.name().to_owned());
         let done = self.state.udfs.register(Arc::clone(&udf));
@@ -876,6 +888,9 @@ impl Session {
         &self,
         udaf: impl krishiv_udf_sdk::AggregateUdf,
     ) -> Result<(), krishiv_common::error::KrishivError> {
+        if self.state.read_only {
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         let udaf: Arc<dyn krishiv_udf_sdk::AggregateUdf> = Arc::new(udaf);
         let named = || guard_call("unknown", "name", || udaf.name().to_owned());
         let done = self.state.udfs.register_aggregate(Arc::clone(&udaf));
@@ -906,11 +921,18 @@ impl Session {
     /// ```
     #[must_use = "whether the view existed"]
     pub fn drop_temp_view(&self, name: &str) -> bool {
+        // ON-E1: a read-only session drops nothing. There is no error to give, so the refusal is
+        // audited and the answer is `false` (servers refuse the call before it reaches here).
+        if self.state.read_only {
+            let _refused = self.refuse_read_only(krishiv_sql::StatementClass::Ddl);
+            return false;
+        }
         if is_global_key(name) {
             return false;
         }
-        let dropped = self.state.catalog.drop_table(name);
-        self.state.cache.forget_table(name);
+        let case_sensitive = self.query_env().analysis.conf.case_sensitive;
+        let dropped = self.state.catalog.drop_table(name, case_sensitive);
+        self.state.cache.forget_view(name, case_sensitive);
         dropped
     }
 
@@ -938,7 +960,7 @@ impl Session {
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// ```
     pub fn uncache_table(&self, name: &str) {
-        self.state.cache.forget_table(name);
+        self.forget_cached_relation(name);
     }
 
     /// Drops the cached relations reading the table `name` (Spark's
@@ -1073,7 +1095,7 @@ impl Session {
                         }
                     }
                 }
-                let root = root.transform_down(&mut |node| {
+                let root = root.transform_up(&mut |node| {
                     let PlanNode::Read(ReadSource::Table { name, .. }) = &node.node else {
                         return Ok::<_, std::convert::Infallible>(node);
                     };
@@ -1372,6 +1394,7 @@ impl Session {
             udtfs,
             spill_failure: Arc::default(),
             planning: Arc::default(),
+            internal: false,
         }
     }
 
@@ -1764,6 +1787,8 @@ impl Session {
         detailed: bool,
         admitted: Option<Admitted>,
     ) -> Result<(RecordBatchStream, Arc<QueryContext>, String), KrishivError> {
+        // A refused or cancelled admission clears what planning held for the scans.
+        let held = env.io.clear_held_unless_bound();
         self.check_open()?;
         // The history row and the permit first (unless the caller took them already, before it
         // changed anything): the row's id names the query's memory pool, so
@@ -1779,6 +1804,8 @@ impl Session {
                 .await?
                 .into_parts(),
         };
+        // The limits the admission fixed (a resource group's), which the session cannot raise.
+        let limits = permit.limits();
         // The plan is made: what the statement spent planning, the queue excluded (MODES-2).
         self.state
             .queries
@@ -1809,7 +1836,7 @@ impl Session {
         // The query's row in `system.queries`, and (when metrics are on) its
         // one metrics fold, both closed by the guard when the stream ends,
         // fails or is dropped.
-        let metrics_on = metrics_enabled(&env.config);
+        let metrics_on = env::metrics_enabled(&env.config);
         if metrics_on {
             self.state.runtime.metrics.query_begin(query.class());
         }
@@ -1822,7 +1849,7 @@ impl Session {
             Some(QueryFold {
                 query: Arc::clone(&query),
                 state: Arc::clone(&self.state),
-                start: QueryStart::capture(&self.state, &env.io),
+                start: QueryStart::capture(&self.state, &env.io, &env.planning),
                 _io_memory: Some(env.io.bind_query_memory(Arc::clone(query.pool()))),
                 metrics_on,
                 log_id,
@@ -1842,9 +1869,12 @@ impl Session {
             }),
             None,
         );
+        held.bound();
         // Closed after `check_open`: the pending fold cancels the query
         // and records it as it drops.
-        self.attach(&query, &row_id, &env.config)?;
+        self.attach(&query, &row_id, &env.config, limits.max_execution_time)?;
+        // Before any task reads: every byte from here on counts toward `maxScanBytes`.
+        self.watch_scan_bytes(&query, &env.config, limits.max_scan_bytes, &row_id);
         // A plan the wire format cannot carry fails as a submit failure does:
         // its row records the error.
         let submitted = match crate::plan_round_trip::round_trip(physical, &env.config) {
@@ -1909,6 +1939,7 @@ impl Session {
                     Arc::clone(&query),
                     &env.observers,
                 );
+                let stream = self.cap_result(stream, &query, limits, &row_id);
                 Ok((stream, query, row_id))
             }
         }
@@ -1933,6 +1964,8 @@ impl Session {
 }
 
 #[cfg(test)]
+mod store_requests_tests;
+#[cfg(test)]
 mod tests;
 
 mod env;
@@ -1949,6 +1982,7 @@ mod ops;
 use ops::AbortOnDrop;
 
 mod planning;
+pub(crate) use planning::Planned;
 
 #[cfg(feature = "unstable-ir")]
 mod plan_frames;
@@ -1959,6 +1993,6 @@ mod definer;
 mod ran;
 mod search_path;
 pub(crate) use ran::{
-    Ran, as_evaluation, as_listed_script_statement, as_script_statement, command_statement,
-    evaluation_failed,
+    Ran, Substitution, as_evaluation, as_listed_script_statement, as_script_statement,
+    command_statement, evaluation_failed,
 };

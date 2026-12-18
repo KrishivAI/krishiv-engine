@@ -141,6 +141,7 @@ mod display;
 mod encode;
 mod expr;
 pub mod function;
+pub mod ivm;
 mod literal;
 mod local;
 mod origin;
@@ -167,10 +168,28 @@ pub const NEAREST_BY_ID_COLUMN: &str = "__nearest_qid__";
 /// session writes it during view expansion and refuses a read that already holds it.
 pub const TEMPORARY_TABLE_PART: &str = "\u{1}krishiv_temporary";
 
-/// The option key under which a table reference's time-travel clause (`VERSION AS OF`, `@v1`, ...)
-/// rides on its read: no table reads an older version yet, so the session refuses it when the
-/// relation resolves.
-pub const TIME_TRAVEL_OPTION: &str = "__krishiv.timeTravel";
+/// The first part of a four-part table name `[this, catalog, format, path]`: a temporary view's text
+/// wrote `format.path`, and the session put the view's catalog before it. The analyzer binds the
+/// table `catalog.format.path`, and where the catalog has none reads `format.path` as written, as files
+/// (Spark's `ResolveSQLOnFile`). The session writes it and refuses a read that already holds it.
+pub const VIEW_CATALOG_PART: &str = "\u{1}krishiv_view_catalog";
+
+/// The parts of a table name without [`VIEW_CATALOG_PART`].
+pub(crate) fn table_parts(name: &[String]) -> &[String] {
+    match name {
+        [mark, rest @ ..] if mark == VIEW_CATALOG_PART => rest,
+        _ => name,
+    }
+}
+
+/// The parts of a table name as the query wrote them: [`table_parts`] without the catalog
+/// [`VIEW_CATALOG_PART`] added. Spark's errors name a table this way.
+pub(crate) fn written_parts(name: &[String]) -> &[String] {
+    match name {
+        [mark, _, written @ ..] if mark == VIEW_CATALOG_PART => written,
+        _ => name,
+    }
+}
 
 pub use barrier::PolicyRef;
 pub use cache::{CacheKey, normalized_plan_hash, normalized_subtree_hash, semantic_plan_hash};
@@ -232,7 +251,8 @@ pub use plan::{
     ALIAS_PART_SEP, AsOfDirection, AsOfMatch, ColumnNamesOp, Cte, CteRef, GeneratorKind, Grouping,
     IR_VERSION, JoinCondition, JoinKind, JoinStrategy, LogicalPlan, MetricColumn, PivotValue, Plan,
     PlanNode, ReadSource, SampleBounds, Scan, SetOperation, SqlArgs, TABLE_FUNCTION_NAME_SEP,
-    TableArg, TableVersion, UnpivotColumnSet, generator_arg, without_generated_marker,
+    TableArg, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption, UnpivotColumnSet,
+    generator_arg, without_generated_marker,
 };
 pub use python::{
     check_python_aggregates, check_python_relation_determinism, is_python_udaf,

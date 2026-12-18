@@ -12,7 +12,7 @@ mod ops;
 use crate::catalog::{GLOBAL_NAMESPACE, global_key};
 use crate::session::Session;
 use crate::store::{CatalogStore, CatalogTable};
-use krishiv_plan::analyzer::Privilege;
+use krishiv_plan::analyzer::{Privilege, SparkProfile};
 
 /// Spark's `Database`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,6 +182,25 @@ pub struct Catalog<'a> {
 }
 
 impl Session {
+    /// Drops the cached relations behind `name` for `uncache_table`: a temporary view (also
+    /// `global_temp.<view>`) by its case-keyed name, any other table by its plain name.
+    pub(crate) fn forget_cached_relation(&self, name: &str) {
+        let case_sensitive = self.query_env().analysis.conf.case_sensitive;
+        // `global_temp.<view>` names a global temporary view.
+        let global = name
+            .split_once('.')
+            .filter(|(ns, _)| ns.eq_ignore_ascii_case(GLOBAL_NAMESPACE))
+            .map(|(_, view)| view)
+            .filter(|view| self.state.catalog.exists(&global_key(view), case_sensitive));
+        if let Some(view) = global {
+            self.state.cache.forget_view(view, case_sensitive); // the cache holds the bare name
+        } else if self.state.catalog.exists(name, case_sensitive) {
+            self.state.cache.forget_view(name, case_sensitive);
+        } else {
+            self.state.cache.forget_table(name);
+        }
+    }
+
     /// Spark's `spark.catalog`.
     ///
     /// ```
@@ -268,10 +287,15 @@ impl Catalog<'_> {
         names
     }
 
-    /// The current namespace.
+    /// The current namespace: under a declared catalog its own, parts joined as Spark's
+    /// `currentNamespace.quoted` (`db.inner`; empty after `USE <catalog>`).
     #[must_use]
     pub fn current_database(&self) -> String {
-        self.session.state.catalog.current_namespace()
+        self.session
+            .current_namespace_row()
+            .pop()
+            .flatten()
+            .unwrap_or_default()
     }
 
     /// Makes `name` the current namespace.
@@ -737,11 +761,52 @@ impl Catalog<'_> {
         .into()
     }
 
+    /// Refuses a table or function name whose namespace has more than the session catalog's one
+    /// part (`a.b.t`, `nocat.db.t`, `spark_catalog.a.b.t`), as Spark's Catalog API does from 4.0
+    /// (4.0.0, 4.1.0 and 4.2.0 runs; the 3.5 profile keeps reading such a name as missing). A
+    /// name a declared catalog owns gets that catalog's refusal.
+    fn refuse_nested_object(&self, p: &[String]) -> Result<(), KrishivError> {
+        let nested = match p {
+            [first, rest @ ..] if first.eq_ignore_ascii_case(crate::catalog::CATALOG) => {
+                rest.len() > 2
+            }
+            [first, ..] if p.len() > 2 => {
+                if self.is_declared(first) {
+                    return Err(Self::refuse_declared(first));
+                }
+                if self.session.state.profile >= SparkProfile::V4_0
+                    && !crate::system::is_system(first)
+                {
+                    self.check_current()?;
+                }
+                true
+            }
+            _ => false,
+        };
+        if nested && self.session.state.profile >= SparkProfile::V4_0 {
+            return Err(crate::table_commands::nested_namespace(p));
+        }
+        Ok(())
+    }
+
     fn lookup_table(&self, name: &str) -> Result<Table, KrishivError> {
         let not_found = || self.table_not_found(name);
         let catalog = &self.session.state.catalog;
         let cs = self.case_sensitive();
         let p = parts(name);
+        // `session.v` and `system.session.v` name the temporary view `v` (4.2 on); the table
+        // keeps the qualifier as written.
+        if let Some(view) = self.session.session_view(&p) {
+            let stored = catalog
+                .names()
+                .into_iter()
+                .find(|n| self.fold(n) == self.fold(view))
+                .unwrap_or_else(|| view.clone());
+            let mut table = Self::temp_table(&stored, false);
+            table.namespace = Some(p[..p.len() - 1].to_vec());
+            return Ok(table);
+        }
+        self.refuse_nested_object(&p)?;
         match p.as_slice() {
             [only] => {
                 if let Some(n) = catalog
@@ -774,7 +839,6 @@ impl Catalog<'_> {
                     .map(|t| Self::table_of(&t))
                     .ok_or_else(not_found)
             }
-            [cat, _, _] if self.is_declared(cat) => Err(Self::refuse_declared(cat)),
             [cat, db, t] if cat.eq_ignore_ascii_case(crate::catalog::CATALOG) => catalog
                 .store
                 .table(&self.fold(db), &self.fold(t))
@@ -1053,6 +1117,11 @@ impl Catalog<'_> {
             .into()
         };
         let p = parts(name);
+        if let Some(found) = self.qualified_session_function(&p)
+            && self.function_listed(&found).await
+        {
+            return Ok(found);
+        }
         // `f` is a built-in, a temporary or a stored function of the current namespace; `db.f` and
         // `spark_catalog.db.f` name a stored function of that namespace only.
         let (database, last) = match p.as_slice() {
@@ -1061,7 +1130,10 @@ impl Catalog<'_> {
             [cat, db, f] if cat.eq_ignore_ascii_case(crate::catalog::CATALOG) => {
                 (Some(db.as_str()), f.to_lowercase())
             }
-            _ => return Err(not_found()),
+            _ => {
+                self.refuse_nested_object(&p)?;
+                return Err(not_found());
+            }
         };
         let found = match database {
             None => self
@@ -1069,7 +1141,11 @@ impl Catalog<'_> {
                 .into_iter()
                 .find(|f| f.name == last),
             Some(db) => {
-                let db = self.lookup_database(db).map_err(|_| not_found())?.name;
+                // `db` is one part already: quoted, a dot in it stays in the name.
+                let db = self
+                    .lookup_database(&quote(db))
+                    .map_err(|_| not_found())?
+                    .name;
                 self.stored_function(&db, &last)
             }
         };
@@ -1078,6 +1154,32 @@ impl Catalog<'_> {
             Some(f) if self.function_listed(&f).await => Ok(f),
             _ => Err(not_found()),
         }
+    }
+
+    /// The function `p` names as `builtin.f`, `session.f`, `system.builtin.f` or
+    /// `system.session.f` (4.2 on): the built-in or the temporary function `f`. Spark 4.2.0 gives
+    /// it the first part as written for its name.
+    fn qualified_session_function(&self, p: &[String]) -> Option<Function> {
+        if !self.session.session_qualifier() {
+            return None;
+        }
+        let (space, last) = match p {
+            [space, f] => (space, f),
+            [system, space, f] if system.eq_ignore_ascii_case(crate::system::SYSTEM) => (space, f),
+            _ => return None,
+        };
+        let builtin = space.eq_ignore_ascii_case("builtin");
+        if !builtin && !space.eq_ignore_ascii_case("session") {
+            return None;
+        }
+        let last = last.to_lowercase();
+        self.functions_tagged(&self.current_database(), None)
+            .into_iter()
+            .find(|(f, b)| *b == builtin && f.is_temporary && f.name.to_lowercase() == last)
+            .map(|(mut f, _)| {
+                f.name.clone_from(&p[0]);
+                f
+            })
     }
 
     /// The stored function `last` (lower case) of the namespace `db`.
@@ -1112,7 +1214,9 @@ impl Catalog<'_> {
         }
     }
 
-    /// Drops the local temporary view; whether it existed.
+    /// Drops the local temporary view; whether it existed. A read-only session (ON-E1) drops
+    /// nothing and answers `false` ([`Session::drop_temp_view`] audits the refusal): this call has no
+    /// error to refuse with, as the other drops do.
     #[must_use = "whether the view existed"]
     pub fn drop_temp_view(&self, name: &str) -> bool {
         self.session.drop_temp_view(name)
@@ -1122,11 +1226,20 @@ impl Catalog<'_> {
     /// `DROP VIEW global_temp.name` (`Drop` on the view) first, so the API removes no more than the SQL does.
     ///
     /// # Errors
-    /// The access error `DROP VIEW` would give.
+    /// The access error `DROP VIEW` would give; `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` in a read-only session.
     pub async fn drop_global_temp_view(&self, name: &str) -> Result<bool, KrishivError> {
+        // ON-E1: a read-only session drops nothing, so it is refused before the existence check
+        // (whether the view exists says nothing it may act on).
+        if self.session.is_read_only() {
+            return Err(self
+                .session
+                .refuse_read_only(krishiv_sql::StatementClass::Ddl));
+        }
         let catalog = &self.session.state.catalog;
         let key = global_key(name);
-        if !catalog.exists(&key, self.case_sensitive()) {
+        // Read once: a concurrent `conf().set` must not make the steps use different keys.
+        let case_sensitive = self.case_sensitive();
+        if !catalog.exists(&key, case_sensitive) {
             return Ok(false);
         }
         self.authorize_as(&format!(
@@ -1134,8 +1247,8 @@ impl Catalog<'_> {
             quote(name)
         ))
         .await?;
-        let dropped = catalog.drop_table(&key);
-        self.session.state.cache.invalidate_table(name);
+        let dropped = catalog.drop_table(&key, case_sensitive);
+        self.session.state.cache.forget_view(name, case_sensitive);
         Ok(dropped)
     }
 
@@ -1150,6 +1263,22 @@ impl Catalog<'_> {
             .await?;
         self.session.table(name).schema_for_metadata().await?;
         Ok(())
+    }
+
+    /// `spark.catalog.cacheTable(name, storageLevel)`: caches `name` at `level` under that name
+    /// (`EXPLAIN` prints `Scan In-memory table <name>`), after the checks of
+    /// [`check_cache_target`](Self::check_cache_target). The returned frame reads the table;
+    /// nothing is filled until an action runs.
+    ///
+    /// # Errors
+    /// The access error `CACHE TABLE` would give, `TABLE_OR_VIEW_NOT_FOUND`.
+    pub async fn cache_table_at(
+        &self,
+        name: &str,
+        level: crate::StorageLevel,
+    ) -> Result<crate::DataFrame, KrishivError> {
+        self.check_cache_target(name).await?;
+        Ok(self.session.table(name).persist_as(level, Some(name)))
     }
 
     /// `CACHE TABLE name`.

@@ -60,7 +60,8 @@ Vectorised compute kernels (SIMD) with Spark semantics, Spark-observable Murmur3
   their elements, structs their fields, maps each key then value). A column is resolved to a `Col` plan once, rows only match on the variant. The
   analyzer's MAP rejection (`DATATYPE_MISMATCH.HASH_MAP_TYPE` without `spark.sql.legacy.allowHashOnMapType`) is the caller's check.
   A calendar interval (the `krishiv_types::calendar` struct carrier) hashes microseconds, then months, and skips days, as Spark's
-  codegen path does. Unsupported types (dictionary, 256-bit decimal, time of day, a raw month-day-nano interval) are `KRISHIV_UNSUPPORTED_FEATURE`.
+  codegen path does before 4.3; `hash_interpreted`/`xxhash64_interpreted` hash the days between the two (the `hash`/`xxhash64`
+  functions under the 4.3 profile, and `approx_count_distinct` on every version). Unsupported types (dictionary, 256-bit decimal, time of day, a raw month-day-nano interval) are `KRISHIV_UNSUPPORTED_FEATURE`.
   `hash/routing.rs` (P2-T175) is not a Spark function: the engine's seedless routing hash `H_kg` version 1 (XXH64 seed 0 of
   the normalized little-endian key bytes, folded over several columns from `FOLD_INIT`; carrier-independent: dictionary,
   view, offset and narrow-decimal carriers hash as their values), key groups (top 12 bits) and key-group-range
@@ -103,6 +104,7 @@ Vectorised compute kernels (SIMD) with Spark semantics, Spark-observable Murmur3
   `-0.0 == 0.0`). The module docs list which functions are bit-identical to Spark's JVM results and the share of inputs where
   `sin`/`cos`/`tan`/`ln`/`log10` differ in the last bit (the JVM's intrinsics are not fdlibm); `tests/math_differential.rs` in
   `krishiv-testkit` holds that bound.
+- `float_sum` (P4-T049, ADR 0017 update 2026-10-17 item 1): FP SUM/AVG accumulators for weighted (incremental) inputs, not the batch path. `ExactSum`: fixed-point superaccumulator (36 signed 128-bit limbs of 64 bits, bit 0 = 2^-1074, normalised on read/merge), weighted NaN/+Inf/-Inf counts, any `i64` weight, one round-to-nearest-even read (an exact zero is `+0.0`, as Spark's `0.0 + x`); `CompensatedSum`: Neumaier for insert-only inputs (refuses weight <= 0); `SumStrategy::for_input` picks from the plan, `float_aggregate_class` names the linear (SUM/AVG) and recompute (VAR/STDDEV/moments) aggregates. Oracle in the tests: Shewchuk partials with `math.fsum` rounding.
 - `binary_style`: `spark.sql.binaryOutputStyle` printing (`write`/`render`) and Spark 4.1+'s `getBinaryParser` read-back (`parse`: lenient Java decoders, `None` is a miss; source-derived, no Spark run yet).
 - `string/collation_key.rs` (ADR 0043): the collation key of a string (`UTF8_LCASE` is Spark's `lowerCaseCodePoints`, checked for every code point
   against `tests/fixtures/spark-4.2.0/collation-lowercase.json`; `_RTRIM` drops trailing `U+0020`) and of nested values; a type that does not
@@ -151,4 +153,6 @@ Paths are relative to this crate.
 
 ## Split modules (T193)
 Files split to stay under 2,000 lines; the parent file keeps the types and the entry points.
+- `json/read/rows.rs` (`from_json`'s row loop, `read_json`, and the second reading of a record whose map caught `timeParserPolicy=EXCEPTION`'s upgrade error inside its value, from a JSON text written from `json/cursor.rs`'s walk: Spark 4.3.0's converters over one shared Jackson cursor, also used by krishiv-io's JSON reader).
 - `csv/tests.rs`, `map/tests.rs` (the tests of `csv.rs` and `map.rs`).
+- `csv/to_csv.rs` (`to_csv`: `ToCsvOptions`, `struct_to_csv`, re-exported from `csv.rs`).

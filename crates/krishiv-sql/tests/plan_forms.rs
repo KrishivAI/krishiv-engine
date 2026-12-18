@@ -599,10 +599,6 @@ const REJECTED: &[(&str, ErrorClass)] = &[
         ErrorClass::LegacyErrorTemp1039,
     ),
     (
-        "SELECT window_time(w) FROM (SELECT window(ts, '10 minutes') AS w FROM t GROUP BY 1)",
-        ErrorClass::LegacyErrorTemp3101,
-    ),
-    (
         "SELECT window(ts, INTERVAL 10 MINUTES, INTERVAL 5 MINUTES, INTERVAL 1 MINUTE), count(*) FROM t GROUP BY 1",
         ErrorClass::LegacyErrorTemp1207,
     ),
@@ -1290,7 +1286,8 @@ const REJECTED: &[(&str, ErrorClass)] = &[
 const NOT_LOWERED: &[(&str, ErrorClass)] = &[
     (
         "SELECT a, sum(b) OVER (ROWS BETWEEN a PRECEDING AND CURRENT ROW) FROM t",
-        ErrorClass::LegacyErrorTemp0064,
+        // The parser defaults to Spark 4.3, which named this refusal's class.
+        ErrorClass::InvalidSqlSyntaxInvalidWindowFrameBound,
     ),
     (
         "SELECT a FROM t WHERE a > ANY (SELECT x FROM u)",

@@ -216,8 +216,9 @@ impl Session {
             REWRITE_WRITE_MAX_OPTION.to_owned(),
             group.write_max_file_size.to_string(),
         );
-        let plan = physical.into_table_write(target, TableWriteRequest::RowLevel(request));
-        let mut stream = self.run(&plan, &analysis.env).await?;
+        let plan =
+            physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
+        let mut stream = self.run_internal(&plan, &analysis.env).await?;
         while let Some(batch) = stream.next().await {
             batch?;
         }

@@ -271,6 +271,7 @@ fn spec(s: &SchemaRef, group_by: Vec<usize>, aggregates: Vec<AggregateExpr>) -> 
         spill: None,
         require_unit_weights: false,
         moments: Default::default(),
+        unsorted_map_keys_from: usize::MAX,
         udafs: None,
     }
 }
@@ -441,7 +442,7 @@ fn oracle(keys: &[Option<i8>], xs: &[Option<i32>]) -> Vec<String> {
 }
 
 /// The spill headroom a spillable table keeps reserved (`sink::HEADROOM`).
-const HEADROOM_FOR_TESTS: usize = 128 << 10;
+const HEADROOM_FOR_TESTS: usize = krishiv_memory::SpillWriter::scratch_bound((64 << 10) / 3);
 
 /// Sinks `b` through `drivers` local states, combines, optionally asks
 /// `spill_global`, finalizes and reads the source side.
@@ -552,6 +553,7 @@ fn picks() -> Vec<(AggregateFunction, usize)> {
 mod collect;
 mod disk;
 mod distinct_count;
+mod heavy_group;
 mod merged_partial;
 mod misc;
 mod output_filter;

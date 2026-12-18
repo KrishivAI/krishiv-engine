@@ -31,10 +31,13 @@ env:
   SCCACHE_CACHE_SIZE: 20G
 
 jobs:
-  # A scheduled run that GitHub delayed into the working day exits at once, so it never holds the runners
-  # the PR checks need. A manual run is not guarded. Window: scheduled runs may start 18:00-06:00 UTC.
-  # The window bounds the start only: a run that starts at 05:59 may still run into the morning (up to
-  # its job limit).
+  # GitHub starts scheduled runs late (since 2026-12-08 at 07:45, 06:52 and 10:32 UTC for a 22:23 cron, and
+  # the 12-10 run did not start at all). The guard used to skip every test job of a run that started between
+  # 06:00 and 18:00 UTC, and the run then showed SUCCESS: a lost night nobody saw. A scheduled run now always
+  # goes ahead (the scheduled time is the night it belongs to, not the start clock); one that starts in the
+  # working day says so in an annotation and in the summary. `nightly-result` fails a run in which every
+  # heavy job was skipped. A second cron entry is not added: a run that GitHub did not drop would run
+  # twice, and telling the two apart needs `actions: read` for this job.
   guard:
     if: github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
@@ -49,13 +52,15 @@ jobs:
         with:
           egress-policy: audit
       - id: g
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
         run: |
           hour=$((10#$(date -u +%H)))
+          echo "go=true" >> "$GITHUB_OUTPUT"
           if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$hour" -ge 6 ] && [ "$hour" -lt 18 ]; then
-            echo "go=false" >> "$GITHUB_OUTPUT"
-            echo "A scheduled run that starts at $hour:xx UTC is outside the night window (18:00-06:00): skipped." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "go=true" >> "$GITHUB_OUTPUT"
+            msg="Scheduled run (cron '$SCHEDULE') started late, at $hour:xx UTC; it runs anyway."
+            echo "::warning::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
           fi
   all-features:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
@@ -172,9 +177,18 @@ jobs:
             --fixture "$RUNNER_TEMP/diff/expr.json" \
             --known tests/fixtures/spark-4.2.0/expr-differential-known-failures.json \
             --out "$RUNNER_TEMP/diff/expr-mismatches.json"
+      # P4-T040: the IVM state oracles (aggregate, join, distinct, agg_keys, recompute) over eight fresh
+      # seeds; a failed test's output carries IVM_ORACLE_SEEDS=<list>, which replays it. Runs (and the step
+      # after it) even when an earlier differential step failed: the checks are independent.
+      - name: IVM oracles (random seeds)
+        if: ${{ !cancelled() }}
+        env:
+          IVM_ORACLE_SEEDS: random
+        run: cargo test -p krishiv-testkit --locked --test ivm_oracle
       # P2-T082b: Spark 4.2 writes and reads every partitioned-write case again; a difference from the committed
       # fixture (a Krishiv writer change Spark reads differently) fails the job.
       - name: Partitioned writes Spark reads back (Spark 4.2, local mode)
+        if: ${{ !cancelled() }}
         run: |
           cargo build -p krishiv-testkit --locked --bin write-partition-cases
           env -u SPARK_HOME uv run --no-project --python 3.12 --with 'pyspark==4.2.0' \
@@ -412,6 +426,32 @@ jobs:
         env:
           ICEBERG_REST_IMAGE: apache/iceberg-rest-fixture@sha256:df2e9dd421928b7aab01557678ce8e2bb73064d0e253baebd72adad3439ffc2e # 1.10.0
         run: tests/scripts/iceberg_rest_fixture.sh
+
+  # Unity Catalog client acceptance (UC-2) against a throw-away open-source UC server: the script names and removes
+  # only its own container, and pins the image by digest.
+  unity-catalog-fixture:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: Pinned tools (nextest)
+        uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        with:
+          tool: cargo-nextest@0.9.148
+      - name: Unity Catalog client against the OSS server
+        run: tests/scripts/unity_catalog_fixture.sh
 
   # Iceberg write conformance (P3-T028b, PR-53b): Krishiv's append sink writes tables, Spark 4.1.0 + Iceberg 1.12.0
   # (Docker, apache/spark:4.1.0; the runtime jar from Maven Central) reads them and appends on top, Krishiv reads
@@ -934,3 +974,44 @@ jobs:
           cargo xtask docs-rust --check
           cargo xtask docs-config "$RUNNER_TEMP/configuration.md"
           diff -u docs/reference/config/index.md "$RUNNER_TEMP/configuration.md"
+
+  # A lost hosted runner is re-run once by its own workflow (rerun-lost-runners.yml).
+  rerun-lost-runners:
+    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture, nightly-result]
+    if: failure() && github.run_attempt == 1 && github.repository == 'KrishivAI/krishiv-engine'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # dispatch the re-run workflow
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run rerun-lost-runners.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f run_id="$GITHUB_RUN_ID"
+
+  # A run in which every heavy job was skipped (a guard that said no, a job `if:` that never matched) is red,
+  # never a green run that tested nothing.
+  nightly-result:
+    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, unity-catalog-fixture]
+    if: always() && github.repository == 'KrishivAI/krishiv-engine'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - name: Fail when every heavy job was skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          ran=$(jq '[to_entries[] | select(.key != "guard") | select(.value.result != "skipped")] | length' <<<"$NEEDS")
+          if [ "$ran" -eq 0 ]; then
+            echo "::error::Every heavy nightly job was skipped: this run tested nothing."
+            echo "Every heavy nightly job was skipped: this run tested nothing." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi

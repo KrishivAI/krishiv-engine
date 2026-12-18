@@ -1960,7 +1960,7 @@ impl RowTable {
                 let accs: usize = empty
                     .accs
                     .iter()
-                    .map(|a| a.projected(n, None, None, false).saturating_sub(a.size()))
+                    .map(|a| a.projected(n, &|_| None, false).saturating_sub(a.size()))
                     .sum();
                 n.saturating_mul(self.stride).saturating_add(accs)
             })

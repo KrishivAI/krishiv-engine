@@ -26,6 +26,7 @@ fn int(id: u64, name: &str) -> BoundColumn {
 fn scan(table: &str, output: Vec<BoundColumn>) -> Arc<LogicalPlan> {
     Arc::new(LogicalPlan::new(PlanNode::Scan(Scan {
         source: ReadSource::Table {
+            time_travel: None,
             name: vec![table.to_owned()],
             options: BTreeMap::new(),
         },
@@ -124,6 +125,7 @@ fn a_projection_read_for_its_rows_alone_keeps_its_origin() {
         input: placeholder,
         grouping: Grouping::GroupBy(Vec::new()),
         aggregates: Vec::new(),
+        unsorted_map_keys_from: None,
     });
     let out = prune(&root, None);
     let PlanNode::Aggregate { input, .. } = &out.node else {

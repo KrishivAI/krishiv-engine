@@ -62,6 +62,19 @@ Paths are relative to this crate.
   no-role record and denial, act-as records) and into the extensions (`request_surface`, read by `caller`'s refusal log);
   `tests/flight_surface.rs` checks each site per surface. `role_sessions` is the production session factory (`PathPrefixPolicy(RolePolicy(role))`; each session counts its denials into the server's `DeniedCounts` under its transport's surface (`connect`, `flight-sql`, or `ui` for the UI editor's sessions, which `krishiv-cli` builds with `Transport::Ui`; they counted under `connect` before P3-T101), as does the no-role refusal with `ConnectAuth::with_denials`). `SessionOwner` (method, kind, tenant, name,
   `delegated_by`; no groups, except an impersonated principal's, which pin its act-as identity) is the session key.
+  `src/auth/read_only.rs` (ON-E1, `plans/platform-engine-needs.md`): `x-krishiv-read-only: true` (`Asked`), read per RPC
+  by `ConnectAuth::authenticate`, so for Flight SQL too (the shared `AuthLayer`; `krishiv-flight-sql`
+  `tests/service/read_only.rs`) (any other value or a repeat is refused, `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, never read as
+  writable), sets `Authenticated::read_only`; `SessionOwner` keys on it (a read-only and a writable session of one caller
+  never share an id; `cap_key` drops it); both factories build a read-only session
+  (`Session::new_read_only_session_as_with_profile` / `new_read_only_session_with_profile`); `read_only::allows`, first
+  in `enforce`, refuses every `Check` but `Plan`, `OwnSession` and `Unsupported` with the same class (writes, side
+  effects, client code, privilege checks); the session refuses non-read SQL (but for a top-level `USE`, also what
+  `SetCurrentCatalog` and `SetCurrentDatabase` run), `Config` set/unset and temporary views
+  itself; `AuthLayer` stamps `x-krishiv-read-only: applied` (`read_only::APPLIED`) on every response to a request whose
+  header was applied (stream, reply and refusal), the client's fail-closed confirmation (an engine without ON-E1 ignores
+  the header); `tests/read_only.rs` (`a_read_only_response_confirms_the_header_was_applied`, and the Flight SQL one);
+  guide `docs/guides/access-control.md` "Read-only sessions".
   `src/auth/act_as.rs` (P3-T061 I2/I3, note amendment A12) trusted impersonation, per RPC in the layer: only
   `x-krishiv-act-as-user` (+ `-groups`, `-tenant`, URL-encoded) or `x-krishiv-act-as-token` asks, never
   `UserContext.user_id`; decided by `ServerAuth::impersonate` / `impersonate_signed` from the connection's own peer
@@ -103,7 +116,7 @@ Paths are relative to this crate.
   `src/execute/fault_tests.rs`;
   `src/execute/catalog_call.rs` (PR-46) the `Catalog` relation: the `CatalogCall` the translator recorded runs on `Session::catalog()` while the plan is prepared (`build_local_relation`), its rows (Spark's `Database`, `Table`, `Column`, `Function`, `CatalogMetadata`, `TablePartition`, a `value` string or boolean, or the empty relation of a call that returns nothing; names and nullability as Spark's encoders) held as a local relation; `cache_table`, `uncache_table` and `clear_cache` need the operator floor (`Check::SideEffect`); `tests/catalog.rs`;
   `src/execute/arrow.rs` Spark's Arrow shapes, batch limits, IPC streams, codecs and chunks;
-  `src/execute/statistics.rs` (`describe`, `summary`, `crosstab`: the aggregates run while the plan is prepared and answer a local relation, as `pivot_values.rs` collects a pivot's values; a `crosstab` is capped in cells and columns); `sql_command` binds `args` into the text it runs (`Session::bind_sql_args`), answers a query's relation with its arguments (each later analysis binds them again), and analyzes a `WithRelations` input (`spark.sql(.., t=df)`) before answering it;
+  `src/execute/statistics.rs` (`describe`, `summary`, `crosstab`: the aggregates run while the plan is prepared and answer a local relation, as `pivot_values.rs` collects a pivot's values; `AnalyzePlan` `schema` and `tree_string` (`request_schema_plan`) leave `describe` and `summary` empty, as Spark builds them lazily (not inside a pivot without explicit values: its value collection clears `schema_only` before it translates its input, so a `describe()` under one is computed); a `crosstab` is eager there too and is capped in cells and columns); `sql_command` binds `args` into the text it runs (`Session::bind_sql_args`), answers a query's relation with its arguments (each later analysis binds them again), and analyzes a `WithRelations` input (`spark.sql(.., t=df)`) before answering a query's; a command's arguments are temporary views while it runs (`execute/sql_command.rs` `with_references`, as Spark 4.2.0);
   `src/execute/schema.rs` the `schema` response (`DataTypeProtoConverter.toConnectProtoType`)
 - `src/udf.rs` (P3-T014, PR-26d part 1) Python UDFs: `UdfHost` (the server's one pool, `krishiv_udf_pool::Pool` on
   Linux, set with `SessionManager::with_udf_host`; `krishiv server` builds it from its config) and `SessionPython`, each
@@ -144,7 +157,15 @@ Paths are relative to this crate.
   pool without the gate, the clone published only when complete (`Unpublished` closes it otherwise)
 - `src/get_status.rs` `GetStatus` (design §3.12): absent → none, empty → live ∪ ended, ids deduplicated in order,
   unknown → `UNKNOWN`; extensions ignored
-- `src/server.rs` `ConnectServer::serve`: HTTP/2 limits, connection cap, sweeper and abandon tasks, shutdown order; `with_routes` (P3-T101 §2 H1) adds further tonic services (Flight SQL, composed by `krishiv-cli`; Connect never depends on Flight) under the same builder limits, TLS, `AuthLayer` and shutdown; `with_tls` (P3-T002 §3.5): the TLS handshake (ALPN `h2`) on the connection's own task within `handshakeTimeout`, `PeerInfo` (address and verified client leaf) as the connection's `ConnectInfo`, which `AuthLayer` passes to the authenticator; `tests/tls.rs`
+- `src/server.rs` `ConnectServer::serve`: HTTP/2 limits, connection cap, sweeper and abandon tasks, shutdown order; `with_routes` (P3-T101 §2 H1) adds further tonic services (Flight SQL, composed by `krishiv-cli`; Connect never depends on Flight) under the same builder limits, TLS, `AuthLayer` and shutdown; `with_http1` (ADR 0067 §1, HQ-E7: `krishiv server` sets it with the statement API) also accepts HTTP/1.1 and offers ALPN `http/1.1` after `h2` (`tests/tls.rs` `http1_is_offered_after_h2_only_when_asked_for`); `with_tls` (P3-T002 §3.5): the TLS handshake (ALPN `h2`) on the connection's own task within `handshakeTimeout`, `PeerInfo` (address and verified client leaf) as the connection's `ConnectInfo`, which `AuthLayer` passes to the authenticator; `tests/tls.rs`
+- `src/statement.rs` (+ `src/statement/`, ADR 0067, engine rows HQ-E1/HQ-E2) the SQL statement API v1: `StatementApi::new(manager, auth, draining, StatementConfig)` (opens the result store; `StatementConfig` is `#[non_exhaustive]`, built by `from_config`), `router()` (axum routes under `/api/sql/v1/`: `POST statements`, `GET statements/{id}`, `GET statements/{id}/result?chunk=N`, `POST statements/{id}/cancel`; any other path under the prefix `404` and any other method `405`, both with the error envelope; every request authenticates itself through `ConnectAuth::authenticate_refusal` with `Surface::Statement`, never trusting an `Authenticated` extension (`AuthLayer` passes `/api/sql/` through and strips one); `auth.rs` `Refusal` keeps a refusal's kind: `401` only for failed credentials, `503` when they cannot be checked, `403` for a `42501` (no role, act-as: refused on `Surface::Statement`, design HQ17), `400` otherwise (a bad read-only header); `x-krishiv-read-only: applied` is echoed), `sweep`/`spawn_sweeper` (results past `krishiv.statement.resultTtl` removed, statements forgotten a day after they finished), `cancel_all`, `shutdown(grace)` (cancels, waits, removes every kept result: `krishiv server` calls it after `serve` returns).
+  - `src/statement/model.rs` request parsing (unknown and reserved fields `parameters`/`session_id` are 400; tags under Connect's tag rules, `operation::validate_tags`) and the statement object
+  - `src/statement/registry.rs` records (32-hex ids, owner = `SessionOwner::cap_key`, one 403 `KRISHIV_STATEMENT_ACCESS_DENIED` for unknown and foreign ids, per-caller `maxActivePerCaller`, at most `FINISHED_KEPT_PER_CALLER` (1,000) finished records per caller, oldest forgotten with its result; `Record::close_result` the only `succeeded` -> `closed` change, so a result's bytes are released once; the cancel flag is a `watch`, `Record::cancelled`)
+  - `src/statement/run.rs` one statement in a fresh session of the caller (`Transport::Statement`; opened in the `POST` before admission, so a Connect session limit is `429 KRISHIV_SESSION_LIMIT`; released with no tombstone), every await through `guarded` (a cancel, and for a stream a dropped body, ends it at once and drops the query), batches in `execute::arrow::spark_batch` shapes into the store (kept) or onto the response, a batch whose layout is not the analyzed schema's ends the statement `failed` (`shaped_batch`; stream: the schema message first; the body ends in an error unless the end-of-stream message was sent, `StreamBody`); a task that ends without an outcome finishes `failed` (`Finisher`)
+  - `src/statement/store.rs` chunk files (`chunk-<n>.arrows`, complete IPC streams cut at `chunkBytes`, every byte reserved against `maxStoreBytes` before the next batch; a dropped writer removes its files; open and `remove_all` remove only 32-hex statement directories)
+  - `src/statement/json.rs` JSON rows of results up to 10,000 rows / 10 MiB, built from the chunk files on every answer (never cached), each column's Spark type from the manifest (bigint and decimal as strings, NaN as strings, shortest `float`, ISO dates and timestamps with Spark's `+10000` / `-0001` years, base64 binary, intervals and `time` as Spark's string cast, a `variant` column as Spark's string cast and a nested one as its JSON text (`krishiv_connect::arrow::variant_text`), `geometry`/`geography` as `{srid, wkb}` with base64 WKB, a struct with repeated field names as an array)
+  - `src/statement/reads.rs` at most `StatementConfig::max_reads_per_caller` (8) chunk or JSON result reads in progress per caller (`SessionOwner::cap_key`); one more is `429 KRISHIV_STATEMENT_TOO_MANY_READS`; a chunk is sent in 64 KiB pieces from the open file
+  - `tests/statement_api.rs` the API end to end over the axum router (states, results, streams, cancel, limits, auth refusals)
 - `src/local.rs` `LocalServer` (P3-T016, `krishiv.start_local()`; no failure throttle: every local client is peer 127.0.0.1, so wrong tokens from another process would lock the owner out): a Connect server on `127.0.0.1:0` and `[::1]` (same port; skipped without IPv6: `localhost` may mean `::1`, which no other process may hold) on a thread of its own (current-thread runtime), authenticated by a token made for each start (`spark.connect.authenticate.token`, 64 hex digits, SHA-256 digest compared in constant time by `ServerAuth`), sessions from the base session (`SessionManager::from_base`, no path confinement: the embedded API's rights); `connection_string()` is `sc://localhost:<port>/;token=<token>` (`localhost`, not the IP: pyspark-client sends a token over a plain channel only to that host name); `stop()`/`Drop` drain, join the thread and drop the engine runtime (its compute/I/O pool threads leave just after, `shutdown_background`); `tests/local.rs`
 - `tests/server.rs`, `tests/execute.rs`, `tests/rpcs.rs` (AnalyzePlan, Config, Interrupt), `tests/analyze_access.rs` (AnalyzePlan under `RolePolicy` viewer/operator), `tests/reattach.rs`
   (replay, reattach, caps, detach, races), `tests/auth.rs`, `tests/tls.rs`, `tests/artifacts.rs` (AddArtifacts,
@@ -184,7 +205,12 @@ Paths are relative to this crate.
   `SUCCEEDED`, the removed operation `FAILED`; needs a pool refusal on the last response).
 - **Decode only through `wire`** (`#![deny(clippy::disallowed_methods)]`): the codec is the one decode path.
 - Shutdown: draining flag (new work `KRISHIV_SERVER_DRAINING`, `/readyz` 503), stop accepting, queries get
-  `krishiv.server.shutdownTimeout`, then every session is closed (queries cancelled). The engine runtime is dropped
+  `krishiv.server.shutdownTimeout`, then every session is closed (queries cancelled); the connections then get the rest of
+  that grace period (at least `CLOSE_WAIT`) to flush a slow reader's buffered responses (`server.rs` `close_by`; `tests/server.rs`
+  `a_slow_reader_gets_its_whole_result_after_the_drain`). Every connection closes lingeringly (`CappedStream`'s `Drop`:
+  shut down for writing, then read and discard until the client closes, at most `LINGER`, keeping its permit), so a
+  client still sending `WINDOW_UPDATE`s for the last frames gets a FIN, not a reset that would drop the trailers it had
+  received (`src/server/linger_tests.rs`); `serve` waits for those closes within the same deadline. The engine runtime is dropped
   by the caller after `serve` returns, which removes the spill directory.
 - tonic refuses a message over `spark.connect.grpc.maxInboundMessageSize` with `OUT_OF_RANGE` from its length
   prefix (grpc-java answers `RESOURCE_EXHAUSTED`): a recorded difference.
@@ -206,7 +232,7 @@ Paths are relative to this crate.
 - `#![forbid(unsafe_code)]`; no `unwrap`/`expect`/`panic` in library code; errors carry a Spark error class + SQLSTATE.
 
 ## ADRs (in `../krishiv-internal/adr/`)
-0003, 0026, 0046
+0003, 0026, 0046, 0067
 
 ## Tests
 `cargo nextest run -p krishiv-connect-server` · `cargo clippy -p krishiv-connect-server --all-targets -- -D warnings` · feature `oidc` (signed act-as assertions): `--features oidc`

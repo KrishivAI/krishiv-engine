@@ -22,7 +22,7 @@
 //! Declared catalogs (design P3-T067 §2.2, §2.3): the `krishiv.catalog.<name>.*` and
 //! `spark.sql.catalog.*` settings are read here, never stored as engine configuration, and handed
 //! to the runtime in server mode with the factories this build carries (`iceberg-rest` with the
-//! `catalog-iceberg-rest` feature). The runtime parses and checks them before either listener
+//! `catalog-iceberg-rest` feature, `sql` with `catalog-sql`, `unity` with `catalog-unity`). The runtime parses and checks them before either listener
 //! binds (types without a factory, literal secrets, endpoint addresses the egress rule refuses,
 //! unresolved references): any refusal stops startup with its error. Sessions can never declare
 //! or change one.
@@ -36,12 +36,13 @@ use krishiv_common::config::{
     CONNECT_ADDRESS, CONNECT_PORT, CONNECT_SPARK_PROFILE, Config, ConfigValue,
     IO_EGRESS_PRIVATE_ADDRESSES, METRICS_ENABLED, SERVER_ALLOW_CORE_DUMPS, SERVER_METRICS_PUBLIC,
     SERVER_READINESS_FAILURE_THRESHOLD, SERVER_READINESS_INTERVAL, SERVER_READINESS_REQUIRED,
-    SERVER_READINESS_TIMEOUT, SERVER_ROLE, SERVER_SHUTDOWN_TIMEOUT, UI_ALLOWED_HOSTS,
-    UI_ALLOWED_ORIGINS, UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL, UI_ENABLED,
+    SERVER_READINESS_TIMEOUT, SERVER_ROLE, SERVER_SHUTDOWN_TIMEOUT, STATEMENT_ENABLED,
+    UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS, UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL, UI_ENABLED,
 };
+use krishiv_connect_server::statement::PREFIX as STATEMENT_PREFIX;
 use krishiv_connect_server::{
     ConnectAuth, ConnectServer, ConnectServerConfig, ExtraProvider, ProfileChoice, SessionFactory,
-    SessionLimits, SessionManager, host, provider_sessions,
+    SessionLimits, SessionManager, StatementApi, StatementConfig, host, provider_sessions,
 };
 use krishiv_server::guard::{Guard, TokenGuard};
 use krishiv_server::session_guard::SessionGuard;
@@ -54,6 +55,8 @@ use krishiv_session::catalog_registry::CatalogSetup;
 use krishiv_session::{EngineRuntime, Session, Transport};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
+
+use crate::stderr_report;
 
 /// Each authenticated caller's session factory: the role matrix, joined by the `external`
 /// provider when `krishiv.access.provider` lists it (ADR 0049 §1: `external`, `roles+external`).
@@ -96,19 +99,16 @@ fn caller_sessions(
 
 /// A new `external` provider that says on standard error when calls to its service start to
 /// fail and when they are answered again. Written whether or not logs are on: a client sees an
-/// outage as a missing privilege (R1-AD-4). The line is written while the provider holds a lock
-/// (reports stay in order), so a standard error whose reader stalls delays checks; at most one
-/// line is written per `REPORT_INTERVAL`, as with the logs.
+/// outage as a missing privilege (R1-AD-4). The provider reports while it holds a lock (reports
+/// stay in order), so the line is handed to a writer thread ([`stderr_report`]): a standard
+/// error whose reader stalls delays no check.
 fn reporting_external(
     config: &krishiv_server::access_external::ExternalConfig,
 ) -> Result<Arc<krishiv_server::access_external::ExternalAccess>, String> {
     use krishiv_server::access_external::ExternalAccess;
-    use std::io::Write as _;
     let access = ExternalAccess::new(config).map_err(|e| e.to_string())?;
-    access.report_to(|state| {
-        // A closed standard error must not fail the statement being checked.
-        let _ = writeln!(std::io::stderr(), "krishiv server: {state}");
-    });
+    let report = stderr_report::nonblocking(std::io::stderr()).map_err(|e| e.to_string())?;
+    access.report_to(report);
     Ok(access)
 }
 
@@ -479,6 +479,10 @@ fn catalog_setup() -> CatalogSetup {
     let setup = CatalogSetup::new(DeclMode::Server);
     #[cfg(feature = "catalog-iceberg-rest")]
     let setup = setup.factory(Arc::new(krishiv_catalogs::declared::IcebergRestFactory));
+    #[cfg(feature = "catalog-sql")]
+    let setup = setup.factory(Arc::new(krishiv_catalogs::declared::IcebergSqlFactory));
+    #[cfg(feature = "catalog-unity")]
+    let setup = setup.factory(Arc::new(krishiv_catalogs::declared::UnityFactory));
     setup
 }
 
@@ -549,6 +553,35 @@ fn flight_sql(
     let interval = ConnectServerConfig::from_config(config).maintenance_interval;
     let sweeper = flight.spawn_sweeper(interval);
     Ok(Some((flight, sweeper)))
+}
+
+/// The SQL statement API for `connect`'s listener and its sweep task, unless
+/// `krishiv.statement.enabled` is off (ADR 0067, HQ-E7). Kept results go to
+/// `krishiv.statement.resultDir`, else to `statement-results-<port>` inside the spill directory:
+/// the store empties its directory at start, and the bound port keeps two servers of one host
+/// apart while a restart on the same port removes what its predecessor left.
+fn statement_api(
+    config: &Config,
+    manager: &Arc<SessionManager>,
+    connect: &ConnectServer,
+    auth: ConnectAuth,
+    bound: SocketAddr,
+) -> Result<Option<(StatementApi, tokio::task::JoinHandle<()>)>, String> {
+    if !flag(config, &STATEMENT_ENABLED, true) {
+        return Ok(None);
+    }
+    let default_dir = krishiv_memory::SpillConfig::from_config(config)
+        .dir
+        .join(format!("statement-results-{}", bound.port()));
+    let api = StatementApi::new(
+        Arc::clone(manager),
+        Arc::new(auth),
+        connect.draining(),
+        StatementConfig::from_config(config, default_dir),
+    )
+    .map_err(|e| format!("cannot open the statement API's result directory: {e}"))?;
+    let sweeper = api.spawn_sweeper();
+    Ok(Some((api, sweeper)))
 }
 
 /// Refuses `krishiv.server.role` values other than `standalone`: `coordinator` and `worker` are
@@ -748,9 +781,27 @@ async fn run_listeners(
     }
     #[cfg(feature = "flight-sql")]
     let flight = flight_sql(config, &manager, &connect, connect_auth())?;
+    // The routes beside Spark Connect on its listener: the statement API (ADR 0067, HQ-E7) and,
+    // when compiled in, Flight SQL; one `Routes`, as `with_routes` replaces an earlier call's.
+    let statements = statement_api(config, &manager, &connect, connect_auth(), connect_bound)?;
+    // Built on tonic's routes, whose fallback answers an unknown gRPC path `UNIMPLEMENTED`; the
+    // statement router has no router-wide fallback of its own (axum allows only one per merge).
+    #[cfg(feature = "flight-sql")]
+    let base = flight
+        .as_ref()
+        .map_or_else(tonic::service::Routes::default, |(f, _)| f.routes());
+    #[cfg(not(feature = "flight-sql"))]
+    let base = tonic::service::Routes::default();
+    let mut extra = base.into_axum_router();
+    if let Some((api, _)) = &statements {
+        extra = extra.merge(api.router());
+    }
+    connect = connect.with_routes(tonic::service::Routes::from(extra));
+    if statements.is_some() {
+        connect = connect.with_http1();
+    }
     #[cfg(feature = "flight-sql")]
     if let Some((flight, _)) = &flight {
-        connect = connect.with_routes(flight.routes());
         // `krishiv.flight_sql.requests` in the scrape (design §7, review m6).
         let counted = flight.clone();
         let _ = late_metrics.set(Box::new(move || counted.metrics()));
@@ -805,6 +856,11 @@ async fn run_listeners(
     if flight.is_some() {
         println!("krishiv server: Arrow Flight SQL on the same port");
     }
+    if statements.is_some() {
+        println!(
+            "krishiv server: the SQL statement API on the same port under {STATEMENT_PREFIX}/"
+        );
+    }
     println!("krishiv server: admin on {http}://{admin_bound}");
     let ui = flag(config, &UI_ENABLED, true) && cfg!(feature = "ui");
     if authenticated {
@@ -831,6 +887,12 @@ async fn run_listeners(
     if let Some((flight, sweeper)) = flight {
         flight.close_all();
         drop(sweeper);
+    }
+    // `serve` stopped accepting and closed every session: unfinished statements are cancelled and
+    // every kept result is removed (ADR 0067 §4), so a stopped server leaves none on disk.
+    if let Some((api, sweeper)) = statements {
+        sweeper.abort();
+        api.shutdown(grace).await;
     }
     signals.abort();
     if let Some(checker) = checker {

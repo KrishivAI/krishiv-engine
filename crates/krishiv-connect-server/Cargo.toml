@@ -16,8 +16,10 @@ workspace = true
 
 [dependencies]
 arrow-array.workspace = true
+arrow-cast.workspace = true
 arrow-ipc = { workspace = true, features = ["lz4", "zstd"] }
 arrow-schema.workspace = true
+axum.workspace = true
 futures = { workspace = true, features = ["std"] }
 bytes = { workspace = true, features = ["std"] }
 krishiv-catalogs = { path = "../krishiv-catalogs", version = "=0.3.0", features = ["sqlite"], optional = true }
@@ -52,7 +54,7 @@ hyper-util = { workspace = true, features = ["tokio"] }
 tower = { workspace = true, features = ["util"] }
 tempfile.workspace = true
 krishiv-udf-sandbox = { path = "../krishiv-udf-sandbox" }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "io-util", "test-util"] }
 tonic = { workspace = true, features = ["channel", "server", "router", "codegen"] }
 tonic-prost.workspace = true
 

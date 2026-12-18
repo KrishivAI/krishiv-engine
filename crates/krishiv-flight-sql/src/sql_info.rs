@@ -36,14 +36,25 @@ pub struct ServerInfo {
     pub datetime_functions: Vec<String>,
 }
 
-/// The `GetSqlInfo` table of `info`: name `Krishiv`, `READ_ONLY = false`, SQL yes, Substrait
-/// no, transactions none, cancel yes, backtick quotes, case-insensitive identifiers (quoted
-/// ones too: Spark resolves both ignoring case by default), and `info`'s versions, keywords and
-/// functions.
+/// The `GetSqlInfo` table of `info` for a writable session (`sql_info_data_for` with `false`).
 ///
 /// # Errors
 /// `INTERNAL_ERROR` if arrow-flight cannot build the table (a bug: the values are fixed types).
 pub fn sql_info_data(info: &ServerInfo) -> Result<SqlInfoData, KrishivError> {
+    sql_info_data_for(info, false)
+}
+
+/// The `GetSqlInfo` table of `info`: name `Krishiv`, `READ_ONLY = read_only` (true for a session
+/// opened with the read-only header, ON-E1), SQL yes, Substrait no, transactions none, cancel
+/// yes, backtick quotes, case-insensitive identifiers (quoted ones too: Spark resolves both
+/// ignoring case by default), and `info`'s versions, keywords and functions.
+///
+/// # Errors
+/// `INTERNAL_ERROR` if arrow-flight cannot build the table (a bug: the values are fixed types).
+pub(crate) fn sql_info_data_for(
+    info: &ServerInfo,
+    read_only: bool,
+) -> Result<SqlInfoData, KrishivError> {
     let mut b = SqlInfoDataBuilder::new();
     b.append(SqlInfo::FlightSqlServerName, SERVER_NAME);
     b.append(SqlInfo::FlightSqlServerVersion, info.version.as_str());
@@ -51,7 +62,7 @@ pub fn sql_info_data(info: &ServerInfo) -> Result<SqlInfoData, KrishivError> {
         SqlInfo::FlightSqlServerArrowVersion,
         info.arrow_version.as_str(),
     );
-    b.append(SqlInfo::FlightSqlServerReadOnly, false);
+    b.append(SqlInfo::FlightSqlServerReadOnly, read_only);
     b.append(SqlInfo::FlightSqlServerSql, true);
     b.append(SqlInfo::FlightSqlServerSubstrait, false);
     b.append(
@@ -59,7 +70,8 @@ pub fn sql_info_data(info: &ServerInfo) -> Result<SqlInfoData, KrishivError> {
         SqlSupportedTransaction::None as i32,
     );
     b.append(SqlInfo::FlightSqlServerCancel, true);
-    b.append(SqlInfo::FlightSqlServerBulkIngestion, false);
+    b.append(SqlInfo::FlightSqlServerBulkIngestion, true);
+    b.append(SqlInfo::FlightSqlServerIngestTransactionsSupported, false);
     b.append(SqlInfo::SqlDdlCatalog, false);
     b.append(SqlInfo::SqlIdentifierQuoteChar, IDENTIFIER_QUOTE);
     let insensitive = SqlSupportedCaseSensitivity::SqlCaseSensitivityCaseInsensitive as i32;
@@ -212,8 +224,8 @@ mod tests {
     fn every_reported_id_is_selectable() {
         let data = sql_info_data(&info()).expect("table");
         let all = data.record_batch(std::iter::empty()).expect("all");
-        // Empty selection means every id: the 18 answers `sql_info_data` appends.
-        assert_eq!(all.num_rows(), 18);
+        // Empty selection means every id: the 19 answers `sql_info_data` appends.
+        assert_eq!(all.num_rows(), 19);
         assert!(all.column(1).null_count() == 0);
     }
 }

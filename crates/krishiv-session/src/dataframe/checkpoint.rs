@@ -181,6 +181,7 @@ impl DataFrame {
         // A leaf, not the source's plan: the lineage stays with `LazyCheckpoint::source` until the
         // rows are taken, so frames built on this one (a loop of joins) do not carry it along.
         let plan = LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+            time_travel: None,
             name: vec![LAZY_LEAF.to_owned()],
             options: std::collections::BTreeMap::new(),
         }))
@@ -209,7 +210,7 @@ impl DataFrame {
     /// Runs this frame and holds its rows: the frame a checkpoint returns.
     async fn take_snapshot(&self, dir: Option<CheckedDir>) -> Result<DataFrame, KrishivError> {
         let schema = self.schema().await?;
-        let batches: Vec<RecordBatch> = self.collect().await?;
+        let batches: Vec<RecordBatch> = self.clone().internal().collect().await?;
         // The analysed schema can name a type (`Utf8View`) the result batches carry as another
         // (`Utf8`, a table registered by a client); the snapshot's table takes the batches' types.
         let schema = match batches.first() {
@@ -295,7 +296,7 @@ impl Session {
     /// `allowed.shown`, the text the ask was made with, never the directory a link leads to.
     fn recheck_checkpoint_dir(&self, allowed: &CheckedDir) -> Result<(), KrishivError> {
         let at = crate::access::lexical_dir(&allowed.path)
-            .inspect_err(|e| crate::access::log_denial(self, StatementClass::Write, e))?;
+            .inspect_err(|e| crate::access::log_denial(&self.state, StatementClass::Write, e))?;
         let checked = crate::access::Checked {
             at,
             shown: allowed.shown.clone(),

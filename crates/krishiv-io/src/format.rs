@@ -137,6 +137,24 @@ pub trait FileFormat: Send + Sync + 'static {
         o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Box<dyn Decoder>>>;
 
+    /// Refuses a read the format cannot do as `req` (table-level: the
+    /// table's names and types) asks, before anything is decoded: Parquet
+    /// refuses a non-variant read of a group annotated `VARIANT`, as Spark
+    /// 4.1 and later do. The default accepts every read.
+    ///
+    /// # Errors
+    /// The refusal ([`FormatError::Failed`] for Spark's
+    /// `FAILED_READ_FILE.NO_HINT`).
+    fn check_read(
+        &self,
+        m: &dyn FileMetadata,
+        req: &ScanRequest,
+        o: &FormatOptions,
+    ) -> FormatResult<()> {
+        let _ = (m, req, o);
+        Ok(())
+    }
+
     /// An encoder for one file of `schema`. Formats that cannot write return
     /// `KRISHIV_UNSUPPORTED_FEATURE`. Async only for key resolution, as
     /// [`Self::open`].
@@ -217,6 +235,13 @@ pub trait FileMetadata: Any + Send + Sync + fmt::Debug {
     /// them per unit; exact values only, as pruning reads them.
     fn unit_statistics(&self, index: usize) -> Option<&FileStatistics> {
         let _ = index;
+        None
+    }
+    /// The whole file, when reading the metadata already fetched all of it
+    /// (a file no larger than the footer's tail read): a scan takes its
+    /// ranges from these bytes instead of the store. Counted in
+    /// [`Self::heap_size`].
+    fn whole_file(&self) -> Option<&bytes::Bytes> {
         None
     }
 }

@@ -141,10 +141,12 @@ pub(super) fn renumbered(
                 input,
                 grouping: Grouping::GroupBy(keys),
                 aggregates,
+                unsorted_map_keys_from,
             } => PlanNode::Aggregate {
                 input: renumbered(input, s, memo)?,
                 grouping: Grouping::GroupBy(keys.iter().map(ex).collect::<R<_>>()?),
                 aggregates: aggregates.iter().map(ex).collect::<R<_>>()?,
+                unsorted_map_keys_from: *unsorted_map_keys_from,
             },
             PlanNode::Limit { input, limit } => PlanNode::Limit {
                 input: renumbered(input, s, memo)?,

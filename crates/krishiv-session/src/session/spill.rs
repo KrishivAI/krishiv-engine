@@ -2,6 +2,8 @@
 //! Per-query spill scopes, the column check of a write's schema, the target of a write and its job id
 //! (the worker context a query's plans run with is `session/env.rs`).
 
+use std::fmt;
+
 use super::*;
 
 /// The spill scope of one query: its own directory under the runtime's
@@ -129,14 +131,18 @@ impl BucketTarget {
             .iter()
             .map(|c| format!("`{}`", c.replace('`', "``")))
             .collect();
-        df.select_expr([
-            "*".to_owned(),
-            format!(
-                "pmod(hash({}), {}) AS `{name}`",
-                quoted.join(", "),
-                self.buckets
-            ),
-        ])
+        // Generated from the column names: a name such as `${x}` is not a variable reference.
+        df.select_expr_substituting(
+            [
+                "*".to_owned(),
+                format!(
+                    "pmod(hash({}), {}) AS `{name}`",
+                    quoted.join(", "),
+                    self.buckets
+                ),
+            ],
+            false,
+        )
     }
 }
 

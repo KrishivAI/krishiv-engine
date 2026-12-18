@@ -321,6 +321,31 @@ fn joins_and_set_operations_compare_keys() {
     );
 }
 
+/// Operands of one collated type (columns, no literal to coerce) pick by their keys in the
+/// analyzer's own rewrite: the earlier operand on a tie, NULLs skipped, two to four operands, and
+/// `nullif` compares keys. Expected values from a Spark 4.2.0 run.
+#[test]
+fn columns_of_one_collated_type_pick_by_key() {
+    let v = "(SELECT x, a COLLATE utf8_lcase a, b COLLATE utf8_lcase b, c COLLATE utf8_lcase c, \
+             d COLLATE utf8_lcase d, r1 COLLATE utf8_binary_rtrim r1, r2 COLLATE utf8_binary_rtrim r2 \
+             FROM VALUES (1, 'a', 'A', 'B', NULL, 'a ', 'a'), (2, 'Z', NULL, 'y', 'm', 'b', 'a  '), \
+             (3, NULL, 'q', 'Q', 'q', NULL, 'c'), (4, 'b', 'B', 'a', 'A', 'x', 'x ') \
+             AS t(x, a, b, c, d, r1, r2))";
+    assert_eq!(
+        rows(&format!(
+            "SELECT greatest(a, b), least(a, b), greatest(a, b, c), least(a, b, c, d), \
+             greatest(a, b, c, d), nullif(a, b), nullif(r1, r2), greatest(r1, r2), least(r1, r2), \
+             typeof(least(a, b, c)) FROM {v} ORDER BY x"
+        )),
+        [
+            "a|a|B|a|B|NULL|NULL|a |a |string collate UTF8_LCASE",
+            "Z|Z|Z|m|Z|Z|b|b|a  |string collate UTF8_LCASE",
+            "q|q|q|q|q|NULL|NULL|c|c|string collate UTF8_LCASE",
+            "b|b|b|a|b|NULL|NULL|x|x|string collate UTF8_LCASE",
+        ]
+    );
+}
+
 #[test]
 fn scalars_pick_by_key_and_keep_the_first_of_equals() {
     assert_eq!(

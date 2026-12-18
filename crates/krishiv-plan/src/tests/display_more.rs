@@ -58,6 +58,7 @@ fn every_relation_prints_its_fields() {
         (
             PlanNode::Scan(Scan {
                 source: crate::ReadSource::Table {
+                    time_travel: None,
                     name: vec!["db".to_owned(), "t".to_owned()],
                     options: BTreeMap::new(),
                 },
@@ -78,6 +79,7 @@ fn every_relation_prints_its_fields() {
                 input: t(),
                 grouping: Grouping::Rollup(vec![col("a")]),
                 aggregates: vec![col("b")],
+                unsorted_map_keys_from: None,
             },
             "Aggregate ROLLUP [a], [b]",
         ),
@@ -86,6 +88,7 @@ fn every_relation_prints_its_fields() {
                 input: t(),
                 grouping: Grouping::Cube(vec![col("a"), col("b")]),
                 aggregates: vec![],
+                unsorted_map_keys_from: None,
             },
             "Aggregate CUBE [a, b], []",
         ),
@@ -97,6 +100,7 @@ fn every_relation_prints_its_fields() {
                     sets: vec![vec![col("a")], vec![]],
                 },
                 aggregates: vec![col("a")],
+                unsorted_map_keys_from: None,
             },
             "Aggregate [a, b] GROUPING SETS ((a), ()), [a]",
         ),
@@ -121,6 +125,7 @@ fn every_relation_prints_its_fields() {
         ),
         (
             PlanNode::Read(crate::ReadSource::Table {
+                time_travel: None,
                 name: vec!["we`ird".to_owned(), "t".to_owned()],
                 options: BTreeMap::new(),
             }),

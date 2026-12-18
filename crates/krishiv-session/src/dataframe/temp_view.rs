@@ -86,6 +86,13 @@ impl DataFrame {
     }
 
     async fn temp_view(&self, name: &str, global: bool, replace: bool) -> Result<(), KrishivError> {
+        // ON-E1: a read-only session changes nothing, its own temporary views included, as
+        // `CREATE TEMPORARY VIEW` is refused there.
+        if self.session.is_read_only() {
+            return Err(self
+                .session
+                .refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         let (df, name) = (self.clone(), name.to_owned());
         self.session
             .on_executor(async move { df.temp_view_here(&name, global, replace).await })
@@ -135,7 +142,7 @@ impl DataFrame {
         // After the analysis, as Spark: a bad query is reported before an existing name.
         // The catalog tests again as it publishes, so of two concurrent creates one fails.
         let case_sensitive = self.session.query_env().analysis.conf.case_sensitive;
-        let only_new = (!replace).then_some(case_sensitive);
+        let only_new = !replace;
         let taken = || -> KrishivError {
             let shown = if global {
                 crate::catalog::taken_global_name(view, case_sensitive)
@@ -173,15 +180,16 @@ impl DataFrame {
                 permanent: false,
                 partitions: Some(Default::default()),
             };
-            if !self
-                .session
-                .state
-                .catalog
-                .put_with_pins(name, files, Vec::new(), only_new)
-            {
+            if !self.session.state.catalog.put_with_pins(
+                name,
+                files,
+                Vec::new(),
+                only_new,
+                case_sensitive,
+            ) {
                 return Err(taken());
             }
-            self.session.state.cache.forget_table(view);
+            self.session.state.cache.forget_view(view, case_sensitive);
             return Ok(());
         }
         // Any other view snapshots its input: the analyzed plan is stored,
@@ -205,17 +213,19 @@ impl DataFrame {
             keeps: crate::catalog::ViewKeeps(
                 self.observation_handles_with(&analysis.env.observers),
             ),
+            binding: None,
             collation: krishiv_types::Collation::UTF8_BINARY,
         };
-        if !self
-            .session
-            .state
-            .catalog
-            .put_with_pins(name, table, new_pins, only_new)
-        {
+        if !self.session.state.catalog.put_with_pins(
+            name,
+            table,
+            new_pins,
+            only_new,
+            case_sensitive,
+        ) {
             return Err(taken());
         }
-        self.session.state.cache.forget_table(view);
+        self.session.state.cache.forget_view(view, case_sensitive);
         Ok(())
     }
 }

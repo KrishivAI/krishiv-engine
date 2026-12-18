@@ -166,6 +166,19 @@ impl UiSource for Fake {
                     {"table_name": "spark_catalog.default.ev", "rank": 2, "column_name": "c", "table_queries": 120,
                      "column_queries": 20, "partitions": 3, "pruned_fraction": 0.6667}
                 ])),
+                SystemTable::Streams => rows(json!([
+                    {"stream_id": "st-old", "name": "clicks", "principal": "ann", "state": "stopped",
+                     "started_at": 10, "delivery_guarantee": "at_least_once", "late_rows_dropped": 0},
+                    {"stream_id": "st-live", "name": "orders", "principal": "bob", "state": "running",
+                     "started_at": 20, "last_progress_at": 900, "delivery_guarantee": "exactly_once",
+                     "source_lag": 1200, "watermark_lag_ms": 350, "input_rows_per_sec": 5400.5,
+                     "epoch_latency_ms": 80, "checkpoint_duration_ms": 40, "checkpoint_size_bytes": 2048,
+                     "backpressure_ratio": 0.25, "state_size_bytes": 4096, "late_rows_dropped": 3,
+                     "internal_note": "hunter2"},
+                    {"stream_id": "st-new", "name": null, "principal": "ann", "state": "failed",
+                     "started_at": 30, "delivery_guarantee": "exactly_once", "late_rows_dropped": 0,
+                     "error": "source gone"}
+                ])),
                 // `SystemTable` is non-exhaustive: a table added later has no rows here.
                 _ => Vec::new(),
             })
@@ -313,6 +326,7 @@ async fn every_internal_endpoint_needs_the_token() {
         "/api/internal/sessions",
         "/api/internal/groups",
         "/api/internal/advice",
+        "/api/internal/streams",
         "/api/internal/udf-workers",
     ] {
         let (status, _, body) = request(addr, "GET", path, false).await;
@@ -1200,4 +1214,24 @@ async fn a_source_without_a_worker_pool_answers_no_pool() {
     tokio::spawn(async move { axum::serve(listener, app).await });
     let body = get(addr, "/api/internal/udf-workers").await;
     assert_eq!(body, json!({"pool": null}));
+}
+
+#[tokio::test]
+async fn the_streams_page_lists_running_streams_first_with_only_allowlisted_columns() {
+    let (addr, _) = start(false).await;
+    let page = get(addr, "/api/internal/streams").await;
+    let ids: Vec<&str> = page["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["stream_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["st-live", "st-new", "st-old"]);
+    assert_eq!(page["truncated"], false);
+    let live = &page["streams"][0];
+    assert_eq!(live["watermark_lag_ms"], 350);
+    assert_eq!(live["backpressure_ratio"], 0.25);
+    assert_eq!(live["late_rows_dropped"], 3);
+    assert!(live.get("internal_note").is_none(), "{live}");
+    assert_eq!(page["streams"][1]["error"], "source gone");
 }

@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use crate::store::{CatalogStore, CatalogTable, InMemoryCatalogStore, ViewDef, Warehouse};
 use krishiv_common::config::Config;
 use krishiv_common::error::{
-    InternalError, KrishivError, KrishivReservedTempViewName, KrishivUnsupportedFeature,
-    RecursiveView, TableOrViewNotFound,
+    InternalError, KrishivCatalogFailure, KrishivError, KrishivReservedTempViewName,
+    KrishivUnsupportedFeature, RecursiveView, TableOrViewNotFound,
 };
 use krishiv_exec::files::FileReads;
 use krishiv_exec::physical::{
@@ -57,8 +57,13 @@ mod ndv_sampling;
 mod scans;
 mod script_results;
 mod session_catalog;
+pub(crate) use session_catalog::key_of;
+mod temp_binding;
+pub(crate) use temp_binding::ViewBinding;
+mod temp_reads;
+pub(crate) use temp_reads::{TempRead, reads_temporary};
 mod view_checks;
-pub(crate) use self::view_checks::{check_view_cycle, reads_temporary, session_view_name};
+pub(crate) use self::view_checks::{check_view_cycle, session_view_name};
 
 use self::file_tables::{FileScanOf, reference_key};
 pub(crate) use self::scans::reads_source;
@@ -154,6 +159,9 @@ pub(crate) enum TempTable {
         /// inlines this entry runs its observed nodes, so it completes them. Part of the entry, so a
         /// query reads the handles of the definition it expanded, and they are published with it.
         keeps: ViewKeeps,
+        /// What a SQL view bound when it was created; `None` for a DataFrame view, whose analyzed
+        /// plan already holds its reads.
+        binding: Option<Arc<ViewBinding>>,
         /// The view's `DEFAULT COLLATION` (`UTF8_BINARY` when it has none): the literals of its
         /// text take it, as for a permanent view ([`crate::store::ViewDef::collation`]).
         collation: krishiv_types::Collation,
@@ -162,6 +170,7 @@ pub(crate) enum TempTable {
 
 impl TempTable {
     /// A view `CREATE TEMPORARY VIEW` made over `plan`, with its query `text`: no pins, no keeps.
+    /// The command adds its [`ViewBinding`] with [`Self::bound`].
     pub(crate) fn sql_view(
         plan: Arc<LogicalPlan>,
         columns: Vec<TableColumn>,
@@ -174,8 +183,17 @@ impl TempTable {
             pins: Vec::new(),
             text,
             keeps: ViewKeeps::default(),
+            binding: None,
             collation,
         }
+    }
+
+    /// This view with the `binding` of its creation.
+    pub(crate) fn bound(mut self, binding: Arc<ViewBinding>) -> Self {
+        if let Self::View { binding: slot, .. } = &mut self {
+            *slot = Some(binding);
+        }
+        self
     }
 }
 
@@ -238,12 +256,16 @@ pub(crate) struct SessionCatalog {
     pub(crate) store: Arc<InMemoryCatalogStore>,
     /// Where managed tables live (the runtime's).
     pub(crate) warehouse: Arc<Warehouse>,
-    /// The current catalog (`USE system`; empty is `spark_catalog`) and the namespace bare
-    /// table names resolve in (`USE`; empty is the default), under one lock so a reader never
-    /// sees half of a `USE`.
-    position: RwLock<(String, String)>,
+    /// The current catalog (`USE system`; empty is `spark_catalog`), the session catalog's
+    /// namespace bare table names resolve in (`USE`; empty is the default) and, when the current
+    /// catalog is a declared one, its namespace as parts (`USE ice.db.inner`; empty is none),
+    /// under one lock so a reader never sees half of a `USE`.
+    position: RwLock<(String, String, Vec<String>)>,
     /// The entries `SET PATH` stored; `None` is the default path.
     path: RwLock<Option<Vec<crate::sql_path::Entry>>>,
+    /// Held while a bulk load reads a temporary table and puts it again, so two appends to one
+    /// table never drop each other's rows.
+    pub(crate) temp_loads: tokio::sync::Mutex<()>,
 }
 
 /// What a query reads files for: a view (by lower-case name) or a read by
@@ -333,6 +355,9 @@ pub(crate) struct QueryCatalog {
     scans: FileScans,
     /// Entries loaded by this query, by lower-case name.
     loaded: Mutex<HashMap<String, Arc<TempTable>>>,
+    /// With `spark.sql.caseSensitive`, the spelling each temporary view was read under, by
+    /// lower-case name: `loaded` cannot hold two that differ in case.
+    spellings: Mutex<HashMap<String, String>>,
     /// The reads scans that decide once bound to this query's plans (no rows, no reservation).
     bound_scans: Mutex<Vec<Arc<dyn krishiv_exec::BoundScan>>>,
     /// The file tables of the query's scans, opened before planning.
@@ -393,12 +418,7 @@ impl QueryCatalog {
     ) -> Self {
         let epoch = session.epoch();
         // One read of the position, so the snapshot never mixes two `USE`s.
-        let (catalog, current_namespace) = session.position_pair();
-        let namespace = if crate::system::is_system(&catalog) {
-            Vec::new()
-        } else {
-            vec![current_namespace]
-        };
+        let (catalog, namespace) = session.position_parts();
         let path = session.sql_path_in(default_path, &catalog, &namespace);
         Self {
             session,
@@ -408,6 +428,7 @@ impl QueryCatalog {
             delta,
             scans,
             loaded: Mutex::new(HashMap::new()),
+            spellings: Mutex::new(HashMap::new()),
             bound_scans: Mutex::new(Vec::new()),
             opened: Mutex::new(Vec::new()),
             epoch,
@@ -566,6 +587,16 @@ impl QueryCatalog {
             .map(|(_, t)| Arc::clone(t))
     }
 
+    /// Takes the footers of the opened tables ([`FileTable::take_footers`]): this catalog lives as
+    /// long as the frame it analyzed, and must not keep them.
+    pub(crate) fn take_footers(&self) -> Vec<Arc<krishiv_io::MetadataPins>> {
+        let tables = self.opened_tables();
+        tables
+            .iter()
+            .filter_map(|(_, t)| t.take_footers())
+            .collect()
+    }
+
     /// The file table of `key`, opened by [`Self::open_files`].
     fn files_provider(&self, key: &FilesKey) -> Result<Arc<dyn TableProvider>, KrishivError> {
         match self.opened(key) {
@@ -673,7 +704,11 @@ impl QueryCatalog {
         }
         for scan in scans {
             match &scan.scan.source {
-                ReadSource::Table { name, options } => {
+                ReadSource::Table {
+                    time_travel: _,
+                    name,
+                    options,
+                } => {
                     let last = name.last().map_or("", String::as_str);
                     // A declared catalog's table is opened on the driver with the session's
                     // stores; a worker cannot open it yet (design P3-T067 PR-58b).
@@ -987,6 +1022,31 @@ fn entry_key(name: &[String]) -> Option<String> {
 }
 
 impl QueryCatalog {
+    /// Refuses a second spelling of a temporary view's name: the query would read one of the
+    /// two views for both.
+    fn one_spelling(&self, name: &str) -> Result<(), KrishivError> {
+        let mut spellings = self
+            .spellings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let first = spellings
+            .entry(name.to_lowercase())
+            .or_insert_with(|| name.to_owned());
+        if first == name {
+            return Ok(());
+        }
+        // This class: the analyzer hides every other class's text behind it.
+        Err(KrishivCatalogFailure {
+            catalog: format!("`{CATALOG}`"),
+            relation_name: format!("`{}`", name.replace('`', "``")),
+            reason: format!(
+                "one query cannot read both temporary views `{first}` and `{name}`, whose names \
+                 differ only in case; read each in its own query"
+            ),
+        }
+        .into())
+    }
+
     /// The permanent table `id` as a read of its files with the columns it
     /// was created with (analysis infers nothing and reads no files), or
     /// `None` when the store has no such table. The table is kept for the
@@ -1150,6 +1210,9 @@ impl Catalog for QueryCatalog {
                 }
                 return Ok(self.load_stored(id, form));
             };
+            if form.case_sensitive {
+                self.one_spelling(&id.name)?;
+            }
             let (columns, kind) = match &*table {
                 TempTable::Memory { columns, .. }
                 | TempTable::Files { columns, .. }
@@ -1273,7 +1336,11 @@ impl TableProviderResolver for QueryCatalog {
                         .into()
                     })
             }
-            ReadSource::Table { name, options } => {
+            ReadSource::Table {
+                time_travel: _,
+                name,
+                options,
+            } => {
                 let last = name.last().map_or("", String::as_str);
                 // Analysis loaded every table a scan names.
                 let Some(table) = self.loaded_for(name) else {

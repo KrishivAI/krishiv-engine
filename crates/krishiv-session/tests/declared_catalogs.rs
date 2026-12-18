@@ -56,16 +56,16 @@ impl Catalog for OneTable {
             DataType::Integer
         };
         Box::pin(async move {
-            Ok(
-                (id.namespace == ["db"] && id.name == "t").then(|| TableMeta {
+            Ok(((id.namespace == ["db"] && id.name == "t")
+                || (id.namespace == ["default"] && id.name == "bare"))
+                .then(|| TableMeta {
                     ident: id.clone(),
                     columns: vec![TableColumn::new("x", ty, true)],
                     version: None,
                     kind: TableKind::Table,
                     file_metadata: Default::default(),
                     column_comments: Default::default(),
-                }),
-            )
+                }))
         })
     }
 }
@@ -184,6 +184,93 @@ fn declared_catalog_resolves_through_its_factory() {
     run(&s, "USE lake").unwrap();
     assert_eq!(strings(&s, "SELECT current_catalog()", 0), ["lake"]);
     assert_eq!(strings(&s, "SHOW CURRENT NAMESPACE", 0), ["lake"]);
+}
+
+/// A temporary view created while a declared catalog is current keeps reading that catalog by a
+/// bare name, with calls in its text, after the session leaves the catalog.
+#[test]
+fn a_temporary_view_binds_the_declared_catalog_it_was_created_in() {
+    let rt = runtime(DeclMode::Server, &LAKE);
+    let s = session_as(&rt, None, Role::Admin);
+    // `USE lake` alone names no namespace (Spark 4.1 with Iceberg shows `''`): `bare` is
+    // `lake.default.bare` under `USE lake.default`.
+    run(&s, "USE lake.default").unwrap();
+    run(
+        &s,
+        "CREATE TEMPORARY VIEW lv AS SELECT x, upper('a') AS u FROM bare",
+    )
+    .unwrap();
+    run(&s, "USE spark_catalog").unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM lv").unwrap(), ["x", "u"]);
+}
+
+/// A two-part name in a temporary view's text is a namespace of the catalog the view was created
+/// in (Spark's `expandIdentifier`), whatever catalog the reader uses.
+#[test]
+fn a_temporary_view_resolves_a_two_part_name_in_its_creation_catalog() {
+    let rt = runtime(DeclMode::Server, &LAKE);
+    let s = session_as(&rt, None, Role::Admin);
+    run(&s, "CREATE TABLE default.n (y INT) USING parquet").unwrap();
+    run(&s, "INSERT INTO default.n VALUES (7)").unwrap();
+    run(&s, "CREATE TEMPORARY VIEW here AS SELECT * FROM default.n").unwrap();
+    run(&s, "USE lake").unwrap();
+    run(&s, "CREATE TEMPORARY VIEW there AS SELECT * FROM db.t").unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM here").unwrap(), ["y"]);
+    assert_eq!(strings(&s, "SELECT CAST(y AS STRING) FROM here", 0), ["7"]);
+    run(&s, "USE spark_catalog").unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM there").unwrap(), ["x"]);
+    assert_eq!(schema_of(&s, "SELECT * FROM here").unwrap(), ["y"]);
+}
+
+/// `` format.`path` `` with neither `/` nor `:` in a temporary view's text stays a file read when the
+/// view's catalog has no such table (Spark's `ResolveSQLOnFile`), and the table wins when it has one.
+#[test]
+fn a_temporary_view_reads_a_relative_file_path_as_written() {
+    let rt = runtime(DeclMode::Server, &LAKE);
+    let s = session_as(&rt, None, Role::Admin);
+    // Cargo.toml of this crate, read from the test's working directory.
+    run(
+        &s,
+        "CREATE TEMPORARY VIEW here AS SELECT * FROM text.`Cargo.toml`",
+    )
+    .unwrap();
+    run(&s, "USE lake").unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM here").unwrap(), ["value"]);
+    run(
+        &s,
+        "CREATE TEMPORARY VIEW there AS SELECT * FROM text.`Cargo.toml`",
+    )
+    .unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM there").unwrap(), ["value"]);
+    run(&s, "USE spark_catalog").unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM there").unwrap(), ["value"]);
+    // A table `parquet.t` of the creation's catalog is read before any path `t`.
+    run(&s, "CREATE DATABASE parquet").unwrap();
+    run(&s, "CREATE TABLE parquet.t (y INT) USING parquet").unwrap();
+    run(
+        &s,
+        "CREATE TEMPORARY VIEW table_first AS SELECT * FROM parquet.t",
+    )
+    .unwrap();
+    run(&s, "USE lake").unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM table_first").unwrap(), ["y"]);
+    run(&s, "DROP TABLE spark_catalog.parquet.t").unwrap();
+    let gone = schema_of(&s, "SELECT * FROM table_first").unwrap_err();
+    // Spark 4.2.0: with the table gone the view's `parquet.t` is read as the path `t`.
+    assert_eq!(gone.error_class().name(), "PATH_NOT_FOUND", "{gone}");
+    assert!(!gone.to_string().contains('\u{1}'), "{gone}");
+    // A table that is no path is named as the view wrote it, not under the creation's catalog.
+    run(&s, "USE spark_catalog").unwrap();
+    run(&s, "CREATE DATABASE d").unwrap();
+    run(&s, "CREATE TABLE d.u (y INT) USING parquet").unwrap();
+    run(&s, "CREATE TEMPORARY VIEW du AS SELECT * FROM d.u").unwrap();
+    run(&s, "DROP TABLE d.u").unwrap();
+    run(&s, "USE lake").unwrap();
+    let gone = schema_of(&s, "SELECT * FROM du").unwrap_err().to_string();
+    assert!(
+        gone.contains("The table or view `d`.`u` cannot be found"),
+        "{gone}"
+    );
 }
 
 /// A declared catalog whose factory serves no procedures refuses `CALL` with Spark's class,
@@ -325,12 +412,9 @@ fn the_catalog_api_never_lists_embedded_namespaces_as_a_declared_catalogs() {
             "{name}"
         );
     }
-    assert_eq!(
-        class(block_on(async {
-            s.sql("USE NAMESPACE a.b").await?.collect().await
-        })),
-        unsupported
-    );
+    // `USE NAMESPACE a.b` names `lake`.`a`.`b`, which a catalog listing no namespaces takes.
+    block_on(async { s.sql("USE NAMESPACE a.b").await?.collect().await }).unwrap();
+    assert_eq!(c.current_database(), "a.b");
     for name in ["default", "lake.db"] {
         assert_eq!(class(block_on(c.get_database(name))), unsupported, "{name}");
         assert_eq!(
@@ -397,11 +481,6 @@ fn sql_namespace_commands_never_answer_for_a_declared_catalog() {
         "CREATE NAMESPACE n1",
         "DROP NAMESPACE n0",
         "ALTER NAMESPACE default SET DBPROPERTIES ('k' = 'v')",
-        "USE NAMESPACE default",
-        "USE default",
-        "USE NAMESPACE a.b",
-        "USE SCHEMA spark_catalog.default",
-        "USE nocat.b",
         "CREATE TABLE t2 (a INT) USING parquet",
         "CREATE TABLE default.t3 (a INT) USING parquet",
         "CREATE VIEW v1 AS SELECT 1 AS a",

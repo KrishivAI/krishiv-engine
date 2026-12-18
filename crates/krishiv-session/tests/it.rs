@@ -234,6 +234,8 @@ mod explain_graph;
 mod explain_ids;
 #[path = "file_bool_options.rs"]
 mod file_bool_options;
+#[path = "from_corrupt_badrecord.rs"]
+mod from_corrupt_badrecord;
 #[path = "from_corrupt_goldens.rs"]
 mod from_corrupt_goldens;
 #[path = "full_outer_join.rs"]
@@ -262,6 +264,8 @@ mod grants_audit;
 mod grants_function_bodies;
 #[path = "grants_matrix.rs"]
 mod grants_matrix;
+#[path = "grants_metric_views.rs"]
+mod grants_metric_views;
 #[path = "grants_nested_views.rs"]
 mod grants_nested_views;
 #[path = "grants_probes.rs"]
@@ -420,6 +424,8 @@ mod observe_goldens;
 mod observe_python_udf;
 #[path = "offset_regexp.rs"]
 mod offset_regexp;
+#[path = "orc_reads.rs"]
+mod orc_reads;
 #[path = "ordered_collect.rs"]
 mod ordered_collect;
 #[path = "outer_star.rs"]
@@ -464,6 +470,10 @@ mod python_relations;
 mod python_udf;
 #[path = "python_udtf.rs"]
 mod python_udtf;
+#[path = "query_group_limits.rs"]
+mod query_group_limits;
+#[path = "query_scan_limit.rs"]
+mod query_scan_limit;
 #[path = "query_start.rs"]
 mod query_start;
 #[path = "quiet_trials.rs"]
@@ -476,6 +486,8 @@ mod range_string_bounds;
 mod range_temp_view;
 #[path = "range_tvf.rs"]
 mod range_tvf;
+#[path = "read_only_use.rs"]
+mod read_only_use;
 #[path = "read_user_schema_goldens.rs"]
 mod read_user_schema_goldens;
 #[path = "recursion.rs"]
@@ -538,6 +550,8 @@ mod session_time_zone;
 mod session_variables;
 #[path = "set_redaction.rs"]
 mod set_redaction;
+#[path = "sharp_edge_goldens.rs"]
+mod sharp_edge_goldens;
 #[path = "short_circuit_operands.rs"]
 mod short_circuit_operands;
 #[path = "show_as_json.rs"]
@@ -578,6 +592,8 @@ mod sql_commands;
 mod sql_function_lateral;
 #[path = "sql_functions.rs"]
 mod sql_functions;
+#[path = "sql_over.rs"]
+mod sql_over;
 #[path = "sql_path.rs"]
 mod sql_path;
 #[path = "sql_query.rs"]
@@ -618,8 +634,12 @@ mod subquery_single_join;
 mod subscripts;
 #[path = "substring_in.rs"]
 mod substring_in;
+#[path = "sverify_probe_goldens.rs"]
+mod sverify_probe_goldens;
 #[path = "system_sessions.rs"]
 mod system_sessions;
+#[path = "system_streams.rs"]
+mod system_streams;
 #[path = "system_tables.rs"]
 mod system_tables;
 #[path = "table_commands.rs"]
@@ -632,6 +652,12 @@ mod tablesample;
 mod tablesample_goldens;
 #[path = "temp_function_commands.rs"]
 mod temp_function_commands;
+#[path = "temp_object_names.rs"]
+mod temp_object_names;
+#[path = "temp_view_binding.rs"]
+mod temp_view_binding;
+#[path = "temp_view_case.rs"]
+mod temp_view_case;
 #[path = "text_bool_options.rs"]
 mod text_bool_options;
 #[path = "text_charsets.rs"]
@@ -660,6 +686,8 @@ mod time_gate_off;
 mod time_json;
 #[path = "time_only_timestamps.rs"]
 mod time_only_timestamps;
+#[path = "time_parser_exception.rs"]
+mod time_parser_exception;
 #[path = "time_precision.rs"]
 mod time_precision;
 #[path = "time_precision_goldens.rs"]
@@ -688,6 +716,10 @@ mod udaf;
 mod udf;
 #[path = "udt_columns.rs"]
 mod udt_columns;
+#[path = "undrop.rs"]
+mod undrop;
+#[path = "union_cast_nullability.rs"]
+mod union_cast_nullability;
 #[path = "union_join_order.rs"]
 mod union_join_order;
 #[path = "union_partition_ids.rs"]
@@ -736,6 +768,8 @@ mod window_any_value_strings;
 mod window_goldens;
 #[path = "window_grouping.rs"]
 mod window_grouping;
+#[path = "window_in_clauses.rs"]
+mod window_in_clauses;
 #[path = "window_range.rs"]
 mod window_range;
 #[path = "window_range_interval_keys.rs"]
@@ -748,6 +782,15 @@ mod write_modes_oracle;
 mod write_under_file;
 #[path = "xml_functions.rs"]
 mod xml_functions;
+
+#[path = "distinct_map_order.rs"]
+mod distinct_map_order;
+#[path = "random_names_and_lengths.rs"]
+mod random_names_and_lengths;
+#[path = "schema_of_xml_time.rs"]
+mod schema_of_xml_time;
+#[path = "sort_ordinals_and_frames.rs"]
+mod sort_ordinals_and_frames;
 
 /// `autotests = false` means a new `tests/*.rs` file is silently never built: fail until it is listed
 /// above (or given its own `[[test]]` entry in `Cargo.toml`, as the feature-gated ones are).

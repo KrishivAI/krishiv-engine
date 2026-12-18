@@ -4,6 +4,7 @@
 //! by the inventory, the generator and the mutation sites.
 
 mod analyzer;
+mod asof;
 mod barrier_widen;
 mod column_names;
 mod dag;
@@ -37,5 +38,6 @@ mod rewrite;
 mod secrets;
 mod setops;
 mod sqlfn;
+mod time_travel;
 mod time_window;
 mod tpch;

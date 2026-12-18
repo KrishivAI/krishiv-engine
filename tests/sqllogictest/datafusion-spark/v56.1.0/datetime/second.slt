@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+# This file was originally created by a porting script from:
+#   https://github.com/lakehq/sail/tree/43b6ed8221de5c4c4adbedbb267ae1351158b43c/crates/sail-spark-connect/tests/gold_data/function
+# This file is part of the implementation of the datafusion-spark function library.
+# For more information, please see:
+#   https://github.com/apache/datafusion/issues/15914
+
+## Original Query: SELECT second('2009-07-30 12:58:59');
+## PySpark 3.5.5 Result: {'second(2009-07-30 12:58:59)': 59, 'typeof(second(2009-07-30 12:58:59))': 'int', 'typeof(2009-07-30 12:58:59)': 'string'}
+query I
+SELECT second(CAST('2009-07-30 12:58:59' AS timestamp));
+----
+59
+
+# Test with different seconds
+query I
+SELECT second(CAST('2009-07-30 12:58:00' AS timestamp));
+----
+0
+
+query I
+SELECT second(CAST('2009-07-30 12:58:30' AS timestamp));
+----
+30
+
+# Fractions of a second are dropped
+query I
+SELECT second(CAST('2009-07-30 12:58:59.999' AS timestamp));
+----
+59
+
+# Test with NULL
+query I
+SELECT second(CAST(NULL AS timestamp));
+----
+NULL
+
+# Spark implicitly casts a string to TIMESTAMP (https://github.com/apache/datafusion-spark/issues/41)
+# xfail spark: Spark implicitly casts a string argument to DATE/TIMESTAMP, invalid strings give NULL (https://github.com/apache/datafusion-spark/issues/41)
+statement error Function 'second' requires Timestamp, but received String
+SELECT second('2024-01-01 12:34:56');

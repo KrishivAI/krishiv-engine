@@ -389,6 +389,7 @@ impl Restrict<'_> {
                 input,
                 grouping: Grouping::GroupBy(groups),
                 aggregates,
+                unsorted_map_keys_from: _,
             } if !groups.is_empty() && repeatable(input) => (input, groups, aggregates),
             _ => return None,
         };
@@ -420,7 +421,7 @@ impl Restrict<'_> {
                 kept.push(pair);
             }
         }
-        if kept.is_empty() || restricted(input, &inner) {
+        if kept.is_empty() || reduced(input, &inner) {
             return None;
         }
         // The domain: the deepest subtree of `other` that still holds the
@@ -450,7 +451,7 @@ impl Restrict<'_> {
         {
             return None;
         }
-        let semi = self.semi(input, &kept, inner, domain, &want, &rename)?;
+        let semi = self.semi(input, &kept, inner, &domain, &want, &rename)?;
         // The semi join may restrict an aggregate below it in turn (one
         // pass, so the result is a fixed point).
         let semi = self.join(semi);
@@ -514,7 +515,7 @@ impl Restrict<'_> {
             return None;
         }
         let next = self.next;
-        let semi = self.semi(kept, &kept_pairs, inner, domain, &want, &rename)?;
+        let semi = self.semi(kept, &kept_pairs, inner, &domain, &want, &rename)?;
         // Pays off: the semi join keeps at most a quarter of `kept`, and
         // the outer join's other input is then at least twice as large, so the
         // planner can build the reduced side.
@@ -537,7 +538,7 @@ impl Restrict<'_> {
         input: &Arc<LogicalPlan>,
         kept: &[&Pair<'_>],
         inner: Vec<Arc<Expr>>,
-        domain: Arc<LogicalPlan>,
+        domain: &Arc<LogicalPlan>,
         want: &Attrs,
         rename: &AttrMap<Arc<Expr>>,
     ) -> Option<Arc<LogicalPlan>> {
@@ -546,18 +547,29 @@ impl Restrict<'_> {
             Some(n) => n,
             None => max_id(&self.root, &mut Default::default()).saturating_add(1),
         };
-        let top = max_id(&domain, &mut Default::default());
+        let top = max_id(domain, &mut Default::default());
         self.next = Some(
             offset
                 .checked_add(top)?
                 .checked_add(1)
                 .filter(|n| *n <= MAX_ID)?,
         );
-        let cols: Vec<BoundColumn> = output(&domain)?
+        let cols: Vec<BoundColumn> = output(domain)?
             .into_iter()
             .filter(|c| want.contains(&c.id))
             .collect();
         let exprs = cols.iter().map(column).collect();
+        // The domain's aggregate keeps only the outputs the semi join reads, as the final pruning
+        // would leave it: it is often an aggregate another part of the plan reads too, whose
+        // unread calls pruning drops later. Inferred join filters avoid a body read twice that
+        // `ShareCte` could share, so a domain left wide is such a body in this optimization and a
+        // narrowed one, which it no longer is, in the next: a filter added only then (not a fixed
+        // point; proptest seed 9318649201597630890). The same holds one level down: an aggregate
+        // or `DISTINCT` under the domain's aggregate keeps outputs only the other reader reads,
+        // so the narrowing goes down the chain of filters, projections and aggregates (#1384
+        // review). Below that chain the domain stays the shared `Arc`, so a scan read elsewhere
+        // stays shared.
+        let domain = crate::prune::narrow_aggregate_outputs(domain, want);
         let projected = Arc::new(LogicalPlan::new(PlanNode::Project {
             input: domain,
             exprs,
@@ -837,10 +849,15 @@ fn restricted(input: &Arc<LogicalPlan>, keys: &[Arc<Expr>]) -> bool {
     }
 }
 
-/// Whether the preserved input `kept` already holds a semi join on `keys`:
-/// [`restricted`], also through inner joins into the input holding the keys
-/// (where `LatePayloadJoin` leaves its key-only semi join), so neither rule
-/// adds a second one and the plan stays a fixed point.
+/// Whether `kept` (an aggregate's input, or the preserved input of an outer
+/// join) already holds a semi join on `keys`: [`restricted`], also through
+/// inner joins and the preserved side of outer joins into the input holding
+/// the keys. `LatePayloadJoin` leaves its key-only semi join there, and
+/// `SemiJoinThroughJoin` moves this pass's own semi join there (through the
+/// same joins), so neither adds a second one on the next round and the plan
+/// stays a fixed point (share-scan proptest seed 4271510047996207406: a semi
+/// join on an aggregate's input moved below a `LEFT OUTER` join, then added
+/// again above it on every round).
 fn reduced(kept: &Arc<LogicalPlan>, keys: &[Arc<Expr>]) -> bool {
     let mut at = kept;
     loop {
@@ -855,7 +872,11 @@ fn reduced(kept: &Arc<LogicalPlan>, keys: &[Arc<Expr>]) -> bool {
                 ..
             } => at = left,
             PlanNode::Join {
-                kind: JoinKind::Inner | JoinKind::Cross,
+                kind:
+                    kind @ (JoinKind::Inner
+                    | JoinKind::Cross
+                    | JoinKind::LeftOuter
+                    | JoinKind::RightOuter),
                 left,
                 right,
                 ..
@@ -863,9 +884,14 @@ fn reduced(kept: &Arc<LogicalPlan>, keys: &[Arc<Expr>]) -> bool {
                 let holds = |c: &Arc<LogicalPlan>| {
                     output_ids(c).is_some_and(|o| keys.iter().all(|k| references(k).is_subset(&o)))
                 };
-                if holds(left) {
+                let (to_left, to_right) = match kind {
+                    JoinKind::LeftOuter => (true, false),
+                    JoinKind::RightOuter => (false, true),
+                    _ => (true, true),
+                };
+                if to_left && holds(left) {
                     at = left;
-                } else if holds(right) {
+                } else if to_right && holds(right) {
                     at = right;
                 } else {
                     return false;

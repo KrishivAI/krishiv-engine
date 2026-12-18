@@ -13,7 +13,7 @@ use std::sync::Arc;
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{AggregatePlan, PhysNode, PhysicalPlan, ProjectItemPlan};
-use krishiv_plan::{AttrId, Expr, Literal, ReadSource};
+use krishiv_plan::{AttrId, Expr, Literal, ReadSource, TableVersionSpec, TimeTravel};
 use krishiv_plan_codec::proto as pb;
 use krishiv_plan_codec::{
     CodecError, FORMAT_VERSION, Feature, FeatureKind, Limits, MIN_READER_VERSION,
@@ -205,6 +205,7 @@ fn a_sorted_runs_key_round_trips_and_is_ignorable() {
                 output: AggregateOutput::Partial,
                 unique_keys: false,
                 sorted_key,
+                unsorted_map_keys_from: None,
             },
         })
     };
@@ -346,6 +347,7 @@ fn a_deep_expression_is_not_encoded_recursively() {
 fn scan_with(options: BTreeMap<String, OptionValue>) -> PhysicalPlan {
     let mut scan = inventory::table_scan();
     scan.scan.source = ReadSource::Table {
+        time_travel: None,
         name: vec!["t".to_owned()],
         options,
     };
@@ -527,6 +529,37 @@ fn a_write_without_a_write_plan_is_the_baseline() {
 }
 
 #[test]
+fn a_scan_with_a_time_travel_clause_does_not_encode() {
+    // Review 909a1de2c finding 4: no codec feature carries the clause yet, so a worker must never get the
+    // scan without it (it would read the current version).
+    let travel = || TimeTravel::Spec(TableVersionSpec::Version("1".to_owned()));
+    let table = {
+        let mut scan = inventory::table_scan();
+        scan.scan.source = scan.scan.source.clone().with_time_travel(travel());
+        plan_of(PhysNode::Scan(scan))
+    };
+    let files = {
+        let mut scan = inventory::table_scan();
+        scan.scan.source = ReadSource::files(
+            "parquet",
+            vec![OptionValue::from_user("path", "/data/t")],
+            BTreeMap::new(),
+        )
+        .with_time_travel(travel());
+        plan_of(PhysNode::Scan(scan))
+    };
+    for plan in [table, files] {
+        let err = encode(&plan).unwrap_err();
+        assert!(
+            matches!(&err, CodecError::Unsupported(m) if m.contains("time travel")),
+            "{err:?}"
+        );
+    }
+    // Without the clause both encode.
+    assert!(encode(&scan_with(BTreeMap::new())).is_ok());
+}
+
+#[test]
 fn an_inline_secret_is_refused_without_naming_it() {
     let canary = "canary-9f3a-hunter2";
     let plan = scan_with(BTreeMap::from([(
@@ -693,6 +726,8 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "table_write"
             | "table_write_by_filter"
             | "table_write_row_level"
+            | "table_write_base_iceberg"
+            | "table_write_base_delta"
             | "rust_udaf"
             | "nested_types"
             | "struct_field"
@@ -700,8 +735,10 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "map_key_dedup_policy"
             | "legacy_charset_switches"
             | "legacy_time_parser"
+            | "legacy_time_parser_files"
             | "binary_output_style"
             | "second_offsets"
+            | "exception_time_parser"
             | "spark_version"
             | "session_zone_name"
             | "aggregate_filter"
@@ -746,6 +783,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             }
             n if n.starts_with("hash_join_right") => POST_MIGRATION_READER_VERSION,
             "hash_join_existence"
+            | "distinct_map_order"
             | "fused_probe"
             | "join_filter_bound"
             | "hash_join_full_outer"
@@ -1552,6 +1590,7 @@ fn any_value_max_by_and_min_by_round_trip_in_aggregates_and_windows() {
         round_trips(&plan_of(PhysNode::Aggregate {
             input: Box::new(inventory::scan()),
             aggregate: AggregatePlan {
+                unsorted_map_keys_from: None,
                 group_by: vec![0],
                 aggregates: vec![e.clone()],
                 distinct: vec![false],
@@ -1682,6 +1721,37 @@ fn a_corrupt_table_write_is_refused() {
             }
         }),
         "an unknown row-level operation",
+    );
+    let on_row_level = |f: &dyn Fn(&mut pb::RowLevelWriteRequest)| {
+        edit("table_write_base_iceberg", &|t| {
+            if let Some(Request::RowLevel(r)) = &mut t.request {
+                f(r);
+            }
+        })
+    };
+    corrupt(
+        &on_row_level(&|r| {
+            if let Some(b) = &mut r.base {
+                b.isolation = 9;
+            }
+        }),
+        "an unknown isolation level",
+    );
+    corrupt(
+        &on_row_level(&|r| {
+            if let Some(b) = &mut r.base {
+                b.format_version = Some(256);
+            }
+        }),
+        "a format version out of range",
+    );
+    corrupt(
+        &on_row_level(&|r| {
+            if let Some(read) = &mut r.read {
+                read.files_known = false;
+            }
+        }),
+        "read files listed but marked unknown",
     );
 }
 

@@ -426,16 +426,20 @@ fn a_frame_run_again_after_the_spill_directory_became_usable_succeeds() {
 fn a_spill_directory_that_became_unwritable_after_it_opened_is_named() {
     let tmp = tempfile::tempdir().unwrap();
     let r = root(&tmp);
-    let s = session(&r, Some("6m"));
+    // One partition, so one driver: no other driver holds memory while this one spills, and
+    // the query does not depend on the core count or the machine's load (with the join
+    // `QUERY` on 12 partitions, a loaded machine could abort it out of memory).
+    let sort = "SELECT id FROM range(0, 1000000, 1, 1) ORDER BY id DESC";
+    let s = session(&r, Some("4m"));
     let rows = |s: &Session| -> usize {
-        let df = block_on(s.sql(QUERY)).unwrap();
+        let df = block_on(s.sql(sort)).unwrap();
         block_on(df.collect())
             .unwrap()
             .iter()
             .map(RecordBatch::num_rows)
             .sum()
     };
-    assert_eq!(rows(&s), usize::try_from(KEYS).unwrap());
+    assert_eq!(rows(&s), 1_000_000);
     wait_until_clean(&r);
     let dirs: Vec<_> = std::fs::read_dir(&r)
         .unwrap()
@@ -455,19 +459,7 @@ fn a_spill_directory_that_became_unwritable_after_it_opened_is_named() {
             to
         })
         .collect();
-    // Under a loaded runner the tight budget can abort the query before it spills: retry then.
-    let mut err = block_on(async { s.sql(QUERY).await.unwrap().collect().await });
-    for _ in 0..10 {
-        let oom = matches!(
-            &err,
-            Err(e) if e.error_class()
-                == krishiv_common::error::ErrorClass::KrishivQueryAbortedOutOfMemory
-        );
-        if !oom {
-            break;
-        }
-        err = block_on(async { s.sql(QUERY).await.unwrap().collect().await });
-    }
+    let err = block_on(async { s.sql(sort).await.unwrap().collect().await });
     for (d, to) in dirs.iter().zip(&moved) {
         std::fs::remove_file(d).unwrap();
         std::fs::rename(to, d).unwrap();
@@ -502,5 +494,57 @@ fn a_two_partition_sort_under_four_mib_spills_instead_of_failing() {
         .unwrap_or_else(|e| panic!("round {round}: {e}"));
         let n: usize = batches.iter().map(RecordBatch::num_rows).sum();
         assert_eq!(n, 1_000_000);
+    }
+}
+
+/// A query cancelled by `krishiv.query.maxExecutionTime` while it spills releases what it held
+/// (AGN1): the stream ends with `KRISHIV_QUERY_TIMEOUT`, its spill files go, and the session's
+/// pool is back to zero.
+#[test]
+fn a_spilling_query_past_its_time_limit_releases_its_memory_and_spill_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let spill = root(&dir);
+    let s = Session::builder()
+        .config("krishiv.spill.dir", spill.to_str().unwrap())
+        .config("krishiv.memory.limit", "6m")
+        .build()
+        .unwrap();
+    // Longer than the wait for its first spill below, so on a loaded machine the limit never
+    // ends the sort before the spill is seen; the sort never ends on its own.
+    s.conf()
+        .set("krishiv.query.maxExecutionTime", "15s")
+        .unwrap();
+    let runner = {
+        let s = s.clone();
+        std::thread::spawn(move || {
+            // Two partitions, whatever the machine: the default is one per core, and a 6 MiB pool
+            // split 24 ways cannot hold a sort's batches, so the arbitrator aborted the query for
+            // memory before its time limit ended it.
+            let df = block_on(s.sql("SELECT id FROM range(0, 4000000000, 1, 2) ORDER BY id DESC"))?;
+            block_on(df.collect())
+        })
+    };
+    let until = Instant::now() + Duration::from_secs(10);
+    let mut spilled = false;
+    while !runner.is_finished() && Instant::now() < until {
+        // The spill root is made at the first spill.
+        if spill.exists() && !leftovers(&spill).is_empty() {
+            spilled = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(spilled, "the sort never spilled before its time limit");
+    let e = runner.join().unwrap().unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_QUERY_TIMEOUT", "{e}");
+    wait_until_clean(&spill);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while s.memory_reserved() != 0 {
+        assert!(
+            Instant::now() < deadline,
+            "{} bytes still reserved",
+            s.memory_reserved()
+        );
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
