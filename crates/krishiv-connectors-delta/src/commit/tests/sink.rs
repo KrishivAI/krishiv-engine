@@ -131,3 +131,14 @@ fn a_foreign_sinks_txn_does_not_deduplicate() {
     let (c, _) = class(env.commit(&s, sink_commit("w", "a.parquet", 1)));
     assert_eq!(c, ErrorClass::DeltaConcurrentAppendWithPartitionHint);
 }
+
+#[test]
+fn the_sinks_own_earlier_group_conflicts_with_an_overwrite() {
+    let env = Env::new();
+    let s = env.snapshot();
+    env.commit(&s, sink_commit("w1", "a.parquet", 1)).unwrap();
+    let mut overwrite = sink_commit("w2", "b.parquet", 2);
+    overwrite.read_set.whole_table = true;
+    let err = env.commit(&s, overwrite).unwrap_err();
+    assert!(err.to_string().contains("DELTA_CONCURRENT_APPEND"), "{err}");
+}

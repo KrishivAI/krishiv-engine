@@ -423,7 +423,6 @@ impl KrishivJsonHandler {
         KrishivStorageHandler::new(Arc::clone(&self.shared))
     }
 
-    /// Reads one commit file whole, with its limits.
     /// The log file `name` whose bytes are `bytes` (held in memory, not read from the store:
     /// an MV revert's virtual commit, `commit/revert.rs`) in `schema`, as `read_json_files`
     /// returns a file: one batch per decoder batch, `_file` columns filled, the same limits.
@@ -447,6 +446,7 @@ impl KrishivJsonHandler {
             .collect()
     }
 
+    /// Reads one commit file whole, with its limits.
     fn read_one(&self, file: &FileMeta, target: &Target) -> KernelResult<Vec<RecordBatch>> {
         self.shared.check_cancelled()?;
         let limits = &self.shared.limits;

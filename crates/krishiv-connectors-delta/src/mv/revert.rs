@@ -158,12 +158,13 @@ fn revert_field(head_fields: Option<&Vec<Value>>, q: &Value, ids: &mut Ids<'_>) 
     let head_meta = head
         .and_then(|h| h.get("metadata"))
         .and_then(Value::as_object);
+    // §2.5: a column that keeps its name and type keeps its comment (and, mapped, its id).
+    let kept = head_type.is_some_and(|t| shape(t) == shape(&q_type));
     let mut metadata = Map::new();
-    if let Some(c) = head_meta.and_then(|m| m.get(COMMENT)) {
+    if let Some(c) = head_meta.and_then(|m| m.get(COMMENT)).filter(|_| kept) {
         metadata.insert(COMMENT.to_owned(), c.clone());
     }
     if ids.mapped {
-        let kept = head_type.is_some_and(|t| shape(t) == shape(&q_type));
         let old = head_meta.and_then(|m| Some((m.get(ID)?.clone(), m.get(PHYSICAL)?.clone())));
         match old.filter(|_| kept) {
             Some((id, physical)) => {

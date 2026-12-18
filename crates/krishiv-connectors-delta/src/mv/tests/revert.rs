@@ -48,8 +48,9 @@ fn run(head: &Value, q: &Value, retention: Option<&str>) -> (Value, Value) {
 fn an_unmapped_revert_keeps_the_head_and_writes_q_nullable_with_comments() {
     let h = head(
         &json!({ "type": "struct", "fields": [
-            field("K", json!("long"), json!({ "comment": "the key" })),
+            field("K", json!("integer"), json!({ "comment": "the key" })),
             field("old", json!("string"), json!({})),
+            field("v", json!("long"), json!({ "comment": "a long" })),
         ]}),
         &json!({ "user.x": "1", "delta.appendOnly": "true" }),
     );
@@ -57,6 +58,7 @@ fn an_unmapped_revert_keeps_the_head_and_writes_q_nullable_with_comments() {
         field("k", json!("integer"), json!({})),
         field("arr", json!({ "type": "array", "elementType": "long", "containsNull": false }), json!({})),
         field("m", json!({ "type": "map", "keyType": "string", "valueType": "long", "valueContainsNull": false }), json!({})),
+        field("v", json!("string"), json!({})),
     ]});
     let (out, schema) = run(&h, &q, Some("interval 14 days"));
     assert_eq!(
@@ -65,6 +67,8 @@ fn an_unmapped_revert_keeps_the_head_and_writes_q_nullable_with_comments() {
             { "name": "k", "type": "integer", "nullable": true, "metadata": { "comment": "the key" } },
             { "name": "arr", "type": { "type": "array", "elementType": "long", "containsNull": true }, "nullable": true, "metadata": {} },
             { "name": "m", "type": { "type": "map", "keyType": "string", "valueType": "long", "valueContainsNull": true }, "nullable": true, "metadata": {} },
+            // A changed type drops the comment (§2.5).
+            { "name": "v", "type": "string", "nullable": true, "metadata": {} },
         ]})
     );
     for k in [

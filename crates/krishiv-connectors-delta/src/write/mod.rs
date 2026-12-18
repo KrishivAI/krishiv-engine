@@ -53,6 +53,7 @@
 //! - `DELTA_REPLACE_WHERE_MISMATCH`'s nested message names the constraint by the filter's text,
 //!   where delta-spark prints its expression tree.
 
+mod checkpoint;
 pub mod dml;
 mod dv;
 pub(crate) mod files;

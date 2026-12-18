@@ -71,17 +71,26 @@ impl RevertActions {
 pub(crate) struct RevertState {
     root: Url,
     head: u64,
+    /// The head's in-commit timestamp, on a table that has them.
+    head_ict: Option<i64>,
     actions: RevertActions,
     landed: AtomicBool,
     lost: AtomicBool,
 }
 
 impl RevertState {
-    /// The state of a revert of the table at `root` whose head is `head`.
-    pub(crate) fn new(root: Url, head: u64, actions: RevertActions) -> Arc<Self> {
+    /// The state of a revert of the table at `root` whose head is `head` (with the in-commit
+    /// timestamp `head_ict`, on a table that has them).
+    pub(crate) fn new(
+        root: Url,
+        head: u64,
+        head_ict: Option<i64>,
+        actions: RevertActions,
+    ) -> Arc<Self> {
         Arc::new(Self {
             root,
             head,
+            head_ict,
             actions,
             landed: AtomicBool::new(false),
             lost: AtomicBool::new(false),
@@ -109,9 +118,12 @@ impl RevertState {
                 .map_or(0, |d| d.as_millis()),
         )
         .unwrap_or(i64::MAX);
+        // Strictly above the head's, as Delta's in-commit timestamps are (another writer's clock
+        // may be ahead of this one).
+        let ict = self.head_ict.map_or(now, |h| now.max(h.saturating_add(1)));
         let mut info = Map::new();
         info.insert("timestamp".to_owned(), now.into());
-        info.insert("inCommitTimestamp".to_owned(), now.into());
+        info.insert("inCommitTimestamp".to_owned(), ict.into());
         info.insert("operation".to_owned(), "WRITE".into());
         let mut action = Map::new();
         action.insert("commitInfo".to_owned(), Value::Object(info));
@@ -346,7 +358,7 @@ impl StorageHandler for WithCommit {
     }
 }
 
-/// The JSON handler of [`PendingHead`]: the virtual commit file is parsed from memory, in its
+/// The JSON handler of [`VirtualCommit`]: the virtual commit file is parsed from memory, in its
 /// place among the files asked for.
 struct VirtualJson {
     inner: Arc<KrishivJsonHandler>,
@@ -438,6 +450,31 @@ pub(crate) mod test_hooks {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(root.to_string(), hook);
+    }
+
+    /// A hook run before an MV overwrite without a revert commits.
+    pub(crate) type Before = Arc<dyn Fn() + Send + Sync>;
+
+    static BEFORE: Mutex<BTreeMap<String, Before>> = Mutex::new(BTreeMap::new());
+
+    /// Runs `hook` before every MV overwrite commit (no revert) of the table at `root`.
+    pub(crate) fn set_before_commit(root: &Url, hook: Before) {
+        BEFORE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(root.to_string(), hook);
+    }
+
+    /// An MV overwrite of the table at `root` is about to commit.
+    pub(crate) fn before_commit(root: &Url) {
+        let hook = BEFORE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(root.as_str())
+            .cloned();
+        if let Some(h) = hook {
+            h();
+        }
     }
 
     /// The revert of the table at `root` is about to put `text` at `version`.

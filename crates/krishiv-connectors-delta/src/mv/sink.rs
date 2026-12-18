@@ -254,12 +254,28 @@ impl DeltaMvTable {
         // The files of the last attempt and the write context they were written under.
         let mut files: Option<(WriteKey, Written)> = None;
         let mut attempt = 0_u64;
+        // A failure deletes the files an earlier attempt kept for this one.
+        macro_rules! or_discard {
+            ($e:expr) => {
+                match $e {
+                    Ok(v) => v,
+                    Err(err) => {
+                        discard(&self.engine, files.take()).await;
+                        return Err(err);
+                    }
+                }
+            };
+        }
         loop {
             attempt += 1;
-            let snapshot = self.latest().await?;
-            let state = LogState::of(&snapshot)?;
+            let snapshot = or_discard!(self.latest().await);
+            let state = or_discard!(LogState::of(&snapshot));
+            let partition_by = or_discard!(
+                serde_json::to_string(&state.partition_columns)
+                    .map_err(|e| internal(format!("partitionBy as JSON: {e}")))
+            );
             let head = delta(snapshot.version());
-            if self.holds_mark(&snapshot, &txn).await? {
+            if or_discard!(self.holds_mark(&snapshot, &txn).await) {
                 discard(&self.engine, files.take()).await;
                 return Ok(SinkCommit::NoOp { version: head });
             }
@@ -284,14 +300,19 @@ impl DeltaMvTable {
             {
                 None
             } else {
-                Some(self.revert_state(&snapshot, &q_json, w.retention.as_deref())?)
+                Some(or_discard!(
+                    self.revert_state(&snapshot, &q_json, w.retention.as_deref())
+                        .await
+                ))
             };
             let (engine, target) = match &revert {
                 None => (self.engine.clone(), Arc::clone(&snapshot)),
                 Some(r) => {
-                    let e = pending_head(&self.engine, r).map_err(|e| from_kernel(&e, &name))?;
+                    let e = or_discard!(
+                        pending_head(&self.engine, r).map_err(|e| from_kernel(&e, &name))
+                    );
                     let at = snapshot.version() + 1;
-                    let v = virtual_snapshot(&e, &name, at).await?;
+                    let v = or_discard!(virtual_snapshot(&e, &name, at).await);
                     if let Err(err) = check_write(&name, &WriteProtocol::of(&v)) {
                         discard(&self.engine, files.take()).await;
                         return Err(err);
@@ -341,7 +362,8 @@ impl DeltaMvTable {
                 operation: CommitOperation::Write,
                 operation_parameters: vec![
                     ("mode".to_owned(), Some("Overwrite".to_owned())),
-                    ("partitionBy".to_owned(), Some("[]".to_owned())),
+                    // The table's partition columns, which the overwrite keeps.
+                    ("partitionBy".to_owned(), Some(partition_by)),
                 ],
                 operation_metrics: metrics,
                 adds: written.adds.clone(),
@@ -355,6 +377,10 @@ impl DeltaMvTable {
                 user_metadata: None,
                 sink: Some(txn.clone()),
             };
+            #[cfg(test)]
+            if revert.is_none() {
+                crate::commit::revert::test_hooks::before_commit(self.engine.table_root());
+            }
             let lost = match revert {
                 None => match commit(&self.engine, snapshot, staged, w.retry).await {
                     Ok(done) if done.deduplicated => {
@@ -439,12 +465,24 @@ impl DeltaMvTable {
     }
 
     /// The revert of the head `snapshot` to Q's schema `q` and §2.4's properties.
-    fn revert_state(
+    async fn revert_state(
         &self,
         snapshot: &SnapshotRef,
         q: &Value,
         retention: Option<&str>,
     ) -> Result<Arc<RevertState>, KrishivError> {
+        // Delta's in-commit timestamps strictly increase: the virtual head's must pass the head's.
+        let head_ict = if snapshot.table_properties().enable_in_commit_timestamps == Some(true) {
+            let (s, name) = (Arc::clone(snapshot), self.label());
+            let ts = self
+                .engine
+                .delta_blocking(move |e| s.get_timestamp(e).map_err(|err| from_kernel(&err, &name)))
+                .await
+                .and_then(|r| r)?;
+            Some(ts)
+        } else {
+            None
+        };
         let head = serde_json::to_value(snapshot.table_configuration().metadata())
             .map_err(|e| internal(format!("the head's metaData as JSON: {e}")))?;
         let metadata = revert_metadata(&head, q, retention, &mut || format!("col-{}", file_uuid()));
@@ -460,6 +498,7 @@ impl DeltaMvTable {
         Ok(RevertState::new(
             self.engine.table_root().clone(),
             snapshot.version(),
+            head_ict,
             RevertActions { protocol, metadata },
         ))
     }
@@ -577,7 +616,7 @@ fn is_conflict(e: &KrishivError) -> bool {
 /// §2.5's refused heads, in its order: another table, a `CHECK` constraint, a non-nullable
 /// field at any depth. `None`: the overwrite may go ahead.
 fn refused_head(state: &LogState, table_id: &str) -> Option<MetadataChange> {
-    if !state.id.trim().eq_ignore_ascii_case(table_id.trim()) {
+    if state.id != table_id {
         return Some(MetadataChange::TableReplaced);
     }
     let mut checks: Vec<&String> = state

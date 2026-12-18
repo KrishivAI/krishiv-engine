@@ -25,7 +25,8 @@
 //!
 //! A streaming sink's commit ([`CurrentTxn::sink_app_id`], design `0.4-M3-lake-mvs.md` §3.2
 //! step 5) replaces steps 6 and 7 with the sink's rule, after steps 1 to 4: a winner carrying
-//! the sink's app id is its own commit and passes; a winner that changes no data (a
+//! the sink's app id is its own commit and passes (a conflict for a sink commit that read the
+//! whole table or removes files, an overwrite, whose removes come from its read); a winner that changes no data (a
 //! compaction: every add and remove has `dataChange = false`, no `cdc`) goes on to step 8; any
 //! other winner conflicts, as `DELTA_CONCURRENT_APPEND` when it adds files (the hint from its
 //! first add) and `DELTA_CONCURRENT_DELETE_READ` without a hint otherwise. Without the rule a
@@ -189,6 +190,11 @@ impl Checker {
         }
         if let Some(app) = &txn.sink_app_id {
             if winner.app_ids.contains(app) {
+                // An overwrite builds its removes from the snapshot it read (§2.5), so its own
+                // earlier group that landed since is a lost race: the next attempt removes it.
+                if txn.read_set.whole_table || !txn.removes.is_empty() {
+                    return Err(self.foreign_data_change(winner));
+                }
                 return Ok(());
             }
             if winner.data_change {
@@ -200,7 +206,8 @@ impl Checker {
         self.check_deletes(winner)
     }
 
-    /// The sink rule's conflict for a foreign data-changing winner.
+    /// The sink rule's conflict for a foreign data-changing winner, or the sink's own winner
+    /// below its epoch when the commit is an overwrite.
     fn foreign_data_change(&self, winner: &WinningCommit) -> KrishivError {
         let (operation, table_name, version, doc_link) = self.parameters(winner);
         let Some(add) = winner.adds.first() else {

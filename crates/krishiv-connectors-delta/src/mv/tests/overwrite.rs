@@ -122,6 +122,43 @@ fn a_replayed_overwrite_is_a_no_op() {
 }
 
 #[test]
+fn the_sinks_own_group_landing_during_an_overwrite_is_removed_on_the_retry() {
+    let mut env = Env::new();
+    let head = env.head();
+    // A replay of group 1 lands between the overwrite's read and its commit.
+    let (log, app) = (env.log.clone(), own().delta_app_id());
+    let root = url::Url::from_directory_path(env.log.parent().unwrap()).unwrap();
+    let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let once = Arc::clone(&fired);
+    crate::commit::revert::test_hooks::set_before_commit(
+        &root,
+        Arc::new(move || {
+            if once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            let replay = [
+                info("WRITE", &json!({})),
+                json!({"txn": {"appId": app, "version": 1}}),
+                add("replay.parquet", true),
+            ];
+            let text: String = replay.iter().map(|a| format!("{a}\n")).collect();
+            std::fs::write(log.join(format!("{:020}.json", head + 1)), text).unwrap();
+        }),
+    );
+    let version = committed(&env.overwrite(2, vec![batch(&[1, 2])]));
+    assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(version, head + 2, "the replay took head + 1");
+    let removed: Vec<String> = env
+        .actions(version)
+        .iter()
+        .filter_map(|a| Some(a.get("remove")?.get("path")?.as_str()?.to_owned()))
+        .collect();
+    assert!(removed.iter().any(|p| p == "replay.parquet"), "{removed:?}");
+    env.sync();
+    assert_eq!(env.data_files(), 1, "Q's rows only");
+}
+
+#[test]
 fn another_table_id_is_refused_before_anything_is_written() {
     let env = Env::new();
     let head = env.head();
@@ -301,6 +338,44 @@ fn lost_mv_properties_are_put_back_with_the_schema_kept() {
     assert_eq!(meta["configuration"]["delta.enableDeletionVectors"], "true");
     assert_eq!(meta["configuration"]["user.tag"], "x");
     assert_eq!(schema["fields"][0]["metadata"]["comment"], "the key");
+}
+
+#[test]
+fn a_revert_over_a_head_whose_in_commit_timestamp_is_ahead_stays_above_it() {
+    let mut env = Env::new();
+    let ahead = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+        + 86_400_000;
+    let mut config = mv_config();
+    // A lost §2.4 property, so the overwrite reverts through the virtual head.
+    config["delta.enableDeletionVectors"] = json!("false");
+    config["delta.enableInCommitTimestamps"] = json!("true");
+    let enabled_at = env.head() + 1;
+    config["delta.inCommitTimestampEnablementVersion"] = json!(enabled_at.to_string());
+    config["delta.inCommitTimestampEnablementTimestamp"] = json!(ahead.to_string());
+    let at = env.commit(&[
+        json!({"commitInfo": {"timestamp": 1_700_000_000_000_i64, "inCommitTimestamp": ahead,
+            "operation": "SET TBLPROPERTIES"}}),
+        protocol(&["deletionVectors", "inCommitTimestamp"]),
+        metadata(TABLE_ID, &base_fields(), &[], &config),
+    ]);
+    assert_eq!(at, enabled_at);
+    let version = committed(&env.overwrite(1, vec![batch(&[1])]));
+    let ict = env
+        .actions(version)
+        .iter()
+        .find_map(|a| a.get("commitInfo")?.get("inCommitTimestamp")?.as_i64())
+        .unwrap();
+    assert!(ict > ahead, "{ict} <= the head's {ahead}");
+    assert_eq!(
+        new_metadata(&env, version).0["configuration"]["delta.enableDeletionVectors"],
+        "true"
+    );
 }
 
 /// A foreign commit that turns on column mapping by name over `k` and `v` (ids 1 and 2).

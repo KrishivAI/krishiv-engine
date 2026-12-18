@@ -881,7 +881,6 @@ fn operation(new: &NewManifests) -> Operation {
     }
 }
 
-/// A branch with no retention of its own (the table's defaults apply).
 /// The schema id an attempt that replaces the schema with `schema` stamps on its snapshot, and the
 /// updates that make it current on `metadata` (design `0.4-M3-lake-mvs.md` §2.5, r23 F1): a schema
 /// of `metadata` equal to it (Java's `Schema.sameSchema`: the same struct, field ids included, and
@@ -926,6 +925,7 @@ fn replace_schema(
     ))
 }
 
+/// A branch with no retention of its own (the table's defaults apply).
 fn main_retention() -> SnapshotRetention {
     SnapshotRetention::Branch {
         min_snapshots_to_keep: None,
