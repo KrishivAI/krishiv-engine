@@ -487,3 +487,148 @@ async fn commit_waits_until_its_objects_are_durable() {
     assert_eq!(got, vec![Some(Bytes::from_static(b"1"))]);
     drop(h);
 }
+
+#[test]
+fn depth_is_capped_by_the_instances_still_read() {
+    assert_eq!(capped_depth(0, 0), 0);
+    assert_eq!(capped_depth(7, 0), 0, "no other instance read");
+    assert_eq!(capped_depth(33, 2), 2, "cold state in one old instance");
+    assert_eq!(
+        capped_depth(10, 80),
+        10,
+        "a rescale from 80 sources at depth 9"
+    );
+    assert_eq!(capped_depth(5, 5), 5, "a fast-restart chain still grows");
+    assert_eq!(capped_depth(u16::MAX, usize::MAX), u16::MAX);
+}
+
+/// `small_and_busy`, and a size-tiered compactor that merges two similar runs but never a run four
+/// times larger than the smallest: the large first run stays where it is.
+fn merges_small_runs(s: &mut Settings) {
+    small_and_busy(s);
+    if let Some(c) = s.compactor_options.as_mut() {
+        c.scheduler_options = [
+            ("min_compaction_sources", "2"),
+            ("max_compaction_sources", "8"),
+            ("include_size_threshold", "4.0"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+    }
+}
+
+/// Design D3, r5 finding 1: a query whose cold state sits in its first instance, never compacted,
+/// restarts ten times; each instance's compaction rewrites its parent's small files into its own.
+/// The depth stays at the number of instances still read (2 or less), not one more per restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
+    let store = Arc::new(InMemory::new());
+    let b = SlateDbBackend::new(
+        Arc::clone(&store) as Arc<dyn ObjectStore>,
+        Path::from("q1"),
+        &SlateDbOptions::default(),
+    )
+    .with_tuning(merges_small_runs);
+    let ns = ns();
+    let manifest = |snap: StateSnapshot| {
+        let store = Arc::clone(&store);
+        let b = &b;
+        async move {
+            let rel = SlateHandle::decode(&snap.handle)
+                .unwrap_or_else(|| panic!("handle"))
+                .path;
+            let path = b.full(&Path::parse(&rel).unwrap_or_else(|e| panic!("{e}")));
+            Admin::builder(path, store as Arc<dyn ObjectStore>)
+                .build()
+                .read_manifest(None)
+                .await
+                .unwrap_or_else(|e| panic!("{e}"))
+                .unwrap_or_else(|| panic!("no manifest"))
+        }
+    };
+    let mut h = b
+        .open(&ns, 0..16, None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    // Four commits, so four L0 files for the compactor to merge into a run.
+    for part in 0..4_u32 {
+        for i in part * 512..(part + 1) * 512 {
+            h.put(key(0, &format!("cold{i:05}")), Bytes::from("c".repeat(64)));
+        }
+        h.commit_epoch(EpochId(u64::from(part) + 1))
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    // The cold state sits in compacted runs of the first instance, none in L0, before the first
+    // restart.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    let first = h
+        .commit_epoch(EpochId(5))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    loop {
+        let m = manifest(first.clone()).await;
+        if m.l0().is_empty() && !m.compacted().is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the cold state never left L0: {} L0 files, {} runs",
+            m.l0().len(),
+            m.compacted().len()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let mut epoch = 6;
+    let mut snap = h
+        .commit_epoch(EpochId(epoch))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    drop(h);
+    for restart in 1..=10_u32 {
+        let mut h = b
+            .open(&ns, 0..16, Some(&snap))
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            epoch += 1;
+            for i in 0..8_u32 {
+                h.put(
+                    key(1 + i % 15, &format!("r{restart}-{i}")),
+                    Bytes::from("w".repeat(64)),
+                );
+            }
+            snap = h
+                .commit_epoch(EpochId(epoch))
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+            let still_read = manifest(snap.clone())
+                .await
+                .external_dbs()
+                .iter()
+                .filter(|e| !e.sst_ids.is_empty())
+                .count();
+            if still_read <= 2 {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "restart {restart}: the parent's files were never compacted away"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let depth = SlateDbBackend::ancestry_depth(&snap).unwrap_or_else(|| panic!("depth"));
+        assert!(depth <= 2, "restart {restart}: depth {depth}");
+        assert_eq!(
+            rows(&*h, EpochId(epoch))
+                .await
+                .iter()
+                .filter(|(k, _)| k.starts_with(&key(0, "")))
+                .count(),
+            2048,
+            "restart {restart}: the cold state is still read"
+        );
+    }
+}

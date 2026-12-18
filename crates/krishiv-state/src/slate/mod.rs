@@ -153,8 +153,9 @@ impl SlateDbBackend {
         Ok(Self::new(Arc::new(fs), Path::default(), options))
     }
 
-    /// The ancestry depth a SlateDB snapshot records (design D3): 0 when its instance reads no other instance's
-    /// files, else one more than the deepest instance it was cloned from. `None` for another backend's snapshot or
+    /// The ancestry depth a SlateDB snapshot records (design D3): one more than the depth of the snapshot its
+    /// instance was cloned from (0 for a new instance), capped by the number of other instances whose files it
+    /// still reads (so 0 when it reads none). `None` for another backend's snapshot or
     /// a malformed handle.
     #[must_use]
     pub fn ancestry_depth(snapshot: &StateSnapshot) -> Option<u16> {
@@ -250,6 +251,11 @@ impl SlateDbBackend {
             broken: None,
         }))
     }
+}
+
+/// `depth` capped by `still_read`, the number of other instances whose files are still read (design D3).
+fn capped_depth(depth: u16, still_read: usize) -> u16 {
+    depth.min(u16::try_from(still_read).unwrap_or(u16::MAX))
 }
 
 /// The key range `[start, end)` of the key groups `groups`.
@@ -485,15 +491,19 @@ impl SlateDbHandle {
         }
     }
 
-    /// The ancestry depth to record: 0 once compaction left no file of another instance in this one's manifest.
+    /// The ancestry depth to record (design D3, r5 finding 1): the depth at open, capped by the number of other
+    /// instances whose files this one's manifest still lists. The longest chain still read is never longer than
+    /// the instances still read, so the cap stays an upper bound; it keeps a query whose cold state sits in one old
+    /// instance at a low depth however often it restarts, and is 0 once compaction left no file of another instance.
     fn depth_now(&self) -> u16 {
-        let reads_ancestors = self
+        let still_read = self
             .db
             .manifest()
             .external_dbs()
             .iter()
-            .any(|e| !e.sst_ids.is_empty());
-        if reads_ancestors { self.depth } else { 0 }
+            .filter(|e| !e.sst_ids.is_empty())
+            .count();
+        capped_depth(self.depth, still_read)
     }
 
     async fn get_all(&self, keys: &[KeyRef<'_>], at: EpochId) -> Result<Vec<Option<Bytes>>> {
