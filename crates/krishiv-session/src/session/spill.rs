@@ -2,6 +2,8 @@
 //! Per-query spill scopes, the column check of a write's schema, the target of a write and its job id
 //! (the worker context a query's plans run with is `session/env.rs`).
 
+use std::fmt;
+
 use super::*;
 
 /// The spill scope of one query: its own directory under the runtime's

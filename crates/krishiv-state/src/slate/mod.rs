@@ -13,6 +13,9 @@
 //! - `delete_range` is a scan of the range and point deletes: SlateDB 0.18.1 has no range tombstone.
 //! - Restore is only `open(.., Some(snapshot))`: a clone of the snapshot's checkpoint into a new instance,
 //!   projected to the handle's key groups. A snapshot that does not check out is a hard error, never empty state.
+//! - **Nothing relies on SlateDB's writer fencing** (design §2 item 4): a late task of an old generation writes
+//!   only into its own instance, and a clone reads only files its checkpoint pins, so an old writer that keeps
+//!   writing and compacting does not change a clone's reads (`slate::tests`, the clone-isolation test).
 //! - A failed `flush` or `commit_epoch` (a fenced writer, a store error, a checkpoint whose outcome is unknown)
 //!   breaks the handle: every later `flush` and `commit_epoch` fails. The operator reopens from the manifest.
 //! - The flushed objects of an epoch that never commits stay in the old instance; the restore never reads them
@@ -100,6 +103,8 @@ pub struct SlateDbBackend {
     root: Path,
     cache: Arc<dyn DbCache>,
     next_cache_id: Arc<AtomicU64>,
+    /// Test-only changes to every instance's SlateDB settings (small L0 files, a fast compactor).
+    tune: Option<fn(&mut Settings)>,
 }
 
 impl fmt::Debug for SlateDbBackend {
@@ -125,7 +130,15 @@ impl SlateDbBackend {
             root,
             cache: Arc::new(cache),
             next_cache_id: Arc::new(AtomicU64::new(1)),
+            tune: None,
         }
+    }
+
+    /// The backend with `tune` applied to every instance's SlateDB settings (tests only).
+    #[cfg(test)]
+    pub(crate) fn with_tuning(mut self, tune: fn(&mut Settings)) -> Self {
+        self.tune = Some(tune);
+        self
     }
 
     /// A backend on the local directory `dir`, which must exist. Writes are fsynced (file and directory), so a
@@ -140,8 +153,9 @@ impl SlateDbBackend {
         Ok(Self::new(Arc::new(fs), Path::default(), options))
     }
 
-    /// The ancestry depth a SlateDB snapshot records (design D3): 0 when its instance reads no other instance's
-    /// files, else one more than the deepest instance it was cloned from. `None` for another backend's snapshot or
+    /// The ancestry depth a SlateDB snapshot records (design D3): one more than the depth of the snapshot its
+    /// instance was cloned from (0 for a new instance), capped by the number of other instances whose files it
+    /// still reads (so 0 when it reads none). `None` for another backend's snapshot or
     /// a malformed handle.
     #[must_use]
     pub fn ancestry_depth(snapshot: &StateSnapshot) -> Option<u16> {
@@ -155,12 +169,15 @@ impl SlateDbBackend {
         Path::from_iter(self.root.parts().chain(rel.parts()))
     }
 
-    /// Opens a SlateDB writer on the instance at `rel` (crate-private so the fencing test can open two).
+    /// Opens a SlateDB writer on the instance at `rel` (crate-private so a test can open a second one).
     pub(crate) async fn open_writer(&self, rel: &Path) -> Result<Db, ::slatedb::Error> {
-        let settings = Settings {
+        let mut settings = Settings {
             wal_enabled: false,
             ..Settings::default()
         };
+        if let Some(tune) = self.tune {
+            tune(&mut settings);
+        }
         Db::builder(self.full(rel), Arc::clone(&self.store))
             .with_settings(settings)
             .with_db_cache(
@@ -236,6 +253,11 @@ impl SlateDbBackend {
     }
 }
 
+/// `depth` capped by `still_read`, the number of other instances whose files are still read (design D3).
+fn capped_depth(depth: u16, still_read: usize) -> u16 {
+    depth.min(u16::try_from(still_read).unwrap_or(u16::MAX))
+}
+
 /// The key range `[start, end)` of the key groups `groups`.
 fn key_range(groups: &Range<u32>) -> (std::ops::Bound<Bytes>, std::ops::Bound<Bytes>) {
     let bound =
@@ -264,12 +286,21 @@ fn check_snapshot(
             s.backend
         ));
     }
-    if s.format_version != SLATEDB_FORMAT_VERSION {
+    // Format 1 is the first: an older version with a good checksum came from no real build, so it
+    // is damage (a load error, may fall back) until an N-1 reader exists. Only a newer one is the
+    // hard version error (D5).
+    if s.format_version < SLATEDB_FORMAT_VERSION {
+        return fail(&format!(
+            "SlateDB snapshot format {} is older than any this build wrote ({SLATEDB_FORMAT_VERSION})",
+            s.format_version
+        ));
+    }
+    if s.format_version > SLATEDB_FORMAT_VERSION {
         return Err(KrishivError::from(CannotLoadStateStoreUnexpectedVersion {
             version: s.format_version.to_string(),
         })
         .with_cause(internal(format!(
-            "restore of {ns:?}: SlateDB snapshot format {} is not {SLATEDB_FORMAT_VERSION}",
+            "restore of {ns:?}: SlateDB snapshot format {} is newer than {SLATEDB_FORMAT_VERSION}",
             s.format_version
         ))));
     }
@@ -460,15 +491,19 @@ impl SlateDbHandle {
         }
     }
 
-    /// The ancestry depth to record: 0 once compaction left no file of another instance in this one's manifest.
+    /// The ancestry depth to record (design D3, r5 finding 1): the depth at open, capped by the number of other
+    /// instances whose files this one's manifest still lists. The longest chain still read is never longer than
+    /// the instances still read, so the cap stays an upper bound; it keeps a query whose cold state sits in one old
+    /// instance at a low depth however often it restarts, and is 0 once compaction left no file of another instance.
     fn depth_now(&self) -> u16 {
-        let reads_ancestors = self
+        let still_read = self
             .db
             .manifest()
             .external_dbs()
             .iter()
-            .any(|e| !e.sst_ids.is_empty());
-        if reads_ancestors { self.depth } else { 0 }
+            .filter(|e| !e.sst_ids.is_empty())
+            .count();
+        capped_depth(self.depth, still_read)
     }
 
     async fn get_all(&self, keys: &[KeyRef<'_>], at: EpochId) -> Result<Vec<Option<Bytes>>> {
@@ -522,6 +557,10 @@ impl SlateDbHandle {
                     flush_type: FlushType::MemTable,
                 })
                 .await?;
+            // The checkpoint's manifest lies between these two reads of the live one; a compaction
+            // picked up in between could drop the last ancestor file from the second. The larger
+            // depth is the safe side for `maxAncestors` (design D3).
+            let depth_before = self.depth_now();
             let ck = self
                 .db
                 .create_checkpoint(
@@ -533,10 +572,11 @@ impl SlateDbHandle {
                     },
                 )
                 .await?;
-            Ok::<_, ::slatedb::Error>((ck, self.db.snapshot()?))
+            let depth = depth_before.max(self.depth_now());
+            Ok::<_, ::slatedb::Error>((ck, self.db.snapshot()?, depth))
         }
         .await;
-        let (ck, snap) = match committed {
+        let (ck, snap, depth) = match committed {
             Ok(c) => c,
             Err(e) => {
                 let err = write_err(&format!("commit of {:?} at epoch {}", self.ns, epoch.0), &e);
@@ -553,7 +593,7 @@ impl SlateDbHandle {
             epoch,
             groups: self.groups.clone(),
             checkpoint: ck.id,
-            depth: self.depth_now(),
+            depth,
             path: self.rel.to_string(),
         }
         .encode()

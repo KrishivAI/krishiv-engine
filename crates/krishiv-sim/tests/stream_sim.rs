@@ -14,17 +14,19 @@ use std::time::Duration;
 use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::future::{join, join_all};
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::stream::{
     BarrierFrame, BarrierKind, InputState, LocalStreamChannel, StreamChannel, StreamChannelConfig,
-    StreamFrame, StreamSender, WatermarkFrame, route,
+    StreamExchangeReader, StreamExchangeWriter, StreamFrame, StreamReceiver, StreamSender,
+    WatermarkFrame, route,
 };
+use krishiv_exec::physical::{PhysNode, StreamExchangePlan};
 use krishiv_kernels::hash::routing::{EMPTY_KEY_GROUP, key_group, key_group_range};
 use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
 use krishiv_shuffle::stream_remote::{RemoteSender, bridge};
 use krishiv_sim::stream::tcp_wire;
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{EdgeId, EpochId};
+use krishiv_types::stream::{EdgeId, EpochContext, EpochId, WatermarkView};
 use turmoil::net::{TcpListener, TcpStream};
 
 const EDGE: EdgeId = EdgeId(7);
@@ -362,4 +364,170 @@ fn a_global_key_goes_to_the_owner_of_the_empty_key_group_at_3_and_8_tasks() {
             assert_ne!(owner, 0);
         }
     }
+}
+
+fn internal(message: String) -> KrishivError {
+    InternalError { message }.into()
+}
+
+/// A channel of pre-connected remote senders, one per (from, to).
+struct Connected(Mutex<BTreeMap<(u32, u32), RemoteSender>>);
+
+impl std::fmt::Debug for Connected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Connected")
+    }
+}
+
+impl StreamChannel for Connected {
+    fn sender(
+        &self,
+        _edge: EdgeId,
+        from: u32,
+        to: u32,
+        _schema: SchemaRef,
+    ) -> Result<Box<dyn StreamSender>, KrishivError> {
+        let mut conns = self
+            .0
+            .lock()
+            .map_err(|_| internal("connections poisoned".to_owned()))?;
+        let tx = conns
+            .remove(&(from, to))
+            .ok_or_else(|| internal(format!("no connection {from} -> {to}")))?;
+        Ok(Box::new(tx))
+    }
+
+    fn receiver(
+        &self,
+        _edge: EdgeId,
+        _to: u32,
+        _inputs: std::ops::Range<u32>,
+        _memory: Reservation,
+    ) -> Result<Box<dyn StreamReceiver>, KrishivError> {
+        Err(internal("send side only".to_owned()))
+    }
+}
+
+fn epoch_start(e: u64) -> StreamFrame {
+    StreamFrame::EpochStart(Arc::new(EpochContext {
+        epoch: EpochId(e),
+        batch_timestamp_us: 0,
+        watermark: WatermarkView::default(),
+    }))
+}
+
+/// Receiving task `to`: like [`receive`], through a `StreamExchangeReader`.
+async fn read_through(to: u32, inputs: u32, seen: Arc<Mutex<Seen>>) -> turmoil::Result {
+    let ch = LocalStreamChannel::new(small());
+    let (_root, mem) = memory();
+    let mut reader = StreamExchangeReader::open(&ch, EDGE, to, 0..inputs, mem)?;
+    let mut bridges = Vec::new();
+    for from in 0..inputs {
+        let input = ch.bridged_input(EDGE, from, to, schema())?;
+        let listener = TcpListener::bind(("0.0.0.0", PORT + u16::try_from(from)?)).await?;
+        bridges.push(async move {
+            let (stream, _) = listener.accept().await.map_err(|e| e.to_string())?;
+            let (tx, rx) = tcp_wire(stream);
+            bridge(input, tx, rx, from).await.map_err(|e| e.to_string())
+        });
+    }
+    let drain = async {
+        loop {
+            match reader.recv().await {
+                Ok(Some(f)) => {
+                    let mut s = seen.lock().unwrap();
+                    if let StreamFrame::Data(b) = &f {
+                        s.keys.entry(0).or_default().extend(keys_of(b));
+                    }
+                    s.frames.push(kind(&f));
+                }
+                Ok(None) => return Ok(()),
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    };
+    let (bridged, drained) = join(join_all(bridges), drain).await;
+    let mut s = seen.lock().unwrap();
+    s.bridges = bridged;
+    s.result = Some(drained);
+    Ok(())
+}
+
+/// Two writer tasks into three reader tasks over simulated TCP: each reader
+/// sees one start per epoch, the merged watermark once, one aligned barrier
+/// (at most the epoch-1 data frames follow it), its key groups only,
+/// and one end.
+#[test]
+fn two_writers_into_three_readers_align_over_the_remote_channel() {
+    const WRITERS: u32 = 2;
+    const READERS: u32 = 3;
+    let seen: Vec<_> = (0..READERS)
+        .map(|_| Arc::new(Mutex::new(Seen::default())))
+        .collect();
+    let mut sim = sim();
+    for (to, s) in (0..READERS).zip(&seen) {
+        sim.client(format!("r{to}"), read_through(to, WRITERS, Arc::clone(s)));
+    }
+    for from in 0..WRITERS {
+        sim.client(format!("w{from}"), async move {
+            let mut conns = BTreeMap::new();
+            for to in 0..READERS {
+                conns.insert((from, to), connect(&format!("r{to}"), from, small()).await?);
+            }
+            let plan = StreamExchangePlan {
+                edge: EDGE,
+                input: Box::new(PhysNode::OneRow),
+                keys: vec![0],
+                schema: schema(),
+            };
+            let ch = Connected(Mutex::new(conns));
+            let mut w = StreamExchangeWriter::open(&ch, &plan, from, READERS)?;
+            let start = i64::from(from) * 100;
+            w.send(epoch_start(0)).await?;
+            w.send(StreamFrame::Data(batch(start..start + 100))).await?;
+            w.send(barrier(0)).await?;
+            w.send(StreamFrame::Watermark(WatermarkFrame {
+                event_time_us: 10_000,
+                state: InputState::Active,
+            }))
+            .await?;
+            w.send(epoch_start(1)).await?;
+            w.send(StreamFrame::Data(batch(start + 1000..start + 1100)))
+                .await?;
+            w.send(barrier(1)).await?;
+            w.send(StreamFrame::End).await?;
+            Ok(())
+        });
+    }
+    sim.run().unwrap();
+    let mut all = Vec::new();
+    for (to, s) in (0..READERS).zip(&seen) {
+        let s = s.lock().unwrap();
+        assert_eq!(s.result, Some(Ok(())), "task {to}");
+        assert!(s.bridges.iter().all(Result::is_ok), "{:?}", s.bridges);
+        let f = &s.frames;
+        assert_eq!(f.iter().filter(|k| *k == "start").count(), 2, "{f:?}");
+        assert_eq!(f.iter().filter(|k| *k == "wm10000").count(), 1, "{f:?}");
+        assert_eq!(f.iter().filter(|k| *k == "barrier0").count(), 1, "{f:?}");
+        assert_eq!(f.last().map(String::as_str), Some("end"));
+        assert_eq!(f.iter().filter(|k| *k == "end").count(), 1);
+        let b0 = f.iter().position(|k| k == "barrier0").unwrap();
+        let before: Vec<i64> = s.keys.values().flatten().copied().collect();
+        let owned = key_group_range(to, READERS);
+        assert!(
+            before.iter().all(|&k| owned.contains(&group_of(k))),
+            "task {to}"
+        );
+        // At most the epoch-1 data frames (one per writer) follow the barrier.
+        let after_rows = f[b0..].iter().filter(|k| k.starts_with("data")).count();
+        assert!(after_rows <= 2, "{f:?}");
+        all.extend(before);
+    }
+    all.sort_unstable();
+    let want: Vec<i64> = (0..100)
+        .chain(100..200)
+        .chain(1000..1100)
+        .chain(1100..1200)
+        .collect();
+    assert_eq!(all, want);
 }

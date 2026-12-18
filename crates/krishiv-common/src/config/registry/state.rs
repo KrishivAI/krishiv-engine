@@ -30,7 +30,8 @@ pub static STATE_MAX_INSTANCES_PER_WORKER: ConfigEntry = startup(
     ConfigValue::Int(128),
     "Most state store instances one worker keeps open at once. A stateful streaming operator opens \
      one instance per range of key groups it owns; above this cap, neighbouring ranges share an \
-     instance. Each open instance costs memory for its write buffer and a background task.",
+     instance. Each open instance costs memory for its write buffer and a background task. Not \
+     used yet: read once stateful streaming operators run on the SlateDB backend.",
 );
 
 /// The write-buffer size at which a stateful operator flushes its state writes.
@@ -40,7 +41,8 @@ pub static STATE_PUT_BUFFER_BYTES: ConfigEntry = startup(
     ConfigValue::Size(64 * MIB),
     "Bytes of state writes a stateful streaming operator buffers in memory before it writes them \
      to the state store (they become visible at the next checkpoint either way). The buffer is \
-     charged to the task's memory; a smaller value writes smaller, more frequent objects.",
+     charged to the task's memory; a smaller value writes smaller, more frequent objects. Not used yet: \
+     read once stateful streaming operators run on the SlateDB backend.",
 );
 
 /// The state store block cache.
