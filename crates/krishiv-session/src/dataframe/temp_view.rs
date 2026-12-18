@@ -128,7 +128,7 @@ impl DataFrame {
             .into());
         };
         let view = part.value.as_str();
-        if crate::catalog::is_reserved_view_name(view) {
+        if crate::catalog::is_unwritable_view_name(view) {
             return Err(crate::catalog::reserved_temp_view_name(view));
         }
         let key = if global {

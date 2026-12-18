@@ -600,7 +600,7 @@ The Python artifact <name> cannot be used by UDF workers: <reason>. Add a smalle
 SQLSTATE `53400`.
 
 ~~~text
-The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of this embedded read path, which holds a source's rows in memory when a scan runs. Read less of it per query (narrow the source's options or split it into smaller sources).
+The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of a read, whose rows are held in memory. Read less of it per query (narrow the source's options or split it into smaller sources).
 ~~~
 
 ## KRISHIV_PYTHON_UDF_EVAL_TYPE_MISMATCH
@@ -641,6 +641,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 Python UDFs cannot run on this server: no interpreter for UDF workers has <modules> installed. Install pyspark-client (Spark 4.0 and later) or pyspark (3.5), of the clients' version, and pyarrow in an interpreter listed in "krishiv.python.worker.executables".
+~~~
+
+## KRISHIV_PYTHON_WORKER_UNAVAILABLE
+
+SQLSTATE `0A000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+This server has no Python interpreter that can run Python UDFs: <reason>. Have an administrator install "pyspark-client" (of the clients' PySpark version), "pyarrow" and "pandas" for a Python 3.11 or later on the server, list that interpreter in "krishiv.python.worker.executables" and restart the server.
 ~~~
 
 ## KRISHIV_QUERY_ABORTED_OUT_OF_MEMORY
@@ -704,7 +712,7 @@ The name <name> is reserved for the engine's own <kind>: nothing can be created,
 SQLSTATE `42602`.
 
 ~~~text
-The temporary view name <relationName> is reserved: names starting with <prefix> (in any letter case) are reserved for internal snapshots. Choose a different name.
+The temporary view name <relationName> is reserved: names starting with <prefix> (in any letter case) are reserved for internal use. Choose a different name.
 ~~~
 
 ## KRISHIV_RESOURCE_GROUP_CONFIG_INVALID
@@ -819,12 +827,124 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 Spill I/O failed while trying to <operation> <path>: <reason>.
 ~~~
 
+## KRISHIV_STATEMENT_ACCESS_DENIED
+
+SQLSTATE `42501`.
+
+~~~text
+The statement <statementId> does not exist or belongs to another caller.
+~~~
+
+## KRISHIV_STATEMENT_EXPIRED
+
+SQLSTATE `24000`.
+
+~~~text
+The result of statement <statementId> is no longer kept ("krishiv.statement.resultTtl"). Run the statement again.
+~~~
+
+## KRISHIV_STATEMENT_INVALID_REQUEST
+
+SQLSTATE `22023`.
+
+~~~text
+The statement request is invalid: <reason>.
+~~~
+
+## KRISHIV_STATEMENT_NOT_FINISHED
+
+SQLSTATE `55000`.
+
+~~~text
+The statement <statementId> is <state>; its result can be read once it has succeeded.
+~~~
+
+## KRISHIV_STATEMENT_RESULT_TOO_LARGE
+
+SQLSTATE `54000`.
+
+~~~text
+The result of the statement passed the limit of <limitBytes> bytes ("<limitKey>"). Write large results with INSERT INTO or an export instead.
+~~~
+
+## KRISHIV_STATEMENT_RESULT_TOO_LARGE_FOR_JSON
+
+SQLSTATE `54000`.
+
+~~~text
+The result has <rows> rows and <bytes> bytes; JSON serves at most <maxRows> rows and <maxBytes> bytes. Ask for application/vnd.apache.arrow.stream.
+~~~
+
+## KRISHIV_STATEMENT_TOO_LARGE
+
+SQLSTATE `54000`.
+
+~~~text
+The statement text is <bytes> bytes long, over the limit of <limit> bytes.
+~~~
+
+## KRISHIV_STATEMENT_TOO_MANY
+
+SQLSTATE `53400`.
+
+~~~text
+The caller has <active> statements pending or running, the limit of "krishiv.statement.maxActivePerCaller". Retry when one has finished.
+~~~
+
+## KRISHIV_STATEMENT_TOO_MANY_READS
+
+SQLSTATE `53400`.
+
+~~~text
+The caller has <reads> result reads of the statement API in progress, the most served at once. Retry when one has been read.
+~~~
+
+## KRISHIV_STATEMENT_UNAUTHENTICATED
+
+SQLSTATE `28000`.
+
+~~~text
+The statement API needs a valid bearer token: <reason>.
+~~~
+
+## KRISHIV_STATEMENT_UNAVAILABLE
+
+SQLSTATE `08001`.
+
+~~~text
+The statement API cannot serve the request now: <reason>. Retry later.
+~~~
+
+## KRISHIV_STATEMENT_UNSUPPORTED_FORMAT
+
+SQLSTATE `0A000`.
+
+~~~text
+The statement API cannot answer in <format>: <reason>.
+~~~
+
 ## KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE
 
 SQLSTATE `22023`.
 
 ~~~text
 requirement failed: Percentiles must be in the range [0, 1]
+~~~
+
+## KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: Circular reference in <text>: <reference>
+~~~
+
+## KRISHIV_SUBSTITUTION_LIMIT
+
+SQLSTATE `54000`.
+
+~~~text
+The <what> of a ${..} substitution exceeds <limit>.
 ~~~
 
 ## KRISHIV_TIME_TRAVEL_NOT_FOUND

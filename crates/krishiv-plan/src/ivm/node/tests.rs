@@ -21,6 +21,7 @@ fn scan(name: &str) -> Arc<LogicalPlan> {
         source: crate::ReadSource::Table {
             name: vec![name.to_owned()],
             options: std::collections::BTreeMap::new(),
+            time_travel: None,
         },
         output: Vec::new(),
         version: None,

@@ -35,7 +35,7 @@
 
 mod act_as;
 mod layer;
-mod read_only;
+pub(crate) mod read_only;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -168,6 +168,25 @@ impl ConnectAuth {
         peer_leaf: Option<&[u8]>,
         surface: Surface,
     ) -> Result<Authenticated, Status> {
+        self.authenticate_refusal(headers, peer, peer_leaf, surface)
+            .await
+            .map_err(|r| r.status())
+    }
+
+    /// [`Self::authenticate`] with the refusal kept as what it is (an authentication failure, or
+    /// an error for a caller whose credentials were good), for a surface that answers in its own
+    /// terms (the statement API's HTTP answers). On [`Surface::Statement`] act-as metadata is
+    /// refused (ADR 0067 §1: no statement on behalf of another principal in v1).
+    ///
+    /// # Errors
+    /// The [`Refusal`].
+    pub(crate) async fn authenticate_refusal(
+        &self,
+        headers: &HeaderMap,
+        peer: Option<SocketAddr>,
+        peer_leaf: Option<&[u8]>,
+        surface: Surface,
+    ) -> Result<Authenticated, Refusal> {
         // The caller first, so a request with no credentials is unauthenticated whatever its
         // headers say, and counted as such.
         let caller = self
@@ -184,7 +203,7 @@ impl ConnectAuth {
                     ),
                 }
                 .into();
-                return Err(status_of(&error));
+                return Err(Refusal::Invalid(error));
             }
         };
         let no_paths = match read_only::asks_header(headers, read_only::NO_PATHS) {
@@ -196,7 +215,7 @@ impl ConnectAuth {
                     what: format!("a {} header that is not exactly true", read_only::NO_PATHS),
                 }
                 .into();
-                return Err(status_of(&error));
+                return Err(Refusal::Invalid(error));
             }
         };
         Ok(caller.with_read_only(read_only).with_no_paths(no_paths))
@@ -209,7 +228,7 @@ impl ConnectAuth {
         peer: Option<SocketAddr>,
         peer_leaf: Option<&[u8]>,
         surface: Surface,
-    ) -> Result<Authenticated, Status> {
+    ) -> Result<Authenticated, Refusal> {
         let Some(authenticator) = &self.authenticator else {
             if act_as::asks(headers) {
                 return Err(self.no_impersonation(&self.local(), peer, surface));
@@ -222,7 +241,7 @@ impl ConnectAuth {
                 surface = surface.as_str(),
                 "refused a request without a peer address"
             );
-            return Err(failure_status(AuthFailure::Missing));
+            return Err(Refusal::Failure(AuthFailure::Missing));
         };
         let mut values = headers.get_all(AUTHORIZATION).iter();
         // `Ok(None)`: no header; `Err(())`: one that cannot be used (two entries: which one a
@@ -253,7 +272,7 @@ impl ConnectAuth {
         let caller = authenticator
             .authenticate(&credentials)
             .await
-            .map_err(failure_status)?;
+            .map_err(Refusal::Failure)?;
         if caller.role.is_none() {
             // ADR 0046 §2: no role, no session. `Browse` is the least any role holds.
             let error = insufficient_permissions(
@@ -272,27 +291,33 @@ impl ConnectAuth {
             if let Some(d) = &self.denials {
                 d.record(surface, Privilege::Browse);
             }
-            return Err(status_of(&error));
+            return Err(Refusal::Error(error));
         }
         if !act_as::asks(headers) {
             return Ok(caller);
         }
-        let Some(server) = &self.impersonation else {
+        // The statement API takes no act-as in v1 (ADR 0067 §1, design HQ17).
+        let Some(server) = self
+            .impersonation
+            .as_ref()
+            .filter(|_| surface != Surface::Statement)
+        else {
             return Err(self.no_impersonation(&caller, Some(peer), surface));
         };
         act_as::resolve(server, headers, peer, caller, surface)
             .await
-            .map_err(|e| status_of(&e))
+            .map_err(Refusal::Error)
     }
 
     /// The refusal of act-as metadata on a listener that decides none (authentication off, or
-    /// no [`ConnectAuth::with_impersonation`]): never ignored (P3-T061 §4.2 rule 1).
+    /// no [`ConnectAuth::with_impersonation`]) or on a surface that takes none
+    /// ([`Surface::Statement`]): never ignored (P3-T061 §4.2 rule 1).
     fn no_impersonation(
         &self,
         caller: &Authenticated,
         peer: Option<SocketAddr>,
         surface: Surface,
-    ) -> Status {
+    ) -> Refusal {
         tracing::warn!(
             target: "krishiv::audit",
             listener = surface.as_str(),
@@ -302,7 +327,7 @@ impl ConnectAuth {
             remote_addr = peer.map(tracing::field::display),
             "impersonation"
         );
-        status_of(&krishiv_session::auth::Denial::NoPrivilege.error())
+        Refusal::Error(krishiv_session::auth::Denial::NoPrivilege.error())
     }
 
     /// The caller of `request`: what [`AuthLayer`] attached to it, or the local user with
@@ -340,6 +365,29 @@ pub fn request_surface<T>(request: &Request<T>) -> Surface {
         .get::<Surface>()
         .copied()
         .unwrap_or(Surface::Connect)
+}
+
+/// Why [`ConnectAuth::authenticate_refusal`] refused a request.
+#[derive(Debug)]
+pub(crate) enum Refusal {
+    /// The credentials: missing or bad (`UNAUTHENTICATED`), or not checkable now (retryable).
+    Failure(AuthFailure),
+    /// A caller whose credentials were good, refused for who it is or asks to be: no role,
+    /// act-as. The error's class and SQLSTATE are the answer's.
+    Error(KrishivError),
+    /// A caller whose credentials were good, refused for a malformed request header (an
+    /// unreadable read-only header): the client's request is wrong, not its identity.
+    Invalid(KrishivError),
+}
+
+impl Refusal {
+    /// The gRPC status of the refusal.
+    pub(crate) fn status(&self) -> Status {
+        match self {
+            Self::Failure(f) => failure_status(*f),
+            Self::Error(e) | Self::Invalid(e) => status_of(e),
+        }
+    }
 }
 
 /// The gRPC status of an authentication failure (the failure is logged and counted by the

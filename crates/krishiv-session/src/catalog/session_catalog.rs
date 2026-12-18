@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 
 use super::*;
+use crate::python_sources::is_python_source_name;
 
 /// What renaming a temporary entry did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +40,7 @@ impl SessionCatalog {
     ) -> Self {
         Self {
             tables: RwLock::default(),
+            sources: std::sync::Mutex::default(),
             epoch: AtomicU64::new(0),
             hidden: AtomicU64::new(0),
             global,
@@ -63,6 +65,9 @@ impl SessionCatalog {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         script_results::leave_out(&mut tables);
+        // The operations that hold a source's derived name are this session's; a copied view reads
+        // the source through its own pin.
+        tables.retain(|key, _| !is_python_source_name(key));
         let position = self
             .position
             .read()
@@ -75,6 +80,7 @@ impl SessionCatalog {
             .clone();
         Self {
             tables: RwLock::new(tables),
+            sources: std::sync::Mutex::default(),
             epoch: AtomicU64::new(0),
             hidden: AtomicU64::new(self.hidden.load(Ordering::Acquire)),
             global: Arc::clone(&self.global),
@@ -128,13 +134,19 @@ impl SessionCatalog {
         if only_new && Self::holds(&tables, name, case_sensitive) {
             return false;
         }
+        // What the inserts displace and the collection removes is dropped after the lock goes: a dropped
+        // entry can run arbitrary drops (a Python source's closure owns the guards of the sources it reads,
+        // whose drop takes this lock again).
+        let mut dropped = Vec::new();
         for (hidden, table) in new_pins {
-            tables.insert(hidden.clone(), (hidden, table));
+            dropped.extend(tables.insert(hidden.clone(), (hidden, table)));
         }
         let key = key_of(name, case_sensitive).into_owned();
-        tables.insert(key, (name.to_owned(), Arc::new(table)));
-        Self::collect_garbage(&mut tables);
+        dropped.extend(tables.insert(key, (name.to_owned(), Arc::new(table))));
+        dropped.extend(Self::collect_garbage(&mut tables));
         epoch.fetch_add(1, Ordering::AcqRel);
+        drop(tables);
+        drop(dropped);
         true
     }
 
@@ -147,15 +159,19 @@ impl SessionCatalog {
         !is_hidden_name(name) && tables.contains_key(key_of(name, case_sensitive).as_ref())
     }
 
-    /// Removes the hidden entries nothing needs; the caller holds the write lock and bumps the epoch.
-    pub(super) fn collect_garbage(tables: &mut BTreeMap<String, (String, Arc<TempTable>)>) {
+    /// Takes out the hidden entries nothing needs; the caller holds the write lock, bumps the epoch, and
+    /// drops what comes back after releasing the lock.
+    #[must_use = "drop the entries after releasing the map's lock"]
+    pub(super) fn collect_garbage(
+        tables: &mut BTreeMap<String, (String, Arc<TempTable>)>,
+    ) -> Vec<(String, Arc<TempTable>)> {
         let mut live = BTreeSet::new();
         for (_, table) in tables.values() {
             if let TempTable::View { pins, .. } = &**table {
                 live.extend(pins.iter().cloned());
             }
         }
-        script_results::retain(tables, &live);
+        script_results::retain(tables, &live)
     }
 
     /// Hands out the next hidden name snapshot pins use: no SQL text
@@ -176,30 +192,83 @@ impl SessionCatalog {
 
     /// Removes `name` (and the snapshot pins it owned that no other live
     /// view still owns); whether it existed. Hidden names are never
-    /// removed this way: dropping one behaves as if it did not exist.
+    /// removed this way: dropping one behaves as if it did not exist. Nor is a Python data source's
+    /// derived name, which goes with its last holder ([`Self::release_source`]).
     pub(crate) fn drop_table(&self, name: &str, case_sensitive: bool) -> bool {
-        if is_hidden_name(name) {
+        if is_hidden_name(name) || is_python_source_name(name) {
             return false;
         }
+        self.remove_entry(name, case_sensitive).is_some()
+    }
+
+    /// Takes a hold on the derived name `name` of a Python data source, putting the entry `table`
+    /// gives when nothing holds it yet: the holders share the first one's entry.
+    pub(crate) fn hold_source(&self, name: &str, table: TempTable) {
+        let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = sources.entry(name.to_lowercase()).or_insert(0);
+        *held += 1;
+        if *held == 1 {
+            self.put(name, table, false);
+        }
+    }
+
+    /// Gives one hold of [`Self::hold_source`] back; the entry goes with the last.
+    pub(crate) fn release_source(&self, name: &str) {
+        let key = name.to_lowercase();
+        let removed = {
+            let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(held) = sources.get_mut(&key) else {
+                return;
+            };
+            *held -= 1;
+            if *held != 0 {
+                return;
+            }
+            sources.remove(&key);
+            // Removed under the lock, so a racing `hold_source` of the name never loses its new entry.
+            self.remove_entry(name, false)
+        };
+        // Dropped with no lock held: the entry's source may own a guard of another derived name, whose drop
+        // is a `release_source` that takes `sources` (and the table map) again.
+        drop(removed);
+    }
+
+    /// The derived names held now: tests only.
+    #[cfg(test)]
+    pub(crate) fn sources_held(&self) -> usize {
+        self.sources
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    /// Removes the entry `name`, whatever it is, and hands it back (`None` when there was none). The caller
+    /// drops it: a dropped entry can run arbitrary drops (a Python source's closure owns the guards of the
+    /// sources it reads), which must not run while this map's lock is held.
+    fn remove_entry(&self, name: &str, case_sensitive: bool) -> Option<Arc<TempTable>> {
         let (map, epoch) = self.map_of(name);
         let mut tables = map.write().unwrap_or_else(PoisonError::into_inner);
-        let removed = tables
-            .remove(key_of(name, case_sensitive).as_ref())
-            .is_some();
-        if removed {
-            Self::collect_garbage(&mut tables);
+        let removed = tables.remove(key_of(name, case_sensitive).as_ref());
+        let mut dropped = Vec::new();
+        if removed.is_some() {
+            dropped = Self::collect_garbage(&mut tables);
             epoch.fetch_add(1, Ordering::AcqRel);
         }
-        removed
+        drop(tables);
+        drop(dropped);
+        removed.map(|(_, table)| table)
     }
 
     /// Renames the temporary entry `from` to `to` (`SessionCatalog.renameTempView`): the entry keeps its
     /// definition and pins; nothing changes unless it is [`TempRename::Renamed`]. Hidden names never exist for
-    /// this call.
+    /// this call, nor does a Python data source's derived name.
     pub(crate) fn rename_table(&self, from: &str, to: &str, case_sensitive: bool) -> TempRename {
         // A global view moves within the shared set and a local one within the session's: an entry never
         // crosses between them.
-        if is_hidden_name(from) || is_hidden_name(to) || is_shared_name(from) != is_shared_name(to)
+        if [from, to]
+            .iter()
+            .any(|n| is_hidden_name(n) || is_python_source_name(n))
+            || is_shared_name(from) != is_shared_name(to)
         {
             return TempRename::Missing;
         }
@@ -220,13 +289,14 @@ impl SessionCatalog {
         TempRename::Renamed
     }
 
-    /// The names the views are listed by ([`key_of`]), in order, without snapshot pins.
+    /// The names the views are listed by ([`key_of`]), in order, without snapshot pins and Python
+    /// data sources' derived names.
     pub(crate) fn names(&self) -> Vec<String> {
         self.tables
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .keys()
-            .filter(|n| !n.starts_with(HIDDEN_PREFIX))
+            .filter(|n| !n.starts_with(HIDDEN_PREFIX) && !is_python_source_name(n))
             .cloned()
             .collect()
     }

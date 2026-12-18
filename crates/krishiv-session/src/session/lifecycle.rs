@@ -859,7 +859,9 @@ impl Session {
     #[cfg(feature = "unstable-ir")]
     pub async fn is_command_text(&self, query: &str) -> bool {
         let mut env = self.query_env();
-        let query = self.substituted(query);
+        let Ok(query) = self.substituted(query) else {
+            return false;
+        };
         let Ok(resolved) = self.identifier_clauses_into(&query, &mut env).await else {
             return false;
         };
