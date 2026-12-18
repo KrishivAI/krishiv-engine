@@ -273,7 +273,7 @@ fn a_catalog_that_does_not_build_raises_the_build_failure() {
     for sql in [
         "CREATE SCHEMA lake.s",
         "DROP SCHEMA lake.s",
-        "CREATE TABLE lake.db.a (x INT) USING delta",
+        "CREATE TABLE lake.db.a (x INT) USING parquet",
         "DROP TABLE lake.db.a",
     ] {
         let e = run(&s, sql).unwrap_err();
