@@ -977,6 +977,11 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: fuzz
+      # cargo-fuzz has no --locked and rewrites a stale lock file without a word (krishiv-io's
+      # brotli-decompressor, num-traits and thiserror edges were missing for weeks). Fail instead.
+      - name: The committed fuzz/Cargo.lock is current
+        working-directory: fuzz
+        run: cargo metadata --locked --format-version 1 > /dev/null
       - name: Build every fuzz target
         working-directory: fuzz
         # cargo-fuzz builds for its own compile-time target unless told
