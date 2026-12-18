@@ -60,6 +60,7 @@
 #![forbid(unsafe_code)]
 
 pub mod alter;
+pub mod cdf;
 pub mod commit;
 pub mod engine;
 pub mod error;
