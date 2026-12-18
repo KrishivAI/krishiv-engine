@@ -101,6 +101,7 @@ describe("a value of the wrong type is refused, never rendered as SQL", () => {
   it("a column name that holds a variable reference", () => {
     expect(() => col("${env:HOME}")).toThrow(TypeError);
     expect(() => col("a.`${x}`")).toThrow(TypeError);
+    expect(() => col("a").alias("${env:HOME}")).toThrow(TypeError);
     expect(col("$x.{y}").sql).toBe("`$x`.`{y}`");
   });
 });
