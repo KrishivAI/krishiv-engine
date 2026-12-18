@@ -35,6 +35,39 @@ pub(crate) const MAX_JSON_ROWS: u64 = 10_000;
 /// The most Arrow bytes a result answered as JSON may take (HQ8, LR14: 10 MB).
 pub(crate) const MAX_JSON_BYTES: u64 = 10 * 1024 * 1024;
 
+/// The most list and map elements one JSON answer may hold. Rows and Arrow bytes alone do not
+/// bound it: a list of `NULL`s (`array_repeat(NULL, n)`) has a child with no buffers.
+pub(crate) const MAX_JSON_ELEMENTS: u64 = 1_000_000;
+
+thread_local! {
+    /// Elements still allowed in the answer being built on this thread, and whether it ran out.
+    static ELEMENTS_LEFT: std::cell::Cell<u64> = const { std::cell::Cell::new(MAX_JSON_ELEMENTS) };
+    static ELEMENTS_EXCEEDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Spends `n` elements of the answer's budget; `false` once it is over.
+fn spend(n: usize) -> bool {
+    let n = u64::try_from(n).unwrap_or(u64::MAX);
+    ELEMENTS_LEFT.with(|left| {
+        if n > left.get() {
+            ELEMENTS_EXCEEDED.with(|e| e.set(true));
+            false
+        } else {
+            left.set(left.get() - n);
+            true
+        }
+    })
+}
+
+/// Why the rows could not be built.
+#[derive(Debug)]
+pub(crate) enum RowsError {
+    /// The answer holds more than [`MAX_JSON_ELEMENTS`] list or map elements: Arrow serves it.
+    TooManyElements,
+    /// A value could not be shown (an engine bug).
+    Internal(KrishivError),
+}
+
 fn internal(e: &dyn std::fmt::Display) -> KrishivError {
     InternalError {
         message: format!("a JSON result value: {e}"),
@@ -47,6 +80,21 @@ fn internal(e: &dyn std::fmt::Display) -> KrishivError {
 /// # Errors
 /// `INTERNAL_ERROR` when a value cannot be shown (an engine bug).
 pub(crate) fn rows(
+    batches: &[RecordBatch],
+    types: &[Option<SparkType>],
+) -> Result<Vec<Value>, RowsError> {
+    ELEMENTS_LEFT.with(|left| left.set(MAX_JSON_ELEMENTS));
+    ELEMENTS_EXCEEDED.with(|e| e.set(false));
+    rows_within_budget(batches, types).map_err(|e| {
+        if ELEMENTS_EXCEEDED.with(std::cell::Cell::get) {
+            RowsError::TooManyElements
+        } else {
+            RowsError::Internal(e)
+        }
+    })
+}
+
+fn rows_within_budget(
     batches: &[RecordBatch],
     types: &[Option<SparkType>],
 ) -> Result<Vec<Value>, KrishivError> {
@@ -285,6 +333,9 @@ fn cell(column: &ArrayRef, row: usize, spark: Option<&SparkType>) -> Result<Valu
                 Some(SparkType::Map(m)) => (Some(m.key_type()), Some(m.value_type())),
                 _ => (None, None),
             };
+            if !spend(entries.len()) {
+                return Err(internal(&"too many map entries"));
+            }
             Value::Array(
                 (0..entries.len())
                     .map(|i| Ok(Value::Array(vec![cell(keys, i, kt)?, cell(values, i, vt)?])))
@@ -329,6 +380,9 @@ fn element(spark: Option<&SparkType>) -> Option<&SparkType> {
 }
 
 fn list(values: &ArrayRef, element: Option<&SparkType>) -> Result<Value, KrishivError> {
+    if !spend(values.len()) {
+        return Err(internal(&"too many list elements"));
+    }
     let values = Arc::clone(values);
     Ok(Value::Array(
         (0..values.len())
@@ -425,6 +479,28 @@ mod tests {
         );
         let ntz = TimestampMicrosecondArray::from(vec![0]);
         assert_eq!(one(Arc::new(ntz)), [json!("1970-01-01T00:00:00")]);
+    }
+
+    #[test]
+    fn a_list_of_a_million_nulls_is_refused_before_it_is_built() {
+        use arrow_array::builder::NullBuilder;
+        let n = usize::try_from(MAX_JSON_ELEMENTS).unwrap() + 1;
+        let mut builder = ListBuilder::new(NullBuilder::new());
+        for _ in 0..n {
+            builder.values().append_null();
+        }
+        builder.append(true);
+        let list = builder.finish();
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "c",
+            list.data_type().clone(),
+            true,
+        )]));
+        let batch = RecordBatch::try_new(schema, vec![Arc::new(list)]).unwrap();
+        assert!(matches!(
+            rows(&[batch], &[None]),
+            Err(RowsError::TooManyElements)
+        ));
     }
 
     #[test]

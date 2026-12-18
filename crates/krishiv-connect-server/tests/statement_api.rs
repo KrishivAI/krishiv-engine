@@ -378,6 +378,7 @@ async fn a_nested_variant_is_json_text_and_a_variant_timestamp_is_utc() {
         json!({"statement": "SELECT array(parse_json('{\"a\":1}'), parse_json('\"s\"')) AS a, \
                              map('k', parse_json('[1,2]')) AS m, \
                              to_variant_object(named_struct('t', timestamp'2024-01-02 03:04:05+00:00')) AS ts",
+               "settings": {"spark.sql.session.timeZone": "Asia/Kolkata"},
                "format": "json"}),
     )
     .await
@@ -1391,6 +1392,32 @@ async fn a_cancel_right_after_the_post_is_never_lost() {
     }
 }
 
+/// A `catalog` that names no catalog fails the statement; it never selects a namespace of the
+/// current catalog (an unkeyworded `USE default` would).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_catalog_that_does_not_exist_fails_and_is_not_read_as_a_namespace() {
+    let api = api();
+    for catalog in ["default", "nope"] {
+        let s = submit(
+            &api,
+            OPERATOR,
+            json!({"statement": "SELECT 1 AS a", "catalog": catalog, "wait_timeout": 30}),
+        )
+        .await
+        .json();
+        assert_eq!(s["state"], "failed", "{catalog}: {s}");
+        assert_eq!(s["error"]["error_class"], "CATALOG_NOT_FOUND", "{s}");
+    }
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT 1 AS a", "catalog": "spark_catalog", "format": "json"}),
+    )
+    .await
+    .json();
+    assert_eq!(s["result"]["rows"], json!([[1]]), "{s}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn shutdown_removes_every_kept_result() {
     let api = api();
@@ -1542,9 +1569,30 @@ async fn result_reads_past_the_bound_answer_429_until_one_ends() {
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(error_class(&r), "KRISHIV_STATEMENT_TOO_MANY_READS");
     assert_eq!(r.headers[header::RETRY_AFTER], "1");
-    // Another caller is not bound by this one's reads.
-    let other = call(&api, "GET", &path, Some(ADMIN), None, None).await;
-    assert_ne!(other.status, StatusCode::TOO_MANY_REQUESTS);
+    // Another caller is not bound by this one's reads: its own result reads while the first's
+    // body is still open.
+    let own = submit(
+        &api,
+        ADMIN,
+        json!({"statement": "SELECT 7 AS n", "format": "json"}),
+    )
+    .await
+    .json();
+    let own_path = format!(
+        "{BASE}/{}/result",
+        own["statement_id"].as_str().expect("id")
+    );
+    let other = call(
+        &api,
+        "GET",
+        &own_path,
+        Some(ADMIN),
+        Some("application/json"),
+        None,
+    )
+    .await;
+    assert_eq!(other.status, StatusCode::OK);
+    assert_eq!(other.json()["rows"], json!([[7]]));
     drop(held);
     let r = call(&api, "GET", &path, Some(OPERATOR), None, None).await;
     assert_eq!(r.status, StatusCode::OK);
@@ -1959,8 +2007,8 @@ async fn a_json_answer_holds_its_read_until_its_body_ends() {
         // A body read to its end frees it too, and is whole.
         let read = call(&api, "GET", path, Some(OPERATOR), accept, None).await;
         let body = read.json();
-        let rows = body.get("rows").unwrap_or(&body["result"]);
-        assert!(!rows.is_null(), "{path}: {body}");
+        let rows = body.get("rows").unwrap_or(&body["result"]["rows"]);
+        assert_eq!(rows, &json!([["0"], ["1"], ["2"]]), "{path}: {body}");
         let r = call(&api, "GET", &result, Some(OPERATOR), None, None).await;
         assert_eq!(r.status, StatusCode::OK, "{path}");
     }
@@ -2003,7 +2051,7 @@ async fn a_statement_past_the_read_bound_is_answered_without_its_rows() {
 
     drop(unread);
     let s = call(&api, "GET", &path, Some(OPERATOR), None, None).await;
-    assert!(!s.json()["result"].is_null());
+    assert_eq!(s.json()["result"]["rows"], json!([[1]]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
