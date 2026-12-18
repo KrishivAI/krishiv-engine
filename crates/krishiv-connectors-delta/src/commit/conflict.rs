@@ -23,6 +23,14 @@
 //!    `DELTA_CONCURRENT_DELETE_READ`.
 //! 8. **Delete-delete.** A path both removed → `DELTA_CONCURRENT_DELETE_DELETE`.
 //!
+//! A streaming sink's commit ([`CurrentTxn::sink_app_id`], design `0.4-M3-lake-mvs.md` §3.2
+//! step 5) replaces steps 6 and 7 with the sink's rule, after steps 1 to 4: a winner carrying
+//! the sink's app id is its own commit and passes; a winner that changes no data (a
+//! compaction: every add and remove has `dataChange = false`, no `cdc`) goes on to step 8; any
+//! other winner conflicts, as `DELTA_CONCURRENT_APPEND` when it adds files (the hint from its
+//! first add) and `DELTA_CONCURRENT_DELETE_READ` without a hint otherwise. Without the rule a
+//! sink's append is blind, and the kernel's check would let a foreign append through.
+//!
 //! The hint subclasses follow Delta's `getPrettyPartitionMessage`: `[col=value, …]` over every
 //! partition column in the table's `partitionColumns` order (`null` for a missing or NULL
 //! value), from the winner's add for an append, the transaction's read file for a delete-read
@@ -95,6 +103,9 @@ pub struct CurrentTxn {
     pub domains: Vec<String>,
     /// Whether it is a blind append (only adds, no read of the table).
     pub blind_append: bool,
+    /// A streaming sink's `txn` app id: its winners are checked by the sink's rule (module
+    /// docs) instead of the append and delete-read steps.
+    pub sink_app_id: Option<String>,
     /// The parse limits of the evaluator.
     pub limits: DeltaLimits,
 }
@@ -176,8 +187,48 @@ impl Checker {
         {
             return Err(concurrent_transaction(winner));
         }
+        if let Some(app) = &txn.sink_app_id {
+            if winner.app_ids.contains(app) {
+                return Ok(());
+            }
+            if winner.data_change {
+                return Err(self.foreign_data_change(winner));
+            }
+            return self.check_deletes(winner);
+        }
         self.check_appends(winner)?;
         self.check_deletes(winner)
+    }
+
+    /// The sink rule's conflict for a foreign data-changing winner.
+    fn foreign_data_change(&self, winner: &WinningCommit) -> KrishivError {
+        let (operation, table_name, version, doc_link) = self.parameters(winner);
+        let Some(add) = winner.adds.first() else {
+            return DeltaConcurrentDeleteReadWithoutHint {
+                operation,
+                table_name,
+                version,
+                doc_link,
+            }
+            .into();
+        };
+        match self.pretty_partition(&add.partition_values) {
+            Some(partition_values) => DeltaConcurrentAppendWithPartitionHint {
+                operation,
+                table_name,
+                version,
+                partition_values,
+                doc_link,
+            }
+            .into(),
+            None => DeltaConcurrentAppendWithoutHint {
+                operation,
+                table_name,
+                version,
+                doc_link,
+            }
+            .into(),
+        }
     }
 
     fn check_protocol(&self, winner: &WinningCommit) -> Result<(), KrishivError> {

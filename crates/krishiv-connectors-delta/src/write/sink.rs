@@ -1140,8 +1140,38 @@ fn plan_existing(
     mode: &Mode,
     files: FileLimits,
 ) -> Result<Planned, KrishivError> {
-    let name = table.name();
-    let snapshot = table.snapshot();
+    let check = match mode {
+        Mode::Filter(pred, text) => Some((
+            Arc::clone(pred),
+            text.clone(),
+            Arc::clone(&table.snapshot().schema()),
+        )),
+        Mode::Append | Mode::Truncate | Mode::Dynamic | Mode::RowLevel(_) => None,
+    };
+    Ok(Planned::Ready {
+        plan: Arc::new(snapshot_plan(
+            e,
+            table.snapshot(),
+            table.name(),
+            table.partition_columns(),
+            files,
+            check,
+        )?),
+        create: Mutex::new(None),
+        replace: None,
+    })
+}
+
+/// The files' plan of a write on `snapshot` (also the MV sink's, `crate::mv`): one kernel
+/// transaction gives the write state and the stats schema.
+pub(crate) fn snapshot_plan(
+    e: &DeltaEngine,
+    snapshot: &SnapshotRef,
+    name: &str,
+    partition_columns: Vec<String>,
+    files: FileLimits,
+    check: Option<(PredicateRef, String, Arc<StructType>)>,
+) -> Result<Plan, KrishivError> {
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, name);
     let txn = Arc::clone(snapshot)
         .update_table(
@@ -1159,25 +1189,17 @@ fn plan_existing(
         .protocol()
         .writer_features()
         .is_some_and(|f| f.iter().any(|f| f.to_string() == "deletionVectors"));
-    let check = match mode {
-        Mode::Filter(pred, text) => Some((Arc::clone(pred), text.clone(), Arc::clone(&schema))),
-        Mode::Append | Mode::Truncate | Mode::Dynamic | Mode::RowLevel(_) => None,
-    };
-    Ok(Planned::Ready {
-        plan: Arc::new(Plan {
-            state,
-            stats_schema,
-            logical: Arc::new(
-                crate::engine::schema::to_arrow_schema(&schema).map_err(|err| kernel(&err))?,
-            ),
-            partition_columns: table.partition_columns(),
-            tight_bounds: tight,
-            table: name.to_owned(),
-            limits: files,
-            check,
-        }),
-        create: Mutex::new(None),
-        replace: None,
+    Ok(Plan {
+        state,
+        stats_schema,
+        logical: Arc::new(
+            crate::engine::schema::to_arrow_schema(&schema).map_err(|err| kernel(&err))?,
+        ),
+        partition_columns,
+        tight_bounds: tight,
+        table: name.to_owned(),
+        limits: files,
+        check,
     })
 }
 
@@ -1493,6 +1515,7 @@ impl DeltaWriteSink {
             dv_descriptors: HashMap::new(),
             read_set,
             user_metadata: self.options.user_metadata.clone(),
+            sink: None,
         };
         self.commit_staged(g, table, staged, written_paths)
             .await

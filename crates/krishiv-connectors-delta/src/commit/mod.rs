@@ -145,6 +145,25 @@ pub struct StagedCommit {
     pub read_set: ReadSet,
     /// `commitInfo.userMetadata`: Delta's `userMetadata` write option.
     pub user_metadata: Option<String>,
+    /// A streaming sink's commit (an MV sink's, design `0.4-M3-lake-mvs.md` §3.2): its `txn`
+    /// and tags, and the sink's conflict rule in place of the read set's.
+    pub sink: Option<SinkTxn>,
+}
+
+/// A streaming sink's commit (commit protocol D-8): a `txn` action `(app_id, version)` and
+/// extra `commitInfo.tags`. With one, the commit is not a blind append and its winners are
+/// checked by the sink's rule (see [`conflict`]): a winner carrying `app_id` at `version` or
+/// above means the group already landed (the commit is [`Committed::deduplicated`]), a
+/// winner carrying `app_id` below it is the sink's own and passes, a winner that changes no
+/// data (a compaction) passes, and any other data-changing winner conflicts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SinkTxn {
+    /// The `txn` app id (`<query id>/<sink id>`).
+    pub app_id: String,
+    /// The `txn` version: the epoch.
+    pub version: i64,
+    /// Extra `commitInfo.tags`, after the write id's.
+    pub tags: Vec<(String, String)>,
 }
 
 /// The bounds of the commit loop.
@@ -209,8 +228,9 @@ pub struct Committed {
     pub found_by_landed_check: bool,
     /// Commits since the last checkpoint, when the commit reported it (section 4.3).
     pub commits_since_checkpoint: Option<u64>,
-    /// The idempotency key was already committed: nothing was written, `version` is the table
-    /// version the lookup saw, and the statement's data files are orphans.
+    /// The idempotency key, or a sink's `txn` at this epoch or above, was already committed:
+    /// nothing was written, `version` is the table version the lookup saw, and the
+    /// statement's data files are orphans.
     pub deduplicated: bool,
 }
 

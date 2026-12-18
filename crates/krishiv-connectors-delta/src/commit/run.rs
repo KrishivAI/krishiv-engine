@@ -19,7 +19,7 @@ use krishiv_common::error::{
 };
 
 use super::conflict::{Checker, CurrentTxn, PartitionColumn};
-use super::winner::{self, FileAction};
+use super::winner::{self, FileAction, WinningCommit};
 use super::{Committed, ReadSet, RetryLimits, StagedCommit, StagedRemoves, WRITE_ID_TAG};
 use crate::engine::eval::create_many;
 use crate::engine::{DeltaEngine, KrishivEngineData};
@@ -96,7 +96,9 @@ pub async fn commit(
         .collect::<Result<Vec<_>, _>>()?
         .concat();
     let read_version = snapshot.version();
-    let blind_append = removes.is_empty() && !staged.read_set.reads_table();
+    // A sink's commit is conditional on the table it read (§3.2), never blind.
+    let blind_append =
+        removes.is_empty() && !staged.read_set.reads_table() && staged.sink.is_none();
     let mut read_set = staged.read_set.clone();
     // Files read with no partition predicate and no whole-table read: as a whole-table read
     // (wider is safe; Delta's scans always register a predicate).
@@ -114,6 +116,7 @@ pub async fn commit(
         domains: Vec::new(),
         blind_append,
         limits: *engine.limits(),
+        sink_app_id: staged.sink.as_ref().map(|t| t.app_id.clone()),
     }));
     let prepared = Arc::new(Prepared {
         engine_info: format!("krishiv {}", env!("CARGO_PKG_VERSION")),
@@ -210,11 +213,8 @@ fn check_winners(
     {
         return Ok(Round::Landed(w.version));
     }
-    if let Some(key) = &p.staged.idempotency_key {
-        let app = super::idempotency_app_id(key);
-        if let Some(w) = winners.iter().find(|w| w.app_ids.contains(&app)) {
-            return Ok(Round::Keyed(w.version));
-        }
+    if let Some(w) = winners.iter().find(|w| p.keyed_by(w)) {
+        return Ok(Round::Keyed(w.version));
     }
     if !skip_checks {
         for w in &winners {
@@ -244,28 +244,56 @@ fn deduplicated(version: u64) -> Committed {
     }
 }
 
-/// The version of `snapshot` when it already has this statement's idempotency key.
+/// The version of `snapshot` when it already has this statement's idempotency key, or its
+/// sink's `txn` at the sink's version or above.
 async fn keyed_version(
     engine: &DeltaEngine,
     snapshot: &SnapshotRef,
     p: &Arc<Prepared>,
 ) -> Result<Option<u64>, KrishivError> {
-    let Some(key) = &p.staged.idempotency_key else {
+    let keys = p.dedup_keys();
+    if keys.is_empty() {
         return Ok(None);
-    };
-    let (s, app, table) = (
-        Arc::clone(snapshot),
-        super::idempotency_app_id(key),
-        p.staged.table.clone(),
-    );
+    }
+    let (s, table) = (Arc::clone(snapshot), p.staged.table.clone());
     let found = engine
-        .delta_blocking(move |e| {
-            s.get_app_id_version(&app, e)
-                .map(|v| v.map(|_| s.version()))
-                .map_err(|err| from_kernel(&err, &table))
+        .delta_blocking(move |e| -> Result<Option<u64>, KrishivError> {
+            for (app, min) in &keys {
+                let v = s
+                    .get_app_id_version(app, e)
+                    .map_err(|err| from_kernel(&err, &table))?;
+                if v.is_some_and(|v| v >= *min) {
+                    return Ok(Some(s.version()));
+                }
+            }
+            Ok(None)
         })
         .await??;
     Ok(found)
+}
+
+impl Prepared {
+    /// The `txn`s that make this commit a duplicate: app id and the least version that counts
+    /// (the idempotency key's is recorded at version 1).
+    fn dedup_keys(&self) -> Vec<(String, i64)> {
+        let mut keys = Vec::new();
+        if let Some(key) = &self.staged.idempotency_key {
+            keys.push((super::idempotency_app_id(key), 1));
+        }
+        if let Some(sink) = &self.staged.sink {
+            keys.push((sink.app_id.clone(), sink.version));
+        }
+        keys
+    }
+
+    /// Whether winner `w` already committed this statement's key or sink group.
+    fn keyed_by(&self, w: &WinningCommit) -> bool {
+        self.dedup_keys().iter().any(|(app, min)| {
+            w.txns
+                .iter()
+                .any(|(id, v)| id == app && v.is_none_or(|v| v >= *min))
+        })
+    }
 }
 
 /// One attempt, on the log pool.
@@ -292,6 +320,9 @@ fn attempt(e: &DeltaEngine, snapshot: SnapshotRef, p: &Prepared) -> Result<Outco
         .map_err(|err| kernel(&err))?;
     if let Some(key) = &p.staged.idempotency_key {
         txn = txn.with_transaction_id(super::idempotency_app_id(key), 1);
+    }
+    if let Some(sink) = &p.staged.sink {
+        txn = txn.with_transaction_id(sink.app_id.clone(), sink.version);
     }
     for add in &p.staged.adds {
         txn.add_files(Box::new(KrishivEngineData::new(add.clone())));
@@ -444,9 +475,15 @@ pub(crate) fn commit_info_schema(user_metadata: bool) -> Arc<StructType> {
 
 /// Krishiv's commitInfo row: `isolationLevel`, `readVersion` and the write id's tag.
 fn commit_info_row(p: &Prepared) -> Result<RecordBatch, KrishivError> {
-    commit_info(
+    let extra = p
+        .staged
+        .sink
+        .as_ref()
+        .map_or(&[][..], |t| t.tags.as_slice());
+    commit_info_tagged(
         &p.staged.table,
         &p.staged.write_id,
+        extra,
         p.read_version,
         p.staged.user_metadata.as_deref(),
     )
@@ -460,12 +497,22 @@ pub(crate) fn commit_info(
     read_version: u64,
     user_metadata: Option<&str>,
 ) -> Result<RecordBatch, KrishivError> {
+    commit_info_tagged(table, write_id, &[], read_version, user_metadata)
+}
+
+/// [`commit_info`] with `extra` tags after the write id's.
+fn commit_info_tagged(
+    table: &str,
+    write_id: &str,
+    extra: &[(String, String)],
+    read_version: u64,
+    user_metadata: Option<&str>,
+) -> Result<RecordBatch, KrishivError> {
     let tags = MapData::try_new(
         MapType::new(DataType::STRING, DataType::STRING, true),
-        [(
-            Scalar::String(WRITE_ID_TAG.to_owned()),
-            Scalar::String(write_id.to_owned()),
-        )],
+        std::iter::once((WRITE_ID_TAG.to_owned(), write_id.to_owned()))
+            .chain(extra.iter().cloned())
+            .map(|(k, v)| (Scalar::String(k), Scalar::String(v))),
     )
     .map_err(|e| from_kernel(&e, table))?;
     let read_version = i64::try_from(read_version)
@@ -528,6 +575,7 @@ pub(crate) fn replace_lost(
         domains: Vec::new(),
         blind_append: false,
         limits: *e.limits(),
+        sink_app_id: None,
     });
     for w in &winners {
         if let Err(conflict) = checker.check(w) {

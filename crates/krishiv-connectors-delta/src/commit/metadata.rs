@@ -125,6 +125,7 @@ pub(crate) async fn commit_metadata(
         domains: Vec::new(),
         blind_append: true,
         limits: *engine.limits(),
+        sink_app_id: None,
     }));
     let change = Arc::new(change);
     let mut version = read_version + 1;

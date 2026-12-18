@@ -37,6 +37,9 @@ use crate::engine::DeltaEngine;
 use crate::error::from_kernel;
 use crate::features::snapshot_error;
 
+mod sink;
+pub use self::sink::MvWriter;
+
 /// Protocol features a commit may add to an MV table without a full refresh: they put no
 /// requirement on a file already written (commit protocol §7.2's list, plus the features the
 /// MV table is created with and those a legacy protocol implies).
@@ -57,13 +60,18 @@ const ACCEPTED_FEATURES: &[&str] = &[
 #[expect(missing_debug_implementations, reason = "DeltaEngine is not Debug")]
 pub struct DeltaMvTable {
     engine: DeltaEngine,
+    /// The sink's writes (`sink.rs`), when opened as an MV sink.
+    writer: Option<MvWriter>,
 }
 
 impl DeltaMvTable {
     /// The MV table at `engine`'s root.
     #[must_use]
     pub fn new(engine: DeltaEngine) -> Self {
-        Self { engine }
+        Self {
+            engine,
+            writer: None,
+        }
     }
 
     fn label(&self) -> String {

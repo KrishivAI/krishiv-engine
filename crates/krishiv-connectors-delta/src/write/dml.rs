@@ -892,6 +892,7 @@ pub(super) async fn stage(
             dv_descriptors,
             read_set,
             user_metadata: plan.user_metadata.clone(),
+            sink: None,
         }));
     }
     let mut metrics: Vec<(String, u64)> = Vec::new();
@@ -1009,6 +1010,7 @@ pub(super) async fn stage(
         dv_descriptors,
         read_set,
         user_metadata: plan.user_metadata.clone(),
+        sink: None,
     }))
 }
 

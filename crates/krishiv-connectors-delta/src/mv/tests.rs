@@ -26,6 +26,7 @@ struct Env {
     log: PathBuf,
     rt: tokio::runtime::Runtime,
     mv: DeltaMvTable,
+    pool: Arc<dyn MemoryPool>,
     next: u64,
 }
 
@@ -144,6 +145,7 @@ impl Env {
             log,
             rt,
             mv: DeltaMvTable::new(engine),
+            pool: process,
             next: 0,
         };
         env.commit(&[
@@ -563,3 +565,5 @@ fn newest_own_commit_finds_the_mark_its_version_and_tags() {
         None
     );
 }
+
+mod sink;
