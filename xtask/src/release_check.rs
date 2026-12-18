@@ -17,20 +17,33 @@ use std::process::Command;
 /// The released builder names of the generated function surfaces (ADR 0063, design D7).
 const RELEASED_NAMES: &str = "crates/krishiv-functions/src/surfaces/released-names.json";
 
-/// Whether the krishiv-functions test of the file passes in strict mode (every builder listed, none changed).
+/// The test of the released names file, run in strict mode (every builder listed, none changed). The write
+/// switch is removed from the environment: a shell that kept it from release step 1 would make the test
+/// rewrite the file and pass without checking.
+fn released_names_command(root: &Path) -> Command {
+    let mut cmd = Command::new("cargo");
+    cmd.args([
+        "test",
+        "--locked",
+        "-p",
+        "krishiv-functions",
+        "released_names_match_the_tree",
+        "--",
+        "--exact",
+        "surfaces::released::tests::released_names_match_the_tree",
+    ])
+    .env("KRISHIV_RELEASE_CHECK", "1")
+    .env_remove("KRISHIV_WRITE_RELEASED_NAMES")
+    .current_dir(root);
+    cmd
+}
+
+/// Whether that test ran (exactly one) and passed; a filter that matches nothing exits 0, so a renamed test
+/// would otherwise turn the check green.
 fn released_names_match(root: &Path) -> bool {
-    Command::new("cargo")
-        .args([
-            "test",
-            "-q",
-            "-p",
-            "krishiv-functions",
-            "released_names_match_the_tree",
-        ])
-        .env("KRISHIV_RELEASE_CHECK", "1")
-        .current_dir(root)
-        .status()
-        .is_ok_and(|s| s.success())
+    released_names_command(root).output().is_ok_and(|o| {
+        o.status.success() && String::from_utf8_lossy(&o.stdout).contains("1 passed")
+    })
 }
 
 /// Files a release depends on; a missing one is a failed check.
@@ -448,6 +461,15 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_released_names_check_never_writes() {
+        let cmd = released_names_command(Path::new("."));
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(envs.contains(&(std::ffi::OsStr::new("KRISHIV_WRITE_RELEASED_NAMES"), None)));
+        let args: Vec<_> = cmd.get_args().collect();
+        assert!(args.contains(&std::ffi::OsStr::new("--exact")));
+    }
 
     #[test]
     fn versions() {
