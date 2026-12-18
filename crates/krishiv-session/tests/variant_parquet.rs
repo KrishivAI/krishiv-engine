@@ -436,6 +436,47 @@ fn pushed_variant_extractions_return_the_same_rows() {
     }
 }
 
+/// A top-N over a scan with pushed variant extractions plans no late fetch
+/// (the fetch reads its deferred columns raw, which cannot apply the
+/// extractions) and returns the rows the late-fetch plan returns with the
+/// rule off.
+#[test]
+fn a_top_n_over_pushed_variant_extractions_plans_no_late_fetch() {
+    let q = "SELECT to_json(v), payload, id FROM (SELECT id, payload, v FROM t \
+             WHERE try_variant_get(v, '$.a', 'int') > 0 ORDER BY id DESC LIMIT 2)";
+    let s = session();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("t").to_str().unwrap().to_owned();
+    // Twelve files, so a late fetch is cheaper than reading every column.
+    let df = block_on(s.sql(
+        "SELECT id, 2000 + id AS year, repeat('x', 400) AS payload, \
+         parse_json(concat('{\"a\":', id, '}')) AS v FROM range(12)",
+    ))
+    .unwrap();
+    block_on(df.write().partition_by(["year"]).parquet(&root)).unwrap();
+    let df = s.read().parquet([root]);
+    block_on(df.create_or_replace_temp_view("t")).unwrap();
+    let plan = |s: &Session| {
+        texts(s, &format!("EXPLAIN {q}"))
+            .into_iter()
+            .flatten()
+            .collect::<String>()
+    };
+
+    block_on(s.sql("SET spark.sql.variant.pushVariantIntoScan = false")).unwrap();
+    let off = texts(&s, q);
+    let off_plan = plan(&s);
+    assert!(off_plan.contains("LateFetch"), "{off_plan}");
+
+    block_on(s.sql("SET spark.sql.variant.pushVariantIntoScan = true")).unwrap();
+    let on = texts(&s, q);
+    let on_plan = plan(&s);
+    assert!(on_plan.contains("VariantRequests: ["), "{on_plan}");
+    assert!(!on_plan.contains("LateFetch"), "{on_plan}");
+    assert_eq!(on, off);
+    assert_eq!(on.len(), 2);
+}
+
 /// The paths (dotted, from the root) of the groups annotated `VARIANT` in
 /// the Parquet file at `path`, and the footer's Spark schema.
 fn variant_annotations(path: &Path) -> (Vec<String>, Option<String>) {
