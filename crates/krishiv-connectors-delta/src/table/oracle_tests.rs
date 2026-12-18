@@ -341,6 +341,9 @@ const READABLE_TABLES: &[&str] = &[
     "partitioned",
     "timestamp-ntz",
     "variant",
+    "variant-shredded",
+    "variant-shredded-ga",
+    "variant-shredded-off",
     "vacuum-protocol-check",
     "v1-checkpoint",
     "v2-checkpoint",
@@ -359,6 +362,34 @@ fn spark_rows(name: &str) -> Option<(Vec<String>, Vec<Vec<Value>>)> {
     Some((fields, rows))
 }
 
+/// `rows` with each `{"variant": {metadata, value}}` (hex) replaced by its JSON text.
+fn variants_as_json(rows: Vec<Vec<Value>>) -> Vec<Vec<Value>> {
+    let hex = |v: &Value| -> Vec<u8> {
+        let s = v.as_str().unwrap();
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    let zone = krishiv_kernels::datetime::ZoneRef::Fixed(krishiv_kernels::datetime::FixedOffset(0));
+    rows.into_iter()
+        .map(|r| {
+            r.into_iter()
+                .map(|c| match c.get("variant") {
+                    Some(v) => {
+                        let (m, b) = (hex(&v["metadata"]), hex(&v["value"]));
+                        let v = krishiv_types::variant::VariantRef::new(&m, &b).unwrap();
+                        let mut text = String::new();
+                        krishiv_kernels::variant::write_json(&v, &zone, &mut text).unwrap();
+                        json!({ "variant_json": text })
+                    }
+                    None => c,
+                })
+                .collect()
+        })
+        .collect()
+}
+
 #[test]
 fn every_readable_table_matches_spark() {
     for name in READABLE_TABLES {
@@ -373,7 +404,17 @@ fn every_readable_table_matches_spark() {
             Some((fields, want)) => {
                 let names: Vec<&String> = schema.fields().iter().map(|f| f.name()).collect();
                 assert_eq!(names, fields.iter().collect::<Vec<_>>(), "{name}: columns");
-                assert_eq!(got, want, "{name}");
+                if name.starts_with("variant-shredded") {
+                    // The Parquet reader rebuilds a shredded value with a fresh dictionary, equal
+                    // to Spark's by `to_json`, not by bytes (krishiv-io `parquet/variant.rs`).
+                    assert_eq!(
+                        variants_as_json(got.clone()),
+                        variants_as_json(want),
+                        "{name}"
+                    );
+                } else {
+                    assert_eq!(got, want, "{name}");
+                }
             }
             None => {
                 // PR-08a's tables: ids only.
@@ -549,15 +590,32 @@ fn a_projection_reads_partition_and_data_columns_in_its_order() {
     );
 }
 
+/// The table delta-spark 4.4.1 makes for `delta.enableVariantShredding` (`variantShredding-preview`
+/// in both feature lists), once refused, now opens; its shredded rows are read in
+/// `READABLE_TABLES` (`variant-shredded*`).
 #[test]
-fn delta_unsupported_features_refused_on_oracle_tables() {
+fn a_variant_shredding_table_opens() {
     let env = Env::fixture("variant-shredding");
-    let e = env.open().unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::DeltaUnsupportedFeaturesForRead);
+    env.open().unwrap();
+}
+
+/// The shredded oracle file really is shredded (a `typed_value` group), so the oracle comparison
+/// above reads through the Parquet reader's shredded path.
+#[test]
+fn the_shredded_oracle_table_has_a_shredded_file() {
+    let e = expected("variant-shredded");
+    let footers = e["footer_schemas"].as_object().unwrap();
     assert!(
-        e.message().contains("variantShredding-preview"),
-        "{}",
-        e.message()
+        footers
+            .values()
+            .any(|f| f.as_str().unwrap().contains("typed_value"))
+    );
+    let off = expected("variant-shredded-off");
+    let footers = off["footer_schemas"].as_object().unwrap();
+    assert!(
+        footers
+            .values()
+            .all(|f| !f.as_str().unwrap().contains("typed_value"))
     );
 }
 

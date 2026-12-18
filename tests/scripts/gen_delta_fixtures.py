@@ -396,6 +396,101 @@ def scan_tables(spark: SparkSession, out: str) -> None:
     write_scan_expected(spark, vac, {"feature": "vacuumProtocolCheck"})
 
 
+def footer_schemas(spark: SparkSession, path: str) -> dict[str, str]:
+    """Each data file's Parquet schema as parquet-mr prints it (read in the oracle's JVM), keyed by
+    the file's name: whether delta-spark shredded a VARIANT column shows in its group."""
+    jvm = spark._jvm
+    conf = spark._jsc.hadoopConfiguration()
+    out = {}
+    for name in sorted(f for f in os.listdir(path) if f.endswith(".parquet")):
+        footer = jvm.org.apache.parquet.hadoop.ParquetFileReader.readFooter(
+            conf, jvm.org.apache.hadoop.fs.Path(os.path.join(path, name))
+        )
+        out[name] = footer.getFileMetaData().getSchema().toString()
+    return out
+
+
+#: Rows of the shredding tables: objects of one shape, so inference shreds `a`, `b` and `c.d`,
+#: then rows that leave the shape (a string `a`, a missing `b`, a scalar, NULL).
+VARIANT_SHREDDING_ROWS = 200
+
+
+def variant_shredding_tables(spark: SparkSession, out: str) -> None:
+    """VS4 (design/0.4-VS4-variant-lake.md section 6): Delta tables with `variantShredding`.
+
+    - ``variant-shredded``: ``delta.enableVariantShredding = true`` (delta-spark attaches the
+      feature name its ``forceUsePreviewTableFeature`` default picks);
+    - ``variant-shredded-ga``: the non-preview ``variantShredding`` feature named explicitly;
+    - ``variant-shredded-off``: the feature supported, the property unset: files unshredded.
+
+    (``variant-shredding``, written by ``scan``'s ``refused_tables``, is the empty table of the
+    same protocol from before Krishiv read the feature.)
+
+    Each ``EXPECTED.json`` records the rows, the protocol and every data file's footer schema.
+    An attempt delta-spark refuses is recorded in ``VARIANT-SHREDDING.json`` with its error."""
+    n = VARIANT_SHREDDING_ROWS
+    shaped = (
+        f'SELECT id, parse_json(format_string(\'{{"a": %d, "b": "s%d", "c": {{"d": %s}}}}\', '
+        f"id, id, CAST(id * 1.5 AS STRING))) AS v FROM range({n})"
+    )
+    odd = (
+        "SELECT /*+ COALESCE(1) */ * FROM VALUES "
+        f"""({n}, parse_json('{{"a": "text", "b": "x", "c": {{"d": 1}}}}')), """
+        f"""({n + 1}, parse_json('{{"a": 7, "c": {{"d": 2.5}}}}')), """
+        f"({n + 2}, parse_json('12.5')), "
+        f"({n + 3}, NULL) AS t(id, v)"
+    )
+    tables = {
+        "variant-shredded": "TBLPROPERTIES ('delta.enableVariantShredding' = 'true')",
+        "variant-shredded-ga": (
+            "TBLPROPERTIES ('delta.feature.variantShredding' = 'supported', 'delta.enableVariantShredding' = 'true')"
+        ),
+        "variant-shredded-off": "TBLPROPERTIES ('delta.feature.variantShredding-preview' = 'supported')",
+    }
+    report: dict = {}
+    for name, props in tables.items():
+        path = os.path.join(out, name)
+        try:
+            spark.sql(f"CREATE TABLE delta.`{path}` (id BIGINT, v VARIANT) USING delta {props}")
+            spark.sql(shaped).coalesce(1).write.format("delta").mode("append").save(path)
+            spark.sql(f"INSERT INTO delta.`{path}` {odd}")
+        except Exception as e:  # the oracle's refusal is the record
+            report[name] = oracle_error(e, path)
+            shutil.rmtree(path, ignore_errors=True)
+            continue
+        report[name] = {"created": True, "protocol": protocol(path)}
+        write_scan_expected(
+            spark,
+            path,
+            {
+                "feature": "variantShredding",
+                "table_properties": props,
+                "footer_schemas": footer_schemas(spark, path),
+                "conf": {
+                    k: spark.conf.get(k, None)
+                    for k in (
+                        "spark.sql.variant.writeShredding.enabled",
+                        "spark.databricks.delta.variantShredding.forceUsePreviewTableFeature",
+                    )
+                },
+            },
+        )
+    with open(os.path.join(out, "VARIANT-SHREDDING.json"), "w") as f:
+        json.dump(
+            {
+                "format_version": FORMAT_VERSION,
+                "generator": "tests/scripts/gen_delta_fixtures.py variant-shredding",
+                "spark": spark.version,
+                "delta_spark": "4.4.1",
+                "tables": report,
+            },
+            f,
+            indent=1,
+            sort_keys=True,
+        )
+        f.write("\n")
+
+
 def refused_tables(spark: SparkSession, out: str) -> None:
     """One table per refused reader feature delta-spark 4.4.1 can create; the attempts that
     fail are recorded in ``REFUSED.json`` with the oracle's error."""
@@ -3213,6 +3308,10 @@ def main(out: str, which: str = "checkpoint", src: str = "") -> None:
         probe_unknown_reader_feature(spark, out)
         drop_hadoop_crc(out)
         spark.stop()
+        return
+    if which == "variant-shredding":
+        variant_shredding_tables(spark, out)
+        drop_hadoop_crc(out)
         return
     if which == "scan":
         scan_tables(spark, out)
