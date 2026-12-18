@@ -36,6 +36,8 @@ pub enum Transport {
     Mcp,
     /// The web UI.
     Ui,
+    /// The SQL statement API over HTTP (`/api/sql/v1/`).
+    Statement,
 }
 
 impl Transport {
@@ -46,6 +48,7 @@ impl Transport {
             Self::FlightSql => "flight_sql",
             Self::Mcp => "mcp",
             Self::Ui => "ui",
+            Self::Statement => "statement",
         }
     }
 
@@ -59,6 +62,7 @@ impl Transport {
             2 => Self::FlightSql,
             3 => Self::Mcp,
             4 => Self::Ui,
+            5 => Self::Statement,
             _ => Self::Embedded,
         }
     }

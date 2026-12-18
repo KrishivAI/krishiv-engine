@@ -1,0 +1,667 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The statements a process knows (ADR 0067 §2): each one's owner, state, result and the session
+//! to interrupt; the per-caller admission count; waiting for a final state; the cancel signal
+//! every await of a running statement watches; and the sweep that removes a kept result at its age
+//! and forgets a statement a day after it finished. A caller keeps at most
+//! [`FINISHED_KEPT_PER_CALLER`] finished statements: past it the oldest is forgotten first.
+//!
+//! Lock order: the registry's map, then a record's (never the reverse); no lock is held across an
+//! `await`.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime};
+
+use krishiv_common::error::{KrishivError, KrishivServerDraining, KrishivStatementTooMany};
+use krishiv_session::Session;
+use serde_json::{Value, json};
+use tokio::sync::watch;
+use tokio::time::Instant;
+
+use super::model::{ErrorBody, Format, Manifest, State};
+use crate::auth::SessionOwner;
+
+/// How long a finished statement's record is kept (ADR 0067 §2).
+pub(crate) const FORGET_AFTER: Duration = Duration::from_secs(24 * 3600);
+
+/// The most finished statements a caller's records keep (ADR 0067 §2): past it the oldest is
+/// forgotten and its result removed.
+pub(crate) const FINISHED_KEPT_PER_CALLER: usize = 1000;
+
+/// A kept result to remove: the statement's id and the bytes it takes in the store.
+pub(crate) type Removal = (String, u64);
+
+/// What a statement is now.
+#[derive(Debug, Clone)]
+pub(crate) struct Snapshot {
+    /// The state.
+    pub(crate) state: State,
+    /// When it reached a final state.
+    pub(crate) finished_at: Option<SystemTime>,
+    /// When it reached a final state, on the process's clock.
+    pub(crate) finished: Option<Instant>,
+    /// The error of a failed or cancelled statement.
+    pub(crate) error: Option<ErrorBody>,
+    /// The manifest of a succeeded one.
+    pub(crate) manifest: Option<Arc<Manifest>>,
+    /// Bytes its kept result takes in the store.
+    pub(crate) result_bytes: u64,
+}
+
+/// One statement.
+#[derive(Debug)]
+pub(crate) struct Record {
+    /// Its id: 32 lowercase hex digits.
+    pub(crate) id: String,
+    /// Its owner.
+    pub(crate) owner: SessionOwner,
+    /// The result format asked for.
+    pub(crate) format: Format,
+    /// When it was submitted.
+    pub(crate) created_at: SystemTime,
+    state: watch::Sender<Snapshot>,
+    /// Set once by a cancel; every await of the running statement watches it.
+    cancel: watch::Sender<bool>,
+    session: Mutex<Option<Session>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Record {
+    /// What it is now.
+    #[must_use]
+    pub(crate) fn snapshot(&self) -> Snapshot {
+        self.state.borrow().clone()
+    }
+
+    /// Whether a cancel was asked.
+    #[must_use]
+    pub(crate) fn cancel_requested(&self) -> bool {
+        *self.cancel.borrow()
+    }
+
+    /// Resolves once a cancel was asked (at once when it already was): no cancel between two
+    /// checks is lost, since the flag stays set.
+    pub(crate) async fn cancelled(&self) {
+        let mut rx = self.cancel.subscribe();
+        // The sender lives as long as the record, which outlives this borrow.
+        let _ = rx.wait_for(|c| *c).await;
+    }
+
+    /// Records the session the statement runs in, so a cancel can interrupt it. Returns false
+    /// when a cancel was already asked (the caller stops).
+    pub(crate) fn attach_session(&self, session: &Session) -> bool {
+        *lock(&self.session) = Some(session.clone());
+        !self.cancel_requested()
+    }
+
+    /// Forgets the session (the statement is done with it).
+    pub(crate) fn detach_session(&self) {
+        *lock(&self.session) = None;
+    }
+
+    /// Asks the statement to stop: interrupts its session's queries. Nothing for a finished one.
+    pub(crate) fn cancel(&self) {
+        if self.snapshot().state.is_final() {
+            return;
+        }
+        self.cancel.send_replace(true);
+        let session = lock(&self.session).clone();
+        if let Some(s) = session {
+            s.interrupt_all();
+        }
+    }
+
+    fn update(&self, f: impl FnOnce(&mut Snapshot)) {
+        self.state.send_modify(f);
+    }
+
+    /// Marks it running (from pending only).
+    pub(crate) fn set_running(&self) {
+        self.update(|s| {
+            if s.state == State::Pending {
+                s.state = State::Running;
+            }
+        });
+    }
+
+    /// `succeeded` becomes `closed` here and nowhere else: the result's bytes are handed back once,
+    /// to the one caller that made the change (two sweeps, or a sweep and the per-caller cap, never
+    /// both remove it).
+    #[must_use]
+    pub(crate) fn close_result(&self) -> Option<Removal> {
+        let mut bytes = None;
+        self.update(|s| {
+            if s.state == State::Succeeded {
+                s.state = State::Closed;
+                bytes = Some(s.result_bytes);
+            }
+        });
+        bytes.map(|b| (self.id.clone(), b))
+    }
+
+    /// Waits at most `timeout` for a final state and returns what it is then.
+    pub(crate) async fn wait_final(&self, timeout: Duration) -> Snapshot {
+        let mut rx = self.state.subscribe();
+        let _ = tokio::time::timeout(timeout, rx.wait_for(|s| s.state.is_final())).await;
+        self.snapshot()
+    }
+
+    /// The statement object (ADR 0067 §3) as of `s`, `ttl` after the finish being when its result
+    /// goes; `rows` is the inline result of a `json` statement read while `s` was `succeeded`.
+    #[must_use]
+    pub(crate) fn to_json(&self, s: &Snapshot, ttl: Duration, rows: Option<Value>) -> Value {
+        let manifest = match (&s.manifest, s.state) {
+            (Some(m), State::Succeeded) => m.to_json(),
+            _ => Value::Null,
+        };
+        let expires_at = match s.state {
+            // The sweep forgets (and so closes) a statement [`FORGET_AFTER`] after its finish
+            // whatever the TTL, so that bounds the expiry and a `Duration::MAX` TTL cannot overflow.
+            State::Succeeded => s
+                .finished_at
+                .and_then(|f| f.checked_add(ttl.min(FORGET_AFTER)))
+                .map(rfc3339),
+            _ => None,
+        };
+        let result = match (s.state, rows) {
+            (State::Succeeded, Some(rows)) => json!({ "rows": rows }),
+            _ => Value::Null,
+        };
+        json!({
+            "statement_id": self.id,
+            "state": s.state.as_str(),
+            "created_at": rfc3339(self.created_at),
+            "finished_at": s.finished_at.map(rfc3339),
+            "expires_at": expires_at,
+            "error": s.error.as_ref().map(ErrorBody::to_json),
+            "manifest": manifest,
+            "result": result,
+        })
+    }
+}
+
+/// `t` as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+#[must_use]
+pub(crate) fn rfc3339(t: SystemTime) -> String {
+    let millis = match t.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
+        Err(e) => -i64::try_from(e.duration().as_millis()).unwrap_or(i64::MAX),
+    };
+    let base = super::json::iso_micros(millis.div_euclid(1000) * 1_000_000);
+    format!("{base}.{:03}Z", millis.rem_euclid(1000))
+}
+
+/// 128 random bits as 32 lowercase hex digits.
+///
+/// # Errors
+/// `INTERNAL_ERROR` when the OS has no randomness to give.
+pub(crate) fn new_id() -> Result<String, KrishivError> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| {
+        KrishivError::from(krishiv_common::error::InternalError {
+            message: format!("no randomness for a statement id: {e}"),
+        })
+    })?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[derive(Debug, Default)]
+struct Inner {
+    records: HashMap<String, Arc<Record>>,
+    active: HashMap<SessionOwner, usize>,
+    /// Each caller's finished statements, oldest first.
+    finished: HashMap<SessionOwner, VecDeque<String>>,
+    /// Set at shutdown ([`Registry::close`]): nothing more is admitted.
+    closed: bool,
+}
+
+/// Every statement of the process.
+#[derive(Debug)]
+pub(crate) struct Registry {
+    inner: Mutex<Inner>,
+    max_active: usize,
+    finished_kept: usize,
+}
+
+impl Registry {
+    /// A registry admitting at most `max_active` pending or running statements per caller.
+    #[must_use]
+    pub(crate) fn new(max_active: usize) -> Self {
+        Self::with_finished_kept(max_active, FINISHED_KEPT_PER_CALLER)
+    }
+
+    /// [`Self::new`] keeping at most `finished_kept` finished statements per caller.
+    #[must_use]
+    pub(crate) fn with_finished_kept(max_active: usize, finished_kept: usize) -> Self {
+        Self {
+            inner: Mutex::new(Inner::default()),
+            max_active: max_active.max(1),
+            finished_kept: finished_kept.max(1),
+        }
+    }
+
+    /// Admits a new statement of `owner`, or refuses it past the caller's limit.
+    ///
+    /// # Errors
+    /// `KRISHIV_STATEMENT_TOO_MANY` past the limit; `INTERNAL_ERROR` without randomness.
+    pub(crate) fn admit(
+        &self,
+        owner: SessionOwner,
+        format: Format,
+    ) -> Result<Arc<Record>, KrishivError> {
+        let id = new_id()?;
+        let key = owner.cap_key();
+        let mut inner = lock(&self.inner);
+        // Under the map's lock: a statement is either admitted before the shutdown closed the
+        // registry (and so cancelled and waited for by it) or refused.
+        if inner.closed {
+            return Err(KrishivServerDraining {}.into());
+        }
+        let active = inner.active.get(&key).copied().unwrap_or(0);
+        if active >= self.max_active {
+            return Err(KrishivStatementTooMany {
+                active: active.to_string(),
+            }
+            .into());
+        }
+        let (state, _) = watch::channel(Snapshot {
+            state: State::Pending,
+            finished_at: None,
+            finished: None,
+            error: None,
+            manifest: None,
+            result_bytes: 0,
+        });
+        let record = Arc::new(Record {
+            id: id.clone(),
+            owner,
+            format,
+            created_at: SystemTime::now(),
+            state,
+            cancel: watch::Sender::new(false),
+            session: Mutex::new(None),
+        });
+        *inner.active.entry(key).or_default() += 1;
+        inner.records.insert(id, Arc::clone(&record));
+        Ok(record)
+    }
+
+    /// Ends `record` in `state` (succeeded, failed or cancelled) once: frees its caller's slot and
+    /// counts it among the caller's finished statements. Returns the results of the statements that
+    /// pushed out of [`FINISHED_KEPT_PER_CALLER`] (forgotten here), for the caller to remove.
+    #[must_use]
+    pub(crate) fn finish(
+        &self,
+        record: &Record,
+        state: State,
+        error: Option<ErrorBody>,
+        manifest: Option<Manifest>,
+        result_bytes: u64,
+    ) -> Vec<Removal> {
+        self.finish_taken(record, state, error, manifest, result_bytes)
+            .1
+    }
+
+    /// [`Self::finish`], also saying whether this call ended the statement (`false`: it had
+    /// already ended, for example cancelled by the cancel route, and `manifest`'s result is the
+    /// caller's to remove).
+    #[must_use]
+    pub(crate) fn finish_taken(
+        &self,
+        record: &Record,
+        state: State,
+        error: Option<ErrorBody>,
+        manifest: Option<Manifest>,
+        result_bytes: u64,
+    ) -> (bool, Vec<Removal>) {
+        let key = record.owner.cap_key();
+        let mut forgotten = Vec::new();
+        let first = {
+            // The map's lock is held while the final state is published (lock order: map, then
+            // record), so a caller that sees the statement end also finds its slot free.
+            let mut inner = lock(&self.inner);
+            let mut first = false;
+            record.update(|s| {
+                if !s.state.is_final() {
+                    first = true;
+                    s.state = state;
+                    s.finished_at = Some(SystemTime::now());
+                    s.finished = Some(Instant::now());
+                    s.error = error;
+                    s.manifest = manifest.map(Arc::new);
+                    s.result_bytes = result_bytes;
+                }
+            });
+            if first {
+                if let Some(n) = inner.active.get_mut(&key) {
+                    *n = n.saturating_sub(1);
+                    if *n == 0 {
+                        inner.active.remove(&key);
+                    }
+                }
+                let done = inner.finished.entry(key).or_default();
+                done.push_back(record.id.clone());
+                let mut out = Vec::new();
+                while done.len() > self.finished_kept {
+                    if let Some(id) = done.pop_front() {
+                        out.push(id);
+                    }
+                }
+                for id in out {
+                    if let Some(r) = inner.records.remove(&id) {
+                        forgotten.push(r);
+                    }
+                }
+            }
+            first
+        };
+        record.detach_session();
+        if !first {
+            return (false, Vec::new());
+        }
+        // Outside the map's lock (lock order: map, then record).
+        (
+            true,
+            forgotten.iter().filter_map(|r| r.close_result()).collect(),
+        )
+    }
+
+    /// Admits nothing more (`KRISHIV_SERVER_DRAINING`), at shutdown: every statement admitted
+    /// before is in [`Self::unfinished`] or finished.
+    pub(crate) fn close(&self) {
+        lock(&self.inner).closed = true;
+    }
+
+    /// `owner`'s statement `id`; `None` for an unknown id or another caller's (one answer).
+    #[must_use]
+    pub(crate) fn get(&self, id: &str, owner: &SessionOwner) -> Option<Arc<Record>> {
+        let inner = lock(&self.inner);
+        inner
+            .records
+            .get(id)
+            .filter(|r| r.owner.cap_key() == owner.cap_key())
+            .cloned()
+    }
+
+    /// One sweep at `now`: succeeded statements older than `ttl` become `closed` and their results
+    /// are handed back for removal `(id, bytes)`; statements finished more than [`FORGET_AFTER`]
+    /// ago are forgotten, and closed first: a `ttl` above [`FORGET_AFTER`] never leaves a result
+    /// on disk, counted against the store, after its statement is gone.
+    pub(crate) fn sweep(&self, now: Instant, ttl: Duration) -> Vec<Removal> {
+        let records: Vec<Arc<Record>> = lock(&self.inner).records.values().cloned().collect();
+        let mut expired = Vec::new();
+        let mut forget = Vec::new();
+        for r in records {
+            let Some(finished) = r.snapshot().finished else {
+                continue;
+            };
+            let age = now.saturating_duration_since(finished);
+            let forgotten = age >= FORGET_AFTER;
+            if (age >= ttl || forgotten)
+                && let Some(removal) = r.close_result()
+            {
+                expired.push(removal);
+            }
+            if forgotten {
+                forget.push(r);
+            }
+        }
+        if !forget.is_empty() {
+            let mut inner = lock(&self.inner);
+            for r in forget {
+                inner.records.remove(&r.id);
+                let key = r.owner.cap_key();
+                if let Some(done) = inner.finished.get_mut(&key) {
+                    done.retain(|id| *id != r.id);
+                    if done.is_empty() {
+                        inner.finished.remove(&key);
+                    }
+                }
+            }
+        }
+        expired
+    }
+
+    /// Every statement the registry holds (for shutdown).
+    #[must_use]
+    pub(crate) fn all(&self) -> Vec<Arc<Record>> {
+        lock(&self.inner).records.values().cloned().collect()
+    }
+
+    /// Every statement still pending or running (for shutdown).
+    #[must_use]
+    pub(crate) fn unfinished(&self) -> Vec<Arc<Record>> {
+        lock(&self.inner)
+            .records
+            .values()
+            .filter(|r| !r.snapshot().state.is_final())
+            .cloned()
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use krishiv_common::error::ErrorClass;
+    use krishiv_common::principal::{Principal, PrincipalKind};
+    use krishiv_session::auth::{Authenticated, Method, Role};
+
+    use super::*;
+
+    fn owner(name: &str) -> SessionOwner {
+        SessionOwner::of(&Authenticated::new(
+            Principal::new(name, PrincipalKind::User),
+            Some(Role::Operator),
+            Method::Token,
+        ))
+    }
+
+    #[test]
+    fn ids_are_32_hex_digits_and_differ() {
+        let a = new_id().unwrap();
+        let b = new_id().unwrap();
+        assert_eq!(a.len(), 32);
+        assert!(
+            a.bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn a_statement_belongs_to_its_caller() {
+        let r = Registry::new(5);
+        let s = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+        assert!(r.get(&s.id, &owner("alice")).is_some());
+        assert!(r.get(&s.id, &owner("bob")).is_none());
+        assert!(r.get("0".repeat(32).as_str(), &owner("alice")).is_none());
+    }
+
+    #[test]
+    fn the_per_caller_limit_counts_only_unfinished_statements() {
+        let r = Registry::new(2);
+        let a = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+        let _b = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+        let e = r.admit(owner("alice"), Format::ArrowStream).unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::KrishivStatementTooMany);
+        assert!(
+            r.admit(owner("bob"), Format::ArrowStream).is_ok(),
+            "another caller has its own count"
+        );
+        assert!(r.finish(&a, State::Failed, None, None, 0).is_empty());
+        assert!(r.finish(&a, State::Failed, None, None, 0).is_empty());
+        assert!(r.admit(owner("alice"), Format::ArrowStream).is_ok());
+        assert!(
+            r.admit(owner("alice"), Format::ArrowStream).is_err(),
+            "a second finish frees nothing"
+        );
+    }
+
+    #[test]
+    fn a_finished_state_is_never_replaced() {
+        let r = Registry::new(2);
+        let a = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+        a.set_running();
+        assert_eq!(a.snapshot().state, State::Running);
+        assert!(r.finish(&a, State::Cancelled, None, None, 0).is_empty());
+        assert!(r.finish(&a, State::Succeeded, None, None, 0).is_empty());
+        a.set_running();
+        assert_eq!(a.snapshot().state, State::Cancelled);
+        assert_eq!(
+            a.to_json(&a.snapshot(), Duration::from_secs(1), None)["state"],
+            "cancelled"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#[tokio::test] blocks on its own runtime"
+    )]
+    async fn the_sweep_closes_old_results_and_forgets_old_statements() {
+        let r = Registry::new(2);
+        let a = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+        assert!(r.finish(&a, State::Succeeded, None, None, 42).is_empty());
+        let ttl = Duration::from_secs(3600);
+        assert!(r.sweep(Instant::now(), ttl).is_empty());
+        tokio::time::advance(ttl).await;
+        assert_eq!(r.sweep(Instant::now(), ttl), [(a.id.clone(), 42)]);
+        assert_eq!(a.snapshot().state, State::Closed);
+        assert!(r.sweep(Instant::now(), ttl).is_empty(), "removed once");
+        assert!(r.get(&a.id, &owner("alice")).is_some());
+        tokio::time::advance(FORGET_AFTER).await;
+        r.sweep(Instant::now(), ttl);
+        assert!(r.get(&a.id, &owner("alice")).is_none());
+    }
+
+    /// A `resultTtl` above [`FORGET_AFTER`]: the statement is forgotten at [`FORGET_AFTER`] and its
+    /// result is handed back for removal then, not left on disk (rev-f1 round 2, finding 1).
+    #[tokio::test(start_paused = true)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#[tokio::test] blocks on its own runtime"
+    )]
+    async fn a_forgotten_statement_hands_back_its_result_whatever_the_ttl() {
+        let r = Registry::new(2);
+        let a = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+        assert!(r.finish(&a, State::Succeeded, None, None, 42).is_empty());
+        let ttl = FORGET_AFTER * 2;
+        tokio::time::advance(FORGET_AFTER - Duration::from_secs(1)).await;
+        assert!(r.sweep(Instant::now(), ttl).is_empty());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(r.sweep(Instant::now(), ttl), [(a.id.clone(), 42)]);
+        assert_eq!(a.snapshot().state, State::Closed);
+        assert!(r.get(&a.id, &owner("alice")).is_none());
+        // Its `expires_at` says when that is, and a TTL past what a time holds does not overflow.
+        let finished = a.snapshot().finished_at.unwrap();
+        for ttl in [FORGET_AFTER * 2, Duration::MAX] {
+            let mut s = a.snapshot();
+            s.state = State::Succeeded;
+            assert_eq!(
+                a.to_json(&s, ttl, None)["expires_at"],
+                rfc3339(finished + FORGET_AFTER)
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#[tokio::test] blocks on its own runtime"
+    )]
+    async fn waiting_returns_at_the_final_state_or_the_timeout() {
+        let r = Arc::new(Registry::new(2));
+        let a = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+        let s = a.wait_final(Duration::from_secs(5)).await;
+        assert_eq!(s.state, State::Pending);
+        let (r2, a2) = (Arc::clone(&r), Arc::clone(&a));
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(r2.finish(&a2, State::Failed, None, None, 0).is_empty());
+        });
+        let start = Instant::now();
+        let s = a.wait_final(Duration::from_secs(30)).await;
+        assert_eq!(s.state, State::Failed);
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_result_is_closed_and_handed_back_once() {
+        let r = Registry::new(2);
+        let a = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+        assert!(r.finish(&a, State::Succeeded, None, None, 7).is_empty());
+        assert_eq!(a.close_result(), Some((a.id.clone(), 7)));
+        assert_eq!(a.close_result(), None, "a second sweep releases nothing");
+        assert_eq!(a.snapshot().state, State::Closed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#[tokio::test] blocks on its own runtime"
+    )]
+    async fn two_sweeps_at_once_remove_a_result_once() {
+        let r = Arc::new(Registry::new(2));
+        let a = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+        assert!(r.finish(&a, State::Succeeded, None, None, 9).is_empty());
+        let ttl = Duration::from_secs(1);
+        tokio::time::advance(ttl).await;
+        let now = Instant::now();
+        let (r1, r2) = (Arc::clone(&r), Arc::clone(&r));
+        let one = std::thread::spawn(move || r1.sweep(now, ttl));
+        let two = std::thread::spawn(move || r2.sweep(now, ttl));
+        let mut all = one.join().unwrap();
+        all.extend(two.join().unwrap());
+        assert_eq!(all, [(a.id.clone(), 9)]);
+    }
+
+    #[test]
+    fn a_caller_keeps_its_newest_finished_statements_only() {
+        let r = Registry::with_finished_kept(5, 2);
+        let a = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+        let b = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+        let c = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+        let other = r.admit(owner("bob"), Format::ArrowStream).unwrap();
+        assert!(r.finish(&other, State::Succeeded, None, None, 1).is_empty());
+        assert!(r.finish(&a, State::Succeeded, None, None, 10).is_empty());
+        assert!(r.finish(&b, State::Failed, None, None, 0).is_empty());
+        let removed = r.finish(&c, State::Succeeded, None, None, 30);
+        assert_eq!(
+            removed,
+            [(a.id.clone(), 10)],
+            "the oldest goes with its result"
+        );
+        assert!(r.get(&a.id, &owner("alice")).is_none());
+        assert_eq!(a.snapshot().state, State::Closed);
+        assert!(r.get(&b.id, &owner("alice")).is_some());
+        assert!(r.get(&c.id, &owner("alice")).is_some());
+        assert!(
+            r.get(&other.id, &owner("bob")).is_some(),
+            "another caller's count"
+        );
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#[tokio::test] blocks on its own runtime"
+    )]
+    async fn a_cancel_before_the_wait_is_seen() {
+        let r = Registry::new(2);
+        let a = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+        a.cancel();
+        tokio::time::timeout(Duration::from_secs(5), a.cancelled())
+            .await
+            .unwrap();
+        assert!(a.cancel_requested());
+    }
+
+    #[test]
+    fn rfc3339_has_milliseconds_and_z() {
+        let t = SystemTime::UNIX_EPOCH + Duration::from_millis(1_734_000_000_123);
+        assert_eq!(rfc3339(t), "2024-12-12T10:40:00.123Z");
+    }
+}

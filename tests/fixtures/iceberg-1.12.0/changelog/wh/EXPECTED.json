@@ -1,0 +1,1641 @@
+{
+ "_oracle": {
+  "iceberg": "1.12.0",
+  "spark": "4.1.0"
+ },
+ "cow": {
+  "metadata": "file:/wh/db/cow/metadata/v8.metadata.json",
+  "operations": [
+   "append",
+   "append",
+   "overwrite",
+   "overwrite",
+   "overwrite",
+   "replace",
+   "append"
+  ],
+  "parents": [
+   null,
+   0,
+   1,
+   2,
+   3,
+   4,
+   5
+  ],
+  "ranges": [
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 1,
+    "rows": [
+     [
+      6,
+      "n6",
+      "INSERT",
+      0,
+      1
+     ],
+     [
+      7,
+      "n7",
+      "INSERT",
+      0,
+      1
+     ],
+     [
+      8,
+      "n8",
+      "INSERT",
+      0,
+      1
+     ]
+    ],
+    "start": 0
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 2,
+    "rows": [
+     [
+      2,
+      "n2",
+      "DELETE",
+      0,
+      2
+     ]
+    ],
+    "start": 1
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 2,
+    "rows": [
+     [
+      2,
+      "n2",
+      "DELETE",
+      1,
+      2
+     ],
+     [
+      6,
+      "n6",
+      "INSERT",
+      0,
+      1
+     ],
+     [
+      7,
+      "n7",
+      "INSERT",
+      0,
+      1
+     ],
+     [
+      8,
+      "n8",
+      "INSERT",
+      0,
+      1
+     ]
+    ],
+    "start": 0
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 3,
+    "rows": [
+     [
+      7,
+      "n7",
+      "DELETE",
+      0,
+      3
+     ],
+     [
+      7,
+      "u",
+      "INSERT",
+      0,
+      3
+     ]
+    ],
+    "start": 2
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 3,
+    "rows": [
+     [
+      2,
+      "n2",
+      "DELETE",
+      0,
+      2
+     ],
+     [
+      7,
+      "n7",
+      "DELETE",
+      1,
+      3
+     ],
+     [
+      7,
+      "u",
+      "INSERT",
+      1,
+      3
+     ]
+    ],
+    "start": 1
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 3,
+    "rows": [
+     [
+      2,
+      "n2",
+      "DELETE",
+      1,
+      2
+     ],
+     [
+      6,
+      "n6",
+      "INSERT",
+      0,
+      1
+     ],
+     [
+      7,
+      "n7",
+      "DELETE",
+      2,
+      3
+     ],
+     [
+      7,
+      "n7",
+      "INSERT",
+      0,
+      1
+     ],
+     [
+      7,
+      "u",
+      "INSERT",
+      2,
+      3
+     ],
+     [
+      8,
+      "n8",
+      "INSERT",
+      0,
+      1
+     ]
+    ],
+    "start": 0
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 4,
+    "rows": [
+     [
+      3,
+      "m3",
+      "INSERT",
+      0,
+      4
+     ],
+     [
+      3,
+      "n3",
+      "DELETE",
+      0,
+      4
+     ],
+     [
+      9,
+      "m9",
+      "INSERT",
+      0,
+      4
+     ]
+    ],
+    "start": 3
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 4,
+    "rows": [
+     [
+      3,
+      "m3",
+      "INSERT",
+      1,
+      4
+     ],
+     [
+      3,
+      "n3",
+      "DELETE",
+      1,
+      4
+     ],
+     [
+      7,
+      "n7",
+      "DELETE",
+      0,
+      3
+     ],
+     [
+      7,
+      "u",
+      "INSERT",
+      0,
+      3
+     ],
+     [
+      9,
+      "m9",
+      "INSERT",
+      1,
+      4
+     ]
+    ],
+    "start": 2
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 4,
+    "rows": [
+     [
+      2,
+      "n2",
+      "DELETE",
+      0,
+      2
+     ],
+     [
+      3,
+      "m3",
+      "INSERT",
+      2,
+      4
+     ],
+     [
+      3,
+      "n3",
+      "DELETE",
+      2,
+      4
+     ],
+     [
+      7,
+      "n7",
+      "DELETE",
+      1,
+      3
+     ],
+     [
+      7,
+      "u",
+      "INSERT",
+      1,
+      3
+     ],
+     [
+      9,
+      "m9",
+      "INSERT",
+      2,
+      4
+     ]
+    ],
+    "start": 1
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 4,
+    "rows": [
+     [
+      2,
+      "n2",
+      "DELETE",
+      1,
+      2
+     ],
+     [
+      3,
+      "m3",
+      "INSERT",
+      3,
+      4
+     ],
+     [
+      3,
+      "n3",
+      "DELETE",
+      3,
+      4
+     ],
+     [
+      6,
+      "n6",
+      "INSERT",
+      0,
+      1
+     ],
+     [
+      7,
+      "n7",
+      "DELETE",
+      2,
+      3
+     ],
+     [
+      7,
+      "n7",
+      "INSERT",
+      0,
+      1
+     ],
+     [
+      7,
+      "u",
+      "INSERT",
+      2,
+      3
+     ],
+     [
+      8,
+      "n8",
+      "INSERT",
+      0,
+      1
+     ],
+     [
+      9,
+      "m9",
+      "INSERT",
+      3,
+      4
+     ]
+    ],
+    "start": 0
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 5,
+    "rows": [],
+    "start": 4
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 5,
+    "rows": [
+     [
+      3,
+      "m3",
+      "INSERT",
+      0,
+      4
+     ],
+     [
+      3,
+      "n3",
+      "DELETE",
+      0,
+      4
+     ],
+     [
+      9,
+      "m9",
+      "INSERT",
+      0,
+      4
+     ]
+    ],
+    "start": 3
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 5,
+    "rows": [
+     [
+      3,
+      "m3",
+      "INSERT",
+      1,
+      4
+     ],
+     [
+      3,
+      "n3",
+      "DELETE",
+      1,
+      4
+     ],
+     [
+      7,
+      "n7",
+      "DELETE",
+      0,
+      3
+     ],
+     [
+      7,
+      "u",
+      "INSERT",
+      0,
+      3
+     ],
+     [
+      9,
+      "m9",
+      "INSERT",
+      1,
+      4
+     ]
+    ],
+    "start": 2
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 5,
+    "rows": [
+     [
+      2,
+      "n2",
+      "DELETE",
+      0,
+      2
+     ],
+     [
+      3,
+      "m3",
+      "INSERT",
+      2,
+      4
+     ],
+     [
+      3,
+      "n3",
+      "DELETE",
+      2,
+      4
+     ],
+     [
+      7,
+      "n7",
+      "DELETE",
+      1,
+      3
+     ],
+     [
+      7,
+      "u",
+      "INSERT",
+      1,
+      3
+     ],
+     [
+      9,
+      "m9",
+      "INSERT",
+      2,
+      4
+     ]
+    ],
+    "start": 1
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 5,
+    "rows": [
+     [
+      2,
+      "n2",
+      "DELETE",
+      1,
+      2
+     ],
+     [
+      3,
+      "m3",
+      "INSERT",
+      3,
+      4
+     ],
+     [
+      3,
+      "n3",
+      "DELETE",
+      3,
+      4
+     ],
+     [
+      6,
+      "n6",
+      "INSERT",
+      0,
+      1
+     ],
+     [
+      7,
+      "n7",
+      "DELETE",
+      2,
+      3
+     ],
+     [
+      7,
+      "n7",
+      "INSERT",
+      0,
+      1
+     ],
+     [
+      7,
+      "u",
+      "INSERT",
+      2,
+      3
+     ],
+     [
+      8,
+      "n8",
+      "INSERT",
+      0,
+      1
+     ],
+     [
+      9,
+      "m9",
+      "INSERT",
+      3,
+      4
+     ]
+    ],
+    "start": 0
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 6,
+    "rows": [
+     [
+      10,
+      "n10",
+      "INSERT",
+      0,
+      6
+     ],
+     [
+      11,
+      "n11",
+      "INSERT",
+      0,
+      6
+     ]
+    ],
+    "start": 5
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 6,
+    "rows": [
+     [
+      10,
+      "n10",
+      "INSERT",
+      0,
+      6
+     ],
+     [
+      11,
+      "n11",
+      "INSERT",
+      0,
+      6
+     ]
+    ],
+    "start": 4
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 6,
+    "rows": [
+     [
+      10,
+      "n10",
+      "INSERT",
+      1,
+      6
+     ],
+     [
+      11,
+      "n11",
+      "INSERT",
+      1,
+      6
+     ],
+     [
+      3,
+      "m3",
+      "INSERT",
+      0,
+      4
+     ],
+     [
+      3,
+      "n3",
+      "DELETE",
+      0,
+      4
+     ],
+     [
+      9,
+      "m9",
+      "INSERT",
+      0,
+      4
+     ]
+    ],
+    "start": 3
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 6,
+    "rows": [
+     [
+      10,
+      "n10",
+      "INSERT",
+      2,
+      6
+     ],
+     [
+      11,
+      "n11",
+      "INSERT",
+      2,
+      6
+     ],
+     [
+      3,
+      "m3",
+      "INSERT",
+      1,
+      4
+     ],
+     [
+      3,
+      "n3",
+      "DELETE",
+      1,
+      4
+     ],
+     [
+      7,
+      "n7",
+      "DELETE",
+      0,
+      3
+     ],
+     [
+      7,
+      "u",
+      "INSERT",
+      0,
+      3
+     ],
+     [
+      9,
+      "m9",
+      "INSERT",
+      1,
+      4
+     ]
+    ],
+    "start": 2
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 6,
+    "rows": [
+     [
+      10,
+      "n10",
+      "INSERT",
+      3,
+      6
+     ],
+     [
+      11,
+      "n11",
+      "INSERT",
+      3,
+      6
+     ],
+     [
+      2,
+      "n2",
+      "DELETE",
+      0,
+      2
+     ],
+     [
+      3,
+      "m3",
+      "INSERT",
+      2,
+      4
+     ],
+     [
+      3,
+      "n3",
+      "DELETE",
+      2,
+      4
+     ],
+     [
+      7,
+      "n7",
+      "DELETE",
+      1,
+      3
+     ],
+     [
+      7,
+      "u",
+      "INSERT",
+      1,
+      3
+     ],
+     [
+      9,
+      "m9",
+      "INSERT",
+      2,
+      4
+     ]
+    ],
+    "start": 1
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 6,
+    "rows": [
+     [
+      10,
+      "n10",
+      "INSERT",
+      4,
+      6
+     ],
+     [
+      11,
+      "n11",
+      "INSERT",
+      4,
+      6
+     ],
+     [
+      2,
+      "n2",
+      "DELETE",
+      1,
+      2
+     ],
+     [
+      3,
+      "m3",
+      "INSERT",
+      3,
+      4
+     ],
+     [
+      3,
+      "n3",
+      "DELETE",
+      3,
+      4
+     ],
+     [
+      6,
+      "n6",
+      "INSERT",
+      0,
+      1
+     ],
+     [
+      7,
+      "n7",
+      "DELETE",
+      2,
+      3
+     ],
+     [
+      7,
+      "n7",
+      "INSERT",
+      0,
+      1
+     ],
+     [
+      7,
+      "u",
+      "INSERT",
+      2,
+      3
+     ],
+     [
+      8,
+      "n8",
+      "INSERT",
+      0,
+      1
+     ],
+     [
+      9,
+      "m9",
+      "INSERT",
+      3,
+      4
+     ]
+    ],
+    "start": 0
+   }
+  ],
+  "snapshots": [
+   3167139795249291969,
+   8018334449360142314,
+   5056502502797634845,
+   7470189994556423242,
+   2595894111482256392,
+   4479127244623921317,
+   2112105349607817330
+  ]
+ },
+ "duplicates": {
+  "metadata": "file:/wh/db/duplicates/metadata/v4.metadata.json",
+  "operations": [
+   "append",
+   "append",
+   "overwrite"
+  ],
+  "parents": [
+   null,
+   0,
+   1
+  ],
+  "ranges": [
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 1,
+    "rows": [
+     [
+      1,
+      "same",
+      "INSERT",
+      0,
+      1
+     ]
+    ],
+    "start": 0
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 2,
+    "rows": [
+     [
+      1,
+      "same",
+      "DELETE",
+      0,
+      2
+     ],
+     [
+      1,
+      "same",
+      "DELETE",
+      0,
+      2
+     ],
+     [
+      1,
+      "same",
+      "DELETE",
+      0,
+      2
+     ]
+    ],
+    "start": 1
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 2,
+    "rows": [
+     [
+      1,
+      "same",
+      "DELETE",
+      1,
+      2
+     ],
+     [
+      1,
+      "same",
+      "DELETE",
+      1,
+      2
+     ],
+     [
+      1,
+      "same",
+      "DELETE",
+      1,
+      2
+     ],
+     [
+      1,
+      "same",
+      "INSERT",
+      0,
+      1
+     ]
+    ],
+    "start": 0
+   }
+  ],
+  "snapshots": [
+   6349502257150881449,
+   7068412625246761432,
+   2425887596925329221
+  ]
+ },
+ "dvs": {
+  "metadata": "file:/wh/db/dvs/metadata/v4.metadata.json",
+  "operations": [
+   "append",
+   "delete",
+   "append"
+  ],
+  "parents": [
+   null,
+   0,
+   1
+  ],
+  "ranges": [
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 1,
+    "error": "java.lang.UnsupportedOperationException: Delete files are currently not supported in changelog scans",
+    "start": 0
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 2,
+    "error": "java.lang.UnsupportedOperationException: Delete files are currently not supported in changelog scans",
+    "start": 1
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 2,
+    "error": "java.lang.UnsupportedOperationException: Delete files are currently not supported in changelog scans",
+    "start": 0
+   }
+  ],
+  "snapshots": [
+   7261291180395897180,
+   7453315396209095808,
+   7087535686761763783
+  ]
+ },
+ "evolved": {
+  "metadata": "file:/wh/db/evolved/metadata/v9.metadata.json",
+  "operations": [
+   "append",
+   "append",
+   "overwrite",
+   "append"
+  ],
+  "parents": [
+   null,
+   0,
+   1,
+   2
+  ],
+  "ranges": [
+   {
+    "columns": [
+     "id",
+     "label",
+     "later",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 1,
+    "rows": [
+     [
+      4,
+      "n4",
+      null,
+      "INSERT",
+      0,
+      1
+     ]
+    ],
+    "start": 0
+   },
+   {
+    "columns": [
+     "id",
+     "label",
+     "later",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 2,
+    "rows": [
+     [
+      2,
+      "n2",
+      null,
+      "DELETE",
+      0,
+      2
+     ]
+    ],
+    "start": 1
+   },
+   {
+    "columns": [
+     "id",
+     "label",
+     "later",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 2,
+    "rows": [
+     [
+      2,
+      "n2",
+      null,
+      "DELETE",
+      1,
+      2
+     ],
+     [
+      4,
+      "n4",
+      null,
+      "INSERT",
+      0,
+      1
+     ]
+    ],
+    "start": 0
+   },
+   {
+    "columns": [
+     "id",
+     "label",
+     "later",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 3,
+    "rows": [
+     [
+      5,
+      "n5",
+      null,
+      "INSERT",
+      0,
+      3
+     ]
+    ],
+    "start": 2
+   },
+   {
+    "columns": [
+     "id",
+     "label",
+     "later",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 3,
+    "rows": [
+     [
+      2,
+      "n2",
+      null,
+      "DELETE",
+      0,
+      2
+     ],
+     [
+      5,
+      "n5",
+      null,
+      "INSERT",
+      1,
+      3
+     ]
+    ],
+    "start": 1
+   },
+   {
+    "columns": [
+     "id",
+     "label",
+     "later",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 3,
+    "rows": [
+     [
+      2,
+      "n2",
+      null,
+      "DELETE",
+      1,
+      2
+     ],
+     [
+      4,
+      "n4",
+      null,
+      "INSERT",
+      0,
+      1
+     ],
+     [
+      5,
+      "n5",
+      null,
+      "INSERT",
+      2,
+      3
+     ]
+    ],
+    "start": 0
+   }
+  ],
+  "snapshots": [
+   2067612128779193101,
+   7753948412170608816,
+   6322731255444920826,
+   1370106592184948341
+  ]
+ },
+ "overwritten": {
+  "metadata": "file:/wh/db/overwritten/metadata/v4.metadata.json",
+  "operations": [
+   "append",
+   "delete",
+   "overwrite"
+  ],
+  "parents": [
+   null,
+   0,
+   1
+  ],
+  "ranges": [
+   {
+    "columns": [
+     "id",
+     "part",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 1,
+    "rows": [
+     [
+      3,
+      "b",
+      "DELETE",
+      0,
+      1
+     ]
+    ],
+    "start": 0
+   },
+   {
+    "columns": [
+     "id",
+     "part",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 2,
+    "rows": [
+     [
+      1,
+      "a",
+      "DELETE",
+      0,
+      2
+     ],
+     [
+      2,
+      "a",
+      "DELETE",
+      0,
+      2
+     ],
+     [
+      4,
+      "c",
+      "DELETE",
+      0,
+      2
+     ],
+     [
+      5,
+      "z",
+      "INSERT",
+      0,
+      2
+     ],
+     [
+      6,
+      "z",
+      "INSERT",
+      0,
+      2
+     ]
+    ],
+    "start": 1
+   },
+   {
+    "columns": [
+     "id",
+     "part",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 2,
+    "rows": [
+     [
+      1,
+      "a",
+      "DELETE",
+      1,
+      2
+     ],
+     [
+      2,
+      "a",
+      "DELETE",
+      1,
+      2
+     ],
+     [
+      3,
+      "b",
+      "DELETE",
+      0,
+      1
+     ],
+     [
+      4,
+      "c",
+      "DELETE",
+      1,
+      2
+     ],
+     [
+      5,
+      "z",
+      "INSERT",
+      1,
+      2
+     ],
+     [
+      6,
+      "z",
+      "INSERT",
+      1,
+      2
+     ]
+    ],
+    "start": 0
+   }
+  ],
+  "snapshots": [
+   4501231125763481294,
+   7115811361759385733,
+   1580078718757567232
+  ]
+ },
+ "pos_deletes": {
+  "metadata": "file:/wh/db/pos_deletes/metadata/v4.metadata.json",
+  "operations": [
+   "append",
+   "delete",
+   "append"
+  ],
+  "parents": [
+   null,
+   0,
+   1
+  ],
+  "ranges": [
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 1,
+    "error": "java.lang.UnsupportedOperationException: Delete files are currently not supported in changelog scans",
+    "start": 0
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 2,
+    "error": "java.lang.UnsupportedOperationException: Delete files are currently not supported in changelog scans",
+    "start": 1
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 2,
+    "error": "java.lang.UnsupportedOperationException: Delete files are currently not supported in changelog scans",
+    "start": 0
+   }
+  ],
+  "snapshots": [
+   1677958696740322611,
+   8992147837182276403,
+   7036427902548304220
+  ]
+ },
+ "rolled_back": {
+  "metadata": "file:/wh/db/rolled_back/metadata/v5.metadata.json",
+  "operations": [
+   "append",
+   "append",
+   "append"
+  ],
+  "parents": [
+   null,
+   0,
+   0
+  ],
+  "ranges": [
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 1,
+    "rows": [
+     [
+      3,
+      "n3",
+      "INSERT",
+      0,
+      1
+     ],
+     [
+      4,
+      "n4",
+      "INSERT",
+      0,
+      1
+     ]
+    ],
+    "start": 0
+   },
+   {
+    "columns": [
+     "id",
+     "name",
+     "_change_type",
+     "_change_ordinal",
+     "_commit_snapshot_id"
+    ],
+    "end": 2,
+    "rows": [
+     [
+      5,
+      "n5",
+      "INSERT",
+      0,
+      2
+     ],
+     [
+      6,
+      "n6",
+      "INSERT",
+      0,
+      2
+     ]
+    ],
+    "start": 0
+   }
+  ],
+  "snapshots": [
+   3546633284841579813,
+   337041771405095332,
+   8978149903471115972
+  ]
+ }
+}
