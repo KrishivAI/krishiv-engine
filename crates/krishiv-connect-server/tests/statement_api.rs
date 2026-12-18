@@ -178,6 +178,16 @@ fn request(
     for (k, v) in extra {
         request = request.header(*k, *v);
     }
+    if !extra.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
+        request = request.header(header::HOST, "localhost:15002");
+    }
+    if method != "GET"
+        && !extra
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+    {
+        request = request.header(header::CONTENT_TYPE, "application/json");
+    }
     if let Some(t) = token {
         request = request.header(header::AUTHORIZATION, format!("Bearer {t}"));
     }
@@ -1616,4 +1626,149 @@ async fn a_statement_past_the_read_bound_is_answered_without_its_rows() {
     drop(unread);
     let s = call(&api, "GET", &path, Some(OPERATOR), None, None).await;
     assert!(!s.json()["result"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cross_origin_form_post_is_415_and_runs_nothing() {
+    let api = api();
+    // What a page's `fetch` sends without a preflight: a CORS-simple type.
+    for content_type in [
+        "text/plain",
+        "application/x-www-form-urlencoded",
+        "multipart/form-data",
+    ] {
+        let a = call_with(
+            &api,
+            "POST",
+            BASE,
+            Some(OPERATOR),
+            None,
+            &[
+                ("content-type", content_type),
+                ("origin", "https://evil.example"),
+                ("sec-fetch-site", "cross-site"),
+            ],
+            Some(json!({"statement": "SELECT 1"})),
+        )
+        .await;
+        assert_eq!(
+            a.status,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "{content_type}"
+        );
+    }
+    // Neither does a cancel (no body) run on a simple type, nor a POST without any type.
+    let a = call_with(
+        &api,
+        "POST",
+        &format!("{BASE}/anything/cancel"),
+        Some(OPERATOR),
+        None,
+        &[("content-type", "text/plain")],
+        None,
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let mut raw = request("POST", BASE, Some(OPERATOR), None, &[], Body::from("{}"));
+    raw.headers_mut().remove(header::CONTENT_TYPE);
+    let a = api.router.clone().oneshot(raw).await.expect("answer");
+    assert_eq!(a.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    // JSON with a charset is still JSON.
+    let a = call_with(
+        &api,
+        "POST",
+        BASE,
+        Some(OPERATOR),
+        None,
+        &[("content-type", "application/json; charset=utf-8")],
+        Some(json!({"statement": "SELECT 1"})),
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::OK);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rebinding_host_is_421_on_a_loopback_listener() {
+    let api = api();
+    for host in [
+        "evil.example:8080",
+        "evil.example",
+        "127.0.0.1.evil.example",
+        "[::1",
+    ] {
+        let a = call_with(
+            &api,
+            "POST",
+            BASE,
+            Some(OPERATOR),
+            None,
+            &[("host", host)],
+            Some(json!({"statement": "SELECT 1"})),
+        )
+        .await;
+        assert_eq!(a.status, StatusCode::MISDIRECTED_REQUEST, "{host}");
+        // Every route has the check, reads included.
+        let a = call_with(
+            &api,
+            "GET",
+            &format!("{BASE}/x"),
+            Some(OPERATOR),
+            None,
+            &[("host", host)],
+            None,
+        )
+        .await;
+        assert_eq!(a.status, StatusCode::MISDIRECTED_REQUEST, "{host}");
+    }
+    for host in ["localhost:8080", "127.0.0.1", "[::1]:15002", "LOCALHOST"] {
+        let a = call_with(
+            &api,
+            "POST",
+            BASE,
+            Some(OPERATOR),
+            None,
+            &[("host", host)],
+            Some(json!({"statement": "SELECT 1"})),
+        )
+        .await;
+        assert_eq!(a.status, StatusCode::OK, "{host}");
+    }
+    // An allowed host passes; on a listener that is not loopback any Host does.
+    let allowed = api_with(|c| c.allowed_hosts = vec!["sql.example.com".to_owned()]);
+    let a = call_with(
+        &allowed,
+        "GET",
+        &format!("{BASE}/x"),
+        Some(OPERATOR),
+        None,
+        &[("host", "sql.example.com:443")],
+        None,
+    )
+    .await;
+    assert_ne!(a.status, StatusCode::MISDIRECTED_REQUEST);
+    let open = api_with(|c| c.loopback = false);
+    let a = call_with(
+        &open,
+        "GET",
+        &format!("{BASE}/x"),
+        Some(OPERATOR),
+        None,
+        &[("host", "anything.example")],
+        None,
+    )
+    .await;
+    assert_ne!(a.status, StatusCode::MISDIRECTED_REQUEST);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn error_message_parameters_are_redacted_like_the_message() {
+    let api = api();
+    let a = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT CAST('https://user:hunter2secret@host.example/x' AS INT)"}),
+    )
+    .await;
+    let text = String::from_utf8_lossy(&a.body);
+    assert!(!text.contains("hunter2secret"), "{text}");
 }
