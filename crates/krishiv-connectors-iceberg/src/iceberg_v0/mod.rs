@@ -3,6 +3,7 @@
 //! is private: what leaves it is Krishiv types only.
 
 pub(crate) mod append;
+pub(crate) mod changelog;
 pub(crate) mod commit;
 pub(crate) mod data_file;
 pub(crate) mod delete_write;
@@ -27,6 +28,10 @@ pub(crate) mod sink;
 pub(crate) mod statistics_file;
 pub(crate) mod stats;
 pub(crate) mod storage;
+pub(crate) mod stream_source;
+#[cfg(test)]
+#[cfg(unix)]
+mod stream_source_tests;
 pub(crate) mod table;
 #[cfg(feature = "testing")]
 pub(crate) mod testing;

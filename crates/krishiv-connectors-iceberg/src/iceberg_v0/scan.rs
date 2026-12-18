@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use futures::{StreamExt, TryStreamExt};
+use futures::StreamExt;
 use iceberg::io::{FileIO, FileRead};
 use iceberg::spec::{
     DataContentType, DataFileFormat, FormatVersion, Literal, Manifest, ManifestContentType,
@@ -667,12 +667,18 @@ pub(crate) async fn plan_files(
     };
     // Each manifest's entries are pruned as its read completes (in manifest
     // order), so only the files kept are listed, not every entry read.
-    let mut per_manifest = std::pin::pin!(
-        futures::stream::iter(kept.iter())
-            .map(|m| manifest_entries(io, m, env))
-            .buffered(MANIFEST_CONCURRENCY)
-    );
-    while let Some(entries) = per_manifest.try_next().await? {
+    // A loop over a `FuturesOrdered`, not a stream `map` closure: that closure makes this
+    // future's `Send` unprovable inside a boxed future (rustc's higher-ranked closure limit).
+    let mut rest = kept.iter();
+    let mut pending = futures::stream::FuturesOrdered::new();
+    for m in rest.by_ref().take(MANIFEST_CONCURRENCY) {
+        pending.push_back(manifest_entries(io, m, env));
+    }
+    while let Some(entries) = pending.next().await {
+        let entries = entries?;
+        if let Some(m) = rest.next() {
+            pending.push_back(manifest_entries(io, m, env));
+        }
         for entry in entries.iter().cloned() {
             match entry {
                 CachedEntry::Data(d) => {
