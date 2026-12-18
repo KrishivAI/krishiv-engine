@@ -902,5 +902,29 @@ async fn an_unaddressable_name_does_not_hide_its_siblings() {
         assert_eq!(one.common_prefixes.len(), 1, "{components}");
         let all: Vec<_> = s.list(Some(&at)).try_collect().await.unwrap();
         assert_eq!(all.len(), 3, "{components}: {all:?}");
+        // A name that is not UTF-8 is left out the same way.
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let odd = std::ffi::OsStr::from_bytes(b"bad\xff.parquet");
+            if std::fs::write(dir.join(odd), b"6").is_ok() {
+                let again = s.list_with_delimiter(Some(&at)).await.unwrap();
+                assert_eq!(again.objects.len(), 2, "{components}");
+            }
+        }
+        // The tree walk emits neither the file nor the directory with such a name.
+        let tree = s.list_tree(&at).await.unwrap();
+        let mut seen: Vec<_> = tree
+            .iter()
+            .map(|e| e.meta.location.as_ref().to_owned())
+            .collect();
+        seen.sort();
+        assert!(
+            seen.iter().all(|p| !p.contains('\n')),
+            "{components}: {seen:?}"
+        );
+        assert!(
+            seen.iter().any(|p| p.ends_with("/sub")),
+            "{components}: {seen:?}"
+        );
     }
 }
