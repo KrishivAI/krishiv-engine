@@ -17,7 +17,10 @@
 //!   what its memory allows. A stream with no other to wait for asks the
 //!   pool with spilling but no abort
 //!   ([`MemoryPool::reserve_without_abort`]), and if that cannot make room
-//!   it goes on without the bytes, counted as over-committed.
+//!   it goes on without the bytes, counted as over-committed. A share whose
+//!   stream is *parked* (`ScanGate::park`: its driver waits on what is
+//!   downstream of the scan, such as an ordered result's turn, which may be
+//!   this very stream's) is not waited for, so a wait never closes a cycle.
 //! - **Revocation.** The shares are a last-resort spill victim
 //!   ([`Spillable::last_resort`]): when spilling everything else cannot
 //!   fund a request, the arbitrator revokes them, at once and without I/O,
@@ -47,6 +50,8 @@ struct Share {
     /// The stream asks the pool for a share with other streams waiting
     /// meanwhile.
     claim: bool,
+    /// The stream's driver waits downstream of the scan (module docs).
+    parked: bool,
 }
 
 impl Share {
@@ -90,6 +95,14 @@ impl State {
 
     fn get(&self, id: u64) -> Share {
         self.shares.get(&id).copied().unwrap_or_default()
+    }
+
+    /// Whether a stream other than `id` holds a share and is not parked:
+    /// one admission may wait for.
+    fn busy_other(&self, id: u64) -> bool {
+        self.shares
+            .iter()
+            .any(|(&other, s)| other != id && s.active() && !s.parked)
     }
 }
 
@@ -138,7 +151,10 @@ impl Inner {
         st.set(id, share);
         let reserved = st.shares.values().map(|s| s.reserved).sum();
         self.reserved.store(reserved, Ordering::Release);
-        if share.bytes() < old.bytes() || (old.active() && !share.active()) {
+        if share.bytes() < old.bytes()
+            || (old.active() && !share.active())
+            || (share.parked && !old.parked)
+        {
             self.released.notify_waiters();
         }
     }
@@ -305,8 +321,7 @@ impl ScanGate {
                     return Ok(0);
                 }
                 let mut share = st.get(id);
-                let others = st.active - usize::from(share.active());
-                if others > 0 && share.bytes() == 0 {
+                if st.busy_other(id) && share.bytes() == 0 {
                     false
                 } else {
                     // Active while it asks, so the other streams wait.
@@ -366,6 +381,19 @@ impl ScanGate {
         drop(st);
         inner.release(excess);
         over
+    }
+
+    /// Marks stream `id`'s share parked or not (module docs): while parked,
+    /// admission does not wait for it. A stream without a share has nothing
+    /// to mark.
+    pub(crate) fn park(&self, id: u64, parked: bool) {
+        let inner = &self.inner;
+        let mut st = inner.state();
+        let mut share = st.get(id);
+        if share.active() && share.parked != parked {
+            share.parked = parked;
+            inner.set(&mut st, id, share);
+        }
     }
 
     /// Stream `id`'s share in bytes (reserved and over-committed).

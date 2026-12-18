@@ -1110,7 +1110,10 @@ impl Driver {
                 SinkStatus::Finished => true,
                 SinkStatus::Blocked(space) => {
                     self.waiting = Some((k, Blocked::Sink, run.executor.now()));
+                    let source = &run.pipeline.source.1;
+                    source.parked(&self.source_local, true);
                     let waited = pause(&run, Some((&self.owner, &self.slots)), space).await;
+                    source.parked(&self.source_local, false);
                     self.end_wait();
                     waited?;
                     false

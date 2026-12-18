@@ -242,6 +242,47 @@ fn the_budget_makes_a_stream_wait_for_another_streams_unit() {
     });
 }
 
+/// A stream waiting for another stream's unit goes on once that stream is
+/// parked (its driver waits downstream, possibly for this very stream: an
+/// ordered result's turn), taking its share from the pool, and waits again
+/// for it once it is not. A parked stream with no share marks nothing.
+#[test]
+fn a_parked_share_is_not_waited_for() {
+    let env = Env::new();
+    let (file, shares) = env.file("parked.parquet", 10_000, 5_000);
+    let req = env.request(&file);
+    env.rt.block_on(async {
+        let (_root, pool) = query_pool(None);
+        let gate = Arc::new(ScanGate::new(&pool, shares[0] * 3 / 2));
+        let mut a = env.stream(&file, &req, &pool, &gate).await;
+        a.next_batch().await.unwrap().unwrap();
+        let mut b = env.stream(&file, &req, &pool, &gate).await;
+        // Unparking a stream that was never parked changes nothing.
+        b.park(false);
+        let waiting = tokio::spawn(async move {
+            let rows = b.next_batch().await.unwrap().unwrap().num_rows();
+            (rows, b)
+        });
+        settle().await;
+        assert!(!waiting.is_finished(), "b waits for a's unit");
+        a.park(true);
+        let (rows, b) = waiting.await.unwrap();
+        assert_eq!(rows, 4_096);
+        assert_eq!((gate.active(), gate.bytes()), (2, shares[0] * 2));
+        // The pool had room: nothing over-committed.
+        assert_eq!(gate.overcommitted(), 0);
+        a.park(false);
+        // A third stream waits again while both shares are not parked.
+        let mut c = env.stream(&file, &req, &pool, &gate).await;
+        let third =
+            tokio::spawn(async move { c.next_batch().await.unwrap().map(|x| x.num_rows()) });
+        settle().await;
+        assert!(!third.is_finished(), "c waits for a's and b's units");
+        drop((a, b));
+        assert_eq!(third.await.unwrap(), Some(4_096));
+    });
+}
+
 /// When the pool cannot fund a second unit, the stream waits for another
 /// stream's share instead of failing, and nothing is over-committed.
 #[test]

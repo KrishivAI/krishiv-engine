@@ -458,6 +458,15 @@ impl ScanStream {
         self
     }
 
+    /// Marks this stream's gate share parked while its driver waits on what
+    /// is downstream of the scan, and not parked once it goes on: other
+    /// streams' admission does not wait for a parked share ([`ScanGate`]).
+    pub fn park(&self, parked: bool) {
+        if let Some((gate, id)) = &self.gate {
+            gate.park(*id, parked);
+        }
+    }
+
     /// Bytes of decode working sets that ended a unit over-committed
     /// (without a reservation; see [`ScanGate`]).
     #[must_use]

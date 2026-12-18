@@ -275,3 +275,40 @@ fn a_session_limit_bounds_the_footer_reads() {
         .unwrap();
     assert_eq!(sums.value(0), 6);
 }
+
+/// A collected Parquet result larger than the query's memory limit comes
+/// back whole instead of hanging (MEM-HANG, 2026-12-18): a driver ahead of
+/// the result's order waits for its turn while its scan holds a decode
+/// share, and the driver whose turn it is waits in the scan gate for that
+/// share. The waiting driver's share is parked, so admission no longer
+/// waits for it. Bounded: a hang fails within a minute.
+#[test]
+fn a_collected_result_larger_than_the_limit_does_not_hang() {
+    let top = tempfile::tempdir().unwrap();
+    let dir = top.path().join("p").display().to_string();
+    let rows = 25_000_usize;
+    {
+        let s = Session::builder().build().unwrap();
+        let create = format!(
+            "CREATE TABLE t USING parquet LOCATION '{dir}' AS \
+             SELECT id, repeat(cast(id AS STRING), 200) s FROM range(0, 400000)"
+        );
+        block_on(async { s.sql(&create).await?.collect().await }).unwrap();
+    }
+    // About 30 MB of rows under a 32 MB limit: before the fix this hung.
+    let rt = EngineRuntime::builder()
+        .config("krishiv.memory.limit", "32MB")
+        .build()
+        .unwrap();
+    let s = Session::builder().runtime(rt).build().unwrap();
+    let q = format!("SELECT cast(s AS BINARY) c FROM parquet.`{dir}` WHERE id < {rows}");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let r = block_on(async { s.sql(&q).await?.collect().await });
+        let _ = tx.send(r.map(|b| row_count(&b)).map_err(|e| e.to_string()));
+    });
+    let got = rx
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the query hung");
+    assert_eq!(got, Ok(rows));
+}

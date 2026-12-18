@@ -1908,6 +1908,15 @@ impl Source for FileScanSource {
         true
     }
 
+    fn parked(&self, local: &LocalState, parked: bool) {
+        if let Some(cur) = local
+            .downcast_ref::<FileScanLocal>()
+            .and_then(|l| l.current.as_ref())
+        {
+            cur.stream.park(parked);
+        }
+    }
+
     fn position(&self, local: &LocalState) -> Option<u64> {
         local
             .downcast_ref::<FileScanLocal>()

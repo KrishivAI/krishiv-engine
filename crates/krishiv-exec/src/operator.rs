@@ -129,6 +129,14 @@ pub trait Source: Send + Sync {
         let _ = local;
         None
     }
+    /// The driver waits on its sink (`parked`), or goes on after that wait.
+    /// A source holding memory other drivers' sources may wait for (a file
+    /// scan's decode share, [`krishiv_io::ScanGate`]) lets them stop waiting
+    /// for it meanwhile: the sink may wait for one of those very drivers (an
+    /// ordered result's turn). Default: nothing.
+    fn parked(&self, local: &LocalState, parked: bool) {
+        let _ = (local, parked);
+    }
     /// The runtime filters this source applies: the pipeline starts after
     /// the pipelines that publish them, where the dependencies allow it.
     /// Default: none.
