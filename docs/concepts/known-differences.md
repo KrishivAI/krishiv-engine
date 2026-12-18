@@ -738,8 +738,8 @@ is no JVM.
 `${key}` in SQL text reads a key as Spark's `SQLConf.getConfString(key, "")` does: when the key is unset and the
 profile's Spark release registers a typed entry for it, the entry's converter refuses the empty text and the statement
 fails (`SELECT '${spark.sql.shuffle.partitions}'` is `INVALID_CONF_VALUE.TYPE_MISMATCH`, a time zone key
-`INVALID_CONF_VALUE.TIME_ZONE`). Spark 3.5 raises a classless `IllegalArgumentException` there (`spark.sql.shuffle.partitions
-should be int, but was `); Krishiv raises the Spark 4 class and message under the 3.5 profile too. The few entries whose
+`INVALID_CONF_VALUE.TIME_ZONE`). Spark 3.5 raises a classless `IllegalArgumentException` there (the message is `spark.sql.shuffle.partitions
+should be int, but was` and an empty value); Krishiv raises the Spark 4 class and message under the 3.5 profile too. The few entries whose
 converter raises a classless JVM exception in Spark 4 as well (`spark.sql.optimizer.maxIterations`: `For input string: ""`)
 are `INTERNAL_ERROR` with Spark's text.
 
