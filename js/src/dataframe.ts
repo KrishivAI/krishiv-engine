@@ -73,6 +73,11 @@ export function col(name: string): Column {
   const parts = nameParts(name);
   // A last part written as a bare `*` is a star; in backticks it is a column called `*`.
   const star = name === "*" || name.endsWith(".*");
+  // The engine rewrites `${...}` in the SQL text, identifiers included (`spark.sql.variable.substitute`),
+  // and an identifier has no escaped form that avoids it.
+  if (parts.some((p) => p.includes("${"))) {
+    throw new TypeError(`a column name cannot hold "\${": the engine would substitute a variable there (got ${name})`);
+  }
   return new Column(parts.map((p, i) => (star && i === parts.length - 1 ? "*" : q(p))).join("."));
 }
 
@@ -81,19 +86,23 @@ const BIGINT_MIN = -(2n ** 63n), BIGINT_MAX = 2n ** 63n - 1n;
 /**
  * A literal. An integer is INT when it fits and BIGINT otherwise, another number is DOUBLE, a `Date` is a
  * TIMESTAMP at that instant, bytes are BINARY and `null` is NULL. A string with a quote, a backslash or a
- * control character is sent as the cast of its UTF-8 bytes, which reads the same with
- * `spark.sql.parser.escapedStringLiterals` on and off.
+ * control character, or a `${`, is sent as the cast of its UTF-8 bytes, which reads the same with
+ * `spark.sql.parser.escapedStringLiterals` on and off and is not rewritten by variable substitution. A lone
+ * surrogate is sent as U+FFFD. A value of any other type throws a `TypeError`; a `Date` outside the years 0001 to
+ * 9999 throws a `RangeError`.
  */
 export function lit(v: Operand | Date | Uint8Array): Column {
   if (v instanceof Column) return v;
   if (v === null) return new Column("NULL");
   if (typeof v === "string") {
-    if (!/['\\\p{Cc}\p{Cs}]/u.test(v)) return new Column(`'${v}'`);
+    if (!/['\\\p{Cc}\p{Cs}]|\$\{/u.test(v)) return new Column(`'${v}'`);
     return new Column(`CAST(X'${hex(new TextEncoder().encode(v))}' AS STRING)`);
   }
   if (typeof v === "boolean") return new Column(String(v));
   if (v instanceof Uint8Array) return new Column(`X'${hex(v)}'`);
   if (v instanceof Date) {
+    const year = v.getUTCFullYear();
+    if (!(year >= 1 && year <= 9999)) throw new RangeError(`${v.toISOString()} is outside the years 0001 to 9999`);
     const iso = v.toISOString();
     return new Column(`TIMESTAMP '${iso.slice(0, 10)} ${iso.slice(11, 23)}000+00:00'`);
   }
@@ -101,6 +110,7 @@ export function lit(v: Operand | Date | Uint8Array): Column {
     if (v < BIGINT_MIN || v > BIGINT_MAX) throw new RangeError(`${v} does not fit a BIGINT`);
     return new Column(`${v}L`);
   }
+  if (typeof v !== "number") throw new TypeError(`cannot make a literal of a ${typeof v}`);
   if (Number.isSafeInteger(v) && !Object.is(v, -0)) {
     return new Column(v >= -2147483648 && v <= 2147483647 ? String(v) : `${v}L`);
   }

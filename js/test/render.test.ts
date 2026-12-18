@@ -65,6 +65,10 @@ describe("string literals read the same with escapedStringLiterals off and on", 
     ["a'b", "CAST(X'612762' AS STRING)"],
     ["a\\b", "CAST(X'615C62' AS STRING)"],
     ["a\nb", "CAST(X'610A62' AS STRING)"],
+    // The engine rewrites `${...}` in SQL text (spark.sql.variable.substitute), so the pair takes the hex form.
+    ["${spark.sql.ansi.enabled}", "CAST(X'247B737061726B2E73716C2E616E73692E656E61626C65647D' AS STRING)"],
+    ["${env:HOME}", "CAST(X'247B656E763A484F4D457D' AS STRING)"],
+    ["$5 {x}", "'$5 {x}'"],
   ])("%j", (value, sql) => expect(lit(value).sql).toBe(sql));
 });
 
@@ -77,6 +81,28 @@ describe("a Date is an instant, rendered with its offset", () => {
     ["2026-01-02T00:00:00+14:00", "TIMESTAMP '2026-01-01 10:00:00.000000+00:00'"],
     ["2026-01-02T00:00:00-11:00", "TIMESTAMP '2026-01-02 11:00:00.000000+00:00'"],
   ])("%s", (iso, sql) => expect(lit(new Date(iso)).sql).toBe(sql));
+});
+
+describe("a value of the wrong type is refused, never rendered as SQL", () => {
+  it.each([[["1' AS DOUBLE) + (SELECT 1) -- "]], [{ a: 1 }], [undefined], [Symbol("s")]])("lit(%o)", (value) => {
+    expect(() => lit(value as never)).toThrow(TypeError);
+  });
+
+  it("double and options", () => {
+    expect(() => double("1" as never)).toThrow(TypeError);
+    expect(() => generated.fromJson(col("j"), "a INT", { mode: 1 } as never)).toThrow(TypeError);
+  });
+
+  it("a Date outside the years 0001 to 9999", () => {
+    expect(() => lit(new Date("+010000-01-01T00:00:00Z"))).toThrow(RangeError);
+    expect(() => lit(new Date("-000001-01-01T00:00:00Z"))).toThrow(RangeError);
+  });
+
+  it("a column name that holds a variable reference", () => {
+    expect(() => col("${env:HOME}")).toThrow(TypeError);
+    expect(() => col("a.`${x}`")).toThrow(TypeError);
+    expect(col("$x.{y}").sql).toBe("`$x`.`{y}`");
+  });
 });
 
 describe("declared kinds", () => {
