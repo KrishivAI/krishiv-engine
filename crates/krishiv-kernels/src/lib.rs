@@ -48,6 +48,7 @@ pub mod decimal;
 pub mod dispatch;
 pub mod error;
 pub mod float;
+pub mod float_sum;
 pub mod hash;
 pub mod integer;
 pub mod interval;

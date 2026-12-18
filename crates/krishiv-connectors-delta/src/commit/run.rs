@@ -123,7 +123,9 @@ pub async fn commit(
     }));
     let prepared = Arc::new(Prepared {
         engine_info: format!("krishiv {}", env!("CARGO_PKG_VERSION")),
-        blind_append,
+        // The kernel's blind append needs adds; a commit with no actions (VACUUM START/END) is
+        // blind for the conflict checker but not marked so in the kernel (`isBlindAppend` false).
+        blind_append: blind_append && !staged.adds.is_empty(),
         read_version,
         staged,
     });
@@ -383,6 +385,23 @@ async fn landed_check(
             _ => return Ok(None),
         }
     }
+}
+
+/// The table's latest snapshot, on the log pool.
+pub(crate) async fn latest_snapshot(
+    engine: &DeltaEngine,
+    table: &str,
+) -> Result<SnapshotRef, KrishivError> {
+    let root = engine.table_root().as_str().to_owned();
+    let table = table.to_owned();
+    engine
+        .delta_blocking(move |e| {
+            Snapshot::builder_for(&root)
+                .with_cancellation_token(e.kernel_cancellation())
+                .build(e)
+                .map_err(|err| from_kernel(&err, &table))
+        })
+        .await?
 }
 
 /// The table's snapshot at `version`, on the log pool.

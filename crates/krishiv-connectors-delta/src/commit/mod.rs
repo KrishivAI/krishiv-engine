@@ -54,7 +54,8 @@ use delta_kernel::expressions::PredicateRef;
 
 pub use self::run::commit;
 pub(crate) use self::run::{
-    commit_info, commit_info_schema, map_row, replace_lost, write_id_row, write_id_schema,
+    commit_info, commit_info_schema, latest_snapshot, map_row, replace_lost, write_id_row,
+    write_id_schema,
 };
 use self::winner::FileAction;
 
@@ -101,6 +102,10 @@ pub enum CommitOperation {
     /// `UPGRADE PROTOCOL`, …): for commits of injected actions ([`actions`]). Never one of the
     /// names above or a create/replace name (the kernel refuses those).
     Custom(&'static str),
+    /// `VACUUM START`: no actions, before a VACUUM's deletes.
+    VacuumStart,
+    /// `VACUUM END`: no actions, after a VACUUM's deletes (`status` `COMPLETED` or `FAILED`).
+    VacuumEnd,
 }
 
 impl CommitOperation {
@@ -113,6 +118,8 @@ impl CommitOperation {
             Self::Merge => K::Merge,
             Self::AlterTable => K::AlterTable,
             Self::Custom(name) => K::Custom(name.to_owned()),
+            Self::VacuumStart => K::Custom("VACUUM START".to_owned()),
+            Self::VacuumEnd => K::Custom("VACUUM END".to_owned()),
         }
     }
 
