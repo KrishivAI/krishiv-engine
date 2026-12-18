@@ -3037,11 +3037,9 @@ fn corrupted(name: &str, change: impl FnOnce(&mut pb::node::Kind)) -> CodecError
 #[test]
 fn malformed_stream_nodes_are_refused() {
     use pb::node::Kind;
-    let corrupt = |e: CodecError, what: &str| {
-        assert!(
-            matches!(&e, CodecError::Corrupt(m) if m.contains(what)),
-            "{e:?} should name {what}"
-        );
+    // The exact message, so the guard that fired is pinned.
+    let corrupt = |e: CodecError, expected: &str| {
+        assert_eq!(e, CodecError::Corrupt(expected.to_owned()));
     };
     corrupt(
         corrupted("ivm_distinct", |k| {
@@ -3049,7 +3047,7 @@ fn malformed_stream_nodes_are_refused() {
                 d.operator_id = 0;
             }
         }),
-        "id 0",
+        "a stream operator with id 0",
     );
     corrupt(
         corrupted("ivm_inc_aggregate", |k| {
@@ -3057,7 +3055,7 @@ fn malformed_stream_nodes_are_refused() {
                 a.operator_id = 0;
             }
         }),
-        "id 0",
+        "a stream operator with id 0",
     );
     corrupt(
         corrupted("ivm_recompute_groups", |k| {
@@ -3065,7 +3063,7 @@ fn malformed_stream_nodes_are_refused() {
                 a.aggregate = None;
             }
         }),
-        "aggregate",
+        "a stream aggregate's aggregate is missing",
     );
     corrupt(
         corrupted("ivm_delta_join", |k| {
@@ -3073,7 +3071,7 @@ fn malformed_stream_nodes_are_refused() {
                 j.operator_id = 0;
             }
         }),
-        "id 0",
+        "a stream operator with id 0",
     );
     corrupt(
         corrupted("ivm_delta_join", |k| {
@@ -3081,7 +3079,7 @@ fn malformed_stream_nodes_are_refused() {
                 j.inputs.truncate(1);
             }
         }),
-        "fewer than two inputs",
+        "a delta join of fewer than two inputs",
     );
     corrupt(
         corrupted("ivm_delta_join", |k| {
@@ -3089,7 +3087,7 @@ fn malformed_stream_nodes_are_refused() {
                 j.inputs[1].keys.pop();
             }
         }),
-        "key lists differ",
+        "a delta join whose key lists differ in length",
     );
     corrupt(
         corrupted("ivm_delta_scan", |k| {
@@ -3097,7 +3095,7 @@ fn malformed_stream_nodes_are_refused() {
                 s.scan = None;
             }
         }),
-        "scan",
+        "a change feed's scan is missing",
     );
     for case in ["ivm_inc_aggregate", "ivm_recompute_groups"] {
         let setting = |change: fn(&mut pb::AggregateNode), what: &str| {
@@ -3112,10 +3110,25 @@ fn malformed_stream_nodes_are_refused() {
         };
         setting(
             |a| a.output = pb::AggregateOutput::Partial as i32,
-            "partial output",
+            "a stream aggregate with partial output",
         );
-        setting(|a| a.unique_keys = true, "unique keys");
-        setting(|a| a.sorted_key = Some(0), "sorted-runs key");
+        setting(
+            |a| a.unique_keys = true,
+            "a stream aggregate with unique keys",
+        );
+        // The fixture groups by two keys, so a sorted-runs key alone is refused by the batch aggregate's
+        // own guard first; with its one key, by the stream guard.
+        setting(
+            |a| a.sorted_key = Some(0),
+            "a sorted-runs key that is not the aggregate's one key",
+        );
+        setting(
+            |a| {
+                a.group_by.truncate(1);
+                a.sorted_key = Some(a.group_by[0]);
+            },
+            "a stream aggregate with a sorted-runs key",
+        );
     }
 }
 
@@ -3129,9 +3142,18 @@ fn a_stream_aggregate_has_no_batch_only_setting() {
     for case in ["ivm_inc_aggregate", "ivm_recompute_groups"] {
         let plan = decode(&message(case).encode_to_vec()).unwrap();
         let changes: [(SettingChange, &str); 3] = [
-            (|a| a.output = AggregateOutput::Partial, "partial output"),
-            (|a| a.unique_keys = true, "unique keys"),
-            (|a| a.sorted_key = Some(0), "sorted-runs key"),
+            (
+                |a| a.output = AggregateOutput::Partial,
+                "a stream aggregate with partial output",
+            ),
+            (
+                |a| a.unique_keys = true,
+                "a stream aggregate with unique keys",
+            ),
+            (
+                |a| a.sorted_key = Some(0),
+                "a stream aggregate with a sorted-runs key",
+            ),
         ];
         for (change, what) in changes {
             let mut root = plan.root().clone();
@@ -3141,12 +3163,10 @@ fn a_stream_aggregate_has_no_batch_only_setting() {
                 }
                 other => panic!("{case}: {other:?}"),
             }
-            assert!(
-                matches!(
-                    encode(&plan_of(root)).unwrap_err(),
-                    CodecError::Unsupported(m) if m.contains(what)
-                ),
-                "{case}: {what}"
+            assert_eq!(
+                encode(&plan_of(root)).unwrap_err(),
+                CodecError::Unsupported(what.to_owned()),
+                "{case}"
             );
         }
     }
@@ -3190,22 +3210,19 @@ fn a_change_feed_keeps_unordered_versions() {
 /// inputs or of key lists of another length than `null_safe`.
 #[test]
 fn malformed_stream_nodes_are_refused_at_encode() {
-    let refused = |j: krishiv_exec::physical::StreamDeltaJoinPlan, what: &str| {
+    let refused = |j: krishiv_exec::physical::StreamDeltaJoinPlan, expected: &str| {
         let e = encode(&plan_of(PhysNode::StreamDeltaJoin(j))).unwrap_err();
-        assert!(
-            matches!(&e, CodecError::Unsupported(m) if m.contains(what)),
-            "{what}: {e:?}"
-        );
+        assert_eq!(e, CodecError::Unsupported(expected.to_owned()));
     };
     let mut one = inventory::delta_join();
     one.inputs.truncate(1);
-    refused(one, "fewer than two inputs");
+    refused(one, "a delta join of fewer than two inputs");
     let mut short = inventory::delta_join();
     short.inputs[1].keys.pop();
-    refused(short, "differ in length");
+    refused(short, "a delta join whose key lists differ in length");
     let mut zero = inventory::delta_join();
     zero.operator_id = krishiv_exec::physical::OperatorId(0);
-    refused(zero, "id 0");
+    refused(zero, "a stream operator with id 0 (the serving-index slot)");
     encode(&plan_of(PhysNode::StreamDeltaJoin(inventory::delta_join()))).unwrap();
 }
 
@@ -3221,18 +3238,18 @@ fn a_change_feed_never_scans_by_row_id() {
             to: None,
         },
     )));
-    assert!(matches!(
+    assert_eq!(
         encode(&plan).unwrap_err(),
-        CodecError::Unsupported(m) if m.contains("row-id")
-    ));
+        CodecError::Unsupported("a row-id scan in a change feed".to_owned())
+    );
     let mut m = message("ivm_delta_scan");
     if let pb::node::Kind::StreamDeltaScan(s) = ivm_node(&mut m) {
         s.scan.as_mut().unwrap().row_id = true;
     }
-    assert!(matches!(
+    assert_eq!(
         decode(&m.encode_to_vec()).unwrap_err(),
-        CodecError::Corrupt(m) if m.contains("row-id")
-    ));
+        CodecError::Corrupt("a row-id scan in a change feed".to_owned())
+    );
 }
 
 // ---- nested literals (nested_literals) ------------------------------------
