@@ -202,6 +202,8 @@ Type goldens: `tests/fixtures/iceberg-1.12.0/types.json` at the repository root,
 iceberg-spark-runtime 1.12.0 run (Iceberg's `SparkSchemaUtil.convert` per schema, `tests/scripts/gen_iceberg_type_goldens.py`),
 checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented refusal.
 
+`iceberg_v0/stream_source.rs` (P4-T022) `IcebergStreamSource`, the streaming source (S0 §6.1) over the provider's file scans: one split, offset JSON `{version, snapshot_id, position, scan_all_files}` as iceberg-spark's `StreamingOffset` (written from memory of its source, not yet checked against it), start = oldest ancestor read whole (or `stream-from-timestamp`), then each later snapshot's added files; `replace` skipped, `delete`/`overwrite` refused unless `streaming-skip-delete-snapshots`/`streaming-skip-overwrite-snapshots`; `streaming-max-files-per-micro-batch`/`-max-rows-` and the `ReadLimit`s cut; one read unit per data file; the caller gives `ScanRunner` and `TableLoader`; `combine_positions` refuses (continuous profile); tests `stream_source_tests.rs` over the Spark fixtures.
+
 `iceberg_v0/changelog.rs` (P4-T025): the files each snapshot of a range added, removed or changed the deletes of; `changelog/rows.rs` reads them as a `Source` of weighted batches under the table's current schema, as Spark's changelog scan (a file whose deletes changed is diffed by row position; goldens of `create_changelog_view`: `tests/fixtures/iceberg-1.12.0/changelog/`, `changelog/spark_tests.rs`).
 
 ## Write conformance and round trip (PR-53b)

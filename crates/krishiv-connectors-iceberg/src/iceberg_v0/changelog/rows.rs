@@ -161,7 +161,7 @@ async fn source_of(
     })
 }
 
-async fn open_under(
+pub(in crate::iceberg_v0) async fn open_under(
     table: &IcebergTable,
     id: i64,
     read: &TableSnapshot,
