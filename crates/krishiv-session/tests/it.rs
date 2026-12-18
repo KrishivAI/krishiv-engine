@@ -654,6 +654,8 @@ mod tablesample_goldens;
 mod temp_function_commands;
 #[path = "temp_object_names.rs"]
 mod temp_object_names;
+#[path = "temp_shadows_stored.rs"]
+mod temp_shadows_stored;
 #[path = "temp_view_binding.rs"]
 mod temp_view_binding;
 #[path = "temp_view_case.rs"]

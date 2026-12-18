@@ -84,6 +84,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [The cause of a malformed `TIMESTAMP_NTZ` in CSV and JSON files](../concepts/known-differences.md#the-cause-of-a-malformed-timestamp_ntz-in-csv-and-json-files) |
 | [JSON values in a string column](../concepts/known-differences.md#json-values-in-a-string-column) |
 | [JSON member names with a lone surrogate before the 4.2 profile](../concepts/known-differences.md#json-member-names-with-a-lone-surrogate-before-the-42-profile) |
+| [Delta change data feed reads](../concepts/known-differences.md#delta-change-data-feed-reads) |
 | [`TRUNCATE TABLE ... PARTITION` of a partition outside the table's directory](../concepts/known-differences.md#truncate-table--partition-of-a-partition-outside-the-tables-directory) |
 | [A value of a Spark config key that Spark accepts and Krishiv refuses](../concepts/known-differences.md#a-value-of-a-spark-config-key-that-spark-accepts-and-krishiv-refuses) |
 | [Encryption keys in column names](../concepts/known-differences.md#encryption-keys-in-column-names) |
@@ -103,6 +104,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`mapInPandas` and `mapInArrow` results unlike the declared schema](../concepts/known-differences.md#mapinpandas-and-mapinarrow-results-unlike-the-declared-schema) |
 | [`arrow_udf` results that are not a `pyarrow.Array`](../concepts/known-differences.md#arrow_udf-results-that-are-not-a-pyarrowarray) |
 | [Python UDF workers per session (server mode)](../concepts/known-differences.md#python-udf-workers-per-session-server-mode) |
+| [Python UDF calls over Spark Connect](../concepts/known-differences.md#python-udf-calls-over-spark-connect) |
 | [Python artifacts in server mode](../concepts/known-differences.md#python-artifacts-in-server-mode) |
 | [Python table functions (UDTFs)](../concepts/known-differences.md#python-table-functions-udtfs) |
 | [Parquet `VARIANT` annotation settings](../concepts/known-differences.md#parquet-variant-annotation-settings) |

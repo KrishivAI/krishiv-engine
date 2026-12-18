@@ -52,7 +52,7 @@ use object_store::local::LocalFileSystem;
 use crate::admission::{AdmissionController, QueryRequest};
 use crate::cache::RelationCache;
 use crate::catalog::{FileScans, QueryCatalog, QueryCatalogs, SessionCatalog, TempTable};
-use crate::catalog::{is_global_key, is_reserved_view_name, reserved_temp_view_name};
+use crate::catalog::{is_global_key, is_unwritable_view_name, reserved_temp_view_name};
 use crate::column::Column;
 use crate::conf::{self, ConfStore, RuntimeConf};
 use crate::dataframe::{DataFrame, DataFrameReader};
@@ -927,7 +927,7 @@ impl Session {
             let _refused = self.refuse_read_only(krishiv_sql::StatementClass::Ddl);
             return false;
         }
-        if is_global_key(name) {
+        if is_global_key(name) || crate::python_sources::is_python_source_name(name) {
             return false;
         }
         let case_sensitive = self.query_env().analysis.conf.case_sensitive;
@@ -1445,6 +1445,8 @@ impl Session {
             .check_store_options(&*env.analysis.policy, &env.config, std::iter::empty())
             .await;
         crate::access::audit_read(self, env, r)?;
+        #[cfg(feature = "delta")]
+        let plan = &crate::delta::rewrite_table_changes(plan, &env.parser)?;
         // Temporary views over queries inline as subqueries, so the
         // analyzer sees one plan however the view was made.
         let next_source = || self.next_source_id();
@@ -1482,6 +1484,10 @@ impl Session {
                 stored_body: false,
             }),
         )?;
+        #[cfg(feature = "delta")]
+        let feed_conflict = (env.catalog.delta.feed_reads)
+            .record(&expansion.plan, env.analysis.conf.case_sensitive)
+            .err();
         let mut inlined = std::mem::take(&mut expansion.views);
         // What a definer view being created pins (review r10 M10).
         env.sql_functions.note_views(&expansion.reached);
@@ -1497,6 +1503,13 @@ impl Session {
             }
             let e = self.view_text_failure(&views, env, e).await;
             return crate::access::audit_read(self, env, Err(e));
+        }
+        // A change-feed conflict can name a table in a view's text: raised only now.
+        #[cfg(feature = "delta")]
+        if let Some(e) = feed_conflict {
+            return self
+                .feed_conflict_failure(env, &views, !expansion.definers.is_empty(), e)
+                .await;
         }
         // `SQL SECURITY DEFINER` views (P3-T062 §2.4): the reader may read the view (asked above);
         // its text is read with its definer's rights, and the reader's analysis skips what it reads.
@@ -1705,53 +1718,6 @@ impl Session {
             .run_on_query_logged(physical, worker, env, detailed, None)
             .await?;
         Ok((crate::run_site::resolve_sites(stream, env), query))
-    }
-
-    /// The tags a query started now carries: the session's, then the statement's request tags as
-    /// `(tag, "")` pairs (a key appears once; design P3-T064 §4.3).
-    pub(crate) fn effective_tags(&self) -> Vec<(String, String)> {
-        let mut tags = self.state.queries.tags_now();
-        crate::action::merge_request_tags(&mut tags, &self.request_tags);
-        tags
-    }
-
-    /// [`Self::tagging`] with the tags row `log_id` was recorded with, so a `set_tag` while the
-    /// query waited for admission does not change what cancel by tag sees.
-    pub(crate) fn tagging_of_row(&self, log_id: &str) -> crate::action::Tagging {
-        let mut tagging = self.tagging();
-        if let Some(tags) = self.state.queries.row_tags(log_id) {
-            tagging.tags = tags.into();
-        }
-        tagging
-    }
-
-    /// The trace a statement started now belongs to: its request's
-    /// ([`crate::QueryOptions::inbound_trace`]) when it has one, else the session's.
-    pub(crate) fn trace_now(&self) -> Option<crate::trace_context::RemoteParent> {
-        match &self.inbound_trace {
-            Some(t) => t.as_deref().cloned(),
-            None => self.state.queries.trace(),
-        }
-    }
-
-    /// Stamps the history row `id` with what this statement adds to it: its request tags and, when
-    /// it has its own trace, the trace id.
-    pub(crate) fn stamp_row(&self, id: &str) {
-        self.state.queries.add_request_tags(id, &self.request_tags);
-        if self.inbound_trace.is_some() {
-            self.state
-                .queries
-                .set_row_trace(id, self.trace_now().map(|t| t.trace_id));
-        }
-    }
-
-    /// The principal and tags of a statement started now, for cancel by tag.
-    pub(crate) fn tagging(&self) -> crate::action::Tagging {
-        crate::action::Tagging {
-            owner: Arc::from(crate::sessions::owner_key(&self.state.principal).as_str()),
-            tags: self.effective_tags().into(),
-            request_tags: Arc::clone(&self.request_tags),
-        }
     }
 
     /// As [`Self::run_on_query`], also returning the id of the `system.queries` row this execution
@@ -1992,6 +1958,7 @@ mod definer;
 
 mod ran;
 mod search_path;
+mod tagging;
 pub(crate) use ran::{
     Ran, Substitution, as_evaluation, as_listed_script_statement, as_script_statement,
     command_statement, evaluation_failed,
