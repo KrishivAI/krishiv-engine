@@ -77,7 +77,16 @@ Per-batch behaviour (goldens 4-6, `runs`):
 14. **NULL `=` keys on a preserved side are stored and null-extended at eviction** (`left_outer-nulls` batch 3,
     `right_outer-nulls` batch 3); on a side that is not preserved they never appear. `<=>` matches NULL with NULL
     (`inner-null-safe-key`).
-15. **A row with a NULL event time never appears in any output**, also on a preserved side (`nt` in `*-nulls`).
+15. **A row with a NULL event time is never null-extended**, and is not late (`t <= watermark` is NULL). The rest
+    depends on where its event-time column is used:
+    - in a window key (`window(t)`): dropped on every side, before the join (`*-window_key-null-time`);
+    - in a time conjunct or as the raw `lt = rt` key: on a side that is not preserved, dropped before the join (an
+      inferred `isnotnull` filter; `numInputRows` still counts it in `inner-equal_time-null-time` batch 0, 4 rows, 3
+      stored); on a preserved side **stored, matching nothing and never evicted**, so it stays in `numRowsTotal` for the
+      life of the query (`left_outer-nulls` and `left_outer-equal_time-null-time` end one row above their inner runs);
+    - in no time conjunct (`lk = rk`, `lv <> rv` with watermarks): stored and matched by key in every epoch
+      (`inner-equi_only-null-time` batches 0 and 1, `inner-non_time_residual-null-time`); an outer join there is refused
+      (rule 3, `left_outer-equi_only-null-time`).
 16. **A one-sided predicate (`lv = 'keep'`) that a preserved row fails null-extends it in the same batch, and the
     row is not stored** (`left_outer-one-sided-pred` batch 0, `numRowsTotal` 2).
 17. Duplicate (key, event time) rows all match and are all kept (`*-duplicates`).

@@ -242,6 +242,16 @@ STEPS_DUP = [
     [[L("z", 300)], [R("z", 300)]],
 ]
 
+STEPS_NULL_TIME = [
+    # A NULL event time on the left ("n") whose key matches right rows in two epochs, plus an ordinary pair; then
+    # watermark advances far past every bound. Does the NULL-time row match, stay in state, or get null-extended?
+    # Right values are "y" so that `lv <> rv` holds for every key match.
+    [[L("a", 15), L("n", None)], [R("a", 15, "y"), R("n", 16, "y")]],
+    [[], [R("n", 30, "y")]],
+    [[L("f", 200)], [R("f", 200, "y")]],
+    [[L("g", 400)], [R("g", 400, "y")]],
+]
+
 RUNS: list[dict] = []
 for how in HOWS:
     RUNS.append({"id": f"{how}-interval", "how": how, "cond": "interval_between", "steps": STEPS_INTERVAL})
@@ -275,6 +285,19 @@ for wm in ("left", "right"):
         RUNS.append(
             {"id": f"{how}-equal_time-wm-{wm}", "how": how, "cond": "equal_time", "wm": wm, "steps": STEPS_INTERVAL}
         )
+# NULL event times where the condition has no time conjunct on that side, or the event time is the join key
+# (golden 15's limits, design S13 D3 step 1 and D4): equi-only and `lv <> rv` inner joins with watermarks, and a left
+# outer join on `lt = rt` and on a window key.
+for how, cond in (
+    ("inner", "equi_only"),
+    ("left_outer", "equi_only"),
+    ("inner", "non_time_residual"),
+    ("inner", "equal_time"),
+    ("left_outer", "equal_time"),
+    ("inner", "window_key"),
+    ("left_outer", "window_key"),
+):
+    RUNS.append({"id": f"{how}-{cond}-null-time", "how": how, "cond": cond, "steps": STEPS_NULL_TIME})
 RUNS.append({"id": "chain-join-agg", "shape": "chain_join_agg", "mode": "append", "steps": STEPS_INTERVAL})
 RUNS.append({"id": "chain-join-join", "shape": "chain_join_join", "mode": "append", "steps": STEPS_INTERVAL})
 RUNS.append(

@@ -18299,6 +18299,2027 @@
    }
   },
   {
+   "id": "inner-equi_only-null-time",
+   "how": "inner",
+   "cond": "equi_only",
+   "steps": [
+    [
+     [
+      {
+       "lk": "a",
+       "lt": "2026-01-01 00:00:15",
+       "lv": "x"
+      },
+      {
+       "lk": "n",
+       "lt": null,
+       "lv": "x"
+      }
+     ],
+     [
+      {
+       "rk": "a",
+       "rt": "2026-01-01 00:00:15",
+       "rv": "y"
+      },
+      {
+       "rk": "n",
+       "rt": "2026-01-01 00:00:16",
+       "rv": "y"
+      }
+     ]
+    ],
+    [
+     [],
+     [
+      {
+       "rk": "n",
+       "rt": "2026-01-01 00:00:30",
+       "rv": "y"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "lk": "f",
+       "lt": "2026-01-01 00:03:20",
+       "lv": "x"
+      }
+     ],
+     [
+      {
+       "rk": "f",
+       "rt": "2026-01-01 00:03:20",
+       "rv": "y"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "lk": "g",
+       "lt": "2026-01-01 00:06:40",
+       "lv": "x"
+      }
+     ],
+     [
+      {
+       "rk": "g",
+       "rt": "2026-01-01 00:06:40",
+       "rv": "y"
+      }
+     ]
+    ]
+   ],
+   "observed": {
+    "kind": "steps",
+    "steps": [
+     {
+      "input": [
+       [
+        {
+         "lk": "a",
+         "lt": "2026-01-01 00:00:15",
+         "lv": "x"
+        },
+        {
+         "lk": "n",
+         "lt": null,
+         "lv": "x"
+        }
+       ],
+       [
+        {
+         "rk": "a",
+         "rt": "2026-01-01 00:00:15",
+         "rv": "y"
+        },
+        {
+         "rk": "n",
+         "rt": "2026-01-01 00:00:16",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 0,
+        "numInputRows": 4,
+        "eventTime": {
+         "avg": "1998-01-01T00:00:07.500Z",
+         "max": "2026-01-01T00:00:15.000Z",
+         "min": "1970-01-01T00:00:00.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 4,
+          "numRowsUpdated": 4,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "a",
+          "2026-01-01 00:00:15",
+          "x",
+          "a",
+          "2026-01-01 00:00:15",
+          "y"
+         ],
+         [
+          "n",
+          null,
+          "x",
+          "n",
+          "2026-01-01 00:00:16",
+          "y"
+         ]
+        ]
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N], [rk#N], Inner, condition = [ leftOnly = null, rightOnly = null, both = null, full = null ], state info [ checkpoint = <work>/inner-equi_only-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 0, numPartitions = 2] stateStoreCkptIds = None, 0, 0, state cleanup [ left = null, right = null ], 2, Append"
+      ]
+     },
+     {
+      "input": [
+       [],
+       [
+        {
+         "rk": "n",
+         "rt": "2026-01-01 00:00:30",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 1,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:30.000Z",
+         "max": "2026-01-01T00:00:30.000Z",
+         "min": "2026-01-01T00:00:30.000Z",
+         "watermark": "2026-01-01T00:00:05.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 5,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "n",
+          null,
+          "x",
+          "n",
+          "2026-01-01 00:00:30",
+          "y"
+         ]
+        ]
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N], [rk#N], Inner, condition = [ leftOnly = null, rightOnly = null, both = null, full = null ], state info [ checkpoint = <work>/inner-equi_only-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 1, numPartitions = 2] stateStoreCkptIds = None, 0, 1767225605000, state cleanup [ left = null, right = null ], 2, Append"
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "lk": "f",
+         "lt": "2026-01-01 00:03:20",
+         "lv": "x"
+        }
+       ],
+       [
+        {
+         "rk": "f",
+         "rt": "2026-01-01 00:03:20",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 2,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:03:20.000Z",
+         "max": "2026-01-01T00:03:20.000Z",
+         "min": "2026-01-01T00:03:20.000Z",
+         "watermark": "2026-01-01T00:00:05.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 7,
+          "numRowsUpdated": 2,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "f",
+          "2026-01-01 00:03:20",
+          "x",
+          "f",
+          "2026-01-01 00:03:20",
+          "y"
+         ]
+        ]
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N], [rk#N], Inner, condition = [ leftOnly = null, rightOnly = null, both = null, full = null ], state info [ checkpoint = <work>/inner-equi_only-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 2, numPartitions = 2] stateStoreCkptIds = None, 1767225605000, 1767225605000, state cleanup [ left = null, right = null ], 2, Append"
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "lk": "g",
+         "lt": "2026-01-01 00:06:40",
+         "lv": "x"
+        }
+       ],
+       [
+        {
+         "rk": "g",
+         "rt": "2026-01-01 00:06:40",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 3,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:06:40.000Z",
+         "max": "2026-01-01T00:06:40.000Z",
+         "min": "2026-01-01T00:06:40.000Z",
+         "watermark": "2026-01-01T00:03:10.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 9,
+          "numRowsUpdated": 2,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "g",
+          "2026-01-01 00:06:40",
+          "x",
+          "g",
+          "2026-01-01 00:06:40",
+          "y"
+         ]
+        ]
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N], [rk#N], Inner, condition = [ leftOnly = null, rightOnly = null, both = null, full = null ], state info [ checkpoint = <work>/inner-equi_only-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 3, numPartitions = 2] stateStoreCkptIds = None, 1767225605000, 1767225790000, state cleanup [ left = null, right = null ], 2, Append"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "left_outer-equi_only-null-time",
+   "how": "left_outer",
+   "cond": "equi_only",
+   "steps": [
+    [
+     [
+      {
+       "lk": "a",
+       "lt": "2026-01-01 00:00:15",
+       "lv": "x"
+      },
+      {
+       "lk": "n",
+       "lt": null,
+       "lv": "x"
+      }
+     ],
+     [
+      {
+       "rk": "a",
+       "rt": "2026-01-01 00:00:15",
+       "rv": "y"
+      },
+      {
+       "rk": "n",
+       "rt": "2026-01-01 00:00:16",
+       "rv": "y"
+      }
+     ]
+    ],
+    [
+     [],
+     [
+      {
+       "rk": "n",
+       "rt": "2026-01-01 00:00:30",
+       "rv": "y"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "lk": "f",
+       "lt": "2026-01-01 00:03:20",
+       "lv": "x"
+      }
+     ],
+     [
+      {
+       "rk": "f",
+       "rt": "2026-01-01 00:03:20",
+       "rv": "y"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "lk": "g",
+       "lt": "2026-01-01 00:06:40",
+       "lv": "x"
+      }
+     ],
+     [
+      {
+       "rk": "g",
+       "rt": "2026-01-01 00:06:40",
+       "rv": "y"
+      }
+     ]
+    ]
+   ],
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "Stream-stream LeftOuter join between two streaming DataFrame/Datasets is not supported without a watermark in the join keys, or a watermark on the nullable side and an appropriate range condition"
+    },
+    "message": "Stream-stream LeftOuter join between two streaming DataFrame/Datasets is not supported without a watermark in the join keys, or a watermark on the nullable side and an appropriate range condition;"
+   }
+  },
+  {
+   "id": "inner-non_time_residual-null-time",
+   "how": "inner",
+   "cond": "non_time_residual",
+   "steps": [
+    [
+     [
+      {
+       "lk": "a",
+       "lt": "2026-01-01 00:00:15",
+       "lv": "x"
+      },
+      {
+       "lk": "n",
+       "lt": null,
+       "lv": "x"
+      }
+     ],
+     [
+      {
+       "rk": "a",
+       "rt": "2026-01-01 00:00:15",
+       "rv": "y"
+      },
+      {
+       "rk": "n",
+       "rt": "2026-01-01 00:00:16",
+       "rv": "y"
+      }
+     ]
+    ],
+    [
+     [],
+     [
+      {
+       "rk": "n",
+       "rt": "2026-01-01 00:00:30",
+       "rv": "y"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "lk": "f",
+       "lt": "2026-01-01 00:03:20",
+       "lv": "x"
+      }
+     ],
+     [
+      {
+       "rk": "f",
+       "rt": "2026-01-01 00:03:20",
+       "rv": "y"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "lk": "g",
+       "lt": "2026-01-01 00:06:40",
+       "lv": "x"
+      }
+     ],
+     [
+      {
+       "rk": "g",
+       "rt": "2026-01-01 00:06:40",
+       "rv": "y"
+      }
+     ]
+    ]
+   ],
+   "observed": {
+    "kind": "steps",
+    "steps": [
+     {
+      "input": [
+       [
+        {
+         "lk": "a",
+         "lt": "2026-01-01 00:00:15",
+         "lv": "x"
+        },
+        {
+         "lk": "n",
+         "lt": null,
+         "lv": "x"
+        }
+       ],
+       [
+        {
+         "rk": "a",
+         "rt": "2026-01-01 00:00:15",
+         "rv": "y"
+        },
+        {
+         "rk": "n",
+         "rt": "2026-01-01 00:00:16",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 0,
+        "numInputRows": 4,
+        "eventTime": {
+         "avg": "1998-01-01T00:00:07.500Z",
+         "max": "2026-01-01T00:00:15.000Z",
+         "min": "1970-01-01T00:00:00.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 4,
+          "numRowsUpdated": 4,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "a",
+          "2026-01-01 00:00:15",
+          "x",
+          "a",
+          "2026-01-01 00:00:15",
+          "y"
+         ],
+         [
+          "n",
+          null,
+          "x",
+          "n",
+          "2026-01-01 00:00:16",
+          "y"
+         ]
+        ]
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N], [rk#N], Inner, condition = [ leftOnly = null, rightOnly = null, both = NOT (lv#N = rv#N), full = NOT (lv#N = rv#N) ], state info [ checkpoint = <work>/inner-non_time_residual-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 0, numPartitions = 2] stateStoreCkptIds = None, 0, 0, state cleanup [ left = null, right = null ], 2, Append"
+      ]
+     },
+     {
+      "input": [
+       [],
+       [
+        {
+         "rk": "n",
+         "rt": "2026-01-01 00:00:30",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 1,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:30.000Z",
+         "max": "2026-01-01T00:00:30.000Z",
+         "min": "2026-01-01T00:00:30.000Z",
+         "watermark": "2026-01-01T00:00:05.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 5,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "n",
+          null,
+          "x",
+          "n",
+          "2026-01-01 00:00:30",
+          "y"
+         ]
+        ]
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N], [rk#N], Inner, condition = [ leftOnly = null, rightOnly = null, both = NOT (lv#N = rv#N), full = NOT (lv#N = rv#N) ], state info [ checkpoint = <work>/inner-non_time_residual-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 1, numPartitions = 2] stateStoreCkptIds = None, 0, 1767225605000, state cleanup [ left = null, right = null ], 2, Append"
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "lk": "f",
+         "lt": "2026-01-01 00:03:20",
+         "lv": "x"
+        }
+       ],
+       [
+        {
+         "rk": "f",
+         "rt": "2026-01-01 00:03:20",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 2,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:03:20.000Z",
+         "max": "2026-01-01T00:03:20.000Z",
+         "min": "2026-01-01T00:03:20.000Z",
+         "watermark": "2026-01-01T00:00:05.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 7,
+          "numRowsUpdated": 2,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "f",
+          "2026-01-01 00:03:20",
+          "x",
+          "f",
+          "2026-01-01 00:03:20",
+          "y"
+         ]
+        ]
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N], [rk#N], Inner, condition = [ leftOnly = null, rightOnly = null, both = NOT (lv#N = rv#N), full = NOT (lv#N = rv#N) ], state info [ checkpoint = <work>/inner-non_time_residual-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 2, numPartitions = 2] stateStoreCkptIds = None, 1767225605000, 1767225605000, state cleanup [ left = null, right = null ], 2, Append"
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "lk": "g",
+         "lt": "2026-01-01 00:06:40",
+         "lv": "x"
+        }
+       ],
+       [
+        {
+         "rk": "g",
+         "rt": "2026-01-01 00:06:40",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 3,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:06:40.000Z",
+         "max": "2026-01-01T00:06:40.000Z",
+         "min": "2026-01-01T00:06:40.000Z",
+         "watermark": "2026-01-01T00:03:10.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 9,
+          "numRowsUpdated": 2,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "g",
+          "2026-01-01 00:06:40",
+          "x",
+          "g",
+          "2026-01-01 00:06:40",
+          "y"
+         ]
+        ]
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N], [rk#N], Inner, condition = [ leftOnly = null, rightOnly = null, both = NOT (lv#N = rv#N), full = NOT (lv#N = rv#N) ], state info [ checkpoint = <work>/inner-non_time_residual-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 3, numPartitions = 2] stateStoreCkptIds = None, 1767225605000, 1767225790000, state cleanup [ left = null, right = null ], 2, Append"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "inner-equal_time-null-time",
+   "how": "inner",
+   "cond": "equal_time",
+   "steps": [
+    [
+     [
+      {
+       "lk": "a",
+       "lt": "2026-01-01 00:00:15",
+       "lv": "x"
+      },
+      {
+       "lk": "n",
+       "lt": null,
+       "lv": "x"
+      }
+     ],
+     [
+      {
+       "rk": "a",
+       "rt": "2026-01-01 00:00:15",
+       "rv": "y"
+      },
+      {
+       "rk": "n",
+       "rt": "2026-01-01 00:00:16",
+       "rv": "y"
+      }
+     ]
+    ],
+    [
+     [],
+     [
+      {
+       "rk": "n",
+       "rt": "2026-01-01 00:00:30",
+       "rv": "y"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "lk": "f",
+       "lt": "2026-01-01 00:03:20",
+       "lv": "x"
+      }
+     ],
+     [
+      {
+       "rk": "f",
+       "rt": "2026-01-01 00:03:20",
+       "rv": "y"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "lk": "g",
+       "lt": "2026-01-01 00:06:40",
+       "lv": "x"
+      }
+     ],
+     [
+      {
+       "rk": "g",
+       "rt": "2026-01-01 00:06:40",
+       "rv": "y"
+      }
+     ]
+    ]
+   ],
+   "observed": {
+    "kind": "steps",
+    "steps": [
+     {
+      "input": [
+       [
+        {
+         "lk": "a",
+         "lt": "2026-01-01 00:00:15",
+         "lv": "x"
+        },
+        {
+         "lk": "n",
+         "lt": null,
+         "lv": "x"
+        }
+       ],
+       [
+        {
+         "rk": "a",
+         "rt": "2026-01-01 00:00:15",
+         "rv": "y"
+        },
+        {
+         "rk": "n",
+         "rt": "2026-01-01 00:00:16",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 0,
+        "numInputRows": 4,
+        "eventTime": {
+         "avg": "1998-01-01T00:00:07.500Z",
+         "max": "2026-01-01T00:00:15.000Z",
+         "min": "1970-01-01T00:00:00.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 3,
+          "numRowsUpdated": 3,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "a",
+          "2026-01-01 00:00:15",
+          "x",
+          "a",
+          "2026-01-01 00:00:15",
+          "y"
+         ]
+        ]
+       },
+       {
+        "batchId": 1,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:05.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 3,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N, lt#N-T10000ms], [rk#N, rt#N-T10000ms], Inner, condition = [ leftOnly = null, rightOnly = null, both = null, full = null ], state info [ checkpoint = <work>/inner-equal_time-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 1, numPartitions = 2] stateStoreCkptIds = None, 0, 1767225605000, state cleanup [ left key predicate: (input[1, timestamp, true] <= 1767225605000000), right key predicate: (input[1, timestamp, true] <= 1767225605000000) ], 2, Append"
+      ]
+     },
+     {
+      "input": [
+       [],
+       [
+        {
+         "rk": "n",
+         "rt": "2026-01-01 00:00:30",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 2,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:30.000Z",
+         "max": "2026-01-01T00:00:30.000Z",
+         "min": "2026-01-01T00:00:30.000Z",
+         "watermark": "2026-01-01T00:00:05.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 4,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N, lt#N-T10000ms], [rk#N, rt#N-T10000ms], Inner, condition = [ leftOnly = null, rightOnly = null, both = null, full = null ], state info [ checkpoint = <work>/inner-equal_time-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 2, numPartitions = 2] stateStoreCkptIds = None, 1767225605000, 1767225605000, state cleanup [ left key predicate: (input[1, timestamp, true] <= 1767225605000000), right key predicate: (input[1, timestamp, true] <= 1767225605000000) ], 2, Append"
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "lk": "f",
+         "lt": "2026-01-01 00:03:20",
+         "lv": "x"
+        }
+       ],
+       [
+        {
+         "rk": "f",
+         "rt": "2026-01-01 00:03:20",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 3,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:03:20.000Z",
+         "max": "2026-01-01T00:03:20.000Z",
+         "min": "2026-01-01T00:03:20.000Z",
+         "watermark": "2026-01-01T00:00:05.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 6,
+          "numRowsUpdated": 2,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "f",
+          "2026-01-01 00:03:20",
+          "x",
+          "f",
+          "2026-01-01 00:03:20",
+          "y"
+         ]
+        ]
+       },
+       {
+        "batchId": 4,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:03:10.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 4,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N, lt#N-T10000ms], [rk#N, rt#N-T10000ms], Inner, condition = [ leftOnly = null, rightOnly = null, both = null, full = null ], state info [ checkpoint = <work>/inner-equal_time-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 4, numPartitions = 2] stateStoreCkptIds = None, 1767225605000, 1767225790000, state cleanup [ left key predicate: (input[1, timestamp, true] <= 1767225790000000), right key predicate: (input[1, timestamp, true] <= 1767225790000000) ], 2, Append"
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "lk": "g",
+         "lt": "2026-01-01 00:06:40",
+         "lv": "x"
+        }
+       ],
+       [
+        {
+         "rk": "g",
+         "rt": "2026-01-01 00:06:40",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 5,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:06:40.000Z",
+         "max": "2026-01-01T00:06:40.000Z",
+         "min": "2026-01-01T00:06:40.000Z",
+         "watermark": "2026-01-01T00:03:10.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 4,
+          "numRowsUpdated": 2,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "g",
+          "2026-01-01 00:06:40",
+          "x",
+          "g",
+          "2026-01-01 00:06:40",
+          "y"
+         ]
+        ]
+       },
+       {
+        "batchId": 6,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:06:30.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 2,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N, lt#N-T10000ms], [rk#N, rt#N-T10000ms], Inner, condition = [ leftOnly = null, rightOnly = null, both = null, full = null ], state info [ checkpoint = <work>/inner-equal_time-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 6, numPartitions = 2] stateStoreCkptIds = None, 1767225790000, 1767225990000, state cleanup [ left key predicate: (input[1, timestamp, true] <= 1767225990000000), right key predicate: (input[1, timestamp, true] <= 1767225990000000) ], 2, Append"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "left_outer-equal_time-null-time",
+   "how": "left_outer",
+   "cond": "equal_time",
+   "steps": [
+    [
+     [
+      {
+       "lk": "a",
+       "lt": "2026-01-01 00:00:15",
+       "lv": "x"
+      },
+      {
+       "lk": "n",
+       "lt": null,
+       "lv": "x"
+      }
+     ],
+     [
+      {
+       "rk": "a",
+       "rt": "2026-01-01 00:00:15",
+       "rv": "y"
+      },
+      {
+       "rk": "n",
+       "rt": "2026-01-01 00:00:16",
+       "rv": "y"
+      }
+     ]
+    ],
+    [
+     [],
+     [
+      {
+       "rk": "n",
+       "rt": "2026-01-01 00:00:30",
+       "rv": "y"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "lk": "f",
+       "lt": "2026-01-01 00:03:20",
+       "lv": "x"
+      }
+     ],
+     [
+      {
+       "rk": "f",
+       "rt": "2026-01-01 00:03:20",
+       "rv": "y"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "lk": "g",
+       "lt": "2026-01-01 00:06:40",
+       "lv": "x"
+      }
+     ],
+     [
+      {
+       "rk": "g",
+       "rt": "2026-01-01 00:06:40",
+       "rv": "y"
+      }
+     ]
+    ]
+   ],
+   "observed": {
+    "kind": "steps",
+    "steps": [
+     {
+      "input": [
+       [
+        {
+         "lk": "a",
+         "lt": "2026-01-01 00:00:15",
+         "lv": "x"
+        },
+        {
+         "lk": "n",
+         "lt": null,
+         "lv": "x"
+        }
+       ],
+       [
+        {
+         "rk": "a",
+         "rt": "2026-01-01 00:00:15",
+         "rv": "y"
+        },
+        {
+         "rk": "n",
+         "rt": "2026-01-01 00:00:16",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 0,
+        "numInputRows": 4,
+        "eventTime": {
+         "avg": "1998-01-01T00:00:07.500Z",
+         "max": "2026-01-01T00:00:15.000Z",
+         "min": "1970-01-01T00:00:00.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 4,
+          "numRowsUpdated": 4,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "a",
+          "2026-01-01 00:00:15",
+          "x",
+          "a",
+          "2026-01-01 00:00:15",
+          "y"
+         ]
+        ]
+       },
+       {
+        "batchId": 1,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:05.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 4,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N, lt#N-T10000ms], [rk#N, rt#N-T10000ms], LeftOuter, condition = [ leftOnly = null, rightOnly = null, both = null, full = null ], state info [ checkpoint = <work>/left_outer-equal_time-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 1, numPartitions = 2] stateStoreCkptIds = None, 0, 1767225605000, state cleanup [ left key predicate: (input[1, timestamp, true] <= 1767225605000000), right key predicate: (input[1, timestamp, true] <= 1767225605000000) ], 2, Append"
+      ]
+     },
+     {
+      "input": [
+       [],
+       [
+        {
+         "rk": "n",
+         "rt": "2026-01-01 00:00:30",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 2,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:30.000Z",
+         "max": "2026-01-01T00:00:30.000Z",
+         "min": "2026-01-01T00:00:30.000Z",
+         "watermark": "2026-01-01T00:00:05.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 5,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N, lt#N-T10000ms], [rk#N, rt#N-T10000ms], LeftOuter, condition = [ leftOnly = null, rightOnly = null, both = null, full = null ], state info [ checkpoint = <work>/left_outer-equal_time-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 2, numPartitions = 2] stateStoreCkptIds = None, 1767225605000, 1767225605000, state cleanup [ left key predicate: (input[1, timestamp, true] <= 1767225605000000), right key predicate: (input[1, timestamp, true] <= 1767225605000000) ], 2, Append"
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "lk": "f",
+         "lt": "2026-01-01 00:03:20",
+         "lv": "x"
+        }
+       ],
+       [
+        {
+         "rk": "f",
+         "rt": "2026-01-01 00:03:20",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 3,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:03:20.000Z",
+         "max": "2026-01-01T00:03:20.000Z",
+         "min": "2026-01-01T00:03:20.000Z",
+         "watermark": "2026-01-01T00:00:05.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 7,
+          "numRowsUpdated": 2,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "f",
+          "2026-01-01 00:03:20",
+          "x",
+          "f",
+          "2026-01-01 00:03:20",
+          "y"
+         ]
+        ]
+       },
+       {
+        "batchId": 4,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:03:10.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 3,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 3,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N, lt#N-T10000ms], [rk#N, rt#N-T10000ms], LeftOuter, condition = [ leftOnly = null, rightOnly = null, both = null, full = null ], state info [ checkpoint = <work>/left_outer-equal_time-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 4, numPartitions = 2] stateStoreCkptIds = None, 1767225605000, 1767225790000, state cleanup [ left key predicate: (input[1, timestamp, true] <= 1767225790000000), right key predicate: (input[1, timestamp, true] <= 1767225790000000) ], 2, Append"
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "lk": "g",
+         "lt": "2026-01-01 00:06:40",
+         "lv": "x"
+        }
+       ],
+       [
+        {
+         "rk": "g",
+         "rt": "2026-01-01 00:06:40",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 5,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:06:40.000Z",
+         "max": "2026-01-01T00:06:40.000Z",
+         "min": "2026-01-01T00:06:40.000Z",
+         "watermark": "2026-01-01T00:03:10.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 5,
+          "numRowsUpdated": 2,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "g",
+          "2026-01-01 00:06:40",
+          "x",
+          "g",
+          "2026-01-01 00:06:40",
+          "y"
+         ]
+        ]
+       },
+       {
+        "batchId": 6,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:06:30.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 3,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 1,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N, lt#N-T10000ms], [rk#N, rt#N-T10000ms], LeftOuter, condition = [ leftOnly = null, rightOnly = null, both = null, full = null ], state info [ checkpoint = <work>/left_outer-equal_time-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 6, numPartitions = 2] stateStoreCkptIds = None, 1767225790000, 1767225990000, state cleanup [ left key predicate: (input[1, timestamp, true] <= 1767225990000000), right key predicate: (input[1, timestamp, true] <= 1767225990000000) ], 2, Append"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "inner-window_key-null-time",
+   "how": "inner",
+   "cond": "window_key",
+   "steps": [
+    [
+     [
+      {
+       "lk": "a",
+       "lt": "2026-01-01 00:00:15",
+       "lv": "x"
+      },
+      {
+       "lk": "n",
+       "lt": null,
+       "lv": "x"
+      }
+     ],
+     [
+      {
+       "rk": "a",
+       "rt": "2026-01-01 00:00:15",
+       "rv": "y"
+      },
+      {
+       "rk": "n",
+       "rt": "2026-01-01 00:00:16",
+       "rv": "y"
+      }
+     ]
+    ],
+    [
+     [],
+     [
+      {
+       "rk": "n",
+       "rt": "2026-01-01 00:00:30",
+       "rv": "y"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "lk": "f",
+       "lt": "2026-01-01 00:03:20",
+       "lv": "x"
+      }
+     ],
+     [
+      {
+       "rk": "f",
+       "rt": "2026-01-01 00:03:20",
+       "rv": "y"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "lk": "g",
+       "lt": "2026-01-01 00:06:40",
+       "lv": "x"
+      }
+     ],
+     [
+      {
+       "rk": "g",
+       "rt": "2026-01-01 00:06:40",
+       "rv": "y"
+      }
+     ]
+    ]
+   ],
+   "observed": {
+    "kind": "steps",
+    "steps": [
+     {
+      "input": [
+       [
+        {
+         "lk": "a",
+         "lt": "2026-01-01 00:00:15",
+         "lv": "x"
+        },
+        {
+         "lk": "n",
+         "lt": null,
+         "lv": "x"
+        }
+       ],
+       [
+        {
+         "rk": "a",
+         "rt": "2026-01-01 00:00:15",
+         "rv": "y"
+        },
+        {
+         "rk": "n",
+         "rt": "2026-01-01 00:00:16",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 0,
+        "numInputRows": 4,
+        "eventTime": {
+         "avg": "1998-01-01T00:00:07.500Z",
+         "max": "2026-01-01T00:00:15.000Z",
+         "min": "1970-01-01T00:00:00.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 3,
+          "numRowsUpdated": 3,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "a",
+          "x",
+          "2026-01-01 00:00:10/2026-01-01 00:00:20",
+          "a",
+          "y",
+          "2026-01-01 00:00:10/2026-01-01 00:00:20"
+         ]
+        ]
+       },
+       {
+        "batchId": 1,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:05.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 3,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N, lw#N-T10000ms], [rk#N, rw#N-T10000ms], Inner, condition = [ leftOnly = null, rightOnly = null, both = null, full = null ], state info [ checkpoint = <work>/inner-window_key-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 1, numPartitions = 2] stateStoreCkptIds = None, 0, 1767225605000, state cleanup [ left key predicate: (input[1, struct<start:timestamp,end:timestamp>, false].end <= 1767225605000000), right key predicate: (input[1, struct<start:timestamp,end:timestamp>, false].end <= 1767225605000000) ], 2, Append"
+      ]
+     },
+     {
+      "input": [
+       [],
+       [
+        {
+         "rk": "n",
+         "rt": "2026-01-01 00:00:30",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 2,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:30.000Z",
+         "max": "2026-01-01T00:00:30.000Z",
+         "min": "2026-01-01T00:00:30.000Z",
+         "watermark": "2026-01-01T00:00:05.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 4,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N, lw#N-T10000ms], [rk#N, rw#N-T10000ms], Inner, condition = [ leftOnly = null, rightOnly = null, both = null, full = null ], state info [ checkpoint = <work>/inner-window_key-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 2, numPartitions = 2] stateStoreCkptIds = None, 1767225605000, 1767225605000, state cleanup [ left key predicate: (input[1, struct<start:timestamp,end:timestamp>, false].end <= 1767225605000000), right key predicate: (input[1, struct<start:timestamp,end:timestamp>, false].end <= 1767225605000000) ], 2, Append"
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "lk": "f",
+         "lt": "2026-01-01 00:03:20",
+         "lv": "x"
+        }
+       ],
+       [
+        {
+         "rk": "f",
+         "rt": "2026-01-01 00:03:20",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 3,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:03:20.000Z",
+         "max": "2026-01-01T00:03:20.000Z",
+         "min": "2026-01-01T00:03:20.000Z",
+         "watermark": "2026-01-01T00:00:05.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 6,
+          "numRowsUpdated": 2,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "f",
+          "x",
+          "2026-01-01 00:03:20/2026-01-01 00:03:30",
+          "f",
+          "y",
+          "2026-01-01 00:03:20/2026-01-01 00:03:30"
+         ]
+        ]
+       },
+       {
+        "batchId": 4,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:03:10.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 4,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N, lw#N-T10000ms], [rk#N, rw#N-T10000ms], Inner, condition = [ leftOnly = null, rightOnly = null, both = null, full = null ], state info [ checkpoint = <work>/inner-window_key-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 4, numPartitions = 2] stateStoreCkptIds = None, 1767225605000, 1767225790000, state cleanup [ left key predicate: (input[1, struct<start:timestamp,end:timestamp>, false].end <= 1767225790000000), right key predicate: (input[1, struct<start:timestamp,end:timestamp>, false].end <= 1767225790000000) ], 2, Append"
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "lk": "g",
+         "lt": "2026-01-01 00:06:40",
+         "lv": "x"
+        }
+       ],
+       [
+        {
+         "rk": "g",
+         "rt": "2026-01-01 00:06:40",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 5,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:06:40.000Z",
+         "max": "2026-01-01T00:06:40.000Z",
+         "min": "2026-01-01T00:06:40.000Z",
+         "watermark": "2026-01-01T00:03:10.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 4,
+          "numRowsUpdated": 2,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "g",
+          "x",
+          "2026-01-01 00:06:40/2026-01-01 00:06:50",
+          "g",
+          "y",
+          "2026-01-01 00:06:40/2026-01-01 00:06:50"
+         ]
+        ]
+       },
+       {
+        "batchId": 6,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:06:30.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 2,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N, lw#N-T10000ms], [rk#N, rw#N-T10000ms], Inner, condition = [ leftOnly = null, rightOnly = null, both = null, full = null ], state info [ checkpoint = <work>/inner-window_key-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 6, numPartitions = 2] stateStoreCkptIds = None, 1767225790000, 1767225990000, state cleanup [ left key predicate: (input[1, struct<start:timestamp,end:timestamp>, false].end <= 1767225990000000), right key predicate: (input[1, struct<start:timestamp,end:timestamp>, false].end <= 1767225990000000) ], 2, Append"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "left_outer-window_key-null-time",
+   "how": "left_outer",
+   "cond": "window_key",
+   "steps": [
+    [
+     [
+      {
+       "lk": "a",
+       "lt": "2026-01-01 00:00:15",
+       "lv": "x"
+      },
+      {
+       "lk": "n",
+       "lt": null,
+       "lv": "x"
+      }
+     ],
+     [
+      {
+       "rk": "a",
+       "rt": "2026-01-01 00:00:15",
+       "rv": "y"
+      },
+      {
+       "rk": "n",
+       "rt": "2026-01-01 00:00:16",
+       "rv": "y"
+      }
+     ]
+    ],
+    [
+     [],
+     [
+      {
+       "rk": "n",
+       "rt": "2026-01-01 00:00:30",
+       "rv": "y"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "lk": "f",
+       "lt": "2026-01-01 00:03:20",
+       "lv": "x"
+      }
+     ],
+     [
+      {
+       "rk": "f",
+       "rt": "2026-01-01 00:03:20",
+       "rv": "y"
+      }
+     ]
+    ],
+    [
+     [
+      {
+       "lk": "g",
+       "lt": "2026-01-01 00:06:40",
+       "lv": "x"
+      }
+     ],
+     [
+      {
+       "rk": "g",
+       "rt": "2026-01-01 00:06:40",
+       "rv": "y"
+      }
+     ]
+    ]
+   ],
+   "observed": {
+    "kind": "steps",
+    "steps": [
+     {
+      "input": [
+       [
+        {
+         "lk": "a",
+         "lt": "2026-01-01 00:00:15",
+         "lv": "x"
+        },
+        {
+         "lk": "n",
+         "lt": null,
+         "lv": "x"
+        }
+       ],
+       [
+        {
+         "rk": "a",
+         "rt": "2026-01-01 00:00:15",
+         "rv": "y"
+        },
+        {
+         "rk": "n",
+         "rt": "2026-01-01 00:00:16",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 0,
+        "numInputRows": 4,
+        "eventTime": {
+         "avg": "1998-01-01T00:00:07.500Z",
+         "max": "2026-01-01T00:00:15.000Z",
+         "min": "1970-01-01T00:00:00.000Z",
+         "watermark": "1970-01-01T00:00:00.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 3,
+          "numRowsUpdated": 3,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "a",
+          "x",
+          "2026-01-01 00:00:10/2026-01-01 00:00:20",
+          "a",
+          "y",
+          "2026-01-01 00:00:10/2026-01-01 00:00:20"
+         ]
+        ]
+       },
+       {
+        "batchId": 1,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:00:05.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 3,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N, lw#N-T10000ms], [rk#N, rw#N-T10000ms], LeftOuter, condition = [ leftOnly = null, rightOnly = null, both = null, full = null ], state info [ checkpoint = <work>/left_outer-window_key-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 1, numPartitions = 2] stateStoreCkptIds = None, 0, 1767225605000, state cleanup [ left key predicate: (input[1, struct<start:timestamp,end:timestamp>, false].end <= 1767225605000000), right key predicate: (input[1, struct<start:timestamp,end:timestamp>, false].end <= 1767225605000000) ], 2, Append"
+      ]
+     },
+     {
+      "input": [
+       [],
+       [
+        {
+         "rk": "n",
+         "rt": "2026-01-01 00:00:30",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 2,
+        "numInputRows": 1,
+        "eventTime": {
+         "avg": "2026-01-01T00:00:30.000Z",
+         "max": "2026-01-01T00:00:30.000Z",
+         "min": "2026-01-01T00:00:30.000Z",
+         "watermark": "2026-01-01T00:00:05.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 4,
+          "numRowsUpdated": 1,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N, lw#N-T10000ms], [rk#N, rw#N-T10000ms], LeftOuter, condition = [ leftOnly = null, rightOnly = null, both = null, full = null ], state info [ checkpoint = <work>/left_outer-window_key-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 2, numPartitions = 2] stateStoreCkptIds = None, 1767225605000, 1767225605000, state cleanup [ left key predicate: (input[1, struct<start:timestamp,end:timestamp>, false].end <= 1767225605000000), right key predicate: (input[1, struct<start:timestamp,end:timestamp>, false].end <= 1767225605000000) ], 2, Append"
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "lk": "f",
+         "lt": "2026-01-01 00:03:20",
+         "lv": "x"
+        }
+       ],
+       [
+        {
+         "rk": "f",
+         "rt": "2026-01-01 00:03:20",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 3,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:03:20.000Z",
+         "max": "2026-01-01T00:03:20.000Z",
+         "min": "2026-01-01T00:03:20.000Z",
+         "watermark": "2026-01-01T00:00:05.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 6,
+          "numRowsUpdated": 2,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "f",
+          "x",
+          "2026-01-01 00:03:20/2026-01-01 00:03:30",
+          "f",
+          "y",
+          "2026-01-01 00:03:20/2026-01-01 00:03:30"
+         ]
+        ]
+       },
+       {
+        "batchId": 4,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:03:10.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 3,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N, lw#N-T10000ms], [rk#N, rw#N-T10000ms], LeftOuter, condition = [ leftOnly = null, rightOnly = null, both = null, full = null ], state info [ checkpoint = <work>/left_outer-window_key-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 4, numPartitions = 2] stateStoreCkptIds = None, 1767225605000, 1767225790000, state cleanup [ left key predicate: (input[1, struct<start:timestamp,end:timestamp>, false].end <= 1767225790000000), right key predicate: (input[1, struct<start:timestamp,end:timestamp>, false].end <= 1767225790000000) ], 2, Append"
+      ]
+     },
+     {
+      "input": [
+       [
+        {
+         "lk": "g",
+         "lt": "2026-01-01 00:06:40",
+         "lv": "x"
+        }
+       ],
+       [
+        {
+         "rk": "g",
+         "rt": "2026-01-01 00:06:40",
+         "rv": "y"
+        }
+       ]
+      ],
+      "batches": [
+       {
+        "batchId": 5,
+        "numInputRows": 2,
+        "eventTime": {
+         "avg": "2026-01-01T00:06:40.000Z",
+         "max": "2026-01-01T00:06:40.000Z",
+         "min": "2026-01-01T00:06:40.000Z",
+         "watermark": "2026-01-01T00:03:10.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 4,
+          "numRowsUpdated": 2,
+          "numRowsRemoved": 0,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": [
+         [
+          "g",
+          "x",
+          "2026-01-01 00:06:40/2026-01-01 00:06:50",
+          "g",
+          "y",
+          "2026-01-01 00:06:40/2026-01-01 00:06:50"
+         ]
+        ]
+       },
+       {
+        "batchId": 6,
+        "numInputRows": 0,
+        "eventTime": {
+         "watermark": "2026-01-01T00:06:30.000Z"
+        },
+        "stateOperators": [
+         {
+          "operatorName": "symmetricHashJoin",
+          "numRowsTotal": 2,
+          "numRowsUpdated": 0,
+          "numRowsRemoved": 1,
+          "numRowsDroppedByWatermark": 0
+         }
+        ],
+        "emitted": []
+       }
+      ],
+      "join_plan": [
+       "StreamingSymmetricHashJoin [lk#N, lw#N-T10000ms], [rk#N, rw#N-T10000ms], LeftOuter, condition = [ leftOnly = null, rightOnly = null, both = null, full = null ], state info [ checkpoint = <work>/left_outer-window_key-null-time/ckpt/state, runId = <uuid>, opId = 0, ver = 6, numPartitions = 2] stateStoreCkptIds = None, 1767225790000, 1767225990000, state cleanup [ left key predicate: (input[1, struct<start:timestamp,end:timestamp>, false].end <= 1767225990000000), right key predicate: (input[1, struct<start:timestamp,end:timestamp>, false].end <= 1767225990000000) ], 2, Append"
+      ]
+     }
+    ]
+   }
+  },
+  {
    "id": "chain-join-agg",
    "shape": "chain_join_agg",
    "mode": "append",

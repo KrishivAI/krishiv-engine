@@ -181,7 +181,7 @@ fn cleanup_matches_spark_4_2_0_join_plans() {
             }
         }
     }
-    assert_eq!(checked, 185, "join plans checked");
+    assert_eq!(checked, 209, "join plans checked");
 }
 
 /// The stream-stream outer and semi cells of the support matrix in append mode: a query starts exactly when
