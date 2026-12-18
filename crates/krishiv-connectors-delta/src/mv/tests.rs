@@ -567,4 +567,5 @@ fn newest_own_commit_finds_the_mark_its_version_and_tags() {
 }
 
 mod overwrite;
+mod revert;
 mod sink;

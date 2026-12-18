@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use arrow_array::RecordBatch;
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
-use krishiv_common::error::ErrorClass;
 use krishiv_exec::mv_table::{ConstraintChange, SinkCommit, commit_overwrite};
 
 use super::sink::{batch, committed, group};
@@ -204,26 +203,165 @@ fn nullability_and_comments_are_not_compared() {
     );
 }
 
-#[test]
-fn a_schema_to_replace_is_not_built_yet_and_writes_nothing() {
-    let env = Env::new();
-    let wider: SchemaRef = Arc::new(Schema::new(vec![
-        Field::new("k", DataType::Int64, true),
+fn wider() -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        Field::new("k", DataType::Int64, false),
         Field::new("v", DataType::Int64, true),
         Field::new("w", DataType::Int64, true),
-    ]));
-    let sink = env.sink();
+    ]))
+}
+
+fn wider_rows(keys: &[i64]) -> Vec<RecordBatch> {
+    let b = batch(keys);
+    let mut columns = b.columns().to_vec();
+    columns.push(Arc::clone(&columns[1]));
+    vec![RecordBatch::try_new(wider(), columns).unwrap()]
+}
+
+/// The `metaData` action of the commit at `version`, its schema parsed.
+fn new_metadata(env: &Env, version: u64) -> (Value, Value) {
+    let actions = env.actions(version);
+    let meta = actions
+        .iter()
+        .find_map(|a| a.get("metaData"))
+        .unwrap_or_else(|| panic!("no metaData in {actions:?}"))
+        .clone();
+    let schema = serde_json::from_str(meta["schemaString"].as_str().unwrap()).unwrap();
+    (meta, schema)
+}
+
+#[test]
+fn a_changed_schema_is_put_back_in_the_overwrites_own_commit() {
+    let mut env = Env::new();
+    env.commit(&[info("WRITE", &json!({})), add("f.parquet", true)]);
     let head = env.head();
-    let err = env
-        .rt
-        .block_on(commit_overwrite(
-            &sink,
-            &group(1),
+    let version = committed(&env.overwrite_as(1, TABLE_ID, wider(), wider_rows(&[1, 2])));
+    assert_eq!(version, head + 1);
+    let actions = env.actions(version);
+    assert!(actions[0].get("commitInfo").is_some(), "{actions:?}");
+    assert!(actions[1].get("metaData").is_some(), "{actions:?}");
+    assert!(actions.iter().all(|a| a.get("protocol").is_none()));
+    let info = &actions[0]["commitInfo"];
+    assert_eq!(info["operation"], "WRITE");
+    assert_eq!(info["operationParameters"]["mode"], "Overwrite");
+    assert_eq!(info["readVersion"], head);
+    let (meta, schema) = new_metadata(&env, version);
+    assert_eq!(meta["id"], TABLE_ID);
+    assert_eq!(meta["createdTime"], 1_700_000_000_000_i64);
+    assert_eq!(meta["configuration"], mv_config());
+    let names: Vec<_> = schema["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["name"].as_str().unwrap(),
+                f["nullable"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(names, [("k", true), ("v", true), ("w", true)]);
+    let mut removed: Vec<&str> = actions
+        .iter()
+        .filter_map(|a| a.get("remove")?.get("path")?.as_str())
+        .collect();
+    removed.sort_unstable();
+    assert_eq!(removed, ["f.parquet", "own-0.parquet"]);
+    assert_eq!(actions.iter().filter(|a| a.get("add").is_some()).count(), 1);
+    assert!(
+        actions
+            .iter()
+            .any(|a| a["txn"]["appId"] == own().delta_app_id() && a["txn"]["version"] == 1),
+        "{actions:?}"
+    );
+    assert_eq!(env.data_files(), 1);
+    env.sync();
+    assert!(matches!(env.check(version), TableCheck::Clean { .. }));
+    // The kernel reads the new head: the same Q again writes no metaData.
+    let next = committed(&env.overwrite_as(2, TABLE_ID, wider(), wider_rows(&[3])));
+    assert!(
+        env.actions(next)
+            .iter()
+            .all(|a| a.get("metaData").is_none()),
+        "the reverted schema is the head's"
+    );
+}
+
+#[test]
+fn lost_mv_properties_are_put_back_with_the_schema_kept() {
+    let mut env = Env::new();
+    let commented =
+        json!({"name": "k", "type": "long", "nullable": true, "metadata": {"comment": "the key"}});
+    let mut config = mv_config();
+    config["delta.enableDeletionVectors"] = json!("false");
+    config["user.tag"] = json!("x");
+    env.alter(&json!([commented, field("v", true)]), &[], &config);
+    let version = committed(&env.overwrite(1, vec![batch(&[1])]));
+    let (meta, schema) = new_metadata(&env, version);
+    assert_eq!(meta["configuration"]["delta.enableDeletionVectors"], "true");
+    assert_eq!(meta["configuration"]["user.tag"], "x");
+    assert_eq!(schema["fields"][0]["metadata"]["comment"], "the key");
+}
+
+#[test]
+fn a_column_mapped_revert_keeps_ids_by_path_and_writes_physical_names() {
+    let mut env = Env::new();
+    let mapped = |name: &str, id: i64| {
+        json!({"name": name, "type": "long", "nullable": true, "metadata": {
+            "delta.columnMapping.id": id,
+            "delta.columnMapping.physicalName": format!("col-{name}"),
+        }})
+    };
+    let mut config = mv_config();
+    config["delta.columnMapping.mode"] = json!("name");
+    config["delta.columnMapping.maxColumnId"] = json!("2");
+    env.commit(&[
+        info("SET TBLPROPERTIES", &json!({})),
+        json!({"protocol": {
+            "minReaderVersion": 3,
+            "minWriterVersion": 7,
+            "readerFeatures": ["columnMapping", "deletionVectors"],
+            "writerFeatures": ["columnMapping", "deletionVectors"],
+        }}),
+        metadata(
             TABLE_ID,
-            wider,
-            Vec::new(),
-        ))
-        .unwrap_err();
-    assert_eq!(err.error_class(), ErrorClass::InternalError);
-    assert_eq!((env.head(), env.data_files()), (head, 0));
+            &json!([mapped("k", 1), mapped("v", 2)]),
+            &[],
+            &config,
+        ),
+    ]);
+    let version = committed(&env.overwrite_as(1, TABLE_ID, wider(), wider_rows(&[1])));
+    let (meta, schema) = new_metadata(&env, version);
+    let ids: Vec<_> = schema["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["metadata"]["delta.columnMapping.id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, [1, 2, 3]);
+    assert_eq!(
+        schema["fields"][0]["metadata"]["delta.columnMapping.physicalName"],
+        "col-k"
+    );
+    let w = schema["fields"][2]["metadata"]["delta.columnMapping.physicalName"]
+        .as_str()
+        .unwrap();
+    assert!(w.starts_with("col-") && w != "col-w", "{w}");
+    assert_eq!(
+        meta["configuration"]["delta.columnMapping.maxColumnId"],
+        "3"
+    );
+    // The file is written under the new column mapping: its columns carry the physical names.
+    let actions = env.actions(version);
+    let adds: Vec<&str> = actions
+        .iter()
+        .filter_map(|a| a.get("add")?.get("path")?.as_str())
+        .collect();
+    assert_eq!(adds.len(), 1, "{actions:?}");
+    let bytes = std::fs::read(env.log.parent().unwrap().join(adds[0])).unwrap();
+    let has = |name: &str| bytes.windows(name.len()).any(|w| w == name.as_bytes());
+    assert!(
+        has("col-k") && has("col-v") && has(w),
+        "physical names in the footer"
+    );
 }

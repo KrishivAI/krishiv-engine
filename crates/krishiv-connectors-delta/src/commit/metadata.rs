@@ -256,7 +256,7 @@ fn check_winners(
 }
 
 /// The version of a commit from `from` on that carries `write_id`.
-fn landed(
+pub(crate) fn landed(
     e: &DeltaEngine,
     from: u64,
     table: &str,

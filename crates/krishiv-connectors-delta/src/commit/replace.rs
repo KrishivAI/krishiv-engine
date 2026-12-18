@@ -44,17 +44,17 @@ fn arrow(e: arrow_schema::ArrowError) -> KernelError {
 }
 
 /// The `_delta_log/` URL of the table at `root`.
-fn log_url(root: &Url) -> KernelResult<Url> {
+pub(super) fn log_url(root: &Url) -> KernelResult<Url> {
     Ok(root.join("_delta_log/")?)
 }
 
 /// The commit file of `version` under the table at `root`.
-fn commit_url(root: &Url, version: u64) -> KernelResult<Url> {
+pub(super) fn commit_url(root: &Url, version: u64) -> KernelResult<Url> {
     Ok(log_url(root)?.join(&format!("{version:020}.json"))?)
 }
 
 /// The action an action batch carries: its single top-level column's name.
-fn action_name(data: &FilteredEngineData) -> KernelResult<String> {
+pub(super) fn action_name(data: &FilteredEngineData) -> KernelResult<String> {
     let batch = KrishivEngineData::batch_of(data.data())?;
     Ok(batch
         .schema()
@@ -563,6 +563,27 @@ impl ProtocolSummary {
             reader_features,
             writer_features,
         })
+    }
+
+    /// The protocol as the body of a `protocol` action in a commit file: feature lists only
+    /// at the table-features versions.
+    pub(crate) fn to_json(&self) -> serde_json::Value {
+        let mut m = serde_json::Map::new();
+        m.insert("minReaderVersion".to_owned(), self.reader.into());
+        m.insert("minWriterVersion".to_owned(), self.writer.into());
+        if self.reader >= 3 {
+            m.insert(
+                "readerFeatures".to_owned(),
+                self.reader_features.iter().cloned().collect(),
+            );
+        }
+        if self.writer >= 7 {
+            m.insert(
+                "writerFeatures".to_owned(),
+                self.writer_features.iter().cloned().collect(),
+            );
+        }
+        serde_json::Value::Object(m)
     }
 
     /// The protocol as an action batch shaped as `like` (the create's protocol action).

@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 use arrow_array::cast::AsArray;
 use arrow_array::{Array, ArrayRef, MapArray, RecordBatch, StructArray};
 use arrow_schema::DataType as ArrowType;
-use delta_kernel::committer::FileSystemCommitter;
+use delta_kernel::committer::{Committer, FileSystemCommitter};
 use delta_kernel::expressions::{MapData, Scalar};
 use delta_kernel::schema::{DataType, MapType, StructField, StructType};
-use delta_kernel::transaction::CommitResult;
+use delta_kernel::transaction::{CommitResult, Transaction};
 use delta_kernel::{FilteredEngineData, Snapshot, SnapshotRef};
 use krishiv_common::error::{
     DeltaMaxCommitRetriesExceeded, InternalError, KrishivError, OperationCanceled,
@@ -300,6 +300,54 @@ impl Prepared {
 fn attempt(e: &DeltaEngine, snapshot: SnapshotRef, p: &Prepared) -> Result<Outcome, KrishivError> {
     let table = p.staged.table.as_str();
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, table);
+    let txn = transaction(e, snapshot, p, Box::new(FileSystemCommitter::new()))?;
+    Ok(match txn.commit(e) {
+        Ok(CommitResult::Committed(c)) => Outcome::Committed {
+            version: c.commit_version(),
+            since_checkpoint: c.post_commit_stats().commits_since_checkpoint,
+        },
+        Ok(CommitResult::Conflicted(c)) => Outcome::Conflicted(c.conflict_version()),
+        Ok(CommitResult::Retryable(r)) => Outcome::Failed(kernel(&r.error)),
+        Err(err) => Outcome::Failed(kernel(&err)),
+    })
+}
+
+/// Commits `staged` once on `snapshot` through `committer`, as a commit that read
+/// `read_version` (written in its commitInfo; `snapshot` may be a virtual head past it, as an
+/// MV revert's is: `mv/sink.rs`). The kernel's outcome is not interpreted: the committer
+/// records what it wrote, and a kernel error after the commit file was written (its
+/// post-commit step) is the caller's to weigh.
+///
+/// # Errors
+/// Building the transaction, or the kernel's error.
+pub(crate) fn commit_once(
+    e: &DeltaEngine,
+    snapshot: SnapshotRef,
+    staged: StagedCommit,
+    read_version: u64,
+    committer: Box<dyn Committer>,
+) -> Result<(), KrishivError> {
+    let p = Prepared {
+        engine_info: format!("krishiv {}", env!("CARGO_PKG_VERSION")),
+        blind_append: false,
+        read_version,
+        staged,
+    };
+    let txn = transaction(e, snapshot, &p, committer)?;
+    txn.commit(e)
+        .map(|_| ())
+        .map_err(|err| from_kernel(&err, &p.staged.table))
+}
+
+/// One attempt's kernel transaction on `snapshot`, committed through `committer`.
+fn transaction(
+    e: &DeltaEngine,
+    snapshot: SnapshotRef,
+    p: &Prepared,
+    committer: Box<dyn Committer>,
+) -> Result<Transaction, KrishivError> {
+    let table = p.staged.table.as_str();
+    let kernel = |err: &delta_kernel::KernelError| from_kernel(err, table);
     let mut builder = snapshot
         .update_table(p.staged.operation.kernel(), p.engine_info.clone(), true)
         .with_commit_info(
@@ -315,9 +363,7 @@ fn attempt(e: &DeltaEngine, snapshot: SnapshotRef, p: &Prepared) -> Result<Outco
     if p.blind_append {
         builder = builder.with_blind_append();
     }
-    let mut txn = builder
-        .build(e, Box::new(FileSystemCommitter::new()))
-        .map_err(|err| kernel(&err))?;
+    let mut txn = builder.build(e, committer).map_err(|err| kernel(&err))?;
     if let Some(key) = &p.staged.idempotency_key {
         txn = txn.with_transaction_id(super::idempotency_app_id(key), 1);
     }
@@ -350,15 +396,7 @@ fn attempt(e: &DeltaEngine, snapshot: SnapshotRef, p: &Prepared) -> Result<Outco
         txn.update_deletion_vectors(p.staged.dv_descriptors.clone(), batches.into_iter())
             .map_err(|err| kernel(&err))?;
     }
-    Ok(match txn.commit(e) {
-        Ok(CommitResult::Committed(c)) => Outcome::Committed {
-            version: c.commit_version(),
-            since_checkpoint: c.post_commit_stats().commits_since_checkpoint,
-        },
-        Ok(CommitResult::Conflicted(c)) => Outcome::Conflicted(c.conflict_version()),
-        Ok(CommitResult::Retryable(r)) => Outcome::Failed(kernel(&r.error)),
-        Err(err) => Outcome::Failed(kernel(&err)),
-    })
+    Ok(txn)
 }
 
 /// The commit's version if a commit from the read version on carries this write's id.

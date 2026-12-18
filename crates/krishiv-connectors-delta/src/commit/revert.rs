@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A commit that changes the table's metadata and its files at once, through the kernel's
+//! own update transaction (an MV full refresh that puts the schema back, `mv/sink.rs`, design
+//! `0.4-M3-lake-mvs.md` §2.5).
+//!
+//! The kernel's update transaction cannot change the schema, so it is built on a **virtual
+//! head**: [`pending_head`] is the table's engine with one more commit file in its log, at
+//! `head + 1`, holding the new `metaData` (and `protocol` when one is needed) and served from
+//! memory. The snapshot at `head + 1` on it has the new schema, column mapping and
+//! properties, so the write context the files are written under and the add and remove
+//! actions are the kernel's. Its transaction (which would commit `head + 2`) is committed by
+//! [`RevertCommitter`], which writes one file at `head + 1` on the real store, put-if-absent:
+//! the transaction's `commitInfo`, then the new `protocol` and `metaData`, then the
+//! transaction's other actions. A file already at `head + 1` is a lost race. The kernel's
+//! post-commit step runs against the virtual head and its outcome is not used:
+//! [`RevertState::landed`] says whether the file was written.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use bytes::Bytes;
+use delta_kernel::committer::{CommitMetadata, CommitResponse, Committer, PublishMetadata};
+use delta_kernel::expressions::PredicateRef;
+use delta_kernel::schema::SchemaRef;
+use delta_kernel::{
+    CancellationTokenRef, Engine, EngineData, FileDataReadResultIterator, FileMeta, FileSlice,
+    FilteredEngineData, JsonHandler, KernelError, KernelResult, KernelResultIterator,
+    KernelResultIteratorStatic, StorageHandler,
+};
+use serde_json::{Map, Value};
+use url::Url;
+
+use super::replace::{action_name, commit_url, log_url};
+use crate::engine::DeltaEngine;
+use crate::engine::json::KrishivJsonHandler;
+use crate::engine::json::encode;
+use crate::engine::storage::KrishivStorageHandler;
+
+/// The new metadata lines a revert writes at `head + 1`.
+#[derive(Debug, Clone)]
+pub(crate) struct RevertActions {
+    /// The `protocol` action's body, when the head's protocol does not cover the new metadata.
+    pub(crate) protocol: Option<Value>,
+    /// The `metaData` action's body.
+    pub(crate) metadata: Value,
+}
+
+impl RevertActions {
+    /// The `protocol` (if any) and `metaData` lines, each ending in a newline.
+    fn lines(&self) -> KernelResult<Vec<u8>> {
+        let mut out = Vec::new();
+        let actions = self
+            .protocol
+            .iter()
+            .map(|p| ("protocol", p))
+            .chain(std::iter::once(("metaData", &self.metadata)));
+        for (kind, body) in actions {
+            let mut action = Map::new();
+            action.insert(kind.to_owned(), body.clone());
+            let line = serde_json::to_vec(&Value::Object(action))
+                .map_err(|e| KernelError::generic(format!("a revert's {kind} as JSON: {e}")))?;
+            out.extend_from_slice(&line);
+            out.push(b'\n');
+        }
+        Ok(out)
+    }
+}
+
+/// What [`RevertCommitter`] shares with the sink that built it.
+#[derive(Debug)]
+pub(crate) struct RevertState {
+    root: Url,
+    head: u64,
+    actions: RevertActions,
+    landed: AtomicBool,
+    lost: AtomicBool,
+}
+
+impl RevertState {
+    /// The state of a revert of the table at `root` whose head is `head`.
+    pub(crate) fn new(root: Url, head: u64, actions: RevertActions) -> Arc<Self> {
+        Arc::new(Self {
+            root,
+            head,
+            actions,
+            landed: AtomicBool::new(false),
+            lost: AtomicBool::new(false),
+        })
+    }
+
+    /// Whether the commit file was written.
+    #[must_use]
+    pub(crate) fn landed(&self) -> bool {
+        self.landed.load(Ordering::Acquire)
+    }
+
+    /// Whether a file was already at `head + 1`.
+    #[must_use]
+    pub(crate) fn lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
+    }
+
+    /// The virtual commit file at `head + 1`: a `commitInfo` (with an in-commit timestamp, for
+    /// a table that has them) and the new metadata.
+    fn virtual_file(&self) -> KernelResult<Bytes> {
+        let now = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis()),
+        )
+        .unwrap_or(i64::MAX);
+        let mut info = Map::new();
+        info.insert("timestamp".to_owned(), now.into());
+        info.insert("inCommitTimestamp".to_owned(), now.into());
+        info.insert("operation".to_owned(), "WRITE".into());
+        let mut action = Map::new();
+        action.insert("commitInfo".to_owned(), Value::Object(info));
+        let mut out = serde_json::to_vec(&Value::Object(action))
+            .map_err(|e| KernelError::generic(format!("a revert's commitInfo as JSON: {e}")))?;
+        out.push(b'\n');
+        out.extend(self.actions.lines()?);
+        Ok(Bytes::from(out))
+    }
+}
+
+/// The committer of a revert's transaction (see the module).
+#[derive(Debug)]
+pub(crate) struct RevertCommitter(pub(crate) Arc<RevertState>);
+
+impl Committer for RevertCommitter {
+    fn commit(
+        &self,
+        engine: &dyn Engine,
+        actions: KernelResultIterator<'_, FilteredEngineData>,
+        commit_metadata: CommitMetadata,
+    ) -> KernelResult<CommitResponse> {
+        let state = &self.0;
+        let mut info = Vec::new();
+        let mut rest = Vec::new();
+        for data in actions {
+            let data = data?;
+            if action_name(&data)? == "commitInfo" {
+                info.push(data);
+            } else {
+                rest.push(data);
+            }
+        }
+        let mut text = encode(Box::new(info.into_iter().map(Ok)))?;
+        text.extend(state.actions.lines()?);
+        text.extend(encode(Box::new(rest.into_iter().map(Ok)))?);
+        let path = commit_url(&state.root, state.head + 1)?;
+        let size = text.len() as u64;
+        match engine
+            .storage_handler()
+            .put(&path, Bytes::from(text), false)
+        {
+            Ok(()) => {
+                state.landed.store(true, Ordering::Release);
+                Ok(CommitResponse::Committed {
+                    file_meta: FileMeta::new(path, commit_metadata.in_commit_timestamp(), size),
+                })
+            }
+            Err(KernelError::FileAlreadyExists(_)) => {
+                state.lost.store(true, Ordering::Release);
+                Ok(CommitResponse::Conflict {
+                    version: commit_metadata.version(),
+                })
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn is_catalog_committer(&self) -> bool {
+        false
+    }
+
+    fn publish(&self, _engine: &dyn Engine, publish_metadata: PublishMetadata) -> KernelResult<()> {
+        if publish_metadata.commits_to_publish().is_empty() {
+            Ok(())
+        } else {
+            Err(KernelError::generic(
+                "a Delta revert does not publish catalog commits",
+            ))
+        }
+    }
+}
+
+/// The virtual commit at `head + 1` a [`DeltaEngine`] holds (`DeltaEngine::with_pending`):
+/// its storage handler lists the log up to `head` and then this file, and its JSON handler
+/// reads this file from memory. Files of the real log past `head` are not listed, so a commit
+/// that lands meanwhile does not mix into the virtual snapshot; it makes the revert's put find
+/// a file there.
+#[derive(Debug)]
+pub(crate) struct VirtualCommit {
+    log: Url,
+    head: u64,
+    meta: FileMeta,
+    bytes: Bytes,
+}
+
+impl VirtualCommit {
+    /// The storage handler over `inner`.
+    pub(crate) fn storage(
+        self: &Arc<Self>,
+        inner: Arc<KrishivStorageHandler>,
+    ) -> Arc<dyn StorageHandler> {
+        Arc::new(WithCommit {
+            inner,
+            pending: Arc::clone(self),
+        })
+    }
+
+    /// The JSON handler over `inner`.
+    pub(crate) fn json(self: &Arc<Self>, inner: Arc<KrishivJsonHandler>) -> Arc<dyn JsonHandler> {
+        Arc::new(VirtualJson {
+            inner,
+            pending: Arc::clone(self),
+        })
+    }
+
+    /// Whether `url` is a log file of a version past `head` (a commit, checkpoint, CRC or
+    /// compaction file is named by its leading version).
+    fn past_head(&self, url: &Url) -> bool {
+        let Some(name) = url.as_str().strip_prefix(self.log.as_str()) else {
+            return false;
+        };
+        let digits: String = name.chars().take_while(char::is_ascii_digit).collect();
+        digits.len() == 20 && digits.parse::<u64>().is_ok_and(|v| v > self.head)
+    }
+}
+
+/// `engine` with the virtual head of `state` (see the module).
+///
+/// # Errors
+/// A table root without a `_delta_log/` URL; the virtual file as JSON.
+pub(crate) fn pending_head(engine: &DeltaEngine, state: &RevertState) -> KernelResult<DeltaEngine> {
+    let path = commit_url(&state.root, state.head + 1)?;
+    let bytes = state.virtual_file()?;
+    Ok(engine.with_pending(Arc::new(VirtualCommit {
+        log: log_url(&state.root)?,
+        head: state.head,
+        meta: FileMeta::new(path, 0, bytes.len() as u64),
+        bytes,
+    })))
+}
+
+/// A storage handler whose log ends at `head` and then holds one more commit file in memory.
+struct WithCommit {
+    inner: Arc<KrishivStorageHandler>,
+    pending: Arc<VirtualCommit>,
+}
+
+impl StorageHandler for WithCommit {
+    fn list_from(&self, path: &Url) -> KernelResult<KernelResultIteratorStatic<FileMeta>> {
+        self.list_from_with_cancellation(path, None)
+    }
+
+    fn list_from_with_cancellation(
+        &self,
+        path: &Url,
+        cancellation_token: Option<CancellationTokenRef>,
+    ) -> KernelResult<KernelResultIteratorStatic<FileMeta>> {
+        let listed = self
+            .inner
+            .list_from_with_cancellation(path, cancellation_token)?;
+        let p = &self.pending;
+        if !path.as_str().starts_with(p.log.as_str()) {
+            return Ok(listed);
+        }
+        let mut files = Vec::new();
+        for f in listed {
+            let f = f?;
+            if !p.past_head(&f.location) {
+                files.push(f);
+            }
+        }
+        if p.meta.location.as_str() >= path.as_str() {
+            files.push(p.meta.clone());
+        }
+        files.sort_by(|a, b| a.location.as_str().cmp(b.location.as_str()));
+        Ok(Box::new(files.into_iter().map(Ok)))
+    }
+
+    fn read_files(&self, files: Vec<FileSlice>) -> KernelResult<KernelResultIteratorStatic<Bytes>> {
+        self.read_files_with_cancellation(files, None)
+    }
+
+    fn read_files_with_cancellation(
+        &self,
+        files: Vec<FileSlice>,
+        cancellation_token: Option<CancellationTokenRef>,
+    ) -> KernelResult<KernelResultIteratorStatic<Bytes>> {
+        let p = &self.pending;
+        if !files.iter().any(|(u, _)| *u == p.meta.location) {
+            return self
+                .inner
+                .read_files_with_cancellation(files, cancellation_token);
+        }
+        let mut out = Vec::with_capacity(files.len());
+        for slice in files {
+            if slice.0 == p.meta.location {
+                out.push(Ok(p.bytes.clone()));
+            } else {
+                let token = cancellation_token.clone();
+                out.extend(
+                    self.inner
+                        .read_files_with_cancellation(vec![slice], token)?,
+                );
+            }
+        }
+        Ok(Box::new(out.into_iter()))
+    }
+
+    fn copy_atomic(&self, src: &Url, dest: &Url) -> KernelResult<()> {
+        self.inner.copy_atomic(src, dest)
+    }
+
+    fn put(&self, path: &Url, data: Bytes, overwrite: bool) -> KernelResult<()> {
+        self.inner.put(path, data, overwrite)
+    }
+
+    fn head(&self, path: &Url) -> KernelResult<FileMeta> {
+        if *path == self.pending.meta.location {
+            return Ok(self.pending.meta.clone());
+        }
+        self.inner.head(path)
+    }
+
+    fn delete(&self, path: &Url) -> KernelResult<()> {
+        self.inner.delete(path)
+    }
+}
+
+/// The JSON handler of [`PendingHead`]: the virtual commit file is parsed from memory, in its
+/// place among the files asked for.
+struct VirtualJson {
+    inner: Arc<KrishivJsonHandler>,
+    pending: Arc<VirtualCommit>,
+}
+
+impl JsonHandler for VirtualJson {
+    fn parse_json(
+        &self,
+        json_strings: Box<dyn EngineData>,
+        output_schema: SchemaRef,
+    ) -> KernelResult<Box<dyn EngineData>> {
+        self.inner.parse_json(json_strings, output_schema)
+    }
+
+    fn read_json_files(
+        &self,
+        files: &[FileMeta],
+        physical_schema: SchemaRef,
+        predicate: Option<PredicateRef>,
+    ) -> KernelResult<FileDataReadResultIterator> {
+        let at = &self.pending.meta.location;
+        if !files.iter().any(|f| f.location == *at) {
+            return self
+                .inner
+                .read_json_files(files, physical_schema, predicate);
+        }
+        let mut out: Vec<KernelResult<Box<dyn EngineData>>> = Vec::new();
+        for run in files.chunk_by(|a, b| (a.location == *at) == (b.location == *at)) {
+            if run[0].location == *at {
+                for f in run {
+                    out.extend(
+                        self.inner
+                            .read_bytes(f.location.as_str(), &self.pending.bytes, &physical_schema)?
+                            .into_iter()
+                            .map(Ok),
+                    );
+                }
+            } else {
+                out.extend(self.inner.read_json_files(
+                    run,
+                    Arc::clone(&physical_schema),
+                    predicate.clone(),
+                )?);
+            }
+        }
+        Ok(Box::new(out.into_iter()))
+    }
+
+    fn write_json_file(
+        &self,
+        path: &Url,
+        data: Box<dyn Iterator<Item = KernelResult<FilteredEngineData>> + Send + '_>,
+        overwrite: bool,
+    ) -> KernelResult<u64> {
+        self.inner.write_json_file(path, data, overwrite)
+    }
+}

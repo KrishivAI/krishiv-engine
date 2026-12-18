@@ -29,9 +29,19 @@
 //! lost race (a foreign append, a compaction, any conflict the commit loop raises) starts the
 //! next attempt on the new head, within the commit loop's bounds; the files are written again
 //! only when the head's schema, partitioning or column mapping changed. A winner holding this
-//! mark is a duplicate (`NoOp`). Not done yet: a head whose schema differs from Q's
-//! (the revert, M3 commit 2f part 2b) is `INTERNAL_ERROR`, and §2.4's properties are not put
-//! back.
+//! mark is a duplicate (`NoOp`; each attempt first looks for the mark in the head's `txn`
+//! state).
+//!
+//! A head that lost Q's schema or §2.4's properties (`delta.enableDeletionVectors`,
+//! `delta.enableChangeDataFeed`, `delta.appendOnly`, and `delta.setTransactionRetentionDuration`
+//! when the writer carries the catalog's retention, [`MvWriter::with_retention`]) is put back
+//! in the overwrite's own commit (§2.5, §3.1): `mv/revert.rs` builds the new `metaData` (Q's
+//! schema nullable everywhere, the head's comments and column-mapping ids by path), a
+//! `protocol` is added only when the head's lacks `deletionVectors` (or `timestampNtz` for
+//! such a column), and `commit/revert.rs` writes it at `head + 1` through the kernel's
+//! transaction on a virtual head carrying the new metadata, so the files are written under
+//! the new schema and column mapping. A file already at `head + 1` is a lost race (the next
+//! attempt); a store failure is followed by a look for this write id at `head + 1`.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -49,8 +59,15 @@ use krishiv_exec::mv_table::{
 use krishiv_memory::{ConsumerHandle, MemoryPool};
 use serde_json::Value;
 
+use super::revert::{MV_PROPERTIES, RETENTION, revert_metadata};
 use super::{DeltaMvTable, LogState, delta, internal};
-use crate::commit::{CommitOperation, ReadSet, RetryLimits, SinkTxn, StagedCommit, commit};
+use crate::commit::metadata::landed;
+use crate::commit::replace::ProtocolSummary;
+use crate::commit::revert::{RevertActions, RevertCommitter, RevertState, pending_head};
+use crate::commit::{
+    CommitOperation, ReadSet, RetryLimits, SinkTxn, StagedCommit, commit, commit_once,
+};
+use crate::engine::DeltaEngine;
 use crate::engine::schema::to_kernel_schema;
 use crate::error::from_kernel;
 use crate::features::{WriteProtocol, check_write, snapshot_error};
@@ -64,13 +81,27 @@ use crate::write::sink::{select_removes, snapshot_plan};
 pub struct MvWriter {
     pool: Arc<dyn MemoryPool>,
     retry: RetryLimits,
+    retention: Option<String>,
 }
 
 impl MvWriter {
     /// A writer reserving from `pool`, committing within `retry`.
     #[must_use]
     pub fn new(pool: Arc<dyn MemoryPool>, retry: RetryLimits) -> Self {
-        Self { pool, retry }
+        Self {
+            pool,
+            retry,
+            retention: None,
+        }
+    }
+
+    /// This writer putting `retention` (Delta's interval text, `interval 14 days`: the
+    /// catalog's computed retention, §2.4) in `delta.setTransactionRetentionDuration` on a
+    /// full refresh. Without it a full refresh leaves the property as the head has it.
+    #[must_use]
+    pub fn with_retention(mut self, retention: impl Into<String>) -> Self {
+        self.retention = Some(retention.into());
+        self
     }
 }
 
@@ -118,14 +149,18 @@ impl DeltaMvTable {
     }
 
     /// The write plan of `snapshot`: its schema, partition columns and column mapping.
-    async fn plan_on(&self, snapshot: &SnapshotRef) -> Result<Plan, KrishivError> {
+    async fn plan_on(
+        &self,
+        engine: &DeltaEngine,
+        snapshot: &SnapshotRef,
+    ) -> Result<Plan, KrishivError> {
         let (s, n) = (Arc::clone(snapshot), self.label());
         let partitions = snapshot
             .table_configuration()
             .metadata()
             .partition_columns()
             .to_vec();
-        self.engine
+        engine
             .delta_blocking(move |e| {
                 snapshot_plan(e, &s, &n, partitions, FileLimits::default(), None)
             })
@@ -134,13 +169,13 @@ impl DeltaMvTable {
 
     /// `rows` written as data files under `plan`; a failure deletes what was written.
     async fn write_rows(
-        &self,
+        engine: &DeltaEngine,
         w: &MvWriter,
         plan: &Plan,
         rows: &[RecordBatch],
     ) -> Result<Written, KrishivError> {
         let consumer = ConsumerHandle::register(Arc::clone(&w.pool), "delta MV sink", None);
-        let mut writer = DriverWriter::new(self.engine.clone(), consumer.reservation());
+        let mut writer = DriverWriter::new(engine.clone(), consumer.reservation());
         for batch in rows.iter().filter(|b| b.num_rows() > 0) {
             if let Err(e) = writer.write(plan, batch).await {
                 writer.abort().await;
@@ -171,8 +206,8 @@ impl DeltaMvTable {
         };
         let txn = sink_txn(commit_of)?;
         let snapshot = self.snapshot(version).await?;
-        let plan = self.plan_on(&snapshot).await?;
-        let written = self.write_rows(w, &plan, &rows).await?;
+        let plan = self.plan_on(&self.engine, &snapshot).await?;
+        let written = Self::write_rows(&self.engine, w, &plan, &rows).await?;
         let staged = StagedCommit {
             table: self.label(),
             write_id: file_uuid(),
@@ -209,12 +244,12 @@ impl DeltaMvTable {
         let w = self.writer()?;
         let txn = sink_txn(commit_of)?;
         let name = self.label();
-        let q_shape = {
+        let q_json = {
             let kernel = to_kernel_schema(&q).map_err(|e| from_kernel(&e, &name))?;
-            let value = serde_json::to_value(&kernel)
-                .map_err(|e| internal(format!("Q's schema as Delta JSON: {e}")))?;
-            shape(&value)
+            serde_json::to_value(&kernel)
+                .map_err(|e| internal(format!("Q's schema as Delta JSON: {e}")))?
         };
+        let q_shape = shape(&q_json);
         let started = Instant::now();
         // The files of the last attempt and the write context they were written under.
         let mut files: Option<(WriteKey, Written)> = None;
@@ -224,10 +259,13 @@ impl DeltaMvTable {
             let snapshot = self.latest().await?;
             let state = LogState::of(&snapshot)?;
             let head = delta(snapshot.version());
+            if self.holds_mark(&snapshot, &txn).await? {
+                discard(&self.engine, files.take()).await;
+                return Ok(SinkCommit::NoOp { version: head });
+            }
             let refused = refused_head(&state, table_id);
             let allowed = check_write(&name, &WriteProtocol::of(&snapshot));
-            let same = shape(&state.schema) == q_shape;
-            if refused.is_some() || allowed.is_err() || !same {
+            if refused.is_some() || allowed.is_err() {
                 discard(&self.engine, files.take()).await;
             }
             if let Some(change) = refused {
@@ -239,27 +277,43 @@ impl DeltaMvTable {
                 }));
             }
             allowed?;
-            if !same {
-                return Err(internal(format!(
-                    "the MV full refresh of the Delta table {name} must replace its schema, \
-                     which is not built yet (M3 commit 2f part 2b)"
-                )));
-            }
-            let key = WriteKey::of(&snapshot);
+            // §2.5: Q's schema and §2.4's properties go back in the same commit when the head
+            // lost either; otherwise the files are written under the head's own metadata.
+            let revert = if shape(&state.schema) == q_shape
+                && properties_hold(&state.configuration, w.retention.as_deref())
+            {
+                None
+            } else {
+                Some(self.revert_state(&snapshot, &q_json, w.retention.as_deref())?)
+            };
+            let (engine, target) = match &revert {
+                None => (self.engine.clone(), Arc::clone(&snapshot)),
+                Some(r) => {
+                    let e = pending_head(&self.engine, r).map_err(|e| from_kernel(&e, &name))?;
+                    let at = snapshot.version() + 1;
+                    let v = virtual_snapshot(&e, &name, at).await?;
+                    if let Err(err) = check_write(&name, &WriteProtocol::of(&v)) {
+                        discard(&self.engine, files.take()).await;
+                        return Err(err);
+                    }
+                    (e, v)
+                }
+            };
+            let key = WriteKey::of(&target);
             if files.as_ref().is_some_and(|(k, _)| *k != key) {
                 discard(&self.engine, files.take()).await;
             }
             let written = match files.take() {
                 Some((_, written)) => written,
                 None => {
-                    let plan = self.plan_on(&snapshot).await?;
-                    self.write_rows(w, &plan, &rows).await?
+                    let plan = self.plan_on(&engine, &target).await?;
+                    Self::write_rows(&engine, w, &plan, &rows).await?
                 }
             };
             let removes = {
-                let (s, n) = (Arc::clone(&snapshot), name.clone());
+                let (s, n) = (Arc::clone(&target), name.clone());
                 let partitions = state.partition_columns.clone();
-                self.engine
+                engine
                     .delta_blocking(move |e| select_removes(e, &s, &n, &partitions, None, None))
                     .await
                     .and_then(|r| r)
@@ -301,31 +355,152 @@ impl DeltaMvTable {
                 user_metadata: None,
                 sink: Some(txn.clone()),
             };
-            match commit(&self.engine, snapshot, staged, w.retry).await {
-                Ok(done) if done.deduplicated => {
-                    delete_files(&self.engine, &written.paths).await;
-                    return Ok(SinkCommit::NoOp {
-                        version: delta(done.version),
-                    });
-                }
-                Ok(done) => {
-                    return Ok(SinkCommit::Committed {
-                        version: delta(done.version),
-                    });
-                }
-                // A known lost race: this attempt did not land, so its files may serve the next.
-                Err(e) if is_conflict(&e) => {
-                    if attempt > w.retry.max_attempts || started.elapsed() >= w.retry.timeout {
+            let lost = match revert {
+                None => match commit(&self.engine, snapshot, staged, w.retry).await {
+                    Ok(done) if done.deduplicated => {
                         delete_files(&self.engine, &written.paths).await;
-                        return Err(e);
+                        return Ok(SinkCommit::NoOp {
+                            version: delta(done.version),
+                        });
                     }
-                    files = Some((key, written));
+                    Ok(done) => {
+                        return Ok(SinkCommit::Committed {
+                            version: delta(done.version),
+                        });
+                    }
+                    // A known lost race: this attempt did not land, so its files may serve the
+                    // next.
+                    Err(e) if is_conflict(&e) => e,
+                    // The outcome may be a landed commit: the files stay.
+                    Err(e) => return Err(e),
+                },
+                Some(r) => {
+                    let version = snapshot.version() + 1;
+                    let write_id = staged.write_id.clone();
+                    let (s, rs) = (Arc::clone(&target), Arc::clone(&r));
+                    let outcome = engine
+                        .delta_blocking(move |e| {
+                            commit_once(e, s, staged, version - 1, Box::new(RevertCommitter(rs)))
+                        })
+                        .await
+                        .and_then(|r| r);
+                    if r.landed() {
+                        return Ok(SinkCommit::Committed {
+                            version: delta(version),
+                        });
+                    }
+                    match outcome {
+                        _ if r.lost() => lost_race(version),
+                        // Nothing was put: the attempt failed before its commit file.
+                        Ok(()) => {
+                            return Err(internal(format!(
+                                "the MV full refresh of {name} ended without writing its commit"
+                            )));
+                        }
+                        Err(e) => {
+                            // A store failure while putting: the file may be there.
+                            let n = name.clone();
+                            let found = self
+                                .engine
+                                .delta_blocking(move |e| landed(e, version, &n, &write_id))
+                                .await
+                                .and_then(|r| r)?;
+                            return match found {
+                                Some(v) => Ok(SinkCommit::Committed { version: delta(v) }),
+                                None => Err(e),
+                            };
+                        }
+                    }
                 }
-                // The outcome may be a landed commit: the files stay.
-                Err(e) => return Err(e),
+            };
+            if attempt > w.retry.max_attempts || started.elapsed() >= w.retry.timeout {
+                delete_files(&self.engine, &written.paths).await;
+                return Err(lost);
             }
+            files = Some((key, written));
         }
     }
+
+    /// Whether `snapshot` already holds this sink's mark at its epoch or above (a duplicate).
+    async fn holds_mark(
+        &self,
+        snapshot: &SnapshotRef,
+        txn: &SinkTxn,
+    ) -> Result<bool, KrishivError> {
+        let (s, app, name) = (Arc::clone(snapshot), txn.app_id.clone(), self.label());
+        let epoch = txn.version;
+        self.engine
+            .delta_blocking(move |e| {
+                s.get_app_id_version(&app, e)
+                    .map(|v| v.is_some_and(|v| v >= epoch))
+                    .map_err(|err| from_kernel(&err, &name))
+            })
+            .await?
+    }
+
+    /// The revert of the head `snapshot` to Q's schema `q` and §2.4's properties.
+    fn revert_state(
+        &self,
+        snapshot: &SnapshotRef,
+        q: &Value,
+        retention: Option<&str>,
+    ) -> Result<Arc<RevertState>, KrishivError> {
+        let head = serde_json::to_value(snapshot.table_configuration().metadata())
+            .map_err(|e| internal(format!("the head's metaData as JSON: {e}")))?;
+        let metadata = revert_metadata(&head, q, retention, &mut || format!("col-{}", file_uuid()));
+        // §2.4's deletion vectors, and `timestamp_ntz` columns, need their table features.
+        let mut needed = vec!["deletionVectors".to_owned()];
+        if q.to_string().contains("\"timestamp_ntz\"") {
+            needed.push("timestampNtz".to_owned());
+        }
+        let new = ProtocolSummary::new(3, 7, Some(needed.clone()), Some(needed));
+        let protocol = ProtocolSummary::of_snapshot(snapshot)
+            .union(&new)
+            .map(|p| p.to_json());
+        Ok(RevertState::new(
+            self.engine.table_root().clone(),
+            snapshot.version(),
+            RevertActions { protocol, metadata },
+        ))
+    }
+}
+
+/// The snapshot at `version` of the virtual-head engine `e`.
+async fn virtual_snapshot(
+    e: &DeltaEngine,
+    name: &str,
+    version: u64,
+) -> Result<SnapshotRef, KrishivError> {
+    let root = name.to_owned();
+    e.delta_blocking(move |e| -> Result<SnapshotRef, KrishivError> {
+        Snapshot::builder_for(&root)
+            .with_cancellation_token(e.kernel_cancellation())
+            .at_version(version)
+            .build(e)
+            .map_err(|err| snapshot_error(&err, &root))
+    })
+    .await?
+}
+
+/// Whether `config` holds §2.4's properties (and `retention`, when given).
+fn properties_hold(
+    config: &std::collections::HashMap<String, String>,
+    retention: Option<&str>,
+) -> bool {
+    MV_PROPERTIES
+        .iter()
+        .all(|(k, v)| config.get(*k).is_some_and(|x| x.eq_ignore_ascii_case(v)))
+        && retention.is_none_or(|r| config.get(RETENTION).map(String::as_str) == Some(r))
+}
+
+/// A revert that found a commit at `version` already: Delta's concurrent-modification error
+/// for the next attempt (or for the caller, past the bounds).
+fn lost_race(version: u64) -> KrishivError {
+    krishiv_common::error::DeltaConcurrentTransaction {
+        conflicting_commit: format!("{{\"version\":{version}}}"),
+        doc_link: crate::commit::conflict::DOC_LINK.to_owned(),
+    }
+    .into()
 }
 
 /// The write context files are written under: a head that keeps it keeps them valid.
@@ -452,7 +627,7 @@ fn first_required(v: &Value, path: &str) -> Option<String> {
 
 /// A Delta schema JSON value with what §2.5's equality does not compare removed: nullability
 /// and field metadata (comments, column-mapping ids and physical names) at every level.
-fn shape(v: &Value) -> Value {
+pub(super) fn shape(v: &Value) -> Value {
     match v {
         Value::Object(map) => Value::Object(
             map.iter()
