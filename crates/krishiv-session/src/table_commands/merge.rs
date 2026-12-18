@@ -48,7 +48,7 @@
 //! refused), Spark's own `MERGE_CARDINALITY_VIOLATION` rule (a table with
 //! [`CardinalityRule::SparkMergeCardinality`] is refused until its oracle exists),
 //! `spark.sql.caseSensitive = true` (refused), nested assignment keys and column defaults for an
-//! omitted `INSERT` column (`NULL` is written).
+//! omitted `INSERT` column (its default, else `NULL`, is written).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -58,7 +58,9 @@ use arrow_array::types::Int64Type;
 use arrow_array::{Array, RecordBatch};
 use arrow_schema::DataType as ArrowType;
 use futures::StreamExt;
-use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    KrishivError, KrishivUnsupportedFeature, UnsupportedFeatureTableOperation,
+};
 use krishiv_exec::physical::{PhysNode, TableWriteRequest};
 use krishiv_exec::planner::{
     CardinalityRule, MERGE_ON_READ_OPTION, ROW_WRITE_COLUMN, RowLevelCounts, RowLevelOperation,
@@ -75,6 +77,7 @@ use crate::Column;
 use crate::dataframe::{DataFrame, JoinType};
 use crate::functions::{call_function, col, expr, lit};
 use crate::session::{Session, internal};
+use crate::store::CatalogStore as _;
 
 /// The rewrite's option holding the statement's counts, a JSON object: `source_rows`,
 /// `matched_updated`, `matched_deleted`, `not_matched_by_source_updated`,
@@ -948,6 +951,27 @@ impl Session {
             .row_level_target_checked(&m.target, "MERGE INTO TABLE", &env, &changes, original)
             .await?;
         let (name, quoted) = target.clone();
+        // `DEFAULT` in a clause: delta-spark 4.4.1 on Spark 4.2.0 fails there with an
+        // `INTERNAL_ERROR` (its `DELTA_MERGE_UNRESOLVED_EXPRESSION` is missing from Spark's
+        // registry, `DEFAULTS.json` `update_and_merge`), so Krishiv refuses it by name rather than
+        // guess what it would write. An `INSERT` column list that leaves a column out still takes
+        // the column's default.
+        let defaulted = m.clauses.iter().any(|c| match &c.action {
+            MergeAction::Update(assignments) => assignments
+                .iter()
+                .any(|a| crate::command::is_bare_default(&a.value)),
+            MergeAction::Insert(MergeInsert::Values { values, .. }) => {
+                values.iter().any(crate::command::is_bare_default)
+            }
+            _ => false,
+        });
+        if defaulted {
+            return Err(UnsupportedFeatureTableOperation {
+                table_name: quoted,
+                operation: "MERGE INTO TABLE with DEFAULT in a clause".to_owned(),
+            }
+            .into());
+        }
         let slice = |span: krishiv_sql::ast::Span| {
             original
                 .get(span.start..span.end)
@@ -1046,8 +1070,8 @@ impl Session {
                 MergeAction::Insert(MergeInsert::Star) => ClauseAction::InsertStar,
                 MergeAction::Insert(MergeInsert::Values {
                     columns, values, ..
-                }) => ClauseAction::Insert(
-                    columns
+                }) => {
+                    let mut assignments: Vec<Assignment> = columns
                         .iter()
                         .zip(values)
                         .map(|(c, v)| {
@@ -1058,8 +1082,27 @@ impl Session {
                                 value: (!crate::command::is_bare_default(v)).then(|| slice(v.span)),
                             }
                         })
-                        .collect(),
-                ),
+                        .collect();
+                    // A column the clause leaves out takes its default (Spark's
+                    // `ResolveDefaultColumns` on the `INSERT` action; `DEFAULTS.json`
+                    // `update_and_merge`), else `NULL`.
+                    if let Some(entry) = self.state.catalog.store.table(&name.namespace, &name.name)
+                    {
+                        for c in &entry.columns {
+                            let written = assignments
+                                .iter()
+                                .any(|a| !a.nested && a.column.eq_ignore_ascii_case(&c.name));
+                            if let (false, Some(d)) = (written, &c.default) {
+                                assignments.push(Assignment {
+                                    nested: false,
+                                    column: c.name.clone(),
+                                    value: Some(format!("CAST(({d}) AS {})", c.data_type.sql())),
+                                });
+                            }
+                        }
+                    }
+                    ClauseAction::Insert(assignments)
+                }
                 _ => return Err(internal("a MERGE action of an unknown form".to_owned())),
             };
             clauses.push(MergeClause {

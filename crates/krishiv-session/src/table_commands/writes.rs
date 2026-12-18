@@ -291,8 +291,25 @@ impl Session {
                 );
             }
         }
+        let defaulted = {
+            let listed_names: Vec<String> = c
+                .columns
+                .iter()
+                .filter_map(|n| match n {
+                    ColumnName::Ident(i) => Some(i.value.clone()),
+                    _ => None,
+                })
+                .collect();
+            let data_columns: Vec<StoreColumn> = table
+                .columns
+                .iter()
+                .filter(|col| !statics.iter().any(|(k, _)| *k == col.name))
+                .cloned()
+                .collect();
+            self.fill_default_keywords(&c.query, &listed_names, &data_columns)?
+        };
         let plan = krishiv_sql::lower_identified(
-            &c.query,
+            defaulted.as_ref().unwrap_or(&c.query),
             self.next_source_id(),
             self.parser_options().case_sensitive,
             ids,

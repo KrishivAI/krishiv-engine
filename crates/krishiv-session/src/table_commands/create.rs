@@ -94,6 +94,11 @@ impl Session {
             None => None,
         };
         #[cfg(feature = "delta")]
+        if (replacing.is_some() || is_delta_table(&table)) && t.as_query.is_none() {
+            self.check_delta_create(t, &name.quoted(), &name.quoted(), original)
+                .await?;
+        }
+        #[cfg(feature = "delta")]
         if let Some(replaced) = &replacing
             && t.as_query.is_none()
         {
@@ -1222,7 +1227,32 @@ impl Session {
                     super::row_level::Assignment {
                         nested: parts.len() > 1,
                         column: parts.join("."),
-                        value: (!crate::command::is_bare_default(value)).then(|| slice(value)),
+                        value: if crate::command::is_bare_default(value) {
+                            // `SET c = DEFAULT` takes the column's default (a typed NULL when it has
+                            // none); a nested field has no default of its own and stays refused.
+                            (parts.len() == 1)
+                                .then(|| {
+                                    self.state
+                                        .catalog
+                                        .store
+                                        .table(&name.namespace, &name.name)
+                                        .and_then(|t| {
+                                            t.columns
+                                                .iter()
+                                                .find(|c| c.name.eq_ignore_ascii_case(parts[0]))
+                                                .map(|c| {
+                                                    let ty = c.data_type.sql();
+                                                    c.default.as_ref().map_or_else(
+                                                        || format!("CAST(NULL AS {ty})"),
+                                                        |d| format!("CAST(({d}) AS {ty})"),
+                                                    )
+                                                })
+                                        })
+                                })
+                                .flatten()
+                        } else {
+                            Some(slice(value))
+                        },
                     }
                 })
                 .collect();

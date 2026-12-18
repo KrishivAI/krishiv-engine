@@ -300,6 +300,27 @@ impl DeltaReads {
         columns_of(&*self.open(source, name).await?)
     }
 
+    /// The `CURRENT_DEFAULT` of each top-level column of the table `source` reads (opening it,
+    /// see [`Self::open`]), by name: what an `INSERT` into the table fills an omitted column with.
+    pub(crate) async fn column_defaults(
+        &self,
+        source: &ReadSource,
+        name: Option<String>,
+    ) -> Result<Vec<(String, Option<String>)>, KrishivError> {
+        let table = self.open(source, name).await?;
+        Ok(table
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| {
+                (
+                    f.name().clone(),
+                    f.metadata().get("CURRENT_DEFAULT").cloned(),
+                )
+            })
+            .collect())
+    }
+
     /// The table at the location `source` reads, for `CREATE TABLE ... USING delta`: its
     /// columns and partitioning, or that there is none.
     pub(crate) async fn shape(

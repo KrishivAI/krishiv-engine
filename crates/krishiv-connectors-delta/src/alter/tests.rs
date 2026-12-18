@@ -276,6 +276,7 @@ fn column_changes_resolve_and_fail_as_spark_fails() {
         &["S".into(), "X".into()],
         &comment,
         &request(false),
+        false,
     )
     .unwrap();
     assert_eq!(
@@ -292,6 +293,7 @@ fn column_changes_resolve_and_fail_as_spark_fails() {
         &["name".into()],
         &ColumnChange::DropNotNull,
         &request(false),
+        false,
     )
     .unwrap();
     assert_eq!(
@@ -305,6 +307,7 @@ fn column_changes_resolve_and_fail_as_spark_fails() {
         &["name".into()],
         &ColumnChange::SetNotNull,
         &request(false),
+        false,
     )
     .unwrap();
     assert_eq!(
@@ -317,6 +320,7 @@ fn column_changes_resolve_and_fail_as_spark_fails() {
         &["s".into(), "x".into()],
         &ColumnChange::SetNotNull,
         &request(false),
+        false,
     )
     .unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::LegacyErrorTemp2330);
@@ -326,6 +330,7 @@ fn column_changes_resolve_and_fail_as_spark_fails() {
         &["arr".into(), "element".into()],
         &ColumnChange::SetNotNull,
         &request(false),
+        false,
     )
     .unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::LegacyErrorTemp2330);
@@ -335,6 +340,7 @@ fn column_changes_resolve_and_fail_as_spark_fails() {
         &["arr".into(), "element".into()],
         &ColumnChange::Comment("x".into()),
         &request(false),
+        false,
     )
     .unwrap_err();
     assert_eq!(
@@ -346,11 +352,13 @@ fn column_changes_resolve_and_fail_as_spark_fails() {
         &["s".into(), "missing".into()],
         &comment,
         &request(false),
+        false,
     )
     .unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::UnresolvedColumnWithSuggestion);
     assert_eq!(param(&e, "objectName"), "`s`.`missing`");
-    let e = change_column(&mut fields, &["ID".into()], &comment, &request(true)).unwrap_err();
+    let e =
+        change_column(&mut fields, &["ID".into()], &comment, &request(true), false).unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::UnresolvedColumnWithSuggestion);
 }
 
