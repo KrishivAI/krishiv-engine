@@ -288,10 +288,11 @@ fn derive_present_vec(
         (None, None) => None,
     };
 
-    // omit the null buffer if there are no nulls
+    // omit the null buffer if there are no nulls; a PRESENT read error is reported, never
+    // taken as "all valid"
     match present {
-        Some(Ok(present)) if present.null_count() > 0 => Some(Ok(present)),
-        _ => None,
+        Some(Ok(present)) if present.null_count() == 0 => None,
+        other => other,
     }
 }
 
@@ -340,6 +341,10 @@ pub(crate) struct NaiveStripeDecoder {
     number_of_rows: usize,
     row_selection: Option<RowSelection>,
     selection_index: usize,
+    /// Rows of the current selector already skipped or returned.
+    selection_consumed: usize,
+    /// A decode failed: column streams are out of step, so no further rows are returned.
+    failed: bool,
 }
 
 impl NaiveStripeDecoder {
@@ -357,7 +362,7 @@ impl NaiveStripeDecoder {
     fn next_with_row_selection(&mut self) -> Option<Result<RecordBatch>> {
         // Process selectors until we produce a batch or exhaust selection
         loop {
-            let (is_skip, row_count) = {
+            let (is_skip, run_rows) = {
                 let selectors = self.row_selection.as_ref()?.selectors();
                 if self.selection_index >= selectors.len() {
                     return None;
@@ -365,44 +370,41 @@ impl NaiveStripeDecoder {
                 let selector = selectors[self.selection_index];
                 (selector.skip, selector.row_count)
             };
+            // Rows of this run not yet skipped or returned (a run can span batches).
+            let row_count = run_rows.saturating_sub(self.selection_consumed);
+            let remaining = self.number_of_rows - self.index;
+            // Skips go in batch-sized chunks too, so one step never allocates for a whole stripe.
+            let actual = row_count.min(self.batch_size).min(remaining);
 
-            if is_skip {
-                let remaining = self.number_of_rows - self.index;
-                let actual_skip = row_count.min(remaining);
+            if actual == 0 {
+                // Nothing left of this selector in this stripe; try the next one
+                self.selection_index += 1;
+                self.selection_consumed = 0;
+                continue;
+            }
 
-                if actual_skip == 0 {
-                    // Nothing to skip in this stripe; try next selector
-                    self.selection_index += 1;
-                    continue;
-                }
-
+            let record = if is_skip {
                 // Keep decoders in sync by skipping values per column
-                if let Err(e) = self.skip_rows(actual_skip) {
+                self.skip_rows(actual).map(|()| None)
+            } else {
+                self.decode_next_batch(actual)
+            };
+            let record = match record {
+                Ok(record) => record,
+                Err(e) => {
+                    // Column streams may now sit at different positions: end the stripe.
+                    self.failed = true;
                     return Some(Err(e));
                 }
-                self.index += actual_skip;
-
-                if actual_skip >= row_count {
-                    self.selection_index += 1;
-                }
-            } else {
-                let rows_to_read = row_count.min(self.batch_size);
-                let remaining = self.number_of_rows - self.index;
-                let actual_rows = rows_to_read.min(remaining);
-
-                if actual_rows == 0 {
-                    // Nothing to read from this selector in this stripe; advance selector
-                    self.selection_index += 1;
-                    continue;
-                }
-
-                let record = self.decode_next_batch(actual_rows).transpose()?;
-                self.index += actual_rows;
-
-                if actual_rows >= row_count {
-                    self.selection_index += 1;
-                }
-                return Some(record);
+            };
+            self.index += actual;
+            self.selection_consumed += actual;
+            if self.selection_consumed >= run_rows {
+                self.selection_index += 1;
+                self.selection_consumed = 0;
+            }
+            if let Some(record) = record {
+                return Some(Ok(record));
             }
         }
     }
@@ -413,6 +415,9 @@ impl Iterator for NaiveStripeDecoder {
 
     // TODO: check if we can make this more efficient
     fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
         if self.index < self.number_of_rows {
             // Handle row selection if present
             if self.row_selection.is_some() {
@@ -422,6 +427,10 @@ impl Iterator for NaiveStripeDecoder {
                 let record = self
                     .decode_next_batch(self.number_of_rows - self.index)
                     .transpose()?;
+                if record.is_err() {
+                    // Column streams may now sit at different positions: end the stripe.
+                    self.failed = true;
+                }
                 self.index += self.batch_size;
                 Some(record)
             }
@@ -639,6 +648,8 @@ impl NaiveStripeDecoder {
             number_of_rows,
             row_selection,
             selection_index: 0,
+            selection_consumed: 0,
+            failed: false,
         })
     }
 

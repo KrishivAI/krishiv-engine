@@ -307,6 +307,28 @@ fn a_selection_reads_its_rows_with_their_positions() {
 }
 
 #[test]
+fn a_selection_longer_than_a_batch_reads_each_row_once() {
+    // A select run longer than one decoded batch (4,096 rows) spans batches: each later batch
+    // continues the run instead of starting it again (CodeRabbit #1250).
+    let env = Env::new();
+    let file = env.put("stripes.orc", STRIPES);
+    let m = env.metadata(&file).unwrap();
+    let total = *m.statistics().rows.exact().unwrap();
+    assert!(total > 9_000, "{total}");
+    let first = m.schema().field(0).name().clone();
+    let mut req = with_row_index(m.schema(), vec![ColumnPath::new(&first)]);
+    let ranges = [3..9_000, total - 2..total];
+    req.selection = Some(RowSelection::from_ranges(ranges.clone()));
+    let picked = env.scan(&file, &req);
+    let want: Vec<i64> = ranges
+        .iter()
+        .flat_map(Clone::clone)
+        .map(|x| i64::try_from(x).unwrap())
+        .collect();
+    assert_eq!(row_indexes(&picked), want);
+}
+
+#[test]
 fn corrupt_tails_are_errors() {
     let env = Env::new();
     for (name, bytes) in [
