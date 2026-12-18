@@ -1933,9 +1933,9 @@ impl Drop for CheckpointSlot {
     }
 }
 
-/// Cancels its token when dropped: the checkpoint task's end, its time budget, or the runtime
-/// shutting down (which drops the task) all end the kernel calls it started.
-struct CancelOnDrop(Arc<CancellationToken>);
+/// Cancels its token when dropped: a detached task's (the checkpoint's) end, its time budget, or
+/// the runtime shutting down (which drops the task) all end the kernel calls it started.
+pub(crate) struct CancelOnDrop(pub(crate) Arc<CancellationToken>);
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {

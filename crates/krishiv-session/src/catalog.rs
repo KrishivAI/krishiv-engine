@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use crate::store::{CatalogStore, CatalogTable, InMemoryCatalogStore, ViewDef, Warehouse};
 use krishiv_common::config::Config;
 use krishiv_common::error::{
-    InternalError, KrishivError, KrishivReservedTempViewName, KrishivUnsupportedFeature,
-    RecursiveView, TableOrViewNotFound,
+    InternalError, KrishivCatalogFailure, KrishivError, KrishivReservedTempViewName,
+    KrishivUnsupportedFeature, RecursiveView, TableOrViewNotFound,
 };
 use krishiv_exec::files::FileReads;
 use krishiv_exec::physical::{
@@ -57,6 +57,7 @@ mod ndv_sampling;
 mod scans;
 mod script_results;
 mod session_catalog;
+pub(crate) use session_catalog::key_of;
 mod temp_binding;
 pub(crate) use temp_binding::ViewBinding;
 mod temp_reads;
@@ -354,6 +355,9 @@ pub(crate) struct QueryCatalog {
     scans: FileScans,
     /// Entries loaded by this query, by lower-case name.
     loaded: Mutex<HashMap<String, Arc<TempTable>>>,
+    /// With `spark.sql.caseSensitive`, the spelling each temporary view was read under, by
+    /// lower-case name: `loaded` cannot hold two that differ in case.
+    spellings: Mutex<HashMap<String, String>>,
     /// The reads scans that decide once bound to this query's plans (no rows, no reservation).
     bound_scans: Mutex<Vec<Arc<dyn krishiv_exec::BoundScan>>>,
     /// The file tables of the query's scans, opened before planning.
@@ -424,6 +428,7 @@ impl QueryCatalog {
             delta,
             scans,
             loaded: Mutex::new(HashMap::new()),
+            spellings: Mutex::new(HashMap::new()),
             bound_scans: Mutex::new(Vec::new()),
             opened: Mutex::new(Vec::new()),
             epoch,
@@ -699,7 +704,11 @@ impl QueryCatalog {
         }
         for scan in scans {
             match &scan.scan.source {
-                ReadSource::Table { name, options } => {
+                ReadSource::Table {
+                    time_travel: _,
+                    name,
+                    options,
+                } => {
                     let last = name.last().map_or("", String::as_str);
                     // A declared catalog's table is opened on the driver with the session's
                     // stores; a worker cannot open it yet (design P3-T067 PR-58b).
@@ -1013,6 +1022,31 @@ fn entry_key(name: &[String]) -> Option<String> {
 }
 
 impl QueryCatalog {
+    /// Refuses a second spelling of a temporary view's name: the query would read one of the
+    /// two views for both.
+    fn one_spelling(&self, name: &str) -> Result<(), KrishivError> {
+        let mut spellings = self
+            .spellings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let first = spellings
+            .entry(name.to_lowercase())
+            .or_insert_with(|| name.to_owned());
+        if first == name {
+            return Ok(());
+        }
+        // This class: the analyzer hides every other class's text behind it.
+        Err(KrishivCatalogFailure {
+            catalog: format!("`{CATALOG}`"),
+            relation_name: format!("`{}`", name.replace('`', "``")),
+            reason: format!(
+                "one query cannot read both temporary views `{first}` and `{name}`, whose names \
+                 differ only in case; read each in its own query"
+            ),
+        }
+        .into())
+    }
+
     /// The permanent table `id` as a read of its files with the columns it
     /// was created with (analysis infers nothing and reads no files), or
     /// `None` when the store has no such table. The table is kept for the
@@ -1176,6 +1210,9 @@ impl Catalog for QueryCatalog {
                 }
                 return Ok(self.load_stored(id, form));
             };
+            if form.case_sensitive {
+                self.one_spelling(&id.name)?;
+            }
             let (columns, kind) = match &*table {
                 TempTable::Memory { columns, .. }
                 | TempTable::Files { columns, .. }
@@ -1299,7 +1336,11 @@ impl TableProviderResolver for QueryCatalog {
                         .into()
                     })
             }
-            ReadSource::Table { name, options } => {
+            ReadSource::Table {
+                time_travel: _,
+                name,
+                options,
+            } => {
                 let last = name.last().map_or("", String::as_str);
                 // Analysis loaded every table a scan names.
                 let Some(table) = self.loaded_for(name) else {

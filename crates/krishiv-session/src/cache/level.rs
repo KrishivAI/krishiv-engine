@@ -79,6 +79,11 @@ mod tests {
         );
         let ser = StorageLevel::from_name("MEMORY_AND_DISK_SER_2").unwrap();
         assert!(ser.use_disk && ser.use_memory && !ser.deserialized && ser.replication == 2);
+        // Spark 4.2.0's `StorageLevel.OFF_HEAP` falls back to disk and holds serialized rows.
+        assert_eq!(
+            StorageLevel::from_name("OFF_HEAP").map(StorageLevel::spark_text),
+            Some("StorageLevel(disk, memory, offheap, 1 replicas)".to_owned())
+        );
         // Spark 4.2.0 refuses these too: only the memory levels have a `_SER` name.
         for name in [
             "bogus",

@@ -424,6 +424,8 @@ mod observe_goldens;
 mod observe_python_udf;
 #[path = "offset_regexp.rs"]
 mod offset_regexp;
+#[path = "orc_reads.rs"]
+mod orc_reads;
 #[path = "ordered_collect.rs"]
 mod ordered_collect;
 #[path = "outer_star.rs"]
@@ -654,6 +656,8 @@ mod temp_function_commands;
 mod temp_object_names;
 #[path = "temp_view_binding.rs"]
 mod temp_view_binding;
+#[path = "temp_view_case.rs"]
+mod temp_view_case;
 #[path = "text_bool_options.rs"]
 mod text_bool_options;
 #[path = "text_charsets.rs"]
