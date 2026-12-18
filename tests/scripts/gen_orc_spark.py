@@ -160,6 +160,26 @@ try:
 except Exception as e:
     result["probes"]["decimal_narrowing"] = {"error": condition(e)}
 
+# (g): TIME(p) (Spark 4.1+, behind spark.sql.timeType.enabled): a LONG of
+# nanoseconds since midnight tagged `spark.sql.catalyst.type` = time(p).
+spark.conf.set("spark.sql.timeType.enabled", "true")
+times = spark.sql("""
+SELECT id, CAST(t AS TIME(6)) t6, CAST(t AS TIME(3)) t3, CAST(t AS TIME(0)) t0
+FROM VALUES (0, TIME'00:00:00'), (1, TIME'12:34:56.123456'), (2, TIME'23:59:59.999999'),
+  (3, CAST(NULL AS TIME(6))) AS v(id, t)""")
+write_one(times, "time")
+r = spark.read.orc(os.path.join(out, "time.orc"))
+result["probes"]["time"] = {
+    "schema": r.schema.simpleString(),
+    "rows": [
+        list(x)
+        for x in r.orderBy("id")
+        .selectExpr("id", "CAST(t6 AS STRING)", "CAST(t3 AS STRING)", "CAST(t0 AS STRING)")
+        .collect()
+    ],
+}
+spark.conf.unset("spark.sql.timeType.enabled")
+
 with open(os.path.join(out, "spark.json"), "w") as fh:
     json.dump(result, fh, indent=1, sort_keys=True)
     fh.write("\n")

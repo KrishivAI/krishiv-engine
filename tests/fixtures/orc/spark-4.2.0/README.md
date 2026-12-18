@@ -6,6 +6,8 @@ Checked by `crates/krishiv-io/src/orc/spark_tests.rs`.
 
 - `<codec>.orc`: the same 64 rows with every codec Spark writes (none, zlib, snappy, lzo, lz4, zstd).
 - `bad_writer_tz.orc`: `none.orc` with the writer zone renamed to an unknown one (`America/Nowhere_Zzz`).
+- `time.orc`: TIME(6), TIME(3) and TIME(0) columns (`spark.sql.timeType.enabled`), stored as LONG
+  nanoseconds since midnight tagged `spark.sql.catalyst.type`; probe `time` holds what Spark reads.
 - `empty.orc`: zero bytes. `truncated.orc`: the first half of `none.orc`.
 - `spark.json`: the schema Spark reads, every column as Spark reads it (timestamps as epoch microseconds,
   binary as hex, nested values as `to_json`), whether each codec reads the same, and the probes:

@@ -1610,6 +1610,35 @@
    "ts_micros": 1710066600123456,
    "ts_ntz": "2024-03-10 02:30:00.123456"
   },
+  "time": {
+   "rows": [
+    [
+     0,
+     "00:00:00",
+     "00:00:00",
+     "00:00:00"
+    ],
+    [
+     1,
+     "12:34:56.123456",
+     "12:34:56.123",
+     "12:34:56"
+    ],
+    [
+     2,
+     "23:59:59.999999",
+     "23:59:59.999",
+     "23:59:59"
+    ],
+    [
+     3,
+     null,
+     null,
+     null
+    ]
+   ],
+   "schema": "struct<id:int,t6:time(6),t3:time(3),t0:time(0)>"
+  },
   "truncated": {
    "error": "org.apache.orc.protobuf.InvalidProtocolBufferException$InvalidWireTypeException: Protocol message tag had invalid wire type."
   }

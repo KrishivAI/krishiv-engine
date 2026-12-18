@@ -10,7 +10,7 @@ use std::sync::Arc;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
     Date32Type, Decimal64Type, Decimal128Type, Float32Type, Float64Type, Int8Type, Int16Type,
-    Int32Type, Int64Type, TimestampMicrosecondType,
+    Int32Type, Int64Type, Time64NanosecondType, TimestampMicrosecondType,
 };
 use arrow_array::{Array, ArrayRef, RecordBatch};
 use arrow_schema::{DataType, TimeUnit};
@@ -235,6 +235,46 @@ fn spark_types_of_the_file() {
     assert_eq!(ty("vc"), DataType::Utf8View);
     assert_eq!(ty("dec_s"), DataType::Decimal64(10, 3));
     assert_eq!(ty("dec_l"), DataType::Decimal128(38, 2));
+}
+
+#[test]
+fn time_columns_read_as_spark_reads_them() {
+    // Spark 4.2.0 writes TIME(p) as a LONG of nanoseconds since midnight with the attribute
+    // `spark.sql.catalyst.type` = `time(p)` (probe `time`).
+    let probe = &golden()["probes"]["time"];
+    assert_eq!(
+        probe["schema"],
+        "struct<id:int,t6:time(6),t3:time(3),t0:time(0)>"
+    );
+    let env = Env::new();
+    let b = read_all(&env, "time", fixture!("time.orc"));
+    let want = probe["rows"].as_array().unwrap();
+    assert_eq!(b.num_rows(), want.len());
+    for (c, (name, p)) in [("t6", 6), ("t3", 3), ("t0", 0)].into_iter().enumerate() {
+        let field = b.schema_ref().field_with_name(name).unwrap().clone();
+        assert_eq!(
+            krishiv_types::DataType::from_arrow_field(&field).unwrap(),
+            krishiv_types::DataType::Time { precision: p },
+            "{name}"
+        );
+        let col = b
+            .column_by_name(name)
+            .unwrap()
+            .as_primitive::<Time64NanosecondType>();
+        for (i, row) in want.iter().enumerate() {
+            let shown = (!col.is_null(i)).then(|| {
+                let ns = col.value(i);
+                let (s, frac) = (ns / 1_000_000_000, ns % 1_000_000_000);
+                let mut t = format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60);
+                if frac != 0 {
+                    write!(t, ".{frac:09}").unwrap();
+                    t.truncate(t.trim_end_matches('0').len());
+                }
+                t
+            });
+            assert_eq!(shown.as_deref(), row[c + 1].as_str(), "{name}[{i}]");
+        }
+    }
 }
 
 #[test]

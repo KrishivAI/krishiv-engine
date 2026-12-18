@@ -16,7 +16,8 @@ use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
 use arrow_array::types::{
-    Decimal64Type, DurationMicrosecondType, IntervalYearMonthType, TimestampMicrosecondType,
+    Decimal64Type, DurationMicrosecondType, IntervalYearMonthType, Time64NanosecondType,
+    TimestampMicrosecondType,
 };
 use arrow_array::{
     Array, ArrayRef, BinaryArray, BinaryViewArray, Decimal128Array, Int32Array, Int64Array,
@@ -173,7 +174,8 @@ fn native_schema(root: &RootDataType) -> Schema {
 /// The engine type of a decoded type: strings and binary as views, decimals on their carrier,
 /// every ORC timestamp an instant labelled UTC, and the type Spark recorded in a column's
 /// `spark.sql.catalyst.type` attribute (`OrcUtils.toCatalystType`): TIMESTAMP_NTZ on a LONG of
-/// microseconds, ANSI intervals on an INT of months or a LONG of microseconds.
+/// microseconds, ANSI intervals on an INT of months or a LONG of microseconds, TIME on a LONG
+/// of nanoseconds since midnight.
 fn spark_type(dt: &ArrowType) -> FormatResult<ArrowType> {
     Ok(match dt {
         ArrowType::Utf8 => ArrowType::Utf8View,
@@ -205,6 +207,7 @@ fn spark_field(f: &FieldRef) -> FormatResult<FieldRef> {
                 ArrowType::Int64,
                 ArrowType::Timestamp(TimeUnit::Microsecond, None)
                     | ArrowType::Duration(TimeUnit::Microsecond)
+                    | ArrowType::Time64(TimeUnit::Nanosecond)
             ) | (
                 ArrowType::Int32,
                 ArrowType::Interval(IntervalUnit::YearMonth)
@@ -269,6 +272,7 @@ fn retype(array: ArrayRef, to: &ArrowType) -> FormatResult<ArrayRef> {
         }
         ArrowType::Timestamp(TimeUnit::Microsecond, None)
         | ArrowType::Duration(TimeUnit::Microsecond)
+        | ArrowType::Time64(TimeUnit::Nanosecond)
             if array.data_type() == &ArrowType::Int64 =>
         {
             let a = array
@@ -278,6 +282,10 @@ fn retype(array: ArrayRef, to: &ArrowType) -> FormatResult<ArrayRef> {
             Ok(match to {
                 ArrowType::Duration(_) => {
                     Arc::new(a.reinterpret_cast::<DurationMicrosecondType>()) as ArrayRef
+                }
+                // Spark 4.2 writes TIME(p) as nanoseconds since midnight in a LONG.
+                ArrowType::Time64(_) => {
+                    Arc::new(a.reinterpret_cast::<Time64NanosecondType>()) as ArrayRef
                 }
                 _ => Arc::new(a.reinterpret_cast::<TimestampMicrosecondType>()),
             })
