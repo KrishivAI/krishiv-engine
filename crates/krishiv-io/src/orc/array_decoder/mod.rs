@@ -677,3 +677,108 @@ mod length_tests {
         assert_eq!(checked_lengths(&[], 0).unwrap(), (vec![], 0));
     }
 }
+
+#[cfg(test)]
+mod stripe_tests {
+    //! The stripe decoder over the first stripe (5,000 rows) of Apache ORC's `testUnionAndTimestamp`, of
+    //! `struct<time:timestamp,union:uniontype<int,string>,decimal:decimal(38,18)>`).
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use arrow_array::{Array, ArrayRef};
+    use bytes::Bytes;
+
+    use super::NaiveStripeDecoder;
+    use crate::orc::projection::ProjectionMask;
+    use crate::orc::reader::metadata::read_metadata;
+    use crate::orc::row_selection::RowSelection;
+    use crate::orc::schema::{ArrowSchemaOptions, TimestampPrecision};
+    use crate::orc::stripe::Stripe;
+
+    const UNION: &[u8] = include_bytes!(
+        "../../../../../tests/fixtures/orc/apache-orc/TestOrcFile.testUnionAndTimestamp.orc"
+    );
+
+    /// A decoder over the first stripe of `bytes`, `batch` rows a batch, keeping `selection`.
+    fn decoder(bytes: &[u8], batch: usize, selection: Option<RowSelection>) -> NaiveStripeDecoder {
+        let mut file = Bytes::copy_from_slice(bytes);
+        let meta = read_metadata(&mut file).unwrap();
+        let root = meta.root_data_type().project(&ProjectionMask::all());
+        let options =
+            ArrowSchemaOptions::new().with_timestamp_precision(TimestampPrecision::Microsecond);
+        let schema = Arc::new(root.create_arrow_schema_with_options(&HashMap::new(), &options));
+        let stripe = Stripe::new(&mut file, &meta, &root, &meta.stripe_metadatas()[0]).unwrap();
+        NaiveStripeDecoder::new_with_selection(stripe, schema, batch, selection).unwrap()
+    }
+
+    /// Each decoded row, as one-row slices of each column.
+    fn rows(decoder: NaiveStripeDecoder) -> Vec<Vec<ArrayRef>> {
+        let mut out = vec![];
+        for batch in decoder {
+            let batch = batch.unwrap();
+            for i in 0..batch.num_rows() {
+                out.push(batch.columns().iter().map(|c| c.slice(i, 1)).collect());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn skipped_union_rows_advance_only_their_own_variants() {
+        let all = rows(decoder(UNION, 1024, None));
+        assert_eq!(all.len(), 5000);
+        // Rows 0 (an int) and 1 (a string) carry different tags: skipping row 0 must leave the
+        // string variant's first value for row 1. Then every third row, across batch edges.
+        let ranges = [1..2, 5..1100, 2000..2001, 2003..2004, 4999..5000];
+        let selection = RowSelection::from_consecutive_ranges(ranges.iter().cloned(), all.len());
+        let picked = rows(decoder(UNION, 1024, Some(selection)));
+        let expected: Vec<_> = ranges.iter().flat_map(Clone::clone).collect();
+        assert_eq!(picked.len(), expected.len());
+        for (got, &at) in picked.iter().zip(&expected) {
+            for (g, e) in got.iter().zip(&all[at]) {
+                assert_eq!(g.to_data(), e.to_data(), "row {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_decode_ends_the_stripe() {
+        // Corrupt one byte at a time inside the stripe until a batch after the first fails; the
+        // decoder must then return nothing more, since its column streams are out of step.
+        let mut bytes = UNION.to_vec();
+        let mut seen = false;
+        for at in 3..bytes.len() / 2 {
+            bytes[at] ^= 0xff;
+            let mut file = Bytes::copy_from_slice(&bytes);
+            if let Ok(meta) = read_metadata(&mut file) {
+                let root = meta.root_data_type().project(&ProjectionMask::all());
+                let options = ArrowSchemaOptions::new()
+                    .with_timestamp_precision(TimestampPrecision::Microsecond);
+                let schema =
+                    Arc::new(root.create_arrow_schema_with_options(&HashMap::new(), &options));
+                if let Ok(stripe) =
+                    Stripe::new(&mut file, &meta, &root, &meta.stripe_metadatas()[0])
+                    && let Ok(mut d) =
+                        NaiveStripeDecoder::new_with_selection(stripe, schema, 256, None)
+                {
+                    let mut batches = 0;
+                    while let Some(next) = d.next() {
+                        if next.is_err() {
+                            if batches > 0 {
+                                seen = true;
+                            }
+                            assert!(d.next().is_none(), "a batch after a failure, byte {at}");
+                            break;
+                        }
+                        batches += 1;
+                    }
+                }
+            }
+            bytes[at] ^= 0xff;
+            if seen {
+                break;
+            }
+        }
+        assert!(seen, "no corrupt byte made a later batch fail");
+    }
+}

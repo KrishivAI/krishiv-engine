@@ -29,7 +29,7 @@ use crate::orc::error::{Result, UnexpectedSnafu};
 use crate::orc::predicate::{ComparisonOp, Predicate, PredicateValue};
 use crate::orc::row_index::RowGroupEntry;
 use crate::orc::row_index::StripeRowIndex;
-use crate::orc::schema::RootDataType;
+use crate::orc::schema::{DataType, NamedColumn, RootDataType};
 use tracing::debug;
 
 /// Evaluate a predicate against row group statistics
@@ -148,14 +148,38 @@ fn evaluate_predicate_recursive(
 }
 
 fn find_column_index(schema: &RootDataType, column_name: &str) -> Result<usize> {
+    find_column_type(schema, column_name).map(DataType::column_index)
+}
+
+fn find_column_type<'a>(schema: &'a RootDataType, column_name: &str) -> Result<&'a DataType> {
     schema
         .children()
         .iter()
         .find(|col| col.name() == column_name)
-        .map(|col| col.data_type().column_index())
+        .map(NamedColumn::data_type)
         .context(UnexpectedSnafu {
             msg: format!("Column '{column_name}' not found in schema"),
         })
+}
+
+/// Whether an ORC Bloom filter of a column of `data_type` can prove a Spark equality false.
+///
+/// Only where the bytes or the long the writer hashed are the ones a Spark-equal literal hashes
+/// to. Not floats (Spark has `-0.0 = 0.0` and one NaN; ORC hashes the bits), decimals (ORC hashes
+/// `HiveDecimal.toString()`, so `10.0` misses `10`), timestamps (the literal's unit is not pinned),
+/// `CHAR` (padded on disk) or binary.
+fn bloom_probe_is_spark_equality(data_type: &DataType) -> bool {
+    matches!(
+        data_type,
+        DataType::Boolean { .. }
+            | DataType::Byte { .. }
+            | DataType::Short { .. }
+            | DataType::Int { .. }
+            | DataType::Long { .. }
+            | DataType::Date { .. }
+            | DataType::String { .. }
+            | DataType::Varchar { .. }
+    )
 }
 
 fn evaluate_comparison(
@@ -166,8 +190,9 @@ fn evaluate_comparison(
     schema: &RootDataType,
     result: &mut [bool],
 ) -> Result<()> {
-    // Find column index
-    let column_idx = find_column_index(schema, column)?;
+    let column_type = find_column_type(schema, column)?;
+    let column_idx = column_type.column_index();
+    let probe_bloom = bloom_probe_is_spark_equality(column_type);
 
     // Get row group index for this column
     let col_index = row_index.column(column_idx).context(UnexpectedSnafu {
@@ -201,7 +226,7 @@ fn evaluate_comparison(
         }
 
         // After statistics say "maybe", use bloom filter (if available) to rule out equality predicates
-        *result_item = row_group_might_match_bloom(entry, op, value);
+        *result_item = !probe_bloom || row_group_might_match_bloom(entry, op, value);
     }
 
     Ok(())
@@ -583,8 +608,10 @@ fn evaluate_is_not_null(
 #[cfg(test)]
 mod tests {
     use crate::orc::bloom_filter::BloomFilter;
+    use crate::orc::predicate::{Predicate, PredicateValue};
     use crate::orc::proto;
     use crate::orc::row_index::{RowGroupEntry, RowGroupIndex, StripeRowIndex};
+    use crate::orc::schema::RootDataType;
     use crate::orc::statistics::ColumnStatistics;
     use std::collections::HashMap;
 
@@ -980,6 +1007,124 @@ mod tests {
 
         assert_eq!(result.len(), 1);
         assert!(!result[0]); // Bloom filter proves value 20 absent
+    }
+
+    /// A one-column schema `c` of `kind` (column index 1), plus `extra` fields of the proto type.
+    fn one_column_schema(
+        kind: crate::orc::proto::r#type::Kind,
+        extra: crate::orc::proto::Type,
+    ) -> RootDataType {
+        use crate::orc::proto::Type;
+        use crate::orc::proto::r#type::Kind;
+        let types = vec![
+            Type {
+                kind: Some(Kind::Struct as i32),
+                subtypes: vec![1],
+                field_names: vec!["c".to_string()],
+                ..Default::default()
+            },
+            Type {
+                kind: Some(kind as i32),
+                ..extra
+            },
+        ];
+        RootDataType::from_proto(&types).unwrap()
+    }
+
+    /// Row-group results of `c = value` against one row group whose Bloom filter holds only `hash`.
+    fn bloom_only_group(schema: &RootDataType, hash: u64, value: PredicateValue) -> Vec<bool> {
+        let mut bloom_filter = BloomFilter::from_parts(3, vec![0u64; 2]);
+        bloom_filter.add_hash(hash);
+        let entry = RowGroupEntry::new(None, vec![]).with_bloom_filter(Some(bloom_filter));
+        let mut columns = HashMap::new();
+        columns.insert(1, RowGroupIndex::new(vec![entry], 10_000, 1));
+        let row_index = StripeRowIndex::new(columns, 10_000, 10_000);
+        super::evaluate_predicate(&Predicate::eq("c", value), &row_index, schema).unwrap()
+    }
+
+    #[test]
+    fn bloom_filters_prune_only_where_the_hash_is_spark_equality() {
+        use crate::orc::proto::{Type, r#type::Kind};
+
+        // A group of only -0.0 holds a row equal to 0.0 in Spark; ORC hashed the bits of -0.0.
+        let double = one_column_schema(Kind::Double, Type::default());
+        let neg_zero = BloomFilter::hash_long((-0.0_f64).to_bits().cast_signed());
+        assert_eq!(
+            bloom_only_group(&double, neg_zero, PredicateValue::Float64(Some(0.0))),
+            [true]
+        );
+        let float = one_column_schema(Kind::Float, Type::default());
+        assert_eq!(
+            bloom_only_group(&float, neg_zero, PredicateValue::Float32(Some(0.0))),
+            [true]
+        );
+
+        // ORC hashes HiveDecimal.toString(): a written 10 is "10", and 10.0 equals it.
+        let decimal = one_column_schema(
+            Kind::Decimal,
+            Type {
+                precision: Some(10),
+                scale: Some(1),
+                ..Type::default()
+            },
+        );
+        let ten = BloomFilter::hash_bytes(b"10");
+        assert_eq!(
+            bloom_only_group(&decimal, ten, PredicateValue::Utf8(Some("10.0".into()))),
+            [true]
+        );
+
+        // CHAR is padded on disk, so the unpadded literal's hash says nothing.
+        let char_col = one_column_schema(
+            Kind::Char,
+            Type {
+                maximum_length: Some(4),
+                ..Type::default()
+            },
+        );
+        let padded = BloomFilter::hash_bytes(b"ab  ");
+        assert_eq!(
+            bloom_only_group(&char_col, padded, PredicateValue::Utf8(Some("ab".into()))),
+            [true]
+        );
+
+        // Strings, longs and dates still prune on a miss and keep on a hit.
+        let string = one_column_schema(Kind::String, Type::default());
+        let ab = BloomFilter::hash_bytes(b"ab");
+        assert_eq!(
+            bloom_only_group(&string, ab, PredicateValue::Utf8(Some("ab".into()))),
+            [true]
+        );
+        assert_eq!(
+            bloom_only_group(&string, ab, PredicateValue::Utf8(Some("cd".into()))),
+            [false]
+        );
+        let long = one_column_schema(Kind::Long, Type::default());
+        assert_eq!(
+            bloom_only_group(
+                &long,
+                BloomFilter::hash_long(7),
+                PredicateValue::Int64(Some(8))
+            ),
+            [false]
+        );
+        let date = one_column_schema(Kind::Date, Type::default());
+        assert_eq!(
+            bloom_only_group(
+                &date,
+                BloomFilter::hash_long(7),
+                PredicateValue::Int32(Some(7))
+            ),
+            [true]
+        );
+        assert_eq!(
+            bloom_only_group(
+                &date,
+                BloomFilter::hash_long(7),
+                PredicateValue::Int32(Some(8))
+            ),
+            [false]
+        );
     }
 
     #[test]
