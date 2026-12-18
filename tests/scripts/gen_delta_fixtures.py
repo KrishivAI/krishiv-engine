@@ -411,7 +411,8 @@ def footer_schemas(spark: SparkSession, path: str) -> dict[str, str]:
 
 
 #: Rows of the shredding tables: objects of one shape, so inference shreds `a`, `b` and `c.d`,
-#: then rows that leave the shape (a string `a`, a missing `b`, a scalar, NULL).
+#: then, in the same file, rows that leave the shape (a string `a`, a missing `b`, another
+#: scale of `c.d`); a scalar and NULL in a second file.
 VARIANT_SHREDDING_ROWS = 200
 
 
@@ -433,13 +434,16 @@ def variant_shredding_tables(spark: SparkSession, out: str) -> None:
         f'SELECT id, parse_json(format_string(\'{{"a": %d, "b": "s%d", "c": {{"d": %s}}}}\', '
         f"id, id, CAST(id * 1.5 AS STRING))) AS v FROM range({n})"
     )
+    # In the same write as `shaped`, so they land in the shredded file: a residual `a`, a missing
+    # `b`, `c.d` at another scale than the shredded DECIMAL(18,1).
     odd = (
-        "SELECT /*+ COALESCE(1) */ * FROM VALUES "
+        "SELECT CAST(id AS BIGINT) AS id, v FROM VALUES "
         f"""({n}, parse_json('{{"a": "text", "b": "x", "c": {{"d": 1}}}}')), """
-        f"""({n + 1}, parse_json('{{"a": 7, "c": {{"d": 2.5}}}}')), """
-        f"({n + 2}, parse_json('12.5')), "
-        f"({n + 3}, NULL) AS t(id, v)"
+        f"""({n + 1}, parse_json('{{"a": 7, "c": {{"d": 2.5}}}}')) AS t(id, v)"""
     )
+    # A second file: a top-level scalar next to the objects makes Spark's inference give up
+    # shredding the whole file (a run of this generator showed it), so these go apart.
+    apart = f"VALUES ({n + 2}, parse_json('12.5')), ({n + 3}, NULL)"
     tables = {
         "variant-shredded": "TBLPROPERTIES ('delta.enableVariantShredding' = 'true')",
         "variant-shredded-ga": (
@@ -452,8 +456,8 @@ def variant_shredding_tables(spark: SparkSession, out: str) -> None:
         path = os.path.join(out, name)
         try:
             spark.sql(f"CREATE TABLE delta.`{path}` (id BIGINT, v VARIANT) USING delta {props}")
-            spark.sql(shaped).coalesce(1).write.format("delta").mode("append").save(path)
-            spark.sql(f"INSERT INTO delta.`{path}` {odd}")
+            spark.sql(f"{shaped} UNION ALL {odd}").coalesce(1).write.format("delta").mode("append").save(path)
+            spark.sql(f"INSERT INTO delta.`{path}` {apart}")
         except Exception as e:  # the oracle's refusal is the record
             report[name] = oracle_error(e, path)
             shutil.rmtree(path, ignore_errors=True)
@@ -466,6 +470,10 @@ def variant_shredding_tables(spark: SparkSession, out: str) -> None:
                 "feature": "variantShredding",
                 "table_properties": props,
                 "footer_schemas": footer_schemas(spark, path),
+                "file_of_id": {
+                    str(r["id"]): os.path.basename(r["f"])
+                    for r in spark.read.format("delta").load(path).selectExpr("id", "input_file_name() AS f").collect()
+                },
                 "conf": {
                     k: spark.conf.get(k, None)
                     for k in (
@@ -3312,6 +3320,7 @@ def main(out: str, which: str = "checkpoint", src: str = "") -> None:
     if which == "variant-shredding":
         variant_shredding_tables(spark, out)
         drop_hadoop_crc(out)
+        spark.stop()
         return
     if which == "scan":
         scan_tables(spark, out)
