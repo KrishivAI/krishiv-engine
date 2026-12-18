@@ -33,6 +33,9 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   `recovery/start.rs` (+ `recovery/start/tests.rs`): `start`, S0 §5.4 steps 1-3a (metadata check, generation and its
   verify depth, commit-marker assert, D5 downgrade check, D3 limits, D1/D2 plan check, fall-back, `.restore`);
   the plan and state checks come from the caller (`StartChecks`). A refused start writes its own `.end`.
+- `plan_check.rs` (+ `plan_check/tests.rs`): D1/D2, `OperatorKind` (Spark's short names), `OperatorDescriptor`,
+  `Matching::{Ordinal, Lineage}`, `match_operators` / `check_operators`; Spark 4.2.0 goldens
+  `tests/fixtures/spark-4.2.0/stream-state-schema.json`.
 - `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2); its JSON form lives only in the private `wire` module.
 
 ## ADRs (in `../krishiv-internal/adr/`)

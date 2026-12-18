@@ -17,6 +17,7 @@ pub mod context;
 pub mod generation;
 pub mod manifest;
 pub mod operator;
+pub mod plan_check;
 pub mod recovery;
 pub mod sink;
 pub mod source;
