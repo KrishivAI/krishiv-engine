@@ -70,32 +70,6 @@ available: `INSERT ... PARTITION`, a dynamic partition overwrite, `REPLACE WHERE
 ... USING iceberg`, a writer's create, replace or overwrite, and `DELETE`, `UPDATE` and `MERGE`. Use Spark for those,
 or write the table as Delta or Parquet.
 
-## Maintenance procedures (`CALL`)
-
-A declared Iceberg REST catalog runs Iceberg's table maintenance procedures with Spark's syntax, in the catalog's
-`system` namespace. Arguments are named (`table => 'db.t'`) or positional, and `table` is required. A `CALL` needs
-`option.write = true` on the catalog, like any change to a table; without it the call is refused as read-only with
-`KRISHIV_UNSUPPORTED_FEATURE`.
-
-```sql
-CALL lake.system.expire_snapshots(table => 'sales.orders', older_than => TIMESTAMP '2026-11-01 00:00:00', retain_last => 5);
-CALL lake.system.rewrite_data_files(table => 'sales.orders');
-CALL lake.system.rewrite_manifests('sales.orders');
-CALL lake.system.remove_orphan_files(table => 'sales.orders', dry_run => true);
-```
-
-| Procedure | Arguments | Not yet available (refused with `KRISHIV_UNSUPPORTED_FEATURE`) |
-|---|---|---|
-| `expire_snapshots` | `older_than`, `retain_last`, `max_concurrent_deletes`, `stream_results`, `snapshot_ids`, `clean_expired_metadata` | none |
-| `rewrite_data_files` | `strategy`, `sort_order`, `options`, `where`, `branch` | a `strategy` other than `binpack`, `sort_order`, `where`, `branch` |
-| `rewrite_manifests` | `use_caching`, `spec_id`, `sort_by` | none |
-| `remove_orphan_files` | `older_than`, `location`, `dry_run`, `max_concurrent_deletes`, `file_list_view`, `equal_schemes`, `equal_authorities`, `prefix_mismatch_mode`, `prefix_listing`, `stream_results` | `file_list_view`, `prefix_listing` |
-
-Spark's other procedures (`rollback_to_snapshot`, `add_files`, `register_table` and the rest) are not offered: a `CALL`
-to one fails with Spark's `FAILED_TO_LOAD_ROUTINE`, and a catalog that is not declared with `MISSING_CATALOG_ABILITY.PROCEDURES`. A bad argument fails with `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT`, a table that does
-not exist with `KRISHIV_ICEBERG_PROCEDURE_TABLE_NOT_FOUND`, and `expire_snapshots` and `remove_orphan_files` on a table whose `gc.enabled` property is false with
-`KRISHIV_ICEBERG_PROCEDURE_GC_DISABLED`; see the [error classes](../reference/errors/krishiv.md).
-
 ## Declare a catalog
 
 A catalog is declared by settings. In server mode they are startup settings; an embedded session sets them on its
@@ -180,6 +154,34 @@ spark.sql("SELECT * FROM lake.db.events").show()
 - **Keep the file on a local disk.** Commits are compare-and-swap on the table's row, which relies on SQLite's file
   locking. Do not put the `.db` file on a network file system (NFS, SMB) or an object store path, where that locking
   does not hold and two writers can both believe they committed.
+
+## Maintenance procedures (`CALL`)
+
+A declared Iceberg REST catalog runs Iceberg's table maintenance procedures with Spark's syntax, in the catalog's
+`system` namespace. Arguments are named (`table => 'db.t'`) or positional, and `table` is required. A `CALL` needs
+`option.write = true` on the catalog, like any change to a table, and `storage = allowed-prefixes`, as in the
+[declaration above](#declare-a-catalog). Without `option.write` the call is refused as read-only; on a catalog with
+vended credentials (the default for `iceberg-rest`) or remote signing it is refused too. Both refusals are
+`KRISHIV_UNSUPPORTED_FEATURE`.
+
+```sql
+CALL lake.system.expire_snapshots(table => 'sales.orders', older_than => TIMESTAMP '2026-11-01 00:00:00', retain_last => 5);
+CALL lake.system.rewrite_data_files(table => 'sales.orders');
+CALL lake.system.rewrite_manifests('sales.orders');
+CALL lake.system.remove_orphan_files(table => 'sales.orders', dry_run => true);
+```
+
+| Procedure | Arguments | Not yet available (refused with `KRISHIV_UNSUPPORTED_FEATURE`) |
+|---|---|---|
+| `expire_snapshots` | `older_than`, `retain_last`, `max_concurrent_deletes`, `stream_results`, `snapshot_ids`, `clean_expired_metadata` | none |
+| `rewrite_data_files` | `strategy`, `sort_order`, `options`, `where`, `branch` | a `strategy` other than `binpack`, `sort_order`, `where`, `branch` |
+| `rewrite_manifests` | `use_caching`, `spec_id`, `sort_by` | none |
+| `remove_orphan_files` | `older_than`, `location`, `dry_run`, `max_concurrent_deletes`, `file_list_view`, `equal_schemes`, `equal_authorities`, `prefix_mismatch_mode`, `prefix_listing`, `stream_results` | `file_list_view`, `prefix_listing => true` |
+
+Spark's other procedures (`rollback_to_snapshot`, `add_files`, `register_table` and the rest) are not offered: a `CALL`
+to one fails with Spark's `FAILED_TO_LOAD_ROUTINE`, and a catalog that is not declared with `MISSING_CATALOG_ABILITY.PROCEDURES`. A bad argument fails with `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT`, a table that does
+not exist with `KRISHIV_ICEBERG_PROCEDURE_TABLE_NOT_FOUND`, and `expire_snapshots` and `remove_orphan_files` on a table whose `gc.enabled` property is false with
+`KRISHIV_ICEBERG_PROCEDURE_GC_DISABLED`; see the [error classes](../reference/errors/krishiv.md).
 
 ## Make a retried write safe
 
