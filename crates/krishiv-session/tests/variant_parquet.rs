@@ -442,7 +442,10 @@ fn pushed_variant_extractions_return_the_same_rows() {
 /// rule off.
 #[test]
 fn a_top_n_over_pushed_variant_extractions_plans_no_late_fetch() {
-    let q = "SELECT to_json(v), payload, id FROM (SELECT id, payload, v FROM t \
+    // One string column that holds all three output columns, so the rows are
+    // compared whole.
+    let q = "SELECT concat_ws('|', to_json(v), payload, CAST(id AS STRING)) \
+             FROM (SELECT id, payload, v FROM t \
              WHERE try_variant_get(v, '$.a', 'int') > 0 ORDER BY id DESC LIMIT 2)";
     let s = session();
     let dir = tempfile::tempdir().unwrap();
@@ -474,7 +477,14 @@ fn a_top_n_over_pushed_variant_extractions_plans_no_late_fetch() {
     assert!(on_plan.contains("VariantRequests: ["), "{on_plan}");
     assert!(!on_plan.contains("LateFetch"), "{on_plan}");
     assert_eq!(on, off);
-    assert_eq!(on.len(), 2);
+    let payload = "x".repeat(400);
+    assert_eq!(
+        on,
+        [
+            Some(format!("{{\"a\":11}}|{payload}|11")),
+            Some(format!("{{\"a\":10}}|{payload}|10")),
+        ]
+    );
 }
 
 /// The paths (dotted, from the root) of the groups annotated `VARIANT` in
