@@ -331,3 +331,27 @@ def test_script_runs_the_entries_and_writes_the_report(tmp_path: Path) -> None:
     )  # fmt: skip
     assert gone.returncode == 3
     assert "is no file" in gone.stderr
+
+
+def test_an_old_three_column_cpu_file_is_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Without the elapsed columns no reading could be told clean and every ratio would be missing without a word.
+    with pytest.raises(ValueError, match=r"q00: cpu\.tsv has the old three-column form"):
+        sb.parse_cpu("idle\t0.5\t5\nq00\t2.00\t1.00\n")
+    checkout, out = _box(tmp_path)
+    (out / "answers" / "krishiv").mkdir(parents=True)
+    (out / "answers" / "krishiv" / "cpu.tsv").write_text("q00\t2.00\t1.00\n")
+    args = ["--checkout", str(checkout), "--out", str(out), "--machine", "m", "--entries", "krishiv", "--answers"]
+    assert sb.main(args) == 2
+    assert "old three-column form" in capsys.readouterr().err
+
+
+def test_script_refuses_a_bash_without_epochrealtime(tmp_path: Path) -> None:
+    # Unset, the variable loses its meaning as in a bash below 5.0: every elapsed time would read 0.
+    done = subprocess.run(
+        ["bash", "-c", 'unset EPOCHREALTIME; . "$0" "$@"', str(SCRIPT), str(tmp_path), str(tmp_path / "out")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 3, done.stderr
+    assert "no EPOCHREALTIME" in done.stderr
