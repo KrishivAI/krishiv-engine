@@ -190,6 +190,12 @@ pub(crate) struct NewManifests {
     /// equal schema of its base current, as Java's transaction reuses one) and stamps its snapshot
     /// with that schema's id, never the replaced schema's. `None`: the schema is kept.
     pub(crate) schema: Option<Schema>,
+    /// The last column id [`Self::schema`] was built against when it assigned fresh field ids
+    /// (above that id; review P2-4). Every attempt then requires the table's last column id to
+    /// be still this one, and a rebase onto a base past it is a conflict (`commit.rs`): a
+    /// foreign `ADD COLUMN` in the window took those ids, and Iceberg never reuses an id.
+    /// `None`: the schema assigned no id, and each attempt requires its base's.
+    pub(crate) schema_last_column_id: Option<i32>,
     /// Table properties an overwrite puts back (design `0.4-M3-lake-mvs.md` §2.4, §3.1: a
     /// reverted property): every attempt adds `set-properties` for all of them, so a foreign
     /// change landing at any point before the request is applied is reverted too. Empty:
@@ -225,6 +231,7 @@ impl NewManifests {
             removals: None,
             replaces: Some(replaces),
             schema: None,
+            schema_last_column_id: None,
             properties: Vec::new(),
             attempts: 0,
         }
@@ -382,6 +389,7 @@ pub(crate) async fn write_new_manifests(
         removals: None,
         replaces: None,
         schema: None,
+        schema_last_column_id: None,
         properties: Vec::new(),
         attempts: 0,
     })
@@ -766,12 +774,16 @@ pub(crate) async fn prepare(
     ];
     if new.schema.is_some() {
         // The added schema's id is chosen against this base's schemas, so the base's current
-        // schema and last column id must still hold when the request is applied.
+        // schema must still hold when the request is applied, and so must the last column id:
+        // the one fresh field ids were assigned after, else this base's (the loop refuses a
+        // rebase past the former, so the two agree here).
         requirements.push(TableRequirement::CurrentSchemaIdMatch {
             current_schema_id: metadata.current_schema_id(),
         });
         requirements.push(TableRequirement::LastAssignedFieldIdMatch {
-            last_assigned_field_id: metadata.last_column_id(),
+            last_assigned_field_id: new
+                .schema_last_column_id
+                .unwrap_or_else(|| metadata.last_column_id()),
         });
     }
     Ok(Attempt {

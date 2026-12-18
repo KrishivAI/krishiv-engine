@@ -7,8 +7,8 @@
 //! partition 0, a fresh write id per call), then commits one `append` snapshot on the MV's ref
 //! through the shared commit loop, its summary carrying the mark (`krishiv.query-id`,
 //! `krishiv.sink-id`, `krishiv.epoch`) and `krishiv.mv.source-versions`. The base must be the
-//! checked `head`; the loop validates from it (§3.2 step 6): a foreign `append`, `overwrite` or
-//! `delete` after `head` fails the commit (added data or delete files, or removed data files,
+//! checked `head`; the loop validates from it (§3.2 step 6): a foreign (not the sink's own)
+//! `append`, `overwrite` or `delete` after `head` fails the commit (added data or delete files, or removed data files,
 //! anywhere in the table), so no foreign data change is absorbed into the MV's lineage.
 //! Compactions (`replace`) pass. Until the files are handed to the commit loop a failure deletes
 //! them (the `Written` guard); after that the loop owns them.
@@ -24,8 +24,17 @@
 //! equal schema of the base is made current, else it is added) and stamps it on the
 //! snapshot, and the schema requirements make a foreign schema change in the window a rebase,
 //! which puts Q's back (a reverted kind) unless it made a field `required`: that rebase is a
-//! conflict, answered as the refusal it is. Empty `rows` still commit. Not done yet: §2.4's
-//! properties are not put back, and the sort order is not reverted.
+//! conflict, answered as the refusal it is. Empty `rows` still commit. Every attempt also sets
+//! §2.4's properties: the merge-on-read row-level modes and, when the writer carries the
+//! catalog's retention ([`IcebergMvTable::with_retention_ms`]), `history.expire.max-snapshot-age-ms`.
+//! Not done yet (P4-T043): the sort order (§2.4's output key) is not put back; the sink is not
+//! given the key.
+//!
+//! The sink's own commits (§3.2 step 5) are found by the mark in the summary
+//! ([`Validation::own_mark`]): the append's validation passes the sink's own group below `c`
+//! that landed in the window, and for both writes a group at `c` or above that landed first (a
+//! replay) is this one: the write's files are deleted and the overwrite answers `NoOp` at that
+//! snapshot (the append, whose answer is a version, the replay's snapshot).
 
 use std::sync::Arc;
 
@@ -44,7 +53,7 @@ use krishiv_exec::mv_table::{
 use krishiv_io::PushdownExpr;
 use krishiv_memory::{ConsumerHandle, MemoryPool};
 
-use super::append::{WriteIds, write_new_manifests};
+use super::append::{WRITE_ID_PROP, WriteIds, write_new_manifests};
 use super::commit::{CommitClock, CommitContext, commit_validated};
 use super::data_file::data_file;
 use super::filter::Removals;
@@ -66,6 +75,25 @@ pub(crate) struct MvWriter {
     pub(super) max_open_files: usize,
     pub(super) clock: Arc<dyn CommitClock>,
     pub(super) pool: Arc<dyn MemoryPool>,
+    /// The catalog's computed retention in milliseconds (§2.4), put back in
+    /// `history.expire.max-snapshot-age-ms` by a full refresh ([`IcebergMvTable::with_retention_ms`]).
+    pub(super) retention_ms: Option<u64>,
+}
+
+/// §2.4's snapshot retention property.
+pub(super) const MAX_SNAPSHOT_AGE: &str = "history.expire.max-snapshot-age-ms";
+
+impl IcebergMvTable {
+    /// This sink putting `retention_ms` (the catalog's computed retention, §2.4) in
+    /// `history.expire.max-snapshot-age-ms` on every full refresh. A check-only table is
+    /// returned as it is.
+    #[must_use]
+    pub fn with_retention_ms(mut self, retention_ms: u64) -> Self {
+        if let Some(w) = self.writer.as_mut() {
+            w.retention_ms = Some(retention_ms);
+        }
+        self
+    }
 }
 
 impl IcebergTable {
@@ -93,13 +121,15 @@ impl IcebergTable {
             max_open_files: DEFAULT_MAX_OPEN_FILES,
             clock,
             pool,
+            retention_ms: None,
         });
         Ok(Some(table))
     }
 }
 
-/// §3.2 step 6's validation from `head`: any data-changing snapshot after it.
-fn data_changed_since(head: Option<i64>) -> Validation {
+/// §3.2 step 6's validation from `head`: any data-changing snapshot after it that is not the
+/// sink's own (step 5: its own group below `c` passes, at `c` or above is this group, landed).
+fn data_changed_since(commit: &MvCommit, head: Option<i64>) -> Validation {
     Validation {
         checks: Checks {
             added_data_files: true,
@@ -108,16 +138,38 @@ fn data_changed_since(head: Option<i64>) -> Validation {
             ..Checks::default()
         },
         start: Some(head),
+        own_mark: Some((commit.mark().clone(), commit.epoch())),
         ..Validation::none()
     }
 }
 
-/// The overwrite's validation: no data check (§2.5: unconditional on the data), a rebase onto
-/// a head with a `required` field refused.
-fn overwrite_validation() -> Validation {
+/// The overwrite's validation: no data check (§2.5: unconditional on the data; the removals
+/// are re-applied to every attempt's base, so the sink's own group below `c` that landed is
+/// removed too), a rebase onto a head with a `required` field refused, and the sink's own
+/// group at `c` or above taken as this one, landed (§3.2 step 5).
+fn overwrite_validation(commit: &MvCommit) -> Validation {
     Validation {
         no_required_fields: true,
+        own_mark: Some((commit.mark().clone(), commit.epoch())),
         ..Validation::none()
+    }
+}
+
+/// What a commit made: this write's snapshot, or a replay of its group that landed first.
+enum Made {
+    /// This write's snapshot, the ref's head.
+    Ours(TableMetadata),
+    /// The snapshot of the replay (§3.2 step 5); this write's files are deleted.
+    Replay(TableMetadata, i64),
+}
+
+impl Made {
+    /// The version made: the ref head, or the replay's snapshot.
+    fn version(&self, ref_name: &str) -> Result<TableVersion, KrishivError> {
+        Ok(match self {
+            Self::Ours(m) => version_at(m, ref_name, head_id(m, ref_name)?),
+            Self::Replay(m, id) => version_at(m, ref_name, Some(*id)),
+        })
     }
 }
 
@@ -206,10 +258,16 @@ impl IcebergMvTable {
             )));
         }
         let new_meta = self
-            .write_and_commit(w, commit, &base, None, rows, data_changed_since(head))
+            .write_and_commit(
+                w,
+                commit,
+                &base,
+                None,
+                rows,
+                data_changed_since(commit, head),
+            )
             .await?;
-        let made = head_id(&new_meta, &self.ref_name)?;
-        Ok(version_at(&new_meta, &self.ref_name, made))
+        new_meta.version(&self.ref_name)
     }
 
     async fn run_overwrite(
@@ -231,23 +289,26 @@ impl IcebergMvTable {
         } else {
             (target.clone(), with_current_schema(&base, target)?)
         };
+        // Fresh ids were assigned after the base's last column id (review P2-4).
+        let fresh_after =
+            (schema.highest_field_id() > base.last_column_id()).then(|| base.last_column_id());
         let result = self
             .write_and_commit(
                 w,
                 commit,
                 &base,
-                Some((&writing, schema)),
+                Some((&writing, schema, fresh_after)),
                 rows,
-                overwrite_validation(),
+                overwrite_validation(commit),
             )
             .await;
         match result {
-            Ok(new_meta) => {
-                let made = head_id(&new_meta, &self.ref_name)?;
-                Ok(SinkCommit::Committed {
-                    version: version_at(&new_meta, &self.ref_name, made),
-                })
-            }
+            Ok(made @ Made::Ours(_)) => Ok(SinkCommit::Committed {
+                version: made.version(&self.ref_name)?,
+            }),
+            Ok(made @ Made::Replay(..)) => Ok(SinkCommit::NoOp {
+                version: made.version(&self.ref_name)?,
+            }),
             // A rebase refused by `no_required_fields` (or onto another table): the head now
             // holds a kind §3.1 refuses. Any other failure, an unknown outcome above all, stays.
             Err(e) if e.error_class() == ErrorClass::KrishivIcebergCommitConflict => {
@@ -262,19 +323,20 @@ impl IcebergMvTable {
     }
 
     /// Writes `rows` as data files and commits them on the ref over `base` (module docs): an
-    /// append of `base`'s schema, or with `overwrite = Some((writing, schema))` an overwrite of
-    /// every live file whose files are written under `writing` (`base` with `schema` current)
-    /// and whose every attempt sets `schema`.
+    /// append of `base`'s schema, or with `overwrite = Some((writing, schema, fresh_after))` an
+    /// overwrite of every live file whose files are written under `writing` (`base` with
+    /// `schema` current) and whose every attempt sets `schema`; `fresh_after` is the last column
+    /// id `schema`'s fresh ids follow, if it assigned any (a rebase past it is a conflict).
     async fn write_and_commit(
         &self,
         w: &MvWriter,
         commit: &MvCommit,
         base: &TableMetadata,
-        overwrite: Option<(&TableMetadata, Schema)>,
+        overwrite: Option<(&TableMetadata, Schema, Option<i32>)>,
         rows: Vec<RecordBatch>,
         validation: Validation,
-    ) -> Result<TableMetadata, KrishivError> {
-        let writing = overwrite.as_ref().map_or(base, |(m, _)| *m);
+    ) -> Result<Made, KrishivError> {
+        let writing = overwrite.as_ref().map_or(base, |(m, ..)| *m);
         let write_id = random_uuid();
         let mut written = Written::new(w.file_io.clone(), &w.registered);
         let consumer = ConsumerHandle::register(Arc::clone(&w.pool), "iceberg MV sink", None);
@@ -325,17 +387,23 @@ impl IcebergMvTable {
                 return Err(e);
             }
         };
-        if let Some((_, schema)) = overwrite {
+        if let Some((_, schema, fresh_after)) = overwrite {
             new.removals = Some(Removals {
                 row_filter: Some(PushdownExpr::Constant(true)),
                 ..Removals::default()
             });
             new.schema = Some(schema);
+            new.schema_last_column_id = fresh_after;
             // §2.4's properties put back (§3.1: a reverted kind): `check` refuses a head
-            // without them, so a full refresh is what restores them.
+            // without the row-level modes, so a full refresh is what restores them; the
+            // retention is accepted when it changes and put back here only (§3.1, r7 nit).
             new.properties = ROW_LEVEL_MODES
                 .iter()
                 .map(|k| ((*k).to_owned(), MERGE_ON_READ.to_owned()))
+                .chain(
+                    w.retention_ms
+                        .map(|ms| (MAX_SNAPSHOT_AGE.to_owned(), ms.to_string())),
+                )
                 .collect();
         }
         // From here the commit loop owns cleanup.
@@ -358,7 +426,7 @@ impl IcebergMvTable {
             clock: w.clock.as_ref(),
             max_metadata_bytes: w.max_metadata_bytes,
         };
-        commit_validated(
+        let m = commit_validated(
             self.committer.as_ref(),
             cx,
             base,
@@ -366,7 +434,28 @@ impl IcebergMvTable {
             ids,
             &validation,
         )
-        .await
+        .await?;
+        let ours = m
+            .snapshots()
+            .any(|s| s.summary().additional_properties.get(WRITE_ID_PROP) == Some(&write_id));
+        if ours {
+            return Ok(Made::Ours(m));
+        }
+        // Not ours: the loop found this group landed by a replay (the lowest id carrying the
+        // mark at `c` or above, as its own-key search picks it) and deleted this write's files.
+        let replay = m
+            .snapshots()
+            .filter(|s| validation.is_own_at_or_above(&s.summary().additional_properties))
+            .map(|s| s.snapshot_id())
+            .min()
+            .ok_or_else(|| {
+                internal(format!(
+                    "the MV commit to the Iceberg table {} landed no snapshot of its own nor of \
+                     its group",
+                    self.committer.name()
+                ))
+            })?;
+        Ok(Made::Replay(m, replay))
     }
 }
 

@@ -91,11 +91,12 @@
 //!   recalled shape. Neither source was read.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use iceberg::io::FileIO;
 use iceberg::spec::{FormatVersion, Operation, TableMetadata};
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_exec::mv_table::SinkMark;
 use krishiv_io::PushdownExpr;
 
 use super::filter::{PartitionKey, partition_key};
@@ -229,6 +230,12 @@ pub(crate) struct Validation {
     /// `SET NOT NULL` that lands during the commit is refused, never reverted by the overwrite's
     /// schema.
     pub(crate) no_required_fields: bool,
+    /// An MV sink's commit (design `0.4-M3-lake-mvs.md` §3.2 step 5): the sink's mark and the
+    /// epoch `c` it commits. A snapshot after S0 carrying the mark is the sink's own: below `c`
+    /// it is left out of the history, so no data check fires on it (a replay of an earlier
+    /// group that landed first); at `c` or above the commit loop's own-key search takes it as
+    /// this write already in the table (`commit.rs`).
+    pub(crate) own_mark: Option<(SinkMark, u64)>,
 }
 
 impl Default for Validation {
@@ -255,7 +262,23 @@ impl Validation {
             partitions: None,
             hint: None,
             no_required_fields: false,
+            own_mark: None,
         }
+    }
+
+    /// Whether `summary` carries this write's mark (any epoch).
+    pub(crate) fn is_own(&self, summary: &HashMap<String, String>) -> bool {
+        self.own_mark
+            .as_ref()
+            .is_some_and(|(mark, _)| marked(summary).is_some_and(|(m, _)| m == *mark))
+    }
+
+    /// Whether `summary` carries this write's mark at its epoch or above: a replay of this
+    /// group that landed (§3.2 step 5).
+    pub(crate) fn is_own_at_or_above(&self, summary: &HashMap<String, String>) -> bool {
+        self.own_mark.as_ref().is_some_and(|(mark, epoch)| {
+            marked(summary).is_some_and(|(m, e)| m == *mark && e >= *epoch)
+        })
     }
 
     fn added_data(&self) -> bool {
@@ -850,6 +873,10 @@ pub(crate) async fn read_history(
         let Some(s) = m.snapshot_by_id(*id) else {
             continue;
         };
+        // The sink's own commit below its epoch passes (§3.2 step 5).
+        if v.is_own(&s.summary().additional_properties) {
+            continue;
+        }
         let op = s.summary().operation.clone();
         snapshots.push((*id, op.clone()));
         let wanted = |c: ManifestContent| v.reads(&op, c);
@@ -941,6 +968,11 @@ pub(crate) async fn validate(
     }
     let history = read_history(io, m, &walked, s0, v, max_bytes).await?;
     Ok(check(&history, v, &Judge::of(m)).map(|f| with_hint(f, v)))
+}
+
+/// The MV mark and epoch a snapshot summary carries.
+fn marked(summary: &HashMap<String, String>) -> Option<(SinkMark, u64)> {
+    SinkMark::from_iceberg_summary(|k| summary.get(k).map(String::as_str))
 }
 
 /// `f` with the validation's hint after its message.

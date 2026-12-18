@@ -75,6 +75,8 @@ mod mor_tests;
 #[cfg(test)]
 mod mv_overwrite_tests;
 #[cfg(test)]
+mod mv_race_tests;
+#[cfg(test)]
 mod mv_schema_tests;
 #[cfg(test)]
 mod mv_sink_tests;
