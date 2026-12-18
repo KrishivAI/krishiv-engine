@@ -769,7 +769,7 @@ pub enum PhysNode {
         /// The attribute id of each of its output columns here.
         layout: Vec<AttrId>,
     },
-    /// A source's change feed between two versions (`ivm_v1`, [`stream`]).
+    /// A source's change feed between two versions (`ivm_v1`).
     StreamDeltaScan(Box<StreamDeltaScanPlan>),
     /// The n-way delta join on one key tuple (`ivm_v1`).
     StreamDeltaJoin(StreamDeltaJoinPlan),
