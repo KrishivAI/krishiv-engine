@@ -64,7 +64,9 @@ jobs:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: Check the crate list and package every crate (no upload)
-        run: .github/scripts/publish-dry-run.sh --package-only
+        # `cargo package` builds the dependencies' build scripts and proc macros: without the OIDC request variables
+        # such code cannot ask for a crates.io token.
+        run: env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN .github/scripts/publish-dry-run.sh --package-only
       - name: Trade the OIDC token for a short-lived crates.io token
         id: auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
@@ -73,19 +75,25 @@ jobs:
           OIDC_TOKEN: ${{ steps.auth.outputs.token }}
           FIRST_UPLOAD_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: | # zizmor: ignore[use-trusted-publishing] OIDC token; scoped secret for a new crate's first upload only
+          # Only the one `cargo publish` process gets the one token chosen for its crate; `--no-verify` (the step
+          # above built the same tree) so no dependency build code runs while a token exists.
+          oidc="$OIDC_TOKEN"; first_upload="$FIRST_UPLOAD_TOKEN"
+          unset OIDC_TOKEN FIRST_UPLOAD_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
           version=$(cargo metadata --no-deps --format-version 1 | python3 -I -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "krishiv"))')
           while read -r crate; do
             [ -n "$crate" ] || continue
-            if curl -fsS -A "krishiv-release (github.com/KrishivAI/krishiv-engine)" "https://crates.io/api/v1/crates/$crate/$version" >/dev/null 2>&1; then
-              echo "$crate $version is already on crates.io: skipped"
-              continue
-            fi
+            there=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' -A "krishiv-release (github.com/KrishivAI/krishiv-engine)" "https://crates.io/api/v1/crates/$crate/$version") || there=000
+            case "$there" in
+              200) echo "$crate $version is already on crates.io: skipped"; continue ;;
+              404) ;;
+              *) echo "::error::crates.io answered $there for $crate $version; cannot tell whether it is uploaded"; exit 1 ;;
+            esac
             # A trusted publisher can be added only to a crate that exists: the scoped secret is for a
             # name crates.io does not know yet, the OIDC token for every other crate.
             status=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' -A "krishiv-release (github.com/KrishivAI/krishiv-engine)" "https://crates.io/api/v1/crates/$crate") || status=000
             case "$status" in
-              200) token="$OIDC_TOKEN" ;;
-              404) token="$FIRST_UPLOAD_TOKEN" ;;
+              200) token="$oidc" ;;
+              404) token="$first_upload" ;;
               *) echo "::error::crates.io answered $status for $crate; cannot choose a token"; exit 1 ;;
             esac
             if [ -z "$token" ]; then echo "::error::no token for $crate (crates.io answered $status)"; exit 1; fi
@@ -93,7 +101,7 @@ jobs:
             # crates.io limits how fast new crate names are created (429 "try again after <date>"): wait and retry.
             for attempt in $(seq 1 40); do
               log="$RUNNER_TEMP/publish-$crate.log"
-              if CARGO_REGISTRY_TOKEN="$token" cargo publish -p "$crate" --locked >"$log" 2>&1; then cat "$log"; break; fi # zizmor: ignore[use-trusted-publishing] OIDC token; scoped secret for a new crate's first upload only
+              if CARGO_REGISTRY_TOKEN="$token" cargo publish -p "$crate" --locked --no-verify >"$log" 2>&1; then cat "$log"; break; fi # zizmor: ignore[use-trusted-publishing] OIDC token; scoped secret for a new crate's first upload only
               cat "$log"
               grep -q '429 Too Many Requests' "$log" || exit 1
               [ "$attempt" -lt 40 ] || exit 1
