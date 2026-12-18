@@ -1451,7 +1451,15 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
                 w,
                 variant_requests.push(krishiv_io::VariantRequest {
                     column: krishiv_io::ColumnPath(vec!["v".to_owned()]),
-                    fields: Vec::new(),
+                    // A field with every part set off its default, so an encoding that
+                    // drops the path, type, error mode or zone is caught by the hash.
+                    fields: vec![krishiv_io::VariantField {
+                        kind: krishiv_io::VariantFieldKind::Value,
+                        path: "$.a".to_owned(),
+                        data_type: DataType::Long,
+                        fail_on_error: true,
+                        time_zone: "UTC".to_owned(),
+                    }],
                 })
             );
             site!(

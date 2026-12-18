@@ -264,17 +264,21 @@ fn replace(a: &ArrayRef, rest: &[String], req: &VariantRequest) -> FormatResult<
         .ok_or_else(|| corrupt("request whose column is not in the batch"))?;
     let mut children = s.columns().to_vec();
     children[i] = replace(&children[i], rest, req)?;
-    // The decoded child is a fresh field, as `with_variant_outputs` types it.
+    // The decoded variant is a fresh field, as `with_variant_outputs` types it; a struct above it
+    // keeps its field (id, metadata) and changes only its type.
     let fields: Fields = s
         .fields()
         .iter()
         .zip(&children)
         .enumerate()
         .map(|(j, (f, c))| {
-            if j == i {
+            if j != i {
+                Arc::clone(f)
+            } else if rest.is_empty() {
                 Arc::new(Field::new(f.name(), c.data_type().clone(), f.is_nullable()))
             } else {
-                Arc::clone(f)
+                // An intermediate struct keeps its field id and metadata.
+                Arc::new(f.as_ref().clone().with_data_type(c.data_type().clone()))
             }
         })
         .collect();
@@ -354,7 +358,15 @@ fn decode_fields(group: &ArrayRef, req: &VariantRequest) -> FormatResult<ArrayRe
                 .into(),
             ));
         }
-        let path = parse_path_or_raise(&field.path, "variant_get").map_err(other)?;
+        let path = parse_path_or_raise(
+            &field.path,
+            if field.fail_on_error {
+                "variant_get"
+            } else {
+                "try_variant_get"
+            },
+        )
+        .map_err(other)?;
         if let Some(column) = typed_leaf(s, &path, field)? {
             columns.push(column);
             continue;
@@ -447,8 +459,8 @@ fn typed_leaf(
         && matches!(leaf.data_type(), DataType::Utf8 | DataType::LargeUtf8)
     {
         let view: StringViewArray = match leaf.data_type() {
-            DataType::Utf8 => leaf.as_string::<i32>().iter().collect(),
-            _ => leaf.as_string::<i64>().iter().collect(),
+            DataType::Utf8 => StringViewArray::from(leaf.as_string::<i32>()),
+            _ => StringViewArray::from(leaf.as_string::<i64>()),
         };
         Arc::new(view)
     } else if let (Some(wide), DataType::Int32 | DataType::Int64) = (as_i64(leaf), &target) {

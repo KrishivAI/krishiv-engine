@@ -605,12 +605,13 @@ fn has_python_udaf(e: &Arc<Expr>) -> bool {
     false
 }
 
-/// Whether `node` is a scan, or filters over one.
+/// Whether `node` is a scan, or filters (or pass-through projections, as common
+/// subexpression elimination leaves between a raising projection and its scan) over one.
 fn over_scan(node: &crate::physical::PhysNode) -> bool {
     use crate::physical::PhysNode;
     match node {
         PhysNode::Scan(_) => true,
-        PhysNode::Filter { input, .. } => over_scan(input),
+        PhysNode::Filter { input, .. } | PhysNode::Project { input, .. } => over_scan(input),
         _ => false,
     }
 }

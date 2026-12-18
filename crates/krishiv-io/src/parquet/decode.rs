@@ -213,7 +213,7 @@ impl std::fmt::Debug for ParquetDecoder {
 /// whole top-level column for a path into a list or map (pruned after
 /// decoding). A variant column with a request (`variants`: its path and
 /// [`super::variant_read::needed_leaves`]) reads only those leaves.
-fn projection_mask(
+pub(super) fn projection_mask(
     meta: &ParquetMetadata,
     paths: &[ColumnPath],
     variants: &[(ColumnPath, Vec<usize>)],

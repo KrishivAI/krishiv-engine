@@ -25,9 +25,13 @@ spark.conf.set("spark.sql.session.timeZone", "UTC")
 if (!Files.exists(Paths.get("/out/t1"))) {
   spark.range(0, 200).selectExpr("id k", "parse_json(case when id = 150 then '{\"a\":\"x\"}' else concat('{\"a\":', id, '}') end) v")
     .coalesce(1).write.parquet("/out/t1")
+}
+if (!Files.exists(Paths.get("/out/t2"))) {
   spark.range(0, 3000).selectExpr("id k", "parse_json(case when id = 1500 then '{\"a\":3000000000}' else concat('{\"a\":', id, ',\"pad\":\"', repeat('z', 40), '\"}') end) v")
     .coalesce(1).sortWithinPartitions("k").write.option("parquet.block.size", "16384")
     .option("parquet.page.row.count.limit", "50").option("parquet.page.size", "1024").parquet("/out/t2")
+}
+if (!Files.exists(Paths.get("/out/t3"))) {
   spark.range(0, 200).selectExpr("id k", "id % 10 p", "parse_json(case when id = 77 then '{\"a\":3000000000}' else concat('{\"a\":', id, '}') end) v")
     .coalesce(1).write.partitionBy("p").parquet("/out/t3")
 }

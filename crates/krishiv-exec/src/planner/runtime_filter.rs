@@ -494,7 +494,15 @@ impl Planner<'_> {
                 ));
                 let mut options = KeyFilterOptions {
                     max_values: s.max_values,
-                    exact_max_values: s.exact_max_values,
+                    // Spark's DPP prunes by exact `InSet` membership: past the
+                    // exact-set limit a range or Bloom filter would admit a
+                    // partition Spark prunes, and a strict extraction there
+                    // could raise where Spark's plan never reads it.
+                    exact_max_values: if spark_dpp {
+                        usize::MAX
+                    } else {
+                        s.exact_max_values
+                    },
                     bloom,
                     scan_waits: spark_dpp || self.rf.scan_waits(site, build, build_rows),
                     bloom_max_items: s.bloom_max_items,

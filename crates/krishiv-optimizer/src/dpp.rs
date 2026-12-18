@@ -21,6 +21,16 @@ use crate::expr::builtin;
 /// a hinted broadcast of a filtered `VALUES` plans no DPP).
 #[must_use]
 pub fn has_selective_predicate(plan: &LogicalPlan) -> bool {
+    search(plan, &mut std::collections::HashSet::new())
+}
+
+/// [`has_selective_predicate`] over `plan`, visiting each relation once: a subtree shared by
+/// several parents (the plan is a DAG) that held no selective filter on its first visit holds
+/// none on a later one, and a first visit that found one already ended the search.
+fn search(plan: &LogicalPlan, seen: &mut std::collections::HashSet<*const LogicalPlan>) -> bool {
+    if !seen.insert(std::ptr::from_ref(plan)) {
+        return false;
+    }
     if folds_to_local_relation(plan) {
         return false;
     }
@@ -30,7 +40,7 @@ pub fn has_selective_predicate(plan: &LogicalPlan) -> bool {
         return true;
     }
     let mut found = false;
-    plan.for_each_child(&mut |c| found = found || has_selective_predicate(c));
+    plan.for_each_child(&mut |c| found = found || search(c, seen));
     found
 }
 

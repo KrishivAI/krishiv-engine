@@ -505,6 +505,13 @@ fn a_full_row_level_prunes_by_any_partition_filter() {
     );
     let mut case = prefix_case(partition_filter(false), true);
     case.filters = Vec::new();
-    let (_, global, _) = started(case);
+    let (cell, global, _) = started(case);
     assert!(global.is_ok(), "{global:?}");
+    // A pending filter prunes nothing: both interleaving files are still
+    // read, so the keys overlap (not an empty key set).
+    assert!(cell.bounds().is_none());
+    assert_eq!(
+        cell.refusal(),
+        Some(BoundsRefusal::Key(KeyBoundsRefusal::Overlapping))
+    );
 }

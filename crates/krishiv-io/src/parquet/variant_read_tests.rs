@@ -17,7 +17,7 @@ use krishiv_types::variant::{VariantBuilder, VariantRef};
 use proptest::prelude::*;
 use serde_json::{Map, Value as Json};
 
-use super::{decode, typed_leaf};
+use super::{decode, replace, typed_leaf};
 use crate::ColumnPath;
 use crate::error::FormatError;
 use crate::request::{VariantField, VariantFieldKind, VariantRequest};
@@ -457,13 +457,51 @@ fn a_shredded_key_also_in_the_residual_is_corrupt() {
 
 #[test]
 fn a_deferred_cast_error_is_not_supported_yet() {
-    let mut f = field("$.a", SparkType::Integer, true);
-    f.kind = VariantFieldKind::CastErrorFor("0".to_owned());
+    // A value field at `"0"` and the STRING companion that names it: a valid
+    // request, refused only because the deferred cast error is not built.
+    let value = field("$.a", SparkType::Integer, true);
+    let mut companion = field("$.a", SparkType::String, true);
+    companion.kind = VariantFieldKind::CastErrorFor("0".to_owned());
     let g = group(&rows(&[r#"{"a":1}"#]), &Shape::Unshredded);
-    assert!(matches!(
-        decode(&g, &request(vec![f])),
-        Err(FormatError::Other(_))
-    ));
+    let Err(FormatError::Other(e)) = decode(&g, &request(vec![value, companion])) else {
+        panic!("a deferred cast error is refused");
+    };
+    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+    assert!(e.to_string().contains("deferCastError"), "{e}");
+}
+
+#[test]
+fn an_intermediate_struct_keeps_its_field_id() {
+    // `s.inner.v`: `inner` carries a Parquet field id, which the batch
+    // must keep (Arrow compares nested field metadata).
+    let g = group(&rows(&[r#"{"a":1}"#]), &Shape::Unshredded);
+    let id = std::collections::HashMap::from([("PARQUET:field_id".to_owned(), "7".to_owned())]);
+    let inner = arrow_array::StructArray::new(
+        Fields::from(vec![Field::new("v", g.data_type().clone(), true)]),
+        vec![g],
+        None,
+    );
+    let inner_field =
+        Field::new("inner", inner.data_type().clone(), true).with_metadata(id.clone());
+    let outer = arrow_array::StructArray::new(
+        Fields::from(vec![inner_field]),
+        vec![Arc::new(inner) as ArrayRef],
+        None,
+    );
+    let req = request(vec![field("$.a", SparkType::Long, true)]);
+    let path = ["inner".to_owned(), "v".to_owned()];
+    let out = replace(&(Arc::new(outer) as ArrayRef), &path, &req).unwrap();
+    let inner = out.as_struct().column(0).as_struct();
+    assert_eq!(out.as_struct().fields()[0].metadata(), &id);
+    assert_eq!(
+        inner
+            .column(0)
+            .as_struct()
+            .column(0)
+            .as_primitive::<arrow_array::types::Int64Type>()
+            .value(0),
+        1
+    );
 }
 
 /// `typed_leaf` of `f` over `rows` shredded by `shape` (`None`: the walk).
@@ -706,11 +744,13 @@ mod scan {
         // A value error is wrapped in `FAILED_READ_FILE.NO_HINT`: compare
         // the whole chain.
         let batches = env.scan(&f, &sr, &o).map_err(|e| {
-            std::iter::once(&e)
+            // The outer class, then the chain of messages.
+            let chain = std::iter::once(&e)
                 .chain(e.causes())
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
-                .join(" <- ")
+                .join(" <- ");
+            format!("{} :: {chain}", e.error_class().name())
         })?;
         let mut out = Vec::new();
         for b in &batches {
@@ -733,7 +773,14 @@ mod scan {
         let got = scan(env, bytes, req);
         match (got, want) {
             (Ok(got), Ok(want)) => assert_eq!(got.as_ref(), want.as_ref(), "{shape:?} {req:?}"),
-            (Err(got), Err(want)) => assert!(got.contains(&want), "{got} vs {want}"),
+            (Err(got), Err(want)) => {
+                assert!(got.contains(&want), "{got} vs {want}");
+                // A value error is raised by the scan as `FAILED_READ_FILE`
+                // with the decoder's error as its cause, not bare.
+                if want.contains("INVALID_VARIANT_CAST") {
+                    assert!(got.starts_with("FAILED_READ_FILE"), "{got}");
+                }
+            }
             (got, want) => panic!("got {got:?}, want {want:?}"),
         }
     }
@@ -890,16 +937,25 @@ mod scan {
             let descr = meta.reader.parquet_schema();
             let paths: Vec<&[String]> = descr.columns().iter().map(|c| c.path().parts()).collect();
             let groups: Vec<usize> = (0..meta.reader.metadata().num_row_groups()).collect();
-            needed_leaves(
+            let needed = needed_leaves(
                 &paths,
                 meta.reader.schema().fields(),
                 meta.reader.metadata(),
                 &groups,
                 req,
-            )
-            .into_iter()
-            .map(|i| paths[i].join("."))
-            .collect::<Vec<_>>()
+            );
+            // The decoder's own leaf selection for the column is what
+            // `needed_leaves` names, nothing of the group beside it.
+            let (_, picked) = crate::parquet::decode::projection_mask(
+                &meta,
+                &[ColumnPath::new("v")],
+                &[(ColumnPath::new("v"), needed.clone())],
+            );
+            assert_eq!(picked, needed, "the decoder reads the leaves it was given");
+            needed
+                .into_iter()
+                .map(|i| paths[i].join("."))
+                .collect::<Vec<_>>()
         };
         let a = request(vec![field("$.a", SparkType::Long, true)]);
         // Every value shredded: the typed leaf alone, no residual and no
