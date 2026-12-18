@@ -23,8 +23,9 @@ build checks that each registered format has a page here (`cargo xtask docs-io -
 | Text | yes | yes | yes, when uncompressed and not `wholetext` | none | [Text](text.md) |
 | Binary files | yes | no | no | none | [Binary files](binaryFile.md) |
 | ORC | yes | no | yes (stripes) | — | [ORC](orc.md) |
+| Images | yes | no | no | none | [Images](image.md) |
 
-**Not available.** The other Spark file sources (`image`, `libsvm`) are recognised by name and refused with
+**Not available.** The other Spark file source (`libsvm`) is recognised by name and refused with
 `KRISHIV_UNSUPPORTED_FEATURE`; an ORC write is refused the same way; any other name is `DATA_SOURCE_NOT_FOUND`. There is no Arrow IPC (Feather),
 Excel or XML reader in 0.3 (Arrow IPC and your own formats can be read through a [Python data source](../connectors/python-data-sources.md)).
 JDBC is not available either: see [Connectors](../connectors/index.md#not-available-in-03).

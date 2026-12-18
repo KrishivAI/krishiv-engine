@@ -35,6 +35,7 @@ mod constants;
 pub mod csv;
 mod error;
 mod format;
+mod image_source;
 pub mod io;
 pub mod json;
 mod local_path;

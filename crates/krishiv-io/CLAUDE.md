@@ -95,3 +95,6 @@ Parquet keeps the vector carrier. `schema_map` `Conv::List` accepts a file colum
 
 ## binaryFile (I4a)
 `binary_file/` Spark's `binaryFile` source, read only: one row per file, never split, metadata from the listing (a scan without `content` opens nothing). Goldens: `tests/fixtures/spark-{4.2.1,4.3.0}/binary-file.json`, replayed by `krishiv-session/tests/binary_file_goldens.rs` (`GAPS` lists what is not matched yet).
+
+## image (I4a)
+`image_source/` Spark's `image` source, read only, over the `image` crate (PNG/JPEG/GIF/BMP): a file that does not decode within the limits is an invalid row, never an error. Goldens: `tests/fixtures/spark-{4.2.1,4.3.0}/image-source.json`, replayed by `krishiv-session/tests/image_source_goldens.rs`.

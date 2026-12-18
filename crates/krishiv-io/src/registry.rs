@@ -80,6 +80,7 @@ impl FormatRegistry {
         let _ = r.register(Arc::new(crate::json::JsonFormat));
         let _ = r.register(Arc::new(crate::text_format::TextFormat));
         let _ = r.register(Arc::new(crate::binary_file::BinaryFileFormat));
+        let _ = r.register(Arc::new(crate::image_source::ImageFormat));
         let _ = r.register(Arc::new(crate::orc::OrcFormat));
         r
     }
@@ -203,6 +204,7 @@ mod tests {
                 "avro",
                 "binaryFile",
                 "csv",
+                "image",
                 "json",
                 "orc",
                 "parquet",
