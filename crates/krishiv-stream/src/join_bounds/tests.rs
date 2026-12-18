@@ -46,7 +46,24 @@ fn secs(n: i64) -> TimeTerm {
     TimeTerm::Interval(n * SEC)
 }
 
-/// The analyzed time conjuncts of the generator's `COND` entries (equality and non-time conjuncts are `Other`).
+/// The analyzed condition, which [`watermark_bound`] reads: as [`condition`], but a `BETWEEN` is still a
+/// [`Conjunct::Between`], and `CAST(lt AS LONG)` is `lt` to Spark's `collectTerms` (numbers count as seconds).
+fn analyzed(name: &str) -> (Vec<Conjunct>, Option<bool>) {
+    match name {
+        "interval_cast_long" => (
+            vec![Conjunct::Between {
+                input: vec![p(LT)],
+                lower: vec![p(RT), m(TimeTerm::Number(5.0))],
+                upper: vec![p(RT), p(TimeTerm::Number(15.0))],
+            }],
+            None,
+        ),
+        other => condition(other),
+    }
+}
+
+/// The optimized time conjuncts of the generator's `COND` entries, which [`state_cleanup`] reads (equality and
+/// non-time conjuncts are `Other`; a `BETWEEN` is two comparisons, a non-column operand a derived column).
 fn condition(name: &str) -> (Vec<Conjunct>, Option<bool>) {
     use Comparison::{Ge, Gt, Le, Lt};
     let c = match name {
@@ -201,13 +218,13 @@ fn watermark_bound_matches_spark_4_2_0_support_matrix() {
             "left_semi" => JoinKind::LeftSemi,
             _ => continue,
         };
-        let (conjuncts, key) = condition(cell["cond"].as_str().unwrap());
+        let (conjuncts, key) = analyzed(cell["cond"].as_str().unwrap());
         let inp = inputs(cell["watermark"].as_str().unwrap(), key);
         let started = cell["observed"]["kind"] == "started";
         assert_eq!(watermark_bound(kind, &conjuncts, &inp), started, "{cell}");
         checked += 1;
     }
-    assert_eq!(checked, 52);
+    assert_eq!(checked, 64);
 }
 
 #[test]
@@ -340,5 +357,39 @@ fn a_watermark_key_bounds_both_sides_and_every_join_type() {
         JoinKind::Inner,
         &[Conjunct::Other],
         &inputs("none", None)
+    ));
+}
+
+/// Spark's `Between` case: `lower <= input` first, else `input <= upper`, each one millisecond less. With only
+/// the left watermark, the cast condition bounds the right side through its upper bound (the golden's
+/// `right_outer`/`interval_cast_long`/`left` cell starts), and the optimized form of the same condition bounds
+/// only the left side's state (the plans' derived column carries no watermark).
+#[test]
+fn a_between_solves_its_lower_bound_first_then_its_upper_bound() {
+    let (between, _) = analyzed("interval_cast_long");
+    let both = inputs("both", None);
+    assert_eq!(
+        state_value_watermark(&between, &both, JoinSide::Left, 60_000),
+        Some(54_999)
+    );
+    assert_eq!(
+        state_value_watermark(&between, &both, JoinSide::Right, 60_000),
+        Some(44_999)
+    );
+    assert!(watermark_bound(
+        JoinKind::RightOuter,
+        &between,
+        &inputs("left", None)
+    ));
+    assert!(!watermark_bound(
+        JoinKind::RightOuter,
+        &between,
+        &inputs("right", None)
+    ));
+    let (optimized, _) = condition("interval_cast_long");
+    assert!(!watermark_bound(
+        JoinKind::RightOuter,
+        &optimized,
+        &inputs("left", None)
     ));
 }

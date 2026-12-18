@@ -21771,6 +21771,120 @@
   {
    "streams": "both",
    "how": "inner",
+   "cond": "interval_cast_long",
+   "watermark": "both",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "inner",
+   "cond": "interval_cast_long",
+   "watermark": "both",
+   "mode": "update",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "inner",
+   "cond": "interval_cast_long",
+   "watermark": "both",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "inner",
+   "cond": "interval_cast_long",
+   "watermark": "left",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "inner",
+   "cond": "interval_cast_long",
+   "watermark": "left",
+   "mode": "update",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "inner",
+   "cond": "interval_cast_long",
+   "watermark": "left",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "inner",
+   "cond": "interval_cast_long",
+   "watermark": "right",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "inner",
+   "cond": "interval_cast_long",
+   "watermark": "right",
+   "mode": "update",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "inner",
+   "cond": "interval_cast_long",
+   "watermark": "right",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "inner",
    "cond": "lower_only",
    "watermark": "both",
    "mode": "append",
@@ -22375,6 +22489,148 @@
    "how": "left_outer",
    "cond": "interval_between",
    "watermark": "none",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_outer",
+   "cond": "interval_cast_long",
+   "watermark": "both",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_outer",
+   "cond": "interval_cast_long",
+   "watermark": "both",
+   "mode": "update",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "LeftOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode"
+    },
+    "message": "LeftOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode;"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_outer",
+   "cond": "interval_cast_long",
+   "watermark": "both",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_outer",
+   "cond": "interval_cast_long",
+   "watermark": "left",
+   "mode": "append",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "Stream-stream LeftOuter join between two streaming DataFrame/Datasets is not supported without a watermark in the join keys, or a watermark on the nullable side and an appropriate range condition"
+    },
+    "message": "Stream-stream LeftOuter join between two streaming DataFrame/Datasets is not supported without a watermark in the join keys, or a watermark on the nullable side and an appropriate range condition;"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_outer",
+   "cond": "interval_cast_long",
+   "watermark": "left",
+   "mode": "update",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "LeftOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode"
+    },
+    "message": "LeftOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode;"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_outer",
+   "cond": "interval_cast_long",
+   "watermark": "left",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_outer",
+   "cond": "interval_cast_long",
+   "watermark": "right",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_outer",
+   "cond": "interval_cast_long",
+   "watermark": "right",
+   "mode": "update",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "LeftOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode"
+    },
+    "message": "LeftOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode;"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_outer",
+   "cond": "interval_cast_long",
+   "watermark": "right",
    "mode": "complete",
    "observed": {
     "kind": "error",
@@ -23102,6 +23358,148 @@
   {
    "streams": "both",
    "how": "right_outer",
+   "cond": "interval_cast_long",
+   "watermark": "both",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "right_outer",
+   "cond": "interval_cast_long",
+   "watermark": "both",
+   "mode": "update",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "RightOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode"
+    },
+    "message": "RightOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode;"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "right_outer",
+   "cond": "interval_cast_long",
+   "watermark": "both",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "right_outer",
+   "cond": "interval_cast_long",
+   "watermark": "left",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "right_outer",
+   "cond": "interval_cast_long",
+   "watermark": "left",
+   "mode": "update",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "RightOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode"
+    },
+    "message": "RightOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode;"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "right_outer",
+   "cond": "interval_cast_long",
+   "watermark": "left",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "right_outer",
+   "cond": "interval_cast_long",
+   "watermark": "right",
+   "mode": "append",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "Stream-stream RightOuter join between two streaming DataFrame/Datasets is not supported without a watermark in the join keys, or a watermark on the nullable side and an appropriate range condition"
+    },
+    "message": "Stream-stream RightOuter join between two streaming DataFrame/Datasets is not supported without a watermark in the join keys, or a watermark on the nullable side and an appropriate range condition;"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "right_outer",
+   "cond": "interval_cast_long",
+   "watermark": "right",
+   "mode": "update",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "RightOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode"
+    },
+    "message": "RightOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode;"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "right_outer",
+   "cond": "interval_cast_long",
+   "watermark": "right",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "right_outer",
    "cond": "lower_only",
    "watermark": "both",
    "mode": "append",
@@ -23790,6 +24188,141 @@
    "how": "full_outer",
    "cond": "interval_between",
    "watermark": "none",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "full_outer",
+   "cond": "interval_cast_long",
+   "watermark": "both",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "full_outer",
+   "cond": "interval_cast_long",
+   "watermark": "both",
+   "mode": "update",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "FullOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode"
+    },
+    "message": "FullOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode;"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "full_outer",
+   "cond": "interval_cast_long",
+   "watermark": "both",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "full_outer",
+   "cond": "interval_cast_long",
+   "watermark": "left",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "full_outer",
+   "cond": "interval_cast_long",
+   "watermark": "left",
+   "mode": "update",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "FullOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode"
+    },
+    "message": "FullOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode;"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "full_outer",
+   "cond": "interval_cast_long",
+   "watermark": "left",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "full_outer",
+   "cond": "interval_cast_long",
+   "watermark": "right",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "full_outer",
+   "cond": "interval_cast_long",
+   "watermark": "right",
+   "mode": "update",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "FullOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode"
+    },
+    "message": "FullOuter join between two streaming DataFrames/Datasets is not supported in Update output mode, only in Append output mode;"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "full_outer",
+   "cond": "interval_cast_long",
+   "watermark": "right",
    "mode": "complete",
    "observed": {
     "kind": "error",
@@ -24510,6 +25043,134 @@
   {
    "streams": "both",
    "how": "left_semi",
+   "cond": "interval_cast_long",
+   "watermark": "both",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_semi",
+   "cond": "interval_cast_long",
+   "watermark": "both",
+   "mode": "update",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_semi",
+   "cond": "interval_cast_long",
+   "watermark": "both",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_semi",
+   "cond": "interval_cast_long",
+   "watermark": "left",
+   "mode": "append",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "Stream-stream LeftSemi join between two streaming DataFrame/Datasets is not supported without a watermark in the join keys, or a watermark on the nullable side and an appropriate range condition"
+    },
+    "message": "Stream-stream LeftSemi join between two streaming DataFrame/Datasets is not supported without a watermark in the join keys, or a watermark on the nullable side and an appropriate range condition;"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_semi",
+   "cond": "interval_cast_long",
+   "watermark": "left",
+   "mode": "update",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "Stream-stream LeftSemi join between two streaming DataFrame/Datasets is not supported without a watermark in the join keys, or a watermark on the nullable side and an appropriate range condition"
+    },
+    "message": "Stream-stream LeftSemi join between two streaming DataFrame/Datasets is not supported without a watermark in the join keys, or a watermark on the nullable side and an appropriate range condition;"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_semi",
+   "cond": "interval_cast_long",
+   "watermark": "left",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_semi",
+   "cond": "interval_cast_long",
+   "watermark": "right",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_semi",
+   "cond": "interval_cast_long",
+   "watermark": "right",
+   "mode": "update",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_semi",
+   "cond": "interval_cast_long",
+   "watermark": "right",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_semi",
    "cond": "lower_only",
    "watermark": "both",
    "mode": "append",
@@ -25184,6 +25845,162 @@
    "how": "left_anti",
    "cond": "interval_between",
    "watermark": "none",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_anti",
+   "cond": "interval_cast_long",
+   "watermark": "both",
+   "mode": "append",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "LeftAnti joins with a streaming DataFrame/Dataset on the right are not supported"
+    },
+    "message": "LeftAnti joins with a streaming DataFrame/Dataset on the right are not supported;"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_anti",
+   "cond": "interval_cast_long",
+   "watermark": "both",
+   "mode": "update",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "LeftAnti joins with a streaming DataFrame/Dataset on the right are not supported"
+    },
+    "message": "LeftAnti joins with a streaming DataFrame/Dataset on the right are not supported;"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_anti",
+   "cond": "interval_cast_long",
+   "watermark": "both",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_anti",
+   "cond": "interval_cast_long",
+   "watermark": "left",
+   "mode": "append",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "LeftAnti joins with a streaming DataFrame/Dataset on the right are not supported"
+    },
+    "message": "LeftAnti joins with a streaming DataFrame/Dataset on the right are not supported;"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_anti",
+   "cond": "interval_cast_long",
+   "watermark": "left",
+   "mode": "update",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "LeftAnti joins with a streaming DataFrame/Dataset on the right are not supported"
+    },
+    "message": "LeftAnti joins with a streaming DataFrame/Dataset on the right are not supported;"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_anti",
+   "cond": "interval_cast_long",
+   "watermark": "left",
+   "mode": "complete",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "complete",
+     "operation": "no streaming aggregations"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: complete. This output mode is not supported for no streaming aggregations on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_anti",
+   "cond": "interval_cast_long",
+   "watermark": "right",
+   "mode": "append",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "LeftAnti joins with a streaming DataFrame/Dataset on the right are not supported"
+    },
+    "message": "LeftAnti joins with a streaming DataFrame/Dataset on the right are not supported;"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_anti",
+   "cond": "interval_cast_long",
+   "watermark": "right",
+   "mode": "update",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "_LEGACY_ERROR_TEMP_3102",
+    "sqlstate": null,
+    "parameters": {
+     "msg": "LeftAnti joins with a streaming DataFrame/Dataset on the right are not supported"
+    },
+    "message": "LeftAnti joins with a streaming DataFrame/Dataset on the right are not supported;"
+   }
+  },
+  {
+   "streams": "both",
+   "how": "left_anti",
+   "cond": "interval_cast_long",
+   "watermark": "right",
    "mode": "complete",
    "observed": {
     "kind": "error",

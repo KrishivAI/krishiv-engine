@@ -63,7 +63,11 @@ State watermark (golden 3, `join_plan` of `derive-*` and the other runs):
    side without a watermark that is already below the predicate is not dropped: a preserved side emits it
    null-extended in the batch it arrives in, without storing it (`right_outer-equal_time-wm-left` and
    `left_outer-equal_time-wm-right` batch 6, the `late` row).
-8. A condition on `CAST(lt AS LONG)` derives the left bound but not the right (`derive-interval_cast_long`).
+8. A condition on `CAST(lt AS LONG)` derives the left bound but not the right (`derive-interval_cast_long`): the
+   physical join reads the optimized condition, where `BETWEEN` is gone and the cast is a derived column without the
+   watermark. The start check reads the analyzed condition, where `BETWEEN` remains and is solved on `lt` itself, so
+   it bounds either side: the support matrix's `interval_cast_long` cells start a right outer join with only the
+   left watermark, and refuse it with only the right one.
 9. A condition with no time part (`lv <> rv`) gives no predicate on either side.
 
 Per-batch behaviour (goldens 4-6, `runs`):

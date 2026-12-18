@@ -7,11 +7,17 @@
 //! (`sql/core/.../stateful/join/StreamingSymmetricHashJoinHelper.scala`) and the watermark-range test of
 //! `UnsupportedOperationChecker.checkForStreamStreamJoinWatermark`.
 //!
-//! The input is a summary of the **analyzed** join condition, built by the analyzer (S15) as the output-mode
-//! check's [`ShapeNode`](crate::output_mode::ShapeNode) is: the conjuncts that compare times, each side a sum of
-//! signed [`TimeTerm`]s. Spark's analyzer has already rewritten `x BETWEEN a AND b` into `a <= x AND x <= b`
-//! (with a non-column `x` moved into a derived column that carries no watermark, which is why
-//! `CAST(lt AS LONG) BETWEEN ...` bounds only one side), and `rt - INTERVAL 5 SECONDS` into a sum.
+//! The input is a summary of a join condition, built by the analyzer (S15) as the output-mode check's
+//! [`ShapeNode`](crate::output_mode::ShapeNode) is: the conjuncts that compare times, each side a sum of
+//! signed [`TimeTerm`]s (`rt - INTERVAL 5 SECONDS` is a sum). Spark reads two forms of the condition, so S15
+//! builds two summaries:
+//! - [`watermark_bound`] takes the **analyzed** condition, as Spark's checker runs on the analyzed plan:
+//!   `x BETWEEN a AND b` is still a [`Conjunct::Between`] there (`Between` is `RuntimeReplaceable`, replaced
+//!   only by the optimizer), solved on `x` itself, so `CAST(lt AS LONG) BETWEEN CAST(rt AS LONG) - 5 AND ...`
+//!   bounds both sides (the `interval_cast_long` cells of the goldens' support matrix).
+//! - [`state_cleanup`] takes the **optimized** condition, as the physical join does: `ReplaceExpressions` has
+//!   rewritten `x BETWEEN a AND b` into `a <= x AND x <= b`, with a non-column `x` moved into a derived column
+//!   that carries no watermark, which is why that condition evicts only one side's state.
 //!
 //! The rules the Spark 4.2.0 goldens show (`tests/spark-golden/streaming/join/README.md` rules 6-9):
 //! - a join key that carries the watermark gives both sides a key bound at the eviction watermark;
@@ -136,6 +142,15 @@ pub enum Conjunct {
         /// The right operand.
         rhs: Vec<SignedTerm>,
     },
+    /// `input BETWEEN lower AND upper` of the analyzed condition (Spark's `Between`).
+    Between {
+        /// The tested operand.
+        input: Vec<SignedTerm>,
+        /// The lower bound.
+        lower: Vec<SignedTerm>,
+        /// The upper bound.
+        upper: Vec<SignedTerm>,
+    },
     /// Any other conjunct (an equality, a predicate on non-time columns): gives no bound.
     Other,
 }
@@ -194,8 +209,19 @@ pub fn state_value_watermark(
     conjuncts
         .iter()
         .filter_map(|c| {
-            let Conjunct::Compare { op, lhs, rhs } = c else {
-                return None;
+            let (op, lhs, rhs) = match c {
+                Conjunct::Compare { op, lhs, rhs } => (op, lhs, rhs),
+                // Spark: `lower <= input` first, else `input <= upper`.
+                Conjunct::Between {
+                    input,
+                    lower,
+                    upper,
+                } => {
+                    return solve_less_than(lower, input, state, event_watermark_ms)
+                        .or_else(|| solve_less_than(input, upper, state, event_watermark_ms))
+                        .map(|v| v - 1);
+                }
+                Conjunct::Other => return None,
             };
             match op {
                 Comparison::Lt => solve_less_than(lhs, rhs, state, event_watermark_ms),
