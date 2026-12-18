@@ -429,6 +429,18 @@ goldens[t] = sc(
     [f"{CALL}(table => 'ns.{t}', strategy => 'sort', {ALL})"],
 )
 
+# binpack over unsorted files with the order declared after the inserts: does it apply the declared order?
+t = "rdf_declared_after_write_binpack"
+goldens[t] = sc(
+    t,
+    [
+        create(t, FLAT),
+        f"ALTER TABLE cat.ns.{t} WRITE ORDERED BY v DESC NULLS LAST, id",
+        scrambled(t),
+    ],
+    [f"{CALL}(table => 'ns.{t}', {ALL})"],
+)
+
 # --------------------------------------------------------------------- where
 t = "rdf_where"
 goldens[t] = sc(
@@ -465,9 +477,42 @@ goldens[t] = sc(
         f"DELETE FROM cat.ns.{t} WHERE id = 6",
     ],
     [
-        f"{CALL}(table => 'ns.{t}', options => map('min-input-files','100'))",  # nothing qualifies
+        # min-input-files=100 does not stop this rewrite: a file with a delete file attached is picked whatever the
+        # count (the result row says how many files and delete files it took)
+        f"{CALL}(table => 'ns.{t}', options => map('min-input-files','100'))",
+        # what is left after step 1; the threshold has nothing to act on here (see rdf_delete_threshold)
         f"{CALL}(table => 'ns.{t}', options => map('min-input-files','100','delete-file-threshold','1'))",
         f"{CALL}(table => 'ns.{t}', {ALL})",
+    ],
+)
+
+# delete-file-threshold on a table that still has its delete files at the call
+t = "rdf_delete_threshold"
+goldens[t] = sc(
+    t,
+    [
+        create(t, PARTV, props="'format-version'='2', 'write.delete.mode'='merge-on-read'"),
+        scrambled(t),
+        f"DELETE FROM cat.ns.{t} WHERE id = 1",
+        f"DELETE FROM cat.ns.{t} WHERE id = 6",
+    ],
+    [
+        f"{CALL}(table => 'ns.{t}', options => map('min-input-files','100','delete-file-threshold','100'))",
+        f"{CALL}(table => 'ns.{t}', options => map('min-input-files','100','delete-file-threshold','1'))",
+    ],
+)
+
+# control for rdf_deletes / rdf_delete_threshold: the same table and calls with no delete files
+t = "rdf_deletes_control"
+goldens[t] = sc(
+    t,
+    [
+        create(t, PARTV, props="'format-version'='2', 'write.delete.mode'='merge-on-read'"),
+        scrambled(t),
+    ],
+    [
+        f"{CALL}(table => 'ns.{t}', options => map('min-input-files','100'))",
+        f"{CALL}(table => 'ns.{t}', options => map('min-input-files','100','delete-file-threshold','1'))",
     ],
 )
 

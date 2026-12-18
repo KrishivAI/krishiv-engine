@@ -12,10 +12,10 @@ What the run settles (Iceberg 1.12.0 behaviour Krishiv must match):
 - `strategy => 'sort'` without `sort_order` uses the table's declared write order (`ALTER TABLE .. WRITE ORDERED BY`),
   `rdf_sort_declared`; an explicit `sort_order` wins and is not stored on the table. On a table with no declared
   order it fails: "Cannot sort data without a valid sort order, table .. is unsorted and no sort order is provided".
-  Whether binpack applies the declared order is NOT settled by `rdf_sort_declared`: its binpack call runs right after a
-  `sort` by the same order, so its input was already sorted. From unsorted files with the order declared after the
-  inserts, Spark 4.1.4 + Iceberg 1.12.0 does sort in binpack (`sort_order_id` 1; `WRITE ORDERED BY`, `LOCALLY ORDERED BY`,
-  partitioned) (opus-2's run). (EN-S6)
+  Binpack applies the declared order too: from unsorted files with the order declared after the inserts, a plain
+  `rewrite_data_files` writes its rows in the declared order (`rdf_declared_after_write_binpack`: one file in
+  `v DESC NULLS LAST, id` order). `rdf_sort_declared` step 2 cannot show it (its input was already sorted by a `sort`
+  call). (EN-S6)
 - `sort_order` grammar: `col [ASC|DESC] [NULLS FIRST|LAST]`, comma separated, or `zorder(c1, c2, ..)`. Defaults:
   ASC NULLS FIRST, DESC NULLS LAST (`rdf_sort_nulls`). One-column `zorder(id)` is accepted. Errors: unknown column,
   `Unable to parse sortOrder: ..` (bad direction, empty), `unsupported strategy: zigzag`, `sort_order` with
@@ -24,5 +24,23 @@ What the run settles (Iceberg 1.12.0 behaviour Krishiv must match):
   whole when any of its rows may match (`rdf_where`: `id > 5` rewrites 4 files). A predicate matching no file is a
   zero row, no commit. A bad or unresolved predicate: "Cannot parse predicates in where option: ..".
 - Unknown option: "Cannot use options [x], they are not supported by the action or the rewriter BIN-PACK".
-- Delete files (`rdf_deletes*`): a v2 merge-on-read table's rewritten groups drop their position deletes from the
-  live set; `removed_delete_files_count` is 2 for the v3 deletion vectors (`rdf_deletes_v3`) and 0 on v2.
+- Delete files (`rdf_deletes*`, `rdf_delete_threshold`, `rdf_deletes_control`), as the fixtures show them and no more:
+  - A v2 table with position delete files is rewritten even when `min-input-files` says no
+    (`min-input-files=100`: `rdf_deletes` step 1 and `rdf_delete_threshold` step 1 rewrite all 7 files into 2, operation
+    `replace`; `rdf_deletes_control`, the same table with no deletes, rewrites nothing). Both partitions hold a delete
+    file there, so the fixtures do not say whether the trigger is the file or its group. `delete-file-threshold` is not
+    what triggers it: 100 rewrites just as 1 would, and `rdf_delete_threshold` step 2 (threshold 1) finds nothing left
+    to do. The option's own effect is not settled by these fixtures.
+  - Which delete files leave the live set is not "all of them" on v2: `rdf_deletes` step 1 removes one of the two
+    (`removed-delete-files` 1, `total-delete-files` 1), step 3 the other. `rdf_deletes_rewrite_all` rewrites all 4 data
+    files into 1, the deleted rows are gone, and both position delete files stay live (`total-delete-files` 2, no
+    `removed-delete-files`): a dangling pair. The rule that picks them is not settled here; do not drop deletes with
+    their data files.
+  - The result row's `removed_delete_files_count` is 0 on every v2 call above, including the ones whose summary says
+    `removed-delete-files` 1; it is 2 for the v3 deletion vectors (`rdf_deletes_v3`, `total-delete-files` 0 afterwards).
+    The `data_files` rows of `rdf_deletes_v3` carry two more columns (`_row_id`, `_last_updated_sequence_number`).
+- Other notes: `rdf_errors` `where => 'id = (SELECT 1)'` succeeds (rewrites 2 files), so a scalar subquery in `where`
+  must be accepted. Exceptions to "every scenario forces a rewrite": `rdf_binpack` step 1 (default options, a no-op:
+  4 files below `min-input-files` 5), the `rdf_deletes`, `rdf_delete_threshold` and `rdf_deletes_control` steps, and
+  the option and missing-table calls of `rdf_errors`. `rdf_declared_after_write` is `sort` over a table whose order
+  was declared after the inserts.
