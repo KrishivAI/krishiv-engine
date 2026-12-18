@@ -7,5 +7,14 @@
     "reason": "The JS transport is SQL text, and this form parses the same with spark.sql.parser.escapedStringLiterals off and on.",
     "decided": "ADR 0063, design D1a",
     "test": "js/test/generated.test.ts"
+  },
+  {
+    "id": "js.variable-substitution-in-names",
+    "surface": "js",
+    "what": "A column name, alias or withColumn name that holds \"${\".",
+    "difference": "PySpark sends a name over the wire and accepts it; JS throws a TypeError, because the engine would substitute a variable inside the SQL text.",
+    "reason": "The JS transport is SQL text and an identifier has no escaped form that avoids spark.sql.variable.substitute.",
+    "decided": "ADR 0063, design D1a",
+    "test": "js/test/render.test.ts"
   }
 ]
