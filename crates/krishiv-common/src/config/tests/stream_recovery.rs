@@ -22,7 +22,7 @@ fn stream_recovery_entries_default() {
     assert_eq!(
         c.get(&STREAM_RECOVERY_CLOSE_TIMEOUT)
             .and_then(ConfigValue::as_duration),
-        Some(Duration::from_secs(30))
+        Some(Duration::from_secs(10))
     );
     // Derived from the query's API when unset (Spark API or pipeline), so no registry default.
     assert_eq!(c.get(&STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT), None);
