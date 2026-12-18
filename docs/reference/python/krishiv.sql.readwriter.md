@@ -127,10 +127,11 @@ file per row with `wholetext`).
 ### `xml`
 
 ```python
-def xml(self, path: str | list[str], **options: object) -> DataFrame
+def xml(self, path: str | list[str], rowTag: str | None=None, schema: StructType | str | None=None, excludeAttribute: bool | None=None, attributePrefix: str | None=None, valueTag: str | None=None, ignoreSurroundingSpaces: bool | None=None, rowValidationXSDPath: str | None=None, ignoreNamespace: bool | None=None, wildcardColName: str | None=None, encoding: str | None=None, inferSchema: bool | None=None, nullValue: str | None=None, dateFormat: str | None=None, timestampFormat: str | None=None, mode: str | None=None, columnNameOfCorruptRecord: str | None=None, multiLine: bool | None=None, samplingRatio: float | None=None, locale: str | None=None) -> DataFrame
 ```
 
-Reads XML file(s) at `path`; `rowTag` names the element that holds a row.
+Reads XML file(s) at `path`; `rowTag` names the element that holds a row. As PySpark's: the
+parameters are its own, in its order, and one given as `None` is not set.
 
 ## `DataFrameWriter`
 

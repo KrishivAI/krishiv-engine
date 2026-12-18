@@ -1703,7 +1703,7 @@ DataFrameReader.def parquet(self, *paths: str, **options: object) -> DataFrame
 DataFrameReader.def schema(self, schema: StructType | str) -> DataFrameReader
 DataFrameReader.def table(self, tableName: str) -> DataFrame
 DataFrameReader.def text(self, paths: str | list[str], wholetext: bool=False, lineSep: str | None=None, pathGlobFilter: str | None=None, recursiveFileLookup: bool | None=None, modifiedBefore: str | None=None, modifiedAfter: str | None=None) -> DataFrame
-DataFrameReader.def xml(self, path: str | list[str], **options: object) -> DataFrame
+DataFrameReader.def xml(self, path: str | list[str], rowTag: str | None=None, schema: StructType | str | None=None, excludeAttribute: bool | None=None, attributePrefix: str | None=None, valueTag: str | None=None, ignoreSurroundingSpaces: bool | None=None, rowValidationXSDPath: str | None=None, ignoreNamespace: bool | None=None, wildcardColName: str | None=None, encoding: str | None=None, inferSchema: bool | None=None, nullValue: str | None=None, dateFormat: str | None=None, timestampFormat: str | None=None, mode: str | None=None, columnNameOfCorruptRecord: str | None=None, multiLine: bool | None=None, samplingRatio: float | None=None, locale: str | None=None) -> DataFrame
 DataFrameWriter.def __init__(self, df: DataFrame) -> None
 DataFrameWriter.def bucketBy(self, numBuckets: int, col: str | list[str] | tuple[str, ...], *cols: str) -> DataFrameWriter
 DataFrameWriter.def clusterBy(self, col: str | list[str] | tuple[str, ...], *cols: str) -> DataFrameWriter

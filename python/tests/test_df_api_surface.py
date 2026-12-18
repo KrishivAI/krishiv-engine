@@ -359,6 +359,12 @@ def test_xml_writer_round_trips(spark: SparkSession, df, tmp_path) -> None:
     assert sorted(spark.read.option("rowTag", "row").xml(positional).collect()) == sorted(df.collect())
     with pytest.raises(errors.AnalysisException, match="rowTag"):
         df.write.xml(str(tmp_path / "y"))
+    # the reader takes PySpark's parameters: positional rowTag, a schema, and refuses an unknown keyword
+    assert sorted(spark.read.xml(positional, "row").collect()) == sorted(df.collect())
+    schema = df.schema
+    assert sorted(spark.read.xml(positional, rowTag="row", schema=schema).collect()) == sorted(df.collect())
+    with pytest.raises(TypeError):
+        spark.read.xml(positional, rowtag="row")  # type: ignore[call-arg]
 
 
 # session (PY-035) ------------------------------------------------------------------------------------

@@ -178,9 +178,53 @@ class DataFrameReader:
         """Reads ORC file(s) at ``path``."""
         return self.load(path, format="orc", **options)
 
-    def xml(self, path: str | list[str], **options: object) -> DataFrame:
-        """Reads XML file(s) at ``path``; ``rowTag`` names the element that holds a row."""
-        return self.load(path, format="xml", **{k: v for k, v in options.items() if v is not None})
+    def xml(
+        self,
+        path: str | list[str],
+        rowTag: str | None = None,
+        schema: StructType | str | None = None,
+        excludeAttribute: bool | None = None,
+        attributePrefix: str | None = None,
+        valueTag: str | None = None,
+        ignoreSurroundingSpaces: bool | None = None,
+        rowValidationXSDPath: str | None = None,
+        ignoreNamespace: bool | None = None,
+        wildcardColName: str | None = None,
+        encoding: str | None = None,
+        inferSchema: bool | None = None,
+        nullValue: str | None = None,
+        dateFormat: str | None = None,
+        timestampFormat: str | None = None,
+        mode: str | None = None,
+        columnNameOfCorruptRecord: str | None = None,
+        multiLine: bool | None = None,
+        samplingRatio: float | None = None,
+        locale: str | None = None,
+    ) -> DataFrame:
+        """Reads XML file(s) at ``path``; ``rowTag`` names the element that holds a row. As PySpark's: the
+        parameters are its own, in its order, and one given as ``None`` is not set."""
+        given = {
+            "rowTag": rowTag,
+            "schema": schema,
+            "excludeAttribute": excludeAttribute,
+            "attributePrefix": attributePrefix,
+            "valueTag": valueTag,
+            "ignoreSurroundingSpaces": ignoreSurroundingSpaces,
+            "rowValidationXSDPath": rowValidationXSDPath,
+            "ignoreNamespace": ignoreNamespace,
+            "wildcardColName": wildcardColName,
+            "encoding": encoding,
+            "inferSchema": inferSchema,
+            "nullValue": nullValue,
+            "dateFormat": dateFormat,
+            "timestampFormat": timestampFormat,
+            "mode": mode,
+            "columnNameOfCorruptRecord": columnNameOfCorruptRecord,
+            "multiLine": multiLine,
+            "samplingRatio": samplingRatio,
+            "locale": locale,
+        }
+        return self.load(path, format="xml", **{k: v for k, v in given.items() if v is not None})
 
     def jdbc(self, *args: object, **kwargs: object) -> DataFrame:
         """Not supported: there is no JDBC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
