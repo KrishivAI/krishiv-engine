@@ -13,6 +13,8 @@ const LG_MIN_MAP_SIZE: u32 = 3;
 /// Most counts a purge samples (`frequencies.Util.SAMPLE_SIZE`).
 const SAMPLE_SIZE: usize = 1024;
 
+pub use super::top_k_serde::{ItemSerDe, SparkDecimal};
+
 /// An item as Spark boxes it into the Java sketch: its `hashCode()` and `equals`.
 pub trait JavaItem: Clone + PartialEq {
     /// The boxed Java value's `hashCode()`.
@@ -464,6 +466,177 @@ impl<T: JavaItem> ItemsSketch<T> {
     }
 }
 
+/// `frequencies.PreambleUtil` constants: serial version 1, family `FREQUENCY` (10), the empty flag.
+const SER_VER: u8 = 1;
+const FAMILY_FREQUENCY: u8 = 10;
+const EMPTY_FLAG: u8 = 4;
+const MAX_PRE_LONGS: u8 = 4;
+/// Largest map a serialized sketch may ask for. Spark's limit of 1,000,000 tracked items needs
+/// 2^21; a larger header is corrupt input, refused before any allocation.
+const LG_MAP_SIZE_LIMIT: u32 = 26;
+
+impl<T: ItemSerDe> ItemsSketch<T> {
+    /// `toByteArray(serDe)`: an 8-byte preamble when empty, else four preamble longs, the counts in
+    /// slot order (little-endian) and the items in the same order.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let empty = self.is_empty();
+        let pre_longs = if empty { 1 } else { MAX_PRE_LONGS };
+        let mut out = vec![
+            pre_longs,
+            SER_VER,
+            FAMILY_FREQUENCY,
+            u8::try_from(self.lg_max_map_size).unwrap_or(u8::MAX),
+            u8::try_from(self.map.lg_length).unwrap_or(u8::MAX),
+            if empty { EMPTY_FLAG } else { 0 },
+            0,
+            0,
+        ];
+        if empty {
+            return out;
+        }
+        let slots: Vec<usize> = (0..self.map.len())
+            .filter(|i| self.map.is_active(*i))
+            .collect();
+        let active = i64::try_from(slots.len()).unwrap_or(i64::MAX);
+        out.extend_from_slice(&active.to_le_bytes());
+        out.extend_from_slice(&self.stream_weight.to_le_bytes());
+        out.extend_from_slice(&self.offset.to_le_bytes());
+        let mut items = Vec::with_capacity(slots.len());
+        for &slot in &slots {
+            out.extend_from_slice(&self.map.values[slot].to_le_bytes());
+            if let Some(k) = self.map.keys[slot].as_ref() {
+                items.push(k);
+            }
+        }
+        T::write_items(&items, &mut out);
+        out
+    }
+
+    /// `ItemsSketch.getInstance(mem, serDe)`: checks the preamble, then re-adds each item with its
+    /// count in serialized order and restores the stream weight and offset. `None` for bytes Java
+    /// refuses, bytes that run out, and (a Krishiv limit) a map size past 2^26.
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8], ctx: T::Context) -> Option<Self> {
+        let pre = bytes.get(..8)?;
+        let (pre_longs, ser_ver, family) = (pre[0] & 0x3f, pre[1], pre[2]);
+        let (lg_max, lg_cur) = (u32::from(pre[3]), u32::from(pre[4]));
+        let empty = pre[5] & EMPTY_FLAG != 0;
+        if (pre_longs != 1 && pre_longs != MAX_PRE_LONGS)
+            || ser_ver != SER_VER
+            || family != FAMILY_FREQUENCY
+            || empty != (pre_longs == 1)
+            || lg_max > LG_MAP_SIZE_LIMIT
+            || lg_cur > LG_MAP_SIZE_LIMIT
+        {
+            return None;
+        }
+        if empty {
+            return Some(Self::with_sizes(lg_max, LG_MIN_MAP_SIZE));
+        }
+        let long_at = |i: usize| -> Option<i64> {
+            let b = bytes.get(i * 8..i * 8 + 8)?;
+            Some(i64::from_le_bytes(b.try_into().ok()?))
+        };
+        // `extractActiveItems`: the low int of the second long.
+        #[expect(clippy::cast_possible_truncation, reason = "Java's (int) narrowing")]
+        let active = usize::try_from(long_at(1)? as i32).ok()?;
+        let (stream_weight, offset) = (long_at(2)?, long_at(3)?);
+        let counts: Vec<i64> = (0..active).map(|i| long_at(4 + i)).collect::<Option<_>>()?;
+        let items = T::read_items(bytes.get((4 + active) * 8..)?, active, ctx)?;
+        let mut sketch = Self::with_sizes(lg_max, lg_cur);
+        for (item, count) in items.iter().zip(counts) {
+            if count < 0 {
+                return None;
+            }
+            sketch.update(item, count);
+        }
+        sketch.stream_weight = stream_weight;
+        sketch.offset = offset;
+        Some(sketch)
+    }
+}
+
+/// Spark's `ApproxTopKAggregateBuffer`: the sketch of the non-NULL items and the NULL count beside it.
+#[derive(Debug, Clone)]
+pub struct TopKBuffer<T> {
+    /// The non-NULL items.
+    pub sketch: ItemsSketch<T>,
+    /// How many NULL items were seen.
+    pub null_count: i64,
+}
+
+impl<T: JavaItem> TopKBuffer<T> {
+    /// An empty buffer over a sketch of `2^lg_max_map_size` slots.
+    #[must_use]
+    pub fn new(lg_max_map_size: u32) -> Self {
+        Self {
+            sketch: ItemsSketch::new(lg_max_map_size),
+            null_count: 0,
+        }
+    }
+
+    /// Counts one item (`None` is a NULL).
+    pub fn update(&mut self, item: Option<&T>) {
+        match item {
+            Some(v) => self.sketch.update(v, 1),
+            None => self.null_count = self.null_count.wrapping_add(1),
+        }
+    }
+
+    /// `merge`: the other sketch into this one, the NULL counts added.
+    pub fn merge(&mut self, other: &Self) {
+        self.sketch.merge(&other.sketch);
+        self.null_count = self.null_count.wrapping_add(other.null_count);
+    }
+
+    /// `eval(k)`: the `k` most frequent items by estimate, descending; the NULL entry goes before the
+    /// first item whose estimate it beats (ties keep the item first), else last.
+    #[must_use]
+    pub fn top_k(&self, k: usize) -> Vec<(Option<T>, i64)> {
+        let items = self.sketch.frequent_items();
+        let total = items.len() + usize::from(self.null_count > 0);
+        let len = total.min(k);
+        let mut out = Vec::with_capacity(len);
+        let mut null_added = false;
+        let mut it = items.into_iter().peekable();
+        while out.len() < len {
+            let Some(next) = it.peek() else { break };
+            if !null_added && self.null_count > next.estimate {
+                null_added = true;
+                out.push((None, self.null_count));
+            } else if let Some(row) = it.next() {
+                out.push((Some(row.item), row.estimate));
+            }
+        }
+        if out.len() < len && self.null_count > 0 && !null_added {
+            out.push((None, self.null_count));
+        }
+        out
+    }
+}
+
+impl<T: ItemSerDe> TopKBuffer<T> {
+    /// `serialize`: the sketch bytes, then the NULL count as a big-endian long.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = self.sketch.to_bytes();
+        out.extend_from_slice(&self.null_count.to_be_bytes());
+        out
+    }
+
+    /// `ApproxTopKAggregateBuffer.deserialize`; `None` for bytes it refuses.
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8], ctx: T::Context) -> Option<Self> {
+        let split = bytes.len().checked_sub(8)?;
+        let (sketch, tail) = bytes.split_at(split);
+        Some(Self {
+            sketch: ItemsSketch::from_bytes(sketch, ctx)?,
+            null_count: i64::from_be_bytes(tail.try_into().ok()?),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -517,5 +690,187 @@ mod tests {
         let top = s.frequent_items();
         assert_eq!(top.first().map(|r| r.item), Some(100));
         assert!(s.estimate(&100) >= 10);
+    }
+
+    /// The upper-case hex of `approx_top_k_accumulate(c, max_items).sketch` over `values`.
+    fn accumulate_hex<T: ItemSerDe>(values: &[Option<T>], max_items: u32) -> String {
+        let lg = lg_for(max_items);
+        let mut b = TopKBuffer::<T>::new(lg);
+        for v in values {
+            b.update(v.as_ref());
+        }
+        b.to_bytes().iter().map(|x| format!("{x:02X}")).collect()
+    }
+
+    /// `calMaxMapSize` as a power of two.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "Spark's math.ceil(log2(...)).toInt over a small positive value"
+    )]
+    fn lg_for(max_items: u32) -> u32 {
+        (f64::from(max_items) / 0.75).ceil().log2().ceil() as u32
+    }
+
+    fn round_trips<T: ItemSerDe + std::fmt::Debug>(hex: &str, ctx: T::Context) {
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap_or(0))
+            .collect();
+        let b = TopKBuffer::<T>::from_bytes(&bytes, ctx).map(|b| b.to_bytes());
+        assert_eq!(b.as_deref(), Some(bytes.as_slice()));
+    }
+
+    /// Spark 4.2.0 sketch bytes from `tests/spark-golden/functions/approx_top_k/fixture.json`.
+    #[test]
+    fn sketch_bytes_match_spark() {
+        let cases: Vec<(String, String)> = vec![
+            (
+                accumulate_hex(&[Some(true), Some(true), Some(false), None], 10),
+                "04010A040300000002000000000000000300000000000000000000000000000002000000000000000100000000000000010000000000000001".into(),
+            ),
+            (
+                accumulate_hex(&[Some(1_i8), Some(1), Some(-128), Some(127)], 10),
+                "04010A0403000000030000000000000004000000000000000000000000000000010000000000000002000000000000000100000000000000027F020102800000000000000000".into(),
+            ),
+            (
+                accumulate_hex(&[Some(300_i16), Some(-300), Some(300)], 10),
+                "04010A04030000000200000000000000030000000000000000000000000000000100000000000000020000000000000003D4FE032C010000000000000000".into(),
+            ),
+            (
+                accumulate_hex(
+                    &[0, 0, 1, 1, 2, 3, 4, 4, i32::MIN, i32::MAX]
+                        .map(Some)
+                        .into_iter()
+                        .chain([None])
+                        .collect::<Vec<_>>(),
+                    10,
+                ),
+                "04010A040400000007000000000000000A0000000000000000000000000000000200000000000000010000000000000002000000000000000100000000000000020000000000000001000000000000000100000000000000090000000009FFFFFF7F090400000009020000000901000000090300000009000000800000000000000001".into(),
+            ),
+            (
+                accumulate_hex(&[i64::MIN, i64::MAX, 5, 5, -5].map(Some), 10),
+                "04010A04030000000400000000000000050000000000000000000000000000000100000000000000020000000000000001000000000000000100000000000000FFFFFFFFFFFFFF7F0500000000000000FBFFFFFFFFFFFFFF00000000000000800000000000000000".into(),
+            ),
+            (
+                accumulate_hex(&[1.5, 1.5, f32::NAN, f32::NAN, 0.0, -0.0].map(|v| Some(JavaFloat(v))), 10),
+                "04010A040300000004000000000000000600000000000000000000000000000001000000000000000200000000000000020000000000000001000000000000000600000000060000C03F060000C07F06000000800000000000000000".into(),
+            ),
+            (
+                accumulate_hex(&[1.5, 1.5, f64::NAN, 0.0, -0.0, f64::INFINITY].map(|v| Some(JavaDouble(v))), 10),
+                "04010A04030000000500000000000000060000000000000000000000000000000100000000000000010000000000000001000000000000000200000000000000010000000000000000000000000000000000000000000080000000000000F07F000000000000F83F000000000000F87F0000000000000000".into(),
+            ),
+            (
+                accumulate_hex(&[110, 110, -300].map(|u| Some(SparkDecimal { unscaled: u, precision: 10, scale: 2 })), 10),
+                "04010A0403000000020000000000000003000000000000000000000000000000020000000000000001000000000000006E00000000000000D4FEFFFFFFFFFFFF0000000000000000".into(),
+            ),
+            (
+                accumulate_hex(
+                    &[12_345_678_901_234_567_890_123_456_789_012_345_678, 1_000_000]
+                        .map(|u| Some(SparkDecimal { unscaled: u, precision: 38, scale: 6 })),
+                    10,
+                ),
+                "04010A040300000002000000000000000200000000000000000000000000000001000000000000000100000000000000030000000F4240100000000949B0F6F0023313C4499050DE38F34E0000000000000000".into(),
+            ),
+            (
+                // DATE'2020-01-01' and DATE'1969-12-31' as days.
+                accumulate_hex(&[18_262_i32, 18_262, -1].map(Some), 10),
+                "04010A04030000000200000000000000030000000000000000000000000000000100000000000000020000000000000009FFFFFFFF09564700000000000000000000".into(),
+            ),
+            (
+                accumulate_hex(
+                    &["a", "b", "c", "c", "c", "c", "d", "d", "", "h\u{e9}llo w\u{f6}rld"]
+                        .map(|v| Some(v.to_owned()))
+                        .into_iter()
+                        .chain([None])
+                        .collect::<Vec<_>>(),
+                    10,
+                ),
+                "04010A040300000006000000000000000A000000000000000000000000000000040000000000000001000000000000000200000000000000010000000000000001000000000000000100000000000000010000006300000000010000006401000000620D00000068C3A96C6C6F2077C3B6726C6401000000610000000000000001".into(),
+            ),
+            (
+                accumulate_hex(&[None, None, Some(1_i32)], 10),
+                "04010A0403000000010000000000000001000000000000000000000000000000010000000000000009010000000000000000000002".into(),
+            ),
+            (
+                accumulate_hex(&(0..100_i64).map(|i| Some(i % 5)).collect::<Vec<_>>(), 3),
+                "04010A030300000005000000000000006400000000000000000000000000000014000000000000001400000000000000140000000000000014000000000000001400000000000000000000000000000001000000000000000400000000000000030000000000000002000000000000000000000000000000".into(),
+            ),
+        ];
+        for (i, (ours, spark)) in cases.iter().enumerate() {
+            assert_eq!(ours, spark, "case {i}");
+        }
+        round_trips::<bool>(&cases[0].1, ());
+        round_trips::<i32>(&cases[3].1, ());
+        // Java re-adds items in slot order, so colliding keys (0.0 and -0.0 here) can take other
+        // slots after a round trip; the counts are what must survive.
+        let doubles: Vec<u8> = (0..cases[6].1.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&cases[6].1[i..i + 2], 16).unwrap_or(0))
+            .collect();
+        let back = TopKBuffer::<JavaDouble>::from_bytes(&doubles, ());
+        let estimates: Vec<i64> = [1.5, f64::NAN, 0.0, -0.0, f64::INFINITY, 2.0]
+            .iter()
+            .map(|v| {
+                back.as_ref()
+                    .map_or(-1, |b| b.sketch.estimate(&JavaDouble(*v)))
+            })
+            .collect();
+        assert_eq!(estimates, vec![2, 1, 1, 1, 1, 0]);
+        round_trips::<SparkDecimal>(&cases[8].1, (38, 6));
+        let strings: Vec<u8> = (0..cases[10].1.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&cases[10].1[i..i + 2], 16).unwrap_or(0))
+            .collect();
+        let back = TopKBuffer::<String>::from_bytes(&strings, ());
+        assert_eq!(back.as_ref().map(|b| b.null_count), Some(1));
+        let estimates: Vec<i64> = ["a", "c", "d", "", "x"]
+            .iter()
+            .map(|v| {
+                back.as_ref()
+                    .map_or(-1, |b| b.sketch.estimate(&(*v).to_owned()))
+            })
+            .collect();
+        assert_eq!(estimates, vec![1, 4, 2, 1, 0]);
+    }
+
+    #[test]
+    fn empty_and_corrupt_bytes() {
+        let empty = TopKBuffer::<i32>::new(4);
+        let bytes = empty.to_bytes();
+        assert_eq!(&bytes[..8], &[1, 1, 10, 4, 3, 4, 0, 0]);
+        let back = TopKBuffer::<i32>::from_bytes(&bytes, ()).map(|b| b.to_bytes());
+        assert_eq!(back.as_deref(), Some(bytes.as_slice()));
+        // Spark 4.2.0 fails cases 92 and 94 of the fixture; Krishiv refuses them.
+        assert!(TopKBuffer::<i32>::from_bytes(&[0], ()).is_none());
+        assert!(TopKBuffer::<i32>::from_bytes(&[1, 2], ()).is_none());
+        let mut bad = TopKBuffer::<i32>::new(4);
+        bad.update(Some(&1));
+        let good = bad.to_bytes();
+        for (at, value) in [(0, 2), (1, 2), (2, 11), (3, 40), (5, 4)] {
+            let mut b = good.clone();
+            b[at] = value;
+            assert!(TopKBuffer::<i32>::from_bytes(&b, ()).is_none(), "byte {at}");
+        }
+        assert!(TopKBuffer::<i32>::from_bytes(&good[..good.len() - 9], ()).is_none());
+    }
+
+    #[test]
+    fn top_k_places_the_null_entry() {
+        let mut b = TopKBuffer::<i32>::new(4);
+        for v in [Some(1), Some(1), None, None, None, Some(2)] {
+            b.update(v.as_ref());
+        }
+        assert_eq!(b.top_k(5), vec![(None, 3), (Some(1), 2), (Some(2), 1)]);
+        assert_eq!(b.top_k(1), vec![(None, 3)]);
+        let mut tie = TopKBuffer::<i32>::new(4);
+        for v in [Some(1), None] {
+            tie.update(v.as_ref());
+        }
+        assert_eq!(tie.top_k(5), vec![(Some(1), 1), (None, 1)]);
+        let mut other = TopKBuffer::<i32>::new(4);
+        other.update(None);
+        tie.merge(&other);
+        assert_eq!(tie.null_count, 2);
     }
 }
