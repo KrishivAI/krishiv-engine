@@ -1,10 +1,69 @@
 {
-  "cases": {
-    "query-features": [
-      25,
-      60
-    ]
-  },
-  "file": "random",
-  "format_version": 1
+  "random": [
+    {
+      "detail": "rows differ at row 0: got `10`, want `15`",
+      "failed": [
+        "result"
+      ],
+      "index": 25
+    },
+    {
+      "detail": "rows differ at row 0: got `CtuwSOTLiL`, want `ceV0PXaR2I`",
+      "failed": [
+        "result"
+      ],
+      "index": 60
+    }
+  ],
+  "scripting/randomly_generated_scripts": [
+    {
+      "detail": "schema struct<> (want struct<col1:string>)",
+      "failed": [
+        "result"
+      ],
+      "index": 36
+    },
+    {
+      "detail": "schema struct<col1:string> (want struct<>)",
+      "failed": [
+        "result"
+      ],
+      "index": 61
+    },
+    {
+      "detail": "schema struct<col1:string> (want struct<>)",
+      "failed": [
+        "result"
+      ],
+      "index": 67
+    },
+    {
+      "detail": "schema struct<col1:string> (want struct<>)",
+      "failed": [
+        "result"
+      ],
+      "index": 69
+    },
+    {
+      "detail": "schema struct<> (want struct<col1:string>)",
+      "failed": [
+        "result"
+      ],
+      "index": 88
+    },
+    {
+      "detail": "schema struct<col1:string> (want struct<>)",
+      "failed": [
+        "result"
+      ],
+      "index": 103
+    },
+    {
+      "detail": "schema struct<col1:string> (want struct<>)",
+      "failed": [
+        "result"
+      ],
+      "index": 112
+    }
+  ]
 }

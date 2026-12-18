@@ -1,14 +1,46 @@
 {
-  "cases": {
-    "sql-commands": [
-      44,
-      45,
-      46,
-      47,
-      48,
-      49
-    ]
-  },
-  "file": "show-create-table",
-  "format_version": 1
+  "show-create-table": [
+    {
+      "detail": "error UNSUPPORTED_FEATURE.OBJECT_LEVEL_COLLATIONS: The feature is not supported: Default collation for the specified object.",
+      "failed": [
+        "result"
+      ],
+      "index": 44
+    },
+    {
+      "detail": "error TABLE_OR_VIEW_NOT_FOUND: The table or view `tbl` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+      "failed": [
+        "result"
+      ],
+      "index": 45
+    },
+    {
+      "detail": "error TABLE_OR_VIEW_NOT_FOUND: The table or view `tbl` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+      "failed": [
+        "result"
+      ],
+      "index": 46
+    },
+    {
+      "detail": "error KRISHIV_UNSUPPORTED_FEATURE: The feature DEFAULT COLLATION on a view is not supported by Krishiv yet.",
+      "failed": [
+        "result"
+      ],
+      "index": 47
+    },
+    {
+      "detail": "error TABLE_OR_VIEW_NOT_FOUND: The table or view `view_SPARK_55372` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+      "failed": [
+        "result"
+      ],
+      "index": 48
+    },
+    {
+      "detail": "error TABLE_OR_VIEW_NOT_FOUND: The table or view `spark_catalog`.`default`.`view_spark_55372` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+      "failed": [
+        "result"
+      ],
+      "index": 49
+    }
+  ]
 }

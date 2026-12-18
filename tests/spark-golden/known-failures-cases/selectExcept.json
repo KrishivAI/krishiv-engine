@@ -1,9 +1,11 @@
 {
-  "cases": {
-    "query-features": [
-      41
-    ]
-  },
-  "file": "selectExcept",
-  "format_version": 1
+  "selectExcept": [
+    {
+      "detail": "error CANNOT_RESOLVE_STAR_EXPAND: Cannot resolve `v1`.* given input columns . Please check that the specified table or struct exists and is accessible in the input columns.",
+      "failed": [
+        "result"
+      ],
+      "index": 41
+    }
+  ]
 }

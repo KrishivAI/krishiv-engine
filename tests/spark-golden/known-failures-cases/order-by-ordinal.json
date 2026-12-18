@@ -1,12 +1,32 @@
 {
-  "cases": {
-    "query-features": [
-      18,
-      19,
-      21,
-      24
-    ]
-  },
-  "file": "order-by-ordinal",
-  "format_version": 1
+  "order-by-ordinal": [
+    {
+      "detail": "error ORDER_BY_POS_OUT_OF_RANGE: ORDER BY position 2 is not in select list (valid range is [1, 1]).",
+      "failed": [
+        "result"
+      ],
+      "index": 18
+    },
+    {
+      "detail": "error ORDER_BY_POS_OUT_OF_RANGE: ORDER BY position 2 is not in select list (valid range is [1, 1]).",
+      "failed": [
+        "result"
+      ],
+      "index": 19
+    },
+    {
+      "detail": "error ORDER_BY_POS_OUT_OF_RANGE: ORDER BY position 2 is not in select list (valid range is [1, 1]).",
+      "failed": [
+        "result"
+      ],
+      "index": 21
+    },
+    {
+      "detail": "error ORDER_BY_POS_OUT_OF_RANGE: ORDER BY position 3 is not in select list (valid range is [1, 2]).",
+      "failed": [
+        "result"
+      ],
+      "index": 24
+    }
+  ]
 }
