@@ -875,7 +875,7 @@ impl Session {
         if self.state.read_only {
             return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
         }
-        if is_reserved_view_name(name) {
+        if is_unwritable_view_name(name) {
             return Err(reserved_temp_view_name(name));
         }
         let (columns, table) = self.memory_table(schema, batches)?;

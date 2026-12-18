@@ -31,7 +31,7 @@ use super::*;
 use crate::engine::pool::LogPool;
 use crate::engine::{DeltaLimits, KrishivEngineData};
 
-pub(super) fn fixtures() -> PathBuf {
+pub(crate) fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/delta-4.4.1")
 }
 
@@ -49,19 +49,24 @@ pub(super) fn copy_dir(from: &Path, to: &Path) {
 }
 
 /// A table copied to a temporary root, with the engine, runtimes and pools to read it.
-pub(super) struct Env {
+pub(crate) struct Env {
     _tmp: tempfile::TempDir,
-    pub(super) dir: PathBuf,
+    pub(crate) dir: PathBuf,
     rt: tokio::runtime::Runtime,
     query_pool: Arc<dyn MemoryPool>,
-    pub(super) engine: DeltaEngine,
+    pub(crate) engine: DeltaEngine,
 }
 
 impl Env {
     /// The oracle table `name`.
-    pub(super) fn fixture(name: &str) -> Self {
+    pub(crate) fn fixture(name: &str) -> Self {
+        Self::fixture_in(&fixtures(), name)
+    }
+
+    /// The oracle table `name` of the fixture set `root` (another delta-spark release's).
+    pub(crate) fn fixture_in(root: &Path, name: &str) -> Self {
         let env = Self::empty();
-        copy_dir(&fixtures().join(name), &env.dir);
+        copy_dir(&root.join(name), &env.dir);
         env
     }
 
@@ -118,7 +123,7 @@ impl Env {
     }
 
     /// Runs `f` on the engine's runtime.
-    pub(super) fn block_on<F: std::future::Future>(&self, f: F) -> F::Output {
+    pub(crate) fn block_on<F: std::future::Future>(&self, f: F) -> F::Output {
         self.rt.block_on(f)
     }
 
@@ -128,7 +133,7 @@ impl Env {
     }
 
     /// Every batch `source` returns, or the first error.
-    pub(super) fn try_run(
+    pub(crate) fn try_run(
         &self,
         source: Arc<dyn Source>,
     ) -> Result<Vec<RecordBatch>, KrishivError> {
@@ -161,7 +166,7 @@ impl Env {
     }
 
     /// Every batch `source` returns, run by the deterministic executor with two drivers.
-    pub(super) fn run(&self, source: Arc<dyn Source>) -> Vec<RecordBatch> {
+    pub(crate) fn run(&self, source: Arc<dyn Source>) -> Vec<RecordBatch> {
         let ct = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

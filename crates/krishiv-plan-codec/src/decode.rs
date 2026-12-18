@@ -453,7 +453,7 @@ macro_rules! enum_map {
     };
 }
 
-struct Decoder {
+pub(crate) struct Decoder {
     /// Decoded expressions.
     exprs: Vec<Arc<Expr>>,
     /// The depth of each decoded expression (a shared subexpression counts
@@ -479,7 +479,7 @@ impl Decoder {
             .ok_or_else(|| corrupt("a node used by two parents"))
     }
 
-    fn boxed(&mut self, i: u32) -> Result<Box<PhysNode>> {
+    pub(crate) fn boxed(&mut self, i: u32) -> Result<Box<PhysNode>> {
         self.take(i, self.slots.len()).map(Box::new)
     }
 
@@ -733,6 +733,13 @@ impl Decoder {
                 aggregate: aggregate(a)?,
             },
             Kind::HashJoin(j) => PhysNode::HashJoin(self.hash_join(j)?),
+            Kind::StreamDeltaScan(s) => self.stream_delta_scan(s)?,
+            Kind::StreamDeltaJoin(j) => self.stream_delta_join(j)?,
+            Kind::StreamIncAggregate(a) => PhysNode::StreamIncAggregate(self.stream_aggregate(a)?),
+            Kind::StreamRecomputeGroups(a) => {
+                PhysNode::StreamRecomputeGroups(self.stream_aggregate(a)?)
+            }
+            Kind::StreamDistinct(d) => self.stream_distinct(d)?,
             Kind::SortMergeJoin(j) => PhysNode::SortMergeJoin(self.merge_join(j)?),
             Kind::NestedLoopJoin(j) => PhysNode::NestedLoopJoin(NestedLoopPlan {
                 probe: self.boxed(j.probe)?,
@@ -857,7 +864,7 @@ impl Decoder {
         })
     }
 
-    fn residual(&self, m: Option<&pb::Residual>) -> Result<Option<Residual>> {
+    pub(crate) fn residual(&self, m: Option<&pb::Residual>) -> Result<Option<Residual>> {
         m.map(|r| {
             Ok(Residual {
                 layout: layout(&r.layout),
@@ -1027,7 +1034,7 @@ impl Decoder {
         })
     }
 
-    fn scan(&self, s: &pb::ScanNode) -> Result<ScanNode> {
+    pub(crate) fn scan(&self, s: &pb::ScanNode) -> Result<ScanNode> {
         let filter = s
             .filter
             .as_ref()
@@ -1207,7 +1214,7 @@ fn sort_keys(v: &[pb::SortKey]) -> Result<Vec<SortKey>> {
         .collect()
 }
 
-fn aggregate(a: &pb::AggregateNode) -> Result<AggregatePlan> {
+pub(crate) fn aggregate(a: &pb::AggregateNode) -> Result<AggregatePlan> {
     if a.distinct.len() != a.aggregates.len() {
         return Err(corrupt(
             "an aggregate whose distinct flags do not match its functions",

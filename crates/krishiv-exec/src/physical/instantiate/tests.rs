@@ -395,6 +395,118 @@ fn unique_keys_only_run_as_one_hash_aggregate() {
     .unwrap();
 }
 
+/// The incremental (stream) nodes walk their inputs as children, and batch instantiation refuses each of them with
+/// an internal error (they run only under the incremental refresh, never as batch tasks).
+#[test]
+fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
+    use crate::physical::{
+        DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDeltaJoinPlan,
+        StreamDeltaScanPlan, StreamDistinctPlan,
+    };
+    use krishiv_common::error::ErrorClass;
+    use krishiv_plan::{ReadSource, Scan};
+
+    // Each feed has its own scan id, so a walk that returned the inputs out of order fails.
+    let feed = |id: u64| {
+        PhysNode::StreamDeltaScan(Box::new(StreamDeltaScanPlan {
+            scan: crate::physical::ScanNode {
+                decided: None,
+                id: crate::physical::ScanId(id),
+                scan: Scan {
+                    source: ReadSource::Table {
+                        name: vec!["t".to_owned()],
+                        options: std::collections::BTreeMap::new(),
+                        time_travel: None,
+                    },
+                    output: Vec::new(),
+                    version: None,
+                    variant_requests: Vec::new(),
+                },
+                projection: Vec::new(),
+                filter: None,
+                runtime_filters: Vec::new(),
+                row_stage: crate::operators::RowStageSettings::default(),
+                row_id: false,
+            },
+            from: None,
+            to: None,
+        }))
+    };
+    let aggregate = || StreamAggregatePlan {
+        input: Box::new(feed(0)),
+        operator_id: OperatorId(1),
+        aggregate: single(),
+    };
+    let cases = [
+        (feed(0), vec![]),
+        (
+            PhysNode::StreamDeltaJoin(StreamDeltaJoinPlan {
+                operator_id: OperatorId(1),
+                inputs: (0..3)
+                    .map(|i| DeltaJoinInput {
+                        input: feed(i),
+                        keys: vec![0],
+                        projection: vec![0],
+                    })
+                    .collect(),
+                null_safe: vec![false],
+                residual: None,
+            }),
+            vec![0, 1, 2],
+        ),
+        (PhysNode::StreamIncAggregate(aggregate()), vec![0]),
+        (PhysNode::StreamRecomputeGroups(aggregate()), vec![0]),
+        (
+            PhysNode::StreamDistinct(StreamDistinctPlan {
+                input: Box::new(feed(0)),
+                operator_id: OperatorId(1),
+                keys: vec![0],
+                args: Vec::new(),
+            }),
+            vec![0],
+        ),
+    ];
+    let worker = super::WorkerContext::new(Arc::new(crate::planner::MemoryTables::new()));
+    let scan_ids = |children: Vec<&PhysNode>| -> Vec<u64> {
+        children
+            .into_iter()
+            .map(|c| match c {
+                PhysNode::StreamDeltaScan(s) => s.scan.id.0,
+                other => panic!("not a change feed: {other:?}"),
+            })
+            .collect()
+    };
+    for (mut node, inputs) in cases {
+        assert_eq!(scan_ids(node.children()), inputs, "{node:?}");
+        let walked_mut = scan_ids(node.children_mut().into_iter().map(|c| &*c).collect());
+        assert_eq!(walked_mut, inputs, "{node:?}");
+        let plan = crate::physical::PhysicalPlan::new(
+            node,
+            Arc::new(arrow_schema::Schema::empty()),
+            crate::planner::ExplainNode::leaf("Stream", ""),
+            crate::physical::ExprEnv {
+                ansi: true,
+                legacy_statistical_aggregate: false,
+                zone: Some(0),
+                zone_name: None,
+                query_start_micros: 0,
+                user: Arc::from("u"),
+                map_key_dedup_last_win: false,
+                legacy_java_charsets: false,
+                legacy_coding_error_action: false,
+                legacy_time_parser: false,
+                exception_time_parser: false,
+                no_second_offsets: false,
+                binary_output_style: None,
+                spark_version: None,
+            },
+        );
+        let e = super::instantiate(&plan, &worker).err().unwrap();
+        assert_eq!(e.error_class(), ErrorClass::InternalError, "{e}");
+        assert!(e.to_string().contains("batch instantiation"), "{e}");
+    }
+}
+
 /// A scan whose source cannot read variant extractions (an in-memory
 /// table) is refused at instantiation instead of returning the variant
 /// where the plan expects the extracted struct (design 0.4-VS1 §3).
