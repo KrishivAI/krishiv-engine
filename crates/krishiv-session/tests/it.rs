@@ -13,6 +13,7 @@ mod acceptance_catalog_ddl;
 #[expect(clippy::unwrap_used, clippy::panic, reason = "test support")]
 mod common;
 mod file_url;
+mod lambda_builders;
 mod literal_path;
 mod vector_support;
 
