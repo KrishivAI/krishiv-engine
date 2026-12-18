@@ -518,6 +518,41 @@ fn merges_small_runs(s: &mut Settings) {
     }
 }
 
+/// Fails a wait-for-compaction loop only when the compactor stops making progress: the
+/// manifest's compacted runs and the parent files it still reads have not changed for
+/// [`Stall::LIMIT`]. A deadline on the whole wait failed on a loaded machine where compaction was
+/// slow but moving (the pre-push hook running 15,700 tests at load 31).
+struct Stall {
+    last: String,
+    since: tokio::time::Instant,
+}
+
+impl Stall {
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+    fn new() -> Self {
+        Self {
+            last: String::new(),
+            since: tokio::time::Instant::now(),
+        }
+    }
+
+    /// Records the compactor's visible state; panics with `what` once it has not changed for
+    /// [`Self::LIMIT`].
+    fn check(&mut self, m: &::slatedb::VersionedManifest, what: &str) {
+        let now = format!("{:?} {:?}", m.compacted(), m.external_dbs());
+        if now != self.last {
+            self.last = now;
+            self.since = tokio::time::Instant::now();
+        }
+        assert!(
+            self.since.elapsed() < Self::LIMIT,
+            "{what}: no compaction progress for {:?}",
+            Self::LIMIT
+        );
+    }
+}
+
 /// Design D3, r5 finding 1: a query whose cold state sits in its first instance, never compacted,
 /// restarts ten times; each instance's compaction rewrites its parent's small files into its own.
 /// The depth stays at the number of instances still read (2 or less), not one more per restart.
@@ -562,7 +597,7 @@ async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
     }
     // The cold state sits in compacted runs of the first instance, none in L0, before the first
     // restart.
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut stall = Stall::new();
     let first = h
         .commit_epoch(EpochId(5))
         .await
@@ -572,11 +607,13 @@ async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
         if m.l0().is_empty() && !m.compacted().is_empty() {
             break;
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the cold state never left L0: {} L0 files, {} runs",
-            m.l0().len(),
-            m.compacted().len()
+        stall.check(
+            &m,
+            &format!(
+                "the cold state never left L0 ({} L0 files, {} runs)",
+                m.l0().len(),
+                m.compacted().len()
+            ),
         );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
@@ -591,7 +628,7 @@ async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
             .open(&ns, 0..16, Some(&snap))
             .await
             .unwrap_or_else(|e| panic!("{e}"));
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        let mut stall = Stall::new();
         loop {
             epoch += 1;
             for i in 0..8_u32 {
@@ -604,8 +641,8 @@ async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
                 .commit_epoch(EpochId(epoch))
                 .await
                 .unwrap_or_else(|e| panic!("{e}"));
-            let still_read = manifest(snap.clone())
-                .await
+            let m = manifest(snap.clone()).await;
+            let still_read = m
                 .external_dbs()
                 .iter()
                 .filter(|e| !e.sst_ids.is_empty())
@@ -613,9 +650,9 @@ async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
             if still_read <= 2 {
                 break;
             }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "restart {restart}: the parent's files were never compacted away"
+            stall.check(
+                &m,
+                &format!("restart {restart}: the parent's files were never compacted away"),
             );
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
