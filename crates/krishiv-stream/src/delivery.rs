@@ -44,7 +44,10 @@ impl From<Delivery> for DeliveryMode {
     fn from(d: Delivery) -> Self {
         match d {
             Delivery::ExactlyOnce => Self::ExactlyOnce,
-            Delivery::AtLeastOnceBatch | Delivery::AtLeastOnceRow => Self::AtLeastOnce,
+            // An idempotent sink meets an `at_least_once` request, never `exactly_once` (ADR 0016).
+            Delivery::AtLeastOnceBatch | Delivery::AtLeastOnceRow | Delivery::Idempotent => {
+                Self::AtLeastOnce
+            }
         }
     }
 }
