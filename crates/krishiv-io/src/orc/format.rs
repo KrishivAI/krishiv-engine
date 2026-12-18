@@ -97,6 +97,21 @@ impl ChunkReader for Window {
             .ok_or(std::io::ErrorKind::UnexpectedEof)?;
         Ok(self.bytes.slice(at..).reader())
     }
+
+    /// A slice of the stripe bytes, not a copy: the stripe is the only buffer the scan
+    /// reserved while it decodes.
+    fn get_bytes(&self, offset_from_start: u64, length: u64) -> std::io::Result<Bytes> {
+        let at = offset_from_start
+            .checked_sub(self.start)
+            .and_then(|at| usize::try_from(at).ok());
+        let end = at
+            .zip(usize::try_from(length).ok())
+            .and_then(|(at, n)| at.checked_add(n));
+        match (at, end) {
+            (Some(at), Some(end)) if end <= self.bytes.len() => Ok(self.bytes.slice(at..end)),
+            _ => Err(std::io::ErrorKind::UnexpectedEof.into()),
+        }
+    }
 }
 
 /// One stripe: its bytes and rows.

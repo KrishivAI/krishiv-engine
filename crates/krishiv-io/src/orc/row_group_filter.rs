@@ -233,7 +233,11 @@ fn evaluate_comparison_with_stats(
                     .build());
                 }
             };
-            evaluate_integer_comparison(*min, *max, op, v)
+            match (min, max) {
+                (Some(min), Some(max)) => evaluate_integer_comparison(*min, *max, op, v),
+                // A bound the writer left out proves nothing: keep the group.
+                _ => true,
+            }
         }
 
         // Float comparisons
@@ -248,7 +252,10 @@ fn evaluate_comparison_with_stats(
                     .build());
                 }
             };
-            evaluate_float_comparison(*min, *max, op, v)
+            match (min, max) {
+                (Some(min), Some(max)) => evaluate_float_comparison(*min, *max, op, v),
+                _ => true,
+            }
         }
 
         // String comparisons
@@ -259,14 +266,13 @@ fn evaluate_comparison_with_stats(
             is_exact_max,
             ..
         } => match value {
-            PredicateValue::Utf8(Some(v)) => evaluate_string_comparison(
-                lower_bound,
-                upper_bound,
-                op,
-                v,
-                *is_exact_min,
-                *is_exact_max,
-            ),
+            PredicateValue::Utf8(Some(v)) => match (lower_bound, upper_bound) {
+                (Some(lower), Some(upper)) => {
+                    evaluate_string_comparison(lower, upper, op, v, *is_exact_min, *is_exact_max)
+                }
+                // A bound the file does not give proves nothing.
+                _ => true,
+            },
             _ => {
                 return Err(UnexpectedSnafu {
                     msg: "Type mismatch: expected string value".to_string(),
@@ -287,16 +293,23 @@ fn evaluate_comparison_with_stats(
                     .build());
                 }
             };
-            evaluate_integer_comparison(i64::from(*min), i64::from(*max), op, v)
+            match (min, max) {
+                (Some(min), Some(max)) => {
+                    evaluate_integer_comparison(i64::from(*min), i64::from(*max), op, v)
+                }
+                _ => true,
+            }
         }
 
         // Timestamp comparisons (using UTC)
         TypeStatistics::Timestamp {
             min_utc, max_utc, ..
         } => match value {
-            PredicateValue::Int64(Some(v)) => {
-                evaluate_integer_comparison(*min_utc, *max_utc, op, *v)
-            }
+            // The literal is milliseconds since the epoch, UTC: the unit of the statistics.
+            PredicateValue::Int64(Some(v)) => match (min_utc, max_utc) {
+                (Some(min), Some(max)) => evaluate_integer_comparison(*min, *max, op, *v),
+                _ => true,
+            },
             _ => {
                 return Err(UnexpectedSnafu {
                     msg: "Type mismatch: expected integer value for timestamp".to_string(),
@@ -306,12 +319,12 @@ fn evaluate_comparison_with_stats(
         },
 
         // Decimal comparisons
-        TypeStatistics::Decimal { min, max, .. } => {
+        TypeStatistics::Decimal { .. } => {
             match value {
-                PredicateValue::Utf8(Some(v)) => {
-                    // For decimal, we need to compare strings
-                    // This is a simplified implementation
-                    evaluate_string_comparison(min, max, op, v, true, true)
+                PredicateValue::Utf8(Some(_)) => {
+                    // Krishiv: decimal text does not order as numbers ("10" < "2"); without a
+                    // numeric comparison the bounds prove nothing.
+                    true
                 }
                 _ => {
                     return Err(UnexpectedSnafu {
@@ -326,8 +339,14 @@ fn evaluate_comparison_with_stats(
         TypeStatistics::Bucket { true_count } => {
             match value {
                 PredicateValue::Boolean(Some(v)) => {
-                    let total_values = stats.number_of_values();
-                    let false_count = total_values - *true_count;
+                    // Krishiv: counts the file does not give, or that contradict each other,
+                    // prove nothing: keep the group.
+                    let Some(false_count) = stats
+                        .number_of_values()
+                        .and_then(|total| total.checked_sub(*true_count))
+                    else {
+                        return Ok(true);
+                    };
                     match (v, op) {
                         (true, ComparisonOp::Equal) => {
                             // col = true: keep if true_count > 0
@@ -444,34 +463,18 @@ fn evaluate_integer_comparison(min: i64, max: i64, op: ComparisonOp, value: i64)
 }
 
 fn evaluate_float_comparison(min: f64, max: f64, op: ComparisonOp, value: f64) -> bool {
+    // Krishiv: bounds are compared exactly, never within a tolerance. NaN sorts above every
+    // value in Spark and a writer's bounds may leave NaN rows out, so a NaN bound or literal
+    // proves nothing, and `>`, `>=` and `!=` (which a NaN row satisfies) keep the group.
+    if min.is_nan() || max.is_nan() || value.is_nan() {
+        return true;
+    }
     match op {
-        ComparisonOp::Equal => {
-            // col = value: keep if value is within [min, max]
-            // Use epsilon for floating point comparison
-            const EPSILON: f64 = 1e-9;
-            (min - EPSILON) <= value && value <= (max + EPSILON)
-        }
-        ComparisonOp::NotEqual => {
-            // col != value: keep if value is not the only value
-            // If min and max are very close to value, skip
-            const EPSILON: f64 = 1e-9;
-            !((min - value).abs() < EPSILON && (max - value).abs() < EPSILON)
-        }
-        ComparisonOp::LessThan => {
-            // col < value: keep if min < value
-            min < value
-        }
-        ComparisonOp::LessThanOrEqual => {
-            // col <= value: keep if min <= value
-            min <= value
-        }
-        ComparisonOp::GreaterThan => {
-            // col > value: keep if max > value
-            max > value
-        }
-        ComparisonOp::GreaterThanOrEqual => {
-            // col >= value: keep if max >= value
-            max >= value
+        ComparisonOp::Equal => min <= value && value <= max,
+        ComparisonOp::LessThan => min < value,
+        ComparisonOp::LessThanOrEqual => min <= value,
+        ComparisonOp::GreaterThan | ComparisonOp::GreaterThanOrEqual | ComparisonOp::NotEqual => {
+            true
         }
     }
 }
@@ -534,7 +537,8 @@ fn evaluate_is_null(
         if let Some(entry) = col_index.entry(row_group_idx) {
             if let Some(stats) = &entry.statistics {
                 // IS NULL: keep if has_null is true
-                *result_item = stats.has_null();
+                // An omitted `hasNull` is unknown, not `false`.
+                *result_item = stats.has_null().unwrap_or(true);
             } else {
                 // No statistics, keep row group (maybe)
                 *result_item = true;
@@ -564,7 +568,8 @@ fn evaluate_is_not_null(
         if let Some(entry) = col_index.entry(row_group_idx) {
             if let Some(stats) = &entry.statistics {
                 // IS NOT NULL: keep if number_of_values > 0 (has non-null values)
-                *result_item = stats.number_of_values() > 0;
+                // An omitted count is unknown, not zero.
+                *result_item = stats.number_of_values().is_none_or(|n| n > 0);
             } else {
                 // No statistics, keep row group (maybe)
                 *result_item = true;
@@ -582,6 +587,140 @@ mod tests {
     use crate::orc::row_index::{RowGroupEntry, RowGroupIndex, StripeRowIndex};
     use crate::orc::statistics::ColumnStatistics;
     use std::collections::HashMap;
+
+    fn stats(p: &proto::ColumnStatistics) -> ColumnStatistics {
+        ColumnStatistics::try_from(p).unwrap()
+    }
+
+    #[test]
+    fn absent_bounds_keep_the_group_and_explicit_zero_bounds_prune() {
+        use super::evaluate_comparison_with_stats;
+        use crate::orc::predicate::{ComparisonOp, PredicateValue};
+        let seven = PredicateValue::Int64(Some(7));
+        let absent = stats(&proto::ColumnStatistics {
+            number_of_values: Some(1),
+            int_statistics: Some(proto::IntegerStatistics::default()),
+            ..Default::default()
+        });
+        assert!(evaluate_comparison_with_stats(&absent, ComparisonOp::Equal, &seven).unwrap());
+        let zero = stats(&proto::ColumnStatistics {
+            number_of_values: Some(1),
+            int_statistics: Some(proto::IntegerStatistics {
+                minimum: Some(0),
+                maximum: Some(0),
+                sum: Some(0),
+            }),
+            ..Default::default()
+        });
+        assert!(!evaluate_comparison_with_stats(&zero, ComparisonOp::Equal, &seven).unwrap());
+        let double = stats(&proto::ColumnStatistics {
+            number_of_values: Some(1),
+            double_statistics: Some(proto::DoubleStatistics::default()),
+            ..Default::default()
+        });
+        let v = PredicateValue::Float64(Some(7.0));
+        assert!(evaluate_comparison_with_stats(&double, ComparisonOp::Equal, &v).unwrap());
+        let date = stats(&proto::ColumnStatistics {
+            number_of_values: Some(1),
+            date_statistics: Some(proto::DateStatistics::default()),
+            ..Default::default()
+        });
+        let v = PredicateValue::Int32(Some(7));
+        assert!(evaluate_comparison_with_stats(&date, ComparisonOp::Equal, &v).unwrap());
+    }
+
+    #[test]
+    fn inexact_bounds_keep_the_group() {
+        use super::{evaluate_comparison_with_stats, evaluate_float_comparison};
+        use crate::orc::predicate::{ComparisonOp, PredicateValue};
+        // Floats: no tolerance, and NaN rows may sit outside the bounds.
+        assert!(evaluate_float_comparison(
+            1e-10,
+            1e-10,
+            ComparisonOp::NotEqual,
+            0.0
+        ));
+        assert!(!evaluate_float_comparison(
+            1e-10,
+            1e-10,
+            ComparisonOp::Equal,
+            0.0
+        ));
+        assert!(evaluate_float_comparison(
+            1.0,
+            2.0,
+            ComparisonOp::GreaterThan,
+            5.0
+        ));
+        assert!(evaluate_float_comparison(
+            f64::NAN,
+            2.0,
+            ComparisonOp::Equal,
+            5.0
+        ));
+        assert!(!evaluate_float_comparison(
+            1.0,
+            2.0,
+            ComparisonOp::LessThan,
+            1.0
+        ));
+        // Decimal text is not numeric order: "2" < "10".
+        let dec = stats(&proto::ColumnStatistics {
+            number_of_values: Some(1),
+            decimal_statistics: Some(proto::DecimalStatistics {
+                minimum: Some("2".into()),
+                maximum: Some("2".into()),
+                sum: Some("2".into()),
+            }),
+            ..Default::default()
+        });
+        let ten = PredicateValue::Utf8(Some("10".into()));
+        assert!(evaluate_comparison_with_stats(&dec, ComparisonOp::LessThan, &ten).unwrap());
+        // Boolean counts that contradict each other.
+        let bucket = stats(&proto::ColumnStatistics {
+            number_of_values: Some(1),
+            bucket_statistics: Some(proto::BucketStatistics { count: vec![2] }),
+            ..Default::default()
+        });
+        let f = PredicateValue::Boolean(Some(false));
+        assert!(evaluate_comparison_with_stats(&bucket, ComparisonOp::Equal, &f).unwrap());
+        // No string maximum and no upper bound; no UTC bounds (before ORC-135).
+        let s = stats(&proto::ColumnStatistics {
+            number_of_values: Some(1),
+            string_statistics: Some(proto::StringStatistics {
+                minimum: Some("a".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let b = PredicateValue::Utf8(Some("b".into()));
+        assert!(evaluate_comparison_with_stats(&s, ComparisonOp::Equal, &b).unwrap());
+        let ts = stats(&proto::ColumnStatistics {
+            number_of_values: Some(1),
+            timestamp_statistics: Some(proto::TimestampStatistics {
+                minimum: Some(0),
+                maximum: Some(0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let t = PredicateValue::Int64(Some(5));
+        assert!(evaluate_comparison_with_stats(&ts, ComparisonOp::Equal, &t).unwrap());
+        // Omitted null facts stay unknown.
+        let bare = stats(&proto::ColumnStatistics::default());
+        assert_eq!(bare.has_null(), None);
+        assert_eq!(bare.number_of_values(), None);
+    }
+
+    #[test]
+    fn an_empty_boolean_bucket_is_no_statistics_not_a_panic() {
+        let s = stats(&proto::ColumnStatistics {
+            number_of_values: Some(3),
+            bucket_statistics: Some(proto::BucketStatistics::default()),
+            ..Default::default()
+        });
+        assert!(s.type_statistics().is_none());
+    }
 
     // Note: Tests are simplified as we can't directly construct RootDataType and NamedColumn
     // due to private fields. In real usage, these would come from parsing an ORC file.

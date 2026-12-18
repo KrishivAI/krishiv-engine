@@ -28,6 +28,7 @@ use arrow_array::{Array, ArrayRef};
 
 use arrow_array::GenericByteArray;
 
+use crate::orc::error::OptionExt;
 use crate::orc::error::ResultExt;
 use arrow_array::StringArray;
 use arrow_array::types::ByteArrayType;
@@ -88,9 +89,12 @@ pub(crate) fn new_string_decoder(
             let bytes = Box::new(stripe.stream_map().get(column, Kind::DictionaryData));
             // TODO: is this always guaranteed to be set for all dictionaries?
             let dictionary_size = column.dictionary_size();
-            // We assume here we have fetched all the dictionary strings (according to size above)
-            let dictionary_strings = DirectStringArrayDecoder::new(bytes, lengths, None)
-                .next_byte_batch(dictionary_size, None)?;
+            // Krishiv: the size is file input; read the entries in bounded chunks so a short
+            // dictionary fails before slots are allocated for entries that never arrive.
+            let dictionary_strings = read_dictionary(
+                DirectStringArrayDecoder::new(bytes, lengths, None),
+                dictionary_size,
+            )?;
             let dictionary_strings = Arc::new(dictionary_strings);
 
             let indexes = stripe.stream_map().get(column, Kind::Data);
@@ -103,6 +107,30 @@ pub(crate) fn new_string_decoder(
             )?))
         }
     }
+}
+
+/// Dictionary entries read per chunk.
+const DICTIONARY_CHUNK: usize = 8192;
+
+/// `size` dictionary entries in their stored order, read `DICTIONARY_CHUNK` at a time.
+fn read_dictionary(mut decoder: DirectStringArrayDecoder, size: usize) -> Result<StringArray> {
+    if size <= DICTIONARY_CHUNK {
+        return decoder.next_byte_batch(size, None);
+    }
+    let mut chunks = Vec::new();
+    let mut left = size;
+    while left > 0 {
+        let n = left.min(DICTIONARY_CHUNK);
+        chunks.push(decoder.next_byte_batch(n, None)?);
+        left -= n;
+    }
+    let parts: Vec<&dyn Array> = chunks.iter().map(|c| c as &dyn Array).collect();
+    let all = arrow_select::concat::concat(&parts).context(ArrowSnafu)?;
+    arrow_array::cast::AsArray::as_string_opt::<i32>(&all)
+        .cloned()
+        .context(OutOfSpecSnafu {
+            msg: "dictionary chunks did not concatenate to strings",
+        })
 }
 
 // TODO: check this offset size type
@@ -279,5 +307,36 @@ mod skip_tests {
     fn a_skip_past_the_end_of_data_is_an_error() {
         assert!(decoder(b"abcd").skip_values(1, None).is_ok());
         assert!(decoder(b"ab").skip_values(1, None).is_err());
+    }
+}
+
+#[cfg(test)]
+mod dictionary_tests {
+    use arrow_array::Array;
+    use bytes::Bytes;
+
+    use super::{DirectStringArrayDecoder, read_dictionary};
+    use crate::orc::compression::Decompressor;
+    use crate::orc::encoding::integer::{RleVersion, get_unsigned_int_decoder};
+
+    /// `runs` RLE v1 runs of 130 lengths of 1, and 130 * `runs` bytes `a`.
+    fn decoder(runs: usize) -> DirectStringArrayDecoder {
+        let lengths = [127u8, 0, 1].repeat(runs);
+        let lengths = Decompressor::new(Bytes::from(lengths), None, vec![]);
+        let lengths = get_unsigned_int_decoder(lengths, RleVersion::V1);
+        let data = Decompressor::new(Bytes::from(vec![b'a'; 130 * runs]), None, vec![]);
+        DirectStringArrayDecoder::new(Box::new(data), lengths, None)
+    }
+
+    #[test]
+    fn a_dictionary_past_one_chunk_keeps_its_order() {
+        let dict = read_dictionary(decoder(80), 10_000).unwrap();
+        assert_eq!(dict.len(), 10_000);
+        assert_eq!(dict.value(9_999), "a");
+    }
+
+    #[test]
+    fn a_short_dictionary_fails_without_allocating_its_declared_size() {
+        assert!(read_dictionary(decoder(80), usize::MAX / 2).is_err());
     }
 }
