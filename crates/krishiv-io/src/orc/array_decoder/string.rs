@@ -28,9 +28,9 @@ use arrow_array::{Array, ArrayRef};
 
 use arrow_array::GenericByteArray;
 
-use crate::orc::error::OptionExt;
 use crate::orc::error::ResultExt;
 use arrow_array::StringArray;
+use arrow_array::builder::StringBuilder;
 use arrow_array::types::ByteArrayType;
 use arrow_array::types::GenericBinaryType;
 use arrow_array::types::GenericStringType;
@@ -47,7 +47,7 @@ use crate::orc::column::Column;
 use crate::orc::compression::Decompressor;
 use crate::orc::encoding::PrimitiveValueDecoder;
 use crate::orc::encoding::integer::get_unsigned_int_decoder;
-use crate::orc::error::{ArrowSnafu, IoSnafu, OutOfSpecSnafu, Result};
+use crate::orc::error::{ArrowSnafu, IoSnafu, OutOfSpecSnafu, Result, ensure};
 use crate::orc::proto::column_encoding::Kind as ColumnEncodingKind;
 use crate::orc::proto::stream::Kind;
 use crate::orc::stripe::Stripe;
@@ -112,25 +112,31 @@ pub(crate) fn new_string_decoder(
 /// Dictionary entries read per chunk.
 const DICTIONARY_CHUNK: usize = 8192;
 
-/// `size` dictionary entries in their stored order, read `DICTIONARY_CHUNK` at a time.
+/// `size` dictionary entries in their stored order, read `DICTIONARY_CHUNK` at a time and
+/// appended to one array, so the peak is the dictionary plus one chunk (not two copies).
 fn read_dictionary(mut decoder: DirectStringArrayDecoder, size: usize) -> Result<StringArray> {
     if size <= DICTIONARY_CHUNK {
         return decoder.next_byte_batch(size, None);
     }
-    let mut chunks = Vec::new();
+    // `size` is file input: grow with the entries read, never reserve it up front.
+    let mut out = StringBuilder::with_capacity(DICTIONARY_CHUNK, 0);
+    let mut bytes = 0_usize;
     let mut left = size;
     while left > 0 {
         let n = left.min(DICTIONARY_CHUNK);
-        chunks.push(decoder.next_byte_batch(n, None)?);
+        let chunk = decoder.next_byte_batch(n, None)?;
+        // The builder's i32 offsets would overflow (a panic) past i32::MAX bytes.
+        bytes = bytes.saturating_add(chunk.value_data().len());
+        ensure!(
+            i32::try_from(bytes).is_ok(),
+            OutOfSpecSnafu {
+                msg: "a string dictionary over 2 GiB",
+            }
+        );
+        out.extend(chunk.iter());
         left -= n;
     }
-    let parts: Vec<&dyn Array> = chunks.iter().map(|c| c as &dyn Array).collect();
-    let all = arrow_select::concat::concat(&parts).context(ArrowSnafu)?;
-    arrow_array::cast::AsArray::as_string_opt::<i32>(&all)
-        .cloned()
-        .context(OutOfSpecSnafu {
-            msg: "dictionary chunks did not concatenate to strings",
-        })
+    Ok(out.finish())
 }
 
 // TODO: check this offset size type

@@ -75,6 +75,28 @@ fn corrupt(reason: impl Into<String>) -> FormatError {
     FormatError::Corrupt(reason.into())
 }
 
+/// A failure decoding a stripe's values: Spark's class where Spark fails the same read with one
+/// of its own (a decimal wider than its column), otherwise a corrupt file.
+fn decode_error(e: super::error::OrcError) -> FormatError {
+    match e {
+        super::error::OrcError::DecimalOutOfRange {
+            rounded,
+            original,
+            precision,
+            scale,
+        } => FormatError::Other(
+            krishiv_common::error::NumericValueOutOfRangeWithoutSuggestion {
+                rounded_value: rounded,
+                original_value: original,
+                precision: precision.to_string(),
+                scale: scale.to_string(),
+            }
+            .into(),
+        ),
+        e => corrupt(e.to_string()),
+    }
+}
+
 /// Bytes of the file from `start`, read by the ported reader as the whole file (`len` bytes).
 /// A read outside the window is an `UnexpectedEof`.
 struct Window {
@@ -809,7 +831,7 @@ impl Decoder for OrcDecoder {
                 match &mut open.decoder {
                     Some(decoder) => match decoder.next() {
                         Some(batch) => {
-                            let batch = batch.map_err(|e| corrupt(e.to_string()))?;
+                            let batch = batch.map_err(decode_error)?;
                             if batch.num_rows() == 0 {
                                 continue;
                             }

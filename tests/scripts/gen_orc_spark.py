@@ -180,6 +180,23 @@ result["probes"]["time"] = {
 }
 spark.conf.unset("spark.sql.timeType.enabled")
 
+# (h) + (i): files Spark does not write, made by gen_orc_pyorc.py (run it
+# into OUT first): sub-microsecond timestamps (floored to microseconds) and
+# a decimal(5,2) column holding a seven-digit value.
+r = spark.read.orc(os.path.join(out, "subus_ts.orc"))
+result["probes"]["subus_ts"] = [list(x) for x in r.orderBy("id").selectExpr("id", "unix_micros(ts)").collect()]
+try:
+    r = spark.read.orc(os.path.join(out, "decimal_overflow.orc"))
+    result["probes"]["decimal_overflow"] = [
+        list(x) for x in r.orderBy("id").selectExpr("id", "CAST(d AS STRING)").collect()
+    ]
+except Exception as e:
+    params = getattr(e, "getMessageParameters", None)
+    result["probes"]["decimal_overflow"] = {
+        "error": condition(e),
+        "parameters": params() if params else None,
+    }
+
 with open(os.path.join(out, "spark.json"), "w") as fh:
     json.dump(result, fh, indent=1, sort_keys=True)
     fh.write("\n")

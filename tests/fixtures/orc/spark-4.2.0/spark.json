@@ -1601,6 +1601,15 @@
     "9.0"
    ]
   ],
+  "decimal_overflow": {
+   "error": "NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION",
+   "parameters": {
+    "originalValue": "12345.6",
+    "precision": "5",
+    "roundedValue": "12345.60",
+    "scale": "2"
+   }
+  },
   "empty": {
    "error": "UNABLE_TO_INFER_SCHEMA"
   },
@@ -1610,6 +1619,28 @@
    "ts_micros": 1710066600123456,
    "ts_ntz": "2024-03-10 02:30:00.123456"
   },
+  "subus_ts": [
+   [
+    0,
+    0
+   ],
+   [
+    1,
+    1000001
+   ],
+   [
+    2,
+    -1876544
+   ],
+   [
+    3,
+    999999
+   ],
+   [
+    4,
+    null
+   ]
+  ],
   "time": {
    "rows": [
     [

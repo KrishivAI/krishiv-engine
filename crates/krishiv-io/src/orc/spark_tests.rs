@@ -293,3 +293,47 @@ fn a_truncated_file_is_an_error() {
     let file = env.put("truncated", fixture!("truncated.orc"));
     assert!(env.metadata(&file).is_err());
 }
+
+#[test]
+fn sub_microsecond_timestamps_floor_as_spark_reads_them() {
+    // pyorc (liborc) wrote nanosecond fractions Spark never writes (`gen_orc_pyorc.py`); Spark 4.2.0
+    // floors them to microseconds on both sides of the epoch (probe `subus_ts`). Row 3 is -1 ns as
+    // liborc stores it; ORC Java (and so Spark) reads those bytes as +0.999999999 s.
+    let probe = &golden()["probes"]["subus_ts"];
+    let env = Env::new();
+    let b = read_all(&env, "subus_ts", fixture!("subus_ts.orc"));
+    let want = probe.as_array().unwrap();
+    assert_eq!(b.num_rows(), want.len());
+    let col = b
+        .column_by_name("ts")
+        .unwrap()
+        .as_primitive::<TimestampMicrosecondType>();
+    for (i, row) in want.iter().enumerate() {
+        let got = (!col.is_null(i)).then(|| col.value(i));
+        assert_eq!(got, row[1].as_i64(), "ts[{i}]");
+    }
+}
+
+#[test]
+fn a_decimal_wider_than_its_column_fails_as_spark_fails() {
+    // A DECIMAL(5,2) column holding 12345.60 (pyorc-written): Spark 4.2.0 fails the read with
+    // NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION (probe `decimal_overflow`).
+    let probe = &golden()["probes"]["decimal_overflow"];
+    let env = Env::new();
+    let file = env.put("decimal_overflow", fixture!("decimal_overflow.orc"));
+    let schema = env.metadata(&file).unwrap().schema();
+    let e = env
+        .scan_split(
+            &file,
+            &ScanRequest::all(schema),
+            crate::io::ByteRange::whole(file.size),
+        )
+        .unwrap_err();
+    assert_eq!(e.error_class().name(), probe["error"], "{e}");
+    let want = probe["parameters"].as_object().unwrap();
+    let got = e.message_parameters();
+    assert_eq!(got.len(), want.len(), "{got:?}");
+    for (name, value) in got {
+        assert_eq!(want[*name], value.as_str(), "{name}");
+    }
+}
