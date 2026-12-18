@@ -280,7 +280,11 @@ fn the_date_arithmetic_overflow_divergence_is_not_reported_and_nothing_else_is()
 fn spark_evaluating_a_nullif_argument_ahead_of_a_short_circuit_is_not_reported() -> R {
     struct Answers;
     impl Evaluator for Answers {
-        fn eval(&mut self, _: &str, _: bool) -> Expect {
+        // Alone, the engine raises on the nullif's first argument `(m % m)`, as Spark does.
+        fn eval(&mut self, sql: &str, _: bool) -> Expect {
+            if sql == "(m % m)" {
+                return Expect::Error("REMAINDER_BY_ZERO".into());
+            }
             Expect::Rows {
                 schema: "boolean".into(),
                 rows: vec!["false".into()],
@@ -305,6 +309,15 @@ fn spark_evaluating_a_nullif_argument_ahead_of_a_short_circuit_is_not_reported()
     );
     assert_eq!(
         run(&case(nullif, error)?, &mut Always("DIVIDE_BY_ZERO")).len(),
+        1
+    );
+    // A bare nullif whose argument does not raise on the engine: Spark's error comes from elsewhere.
+    assert_eq!(
+        run(
+            &case("(nullif((i + 1), 2) + (m % m))", error)?,
+            &mut Answers
+        )
+        .len(),
         1
     );
     let rows = r#""schema":"boolean","rows":["true"]"#;
