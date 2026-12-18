@@ -577,7 +577,10 @@ fn statement_api(
         Arc::clone(manager),
         Arc::new(auth),
         connect.draining(),
-        StatementConfig::from_config(config, default_dir),
+        StatementConfig {
+            loopback: bound.ip().is_loopback(),
+            ..StatementConfig::from_config(config, default_dir)
+        },
     )
     .map_err(|e| format!("cannot open the statement API's result directory: {e}"))?;
     let sweeper = api.spawn_sweeper();

@@ -336,6 +336,11 @@ fn accepted(headers: &HeaderMap, can: &[Format]) -> Option<Format> {
                     // Neither representation has parameters (RFC 9110 §12.5.1): a range that
                     // asks for one (`profile=`, `charset=`) matches neither.
                     _ if param.trim().is_empty() => {}
+                    // `charset=utf-8` is what JSON already is, and some clients send it.
+                    Some((k, v))
+                        if k.trim().eq_ignore_ascii_case("charset")
+                            && v.trim().trim_matches('"').eq_ignore_ascii_case("utf-8")
+                            && media == "application/json" => {}
                     _ => return None,
                 }
             }
@@ -994,6 +999,8 @@ mod tests {
         ));
         assert_eq!(accepted(&h, &can), Some(Format::ArrowStream));
         // A parameterless range, and one with only a weight, still match.
+        let h = headers(Some("application/json; charset=utf-8"));
+        assert_eq!(accepted(&h, &[Format::Json]), Some(Format::Json));
         let h = headers(Some("application/json;q=0.9"));
         assert_eq!(accepted(&h, &can), Some(Format::Json));
         let h = headers(Some("application/json;profile=\"x\""));
