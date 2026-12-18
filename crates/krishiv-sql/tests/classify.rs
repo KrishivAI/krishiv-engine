@@ -420,3 +420,13 @@ fn dynamic_sql_needs_no_cluster_manage() {
         }
     }
 }
+
+#[test]
+fn replacing_a_materialized_view_asks_for_drop() {
+    let privileges = |sql: &str| {
+        let statement = parse_statement(sql, &krishiv_sql::ParserOptions::default()).expect(sql);
+        format!("{:?}", krishiv_sql::statement_targets(&statement))
+    };
+    assert!(privileges("CREATE OR REPLACE MATERIALIZED VIEW mv AS SELECT 1").contains("Drop"));
+    assert!(!privileges("CREATE MATERIALIZED VIEW mv AS SELECT 1").contains("Drop"));
+}
