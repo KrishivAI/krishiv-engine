@@ -203,6 +203,11 @@ pub(crate) fn exception_classes(
         ),
         ("CONNECT_INVALID_PLAN.CANNOT_PARSE", SPARK_SQL_EXCEPTION),
         ("CONNECT_INVALID_PLAN.", INVALID_PLAN_INPUT),
+        // `InvalidInputErrors.invalidSchemaTypeNonStruct` (v4.3.0, line 161) is an `InvalidPlanInput`:
+        // the planner's refusal of a Python UDTF's non-struct return type, the only site that raises it in
+        // Krishiv (`krishiv-connect` `python_udtf`). Spark raises the class elsewhere as an
+        // `AnalysisException`; a Krishiv site of that kind needs its own carrier before it is added.
+        ("INVALID_SCHEMA_TYPE_NON_STRUCT", INVALID_PLAN_INPUT),
         // The Interrupt handler throws `SparkSQLException` (v4.3.0 lines 45-61).
         (
             "INVALID_PARAMETER_VALUE.INTERRUPT_TYPE_",
@@ -264,6 +269,12 @@ pub(crate) fn exception_classes(
         ("MALFORMED_RECORD_IN_PARSING", SPARK_EXCEPTION),
         ("SCALAR_SUBQUERY_TOO_MANY_ROWS", SPARK_EXCEPTION),
         ("STAR_GROUP_BY_POS", ANALYSIS_EXCEPTION),
+        // The two refusals of a Python aggregate (0A000), seen on a Spark 4.2.0 Connect server.
+        ("INVALID_PANDAS_UDF_PLACEMENT", ANALYSIS_EXCEPTION),
+        (
+            "UNSUPPORTED_FEATURE.PANDAS_UDAF_IN_PIVOT",
+            ANALYSIS_EXCEPTION,
+        ),
         ("UNSUPPORTED_TIME_TYPE", ANALYSIS_EXCEPTION),
         ("WINDOW_FUNCTION_FRAME_NOT_ORDERED", ANALYSIS_EXCEPTION),
         // `StatFunctions.summary` throws a `SparkIllegalArgumentException`.

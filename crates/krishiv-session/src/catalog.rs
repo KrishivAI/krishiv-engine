@@ -240,10 +240,20 @@ pub(crate) fn is_reserved_view_name(name: &str) -> bool {
     is_hidden_name(name) || is_cache_name(name) || is_global_key(name)
 }
 
+/// Whether a user may not create a temporary table or view `name`: a [reserved](is_reserved_view_name)
+/// name, or a Python data source's derived one. The latter is kept apart because a source's own plan
+/// reads its derived name, which view expansion refuses for the former.
+pub(crate) fn is_unwritable_view_name(name: &str) -> bool {
+    is_reserved_view_name(name) || crate::python_sources::is_python_source_name(name)
+}
+
 /// The temporary tables and views of a session, by lower-case name.
 #[derive(Debug, Default)]
 pub(crate) struct SessionCatalog {
     tables: RwLock<BTreeMap<String, (String, Arc<TempTable>)>>,
+    /// The operations holding each Python data source's derived name, by lower-case name. The count
+    /// and the entry in `tables` change under this lock, which is always taken before that one.
+    sources: std::sync::Mutex<HashMap<String, usize>>,
     epoch: AtomicU64,
     /// Hidden names handed out for snapshot pins (see [`SessionCatalog::put_with_pins`]).
     hidden: AtomicU64,
@@ -704,7 +714,11 @@ impl QueryCatalog {
         }
         for scan in scans {
             match &scan.scan.source {
-                ReadSource::Table { name, options } => {
+                ReadSource::Table {
+                    time_travel: _,
+                    name,
+                    options,
+                } => {
                     let last = name.last().map_or("", String::as_str);
                     // A declared catalog's table is opened on the driver with the session's
                     // stores; a worker cannot open it yet (design P3-T067 PR-58b).
@@ -1202,7 +1216,10 @@ impl Catalog for QueryCatalog {
             }
             // Temporary views resolve for unqualified names only: Spark
             // finds `v` but not `default.v` or `spark_catalog.default.v`.
-            let found = if form.qualified {
+            // A temporary table that shadows a stored one is analyzed under this namespace (below),
+            // so a plan resolved from it names it again here.
+            let marked = id.namespace == [krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE];
+            let found = if form.qualified && !marked {
                 None
             } else {
                 resolve(&self.loaded, &self.session, &id.name, form)
@@ -1229,15 +1246,24 @@ impl Catalog for QueryCatalog {
                 } => file_metadata(format),
                 _ => FileMetadata::None,
             };
+            let name = id.name.to_lowercase();
             self.loaded
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(id.name.to_lowercase(), table);
+                .insert(name.clone(), table);
+            // The name in a plan is what tells two tables apart (for their scans and for the
+            // relation cache), so a temporary table may not share a stored table's.
+            let shadows = self.session.store.table(NAMESPACE, &name).is_some();
+            let namespace = if marked || shadows {
+                krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE
+            } else {
+                NAMESPACE
+            };
             Ok(Some(TableMeta {
                 ident: TableIdent {
                     catalog: CATALOG.to_owned(),
-                    namespace: vec![NAMESPACE.to_owned()],
-                    name: id.name.to_lowercase(),
+                    namespace: vec![namespace.to_owned()],
+                    name,
                 },
                 columns,
                 version: None,
@@ -1339,7 +1365,11 @@ impl TableProviderResolver for QueryCatalog {
                         .into()
                     })
             }
-            ReadSource::Table { name, options } => {
+            ReadSource::Table {
+                time_travel: _,
+                name,
+                options,
+            } => {
                 let last = name.last().map_or("", String::as_str);
                 // Analysis loaded every table a scan names.
                 let Some(table) = self.loaded_for(name) else {
@@ -1807,6 +1837,8 @@ pub(crate) fn search_path_in(namespace: &str) -> String {
 pub(crate) fn reserved_temp_view_name(name: &str) -> KrishivError {
     let prefix = if is_cache_name(name) {
         crate::cache::CACHE_PREFIX
+    } else if crate::python_sources::is_python_source_name(name) {
+        crate::python_sources::PYTHON_SOURCE_PREFIX
     } else {
         HIDDEN_PREFIX
     };

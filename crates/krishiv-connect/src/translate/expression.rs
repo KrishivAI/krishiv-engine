@@ -350,7 +350,7 @@ impl Translator<'_> {
         &mut self,
         f: &crate::proto::v4_3::CommonInlineUserDefinedFunction,
     ) -> Result<ExprNode> {
-        let udf = super::python_udf(f)?;
+        let udf = super::python_udf(f, &self.conf.parser)?;
         let mut args = Vec::with_capacity(f.arguments.len());
         for a in &f.arguments {
             args.push(self.expression(a)?);

@@ -394,6 +394,7 @@ fn stars_in_calls_and_elsewhere() {
     // needs a file resolver (see `tests::files`).
     let scan = LogicalPlan::new(PlanNode::Scan(crate::Scan {
         source: ReadSource::Files {
+            time_travel: None,
             format: "parquet".to_owned(),
             paths: vec![krishiv_common::secret::OptionValue::from_user("path", "/d")],
             options: std::collections::BTreeMap::new(),
@@ -428,6 +429,7 @@ fn resolved_output_follows_the_contract() {
     let scan = |ids: &[u64]| {
         Arc::new(LogicalPlan::new(PlanNode::Scan(crate::Scan {
             source: ReadSource::Table {
+                time_travel: None,
                 name: vec!["t".to_owned()],
                 options: std::collections::BTreeMap::new(),
             },

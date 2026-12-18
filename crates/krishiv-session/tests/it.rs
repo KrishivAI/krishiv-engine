@@ -424,6 +424,8 @@ mod observe_goldens;
 mod observe_python_udf;
 #[path = "offset_regexp.rs"]
 mod offset_regexp;
+#[path = "orc_reads.rs"]
+mod orc_reads;
 #[path = "ordered_collect.rs"]
 mod ordered_collect;
 #[path = "outer_star.rs"]
@@ -652,6 +654,8 @@ mod tablesample_goldens;
 mod temp_function_commands;
 #[path = "temp_object_names.rs"]
 mod temp_object_names;
+#[path = "temp_shadows_stored.rs"]
+mod temp_shadows_stored;
 #[path = "temp_view_binding.rs"]
 mod temp_view_binding;
 #[path = "temp_view_case.rs"]

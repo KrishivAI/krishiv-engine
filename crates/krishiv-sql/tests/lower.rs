@@ -825,3 +825,45 @@ fn a_statement_nested_past_the_inline_limit_still_parses() {
         line(&deep).chars().take(200).collect::<String>()
     );
 }
+
+/// Each time-travel form of design `0.4-iceberg-branches-tags` §2.1 lowers to its typed clause on
+/// the read (D1 part B): a version as its text (an integer stringified, a string as written, `+5`
+/// left to the catalog), a timestamp as its expression for analysis to evaluate.
+#[test]
+fn time_travel_clauses_lower_to_their_typed_spec() {
+    use krishiv_plan::{ReadSource, TableVersionSpec, TimeTravel};
+    let travel = |sql: &str| {
+        let plan = lower(sql).unwrap();
+        let PlanNode::Project { input, .. } = &plan.root().node else {
+            panic!("{sql}: expected a Project, got {}", plan.root());
+        };
+        let PlanNode::Read(ReadSource::Table { time_travel, .. }) = &input.node else {
+            panic!("{sql}: expected a table read, got {input}");
+        };
+        time_travel.clone()
+    };
+    for (sql, version) in [
+        ("SELECT * FROM t VERSION AS OF 5", "5"),
+        ("SELECT * FROM t FOR SYSTEM_VERSION AS OF 5", "5"),
+        ("SELECT * FROM t VERSION AS OF 'main'", "main"),
+        ("SELECT * FROM t VERSION AS OF '+5'", "+5"),
+    ] {
+        assert_eq!(
+            travel(sql),
+            Some(TimeTravel::Spec(TableVersionSpec::Version(version.into()))),
+            "{sql}"
+        );
+    }
+    for sql in [
+        "SELECT * FROM t TIMESTAMP AS OF '2024-01-01 00:00:00'",
+        "SELECT * FROM t FOR SYSTEM_TIME AS OF TIMESTAMP '2024-01-01 00:00:00'",
+        "SELECT * FROM t TIMESTAMP AS OF date_sub(DATE '2024-01-02', 1)",
+    ] {
+        assert!(
+            matches!(travel(sql), Some(TimeTravel::Timestamp(_))),
+            "{sql}: {:?}",
+            travel(sql)
+        );
+    }
+    assert_eq!(travel("SELECT * FROM t"), None);
+}
