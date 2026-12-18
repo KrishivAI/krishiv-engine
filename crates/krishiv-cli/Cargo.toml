@@ -77,7 +77,7 @@ delta = ["krishiv/delta"]
 connect = ["krishiv/connect", "dep:krishiv-udf-pool"]
 # Arrow Flight SQL on the Spark Connect port of `krishiv server` (P3-T101); implies `server`.
 flight-sql = ["krishiv/flight-sql", "server", "dep:krishiv-flight-sql"]
-mcp = ["krishiv/mcp", "dep:krishiv-mcp", "dep:tokio"]
+mcp = ["krishiv/mcp", "dep:krishiv-mcp"]
 collations-icu = ["krishiv/collations-icu"]
 # `krishiv server`: Spark Connect (gRPC) and the admin server (healthz, readyz, metrics).
 server = [
