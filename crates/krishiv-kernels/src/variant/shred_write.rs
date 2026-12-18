@@ -8,6 +8,7 @@
 //! together in `value`, encoded against the row's original metadata. A
 //! schema field the object does not have is null in both columns.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::builder::{BinaryViewBuilder, StringViewBuilder};
@@ -99,6 +100,9 @@ enum Typed {
     TimestampNtz(Vec<Option<i64>>),
     Object {
         fields: Vec<(String, Node)>,
+        /// The position of each field of `fields` by name (Spark's
+        /// `objectSchemaMap`), so a row's key is found without a scan.
+        index: HashMap<String, usize>,
         valid: Vec<bool>,
     },
     Array {
@@ -129,13 +133,21 @@ impl Node {
             ShreddedType::Date => Typed::Date(Vec::new()),
             ShreddedType::Timestamp => Typed::Timestamp(Vec::new()),
             ShreddedType::TimestampNtz => Typed::TimestampNtz(Vec::new()),
-            ShreddedType::Object(fields) => Typed::Object {
-                fields: fields
-                    .iter()
-                    .map(|(name, t)| (name.clone(), Self::new(t, true)))
-                    .collect(),
-                valid: Vec::new(),
-            },
+            ShreddedType::Object(fields) => {
+                let mut index = HashMap::with_capacity(fields.len());
+                for (at, (name, _)) in fields.iter().enumerate() {
+                    // The first of two equal names, as a scan would find it.
+                    index.entry(name.clone()).or_insert(at);
+                }
+                Typed::Object {
+                    fields: fields
+                        .iter()
+                        .map(|(name, t)| (name.clone(), Self::new(t, true)))
+                        .collect(),
+                    index,
+                    valid: Vec::new(),
+                }
+            }
             ShreddedType::Array(element) => Typed::Array {
                 element: Box::new(Self::new(element, false)),
                 lengths: Vec::new(),
@@ -256,7 +268,11 @@ impl Typed {
                 }
                 _ => values.append_null(),
             },
-            Self::Object { fields, valid } => return append_object(fields, valid, v),
+            Self::Object {
+                fields,
+                index,
+                valid,
+            } => return append_object(fields, index, valid, v),
             Self::Array {
                 element,
                 lengths,
@@ -308,7 +324,7 @@ impl Typed {
             Self::Date(v) => Arc::new(Date32Array::from(v)),
             Self::Timestamp(v) => Arc::new(TimestampMicrosecondArray::from(v).with_timezone("UTC")),
             Self::TimestampNtz(v) => Arc::new(TimestampMicrosecondArray::from(v)),
-            Self::Object { fields, valid } => {
+            Self::Object { fields, valid, .. } => {
                 let mut schema = Vec::with_capacity(fields.len());
                 let mut children = Vec::with_capacity(fields.len());
                 for (name, node) in fields {
@@ -346,6 +362,7 @@ impl Typed {
 
 fn append_object(
     fields: &mut [(String, Node)],
+    index: &HashMap<String, usize>,
     valid: &mut Vec<bool>,
     v: Option<&VariantRef<'_>>,
 ) -> Result<Stored, KrishivError> {
@@ -365,7 +382,7 @@ fn append_object(
     for i in 0..object.len()? {
         let key = object.field_key_at(i)?;
         let value = object.field_at(i)?;
-        match fields.iter().position(|(name, _)| name == key) {
+        match index.get(key).copied() {
             Some(at) => {
                 if let Some(slot) = found.get_mut(at) {
                     *slot = Some(value);
