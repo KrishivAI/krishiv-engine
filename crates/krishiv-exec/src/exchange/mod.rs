@@ -338,7 +338,13 @@ impl ExchangeSink {
     /// Adds the keys of `batch` to the driver's partials, reserving what
     /// they grew by; Bloom filters are dropped when that fails (an
     /// optional filter never waits for memory).
-    fn collect(&self, l: &mut SinkLocal, batch: &RecordBatch) {
+    ///
+    /// # Errors
+    /// The memory error when the value set of a Spark DPP filter (exact at
+    /// any size, as Spark's `InSet` pruning is) cannot be reserved: it is
+    /// never kept unreserved, and never cut to a range, which prunes
+    /// differently from Spark.
+    fn collect(&self, l: &mut SinkLocal, batch: &RecordBatch) -> Result<()> {
         for (b, f) in l.filters.iter_mut().zip(&self.filters) {
             let ok = match (b.as_mut(), batch.columns().get(f.column)) {
                 // As the join's build: a NULL key matches nothing unless
@@ -372,11 +378,21 @@ impl ExchangeSink {
                 .sum();
             if want < held {
                 l.filter_memory.shrink(held - want);
-            } else {
-                // The few value-set bytes left are not worth failing over.
-                let _ = l.filter_memory.try_grow(want - held);
+            } else if let Err(e) = l.filter_memory.try_grow(want - held) {
+                // The few value-set bytes left are not worth failing over,
+                // unless the set is a DPP filter's, which is uncapped: its
+                // size follows the number of distinct keys.
+                let dpp_set = l
+                    .filters
+                    .iter()
+                    .zip(&self.filters)
+                    .any(|(b, f)| b.is_some() && f.options.exact_max_values == usize::MAX);
+                if dpp_set {
+                    return Err(e.into());
+                }
             }
         }
+        Ok(())
     }
 
     /// Writes partition `p`'s buffered rows as one frame and frees their
@@ -461,7 +477,7 @@ impl Sink for ExchangeSink {
         }
         // Taken from here on (a `NeedMemory` retry would count it twice).
         if !self.filters.is_empty() {
-            self.collect(l, data);
+            self.collect(l, data)?;
         }
         let mut routes = std::mem::take(&mut l.routes);
         route(&self.partitioning, data, self.partitions, &mut routes)?;

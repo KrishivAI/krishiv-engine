@@ -597,3 +597,83 @@ fn an_exchange_filter_that_does_not_fit_is_published_as_its_range() {
     assert_eq!(form, krishiv_io::FilterForm::Range);
     assert_eq!(held, 0);
 }
+
+/// A sink collecting a filter on `k` of 100 sparse keys under a pool of `limit`
+/// bytes; what `sink` returns.
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "the Result is the sink's answer under test; the set-up may panic"
+)]
+fn sink_under_a_pool_of(
+    limit: usize,
+    options: krishiv_io::KeyFilterOptions,
+) -> crate::error::Result<crate::operator::SinkStatus> {
+    use crate::operator::Sink as _;
+    use crate::values::{LocalValues, Producer, ValueId, ValueService as _};
+    use krishiv_io::{ColumnPath, FilterId};
+    let b = batch(100);
+    let sparse: Vec<i64> = (0..100).map(|i| (i % 37) * 1000).collect();
+    let b = RecordBatch::try_new(
+        b.schema(),
+        vec![Arc::new(Int64Array::from(sparse)), Arc::clone(b.column(1))],
+    )
+    .unwrap();
+    let (_root, ctx) = sink_ctx_quantum(Some(limit), 1);
+    let values = Arc::new(
+        LocalValues::with_producers([(ValueId::Filter(FilterId(1)), 1)].into_iter().collect())
+            .unwrap(),
+    );
+    values
+        .declare_filter(FilterId(1), ColumnPath::new("k"), DataType::Int64)
+        .unwrap();
+    let recorded = Arc::new(Recorded::default());
+    let sink = sink_of(&recorded, &b).with_filters(
+        vec![crate::physical::ExchangeFilterPlan {
+            id: FilterId(1),
+            column: 0,
+            key_type: DataType::Int64,
+            options,
+            null_safe: false,
+        }],
+        Arc::clone(&values) as Arc<dyn crate::values::ValueService>,
+        Producer {
+            partition: 0,
+            attempt: 0,
+        },
+    );
+    let global = sink.global_state(&ctx).unwrap();
+    let mut local = sink.local_state(&ctx, &global).unwrap();
+    sink.sink(krishiv_types::batch::Batch::new(b), &mut local, &global)
+}
+
+#[test]
+fn a_spark_dpp_value_set_that_cannot_be_reserved_fails_the_sink() {
+    use crate::operator::SinkStatus;
+    use krishiv_io::KeyFilterOptions;
+    // The smallest pool the batch fits in: the filter's hundreds of bytes
+    // do not.
+    let limit = (0..16_384)
+        .step_by(8)
+        .find(|l| {
+            !matches!(
+                sink_under_a_pool_of(*l, KeyFilterOptions::default()),
+                Ok(SinkStatus::NeedMemory { .. })
+            )
+        })
+        .expect("a pool the batch fits in");
+    // An ordinary filter keeps what fits: the few value-set bytes left are
+    // not worth failing the query over.
+    assert!(sink_under_a_pool_of(limit, KeyFilterOptions::default()).is_ok());
+    // A DPP filter's set is exact at any size (Spark's `InSet`), so it is
+    // never held unreserved and never cut to a range.
+    let dpp = KeyFilterOptions {
+        exact_max_values: usize::MAX,
+        ..KeyFilterOptions::default()
+    };
+    let e = sink_under_a_pool_of(limit, dpp).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        krishiv_common::error::ErrorClass::UnableToAcquireMemory,
+        "{e}"
+    );
+}
