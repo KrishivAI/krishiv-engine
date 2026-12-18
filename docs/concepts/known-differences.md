@@ -409,13 +409,18 @@ that keeps state across its iterator (a running total, a call count) sees other 
 operator also reads all its input and keeps all its output before the next operator reads any, so a `LIMIT` above
 it does not stop it early.
 
+## Python UDF calls over Spark Connect
+
+A Python UDF called with keyword arguments (`f(b=df.x, a=df.y)`) fails with `KRISHIV_UNSUPPORTED_FEATURE`; Spark passes
+them by name. Pass the arguments by position. A Python table function takes keyword arguments as in Spark.
+
+A grouped-aggregate UDF with `Iterator` hints over a window fails with `KRISHIV_UNSUPPORTED_FEATURE`. Spark 4.2.0 cannot
+run it either and fails with `INTERNAL_ERROR`.
+
 ## Python artifacts in server mode
 
-The Spark Connect server does not hand a session's Python artifacts to its UDF workers yet: pyfiles and archives a
-Connect client adds (`addArtifacts(..., pyfile=True)`, `archive=True`) do not reach the workers, so a UDF that
-imports one fails with Python's import error where Spark finds the module. The worker pool takes them
-(`SessionUdfs::set_artifacts`); the server's forwarding to it is a separate change that follows. Once a session's
-artifacts are set, the pool treats them as below.
+The Spark Connect server hands a session's pyfiles and archives (`addArtifacts(..., pyfile=True)`, `archive=True`)
+to its UDF workers.
 
 Pyfiles go on the workers' `sys.path`, as in Spark: the files directory, then each zip or egg. Archives (zip, jar,
 tar, tar.gz, tgz) are unpacked into the same files directory under their `#alias`, or else their file name, as
@@ -431,9 +436,9 @@ past the server's size limit fail the session's UDF calls with `KRISHIV_PYTHON_A
 
 ## Python table functions (UDTFs)
 
-A Python UDTF cannot be registered from the `krishiv` Python package or from a Spark Connect client yet: `udtf`,
-`arrow_udtf`, `spark.udtf`, `register_table_function` and the inline UDTF relation raise
-`KRISHIV_UNSUPPORTED_FEATURE`, where Spark runs them. The Rust API (`Session::register_python_udtf`) registers one.
+A Spark Connect client registers and calls Python UDTFs (`spark.udtf.register`, or a `@udtf` object called on columns). The
+embedded `krishiv` Python package has no `udtf`, `arrow_udtf` or `spark.udtf` yet. `df.asTable()` as an argument over
+Connect raises `KRISHIV_UNSUPPORTED_FEATURE`; use SQL's `TABLE(..)`.
 
 Registered Python UDTFs (`@udtf`, `@udtf(useArrow=True)`, `@arrow_udtf`) run on the server's worker pool from SQL (`FROM f(..)`,
 `TABLE(t)` arguments with `PARTITION BY` / `ORDER BY` / `WITH SINGLE PARTITION`, `LATERAL f(..)`), with `analyze` at
@@ -906,6 +911,10 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   `ml_command_result`, whose content for this command is not verified; PySpark ignores it. Its operation id is not
   remembered after it ends, so the same id may be reused (Spark refuses a reused id with `OPERATION_ABANDONED`;
   clients send fresh ids). Every other `ml_command` fails with SQLSTATE 56K00.
+- **A raw-proto `lateral_join` with a right, full, semi or anti join type** fails with `INVALID_LATERAL_JOIN_TYPE`
+  (SQLSTATE 42613, an `AnalysisException`). Spark 4.3.0 fails a classless `require` and the client gets an
+  `IllegalArgumentException("requirement failed: Unsupported lateral join type ...")`. PySpark never sends these
+  types (it refuses them locally with `UNSUPPORTED_JOIN_TYPE`), so only a raw-proto client sees the difference.
 
 ## Declared catalogs (`krishiv.catalog.<name>.*`, `spark.sql.catalog.<name>`)
 

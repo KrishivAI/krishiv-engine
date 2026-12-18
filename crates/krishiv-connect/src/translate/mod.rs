@@ -86,12 +86,14 @@ mod relation_udf;
 mod schema;
 mod types;
 mod udf;
+mod udtf;
 mod write;
 
 pub use udf::{
     CheckpointSpec, Command, PythonUdf, SQL_BATCHED_UDF, UdfCallName, UdfHost, ViewSpec,
     python_udf, translate_command,
 };
+pub use udtf::{PythonUdtf, python_udtf};
 
 pub use write::{WriteSpec, WriteTarget, WriteV2Spec, write_spec, write_v2_spec};
 
@@ -323,13 +325,11 @@ pub fn sql_has_parameters(sql: &pb::Sql) -> bool {
 /// The refusal of a command (`Plan.command`) until the server translates
 /// commands (P3-T012): Spark's `CONNECT_INVALID_PLAN.INVALID_ONE_OF_FIELD_NOT_SUPPORTED`
 /// naming the command's case (`SQL_COMMAND`, 56K00), or
-/// `INVALID_ONE_OF_FIELD_NOT_SET` (`COMMANDTYPE_NOT_SET`) for an empty one. A
-/// `register_table_function` is `KRISHIV_UNSUPPORTED_FEATURE`, which names what is missing.
+/// `INVALID_ONE_OF_FIELD_NOT_SET` (`COMMANDTYPE_NOT_SET`) for an empty one.
 #[must_use]
 pub fn command_not_supported(command: &pb::Command) -> KrishivError {
     match &command.command_type {
         None => not_set("spark.connect.Command", "COMMANDTYPE_NOT_SET"),
-        Some(pb::command::CommandType::RegisterTableFunction(_)) => errors::python_udtf(),
         Some(c) => {
             let v = c.variant();
             krishiv_common::error::ConnectInvalidPlanInvalidOneOfFieldNotSupported {

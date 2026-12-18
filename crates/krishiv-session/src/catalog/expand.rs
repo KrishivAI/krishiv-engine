@@ -303,10 +303,12 @@ impl Expander<'_> {
             }
             return Ok(plan);
         }
-        // Only this walk writes the temporary-table part: a read that arrives holding it is no table.
+        // Only the session writes these parts: a read that arrives holding one is no table.
         if let PlanNode::Read(ReadSource::Table { name, .. }) = &plan.node
             && name.iter().any(|p| {
-                p == krishiv_plan::TEMPORARY_TABLE_PART || p == krishiv_plan::VIEW_CATALOG_PART
+                p == krishiv_plan::TEMPORARY_TABLE_PART
+                    || p == krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE
+                    || p == krishiv_plan::VIEW_CATALOG_PART
             })
         {
             return Err(TableOrViewNotFound {
