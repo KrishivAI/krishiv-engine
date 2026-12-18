@@ -15,6 +15,7 @@ use super::*;
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_root::CheckpointRoot;
 use crate::manifest::tests::{newer_version_bytes, sample};
+use crate::plan_check::{Matching, OperatorDescriptor, check_manifest_operators};
 
 const W: WriterId = WriterId([9; 16]);
 
@@ -31,6 +32,8 @@ enum Bad {
 struct Fake {
     store: Option<Arc<InMemory>>,
     refuse_plan_at: Option<u64>,
+    /// When set, `check_plan` is the real D1/D2 check of these operators (ordinal matching).
+    plan: Option<Vec<OperatorDescriptor>>,
     depth: Option<u16>,
     bad: HashMap<Vec<u8>, Bad>,
     verified: Mutex<Vec<(Vec<u8>, VerifyDepth)>>,
@@ -44,7 +47,13 @@ impl StartChecks for Fake {
             }
             .into());
         }
-        Ok(())
+        match &self.plan {
+            Some(plan) => {
+                check_manifest_operators(&manifest.operators, plan, Matching::Ordinal, true)
+                    .map(drop)
+            }
+            None => Ok(()),
+        }
     }
 
     fn ancestry_depth(&self, _: &StateSnapshot) -> Option<u16> {
@@ -514,4 +523,83 @@ async fn a_plan_refusal_ends_failed_before_any_state_is_read() {
         }
     );
     assert!(ended.state_removed);
+}
+
+/// The manifest's operators in ordinal order, as the plan that wrote them declares them.
+fn sample_plan() -> Vec<OperatorDescriptor> {
+    let mut ops: Vec<_> = sample().operators.into_values().collect();
+    ops.sort_by_key(|op| op.ordinal);
+    ops.into_iter().map(|op| op.descriptor).collect()
+}
+
+/// D2: a refused restart (the aggregate's value type changed), then a corrected one. After a
+/// clean end the correction runs `Structure`; after an unexplained death the refusal's end record
+/// carries the owed `Full`, so the correction still runs it.
+#[tokio::test]
+async fn a_refused_restart_keeps_the_owed_verify() {
+    use krishiv_types::{DataType, StructField};
+    let mut changed = sample_plan();
+    for s in changed[0].states.values_mut() {
+        s.value = vec![StructField::new("count", DataType::Double, false)];
+    }
+    let refuse = Fake {
+        plan: Some(changed),
+        ..Fake::default()
+    };
+    let fixed = Fake {
+        plan: Some(sample_plan()),
+        ..Fake::default()
+    };
+    for died in [false, true] {
+        let (_, log) = ran(&[1, 2]).await;
+        if died {
+            // Generation 1 starts and dies without an end record.
+            assert!(log.create_start(1, &gen_start(1)).await.is_ok());
+        }
+        let refused_at = if died { 2 } else { 1 };
+        let r = start(&log, &config(), &refuse).await;
+        assert_eq!(
+            class(&r),
+            Some(ErrorClass::StateStoreValueSchemaNotCompatible)
+        );
+        assert!(refuse.verified.lock().unwrap().is_empty());
+        let ended = log.end(refused_at).await.unwrap().unwrap().unwrap();
+        assert_eq!(
+            ended.reason,
+            EndReason::Failed {
+                error_class: "STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE".to_owned()
+            }
+        );
+        let owed = if died {
+            VerifyOutcome::Pending
+        } else {
+            VerifyOutcome::NotNeeded
+        };
+        assert_eq!(ended.verify, owed, "died: {died}");
+        let s = start(&log, &config(), &fixed).await.unwrap();
+        let want = if died {
+            VerifyDepth::Full
+        } else {
+            VerifyDepth::Structure
+        };
+        assert_eq!(
+            (s.generation, s.verify),
+            (refused_at + 1, want),
+            "died: {died}"
+        );
+    }
+    // A removed operator is refused before any state is read too.
+    let (_, log) = ran(&[1]).await;
+    let mut fewer = sample_plan();
+    fewer.pop();
+    let fake = Fake {
+        plan: Some(fewer),
+        ..Fake::default()
+    };
+    let r = start(&log, &config(), &fake).await;
+    assert_eq!(
+        class(&r),
+        Some(ErrorClass::StreamingStatefulOperatorNotMatchInStateMetadata)
+    );
+    assert!(fake.verified.lock().unwrap().is_empty());
 }

@@ -269,8 +269,65 @@ fn nested_schemas_follow_the_nullability_rule() {
 #[ignore = "skeleton: needs the operator open path (S2)"]
 fn no_check_still_refuses_a_changed_type_at_open() {}
 
-/// D2: a refused restart, then a corrected one: `Structure`; after an unexplained death `Full` is
-/// still due (the end record carries the owed `verify`).
+/// `check_manifest_operators` puts stored operators in ordinal order, returns their ids, and under
+/// lineage matching refuses a lineage another version computed.
 #[test]
-#[ignore = "skeleton: lives in recovery/start/tests.rs once check_plan is real"]
-fn a_refused_restart_keeps_the_owed_verify() {}
+fn manifest_operators_pair_by_ordinal_and_check_the_lineage_version() {
+    use krishiv_state::StateOperatorId;
+    let agg = |lineage| {
+        OperatorDescriptor::new(
+            OperatorKind::StateStoreSave,
+            key(true, DataType::Long),
+            vec![count()],
+        )
+        .with_lineage(lineage)
+    };
+    let dedupe = |lineage| {
+        OperatorDescriptor::new(OperatorKind::Dedupe, key(true, DataType::Long), vec![])
+            .with_lineage(lineage)
+    };
+    // Ids in reverse of the ordinals: the dedupe (id 3) is ordinal 1, the aggregate (id 9) 0.
+    let mut stored = BTreeMap::from([
+        (
+            StateOperatorId(3),
+            StoredOperator {
+                ordinal: 1,
+                lineage_version: LINEAGE_VERSION,
+                descriptor: dedupe(7),
+            },
+        ),
+        (
+            StateOperatorId(9),
+            StoredOperator {
+                ordinal: 0,
+                lineage_version: LINEAGE_VERSION,
+                descriptor: agg(8),
+            },
+        ),
+    ]);
+    let plan = [agg(8), dedupe(7)];
+    for matching in [Matching::Ordinal, Matching::Lineage] {
+        assert_eq!(
+            check_manifest_operators(&stored, &plan, matching, true).unwrap(),
+            vec![(StateOperatorId(9), 0), (StateOperatorId(3), 1)]
+        );
+    }
+    if let Some(op) = stored.get_mut(&StateOperatorId(3)) {
+        op.lineage_version = LINEAGE_VERSION + 1;
+    }
+    assert!(check_manifest_operators(&stored, &plan, Matching::Ordinal, true).is_ok());
+    let err = check_manifest_operators(&stored, &plan, Matching::Lineage, true).unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::StreamingStatefulOperatorNotMatchInStateMetadata
+    );
+    assert!(
+        check_manifest_operators(&BTreeMap::new(), &plan, Matching::Lineage, true)
+            .unwrap()
+            .is_empty()
+    );
+    for kind in OperatorKind::ALL {
+        assert_eq!(OperatorKind::from_spark_name(kind.spark_name()), Some(kind));
+    }
+    assert_eq!(OperatorKind::from_spark_name("stateStoreRestore"), None);
+}
