@@ -53,7 +53,7 @@ def bmp24() -> bytes:
     return b"BM" + struct.pack("<IHHI", 54 + len(rows), 0, 0, 54) + info + rows
 
 
-def gif() -> bytes:
+def gif(transparent: bool = False) -> bytes:
     palette = bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 40, 80, 120])
     codes: list[int] = []
     for i in range(W * H):
@@ -61,8 +61,10 @@ def gif() -> bytes:
     codes.append(5)
     bits = sum(code << (3 * i) for i, code in enumerate(codes))
     data = bits.to_bytes((3 * len(codes) + 7) // 8, "little")
+    # A graphic control extension with a transparent colour index (3) makes Java's colour model carry alpha.
+    control = bytes([0x21, 0xF9, 4, 1, 0, 0, 3, 0]) if transparent else b""
     return (
-        b"GIF89a" + struct.pack("<HHBBB", W, H, 0x91, 0, 0) + palette + b","
+        b"GIF89a" + struct.pack("<HHBBB", W, H, 0x91, 0, 0) + palette + control + b","
         + struct.pack("<HHHHB", 0, 0, W, H, 0) + bytes([2, len(data)]) + data + b"\0;"
     )
 
@@ -82,6 +84,7 @@ def host_files() -> dict[str, bytes]:
         "png/rgba16.png": png(6, 4, 16),
         "bmp/rgb.bmp": bmp24(),
         "gif/four.gif": gif(),
+        "gif/transparent.gif": gif(transparent=True),
         "webp/one.webp": base64.b64decode("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA=="),
         "bad/truncated.png": rgb[:40],
         "bad/text.png": b"not an image",

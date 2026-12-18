@@ -101,3 +101,42 @@ fn gif_is_transparent(file: &[u8]) -> bool {
     };
     walk().unwrap_or(false)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::decode;
+
+    /// A 4x3 24-bit BMP, bottom-up rows of 12 bytes (no padding), every sample 7.
+    fn bmp() -> Vec<u8> {
+        let rows = vec![7u8; 36];
+        let mut f = b"BM".to_vec();
+        f.extend_from_slice(&(54u32 + 36).to_le_bytes());
+        f.extend_from_slice(&[0; 4]);
+        f.extend_from_slice(&54u32.to_le_bytes());
+        f.extend_from_slice(&40u32.to_le_bytes());
+        f.extend_from_slice(&4i32.to_le_bytes());
+        f.extend_from_slice(&3i32.to_le_bytes());
+        f.extend_from_slice(&1u16.to_le_bytes());
+        f.extend_from_slice(&24u16.to_le_bytes());
+        f.extend_from_slice(&[0; 24]);
+        f.extend_from_slice(&rows);
+        f
+    }
+
+    #[test]
+    fn decodes_within_limits() {
+        let p = decode(&bmp(), 12, 1 << 20).expect("decodes");
+        assert_eq!((p.height, p.width, p.channels, p.mode), (3, 4, 3, 16));
+        assert_eq!(p.data.len(), 36);
+    }
+
+    #[test]
+    fn more_pixels_than_max_pixels_is_invalid() {
+        assert!(decode(&bmp(), 11, 1 << 20).is_none());
+    }
+
+    #[test]
+    fn a_decode_over_max_bytes_is_invalid() {
+        assert!(decode(&bmp(), 12, 8).is_none());
+    }
+}
