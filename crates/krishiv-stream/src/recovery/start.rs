@@ -10,7 +10,8 @@
 //! The plan checks, the snapshots' ancestry and their verification come from the caller
 //! ([`StartChecks`]): the runtime implements it over the analyzed plan and the state backend.
 //! Not here yet: the replay conditions (i), (ii) and (iv) of step 3a (they need S2's epoch
-//! records and source logs) and the background `Full` check of a `Structure` start.
+//! records and source logs). The background `Full` check a `Structure` start owes is
+//! [`Started::background`] ([`super::background`]).
 //!
 //! A refused start writes its end record itself, with `state_removed: true` (it cloned nothing)
 //! and the `verify` it owed, so it is not counted as a failed start (D3) and a `Full` check that
@@ -29,6 +30,7 @@ use krishiv_state::StateSnapshot;
 use krishiv_types::stream::EpochId;
 
 use super::FailedStarts;
+use super::background::BackgroundCheck;
 use crate::checkpoint_file::{CheckpointFileError, concurrent_update};
 use crate::checkpoint_log::CheckpointLog;
 use crate::generation::{
@@ -124,6 +126,9 @@ pub struct Started {
     /// The deepest ancestry the start's clones will have: one more than the deepest snapshot of
     /// the restored manifest; 0 when nothing is cloned.
     pub depth: u16,
+    /// The background `Full` check this start owes: a `Structure` start under an effective
+    /// `previous` that restores state (S0 §5.4 step 3a r28).
+    pub background: Option<BackgroundCheck>,
 }
 
 impl Started {
@@ -131,6 +136,20 @@ impl Started {
     #[must_use]
     pub fn depth_warning(&self) -> bool {
         self.depth > ANCESTRY_WARNING
+    }
+
+    /// The `verify` the generation's end record carries (S0 §5.4 step 3a r29): `full` after a
+    /// `Full` start, or once the background check passed; `pending` while it has not;
+    /// `not_needed` when none was owed (a `Structure` start under an effective `fail`, or no
+    /// state).
+    #[must_use]
+    pub fn end_verify(&self, background_passed: bool) -> VerifyOutcome {
+        match (self.verify, &self.background) {
+            (VerifyDepth::Full, _) => VerifyOutcome::Full,
+            (VerifyDepth::Structure, Some(_)) if background_passed => VerifyOutcome::Full,
+            (VerifyDepth::Structure, Some(_)) => VerifyOutcome::Pending,
+            (VerifyDepth::Structure, None) => VerifyOutcome::NotNeeded,
+        }
     }
 }
 
@@ -339,6 +358,17 @@ pub async fn start<C: StartChecks + Sync>(
         },
     )
     .await?;
+    let background = restored
+        .as_ref()
+        .filter(|m| {
+            verify == VerifyDepth::Structure
+                && config.on_corrupt_checkpoint == OnCorruptCheckpoint::Previous
+                && m.state.values().any(|s| !s.is_empty())
+        })
+        .map(|m| BackgroundCheck {
+            restored_from: m.epoch.0,
+            held: epochs.iter().copied().collect(),
+        });
     Ok(Started {
         generation,
         verify,
@@ -347,6 +377,7 @@ pub async fn start<C: StartChecks + Sync>(
         fall_back,
         failed_starts,
         depth,
+        background,
     })
 }
 

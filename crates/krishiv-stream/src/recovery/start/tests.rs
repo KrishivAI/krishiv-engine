@@ -655,3 +655,93 @@ async fn a_refused_restart_keeps_the_owed_verify() {
     );
     assert!(fake.verified.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn a_structure_start_under_previous_owes_the_background_check_and_holds_the_listed_manifests()
+{
+    let (_, log) = ran(&[1, 2, 3]).await;
+    let s = start(&log, &config(), &Fake::default()).await.unwrap();
+    let check = s.background.clone().unwrap();
+    assert_eq!(check.restored_from, 3);
+    assert_eq!(check.held.iter().copied().collect::<Vec<_>>(), [1, 2, 3]);
+    assert!(check.holds(1) && !check.holds(4));
+    assert_eq!(s.end_verify(false), VerifyOutcome::Pending);
+    assert_eq!(s.end_verify(true), VerifyOutcome::Full);
+}
+
+#[tokio::test]
+async fn no_background_check_under_fail_after_a_full_start_or_without_state() {
+    // Effective `fail`: nothing to keep, `not_needed`.
+    let (_, log) = ran(&[1]).await;
+    let s = start(&log, &fail(), &Fake::default()).await.unwrap();
+    assert_eq!(s.background, None);
+    assert_eq!(s.end_verify(false), VerifyOutcome::NotNeeded);
+    // A `Full` start read everything already.
+    let (_, log) = ran(&[1]).await;
+    let full = StartConfig {
+        verify_state: VerifyDepth::Full,
+        ..config()
+    };
+    let s = start(&log, &full, &Fake::default()).await.unwrap();
+    assert_eq!(s.background, None);
+    assert_eq!(s.end_verify(false), VerifyOutcome::Full);
+    // A fresh query, and a manifest with no snapshots.
+    let (store, log) = self::log();
+    put_raw(&store, "metadata", b"{}".to_vec()).await;
+    let s = start(&log, &config(), &Fake::default()).await.unwrap();
+    assert_eq!(
+        (s.background.clone(), s.end_verify(false)),
+        (None, VerifyOutcome::NotNeeded)
+    );
+    let (store, log) = self::log();
+    put_raw(&store, "metadata", b"{}".to_vec()).await;
+    let mut empty = manifest(1, 0);
+    for snapshots in empty.state.values_mut() {
+        snapshots.clear();
+    }
+    assert!(log.create_manifest(&empty).await.is_ok());
+    let s = start(&log, &config(), &Fake::default()).await.unwrap();
+    assert_eq!(s.background, None);
+}
+
+#[tokio::test]
+async fn a_failed_background_check_makes_the_next_start_full_and_fall_back_below_m() {
+    // Generation 1 starts `Structure` from 2; its background check finds 2's file bad.
+    let (_, log) = ran(&[1, 2]).await;
+    let s = start(&log, &config(), &Fake::default()).await.unwrap();
+    let bad = super::super::BackgroundOutcome::Bad {
+        file: "sst-e2a".to_owned(),
+        cause: "block checksum".to_owned(),
+    };
+    let record = bad.end(true, None).unwrap();
+    assert!(log.create_end(s.generation, &record).await.is_ok());
+    // The next start is `Full`, finds the same file and falls back to 1, which is still there.
+    let mut fake = Fake::default();
+    fake.bad.insert(handle(2), Bad::Damaged);
+    let s = start(&log, &config(), &fake).await.unwrap();
+    assert_eq!(s.verify, VerifyDepth::Full);
+    assert_eq!(s.restored, Some(manifest(1, 0)));
+    assert_eq!(s.end_verify(false), VerifyOutcome::Full);
+}
+
+#[tokio::test]
+async fn a_graceful_stop_before_the_check_passes_makes_the_next_start_full() {
+    let (_, log) = ran(&[1, 2]).await;
+    let s = start(&log, &config(), &Fake::default()).await.unwrap();
+    let record = end(EndReason::Graceful, s.end_verify(false), true);
+    assert!(log.create_end(s.generation, &record).await.is_ok());
+    let s = start(&log, &config(), &Fake::default()).await.unwrap();
+    assert_eq!(s.verify, VerifyDepth::Full);
+}
+
+#[tokio::test]
+async fn an_in_run_retry_before_the_check_passes_restarts_structure_and_holds_again() {
+    let (_, log) = ran(&[1, 2]).await;
+    let s = start(&log, &config(), &Fake::default()).await.unwrap();
+    let record = end(EndReason::Retried, s.end_verify(false), true);
+    assert!(log.create_end(s.generation, &record).await.is_ok());
+    let s = start(&log, &config(), &Fake::default()).await.unwrap();
+    assert_eq!(s.verify, VerifyDepth::Structure);
+    let check = s.background.unwrap();
+    assert!(check.holds(1) && check.holds(2));
+}
