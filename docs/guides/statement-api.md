@@ -84,6 +84,13 @@ statement. A stream cut by a failure after its first bytes ends in a body error 
 a complete stream ends with Arrow's end-of-stream marker, so a reader that did not see it must treat the result as
 incomplete.
 
+## Browser and host checks
+
+A `POST` must send `Content-Type: application/json`; any other type is `415`, so a web page cannot submit
+a statement with a cross-origin form. When the server is bound to a loopback address, a request whose `Host`
+is not `localhost`, `127.0.0.1` or `[::1]` is `421` (DNS rebinding); list the names clients use in
+`krishiv.server.allowedHosts`. A server bound to another address does not make the `Host` check.
+
 ## Errors
 
 Refusals answer `{"error": {"error_class", "sql_state", "message", "message_parameters", "error_id"}}`:
