@@ -49,7 +49,7 @@ use self::default_row::{default_row_query, row_query_has_embedded_default};
 use crate::analyze::command_schema as cols;
 pub(crate) use crate::arrow_values::{arrow_field_value, arrow_value, declared_value};
 use crate::catalog::{TempTable, ViewBinding};
-use crate::catalog::{is_reserved_view_name, reserved_temp_view_name};
+use crate::catalog::{is_unwritable_view_name, reserved_temp_view_name};
 use crate::column::Column;
 use crate::conf::{RuntimeConf, shown};
 use crate::dataframe::DataFrame;
@@ -273,7 +273,7 @@ impl Session {
         } else {
             quote(&v.name.value)
         };
-        if is_reserved_view_name(&v.name.value) {
+        if is_unwritable_view_name(&v.name.value) {
             return Err(reserved_temp_view_name(&v.name.value));
         }
         if v.or_replace && v.if_not_exists {
