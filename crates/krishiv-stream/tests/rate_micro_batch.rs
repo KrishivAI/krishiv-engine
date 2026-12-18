@@ -208,3 +208,14 @@ fn is_replayable_and_commits_nothing_destructive() -> TestResult {
     assert_eq!(names, ["timestamp", "value"]);
     Ok(())
 }
+
+#[test]
+fn a_huge_partition_count_makes_no_more_units_than_rows() -> TestResult {
+    let source = source(&[("rowsPerBatch", "10"), ("numPartitions", "2147483647")])?;
+    let from = start(&source)?;
+    let to = now(source.latest_offset(&from, &ReadLimit::All))?;
+    let units = units(&source, &from, &to)?;
+    assert_eq!(units.len(), 10);
+    assert_eq!(rows(&source, &units)?.len(), 10);
+    Ok(())
+}

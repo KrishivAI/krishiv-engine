@@ -430,3 +430,20 @@ fn a_restored_log_does_not_select_its_files_again() -> TestResult {
     assert_eq!(resumed.epoch()?, Some(vec![2, 3]));
     Ok(())
 }
+
+#[test]
+fn archive_dir_must_not_overlap_the_input() -> TestResult {
+    let archive = |dir: &str| {
+        FileSourceOptions::parse(&options(&[
+            ("cleanSource", "archive"),
+            ("sourceArchiveDir", dir),
+        ]))
+    };
+    for bad in ["in", "in/done", "in/done/", "/", "x/../in2"] {
+        assert!(archive(bad)?.check_archive_dir("in").is_err(), "{bad}");
+    }
+    archive("archive/in")?.check_archive_dir("in")?;
+    archive("other")?.check_archive_dir("in")?;
+    FileSourceOptions::parse(&options(&[]))?.check_archive_dir("in")?;
+    Ok(())
+}

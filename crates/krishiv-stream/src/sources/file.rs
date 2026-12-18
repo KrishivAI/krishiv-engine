@@ -184,6 +184,40 @@ impl FileSourceOptions {
     }
 }
 
+impl FileSourceOptions {
+    /// The check at query start that `cleanSource = archive` needs: the archive directory must
+    /// not be, lie under or contain the input path, or archived files are read again for ever
+    /// (Spark refuses the pair at start, `FileStreamSource.scala`). A `..` part is refused too.
+    ///
+    /// # Errors
+    /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` for `sourceArchiveDir`.
+    pub fn check_archive_dir(&self, input_path: &str) -> Result<()> {
+        let CleanSource::Archive(dir) = &self.clean_source else {
+            return Ok(());
+        };
+        let parts = |path: &str| -> Vec<String> {
+            path.split('/')
+                .filter(|p| !p.is_empty() && *p != ".")
+                .map(str::to_owned)
+                .collect()
+        };
+        let (archive, input) = (parts(dir), parts(input_path));
+        let overlaps = archive.iter().any(|p| p == "..")
+            || archive.starts_with(&input)
+            || input.starts_with(&archive);
+        if overlaps {
+            return Err(invalid(
+                "sourceArchiveDir",
+                dir,
+                &format!(
+                    "Archive path '{dir}' must not be, contain or lie under the source path '{input_path}', and must not hold '..'"
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// The source log: one batch per cut, in order.
 #[derive(Debug, Default)]
 struct Log {

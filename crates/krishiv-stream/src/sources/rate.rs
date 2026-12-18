@@ -123,13 +123,17 @@ impl RateMicroBatchSource {
         let to = Position::decode(
             to.ok_or_else(|| internal("rate-micro-batch has no unbounded read"))?,
         )?;
-        Ok((0..self.partitions)
+        // One unit per partition, but never more units than rows in the epoch: `numPartitions` is
+        // bounded by the rows, not by the option, so a huge option cannot allocate a huge unit list.
+        let rows = to.value.saturating_sub(from.value).max(1);
+        let partitions = u32::try_from(rows).map_or(self.partitions, |r| r.min(self.partitions));
+        Ok((0..partitions)
             .map(|index| {
                 let mut bytes = Vec::with_capacity(36);
                 for field in [from.value, from.millis, to.value, to.millis] {
                     bytes.extend_from_slice(&field.to_le_bytes());
                 }
-                bytes.extend_from_slice(&self.partitions.to_le_bytes());
+                bytes.extend_from_slice(&partitions.to_le_bytes());
                 ReadUnit {
                     split: split.clone(),
                     index,
