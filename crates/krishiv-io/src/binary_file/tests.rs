@@ -36,18 +36,44 @@ async fn open(
     predicate: Option<PushdownExpr>,
     max_length: Option<&str>,
 ) -> Box<dyn Decoder> {
+    open_schema(
+        data_schema(),
+        size,
+        projection,
+        predicate,
+        max_length,
+        false,
+    )
+    .await
+}
+
+async fn open_schema(
+    schema: SchemaRef,
+    size: u64,
+    projection: &[&str],
+    predicate: Option<PushdownExpr>,
+    max_length: Option<&str>,
+    krishiv_key: bool,
+) -> Box<dyn Decoder> {
     let f = BinaryFileFormat;
     let file = file(size).await;
     let io = IoScheduler::new(IoConfig::default()).context();
     let mut session = Config::new();
     if let Some(v) = max_length {
         session
-            .set("spark.sql.sources.binaryFile.maxLength", v)
+            .set(
+                if krishiv_key {
+                    "krishiv.io.binaryFile.maxLength"
+                } else {
+                    "spark.sql.sources.binaryFile.maxLength"
+                },
+                v,
+            )
             .unwrap();
     }
     let (o, _) = OPTIONS.parse(&BTreeMap::new(), &session).unwrap();
     let mut req = ScanRequest::new(
-        data_schema(),
+        schema,
         projection.iter().map(|c| ColumnPath::new(*c)).collect(),
     );
     req.predicate = predicate;
@@ -359,4 +385,28 @@ mod memory {
         assert_eq!(gate.overcommitted(), 0);
         assert_eq!(pool.reserved(), 0);
     }
+}
+
+#[tokio::test]
+async fn the_krishiv_key_bounds_the_file_length_as_its_spark_alias_does() {
+    let mut d = open_schema(data_schema(), 11, &["content"], None, Some("10"), true).await;
+    let FormatError::Failed(e) = d.step().unwrap_err() else {
+        panic!("expected a classified read failure")
+    };
+    assert_eq!(e.error_class().name(), "_LEGACY_ERROR_TEMP_2076");
+}
+
+#[tokio::test]
+async fn a_column_of_the_wrong_type_is_a_classified_failure() {
+    let schema = Arc::new(Schema::new(vec![Field::new(
+        LENGTH,
+        arrow_schema::DataType::Utf8,
+        true,
+    )]));
+    let mut d = open_schema(schema, 3, &["length"], None, None, false).await;
+    let r = d.step();
+    let Err(FormatError::Failed(e)) = r else {
+        panic!("expected a classified failure")
+    };
+    assert_eq!(e.error_class().name(), "_LEGACY_ERROR_TEMP_2077");
 }
