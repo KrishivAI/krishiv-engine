@@ -116,7 +116,7 @@ struct DiskTask {
     io: usize,
     /// Bytes the task was refused (0 when it runs).
     need: usize,
-    /// The most bytes it reserved for its table and I/O.
+    /// The most bytes it reserved for its table (its I/O part left out).
     held: usize,
     /// Tests: a gate passed once the input is merged, before the output
     /// file is opened.
@@ -217,12 +217,16 @@ impl DiskTask {
                     },
                 };
                 let p = self.table.prepare(&batch, true)?;
-                let want = self.table.projected(&p)? + self.io.max(self.table.transient(&p));
+                let io = self.io.max(self.table.transient(&p));
+                let want = self.table.projected(&p)? + io;
                 if let Err(missing) = reserve_to(&mut self.reservation, want) {
                     self.pending = Some(batch);
                     return Ok(Outcome::Stalled(missing));
                 }
-                self.held = self.held.max(self.reservation.size());
+                // The table's share, after this batch (`projected`), without
+                // the I/O part: that does not grow with the input, and
+                // `roomy` counts it for each task (review P3 1).
+                self.held = self.held.max(self.reservation.size().saturating_sub(io));
                 self.table.apply(&p)?;
             }
             if self.table.len() == 0 {
