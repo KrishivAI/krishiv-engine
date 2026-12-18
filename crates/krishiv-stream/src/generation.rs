@@ -182,8 +182,16 @@ pub struct GenerationFiles {
     pub start: Result<GenerationStart, CheckpointFileError>,
     /// Whether `generations/<g>.restore` exists.
     pub restored: bool,
-    /// Whether `generations/<g>.end` exists.
-    pub ended: bool,
+    /// `generations/<g>.end`, decoded; `None` when it does not exist.
+    pub end: Option<Result<GenerationEnd, CheckpointFileError>>,
+}
+
+impl GenerationFiles {
+    /// Whether `generations/<g>.end` exists (damaged or not): its coordinator is done.
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        self.end.is_some()
+    }
 }
 
 /// The downgrade check of S0 §5.4 step 3 (design D5, r4 and r5), run before any state opens.
@@ -218,7 +226,7 @@ pub fn check_downgrade(
             }
             Err(e) => return Err(e.clone().into()),
         };
-        if g.ended && !g.restored {
+        if g.ended() && !g.restored {
             continue;
         }
         if start.state_format_version > reads {

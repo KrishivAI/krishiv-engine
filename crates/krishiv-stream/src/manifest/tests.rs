@@ -34,7 +34,7 @@ fn txn(sink: &SinkId, epoch: u64, payload: TxnPayload) -> PreparedTxn {
     }
 }
 
-fn sample() -> Manifest {
+pub(crate) fn sample() -> Manifest {
     let query = QueryId(0x0123_4567_89ab_cdef_0011_2233_4455_6677);
     let sink = SinkId::parse("lake_1").unwrap();
     let ns = StateNamespace {
@@ -184,7 +184,7 @@ fn reframe(body: &str) -> Vec<u8> {
 
 /// `sample`'s body as JSON, changed by `f`, refused as a body error naming `why`.
 fn assert_refused(f: impl FnOnce(&mut serde_json::Value), why: &str) {
-    let good = String::from_utf8(sample().encode().unwrap()).unwrap();
+    let good = String::from_utf8(sample().encode(W).unwrap()).unwrap();
     let mut value: serde_json::Value =
         serde_json::from_str(good.split_once('\n').unwrap().1).unwrap();
     f(&mut value);
@@ -245,4 +245,12 @@ fn sink_commit_groups_must_increase() {
             "groups must increase",
         );
     }
+}
+
+/// `sample()` at `epoch`, encoded as a manifest one format version newer than this build reads.
+pub(crate) fn newer_version_bytes(epoch: u64) -> Vec<u8> {
+    let mut m = sample();
+    m.epoch = EpochId(epoch);
+    let json = wire::ManifestJson::from_manifest(&m).unwrap();
+    crate::checkpoint_file::encode("manifest", MANIFEST_FORMAT_VERSION + 1, W, &json).unwrap()
 }

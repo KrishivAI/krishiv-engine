@@ -13,15 +13,22 @@ workspace = true
 
 [dependencies]
 arrow-schema.workspace = true
+bytes.workspace = true
 futures = { workspace = true, features = ["alloc"] }
 krishiv-common = { path = "../krishiv-common" }
 krishiv-exec = { path = "../krishiv-exec" }
 # No SlateDB backend yet (krishiv-state `slatedb` feature): the stream runtime opens `Memory` state only.
 krishiv-state = { path = "../krishiv-state", default-features = false }
 krishiv-types = { path = "../krishiv-types" }
+# The checkpoint root's create-if-absent (S0 §5.1, design D6).
+object_store.workspace = true
 # The checkpoint files' JSON form (S0 §5.2).
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
 thiserror.workspace = true
 # The checkpoint files' `writer` id (S0 §5.1, design D6).
 uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+async-trait.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }

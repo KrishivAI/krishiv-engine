@@ -3981,14 +3981,18 @@ name = "krishiv-stream"
 version = "0.3.0"
 dependencies = [
  "arrow-schema 60.2.0",
+ "async-trait",
+ "bytes",
  "futures",
  "krishiv-common",
  "krishiv-exec",
  "krishiv-state",
  "krishiv-types",
+ "object_store",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
  "uuid",
 ]
 

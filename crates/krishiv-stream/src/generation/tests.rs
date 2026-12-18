@@ -23,7 +23,18 @@ fn files(generation: u32, version: u16, restored: bool, ended: bool) -> Generati
         generation,
         start: Ok(start(version)),
         restored,
-        ended,
+        end: ended.then(|| Ok(end(true))),
+    }
+}
+
+fn end(state_removed: bool) -> GenerationEnd {
+    GenerationEnd {
+        reason: EndReason::Failed {
+            error_class: "DIVIDE_BY_ZERO".to_owned(),
+        },
+        verify: VerifyOutcome::NotNeeded,
+        state_removed,
+        last_manifest: None,
     }
 }
 
@@ -129,7 +140,7 @@ fn a_damaged_record_names_the_file() {
         generation: 6,
         start: GenerationStart::decode(&bytes),
         restored: false,
-        ended: true,
+        end: Some(Ok(end(true))),
     };
     let e = check_downgrade(&[damaged], Some(5), N).err();
     assert!(
@@ -145,7 +156,7 @@ fn a_damaged_record_names_the_file() {
         generation: 6,
         start: GenerationStart::decode(&newer),
         restored: false,
-        ended: true,
+        end: Some(Ok(end(true))),
     };
     assert_eq!(
         class(check_downgrade(&[newer], Some(5), N)),
