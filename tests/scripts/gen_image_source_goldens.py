@@ -27,7 +27,10 @@ import zlib
 from pathlib import Path
 
 GENERATOR = "tests/scripts/gen_image_source_goldens.py"
-IMAGES = {"4.2.1": "apache/spark:4.2.1@sha256:0cb70cf0193ec81c93c6c47078208512bbe659dd9dc89535dd2773826f0ea2bf", "4.3.0": "apache/spark:4.3.0"}
+IMAGES = {
+    "4.2.1": "apache/spark:4.2.1@sha256:0cb70cf0193ec81c93c6c47078208512bbe659dd9dc89535dd2773826f0ea2bf",
+    "4.3.0": "apache/spark:4.3.0",
+}
 W, H = 4, 3
 
 
@@ -44,7 +47,13 @@ def png(color_type: int, channels: int, depth: int = 8, extra: bytes = b"", max_
                 v = (17 + 53 * x + 79 * y + 101 * c) % (max_value + 1)
                 rows += struct.pack(">H", v * 251) if depth == 16 else bytes([v])
     head = struct.pack(">IIBBBBB", W, H, depth, color_type, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + extra + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b"")
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", head)
+        + extra
+        + chunk(b"IDAT", zlib.compress(rows, 9))
+        + chunk(b"IEND", b"")
+    )
 
 
 def bmp24() -> bytes:
@@ -64,8 +73,15 @@ def gif(transparent: bool = False) -> bytes:
     # A graphic control extension with a transparent colour index (3) makes Java's colour model carry alpha.
     control = bytes([0x21, 0xF9, 4, 1, 0, 0, 3, 0]) if transparent else b""
     return (
-        b"GIF89a" + struct.pack("<HHBBB", W, H, 0x91, 0, 0) + palette + control + b","
-        + struct.pack("<HHHHB", 0, 0, W, H, 0) + bytes([2, len(data)]) + data + b"\0;"
+        b"GIF89a"
+        + struct.pack("<HHBBB", W, H, 0x91, 0, 0)
+        + palette
+        + control
+        + b","
+        + struct.pack("<HHHHB", 0, 0, W, H, 0)
+        + bytes([2, len(data)])
+        + data
+        + b"\0;"
     )
 
 
@@ -104,19 +120,26 @@ def cases() -> list[dict]:
     ]
     for d in ["bad", "mixed", "webp"]:
         out.append({"name": f"dropInvalid: {d}", "paths": [d], "options": {"dropInvalid": "true"}, "sql": pixels})
-        out.append({"name": f"dropInvalid false: {d}", "paths": [d], "options": {"dropInvalid": "false"}, "sql": pixels})
+        out.append(
+            {"name": f"dropInvalid false: {d}", "paths": [d], "options": {"dropInvalid": "false"}, "sql": pixels}
+        )
     out += [
         {"name": "schema", "paths": ["png/rgb.png"], "options": {}, "sql": "SELECT * FROM t LIMIT 0"},
         {"name": "count", "paths": ["png"], "options": {}, "sql": "SELECT count(*) FROM t"},
         {"name": "count over invalid", "paths": ["bad"], "options": {}, "sql": "SELECT count(*) FROM t"},
         {"name": "partitions", "paths": ["parts"], "options": {}, "sql": "SELECT k, image.nChannels FROM t ORDER BY k"},
-        {"name": "glob", "paths": ["png"], "options": {"pathGlobFilter": "rgb*"}, "sql": "SELECT image.origin FROM t ORDER BY 1"},
+        {
+            "name": "glob",
+            "paths": ["png"],
+            "options": {"pathGlobFilter": "rgb*"},
+            "sql": "SELECT image.origin FROM t ORDER BY 1",
+        },
         {"name": "dropInvalid not a boolean", "paths": ["mixed"], "options": {"dropInvalid": "yes"}, "sql": pixels},
     ]
     return out
 
 
-def jdk_jpegs(jvm) -> dict[str, bytes]:  # noqa: ANN001
+def jdk_jpegs(jvm) -> dict[str, bytes]:
     out = {}
     buffered = jvm.java.awt.image.BufferedImage
     for name, kind in [("jpeg/rgb.jpg", buffered.TYPE_INT_RGB), ("jpeg/gray.jpg", buffered.TYPE_BYTE_GRAY)]:
@@ -150,7 +173,7 @@ def inside(release: str) -> None:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data)
 
-    def norm(v):  # noqa: ANN001, ANN202
+    def norm(v):
         if isinstance(v, (bytes, bytearray)):
             return {"hex": bytes(v).hex()}
         if isinstance(v, str):
@@ -164,9 +187,11 @@ def inside(release: str) -> None:
             reader = spark.read.format("image").options(**case["options"])
             reader.load([f"{root}/{p}" for p in case["paths"]]).createOrReplaceTempView("t")
             df = spark.sql(case["sql"])
-            schema = [{"name": f.name, "type": f.dataType.simpleString(), "nullable": f.nullable} for f in df.schema.fields]
+            schema = [
+                {"name": f.name, "type": f.dataType.simpleString(), "nullable": f.nullable} for f in df.schema.fields
+            ]
             return {"ok": {"schema": schema, "rows": [[norm(v) for v in row] for row in df.collect()]}}
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             lines = [norm(x.strip()) for x in str(e).splitlines() if x.strip()]
             causes = [x for x in lines if x.startswith("Caused by")][:4]
             return {"error": {"message": lines[0][:600], "causes": [c[:400] for c in causes]}}
