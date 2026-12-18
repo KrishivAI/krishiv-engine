@@ -217,6 +217,56 @@ fn a_protocol_upgrade_is_closed_and_read_back() {
     assert_eq!(names(&env.log(c.version)), ["commitInfo"]);
 }
 
+/// A commit file larger than `krishiv.catalog.maxMetadataBytes` is never published: the reader
+/// would refuse it, so every later snapshot would fail to load.
+#[test]
+fn a_commit_over_the_metadata_limit_is_never_written() {
+    let env = Env::with_limits(DeltaLimits {
+        max_metadata_bytes: 4000,
+        ..DeltaLimits::default()
+    });
+    let s = env.snapshot();
+    let m = with_config(
+        &read_metadata(&s),
+        &[("delta.enableChangeDataFeed", "true")],
+    );
+    env.commit(
+        &s,
+        metadata_only(
+            "SET TBLPROPERTIES",
+            TableActions {
+                metadata: Some(MetadataChange::Evolve(m)),
+                ..upgrade(&["changeDataFeed"])
+            },
+        ),
+    )
+    .unwrap();
+    let s = env.snapshot();
+    let before = env.latest();
+    let cdc = (0..60)
+        .map(|i| CdcFile {
+            path: format!("_change_data/cdc-{i:05}-{}.parquet", "x".repeat(40)),
+            partition_values: HashMap::new(),
+            size: 1,
+            tags: std::collections::BTreeMap::new(),
+        })
+        .collect();
+    let (c, msg) = class(env.commit(
+        &s,
+        StagedCommit {
+            actions: TableActions {
+                cdc,
+                ..TableActions::default()
+            },
+            ..staged("w", vec![add("c.parquet", Some("x"))], ReadSet::default())
+        },
+    ));
+    assert_eq!(c, ErrorClass::KrishivCatalogLimitExceeded, "{msg}");
+    assert!(msg.contains("4000 bytes"), "{msg}");
+    assert_eq!(env.latest(), before, "nothing was written");
+    assert_eq!(env.snapshot().version(), before, "the table still loads");
+}
+
 #[test]
 fn enabling_cdf_writes_protocol_then_metadata_and_cdc_files_go_last() {
     let env = Env::new();
@@ -388,6 +438,7 @@ fn a_rename_on_a_mapped_table_rides_along_with_an_append() {
     let env = oracle("column-mapping-name");
     let s = env.snapshot();
     let m = read_metadata(&s);
+    let before = schema(&m).field("a2").unwrap().clone();
     let renamed = column_mapping::rename(schema(&m), Mode::Name, &["a2".to_owned()], "a9").unwrap();
     let c = env
         .commit(
@@ -409,6 +460,12 @@ fn a_rename_on_a_mapped_table_rides_along_with_an_append() {
         names(&env.log(c.version)),
         ["commitInfo", "metaData", "add"]
     );
+    let back = schema(&read_metadata(&env.snapshot()));
+    assert!(back.field("a2").is_none());
+    let a9 = back.field("a9").unwrap();
+    assert_eq!(a9.data_type(), before.data_type());
+    assert_eq!(a9.metadata, before.metadata, "id and physical name kept");
+    assert_eq!(a9.column_mapping_id(), before.column_mapping_id());
 }
 
 #[test]
@@ -511,7 +568,11 @@ fn a_replace_keeping_partitioning_rewrites_the_schema_with_its_files() {
         ["commitInfo", "metaData", "add", "remove"]
     );
     let back = schema(&read_metadata(&env.snapshot()));
-    assert!(back.field("v").is_some() && back.field("id").is_none());
+    assert!(back.field("id").is_none());
+    assert_eq!(
+        back.field("v"),
+        Some(&StructField::nullable("v", DataType::STRING))
+    );
 }
 
 #[test]
@@ -537,10 +598,9 @@ fn a_kernel_schema_operation_counts_as_a_metadata_change() {
         .unwrap();
     let log = env.log(c.version);
     assert!(names(&log).contains(&"metaData".to_owned()), "{log:?}");
-    assert!(
-        schema(&read_metadata(&env.snapshot()))
-            .field("extra")
-            .is_some()
+    assert_eq!(
+        schema(&read_metadata(&env.snapshot())).field("extra"),
+        Some(&StructField::nullable("extra", DataType::STRING))
     );
 
     // ... so a winning metaData conflicts with it.
@@ -652,7 +712,22 @@ fn nested_timestamp_ntz_needs_its_feature_and_variant_is_refused() {
         ArrayType::new(ntz, true),
     )));
     both.protocol = upgrade(&["timestampNtz"]).protocol;
-    env.commit(&s, metadata_only("ADD COLUMNS", both)).unwrap();
+    let c = env.commit(&s, metadata_only("ADD COLUMNS", both)).unwrap();
+    assert_eq!(
+        names(&env.log(c.version)),
+        ["commitInfo", "protocol", "metaData"]
+    );
+    let back = env.snapshot();
+    assert_eq!(
+        schema(&read_metadata(&back))
+            .field("a")
+            .map(StructField::data_type),
+        Some(&DataType::from(ArrayType::new(
+            DataType::TIMESTAMP_NTZ,
+            true
+        )))
+    );
+    assert!(Protocol::of_snapshot(&back).supports("timestampNtz"));
 
     // A variant column, top level or nested, is refused for writes.
     let s = env.snapshot();
@@ -1093,6 +1168,11 @@ fn a_winning_protocol_upgrade_does_not_abort_an_append() {
         )
         .unwrap();
     assert_eq!(c.version, 3);
+    let log = env.log(3);
+    assert_eq!(names(&log), ["commitInfo", "add"]);
+    assert_eq!(log[1]["add"]["path"], "b.parquet");
+    assert_eq!(log[1]["add"]["partitionValues"]["p"], "x");
+    assert_eq!(log[1]["add"]["dataChange"], true);
 }
 
 #[test]
@@ -1181,7 +1261,7 @@ fn record(env: &Env) -> Value {
     let p = Protocol::of_snapshot(&s);
     let fields: Vec<Value> = schema(&m)
         .fields()
-        .map(|f| json!({"name": f.name, "type": column_mapping::shallow_type(&f.data_type)}))
+        .map(|f| json!({"name": f.name, "type": serde_json::to_value(&f.data_type).unwrap()}))
         .collect();
     json!({
         "version": s.version(),

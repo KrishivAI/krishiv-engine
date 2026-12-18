@@ -190,16 +190,15 @@ fn type_name(t: &PrimitiveType) -> String {
 }
 
 /// Whether changing a column from `from` to `to` is a Delta type widening (`PROTOCOL.md`, "Type
-/// Widening": integer types to wider integers, to `double` and to a decimal with room for their
-/// digits; `float` to `double`; a decimal to one with no fewer integer and fraction digits;
-/// `date` to `timestamp_ntz`).
+/// Widening": integer types to wider integers and to `double`; `byte`, `short` and `int` to
+/// `decimal(10 + k1, k2)` and `long` to `decimal(20 + k1, k2)`, `k1 >= k2 >= 0`; `float` to
+/// `double`; a decimal to one with no fewer integer and fraction digits; `date` to
+/// `timestamp_ntz`).
 #[must_use]
 pub fn is_widening(from: &PrimitiveType, to: &PrimitiveType) -> bool {
     use PrimitiveType as P;
     let int_digits = |t: &P| match t {
-        P::Byte => Some(3),
-        P::Short => Some(5),
-        P::Integer => Some(10),
+        P::Byte | P::Short | P::Integer => Some(10),
         P::Long => Some(20),
         _ => None,
     };
@@ -624,6 +623,12 @@ mod tests {
         assert!(is_widening(&P::Integer, &P::Double));
         assert!(is_widening(&P::Integer, &dec(10, 0)));
         assert!(!is_widening(&P::Integer, &dec(10, 1)));
+        assert!(!is_widening(&P::Byte, &dec(3, 0)));
+        assert!(!is_widening(&P::Short, &dec(5, 0)));
+        assert!(!is_widening(&P::Short, &dec(9, 0)));
+        assert!(is_widening(&P::Byte, &dec(10, 0)));
+        assert!(is_widening(&P::Short, &dec(12, 2)));
+        assert!(!is_widening(&P::Short, &dec(11, 2)));
         assert!(is_widening(&P::Long, &dec(20, 0)));
         assert!(!is_widening(&P::Long, &P::Double));
         assert!(is_widening(&dec(10, 2), &dec(12, 4)));

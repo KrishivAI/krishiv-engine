@@ -20,16 +20,12 @@ import sys
 
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
-
-# Spark's simpleString of a type, for Krishiv's recorded Delta type names.
-SPARK_NAMES = {"integer": "int", "long": "bigint", "short": "smallint", "byte": "tinyint"}
+from pyspark.sql.types import _parse_datatype_json_value
 
 
-def spark_type(delta_type):
-    # A nested type is recorded by its kind only (`struct`, `array`, `map`): compared through the rows.
-    if isinstance(delta_type, str) and delta_type not in ("struct", "array", "map"):
-        return SPARK_NAMES.get(delta_type, delta_type)
-    return None
+def spark_type(delta_type) -> str:
+    """Spark's simpleString of a recorded Delta schema type, nested field types included."""
+    return _parse_datatype_json_value(delta_type).simpleString()
 
 
 def rows(df: DataFrame):
@@ -88,9 +84,7 @@ def main(out, fixtures):
         check(problems, name, "version", want["version"], got["version"])
         check(problems, name, "columns", [f["name"] for f in want["fields"]], [f["name"] for f in got["fields"]])
         for w, g in zip(want["fields"], got["fields"], strict=False):  # lengths checked above
-            t = spark_type(w["type"])
-            if t is not None:
-                check(problems, name, f"type of {w['name']}", t, g["type"])
+            check(problems, name, f"type of {w['name']}", spark_type(w["type"]), g["type"])
         check(problems, name, "partition columns", want["partitionColumns"], got["partitionColumns"])
         for k, v in want["configuration"].items():
             check(problems, name, f"property {k}", v, got["properties"].get(k))
