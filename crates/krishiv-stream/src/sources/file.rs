@@ -340,8 +340,7 @@ impl FileSource {
         let mut fresh: Vec<FileEntry> = listed
             .into_iter()
             .filter(|f| {
-                let name = f.path.rsplit('/').next().unwrap_or(&f.path);
-                !name.starts_with(['.', '_'])
+                !is_hidden_path(&f.path)
                     && !log.seen.contains(&self.identity(&f.path))
                     && threshold.is_none_or(|t| f.modified_ms >= t)
             })
@@ -424,19 +423,30 @@ impl FileSource {
             (files, prior)
         };
         for path in &files {
-            match &self.options.clean_source {
-                CleanSource::Off => {}
-                CleanSource::Delete => self.store.delete(path).await?,
+            let outcome = match &self.options.clean_source {
+                CleanSource::Off => Ok(()),
+                CleanSource::Delete => self.store.delete(path).await,
                 CleanSource::Archive(dir) => {
                     let to = format!("{dir}/{}", path.trim_start_matches('/'));
-                    self.store.rename(path, &to).await?;
+                    self.store.rename(path, &to).await
                 }
-            }
+            };
+            // Spark logs a warning and goes on (`FileStreamSource.scala:644-670`): a file
+            // removed by someone else must not stop the stream.
+            // The crate has no logger; the file stays where it is.
+            drop(outcome);
         }
         let mut log = self.lock();
         log.cleaned = log.cleaned.max(upto);
         Ok(())
     }
+}
+
+/// Spark's `shouldFilterOutPathName`, tested on every part of the path: a part starting
+/// with `.`, or with `_` and no `=`, hides the file (`_k=1` is a partition directory).
+fn is_hidden_path(path: &str) -> bool {
+    path.split('/')
+        .any(|part| part.starts_with('.') || (part.starts_with('_') && !part.contains('=')))
 }
 
 fn apply_limit(limit: &ReadLimit, files: &mut Option<u64>, bytes: &mut Option<u64>) {

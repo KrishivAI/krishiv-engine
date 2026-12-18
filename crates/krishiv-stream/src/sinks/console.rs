@@ -206,6 +206,7 @@ fn show(batches: &[RecordBatch], num_rows: usize, truncate: bool) -> Result<Stri
                 } else {
                     array_value_to_string(column, row).map_err(|e| internal(&e.to_string()))?
                 };
+                let text = escape_cell(&text);
                 line.push(if truncate { cut(&text) } else { text });
             }
             cells.push(line);
@@ -255,6 +256,26 @@ fn show(batches: &[RecordBatch], num_rows: usize, truncate: bool) -> Result<Stri
         out.push('\n');
     }
     Ok(out)
+}
+
+/// Spark's cell escaping (`Dataset.scala:344-348`): `\n`, `\r`, `\t`, `\f`, `\b`, U+000B and
+/// U+0007 print as their backslash forms. ESC and other controls pass through as in Spark, so
+/// a value holding a terminal sequence reaches the terminal.
+fn escape_cell(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{0C}' => out.push_str("\\f"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0B}' => out.push_str("\\v"),
+            '\u{07}' => out.push_str("\\a"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Spark's `truncate = true`: 20 characters, the last three being `...` when it is cut.

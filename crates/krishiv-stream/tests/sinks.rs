@@ -97,6 +97,21 @@ fn console_renders_as_spark_shows() -> TestResult {
     Ok(())
 }
 
+/// Spark escapes `\\n`, `\\t` and the like in a cell (`Dataset.scala:344-348`).
+#[test]
+fn console_escapes_control_characters_in_a_cell() -> TestResult {
+    let schema = Arc::new(Schema::new(vec![Field::new("s", DataType::Utf8, true)]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![Arc::new(StringArray::from(vec!["a\nb", "t\tz"]))],
+    )?;
+    let text = render(0, &[batch], 20, false)?;
+    assert!(text.contains("|a\\nb|"), "{text}");
+    assert!(text.contains("|t\\tz|"), "{text}");
+    assert_eq!(text.lines().filter(|l| l.starts_with('|')).count(), 3);
+    Ok(())
+}
+
 #[test]
 fn console_options_default_and_refuse_text() -> TestResult {
     let out: krishiv_stream::sinks::console::Output = Arc::new(|_: &str| {});

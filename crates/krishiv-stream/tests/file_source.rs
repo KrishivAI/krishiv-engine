@@ -338,6 +338,19 @@ fn hidden_files_are_skipped() -> TestResult {
     Ok(())
 }
 
+/// Every part of the path is tested; `_k=1` is a partition directory, not a hidden one.
+#[test]
+fn hidden_directories_are_skipped_and_partition_directories_are_not() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    store.put("in/_temporary/0/part-0.json", 10, 1, 8);
+    store.put("in/_spark_metadata/0", 10, 2, 9);
+    store.put("in/.hidden/x.json", 10, 3, 7);
+    store.put("in/_k=1/f.json", 10, 4, 5);
+    let mut run = Run::new(source(&store, &[])?)?;
+    assert_eq!(run.drain()?, vec![vec![5]]);
+    Ok(())
+}
+
 /// Spark ignores `maxFileAge` when `latestFirst` meets `maxFilesPerTrigger`
 /// (`FileStreamSource.scala:105-110`), so the oldest file is still read.
 #[test]
