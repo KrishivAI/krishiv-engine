@@ -40,6 +40,7 @@ fn rules() -> ClaimRules<'static> {
     ClaimRules {
         issuer: ISSUER,
         audience: "krishiv",
+        compute_audience: None,
         principal_claim: "sub",
         role_claim: "groups",
         skew_secs: 60,
