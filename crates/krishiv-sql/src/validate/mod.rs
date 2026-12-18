@@ -52,6 +52,7 @@ mod relation;
 mod sample;
 mod script;
 mod spans;
+mod temporal;
 mod transform;
 mod types;
 
@@ -1476,7 +1477,7 @@ impl Checker<'_> {
                 return Err(at(UnsupportedFeatureLateralJoinUsing {}, j.span));
             }
         }
-        self.factor(&j.right)?;
+        self.join_right(j)?;
         match &j.constraint {
             JoinConstraint::On(e) => self.expr(e),
             _ => Ok(()),
@@ -1518,6 +1519,7 @@ impl Checker<'_> {
                 }
                 None => {}
             }
+            self.time_travel_columns(t)?;
         }
         self.property_keys(options)?;
         let missing = misvalued_keys(options, true);

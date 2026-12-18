@@ -985,6 +985,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &CATALOG_DELEGATION_MAX_EXCHANGES_PER_MINUTE,
     ),
     (
+        "krishiv.experimental.streaming.lookupJoin.enabled",
+        &EXPERIMENTAL_LOOKUP_JOIN,
+    ),
+    (
         "krishiv.sql.execution.pandas.inferPandasDictAsMap",
         &PANDAS_INFER_DICT_AS_MAP,
     ),
@@ -1003,6 +1007,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "spark.sql.pyspark.inferNestedDictAsStruct.enabled",
         &PYSPARK_INFER_NESTED_DICT_AS_STRUCT,
+    ),
+    (
+        "krishiv.experimental.streaming.temporalJoin.enabled",
+        &EXPERIMENTAL_TEMPORAL_JOIN,
     ),
     (
         "krishiv.sql.pyspark.inferNestedDictAsStruct.enabled",

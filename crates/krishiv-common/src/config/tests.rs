@@ -1792,3 +1792,28 @@ fn a_registered_value_keeps_the_text_it_was_set_to() {
 }
 
 mod profile_aliases;
+
+/// The S18 join flags are off by default and take only a boolean.
+#[test]
+fn stream_join_flags_default_off() {
+    let mut c = Config::new();
+    for key in [
+        "krishiv.experimental.streaming.temporalJoin.enabled",
+        "krishiv.experimental.streaming.lookupJoin.enabled",
+    ] {
+        assert!(!crate::experimental::is_enabled(&c, key), "{key}");
+        c.set(key, "true").unwrap();
+        assert!(crate::experimental::is_enabled(&c, key), "{key}");
+        assert!(c.set(key, "sometimes").is_err(), "{key}");
+    }
+    assert_eq!(
+        c.get(&EXPERIMENTAL_TEMPORAL_JOIN)
+            .and_then(ConfigValue::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        c.get(&EXPERIMENTAL_LOOKUP_JOIN)
+            .and_then(ConfigValue::as_bool),
+        Some(true)
+    );
+}
