@@ -395,12 +395,12 @@ fn count_star_comes_from_the_statistics_without_reading_a_chunk() {
     let e = env
         .scan(&file, &one, &o)
         .expect_err("a column of ruined chunks");
-    assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+    super::is_class(&e, ErrorClass::FailedReadFileNoHint);
     let o = env.options(&[("startTime", "1100")]);
     let e = env
         .scan(&file, &count, &o)
         .expect_err("a time range of ruined chunks");
-    assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+    super::is_class(&e, ErrorClass::FailedReadFileNoHint);
 
     // Without a summary the count is read; it agrees.
     let file = env.put("bare.mcap", robot(Layout::bare("zstd", 10)).bytes);
@@ -599,11 +599,7 @@ fn a_count_refuses_a_chunk_past_the_limit_as_a_read_does() {
     let payload = ScanRequest::new(env.schema(&o), vec![ColumnPath::new("payload")]);
     for req in [count, payload] {
         let e = env.scan(&file, &req, &o).unwrap_err();
-        assert_eq!(
-            e.error_class(),
-            ErrorClass::KrishivCompressedChunkTooLarge,
-            "{e}"
-        );
+        super::is_class(&e, ErrorClass::KrishivCompressedChunkTooLarge);
     }
     // At the limit, the count is answered from the statistics.
     let at = most.to_string();
@@ -643,7 +639,7 @@ fn message_index_heads_are_checked_in_batches_that_must_all_pass() {
     bytes[last] = 0x80;
     let file = env.put("forty-chunks-bad-head.mcap", bytes.clone());
     let e = env.scan(&file, &count, &o).unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+    super::is_class(&e, ErrorClass::FailedReadFileNoHint);
     let why = env.decode_error(&file, &bytes, &o).unwrap();
     assert!(why.contains("a chunk whose CRC does not match"), "{why}");
     // The same head with the chunks intact: the messages are read and
@@ -833,7 +829,7 @@ fn a_topic_count_answers_only_when_the_message_indexes_agree() {
     let e = env
         .scan(&file, &count, &o)
         .expect_err("the count reads the chunks");
-    assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+    super::is_class(&e, ErrorClass::FailedReadFileNoHint);
     let file = env.put("robot-ruined.mcap", ruined(&w.bytes));
     assert_eq!(rows(&env.scan(&file, &count, &o).unwrap()), 20);
     let file = env.put("swapped.mcap", bytes);
@@ -1048,7 +1044,7 @@ fn record_lengths_that_hide_a_message_outside_the_chunks_are_refused_when_read()
     let file = env.put("outside-padded.mcap", b.clone());
     let o = env.options(&[]);
     let e = env.read(&file, &o).unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+    super::is_class(&e, ErrorClass::FailedReadFileNoHint);
     let why = env.decode_error(&file, &b, &o).unwrap();
     assert!(
         why.contains("messages differ from its message indexes"),
@@ -1161,7 +1157,7 @@ fn a_chunk_with_fewer_messages_than_its_message_indexes_fails() {
     let file = env.put("fewer.mcap", b.clone());
     let o = env.options(&[]);
     let e = env.read(&file, &o).unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+    super::is_class(&e, ErrorClass::FailedReadFileNoHint);
     let why = env.decode_error(&file, &b, &o).unwrap();
     assert!(
         why.contains("messages differ from its message indexes"),

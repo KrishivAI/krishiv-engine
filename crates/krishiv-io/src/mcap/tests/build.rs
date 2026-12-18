@@ -16,6 +16,19 @@ pub(super) struct Msg {
     pub data: Vec<u8>,
 }
 
+impl Msg {
+    /// A message on `channel` whose log and publish times are both `time`.
+    pub(super) fn at(channel: u16, sequence: u32, time: u64, data: Vec<u8>) -> Self {
+        Self {
+            channel,
+            sequence,
+            log_time: time,
+            publish_time: time,
+            data,
+        }
+    }
+}
+
 /// One channel: (id, schema id, topic, message encoding, metadata).
 pub(super) type Chan = (
     u16,

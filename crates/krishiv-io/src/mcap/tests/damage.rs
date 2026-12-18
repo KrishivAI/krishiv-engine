@@ -225,7 +225,7 @@ fn a_record_of_the_reserved_opcode_in_a_chunk_fails_the_read() {
             "{layout:?}"
         );
         let e = messages(&env, b, &[]).expect_err(&format!("{layout:?}"));
-        assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+        super::is_class(&e, ErrorClass::FailedReadFileNoHint);
     }
 }
 
@@ -259,7 +259,7 @@ fn a_schema_name_that_is_not_utf8_in_a_chunk_fails_every_read() {
             "{layout:?}"
         );
         let e = messages(&env, b, &[]).expect_err(&format!("{layout:?}"));
-        assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+        super::is_class(&e, ErrorClass::FailedReadFileNoHint);
     }
 }
 
@@ -277,7 +277,7 @@ fn an_uncompressed_chunk_whose_sizes_disagree_fails_the_read() {
         b[size + 8..size + 12].fill(0);
         assert!(says(&env, &b, "a chunk whose sizes disagree"), "{claim}");
         let e = messages(&env, b, &[]).expect_err(&format!("size {claim}"));
-        assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+        super::is_class(&e, ErrorClass::FailedReadFileNoHint);
     }
 }
 
@@ -397,11 +397,7 @@ fn the_chunk_limit_option_and_the_memory_pool_bound_a_chunk() {
 
         let small = env.options(&[("krishiv.mcap.maxChunkBytes", "1000000")]);
         let e = env.read(&file, &small).unwrap_err();
-        assert_eq!(
-            e.error_class(),
-            ErrorClass::KrishivCompressedChunkTooLarge,
-            "{e}"
-        );
+        super::is_class(&e, ErrorClass::KrishivCompressedChunkTooLarge);
 
         let o = env.options(&[]);
         let req = ScanRequest::all(env.schema(&o));
@@ -431,13 +427,7 @@ fn the_indexed_readers_message_index_is_reserved() {
     // One uncompressed chunk of 30,000 empty messages: about 0.9 MiB of
     // records, which the indexed reader indexes at 24 bytes a message.
     let msgs: Vec<_> = (0..30_000u32)
-        .map(|i| super::build::Msg {
-            channel: 1,
-            sequence: i,
-            log_time: 1_000 + u64::from(i),
-            publish_time: 1_000 + u64::from(i),
-            data: Vec::new(),
-        })
+        .map(|i| super::build::Msg::at(1, i, 1_000 + u64::from(i), Vec::new()))
         .collect();
     for message_index in [true, false] {
         let layout = Layout {
@@ -504,11 +494,7 @@ fn the_chunk_limit_holds_the_compressed_records_of_a_linear_read() {
             &env.options(&[("krishiv.mcap.maxChunkBytes", &limit)]),
         )
         .unwrap_err();
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::KrishivCompressedChunkTooLarge,
-        "{e}"
-    );
+    super::is_class(&e, ErrorClass::KrishivCompressedChunkTooLarge);
     // A limit the compressed field meets exactly reads.
     let limit = compressed.to_string();
     let b = env
@@ -601,11 +587,7 @@ fn a_record_over_the_chunk_limit_is_refused() {
             .collect::<Vec<_>>(),
     );
     let e = messages(&env, w.bytes, &[("krishiv.mcap.maxChunkBytes", "2000")]).unwrap_err();
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::KrishivCompressedChunkTooLarge,
-        "{e}"
-    );
+    super::is_class(&e, ErrorClass::KrishivCompressedChunkTooLarge);
 }
 
 /// Whether `e` or one of its causes is a refused memory reservation.
@@ -958,12 +940,13 @@ fn a_chunk_index_too_large_for_memory_is_read_linearly() {
     // metadata is kept without them and the file is read linearly; in
     // 64 MiB it is read chunk by chunk.
     let msgs: Vec<super::build::Msg> = (0..20_000u32)
-        .map(|i| super::build::Msg {
-            channel: if i % 2 == 0 { 1 } else { 2 },
-            sequence: i,
-            log_time: 1000 + u64::from(i),
-            publish_time: 1000 + u64::from(i),
-            data: vec![1],
+        .map(|i| {
+            super::build::Msg::at(
+                if i % 2 == 0 { 1 } else { 2 },
+                i,
+                1000 + u64::from(i),
+                vec![1],
+            )
         })
         .collect();
     let w = super::build::write(
@@ -1075,7 +1058,7 @@ fn a_data_end_record_longer_than_its_crc_fails_a_linear_read() {
     b.insert(at + 13, 0);
     assert!(says(&env, &b, "a data end record longer than its fields"));
     let e = messages(&env, b, &[]).unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+    super::is_class(&e, ErrorClass::FailedReadFileNoHint);
 }
 
 #[test]

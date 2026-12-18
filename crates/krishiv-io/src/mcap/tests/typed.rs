@@ -192,11 +192,7 @@ fn typed_reads_need_one_schema_and_a_known_encoding() {
     // /pose and /diag carry different schemas.
     let o = env.options(&[("decode", "typed")]);
     let e = env.read(&file, &o).unwrap_err();
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::KrishivInvalidFormatOptionValue,
-        "{e}"
-    );
+    super::is_class(&e, ErrorClass::KrishivInvalidFormatOptionValue);
     assert!(e.to_string().contains("/diag"), "{e}");
     // The JSON channel alone reads.
     let o = env.options(&[("decode", "typed"), ("topics", "/diag")]);
@@ -211,11 +207,7 @@ fn typed_reads_need_one_schema_and_a_known_encoding() {
         ("messageSchema", "x INT"),
     ]);
     let e = env.read(&file, &o).unwrap_err();
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::KrishivInvalidFormatOptionValue,
-        "{e}"
-    );
+    super::is_class(&e, ErrorClass::KrishivInvalidFormatOptionValue);
     // A topic no channel has: no rows, an empty message struct.
     let o = env.options(&[("decode", "typed"), ("topics", "/none")]);
     assert_eq!(env.read(&file, &o).unwrap().num_rows(), 0);
@@ -224,11 +216,7 @@ fn typed_reads_need_one_schema_and_a_known_encoding() {
     let robot = env.put("robot.mcap", robot(Layout::indexed("zstd", 10)).bytes);
     let o = env.options(&[("decode", "typed"), ("topics", "/cam")]);
     let e = env.read(&robot, &o).unwrap_err();
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::KrishivUnsupportedFeature,
-        "{e}"
-    );
+    super::is_class(&e, ErrorClass::KrishivUnsupportedFeature);
 }
 
 #[test]
@@ -274,7 +262,7 @@ fn a_malformed_payload_fails_the_read() {
     let file = env.put("bad.mcap", w.bytes);
     let o = env.options(&[("decode", "typed")]);
     let e = env.read(&file, &o).unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+    super::is_class(&e, ErrorClass::FailedReadFileNoHint);
     assert!(e.causes().count() > 0, "{e:?}");
 
     // The same file read as envelopes is fine: payloads are not parsed.
@@ -332,13 +320,7 @@ fn json_file(payloads: &[&[u8]], schema: &'static [u8]) -> Vec<u8> {
     let rows: Vec<build::Msg> = payloads
         .iter()
         .zip(0u32..)
-        .map(|(p, i)| build::Msg {
-            channel: 1,
-            sequence: i,
-            log_time: 10 + u64::from(i),
-            publish_time: 10 + u64::from(i),
-            data: p.to_vec(),
-        })
+        .map(|(p, i)| build::Msg::at(1, i, 10 + u64::from(i), p.to_vec()))
         .collect();
     let schemas: &[build::Sch<'_>] = &[(1, "A", "jsonschema", schema)];
     let channels: &[build::Chan] = &[(1, 1, "/a", "json", &[])];
@@ -380,7 +362,7 @@ fn text_after_a_json_document_fails_the_read() {
         let bytes = json_file(&[br#"{"a":0}"#, tail], schema);
         let file = env.put(&format!("tail-{n}.mcap"), bytes);
         let e = env.read(&file, &o).unwrap_err();
-        assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+        super::is_class(&e, ErrorClass::FailedReadFileNoHint);
     }
 }
 
@@ -540,13 +522,7 @@ fn a_protobuf_schema_may_name_a_nested_message() {
 
     let env = Env::new();
     let rows: Vec<build::Msg> = (0..2u32)
-        .map(|i| build::Msg {
-            channel: 1,
-            sequence: i,
-            log_time: 10 + u64::from(i),
-            publish_time: 10 + u64::from(i),
-            data: vec![0x08, 5 + i.to_le_bytes()[0]],
-        })
+        .map(|i| build::Msg::at(1, i, 10 + u64::from(i), vec![0x08, 5 + i.to_le_bytes()[0]]))
         .collect();
     let schemas: &[build::Sch<'_>] = &[(1, "t.Outer.Inner", "protobuf", set)];
     let channels: &[build::Chan] = &[(1, 1, "/inner", "protobuf", &[])];
@@ -580,12 +556,13 @@ fn a_protobuf_schema_may_name_a_nested_message() {
 fn a_json_channel_without_a_schema_needs_message_schema() {
     let env = Env::new();
     let rows: Vec<build::Msg> = (0..2u32)
-        .map(|i| build::Msg {
-            channel: 1,
-            sequence: i,
-            log_time: 10 + u64::from(i),
-            publish_time: 10 + u64::from(i),
-            data: br#"{"t":"2026-01-01 00:00:00","n":1}"#.to_vec(),
+        .map(|i| {
+            build::Msg::at(
+                1,
+                i,
+                10 + u64::from(i),
+                br#"{"t":"2026-01-01 00:00:00","n":1}"#.to_vec(),
+            )
         })
         .collect();
     let channels: &[build::Chan] = &[(1, 0, "/free", "json", &[])];
@@ -596,11 +573,7 @@ fn a_json_channel_without_a_schema_needs_message_schema() {
     let e = env
         .read(&file, &env.options(&[("decode", "typed")]))
         .unwrap_err();
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::KrishivInvalidFormatOptionValue,
-        "{e}"
-    );
+    super::is_class(&e, ErrorClass::KrishivInvalidFormatOptionValue);
     assert!(e.to_string().contains("messageSchema"), "{e}");
 
     // With messageSchema it reads, timestamps without an offset in the
@@ -627,27 +600,25 @@ fn a_json_channel_without_a_schema_needs_message_schema() {
     assert_eq!(at("+05:00"), [Some(plus5), Some(plus5)]);
 }
 
-#[test]
-fn a_typed_json_time_without_a_date_takes_the_date_of_the_read() {
-    const DAY: i64 = 86_400_000_000;
-    let env = Env::new();
-    let rows = vec![build::Msg {
-        channel: 1,
-        sequence: 0,
-        log_time: 10,
-        publish_time: 10,
-        data: br#"{"t":"10:00:00"}"#.to_vec(),
-    }];
+/// A file of one JSON message `{"t":"10:00:00"}`, and the options reading it as a UTC timestamp.
+fn clock(env: &Env) -> (Vec<u8>, crate::options::FormatOptions) {
+    let rows = vec![build::Msg::at(1, 0, 10, br#"{"t":"10:00:00"}"#.to_vec())];
     let channels: &[build::Chan] = &[(1, 0, "/clock", "json", &[])];
-    let file = env.put(
-        "clock.mcap",
-        build::write(Layout::indexed("", 10), &[], channels, &rows).bytes,
-    );
+    let bytes = build::write(Layout::indexed("", 10), &[], channels, &rows).bytes;
     let o = env.options(&[
         ("decode", "typed"),
         ("messageSchema", "t TIMESTAMP"),
         ("timeZone", "UTC"),
     ]);
+    (bytes, o)
+}
+
+#[test]
+fn a_typed_json_time_without_a_date_takes_the_date_of_the_read() {
+    const DAY: i64 = 86_400_000_000;
+    let env = Env::new();
+    let (bytes, o) = clock(&env);
+    let file = env.put("clock.mcap", bytes);
     let now = || {
         i64::try_from(
             std::time::SystemTime::now()
@@ -753,10 +724,9 @@ fn typed_inference_skips_a_corrupt_file_under_ignore_corrupt_files() {
     let files = [bad.clone(), json.clone()];
     let o = env.options(&[("decode", "typed")]);
     let e = env.try_schema_of(&files, &o).unwrap_err();
-    assert_eq!(
-        e.error_class(),
+    super::is_class(
+        &e,
         krishiv_common::error::ErrorClass::FailedReadFileCannotReadFileFooter,
-        "{e}"
     );
     let o = env.options(&[("decode", "typed"), ("ignoreCorruptFiles", "true")]);
     let alone = env
@@ -770,10 +740,9 @@ fn typed_inference_skips_a_corrupt_file_under_ignore_corrupt_files() {
     let e = env
         .try_schema_of(std::slice::from_ref(&bad), &o)
         .unwrap_err();
-    assert_eq!(
-        e.error_class(),
+    super::is_class(
+        &e,
         krishiv_common::error::ErrorClass::FailedReadFileCannotReadFileFooter,
-        "{e}"
     );
 }
 
@@ -794,19 +763,11 @@ fn typed_inference_skips_a_missing_file_under_ignore_missing_files() {
     let files = [gone.clone(), json.clone()];
     let o = env.options(&[("decode", "typed")]);
     let e = env.try_schema_of(&files, &o).unwrap_err();
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::FailedReadFileFileNotExist,
-        "{e}"
-    );
+    super::is_class(&e, ErrorClass::FailedReadFileFileNotExist);
     // Corrupt files only: a missing one still fails.
     let o = env.options(&[("decode", "typed"), ("ignoreCorruptFiles", "true")]);
     let e = env.try_schema_of(&files, &o).unwrap_err();
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::FailedReadFileFileNotExist,
-        "{e}"
-    );
+    super::is_class(&e, ErrorClass::FailedReadFileFileNotExist);
     let o = env.options(&[("decode", "typed"), ("ignoreMissingFiles", "true")]);
     let alone = env
         .try_schema_of(
@@ -819,11 +780,7 @@ fn typed_inference_skips_a_missing_file_under_ignore_missing_files() {
     let e = env
         .try_schema_of(std::slice::from_ref(&gone), &o)
         .unwrap_err();
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::FailedReadFileFileNotExist,
-        "{e}"
-    );
+    super::is_class(&e, ErrorClass::FailedReadFileFileNotExist);
 }
 
 #[test]
@@ -901,21 +858,8 @@ fn two_reads_over_one_metadata_take_their_own_dates() {
 
     const DAY: i64 = 86_400_000_000;
     let env = Env::new();
-    let rows = vec![build::Msg {
-        channel: 1,
-        sequence: 0,
-        log_time: 10,
-        publish_time: 10,
-        data: br#"{"t":"10:00:00"}"#.to_vec(),
-    }];
-    let channels: &[build::Chan] = &[(1, 0, "/clock", "json", &[])];
-    let bytes = build::write(Layout::indexed("", 10), &[], channels, &rows).bytes;
+    let (bytes, o) = clock(&env);
     let file = env.put("clock-twice.mcap", bytes.clone());
-    let o = env.options(&[
-        ("decode", "typed"),
-        ("messageSchema", "t TIMESTAMP"),
-        ("timeZone", "UTC"),
-    ]);
     let req = ScanRequest::all(env.try_schema_of(std::slice::from_ref(&file), &o).unwrap());
     // One metadata, as the cache keeps it, read by two decoders that
     // started on different days.

@@ -15,13 +15,12 @@ use crate::request::{ColumnPath, ScanRequest};
 
 /// One message of `len` bytes on `/imu`.
 fn one_message(len: usize) -> Vec<Msg> {
-    vec![Msg {
-        channel: 1,
-        sequence: 0,
-        log_time: 1000,
-        publish_time: 1000,
-        data: (0..len).map(|i| (i % 251).to_le_bytes()[0]).collect(),
-    }]
+    vec![Msg::at(
+        1,
+        0,
+        1000,
+        (0..len).map(|i| (i % 251).to_le_bytes()[0]).collect(),
+    )]
 }
 
 #[test]
@@ -91,13 +90,7 @@ fn the_payloads_left_in_a_chunk_after_a_batch_closes_are_announced() {
     // with the chunk, before any is made: when the first batch is returned,
     // a read of the payloads holds that much more than one without them.
     let msgs: Vec<Msg> = (0..40_u32)
-        .map(|i| Msg {
-            channel: 1,
-            sequence: i,
-            log_time: 1000 + u64::from(i),
-            publish_time: 1000 + u64::from(i),
-            data: vec![7; 1 << 20],
-        })
+        .map(|i| Msg::at(1, i, 1000 + u64::from(i), vec![7; 1 << 20]))
         .collect();
     let w = build::write(
         Layout::indexed("zstd", 40),
@@ -265,7 +258,7 @@ fn a_chunks_channel_that_repeats_a_key_fails_every_reader() {
                 let e = env
                     .scan(&file, &ScanRequest::all(env.schema(&o)), &o)
                     .expect_err(&format!("{base:?}"));
-                assert_eq!(e.error_class(), ErrorClass::FailedReadFileNoHint, "{e}");
+                super::is_class(&e, ErrorClass::FailedReadFileNoHint);
             }
         }
     }
@@ -429,11 +422,7 @@ fn a_summary_crc_is_checked_when_the_footer_records_one() {
     };
     assert_eq!(rows(&read(crc).unwrap()), 40);
     let e = read(crc ^ 1).expect_err("a wrong summary CRC");
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::FailedReadFileCannotReadFileFooter,
-        "{e}"
-    );
+    super::is_class(&e, ErrorClass::FailedReadFileCannotReadFileFooter);
     // A damaged summary byte under a correct footer CRC.
     let mut b = w.bytes.clone();
     b[at + 25..at + 29].copy_from_slice(&crc.to_le_bytes());
@@ -444,11 +433,7 @@ fn a_summary_crc_is_checked_when_the_footer_records_one() {
     let e = env
         .scan(&file, &ScanRequest::all(env.schema(&o)), &o)
         .expect_err("a damaged summary");
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::FailedReadFileCannotReadFileFooter,
-        "{e}"
-    );
+    super::is_class(&e, ErrorClass::FailedReadFileCannotReadFileFooter);
 }
 
 #[test]
@@ -464,10 +449,6 @@ fn a_footer_must_be_twenty_bytes_long() {
         let e = env
             .scan(&file, &ScanRequest::all(env.schema(&o)), &o)
             .expect_err(&format!("{layout:?}"));
-        assert_eq!(
-            e.error_class(),
-            ErrorClass::FailedReadFileCannotReadFileFooter,
-            "{e}"
-        );
+        super::is_class(&e, ErrorClass::FailedReadFileCannotReadFileFooter);
     }
 }

@@ -12,6 +12,27 @@
 //! (`website/docs/spec/index.md` of foxglove/mcap), so that chunk codecs,
 //! indexes and damage can be chosen freely.
 
+/// Asserts that `e` has `class`.
+#[track_caller]
+fn is_class(e: &KrishivError, class: krishiv_common::error::ErrorClass) {
+    assert_eq!(e.error_class(), class, "{e}");
+}
+
+/// The bytes of `ranges` of `bytes`, as the scheduler would deliver them.
+fn answer(
+    bytes: &[u8],
+    ranges: Vec<std::ops::Range<u64>>,
+) -> Vec<(std::ops::Range<u64>, bytes::Bytes)> {
+    let at = |o: u64| usize::try_from(o).unwrap();
+    ranges
+        .into_iter()
+        .map(|r| {
+            let b = bytes::Bytes::copy_from_slice(&bytes[at(r.start)..at(r.end)]);
+            (r, b)
+        })
+        .collect()
+}
+
 mod build;
 mod conformance;
 mod damage;
@@ -339,16 +360,7 @@ impl Env {
                         }
                     }
                     Step::NeedData(ranges) => {
-                        let data = ranges
-                            .into_iter()
-                            .map(|r| {
-                                let at = |o: u64| usize::try_from(o).unwrap();
-                                let b =
-                                    bytes::Bytes::copy_from_slice(&bytes[at(r.start)..at(r.end)]);
-                                (r, b)
-                            })
-                            .collect();
-                        d.push(data).unwrap();
+                        d.push(answer(bytes, ranges)).unwrap();
                     }
                     Step::Batch(b) => batches.push(b.num_rows()),
                     _ => return (asks, batches),
@@ -386,16 +398,7 @@ impl Env {
             loop {
                 match d.step().unwrap() {
                     Step::NeedData(ranges) => {
-                        let data = ranges
-                            .into_iter()
-                            .map(|r| {
-                                let at = |o: u64| usize::try_from(o).unwrap();
-                                let b =
-                                    bytes::Bytes::copy_from_slice(&bytes[at(r.start)..at(r.end)]);
-                                (r, b)
-                            })
-                            .collect();
-                        d.push(data).unwrap();
+                        d.push(answer(bytes, ranges)).unwrap();
                     }
                     Step::Batch(b) => batches.push((d.buffered_bytes(), b.num_rows())),
                     _ => return batches,
@@ -425,16 +428,7 @@ impl Env {
             loop {
                 match d.step().unwrap() {
                     Step::NeedData(ranges) => {
-                        let data = ranges
-                            .into_iter()
-                            .map(|r| {
-                                let at = |o: u64| usize::try_from(o).unwrap();
-                                let b =
-                                    bytes::Bytes::copy_from_slice(&bytes[at(r.start)..at(r.end)]);
-                                (r, b)
-                            })
-                            .collect();
-                        d.push(data).unwrap();
+                        d.push(answer(bytes, ranges)).unwrap();
                     }
                     Step::Batch(b) => out.push(b),
                     _ => return out,

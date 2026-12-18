@@ -52,14 +52,21 @@ fn layouts() -> [Layout; 2] {
 /// `n` messages on channel 1, each `data`.
 fn messages(n: u32, data: &[u8]) -> Vec<Msg> {
     (0..n)
-        .map(|i| Msg {
-            channel: 1,
-            sequence: i,
-            log_time: 10 + u64::from(i),
-            publish_time: 10 + u64::from(i),
-            data: data.to_vec(),
-        })
+        .map(|i| Msg::at(1, i, 10 + u64::from(i), data.to_vec()))
         .collect()
+}
+
+/// The DDL of a list of structs of `fields` BIGINT fields, and a payload of 20,000 empty objects.
+fn wide_list(fields: usize) -> (String, Vec<u8>) {
+    let names: Vec<String> = (0..fields).map(|i| format!("f{i}: BIGINT")).collect();
+    let mut payload = b"{\"items\":[".to_vec();
+    payload.extend_from_slice(&b"{},".repeat(20_000));
+    payload.pop();
+    payload.extend_from_slice(b"]}");
+    (
+        format!("items ARRAY<STRUCT<{}>>", names.join(", ")),
+        payload,
+    )
 }
 
 #[test]
@@ -67,13 +74,8 @@ fn a_json_list_of_wide_elements_is_reserved_before_it_is_decoded() {
     let env = Env::new();
     // Each payload is a list of 20,000 empty objects (60 KB), typed as a
     // struct of 100 BIGINT fields: each message decodes to about 18 MB.
-    let fields: Vec<String> = (0..100).map(|i| format!("f{i}: BIGINT")).collect();
-    let schema = format!("items ARRAY<STRUCT<{}>>", fields.join(", "));
+    let (schema, payload) = wide_list(100);
     let kv = [("decode", "typed"), ("messageSchema", schema.as_str())];
-    let mut payload = b"{\"items\":[".to_vec();
-    payload.extend_from_slice(&b"{},".repeat(20_000));
-    payload.pop();
-    payload.extend_from_slice(b"]}");
     for layout in layouts() {
         let schemas: &[build::Sch<'_>] = &[(1, "A", "jsonschema", b"{}")];
         let channels: &[Chan] = &[(1, 1, "/a", "json", &[])];
@@ -97,13 +99,8 @@ fn the_typed_column_waits_for_its_grant() {
     // The wide list above, with each ask withheld once: the decoder, stepped
     // again before its typed column's ask is granted, asks again before it
     // reads another row or decodes the column.
-    let fields: Vec<String> = (0..100).map(|i| format!("f{i}: BIGINT")).collect();
-    let schema = format!("items ARRAY<STRUCT<{}>>", fields.join(", "));
+    let (schema, payload) = wide_list(100);
     let kv = [("decode", "typed"), ("messageSchema", schema.as_str())];
-    let mut payload = b"{\"items\":[".to_vec();
-    payload.extend_from_slice(&b"{},".repeat(20_000));
-    payload.pop();
-    payload.extend_from_slice(b"]}");
     for layout in layouts() {
         let schemas: &[build::Sch<'_>] = &[(1, "A", "jsonschema", b"{}")];
         let channels: &[Chan] = &[(1, 1, "/a", "json", &[])];
@@ -564,11 +561,7 @@ fn a_long_metadata_record_is_refused_before_it_is_fetched() {
             }
         }
     });
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::KrishivCompressedChunkTooLarge,
-        "{e}"
-    );
+    super::is_class(&e, ErrorClass::KrishivCompressedChunkTooLarge);
     assert!(longest <= 4 << 20, "{longest}");
 }
 
