@@ -13,6 +13,10 @@ images = spark.read.format("image").option("dropInvalid", "true").load("photos/"
 images.select("image.origin", "image.width", "image.height").show()
 ```
 
+## Known differences
+
+- Progressive and CMYK JPEG files are not golden-checked against Spark (the goldens hold baseline gray and RGB JPEG only). Pixel values for them may differ from Spark's, which decodes through the JDK's ImageIO. A file the decoder rejects is an invalid row, as above.
+
 ## Options
 
 Every option is read from `spark.read.option(key, value)`, matched without regard to case. An unknown option is accepted with a warning that names the closest known one; with `krishiv.io.strictOptions=true` it is an error.
