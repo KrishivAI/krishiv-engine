@@ -105,6 +105,31 @@ impl LocalStreamChannel {
         (held, st.memory.as_ref().map_or(0, Reservation::size))
     }
 
+    /// Input `from`'s unspent credit and queued frames.
+    fn credit_and_queue(&self, edge: EdgeId, to: u32, from: u32) -> (usize, usize) {
+        let port = self.port(edge, to);
+        let st = lock(&port.state);
+        st.inputs
+            .get(&from)
+            .map_or((0, 0), |i| (i.grant(), i.queue.len()))
+    }
+
+    /// Waits until input `from` queued frames and kept less credit than a
+    /// floor: a sender with at least a floor of rows left then waits for
+    /// more (`next_slice`).
+    async fn until_spent(&self, edge: EdgeId, to: u32, from: u32) {
+        within(async {
+            loop {
+                let (credit, queued) = self.credit_and_queue(edge, to, from);
+                if credit < self.config.min_input_bytes && queued > 0 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
+
     fn assert_within_reservation(&self, edge: EdgeId, to: u32) {
         let (held, _) = self.held(edge, to);
         let shared: usize = held.iter().map(|h| h.1).sum();
@@ -159,6 +184,31 @@ async fn ordering_violations_are_internal_errors() {
         schema_err.to_string().contains("another schema"),
         "{schema_err}"
     );
+}
+
+#[tokio::test]
+async fn queued_barriers_are_bounded_and_freed_as_they_are_read() {
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let mut tx = ch.sender(EDGE, 0, 0, schema()).unwrap();
+    let cap = u64::try_from(MAX_QUEUED_BARRIERS).unwrap();
+    for e in 0..cap {
+        tx.send(watermark(i64::try_from(e).unwrap() * 1000))
+            .await
+            .unwrap();
+        tx.send(barrier(e)).await.unwrap();
+    }
+    let over = tx.send(barrier(cap)).await.unwrap_err();
+    assert!(over.to_string().contains("barriers queued"), "{over}");
+    // The refused barrier changed nothing: once one is read, it goes.
+    let (_, first) = within(rx.recv()).await.unwrap().unwrap();
+    assert_eq!(kind(&first), "wm0");
+    let (_, first) = within(rx.recv()).await.unwrap().unwrap();
+    assert_eq!(kind(&first), "barrier0");
+    tx.send(barrier(cap)).await.unwrap();
+    let over = tx.send(barrier(cap + 1)).await.unwrap_err();
+    assert!(over.to_string().contains("barriers queued"), "{over}");
 }
 
 #[tokio::test]
@@ -327,7 +377,7 @@ async fn one_blocked_input_and_a_full_shared_part_do_not_hang() {
         Some((0, "barrier0".into()))
     );
     rx.block(0);
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    ch.until_spent(EDGE, 0, 0).await;
     ch.assert_within_reservation(EDGE, 0);
     // Input 1 still moves rows through its floor.
     let feed = tokio::spawn(async move {
@@ -756,6 +806,11 @@ fn reader_over(
 }
 
 #[expect(clippy::unwrap_used, reason = "test helper")]
+async fn reader_next(r: &mut StreamExchangeReader) -> String {
+    kind(&within(r.recv()).await.unwrap().unwrap())
+}
+
+#[expect(clippy::unwrap_used, reason = "test helper")]
 async fn reader_drain(r: &mut StreamExchangeReader) -> Vec<String> {
     let mut out = Vec::new();
     while let Some(f) = within(r.recv()).await.unwrap() {
@@ -788,7 +843,15 @@ async fn a_reader_aligns_barriers_dedups_epoch_starts_and_ends_once() {
     assert_eq!(got.iter().filter(|k| *k == "start").count(), 2, "{got:?}");
     assert_eq!(got.iter().filter(|k| *k == "barrier0").count(), 1);
     assert!(got[..b].contains(&"data1".to_owned()) && got[..b].contains(&"data2".to_owned()));
-    assert!(!got[..b].contains(&"data7".to_owned()), "{got:?}");
+    // The early input's next-epoch rows come once, after the barrier.
+    let d7: Vec<_> = got
+        .iter()
+        .enumerate()
+        .filter(|(_, k)| *k == "data7")
+        .map(|(p, _)| p)
+        .collect();
+    assert_eq!(d7.len(), 1, "{got:?}");
+    assert!(b < d7[0] && d7[0] < got.len() - 1, "{got:?}");
     assert_eq!(got.last().unwrap(), "end");
     assert_eq!(got.iter().filter(|k| *k == "end").count(), 1);
 }
@@ -799,26 +862,29 @@ async fn a_reader_aligns_barriers_dedups_epoch_starts_and_ends_once() {
 async fn a_reader_merges_watermarks() {
     let ch = LocalStreamChannel::new(StreamChannelConfig::default());
     let (mut r, mut tx, _root) = reader_over(&ch, 2);
+    // Each frame is read before the next is sent, so the channel's
+    // latest-wins never folds one into another.
     tx[0].send(watermark(5000)).await.unwrap();
     // Input 1 has no value yet: it holds the merge at i64::MIN.
+    assert_eq!(reader_next(&mut r).await, "wm-9223372036854775808");
     tx[1]
         .send(wm_state(i64::MIN, InputState::Idle))
         .await
         .unwrap();
+    // Idle, input 1 no longer holds it back.
+    assert_eq!(reader_next(&mut r).await, "wm5000");
     tx[0].send(watermark(7000)).await.unwrap();
+    assert_eq!(reader_next(&mut r).await, "wm7000");
+    // Active again at 9000: the min stays 7000, so nothing new is sent.
     tx[1]
         .send(wm_state(9000, InputState::Active))
         .await
         .unwrap();
-    for t in &mut tx {
-        t.send(StreamFrame::End).await.unwrap();
-    }
-    let got = reader_drain(&mut r).await;
-    assert_eq!(
-        got,
-        ["wm-9223372036854775808", "wm7000", "wm9000", "end"],
-        "{got:?}"
-    );
+    tx[0].send(StreamFrame::End).await.unwrap();
+    // Input 0 ended: input 1 alone counts.
+    assert_eq!(reader_next(&mut r).await, "wm9000");
+    tx[1].send(StreamFrame::End).await.unwrap();
+    assert_eq!(reader_drain(&mut r).await, ["end"]);
 }
 
 #[tokio::test]
