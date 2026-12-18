@@ -329,7 +329,12 @@ impl ErrorBody {
             message_parameters: error
                 .message_parameters()
                 .iter()
-                .map(|(k, v)| ((*k).to_owned(), v.clone()))
+                .map(|(k, v)| {
+                    (
+                        (*k).to_owned(),
+                        krishiv_common::redact::redact(v).into_owned(),
+                    )
+                })
                 .collect(),
             error_id: id,
         }

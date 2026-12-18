@@ -71,7 +71,92 @@ pub(super) fn router(inner: Arc<StatementInner>) -> Router {
         .route("/api/sql/v1", any(no_route))
         .route("/api/sql/v1/", any(no_route))
         .route("/api/sql/v1/{*rest}", any(no_route))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&inner),
+            browser_guard,
+        ))
         .with_state(inner)
+}
+
+/// Requests from a browser (threat model T-W1, T-W5). With authentication off there is no token,
+/// so the shape of a request is the only defence against a web page in the operator's browser:
+/// a request that is not `GET` or `HEAD` must be `application/json`, which no CORS-simple
+/// cross-origin request can be (`415`), and on a loopback listener a `Host` outside `localhost`,
+/// `127.0.0.1`, `[::1]` and the allowed hosts is refused (`421`, DNS rebinding). Both checks come
+/// before authentication and apply to every route, 404 included.
+async fn browser_guard(
+    State(inner): State<Arc<StatementInner>>,
+    request: Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if inner.config.loopback && !host_allowed(&request, &inner.config.allowed_hosts) {
+        return refuse(
+            StatusCode::MISDIRECTED_REQUEST,
+            "the Host header is not one this listener serves",
+        );
+    }
+    if !matches!(
+        *request.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD
+    ) && !json_content_type(request.headers())
+    {
+        return refuse(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "the Content-Type must be application/json",
+        );
+    }
+    next.run(request).await
+}
+
+fn refuse(status: StatusCode, reason: &str) -> Response {
+    let mut response = invalid(reason);
+    *response.status_mut() = status;
+    response
+}
+
+fn json_content_type(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("application/json")
+        })
+}
+
+/// The host part of `Host` (no port) is a loopback name or one the operator allowed.
+fn host_allowed(request: &Request, allowed: &[String]) -> bool {
+    let Some(host) = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| request.uri().host())
+    else {
+        return false;
+    };
+    let is_port = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    // `[v6]` or `[v6]:port` for an IPv6 literal, else `name` or `name:port`; anything else is refused.
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        let Some((inner, tail)) = rest.split_once(']') else {
+            return false;
+        };
+        if !(tail.is_empty() || tail.strip_prefix(':').is_some_and(is_port)) {
+            return false;
+        }
+        format!("[{inner}]")
+    } else {
+        match host.rsplit_once(':') {
+            Some((h, port)) if is_port(port) => h.to_owned(),
+            Some(_) => return false,
+            None => host.to_owned(),
+        }
+    };
+    let name = name.to_ascii_lowercase();
+    matches!(name.as_str(), "localhost" | "127.0.0.1" | "[::1]")
+        || allowed.iter().any(|a| a.eq_ignore_ascii_case(&name))
 }
 
 fn json_response(status: StatusCode, body: &Value) -> Response {

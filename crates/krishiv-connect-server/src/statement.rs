@@ -23,9 +23,9 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use krishiv_common::config::{
-    Config, ConfigEntry, ConfigValue, STATEMENT_CHUNK_BYTES, STATEMENT_MAX_ACTIVE_PER_CALLER,
-    STATEMENT_MAX_RESULT_BYTES, STATEMENT_MAX_STORE_BYTES, STATEMENT_RESULT_DIR,
-    STATEMENT_RESULT_TTL, STATEMENT_STREAM_IDLE_TIMEOUT,
+    Config, ConfigEntry, ConfigValue, SERVER_ALLOWED_HOSTS, STATEMENT_CHUNK_BYTES,
+    STATEMENT_MAX_ACTIVE_PER_CALLER, STATEMENT_MAX_RESULT_BYTES, STATEMENT_MAX_STORE_BYTES,
+    STATEMENT_RESULT_DIR, STATEMENT_RESULT_TTL, STATEMENT_STREAM_IDLE_TIMEOUT,
 };
 
 use crate::auth::ConnectAuth;
@@ -74,6 +74,12 @@ pub struct StatementConfig {
     /// progress; one more answers `429 KRISHIV_STATEMENT_TOO_MANY_READS`. Not a config key:
     /// [`DEFAULT_MAX_READS_PER_CALLER`] unless a host sets it.
     pub max_reads_per_caller: usize,
+    /// Whether the listener is bound to a loopback address: then a request's `Host` must be a
+    /// loopback name or one of [`Self::allowed_hosts`] (DNS rebinding). `true` unless the host
+    /// that mounts the router says otherwise.
+    pub loopback: bool,
+    /// Host names (no port) served besides the loopback names: `krishiv.server.allowedHosts`.
+    pub allowed_hosts: Vec<String>,
 }
 
 /// The default of [`StatementConfig::max_reads_per_caller`]: a client reads chunks a few at a
@@ -112,6 +118,16 @@ impl StatementConfig {
             stream_idle_timeout: duration(&STATEMENT_STREAM_IDLE_TIMEOUT)
                 .unwrap_or(Duration::from_secs(300)),
             max_reads_per_caller: DEFAULT_MAX_READS_PER_CALLER,
+            loopback: true,
+            allowed_hosts: match config.get(&SERVER_ALLOWED_HOSTS) {
+                Some(ConfigValue::String(s)) => s
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|h| !h.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+                _ => Vec::new(),
+            },
         }
     }
 }
