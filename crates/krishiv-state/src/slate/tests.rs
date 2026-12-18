@@ -537,6 +537,11 @@ impl Stall {
         }
     }
 
+    /// How long the compactor's visible state has not changed.
+    fn quiet(&self) -> std::time::Duration {
+        self.since.elapsed()
+    }
+
     /// Records the compactor's visible state; panics with `what` once it has not changed for
     /// [`Self::LIMIT`].
     fn check(&mut self, m: &::slatedb::VersionedManifest, what: &str) {
@@ -596,10 +601,16 @@ async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
             .unwrap_or_else(|e| panic!("{e}"));
     }
     // The cold state sits in compacted runs of the first instance, none in L0, before the first
-    // restart.
+    // restart. A compactor that runs between the commits above can leave one small L0 file beside
+    // a run four times its size, which `merges_small_runs` never merges; a pass that still sees
+    // L0 files for 2 s without compaction progress commits a few warm rows (key group 1), at most
+    // three times, so that file gets a similar-sized partner.
     let mut stall = Stall::new();
-    let first = h
-        .commit_epoch(EpochId(5))
+    let mut partners = 0;
+    let mut last_partner = tokio::time::Instant::now();
+    let mut epoch = 5;
+    let mut first = h
+        .commit_epoch(EpochId(epoch))
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     loop {
@@ -615,9 +626,25 @@ async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
                 m.compacted().len()
             ),
         );
+        let two_s = std::time::Duration::from_secs(2);
+        if partners < 3 && stall.quiet() > two_s && last_partner.elapsed() > two_s {
+            partners += 1;
+            last_partner = tokio::time::Instant::now();
+            epoch += 1;
+            for i in 0..8_u32 {
+                h.put(
+                    key(1, &format!("warm{epoch}-{i}")),
+                    Bytes::from("w".repeat(64)),
+                );
+            }
+            first = h
+                .commit_epoch(EpochId(epoch))
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    let mut epoch = 6;
+    epoch += 1;
     let mut snap = h
         .commit_epoch(EpochId(epoch))
         .await
