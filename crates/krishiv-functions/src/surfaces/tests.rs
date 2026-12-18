@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::python::{
     Generated, PY_PATH, PYI_PATH, argument, declaration, generate, generate_for_registry,
-    natural_cmp, out_of_date, wrap,
+    hand_written_stubs, natural_cmp, out_of_date, stubs_now_supported, wrap,
 };
 use super::{
     Exclusion, Kind, REGENERATE_COMMAND, REGENERATE_VARS, Row, Surface, Ty, parse_params, table,
@@ -351,4 +351,72 @@ fn a_tuple_wrapper_given_only_a_mode_sends_the_default_sketch_size_first() {
             "{name}: {body}"
         );
     }
+}
+
+/// The stubs of `functions.py` whose registry function is implemented: TIME and GEOMETRY, which the Python
+/// surface does not generate yet. This is the input of IE-3a (I4a); it only shrinks. A stub added for an
+/// implemented function, or a name here that stopped being a stub, fails the test below.
+const KNOWN_STUBS: &[&str] = &[
+    "current_time",
+    "make_time",
+    "st_asbinary",
+    "st_geogfromwkb",
+    "st_geomfromwkb",
+    "st_setsrid",
+    "st_srid",
+    "time_diff",
+    "time_from_micros",
+    "time_from_millis",
+    "time_from_seconds",
+    "time_to_micros",
+    "time_to_millis",
+    "time_to_seconds",
+    "time_trunc",
+    "to_time",
+    "try_to_time",
+];
+
+/// A hand-written `not_implemented` stub of `functions.py` whose registry function is implemented is a gap the
+/// engine has closed: it must become a generated or a working wrapper. Only `KNOWN_STUBS` may remain (ratchet).
+#[test]
+fn no_python_stub_names_an_implemented_function() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = std::fs::read_to_string(root.join("python/krishiv/sql/functions.py"))
+        .expect("reads functions.py");
+    assert!(
+        !hand_written_stubs(&source).is_empty(),
+        "the stub scan found no stubs: did functions.py change shape?"
+    );
+    let registry = crate::registry::builtins();
+    let implemented: BTreeSet<&str> = registry.functions().iter().map(|d| d.name).collect();
+    let mut now_supported = stubs_now_supported(&source, &implemented);
+    now_supported.sort();
+    let new: Vec<&String> = now_supported
+        .iter()
+        .filter(|n| !KNOWN_STUBS.contains(&n.as_str()))
+        .collect();
+    assert!(
+        new.is_empty(),
+        "functions.py raises not_implemented for functions the registry implements: {new:?}; write the wrapper"
+    );
+    let fixed: Vec<&&str> = KNOWN_STUBS
+        .iter()
+        .filter(|n| !now_supported.iter().any(|s| s == **n))
+        .collect();
+    assert!(
+        fixed.is_empty(),
+        "{fixed:?} is no longer a stub for an implemented function: remove it from KNOWN_STUBS"
+    );
+}
+
+#[test]
+fn the_stub_scan_maps_a_python_name_to_its_registry_name() {
+    let source = "def keep(x):\n    return x\n\n\ndef sumDistinct(col):\n    \"\"\"d\"\"\"\n    raise not_implemented(\"F.sumDistinct\")\n\n\ndef product(col):\n    raise not_implemented(\"p\")\n";
+    let stubs = hand_written_stubs(source);
+    assert_eq!(
+        stubs.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(),
+        ["sumDistinct", "product"]
+    );
+    let implemented: BTreeSet<&str> = [stubs[0].1.as_str()].into_iter().collect();
+    assert_eq!(stubs_now_supported(source, &implemented), ["sumDistinct"]);
 }

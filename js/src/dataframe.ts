@@ -5,7 +5,14 @@ import { KrishivError } from "./errors.js";
 import { collectTable, toObjects, type ObjectOptions, type Row } from "./result.js";
 
 // Always backtick-quoted, so reserved words (`select`, `order`) work as column names.
-const q = (name: string): string => "`" + name.replaceAll("`", "``") + "`";
+// The engine rewrites `${...}` in the SQL text, identifiers included (`spark.sql.variable.substitute`),
+// and an identifier has no escaped form that avoids it, so every identifier refuses it here.
+const q = (name: string): string => {
+  if (name.includes("${")) {
+    throw new TypeError(`a column name cannot hold "\${": the engine would substitute a variable there (got ${name})`);
+  }
+  return "`" + name.replaceAll("`", "``") + "`";
+};
 
 /** The parts of a column name, split as Spark's `UnresolvedAttribute.parseAttributeName` splits it. */
 function nameParts(name: string): string[] {
@@ -73,18 +80,14 @@ export function col(name: string): Column {
   const parts = nameParts(name);
   // A last part written as a bare `*` is a star; in backticks it is a column called `*`.
   const star = name === "*" || name.endsWith(".*");
-  // The engine rewrites `${...}` in the SQL text, identifiers included (`spark.sql.variable.substitute`),
-  // and an identifier has no escaped form that avoids it.
-  if (parts.some((p) => p.includes("${"))) {
-    throw new TypeError(`a column name cannot hold "\${": the engine would substitute a variable there (got ${name})`);
-  }
   return new Column(parts.map((p, i) => (star && i === parts.length - 1 ? "*" : q(p))).join("."));
 }
 
 const BIGINT_MIN = -(2n ** 63n), BIGINT_MAX = 2n ** 63n - 1n;
 
 /**
- * A literal. An integer is INT when it fits and BIGINT otherwise, another number is DOUBLE, a `Date` is a
+ * A literal. A safe integer (at most 2^53 - 1 in magnitude) is INT when it fits and BIGINT otherwise; any other
+ * number, `-0` and an integer beyond that range included, is DOUBLE, so pass a `bigint` for a larger BIGINT. A `Date` is a
  * TIMESTAMP at that instant, bytes are BINARY and `null` is NULL. A string with a quote, a backslash or a
  * control character, or a `${`, is sent as the cast of its UTF-8 bytes, which reads the same with
  * `spark.sql.parser.escapedStringLiterals` on and off and is not rewritten by variable substitution. A lone

@@ -14,6 +14,25 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
+/// The released builder names of the generated function surfaces (ADR 0063, design D7).
+const RELEASED_NAMES: &str = "crates/krishiv-functions/src/surfaces/released-names.json";
+
+/// Whether the krishiv-functions test of the file passes in strict mode (every builder listed, none changed).
+fn released_names_match(root: &Path) -> bool {
+    Command::new("cargo")
+        .args([
+            "test",
+            "-q",
+            "-p",
+            "krishiv-functions",
+            "released_names_match_the_tree",
+        ])
+        .env("KRISHIV_RELEASE_CHECK", "1")
+        .current_dir(root)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 /// Files a release depends on; a missing one is a failed check.
 const REQUIRED_FILES: &[&str] = &[
     "RELEASING.md",
@@ -389,6 +408,15 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
         r.check(
             text.contains(needle),
             format!("third-party notices in {artifact} ({file} names {needle})"),
+        );
+    }
+
+    if root.join(RELEASED_NAMES).is_file() {
+        r.check(
+            released_names_match(root),
+            format!(
+                "{RELEASED_NAMES} lists exactly the generated builders (fix: KRISHIV_WRITE_RELEASED_NAMES={version} cargo test -p krishiv-functions released_names)"
+            ),
         );
     }
 
