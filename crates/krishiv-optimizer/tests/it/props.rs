@@ -1155,3 +1155,124 @@ fn a_filter_ordering_leaves_on_a_leaf_is_ordered_where_tidying_puts_it() {
         eval::rows(&db, plan.root())
     );
 }
+
+/// Seed 9318649201597630890 of `random_queries_reach_the_lowest_operator` (CI run 50082672131):
+/// two anti joins over a grouped `count(*)`, the plan not a fixed point.
+#[test]
+fn two_anti_joins_over_a_count_reach_a_fixed_point() {
+    let seed = 9_318_649_201_597_630_890u64;
+    let ctx = support::ctx();
+    let sql = Gen::new(seed).top();
+    assert_eq!(
+        sql,
+        "SELECT x1.c0 + 1 AS c0, x1.c0 AS c1, x1.c0 + 1 AS c2 FROM (SELECT x2.a AS c0, count(*) \
+         AS c1 FROM t AS x2 WHERE x2.b IS NULL GROUP BY x2.a) AS x1 LEFT ANTI JOIN (SELECT x4.b AS \
+         c0 FROM t AS x4 WHERE x4.c <> 1) AS x3 ON x3.c0 = 'z' AND coalesce(x1.c1, 2) = 1 LEFT \
+         ANTI JOIN (SELECT x6.a AS c0, count(*) AS c1 FROM u AS x6 WHERE coalesce(x6.d, 'y') = \
+         'x' GROUP BY x6.a) AS x5 ON x1.c0 = x5.c0 AND (x1.c0 <> 3 OR x1.c1 IS NULL) WHERE x1.c1 \
+         <=> 1"
+    );
+    let plan = support::resolve(&sql, &ctx);
+    let optimized = optimize(&plan).unwrap();
+    let again = optimize(&optimized).unwrap();
+    assert!(
+        again.structurally_eq(&optimized),
+        "not a fixed point:\n{}\n{}",
+        optimized.root(),
+        again.root()
+    );
+    no_pushdown_missed(optimized.root(), &sql);
+    let db = data::small(seed);
+    assert_eq!(
+        eval::rows(&db, optimized.root()),
+        eval::rows(&db, plan.root())
+    );
+}
+
+/// The second seed's shape with other derived tables as the aggregate the restriction's
+/// domain reads (#1384 review, P1): an aggregate or `DISTINCT` under it, whose outputs only
+/// the main query reads, kept the domain on a shared body in the first optimization and not in
+/// the second. Each variant is restricted, a fixed point, and returns the unoptimized rows.
+#[test]
+fn a_restriction_domain_over_nested_aggregates_reaches_a_fixed_point() {
+    let ctx = support::ctx();
+    let x1s = [
+        "SELECT x2.a AS c0, count(*) AS c1 FROM t AS x2 WHERE x2.b IS NULL GROUP BY x2.a",
+        "SELECT x2.a AS c0, sum(x2.c) AS c1 FROM t AS x2 WHERE x2.b IS NULL GROUP BY x2.a",
+        "SELECT x2.a AS c0, count(*) AS c1 FROM t AS x2 JOIN t AS x7 ON x2.a = x7.a WHERE x2.b IS \
+         NULL GROUP BY x2.a",
+        "SELECT x2.a AS c0, sum(x7.c) AS c1 FROM t AS x2 JOIN t AS x7 ON x2.a = x7.a WHERE x2.b IS \
+         NULL GROUP BY x2.a",
+        "SELECT x2.a AS c0, sum(x7.c) AS c1 FROM t AS x2 LEFT JOIN t AS x7 ON x2.a = x7.a WHERE \
+         x2.b IS NULL GROUP BY x2.a",
+        // The review's two failing shapes.
+        "SELECT x2.a AS c0, sum(x2.c) AS c1 FROM (SELECT DISTINCT a, b, c FROM t) AS x2 WHERE x2.b \
+         IS NULL GROUP BY x2.a",
+        "SELECT x2.a AS c0, sum(x2.c) AS c1 FROM (SELECT a, b, max(c) AS c FROM t GROUP BY a, b) \
+         AS x2 WHERE x2.b IS NULL GROUP BY x2.a",
+        "SELECT x2.a AS c0, count(*) AS c1 FROM (SELECT a, b, max(c) AS c FROM t GROUP BY a, b) AS \
+         x2 WHERE x2.b IS NULL GROUP BY x2.a",
+        "SELECT x2.a AS c0, count(*) AS c1 FROM t AS x2 WHERE x2.b IS NULL GROUP BY x2.a HAVING \
+         sum(x2.c) > 0",
+        "SELECT x2.a AS c0, count(*) AS c1, sum(x2.c) AS c9 FROM t AS x2 WHERE x2.b IS NULL GROUP \
+         BY x2.a",
+    ];
+    for x1 in x1s {
+        let sql = format!(
+            "SELECT x1.c0 + 1 AS c0, x1.c0 AS c1, x1.c0 + 1 AS c2 FROM ({x1}) AS x1 LEFT ANTI JOIN \
+             (SELECT x4.b AS c0 FROM t AS x4 WHERE x4.c <> 1) AS x3 ON x3.c0 = 'z' AND \
+             coalesce(x1.c1, 2) = 1 LEFT ANTI JOIN (SELECT x6.a AS c0, count(*) AS c1 FROM u AS x6 \
+             WHERE coalesce(x6.d, 'y') = 'x' GROUP BY x6.a) AS x5 ON x1.c0 = x5.c0 AND (x1.c0 <> 3 \
+             OR x1.c1 IS NULL) WHERE x1.c1 <=> 1"
+        );
+        let plan = support::resolve(&sql, &ctx);
+        let optimized = optimize(&plan).unwrap();
+        assert!(
+            format!("{}", optimized.root()).contains("Shift"),
+            "not restricted: {x1}\n{}",
+            optimized.root()
+        );
+        let again = optimize(&optimized).unwrap();
+        assert!(
+            again.structurally_eq(&optimized),
+            "not a fixed point: {x1}\n{}\n{}",
+            optimized.root(),
+            again.root()
+        );
+        for seed in 0..20u64 {
+            let db = data::small(seed);
+            assert_eq!(
+                eval::rows(&db, optimized.root()),
+                eval::rows(&db, plan.root()),
+                "{x1}, data seed {seed}"
+            );
+        }
+    }
+}
+
+/// Seed 7189652219755255548 of `random_queries_reach_the_lowest_operator` (p4-1's pre-push run on
+/// main ca5bdcd40, 12-08): restriction's semi join read the domain's `count` key through
+/// the join's copy, still nullable from the right join that turned inner, so once pruning had
+/// split the domain from the aggregate it was shared with, a second optimization inferred
+/// `isnotnull` on it.
+#[test]
+fn a_right_join_of_an_aggregate_under_a_join_is_a_fixed_point() {
+    let seed = 7_189_652_219_755_255_548u64;
+    let ctx = support::ctx();
+    let sql = Gen::new(seed).top();
+    let plan = support::resolve(&sql, &ctx);
+    let optimized = optimize(&plan).unwrap();
+    let again = optimize(&optimized).unwrap();
+    assert!(
+        again.structurally_eq(&optimized),
+        "{sql}: not a fixed point\n{}\n{}",
+        optimized.root(),
+        again.root()
+    );
+    let db = data::small(seed);
+    assert_eq!(
+        eval::rows(&db, optimized.root()),
+        eval::rows(&db, plan.root()),
+        "{sql}"
+    );
+}
