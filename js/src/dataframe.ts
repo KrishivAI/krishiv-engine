@@ -86,7 +86,8 @@ export function col(name: string): Column {
 const BIGINT_MIN = -(2n ** 63n), BIGINT_MAX = 2n ** 63n - 1n;
 
 /**
- * A literal. An integer is INT when it fits and BIGINT otherwise, another number is DOUBLE, a `Date` is a
+ * A literal. A safe integer (at most 2^53 - 1 in magnitude) is INT when it fits and BIGINT otherwise; any other
+ * number, `-0` and an integer beyond that range included, is DOUBLE, so pass a `bigint` for a larger BIGINT. A `Date` is a
  * TIMESTAMP at that instant, bytes are BINARY and `null` is NULL. A string with a quote, a backslash or a
  * control character, or a `${`, is sent as the cast of its UTF-8 bytes, which reads the same with
  * `spark.sql.parser.escapedStringLiterals` on and off and is not rewritten by variable substitution. A lone

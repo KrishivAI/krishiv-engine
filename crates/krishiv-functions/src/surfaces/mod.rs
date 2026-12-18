@@ -19,6 +19,7 @@
 
 mod js;
 mod python;
+mod released;
 mod rust;
 #[cfg(test)]
 mod rust_tests;

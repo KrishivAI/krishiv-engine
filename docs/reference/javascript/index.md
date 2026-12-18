@@ -1834,7 +1834,7 @@ listagg(col: ColumnOrName, delimiter?: Column | string): Column
 
 ### `lit`
 
-A literal. An integer is INT when it fits and BIGINT otherwise, another number is DOUBLE, a `Date` is a TIMESTAMP at that instant, bytes are BINARY and `null` is NULL. A string with a quote, a backslash or a control character, or a `${`, is sent as the cast of its UTF-8 bytes, which reads the same with `spark.sql.parser.escapedStringLiterals` on and off and is not rewritten by variable substitution. A lone surrogate is sent as U+FFFD. A value of any other type throws a `TypeError`; a `Date` outside the years 0001 to 9999 throws a `RangeError`.
+A literal. A safe integer (at most 2^53 - 1 in magnitude) is INT when it fits and BIGINT otherwise; any other number, `-0` and an integer beyond that range included, is DOUBLE, so pass a `bigint` for a larger BIGINT. A `Date` is a TIMESTAMP at that instant, bytes are BINARY and `null` is NULL. A string with a quote, a backslash or a control character, or a `${`, is sent as the cast of its UTF-8 bytes, which reads the same with `spark.sql.parser.escapedStringLiterals` on and off and is not rewritten by variable substitution. A lone surrogate is sent as U+FFFD. A value of any other type throws a `TypeError`; a `Date` outside the years 0001 to 9999 throws a `RangeError`.
 
 ```ts
 lit(v: Operand | Date | Uint8Array): Column
