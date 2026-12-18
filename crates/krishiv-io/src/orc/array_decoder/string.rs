@@ -191,14 +191,16 @@ impl<T: ByteArrayType> ArrayBatchDecoder for GenericByteArrayDecoder<T> {
 
         // Skip the data bytes
         // TODO: can we use the decompressor to skip the bytes?
-        std::io::copy(
-            &mut self
-                .bytes
-                .by_ref()
-                .take(u64::try_from(total_bytes).unwrap_or(u64::MAX)),
-            &mut std::io::sink(),
-        )
-        .context(IoSnafu)?;
+        let wanted = u64::try_from(total_bytes).unwrap_or(u64::MAX);
+        let skipped = std::io::copy(&mut self.bytes.by_ref().take(wanted), &mut std::io::sink())
+            .context(IoSnafu)?;
+        // Krishiv: a DATA stream that ends inside a skipped value is truncated, not skipped.
+        if skipped != wanted {
+            return OutOfSpecSnafu {
+                msg: "string DATA stream ends inside a skipped value",
+            }
+            .fail();
+        }
 
         Ok(())
     }
@@ -252,5 +254,30 @@ impl ArrayBatchDecoder for DictionaryStringArrayDecoder {
 
     fn skip_values(&mut self, n: usize, parent_present: Option<&NullBuffer>) -> Result<()> {
         self.indexes.skip_values(n, parent_present)
+    }
+}
+
+#[cfg(test)]
+mod skip_tests {
+    use bytes::Bytes;
+
+    use super::DirectStringArrayDecoder;
+    use crate::orc::array_decoder::ArrayBatchDecoder;
+    use crate::orc::compression::Decompressor;
+    use crate::orc::encoding::integer::RleVersion;
+    use crate::orc::encoding::integer::get_unsigned_int_decoder;
+
+    fn decoder(data: &'static [u8]) -> DirectStringArrayDecoder {
+        // RLE v1 lengths: one literal, 4.
+        let lengths =
+            get_unsigned_int_decoder(std::io::Cursor::new([0xFF_u8, 0x04]), RleVersion::V1);
+        let bytes = Decompressor::new(Bytes::from_static(data), None, vec![]);
+        DirectStringArrayDecoder::new(Box::new(bytes), lengths, None)
+    }
+
+    #[test]
+    fn a_skip_past_the_end_of_data_is_an_error() {
+        assert!(decoder(b"abcd").skip_values(1, None).is_ok());
+        assert!(decoder(b"ab").skip_values(1, None).is_err());
     }
 }

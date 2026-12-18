@@ -217,9 +217,8 @@ pub(crate) fn read_metadata<R: ChunkReader>(reader: &mut R) -> Result<FileMetada
     let footer_length = postscript.footer_length.context(error::OutOfSpecSnafu {
         msg: "Footer length is empty",
     })?;
-    let metadata_length = postscript.metadata_length.context(error::OutOfSpecSnafu {
-        msg: "Metadata length is empty",
-    })?;
+    // Krishiv: Hive 0.11 writers omit `metadataLength` and write no metadata section.
+    let metadata_length = postscript.metadata_length.unwrap_or(0);
 
     // Krishiv: the lengths are file input; the footer, metadata, postscript and its length byte
     // must fit in the file, so no subtraction below can underflow.
@@ -340,5 +339,21 @@ mod tail_tests {
         assert!(read_metadata(&mut f).is_err());
         let mut f = Bytes::from_static(&[0x00]);
         assert!(read_metadata(&mut f).is_err());
+    }
+
+    #[test]
+    fn an_absent_metadata_length_reads_as_zero() {
+        // Hive 0.11: a postscript with a footer length and no metadata length. Whatever the
+        // footer bytes decode to, the missing length is not the failure.
+        let mut postscript = vec![0x08];
+        varint(5, &mut postscript);
+        let mut bytes = vec![0xff; 20];
+        bytes.extend_from_slice(&postscript);
+        bytes.push(u8::try_from(postscript.len()).unwrap());
+        if let Err(err) = read_metadata(&mut Bytes::from(bytes)) {
+            let err = err.to_string();
+            assert!(!err.contains("Metadata length"), "{err}");
+            assert!(!err.contains("exceed the file"), "{err}");
+        }
     }
 }
