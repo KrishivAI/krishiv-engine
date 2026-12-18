@@ -344,7 +344,7 @@ pub(crate) struct LogState {
 }
 
 impl LogState {
-    fn of(snapshot: &Snapshot) -> Result<Self, KrishivError> {
+    pub(crate) fn of(snapshot: &Snapshot) -> Result<Self, KrishivError> {
         let tc = snapshot.table_configuration();
         let metadata = tc.metadata();
         let protocol = tc.protocol();

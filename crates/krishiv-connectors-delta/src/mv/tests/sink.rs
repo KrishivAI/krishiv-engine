@@ -15,7 +15,7 @@ use super::*;
 use crate::commit::RetryLimits;
 use crate::mv::MvWriter;
 
-fn batch(keys: &[i64]) -> RecordBatch {
+pub(super) fn batch(keys: &[i64]) -> RecordBatch {
     let schema = Arc::new(Schema::new(vec![
         Field::new("k", DataType::Int64, true),
         Field::new("v", DataType::Int64, true),
@@ -32,7 +32,7 @@ fn batch(keys: &[i64]) -> RecordBatch {
     .unwrap()
 }
 
-fn group(epoch: u64) -> MvCommit {
+pub(super) fn group(epoch: u64) -> MvCommit {
     MvCommit::new(
         own(),
         epoch,
@@ -41,7 +41,7 @@ fn group(epoch: u64) -> MvCommit {
 }
 
 impl Env {
-    fn sink(&self) -> DeltaMvTable {
+    pub(super) fn sink(&self) -> DeltaMvTable {
         let retry = RetryLimits {
             max_attempts: 5,
             timeout: Duration::from_secs(30),
@@ -67,7 +67,7 @@ impl Env {
     }
 
     /// The table's log line objects at `version`.
-    fn actions(&self, version: u64) -> Vec<Value> {
+    pub(super) fn actions(&self, version: u64) -> Vec<Value> {
         std::fs::read_to_string(self.log.join(format!("{version:020}.json")))
             .unwrap()
             .lines()
@@ -76,13 +76,13 @@ impl Env {
     }
 
     /// Picks up commits the sink wrote, so `commit` writes after them.
-    fn sync(&mut self) {
+    pub(super) fn sync(&mut self) {
         while self.log.join(format!("{:020}.json", self.next)).exists() {
             self.next += 1;
         }
     }
 
-    fn data_files(&self) -> usize {
+    pub(super) fn data_files(&self) -> usize {
         std::fs::read_dir(self.log.parent().unwrap())
             .unwrap()
             .filter(|e| {
@@ -96,7 +96,7 @@ impl Env {
     }
 }
 
-fn committed(c: &SinkCommit) -> u64 {
+pub(super) fn committed(c: &SinkCommit) -> u64 {
     match c {
         SinkCommit::Committed {
             version: TableVersion::Delta { version },
@@ -258,11 +258,6 @@ fn a_checks_only_table_and_a_wrong_version_kind_are_internal_errors() {
     let err = env
         .rt
         .block_on(sink.append(&group(1), iceberg, vec![batch(&[1])]))
-        .unwrap_err();
-    assert_eq!(err.error_class(), ErrorClass::InternalError);
-    let err = env
-        .rt
-        .block_on(sink.overwrite(&group(1), TABLE_ID, batch(&[1]).schema(), vec![batch(&[1])]))
         .unwrap_err();
     assert_eq!(err.error_class(), ErrorClass::InternalError);
 }

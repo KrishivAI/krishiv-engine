@@ -1596,7 +1596,7 @@ fn scan_removes(
 
 /// [`scan_removes`] with the kernel's scan given `scan` (which may select more) and each
 /// selected file checked against `exact`.
-pub(super) fn select_removes(
+pub(crate) fn select_removes(
     e: &DeltaEngine,
     snapshot: &SnapshotRef,
     name: &str,
