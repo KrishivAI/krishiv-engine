@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `df.write().format(name).save()` into a connector written against `krishiv-connector-sdk`
+//! (IE-11d, experimental): the rows run through `PhysNode::TableWrite` into the connector table's
+//! sink, which begins, writes per task and commits once (`krishiv-exec` `connector/sink.rs`).
+//!
+//! The opened table is a hidden provider, so the worker's resolver finds it the way it finds a
+//! row-level target. A connector has no notion of an existing path: `errorifexists` and `append`
+//! append, `overwrite` truncates, `ignore` is refused.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use futures::StreamExt;
+use krishiv_common::error::{
+    KrishivError, KrishivExperimentalFeatureDisabled, KrishivUnsupportedFeature,
+};
+use krishiv_common::secret::OptionValue;
+use krishiv_connector_sdk::OpenRequest;
+use krishiv_exec::connector::{ConnectorTable, SDK_KEY, krishiv_error, sdk_options};
+use krishiv_exec::physical::TableWriteRequest;
+use krishiv_exec::planner::{TableProvider as _, WriteMode, WriteRequest};
+use krishiv_io::SaveMode;
+use krishiv_plan::{AttrId, BoundColumn, ReadSource, Scan};
+
+use crate::dataframe::DataFrame;
+use crate::session::Session;
+
+fn unsupported(feature: &str) -> KrishivError {
+    KrishivUnsupportedFeature {
+        feature: feature.to_owned(),
+    }
+    .into()
+}
+
+impl Session {
+    /// Whether `format` names a connector registered with this session.
+    pub(crate) fn is_connector_format(&self, format: &str) -> bool {
+        self.state.connectors.get(format).is_ok()
+    }
+
+    /// Writes the rows of `df` into the connector `format` opened with `options`.
+    ///
+    /// # Errors
+    /// `KRISHIV_EXPERIMENTAL_FEATURE_DISABLED` without the SDK key; `UNSUPPORTED_FEATURE.TABLE_OPERATION`
+    /// when the table does not declare the mode; the connector's open, write and commit errors.
+    pub(crate) async fn write_connector(
+        &self,
+        df: &DataFrame,
+        format: &str,
+        mode: SaveMode,
+        options: &BTreeMap<String, OptionValue>,
+    ) -> Result<(), KrishivError> {
+        let analysis = df.action_analysis().await?;
+        if !krishiv_common::experimental::is_enabled(&analysis.env.config, "connectorSdk") {
+            return Err(KrishivExperimentalFeatureDisabled {
+                feature: "the connector SDK".to_owned(),
+                key: SDK_KEY.to_owned(),
+            }
+            .into());
+        }
+        let mode = match mode {
+            SaveMode::Append | SaveMode::ErrorIfExists => WriteMode::Append,
+            SaveMode::Overwrite => WriteMode::Truncate,
+            _ => return Err(unsupported("the ignore save mode of a connector's table")),
+        };
+        let connector = self.state.connectors.get(format)?;
+        let opts = sdk_options(format, options)?;
+        let table = connector
+            .open(&OpenRequest::analyze(opts.clone(), Vec::new(), None))
+            .await
+            .map_err(|e| krishiv_error(format, &opts, &e))?;
+        let provider = Arc::new(ConnectorTable::new(format, opts, table));
+        let quoted = format!("`{format}`");
+        provider.capabilities().check(&mode, &quoted)?;
+
+        let source = ReadSource::connector(format.to_owned(), options.clone());
+        analysis
+            .env
+            .catalog
+            .add_connector_table(source.clone(), Arc::clone(&provider));
+        let target = Scan {
+            source,
+            output: analysis
+                .analyzed
+                .output
+                .iter()
+                .zip(0_u64..)
+                .map(|(c, i)| BoundColumn {
+                    id: AttrId(i),
+                    name: c.name.clone(),
+                    data_type: c.data_type.clone(),
+                    nullable: c.nullable,
+                })
+                .collect(),
+            version: None,
+        };
+        let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
+        let mut request = WriteRequest::new(mode, &quoted, Arc::clone(physical.schema()));
+        request.write_id = Some(crate::session::job_uuid());
+        let plan = physical.map(|p| p.into_table_write(target, TableWriteRequest::Write(request)));
+        async {
+            let mut stream = Box::pin(self.run(&plan, &analysis.env)).await?;
+            while let Some(batch) = stream.next().await {
+                batch?;
+            }
+            Ok::<(), KrishivError>(())
+        }
+        .await
+    }
+}

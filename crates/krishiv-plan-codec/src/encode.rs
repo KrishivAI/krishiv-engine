@@ -1635,6 +1635,11 @@ fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSourc
             batches: l.batches() as u64,
             bytes: l.bytes(),
         }),
+        ReadSource::Connector { name, .. } => {
+            return Err(CodecError::ConnectorUnavailable {
+                connector: name.clone(),
+            });
+        }
         _ => {
             return Err(CodecError::Unsupported(
                 "a read source this version does not know".to_owned(),

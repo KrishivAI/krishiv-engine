@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Connectors written against `krishiv-connector-sdk` (IE-11d, experimental): the registry a
+//! session keeps, the conversion of read options, the mapping of a connector's failure to a
+//! Krishiv error, and the analyzer's [`ConnectorResolver`] over them.
+//!
+//! Local only in 0.4: a plan that reads through a connector is refused by the plan codec.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
+
+use krishiv_common::error::{
+    DataSourceAlreadyExists, DataSourceNotFound, KrishivConnectorCancelled,
+    KrishivConnectorInvalidOption, KrishivConnectorIo, KrishivConnectorNotFound, KrishivError,
+    KrishivExperimentalFeatureDisabled, KrishivUnsupportedFeature,
+};
+use krishiv_common::secret::{OptionValue, SecretValue};
+use krishiv_connector_sdk::{
+    Connector, ConnectorError, ConnectorErrorKind, OpenRequest, OptionValue as SdkValue, Options,
+    Secret,
+};
+use krishiv_plan::analyzer::{BoxFuture, ConnectorResolver, TableColumn};
+use krishiv_types::{DataType, StructType};
+
+/// The config key that turns the connector SDK on.
+pub const SDK_KEY: &str = "krishiv.experimental.connectorSdk";
+
+/// The connectors a session knows by name (case-insensitive).
+#[derive(Default)]
+pub struct ConnectorRegistry {
+    connectors: RwLock<BTreeMap<String, Arc<dyn Connector>>>,
+}
+
+impl std::fmt::Debug for ConnectorRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectorRegistry")
+            .field("names", &self.names())
+            .finish()
+    }
+}
+
+impl ConnectorRegistry {
+    /// An empty registry.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers `connector` under its name.
+    ///
+    /// # Errors
+    /// `DATA_SOURCE_ALREADY_EXISTS` when the name is taken.
+    pub fn register(&self, connector: Arc<dyn Connector>) -> Result<(), KrishivError> {
+        let name = connector.name().to_lowercase();
+        let mut map = self
+            .connectors
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if map.contains_key(&name) {
+            return Err(DataSourceAlreadyExists { provider: name }.into());
+        }
+        map.insert(name, connector);
+        Ok(())
+    }
+
+    /// The connector named `name`.
+    ///
+    /// # Errors
+    /// `DATA_SOURCE_NOT_FOUND` when nobody registered it.
+    pub fn get(&self, name: &str) -> Result<Arc<dyn Connector>, KrishivError> {
+        let map = self
+            .connectors
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.get(&name.to_lowercase()).cloned().ok_or_else(|| {
+            DataSourceNotFound {
+                provider: name.to_owned(),
+            }
+            .into()
+        })
+    }
+
+    /// The registered names, sorted.
+    #[must_use]
+    pub fn names(&self) -> Vec<String> {
+        let map = self
+            .connectors
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.keys().cloned().collect()
+    }
+}
+
+/// The plan's read options as the SDK's.
+///
+/// # Errors
+/// `KRISHIV_CONNECTOR_INVALID_OPTION` for a `secret('scope', 'key')` reference: 0.4 has no
+/// secret provider to resolve it.
+pub fn sdk_options(
+    connector: &str,
+    options: &BTreeMap<String, OptionValue>,
+) -> Result<Options, KrishivError> {
+    let mut out = Options::new();
+    for (key, value) in options {
+        let v = match value {
+            OptionValue::Plain(s) => SdkValue::Plain(s.clone()),
+            OptionValue::Secret(SecretValue::Inline(s)) => {
+                SdkValue::Secret(Secret::new(s.expose_secret()))
+            }
+            OptionValue::Url(u) => SdkValue::Secret(Secret::new(u.expose_secret().expose_secret())),
+            OptionValue::Secret(SecretValue::Reference { .. }) => {
+                return Err(KrishivConnectorInvalidOption {
+                    connector: connector.to_owned(),
+                    message: format!("option `{key}`: secret references are not resolved in 0.4"),
+                }
+                .into());
+            }
+        };
+        out.insert(key, v);
+    }
+    Ok(out)
+}
+
+/// A connector's failure as a Krishiv error. The message is the connector's own text with
+/// every secret value of `options` removed (a connector may echo what it was given).
+#[must_use]
+pub fn krishiv_error(connector: &str, options: &Options, error: &ConnectorError) -> KrishivError {
+    let message = scrub(&error.message, options);
+    let connector = connector.to_owned();
+    match error.kind {
+        ConnectorErrorKind::Unsupported => KrishivUnsupportedFeature { feature: message }.into(),
+        ConnectorErrorKind::InvalidOption => {
+            KrishivConnectorInvalidOption { connector, message }.into()
+        }
+        ConnectorErrorKind::NotFound => KrishivConnectorNotFound { connector, message }.into(),
+        ConnectorErrorKind::Cancelled => KrishivConnectorCancelled { connector }.into(),
+        // `Io`, and a class a connector chose for itself: the text carries the detail.
+        _ => KrishivConnectorIo { connector, message }.into(),
+    }
+}
+
+/// `text` with each secret option value (three characters or longer) replaced by `***`.
+fn scrub(text: &str, options: &Options) -> String {
+    let mut out = text.to_owned();
+    for key in options.keys() {
+        if let Some(secret) = options.secret(key) {
+            let s = secret.expose();
+            if s.len() >= 3 {
+                out = out.replace(s, "***");
+            }
+        }
+    }
+    out
+}
+
+/// The analyzer's view of the registry: the key is checked first, then the connector is opened
+/// for analysis and its schema taken.
+#[derive(Debug)]
+pub struct ConnectorSchemas {
+    registry: Arc<ConnectorRegistry>,
+    enabled: bool,
+}
+
+impl ConnectorSchemas {
+    /// A resolver over `registry`; `enabled` is the value of [`SDK_KEY`] for this query.
+    #[must_use]
+    pub fn new(registry: Arc<ConnectorRegistry>, enabled: bool) -> Self {
+        Self { registry, enabled }
+    }
+}
+
+impl ConnectorResolver for ConnectorSchemas {
+    fn schema<'a>(
+        &'a self,
+        name: &'a str,
+        options: &'a BTreeMap<String, OptionValue>,
+        schema: Option<&'a StructType>,
+    ) -> BoxFuture<'a, Result<Vec<TableColumn>, KrishivError>> {
+        Box::pin(async move {
+            if !self.enabled {
+                return Err(KrishivExperimentalFeatureDisabled {
+                    feature: "the connector SDK".to_owned(),
+                    key: SDK_KEY.to_owned(),
+                }
+                .into());
+            }
+            let connector = self.registry.get(name)?;
+            let opts = sdk_options(name, options)?;
+            let user_schema = schema.map(|s| {
+                let fields: Vec<_> = s
+                    .fields()
+                    .iter()
+                    .map(|f| f.data_type().to_arrow_field(f.name(), f.nullable()))
+                    .collect();
+                Arc::new(arrow_schema::Schema::new(fields))
+            });
+            let req = OpenRequest::analyze(opts.clone(), Vec::new(), user_schema);
+            let table = connector
+                .open(&req)
+                .await
+                .map_err(|e| krishiv_error(name, &opts, &e))?;
+            table
+                .schema()
+                .fields()
+                .iter()
+                .map(|f| {
+                    Ok(TableColumn::new(
+                        f.name().clone(),
+                        DataType::from_arrow(f.data_type())?,
+                        f.is_nullable(),
+                    ))
+                })
+                .collect()
+        })
+    }
+}
+
+mod pushdown;
+mod scan;
+mod sink;
+pub use scan::ConnectorTable;
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod sink_tests;

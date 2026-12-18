@@ -3624,3 +3624,43 @@ fn text_scans_and_writes_under_legacy_list_the_feature() {
     assert!(!lists(files("json"), inventory::env()));
     assert!(!lists(write("csv"), inventory::env()));
 }
+
+/// A connector read is local only in 0.4 (IE-11d E7): encoding it fails with
+/// `KRISHIV_CONNECTOR_UNAVAILABLE`, naming the connector and no option.
+#[test]
+fn a_connector_read_is_refused_at_encode() {
+    let mut root = cases()
+        .into_iter()
+        .find(|(n, _)| n == "table_write")
+        .unwrap()
+        .1
+        .root()
+        .clone();
+    let PhysNode::TableWrite { table, .. } = &mut root else {
+        panic!("not a table write");
+    };
+    let mut options = std::collections::BTreeMap::new();
+    options.insert(
+        "token".to_owned(),
+        krishiv_common::secret::OptionValue::from_user("token", "canary-value"),
+    );
+    table.source = krishiv_plan::ReadSource::connector("range", options);
+    let err = encode(&plan_of(root)).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::ConnectorUnavailable {
+            connector: "range".to_owned()
+        }
+    );
+    assert!(!err.to_string().contains("canary-value"));
+    let e = err.krishiv_error().unwrap();
+    assert_eq!(
+        e.error_class(),
+        krishiv_common::error::ErrorClass::KrishivConnectorUnavailable
+    );
+    assert!(
+        CodecError::Corrupt("x".to_owned())
+            .krishiv_error()
+            .is_none()
+    );
+}

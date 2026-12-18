@@ -198,6 +198,7 @@ impl Session {
                 python_udfs,
                 python_runtime: Mutex::new(seed.python_runtime),
                 persisted_functions: Mutex::new(None),
+                connectors: Arc::new(krishiv_exec::connector::ConnectorRegistry::new()),
                 sql_functions: seed.sql_functions,
                 commit_log_probes: Mutex::new(HashMap::new()),
                 number: runtime.next_session(),

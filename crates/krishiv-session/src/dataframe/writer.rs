@@ -213,6 +213,27 @@ impl DataFrameWriter {
                 .await
                 .map(|()| Vec::new());
         }
+        if !dry
+            && self
+                .df
+                .session
+                .is_connector_format(&self.format.to_lowercase())
+        {
+            self.assert_not_bucketed("save")?;
+            let df = self.df;
+            let session = df.session.clone();
+            let (format, mode, options) = (self.format.to_lowercase(), self.mode, self.options);
+            let mode = krishiv_io::SaveMode::parse(&mode)?;
+            drop(admitted);
+            return session
+                .on_executor(async move {
+                    df.session
+                        .write_connector(&df, &format, mode, &options)
+                        .await
+                })
+                .await
+                .map(|()| Vec::new());
+        }
         let target = WriteTarget {
             bucket,
             format: self.format,

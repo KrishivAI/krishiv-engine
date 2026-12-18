@@ -93,6 +93,15 @@ impl DataFrameReader {
     /// ```
     #[must_use]
     pub fn load<S: AsRef<str>>(self, paths: impl IntoIterator<Item = S>) -> DataFrame {
+        // A registered connector (IE-11d) answers to its name; it reads no paths of its own.
+        if self.session.state.connectors.get(&self.format).is_ok() {
+            let mut source = ReadSource::connector(self.format.to_lowercase(), self.options);
+            if let Some(schema) = self.schema {
+                source = source.with_schema(schema);
+            }
+            let plan = LogicalPlan::new(PlanNode::Read(source));
+            return DataFrame::new(self.session, Arc::new(plan));
+        }
         let mut plan = read_files(&self.format, typed_paths(paths), self.options);
         if let PlanNode::Read(ReadSource::Files { schema, .. }) = &mut plan.node {
             *schema = self.schema;

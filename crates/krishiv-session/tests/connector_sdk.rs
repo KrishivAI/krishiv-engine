@@ -1,0 +1,552 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A connector written against `krishiv-connector-sdk` read through a session (IE-11d, E-3b):
+//! the gate, the schema, the rows of every partition, a projection, a filter and a limit above it.
+#![expect(clippy::unwrap_used, reason = "test code")]
+
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use arrow_array::{Int64Array, RecordBatch};
+use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use futures::executor::block_on;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use krishiv_connector_sdk::{
+    BoxFuture, BoxStream, CompareOp, Connector, ConnectorError, ConnectorVersion, Filter,
+    FilterSupport, Literal, OpenRequest, Partition, PlanContext, PushdownResult, ReadContext,
+    ReadTask, ScanPlan, ScanRequest, Table,
+};
+use krishiv_session::Session;
+
+const KEY: &str = "krishiv.experimental.connectorSdk";
+
+/// `n` rows `id = 0..n` and `twice = 2 id`, in two partitions.
+struct Range;
+
+#[derive(Debug)]
+struct RangeTable(i64);
+
+fn schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int64, false),
+        Field::new("twice", DataType::Int64, false),
+    ]))
+}
+
+impl Connector for Range {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Borrowed("range")
+    }
+    fn version(&self) -> ConnectorVersion {
+        ConnectorVersion { major: 0, minor: 1 }
+    }
+    fn open<'a>(
+        &'a self,
+        req: &'a OpenRequest,
+    ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+        Box::pin(async move {
+            let n = req
+                .options
+                .require("n")?
+                .parse::<i64>()
+                .map_err(|e| ConnectorError::invalid_option("n", e.to_string()))?;
+            Ok(Arc::new(RangeTable(n)) as Arc<dyn Table>)
+        })
+    }
+}
+
+impl Table for RangeTable {
+    fn schema(&self) -> SchemaRef {
+        schema()
+    }
+    fn plan_scan<'a>(
+        &'a self,
+        _req: &'a ScanRequest,
+        _cx: PlanContext,
+    ) -> BoxFuture<'a, Result<ScanPlan, ConnectorError>> {
+        let half = self.0 / 2;
+        let parts = vec![
+            Partition::new(0_i64.to_le_bytes().to_vec()).with_estimated_rows(half.cast_unsigned()),
+            Partition::new(half.to_le_bytes().to_vec()),
+        ];
+        Box::pin(async move { Ok(ScanPlan::new(parts, true)) })
+    }
+    fn read<'a>(
+        &'a self,
+        task: ReadTask<'a>,
+        _cx: ReadContext,
+    ) -> BoxFuture<
+        'a,
+        Result<BoxStream<'static, Result<RecordBatch, ConnectorError>>, ConnectorError>,
+    > {
+        let n = self.0;
+        let from = i64::from_le_bytes(task.partition.bytes.clone().try_into().unwrap());
+        let to = if from == 0 { n / 2 } else { n };
+        Box::pin(async move {
+            let ids: Vec<i64> = (from..to).collect();
+            let batch = RecordBatch::try_new(
+                schema(),
+                vec![
+                    Arc::new(Int64Array::from(ids.clone())),
+                    Arc::new(Int64Array::from(
+                        ids.iter().map(|i| i * 2).collect::<Vec<_>>(),
+                    )),
+                ],
+            )
+            .map_err(|e| ConnectorError::io(e.to_string()))?;
+            let s: BoxStream<'static, _> = Box::pin(futures::stream::iter(vec![Ok(batch)]));
+            Ok(s)
+        })
+    }
+}
+
+fn session(on: bool) -> Session {
+    let s = Session::new().unwrap();
+    s.with_connector(Range).unwrap();
+    s.conf()
+        .set(KEY, if on { "true" } else { "false" })
+        .unwrap();
+    s
+}
+
+fn scalar(s: &Session, sql: &str) -> i64 {
+    let df = block_on(s.sql(sql)).unwrap();
+    let batches = block_on(df.collect()).unwrap();
+    batches[0]
+        .column(0)
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .unwrap()
+        .value(0)
+}
+
+#[test]
+fn a_registered_connector_reads_every_partition() {
+    let s = session(true);
+    let df = s
+        .read()
+        .format("range")
+        .option("n", "10")
+        .load(Vec::<String>::new());
+    let batches = block_on(df.collect()).unwrap();
+    let mut ids: Vec<i64> = batches
+        .iter()
+        .flat_map(|b| {
+            let c = b.column(0).as_any().downcast_ref::<Int64Array>().unwrap();
+            (0..c.len()).map(|i| c.value(i)).collect::<Vec<_>>()
+        })
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, (0..10).collect::<Vec<_>>());
+}
+
+#[test]
+fn projection_filter_and_aggregate_run_above_the_scan() {
+    let s = session(true);
+    let df = s
+        .read()
+        .format("range")
+        .option("n", "100")
+        .load(Vec::<String>::new());
+    block_on(df.create_or_replace_temp_view("r")).unwrap();
+    assert_eq!(
+        scalar(&s, "SELECT sum(twice) FROM r WHERE id >= 90"),
+        2 * (90..100).sum::<i64>()
+    );
+    assert_eq!(scalar(&s, "SELECT count(*) FROM r"), 100);
+    assert_eq!(
+        scalar(&s, "SELECT count(*) FROM (SELECT id FROM r LIMIT 7)"),
+        7
+    );
+}
+
+#[test]
+fn the_key_gates_the_read() {
+    let s = session(false);
+    let df = s
+        .read()
+        .format("range")
+        .option("n", "4")
+        .load(Vec::<String>::new());
+    let err = block_on(df.collect()).unwrap_err();
+    assert!(err.to_string().contains("connectorSdk"), "{err}");
+}
+
+#[test]
+fn a_connector_error_keeps_its_class() {
+    let s = session(true);
+    let df = s
+        .read()
+        .format("range")
+        .option("n", "many")
+        .load(Vec::<String>::new());
+    let err = block_on(df.collect()).unwrap_err();
+    assert!(
+        err.to_string().contains("KRISHIV_CONNECTOR_INVALID_OPTION"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_connector_may_not_shadow_a_builtin_format() {
+    struct Parquet;
+    impl Connector for Parquet {
+        fn name(&self) -> Cow<'_, str> {
+            Cow::Borrowed("parquet")
+        }
+        fn version(&self) -> ConnectorVersion {
+            ConnectorVersion { major: 0, minor: 1 }
+        }
+        fn open<'a>(
+            &'a self,
+            _req: &'a OpenRequest,
+        ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+            Box::pin(async { Err(ConnectorError::unsupported("never")) })
+        }
+    }
+    let s = Session::new().unwrap();
+    assert!(s.with_connector(Parquet).is_err());
+}
+
+/// `id = 0..100` that takes `id < k` exactly (and `id >= k` inexactly when `inexact`), counting its asks.
+#[derive(Debug)]
+struct Pushy {
+    asks: Arc<AtomicUsize>,
+    inexact: bool,
+    limits: Arc<std::sync::Mutex<Vec<Option<u64>>>>,
+}
+
+#[derive(Debug)]
+struct PushyTable(Pushy);
+
+impl Connector for Pushy {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Borrowed("pushy")
+    }
+    fn version(&self) -> ConnectorVersion {
+        ConnectorVersion { major: 0, minor: 1 }
+    }
+    fn open<'a>(
+        &'a self,
+        _req: &'a OpenRequest,
+    ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+        let me = Pushy {
+            asks: Arc::clone(&self.asks),
+            inexact: self.inexact,
+            limits: Arc::clone(&self.limits),
+        };
+        Box::pin(async move { Ok(Arc::new(PushyTable(me)) as Arc<dyn Table>) })
+    }
+}
+
+impl Table for PushyTable {
+    fn schema(&self) -> SchemaRef {
+        schema()
+    }
+    fn push_filters(&self, filters: &[Filter]) -> Result<PushdownResult, ConnectorError> {
+        self.0.asks.fetch_add(1, Ordering::SeqCst);
+        let mut state = Vec::new();
+        let support = filters
+            .iter()
+            .map(|f| match f {
+                Filter::Compare {
+                    column,
+                    op: CompareOp::Lt,
+                    value: Literal::Int(k),
+                } if column == &["id".to_owned()] => {
+                    state = k.to_le_bytes().to_vec();
+                    FilterSupport::Exact
+                }
+                Filter::Compare {
+                    op: CompareOp::GtEq,
+                    ..
+                } if self.0.inexact => FilterSupport::Inexact,
+                _ => FilterSupport::Unsupported,
+            })
+            .collect();
+        Ok(PushdownResult::new(support, state))
+    }
+    fn plan_scan<'a>(
+        &'a self,
+        req: &'a ScanRequest,
+        _cx: PlanContext,
+    ) -> BoxFuture<'a, Result<ScanPlan, ConnectorError>> {
+        self.0.limits.lock().unwrap().push(req.limit);
+        let cut = req
+            .pushdown_state
+            .clone()
+            .try_into()
+            .map_or(100, i64::from_le_bytes);
+        Box::pin(async move {
+            Ok(ScanPlan::new(
+                vec![Partition::new(cut.to_le_bytes().to_vec())],
+                true,
+            ))
+        })
+    }
+    fn read<'a>(
+        &'a self,
+        task: ReadTask<'a>,
+        _cx: ReadContext,
+    ) -> BoxFuture<
+        'a,
+        Result<BoxStream<'static, Result<RecordBatch, ConnectorError>>, ConnectorError>,
+    > {
+        let cut = i64::from_le_bytes(task.partition.bytes.clone().try_into().unwrap());
+        Box::pin(async move {
+            let ids: Vec<i64> = (0..cut.min(100)).collect();
+            let batch = RecordBatch::try_new(
+                schema(),
+                vec![
+                    Arc::new(Int64Array::from(ids.clone())),
+                    Arc::new(Int64Array::from(
+                        ids.iter().map(|i| i * 2).collect::<Vec<_>>(),
+                    )),
+                ],
+            )
+            .map_err(|e| ConnectorError::io(e.to_string()))?;
+            let s: BoxStream<'static, _> = Box::pin(futures::stream::iter(vec![Ok(batch)]));
+            Ok(s)
+        })
+    }
+}
+
+type Limits = Arc<std::sync::Mutex<Vec<Option<u64>>>>;
+
+fn pushy(inexact: bool) -> (Session, Arc<AtomicUsize>, Limits) {
+    let asks = Arc::new(AtomicUsize::new(0));
+    let limits: Limits = Arc::default();
+    let s = Session::new().unwrap();
+    s.with_connector(Pushy {
+        asks: Arc::clone(&asks),
+        inexact,
+        limits: Arc::clone(&limits),
+    })
+    .unwrap();
+    s.conf().set(KEY, "true").unwrap();
+    let df = s.read().format("pushy").load(Vec::<String>::new());
+    block_on(df.create_or_replace_temp_view("p")).unwrap();
+    (s, asks, limits)
+}
+
+#[test]
+fn an_exact_filter_is_pushed_once_and_leaves_the_plan() {
+    let (s, asks, limits) = pushy(false);
+    assert_eq!(scalar(&s, "SELECT count(*) FROM p WHERE id < 10"), 10);
+    assert_eq!(
+        asks.load(Ordering::SeqCst),
+        1,
+        "push_filters runs once per plan"
+    );
+    let plan = block_on(
+        block_on(s.sql("SELECT id FROM p WHERE id < 10"))
+            .unwrap()
+            .explain(krishiv_session::ExplainMode::Simple),
+    )
+    .unwrap();
+    assert!(
+        !plan.contains("Filter ") && !plan.contains("Filter["),
+        "the pushed conjunct is gone above the scan: {plan}"
+    );
+    // every conjunct exact: a limit may reach the connector
+    assert_eq!(
+        scalar(
+            &s,
+            "SELECT count(*) FROM (SELECT id FROM p WHERE id < 50 LIMIT 5)"
+        ),
+        5
+    );
+    // the planner sets no scan limit yet; when it does, an all-exact scan takes it (`Decided::limit_ok`)
+    assert!(limits.lock().unwrap().iter().all(Option::is_none));
+}
+
+#[test]
+fn an_inexact_or_unsupported_filter_stays_above_the_scan() {
+    let (s, _asks, limits) = pushy(true);
+    assert_eq!(scalar(&s, "SELECT count(*) FROM p WHERE id >= 90"), 10);
+    assert_eq!(
+        scalar(&s, "SELECT count(*) FROM p WHERE id % 2 = 0 AND id < 20"),
+        10
+    );
+    // a filter stays above, so no limit reaches the connector
+    assert_eq!(
+        scalar(
+            &s,
+            "SELECT count(*) FROM (SELECT id FROM p WHERE id >= 10 LIMIT 5)"
+        ),
+        5
+    );
+    assert!(limits.lock().unwrap().iter().all(Option::is_none));
+}
+
+// ---- writes ----
+
+use krishiv_connector_sdk::{
+    CommitError, CommitMessage, CommitSemantics, TaskWriter, Write, WriteCapabilities,
+    WriteContext, WriteHandle, WriteMode, WriteRequest,
+};
+use std::sync::Mutex;
+
+#[derive(Default, Debug)]
+struct Journal {
+    rows: AtomicUsize,
+    events: Mutex<Vec<String>>,
+}
+
+struct Sink(Arc<Journal>, bool);
+
+#[derive(Debug)]
+struct SinkTable(Arc<Journal>, bool);
+
+impl Connector for Sink {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Borrowed("sink")
+    }
+    fn version(&self) -> ConnectorVersion {
+        ConnectorVersion { major: 0, minor: 1 }
+    }
+    fn open<'a>(
+        &'a self,
+        _: &'a OpenRequest,
+    ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+        let t = SinkTable(Arc::clone(&self.0), self.1);
+        Box::pin(async move { Ok(Arc::new(t) as Arc<dyn Table>) })
+    }
+}
+
+impl Table for SinkTable {
+    fn schema(&self) -> SchemaRef {
+        schema()
+    }
+    fn plan_scan<'a>(
+        &'a self,
+        _: &'a ScanRequest,
+        _: PlanContext,
+    ) -> BoxFuture<'a, Result<ScanPlan, ConnectorError>> {
+        Box::pin(async { Err(ConnectorError::unsupported("write-only")) })
+    }
+    fn read<'a>(
+        &'a self,
+        _: ReadTask<'a>,
+        _: ReadContext,
+    ) -> BoxFuture<
+        'a,
+        Result<BoxStream<'static, Result<RecordBatch, ConnectorError>>, ConnectorError>,
+    > {
+        Box::pin(async { Err(ConnectorError::unsupported("write-only")) })
+    }
+    fn capabilities(&self) -> WriteCapabilities {
+        let mut c = WriteCapabilities::NONE;
+        c.append = true;
+        c.overwrite = self.1;
+        c
+    }
+    fn begin_write<'a>(
+        &'a self,
+        req: &'a WriteRequest,
+        _: WriteContext,
+    ) -> BoxFuture<'a, Result<(Box<dyn Write>, WriteHandle), ConnectorError>> {
+        self.0
+            .events
+            .lock()
+            .unwrap()
+            .push(format!("begin {:?}", req.mode == WriteMode::Overwrite));
+        let j = Arc::clone(&self.0);
+        Box::pin(async move { Ok((Box::new(Job(j)) as Box<dyn Write>, WriteHandle::default())) })
+    }
+    fn task_writer<'a>(
+        &'a self,
+        _: &'a WriteHandle,
+        _: u32,
+        _: u32,
+        _: WriteContext,
+    ) -> BoxFuture<'a, Result<Box<dyn TaskWriter>, ConnectorError>> {
+        let j = Arc::clone(&self.0);
+        Box::pin(async move { Ok(Box::new(Task(j)) as Box<dyn TaskWriter>) })
+    }
+}
+
+struct Job(Arc<Journal>);
+
+impl Write for Job {
+    fn commit_semantics(&self) -> CommitSemantics {
+        CommitSemantics::Atomic
+    }
+    fn commit<'a>(
+        &'a self,
+        _: &'a str,
+        _: Vec<Option<CommitMessage>>,
+    ) -> BoxFuture<'a, Result<(), CommitError>> {
+        self.0.events.lock().unwrap().push("commit".to_owned());
+        Box::pin(async { Ok(()) })
+    }
+    fn abort<'a>(
+        &'a self,
+        _: &'a str,
+        _: Vec<Option<CommitMessage>>,
+    ) -> BoxFuture<'a, Result<(), ConnectorError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn abort_task<'a>(&'a self, _: CommitMessage) -> BoxFuture<'a, Result<(), ConnectorError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct Task(Arc<Journal>);
+
+impl TaskWriter for Task {
+    fn write<'a>(&'a mut self, b: RecordBatch) -> BoxFuture<'a, Result<(), ConnectorError>> {
+        self.0.rows.fetch_add(b.num_rows(), Ordering::Relaxed);
+        Box::pin(async { Ok(()) })
+    }
+    fn finish(self: Box<Self>) -> BoxFuture<'static, Result<CommitMessage, ConnectorError>> {
+        Box::pin(async { Ok(CommitMessage::default()) })
+    }
+    fn abort(self: Box<Self>) -> BoxFuture<'static, Result<(), ConnectorError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+fn sink_session(overwrite: bool) -> (Session, Arc<Journal>) {
+    let j = Arc::new(Journal::default());
+    let s = Session::new().unwrap();
+    s.with_connector(Sink(Arc::clone(&j), overwrite)).unwrap();
+    s.conf().set(KEY, "true").unwrap();
+    (s, j)
+}
+
+#[test]
+fn a_dataframe_write_reaches_the_connector_and_commits_once() {
+    let (s, j) = sink_session(true);
+    let df = block_on(s.sql("SELECT id, id * 2 AS twice FROM range(100)")).unwrap();
+    block_on(df.write().format("sink").save("")).unwrap();
+    assert_eq!(j.rows.load(Ordering::Relaxed), 100);
+    assert_eq!(*j.events.lock().unwrap(), ["begin false", "commit"]);
+}
+
+#[test]
+fn overwrite_truncates_and_an_undeclared_mode_is_refused() {
+    let (s, j) = sink_session(true);
+    let df = block_on(s.sql("SELECT id, id * 2 AS twice FROM range(10)")).unwrap();
+    block_on(df.write().format("sink").mode("overwrite").save("")).unwrap();
+    assert_eq!(j.events.lock().unwrap()[0], "begin true");
+
+    let (s, j) = sink_session(false);
+    let df = block_on(s.sql("SELECT id, id * 2 AS twice FROM range(10)")).unwrap();
+    let e = block_on(df.write().format("sink").mode("overwrite").save("")).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        krishiv_common::error::ErrorClass::UnsupportedFeatureTableOperation
+    );
+    assert!(j.events.lock().unwrap().is_empty());
+}
+
+#[test]
+fn the_key_gates_the_write() {
+    let (s, j) = sink_session(true);
+    s.conf().set(KEY, "false").unwrap();
+    let df = block_on(s.sql("SELECT id FROM range(3)")).unwrap();
+    let e = block_on(df.write().format("sink").save("")).unwrap_err();
+    assert!(e.to_string().contains(KEY), "{e}");
+    assert!(j.events.lock().unwrap().is_empty());
+}
