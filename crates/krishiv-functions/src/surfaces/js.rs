@@ -359,6 +359,16 @@ pub(crate) fn write(root: &Path) -> Result<(), String> {
     for (path, text) in &files {
         std::fs::write(root.join(path), text).map_err(|e| format!("{path}: {e}"))?;
     }
+    // Drop generated files no row produces any more, so the next check is clean.
+    let written: BTreeSet<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+    if let Ok(entries) = std::fs::read_dir(root.join(JS_DIR)) {
+        for entry in entries.flatten() {
+            let path = format!("{JS_DIR}/{}", entry.file_name().to_string_lossy());
+            if !written.contains(path.as_str()) && entry.path().is_file() {
+                std::fs::remove_file(entry.path()).map_err(|e| format!("{path}: {e}"))?;
+            }
+        }
+    }
     Ok(())
 }
 

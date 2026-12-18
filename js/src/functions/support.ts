@@ -49,6 +49,9 @@ export function nameOrDouble(v: ColumnOrName | number): Column {
 
 export function options(o: Record<string, string>): Column {
   if (o instanceof Column) throw new TypeError("expected an object of option names to values, got a Column");
+  if (typeof o !== "object" || o === null || Array.isArray(o)) {
+    throw new TypeError(`expected an object of option names to values, got ${o === null ? "null" : Array.isArray(o) ? "an array" : typeof o}`);
+  }
   const entries = Object.entries(o);
   for (const [k, v] of entries) {
     if (typeof v !== "string") throw new TypeError(`option ${k} must be a string, got ${typeof v}`);

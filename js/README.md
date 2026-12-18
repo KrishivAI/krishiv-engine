@@ -30,9 +30,9 @@ Spark's functions are exported under the camelCase of their PySpark names (`date
 is a column name where PySpark takes a column or a name; use `lit("...")` for a string value.
 
 ```ts
-import { col, concatWs, lit, upper } from "@krishivai/krishiv";
+import { col, concatWs, upper } from "@krishivai/krishiv";
 
-const label = concatWs(lit("-"), upper("city"), col("zip")).alias("label");
+const label = concatWs("-", upper("city"), col("zip")).alias("label");
 ```
 
 ## Results
