@@ -5,6 +5,7 @@
   "json": "JSON",
   "avro": "Avro",
   "text": "Text",
+  "orc": "ORC",
   "binaryFile": "Binary files",
   "image": "Images"
 }

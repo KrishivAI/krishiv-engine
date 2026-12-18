@@ -107,6 +107,8 @@ arrow-schema-58 = { package = "arrow-schema", version = "58.4", default-features
 # the default build. OpenSSL stays banned (deny.toml). On a bump, re-list
 # `ClientConfigKey` in krishiv-store's `http_clients.rs` `KEYS` (it is non-exhaustive).
 object_store = { version = "=0.14.2", default-features = false }
+# Integer traits of the ORC reader's RLE decoders; already in the tree through arrow.
+num-traits = { version = "0.2", default-features = false }
 # Table URLs of the Delta connector (the kernel's `Url`); already in the tree through
 # object_store and delta_kernel.
 url = { version = "2.5", default-features = false, features = ["std"] }
@@ -178,6 +180,8 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 snap = { version = "1", default-features = false }
 bzip2 = { version = "0.6", default-features = true }
 zstd = { version = "0.14", default-features = false }
+# The Brotli decoder parquet already links (via brotli 9): the Parquet page guard measures a Brotli page before arrow-rs trusts its declared size.
+brotli-decompressor = { version = "6.0.1", default-features = false, features = ["std"] }
 regex = { version = "1.13", default-features = false }
 regex-automata = { version = "0.4", default-features = false }
 regex-syntax = { version = "0.8", default-features = false }
