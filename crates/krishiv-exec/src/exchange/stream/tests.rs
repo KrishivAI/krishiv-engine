@@ -192,12 +192,16 @@ async fn a_newer_watermark_replaces_the_pending_one_never_across_a_barrier() {
     tx.send(watermark(1000)).await.unwrap();
     tx.send(barrier(0)).await.unwrap();
     tx.send(watermark(2000)).await.unwrap();
+    tx.send(epoch_start(1)).await.unwrap();
     tx.send(StreamFrame::Data(batch(1))).await.unwrap();
     tx.send(watermark(3000)).await.unwrap();
     tx.send(StreamFrame::End).await.unwrap();
     let got: Vec<_> = drain(&mut rx).await.into_iter().map(|(_, k)| k).collect();
     // 2000 is delayed past the rows, never 3000 moved ahead of them.
-    assert_eq!(got, ["wm1000", "barrier0", "data1", "wm3000", "end"]);
+    assert_eq!(
+        got,
+        ["wm1000", "barrier0", "start", "data1", "wm3000", "end"]
+    );
 }
 
 #[tokio::test]
@@ -314,6 +318,7 @@ async fn one_blocked_input_and_a_full_shared_part_do_not_hang() {
     // Input 0 fills what it can, then is blocked (aligning on its barrier).
     a.send(barrier(0)).await.unwrap();
     let fill = tokio::spawn(async move {
+        a.send(epoch_start(1)).await.unwrap();
         a.send(StreamFrame::Data(batch(2000))).await.unwrap();
         a.send(StreamFrame::End).await.unwrap();
     });
@@ -349,7 +354,7 @@ async fn one_blocked_input_and_a_full_shared_part_do_not_hang() {
     loop {
         match within(rx.recv()).await.unwrap() {
             Some((0, StreamFrame::Data(d))) => rows0 += d.num_rows(),
-            Some((0 | 1, StreamFrame::End)) => {}
+            Some((0, StreamFrame::EpochStart(_)) | (0 | 1, StreamFrame::End)) => {}
             None => break,
             other => panic!("{:?}", other.map(|(i, f)| (i, kind(&f)))),
         }
@@ -460,18 +465,20 @@ async fn a_bridged_input_advertises_its_grant_once_and_refuses_an_overcharge() {
         ch.sender(EDGE, 0, 0, schema()).is_err(),
         "one sender per input"
     );
-    // Its floor plus half the shared part.
-    assert_eq!(input.take_credit().unwrap(), 1024 + 2048);
+    // Its floor plus its part of the shared bytes, capped at a quarter of
+    // them (half the shared part over two inputs).
+    assert_eq!(input.take_credit().unwrap(), 1024 + 1024);
     assert_eq!(input.take_credit().unwrap(), 0);
     let b = batch(10);
-    let charge = rows_bytes(&b, 10);
-    input.push_data(b.clone(), charge, 0).await.unwrap();
-    let err = input.push_data(b, 1 << 20, 0).await.unwrap_err();
+    let charge = 1100;
+    input.push_data(b.clone(), charge, 0).unwrap();
+    let err = input.push_data(b, 1 << 20, 0).unwrap_err();
     assert!(err.to_string().contains("advertised"), "{err}");
     assert!(input.push_control(StreamFrame::Data(batch(1))).is_err());
     let (_, f) = within(rx.recv()).await.unwrap().unwrap();
     assert_eq!(kind(&f), "data10");
-    // Reading the frame frees its bytes: they are advertised again.
+    // Reading the frame frees its bytes: they are advertised again, as the
+    // sender holds less than the floor.
     assert_eq!(input.take_credit().unwrap(), charge as u64);
     input.push_control(StreamFrame::End).unwrap();
     assert_eq!(input.take_credit().unwrap(), 0, "no credit after End");
@@ -480,36 +487,72 @@ async fn a_bridged_input_advertises_its_grant_once_and_refuses_an_overcharge() {
 }
 
 #[tokio::test]
-async fn a_bridged_oversized_row_waits_for_an_empty_queue() {
+async fn a_bridged_input_merges_small_grants_while_its_sender_holds_the_floor() {
+    let ch = LocalStreamChannel::new(small());
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let mut input = ch.bridged_input(EDGE, 0, 0, schema()).unwrap();
+    // The floor plus half the shared part (the cap of one input).
+    assert_eq!(input.take_credit().unwrap(), 1024 + 2048);
+    let mut read = async |input: &mut BridgedInput, charge: usize| {
+        input.push_data(batch(1), charge, 0).unwrap();
+        within(rx.recv()).await.unwrap().unwrap();
+        input.take_credit().unwrap()
+    };
+    // 100 bytes come free while the sender holds 2,972: not worth a message.
+    assert_eq!(read(&mut input, 100).await, 0);
+    // 600 more: 700 waiting, past half the floor.
+    assert_eq!(read(&mut input, 600).await, 700);
+    input.push_control(StreamFrame::End).unwrap();
+    drop(rx);
+
+    // No shared part: the sender holds less than the floor after any frame,
+    // so even 10 freed bytes are told.
+    let ch = LocalStreamChannel::new(StreamChannelConfig {
+        receiver_bytes: 0,
+        ..small()
+    });
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let mut input = ch.bridged_input(EDGE, 0, 0, schema()).unwrap();
+    assert_eq!(input.take_credit().unwrap(), 1024);
+    input.push_data(batch(1), 10, 0).unwrap();
+    within(rx.recv()).await.unwrap().unwrap();
+    assert_eq!(input.take_credit().unwrap(), 10);
+    input.push_control(StreamFrame::End).unwrap();
+}
+
+#[tokio::test]
+async fn a_bridged_oversized_row_is_queued_at_once_while_its_input_is_blocked() {
     let config = StreamChannelConfig {
         min_input_bytes: 16,
         receiver_bytes: 16,
         max_frame_bytes: 16,
     };
     let ch = LocalStreamChannel::new(config);
-    let (_root, mem) = memory(64 << 20);
+    let (root, mem) = memory(64 << 20);
     let mut rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
     let mut input = ch.bridged_input(EDGE, 0, 0, schema()).unwrap();
     let grant = usize::try_from(input.take_credit().unwrap()).unwrap();
-    assert_eq!(grant, 32);
+    assert_eq!(grant, 16 + 8);
+    rx.block(0);
     input.push_control(barrier(1)).unwrap();
+    input.push_control(epoch_start(2)).unwrap();
     let b = batch(1);
     let one = rows_bytes(&b, 1);
     assert!(one > grant, "{one}");
-    let push = async {
-        // Waits: the barrier is still queued.
-        input.push_data(b, grant, one - grant).await.unwrap();
-        input.push_control(StreamFrame::End).unwrap();
-    };
-    let recv = async {
-        let mut got = Vec::new();
-        while let Some((_, f)) = rx.recv().await.unwrap() {
-            got.push(kind(&f));
-        }
-        got
-    };
-    let ((), got) = within(async { tokio::join!(push, recv) }).await;
-    assert_eq!(got, ["barrier1", "data1", "end"]);
+    // Neither the queued barrier nor the blocked input holds it back (the
+    // call does not wait): the bridge must keep reading its connection.
+    input.push_data(b, grant, one - grant).unwrap();
+    input.push_control(StreamFrame::End).unwrap();
+    rx.unblock(0);
+    let mut got = Vec::new();
+    while let Some((_, f)) = within(rx.recv()).await.unwrap() {
+        got.push(kind(&f));
+    }
+    assert_eq!(got, ["barrier1", "start", "data1", "end"]);
+    drop(rx);
+    assert_eq!(root.reserved(), 0);
 }
 
 #[tokio::test]
@@ -529,7 +572,7 @@ async fn a_dropped_bridged_input_fails_the_receiver_and_a_gone_receiver_fails_it
     drop(rx);
     within(changed).await;
     assert!(input.take_credit().is_err());
-    assert!(input.push_data(batch(1), 0, 0).await.is_err());
+    assert!(input.push_data(batch(1), 0, 0).is_err());
 }
 
 fn stream_exchange(keys: Vec<usize>) -> crate::physical::StreamExchangePlan {
@@ -804,6 +847,7 @@ async fn a_reader_refuses_mismatched_barriers_and_counts_ended_inputs_as_aligned
     tx[0].send(barrier(0)).await.unwrap();
     tx[1].send(barrier(0)).await.unwrap();
     tx[0].send(barrier(1)).await.unwrap();
+    tx[1].send(epoch_start(1)).await.unwrap();
     tx[1].send(StreamFrame::Data(batch(1))).await.unwrap();
     tx[1].send(barrier(1)).await.unwrap();
     assert_eq!(
@@ -811,10 +855,10 @@ async fn a_reader_refuses_mismatched_barriers_and_counts_ended_inputs_as_aligned
         "barrier0"
     );
     let mut seen = Vec::new();
-    for _ in 0..2 {
+    for _ in 0..3 {
         seen.push(kind(&within(r.recv()).await.unwrap().unwrap()));
     }
-    assert_eq!(seen, ["data1", "barrier1"]);
+    assert_eq!(seen, ["start", "data1", "barrier1"]);
     // Skipping an epoch is refused.
     let ch = LocalStreamChannel::new(StreamChannelConfig::default());
     let (mut r, mut tx, _root) = reader_over(&ch, 1);

@@ -179,6 +179,7 @@ fn frames_cross_two_hosts_in_order_and_data_is_sliced_by_credit() {
     sim.client("send", async {
         let mut tx = connect("recv", 0, small()).await?;
         tx.send(barrier(1)).await?;
+        tx.send(epoch_start(2)).await?;
         tx.send(StreamFrame::Data(batch(0..1000))).await?;
         tx.send(StreamFrame::Watermark(WatermarkFrame {
             event_time_us: 5,
@@ -186,6 +187,7 @@ fn frames_cross_two_hosts_in_order_and_data_is_sliced_by_credit() {
         }))
         .await?;
         tx.send(barrier(2)).await?;
+        tx.send(epoch_start(3)).await?;
         tx.send(StreamFrame::Data(batch(1000..1010))).await?;
         tx.send(StreamFrame::End).await?;
         Ok(())
@@ -195,11 +197,11 @@ fn frames_cross_two_hosts_in_order_and_data_is_sliced_by_credit() {
     assert_eq!(seen.result, Some(Ok(())));
     assert!(seen.bridges.iter().all(Result::is_ok), "{:?}", seen.bridges);
     let f = &seen.frames;
-    assert_eq!(f.first().map(String::as_str), Some("barrier1"));
+    assert_eq!(&f[..2], ["barrier1", "start"]);
     let wm = f.iter().position(|k| k == "wm5").unwrap();
-    assert!(f[1..wm].iter().all(|k| k.starts_with("data")), "{f:?}");
-    assert!(wm >= 5, "1000 rows in at least 4 frames: {f:?}");
-    assert_eq!(&f[wm..], ["wm5", "barrier2", "data10", "end"]);
+    assert!(f[2..wm].iter().all(|k| k.starts_with("data")), "{f:?}");
+    assert!(wm >= 6, "1000 rows in at least 4 frames: {f:?}");
+    assert_eq!(&f[wm..], ["wm5", "barrier2", "start", "data10", "end"]);
     assert_eq!(seen.keys[&0], (0..1010).collect::<Vec<_>>());
 }
 
@@ -231,6 +233,7 @@ fn a_sender_gone_before_end_fails_the_receiver() {
     sim.client("send", async {
         let mut tx = connect("recv", 0, small()).await?;
         tx.send(barrier(1)).await?;
+        tx.send(epoch_start(2)).await?;
         tx.send(StreamFrame::Data(batch(0..10))).await?;
         // Dropped without `End`: the connection closes.
         drop(tx);
@@ -242,7 +245,7 @@ fn a_sender_gone_before_end_fails_the_receiver() {
     assert!(err.contains("ended without End"), "{err}");
     let bridged = seen.bridges[0].clone().unwrap_err();
     assert!(bridged.contains("closed before End"), "{bridged}");
-    assert_eq!(seen.frames, ["barrier1", "data10"]);
+    assert_eq!(seen.frames, ["barrier1", "start", "data10"]);
 }
 
 #[test]
@@ -256,6 +259,7 @@ fn a_crashed_sender_host_fails_the_receiver() {
         tx.send(barrier(1)).await?;
         let mut e = 2;
         loop {
+            tx.send(epoch_start(e)).await?;
             tx.send(StreamFrame::Data(batch(0..10))).await?;
             tx.send(barrier(e)).await?;
             e += 1;
