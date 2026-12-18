@@ -11,3 +11,6 @@
     )
 )]
 mod path;
+
+#[cfg(test)]
+mod canary;
