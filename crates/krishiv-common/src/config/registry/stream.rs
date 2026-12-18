@@ -94,7 +94,7 @@ pub static STREAM_RECOVERY_MAX_ANCESTORS: ConfigEntry = per_query(
 pub static STREAM_RECOVERY_CLOSE_TIMEOUT: ConfigEntry = per_query(
     "krishiv.stream.recovery.closeTimeout",
     ValueType::Duration,
-    Some(ConfigValue::Duration(Duration::from_secs(30))),
+    Some(ConfigValue::Duration(Duration::from_secs(10))),
     "How long a streaming query that fails before its first checkpoint waits for each task to \
      close its state before it deletes the state the attempt wrote. A task that does not close in \
      time keeps its state until a later checkpoint cleans it up. Counted inside the recovery time \

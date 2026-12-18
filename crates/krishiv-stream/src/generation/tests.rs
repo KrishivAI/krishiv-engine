@@ -108,6 +108,23 @@ fn a_newer_build_that_died_after_its_restore_is_the_version_error() {
     }
 }
 
+/// r5 nit 2: the version error for a newer generation names it and says what clears it.
+#[test]
+fn the_version_error_names_the_generation_and_the_way_out() {
+    let gens = [files(3, N, true, true), files(4, N + 1, true, false)];
+    let e = check_downgrade(&gens, Some(3), N).err();
+    let cause = e
+        .as_ref()
+        .and_then(KrishivError::cause)
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    assert!(cause.contains("generation 4"), "{cause}");
+    assert!(
+        cause.contains("start the query once with the newer build"),
+        "{cause}"
+    );
+}
+
 /// r5: N+1 refused (by D1, D2, D5 or a limit) before `.restore`, with its `.end`, touched nothing:
 /// N starts. Generations at or below the readable manifest's are not read.
 #[test]

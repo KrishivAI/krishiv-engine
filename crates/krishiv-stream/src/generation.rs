@@ -237,10 +237,11 @@ pub fn check_downgrade(
             .with_cause(
                 InternalError {
                     message: format!(
-                        "`{path}` was written by a build whose state format is {}; this build \
-                         reads up to {reads}, and that generation may have rewritten the state's \
-                         ancestors",
-                        start.state_format_version
+                        "generation {} (`{path}`) was started by a build whose state format is \
+                         {}; this build reads up to {reads}, and that generation may have \
+                         rewritten the state's ancestors: start the query once with the newer \
+                         build",
+                        g.generation, start.state_format_version
                     ),
                 }
                 .into(),
