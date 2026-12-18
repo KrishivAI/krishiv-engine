@@ -1,0 +1,34 @@
+---
+description: "How Krishiv writes and reads shredded VARIANT columns in Parquet, what it matches in Spark, and how it is measured."
+---
+
+# VARIANT and shredding
+
+A `VARIANT` column holds semi-structured values (JSON-like objects, arrays and scalars) in one binary encoding.
+Spark 4.1 and later write each `VARIANT` column in Parquet **shredded**: the fields that most rows share are stored
+as typed Parquet columns (`typed_value`), and whatever does not fit stays in a binary `value` column. A path read such as
+`variant_get(v, '$.repo.id', 'bigint')` then reads one typed column instead of rebuilding every value.
+
+## What Krishiv does
+
+- **Write.** The first 4,096 rows of a file (or fewer, when 64 MiB of rows come first) choose the file's shredding
+  schema, as Spark's `InferVariantShreddingSchema` does. Under the 4.1 and 4.2 profiles the schema is the merge of the sampled rows' own schemas; from 4.3 (`krishiv.io.parquet.variant.shredding.fieldStatistics`) fields are chosen
+  by how many sampled rows hold them. Width and depth are capped (`spark.sql.variant.shredding.maxSchemaWidth`
+  300, `maxSchemaDepth` 50). Every other value goes to the residual `value`, so every row reads back unchanged.
+  `spark.sql.variant.writeShredding.enabled` is off under the 4.0 profile.
+- **Read.** A query that only extracts paths (`variant_get`, `try_variant_get`, `v:a.b::int`) is rewritten by the
+  optimizer into a read of those paths, so a shredded file is read as typed columns. A bare use of `v` beside an
+  extraction reads the whole value. Row-group statistics of the typed columns prune a filter on a shredded leaf.
+- **Interop.** Files Spark 4.2 and 4.3 write, Krishiv reads, and the reverse; the nightly read-back job
+  (`tests/scripts/variant_shredding_readback.sh`) has Spark read the files Krishiv writes.
+
+Settings are listed in the [configuration reference](../reference/config/index.md); where behaviour differs from Spark
+see [known differences](known-differences.md#parquet-variant-annotation-settings).
+
+## Measuring it: the GH Archive suite
+
+`bench/` holds the `gharchive` suite: one hour of [GH Archive](https://www.gharchive.org) public GitHub events, whose
+`payload` differs by event type, converted to a VARIANT table by Spark 4.3 (default shredding) and by Krishiv, and six
+queries (`bench/queries/gharchive/`): grouped path reads, filters on typed leaves, and `schema_of_variant_agg`. The
+source hour is pinned by URL and SHA-256; a seeded synthetic hour of the same shape runs without network access. See
+`bench/README.md`, "VARIANT shredding (gharchive)".

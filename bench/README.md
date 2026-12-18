@@ -430,6 +430,24 @@ Spark 4.3's `ASOF JOIN ... MATCH_CONDITION (...)` against DuckDB's `ASOF JOIN` (
 - Run: `uv run krishiv-bench abba --suite asof --sf 10 --reps 3` (laptop: under the bench lock; DuckDB at most
   24 GB).
 
+## VARIANT shredding (`gharchive`, 0.4 VS-7)
+
+One hour of GH Archive events (`src/krishiv_bench/gharchive_data.py`), whose `payload` differs by event type, as the
+workload of variant shredding: Spark 4.3 (default shredding) and Krishiv each convert it to a VARIANT Parquet table, and
+`queries/gharchive/q01..q06.sql` read it (grouped path reads, filters on typed leaves, `schema_of_variant_agg`).
+
+- Source: `datasets/gharchive-pin.json` pins the hour file's URL and the SHA-256 of its compressed bytes. The first
+  download records the digest (`uv run krishiv-datasets gharchive --fetch --record-pin`, then commit the pin); every
+  later run, `--fetch` or `--file PATH`, refuses a file with another digest. Without network access,
+  `uv run krishiv-datasets gharchive --synthetic 1000000` writes seeded events of the same shape (directory
+  `synthetic-<rows>-v1`, never mistaken for the real hour).
+- Data: `$KRISHIV_DATA/gharchive/<hour>-v1/events.parquet` (`id`, `type`, `created_at`, `raw` = the JSON text), a
+  `MANIFEST.json` with the content digest (`krishiv-datasets gharchive-verify DIR`), and the two conversions
+  `convert-spark.scala` (Spark 4.3, defaults) and `convert-krishiv.sql` (Krishiv, field statistics on). The queries
+  read the table as `events` (`id`, `v VARIANT`). A directory is never regenerated.
+- Not wired into `run`/`abba` yet: the runs (K1 and K2 of `design/0.4-VS1-variant-shredding.md` §12) use the two
+  converted tables by hand until an adapter reads a VARIANT table from both engines.
+
 ## Many-join suite (`dsb`, P2-T141)
 
 DSB (Microsoft; derived from TPC-DS, with correlated and skewed data) replaces JOB/IMDB for the join-enumerator decision: the IMDb data terms are

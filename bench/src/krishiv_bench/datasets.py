@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import shutil
 import subprocess
 import sys
@@ -344,6 +345,18 @@ def main(argv=None) -> None:
     p.add_argument("--sf", type=int, default=1, help="N million trades, 5 N million quotes")
     p = sub.add_parser("asof-verify", help="recompute a generated asof dataset's content digests")
     p.add_argument("directory", type=Path)
+    p = sub.add_parser(
+        "gharchive", help="GH Archive hour (sha-pinned) or a seeded synthetic one under $KRISHIV_DATA/gharchive/"
+    )
+    src = p.add_mutually_exclusive_group(required=True)
+    src.add_argument("--synthetic", type=int, metavar="ROWS", help="seeded GH Archive-shaped events, no network")
+    src.add_argument("--file", type=Path, help="the pinned hour's .json.gz, already downloaded")
+    src.add_argument("--fetch", action="store_true", help="download the pinned hour, then check it against the pin")
+    p.add_argument(
+        "--record-pin", action="store_true", help="with --fetch: write the downloaded file's sha256 to the pin"
+    )
+    p = sub.add_parser("gharchive-verify", help="recompute a generated gharchive dataset's content digest")
+    p.add_argument("directory", type=Path)
     p = sub.add_parser("memcap", help="memcap suite data (seeded star schema) under $KRISHIV_DATA/memcap/v1/<rows>")
     p.add_argument("--rows", nargs="+", default=["10m"], metavar="N", help="whole millions, e.g. 10m 50m 150m")
     p = sub.add_parser("remote-filter", help="download the FineWeb-Edu sample/10BT mirror (~28 GB)")
@@ -414,6 +427,36 @@ def main(argv=None) -> None:
         from . import asof_data
 
         problems = asof_data.verify(a.directory)
+        if problems:
+            sys.exit("\n".join(problems))
+        print(f"{a.directory}: verified")
+    elif a.cmd == "gharchive":
+        from . import gharchive_data
+
+        try:
+            if a.synthetic is not None:
+                d = gharchive_data.generate_synthetic(a.synthetic)
+            else:
+                pin = gharchive_data.read_pin()
+                if a.fetch:
+                    src_file = gharchive_data.fetch(
+                        data_root() / "gharchive" / "download" / f"{pin['hour']}.json.gz", pin
+                    )
+                    if a.record_pin:
+                        pin["sha256"] = gharchive_data.sha256_path(src_file)
+                        gharchive_data.PIN_FILE.write_text(json.dumps(pin, indent=2) + "\n")
+                        print(f"pinned sha256 {pin['sha256']}: commit {gharchive_data.PIN_FILE}")
+                else:
+                    src_file = a.file
+                d = gharchive_data.generate_real(src_file, pin)
+        except (ValueError, FileExistsError) as e:
+            ap.error(str(e))
+        print(d)
+        print("manifest:", write_manifest(d, f"gharchive-{d.name}"))
+    elif a.cmd == "gharchive-verify":
+        from . import gharchive_data
+
+        problems = gharchive_data.verify(a.directory)
         if problems:
             sys.exit("\n".join(problems))
         print(f"{a.directory}: verified")
