@@ -125,6 +125,7 @@ fn a_real_file_passes_every_check() {
         chunk.start,
         chunk.start,
         offsets.page_locations(),
+        Compression::UNCOMPRESSED,
     )
     .expect("page headers");
 }
@@ -314,17 +315,33 @@ fn a_hostile_page_header_inside_a_sparse_range_is_rejected() {
         first_row_index: 0,
     };
     // The page lies inside the pushed bytes: it is walked and refused.
-    let err = sparse_pages(&page, 1000, 1000, std::slice::from_ref(&location)).expect_err("walked");
+    let err = sparse_pages(
+        &page,
+        1000,
+        1000,
+        std::slice::from_ref(&location),
+        Compression::UNCOMPRESSED,
+    )
+    .expect_err("walked");
     assert!(err.0.contains("larger than the bytes left"), "{err:?}");
     // A page outside the pushed range is not this call's to check.
-    assert!(sparse_pages(&page, 5000, 5000, std::slice::from_ref(&location)).is_ok());
+    assert!(
+        sparse_pages(
+            &page,
+            5000,
+            5000,
+            std::slice::from_ref(&location),
+            Compression::UNCOMPRESSED
+        )
+        .is_ok()
+    );
     // A location that overflows is skipped, not a panic.
     let wild = PageLocation {
         offset: i64::MAX,
         compressed_page_size: i32::MAX,
         first_row_index: 0,
     };
-    assert!(sparse_pages(&page, 1000, 1000, &[wild]).is_ok());
+    assert!(sparse_pages(&page, 1000, 1000, &[wild], Compression::UNCOMPRESSED).is_ok());
     // Among many pages, the one the bytes hold is found and walked; the
     // pages before and after it are not this range's.
     let len = i32::try_from(page.len()).expect("small");
@@ -336,10 +353,10 @@ fn a_hostile_page_header_inside_a_sparse_range_is_rejected() {
         })
         .collect();
     let at = 1000 + 500 * u64::try_from(len).expect("positive");
-    let err = sparse_pages(&page, at, 1000, &many).expect_err("walked");
+    let err = sparse_pages(&page, at, 1000, &many, Compression::UNCOMPRESSED).expect_err("walked");
     assert!(err.0.contains("larger than the bytes left"), "{err:?}");
     // Bytes that start inside a page hold no whole page: nothing to walk.
-    assert!(sparse_pages(&page[1..], at + 1, 1000, &many).is_ok());
+    assert!(sparse_pages(&page[1..], at + 1, 1000, &many, Compression::UNCOMPRESSED).is_ok());
 }
 
 /// A `ColumnIndex` of two INT64 pages whose `nan_counts` list has one
@@ -430,4 +447,39 @@ fn a_bloom_header_of_another_kind_is_refused() {
     }
     missing.push(0x00);
     assert!(bloom_header(&missing, &declared).is_err());
+}
+
+/// The sparse walk passes the chunk's codec to the page guard: a Snappy
+/// page that declares one byte more than its bytes can make (22 per byte)
+/// is refused, the same page at the bound is not.
+#[test]
+fn a_sparse_page_past_its_codec_bound_is_rejected() {
+    // PageHeader { 1: 0, 2: uncompressed, 3: 10 } and 10 bytes of data.
+    let page = |uncompressed: i64| {
+        let mut p = vec![0x15, 0x00, 0x15];
+        p.extend(zigzag(uncompressed));
+        p.extend([0x15, 0x14, 0x00]);
+        p.extend([0xAB; 10]);
+        p
+    };
+    let walk = |page: &[u8]| {
+        let location = PageLocation {
+            offset: 1000,
+            compressed_page_size: i32::try_from(page.len()).expect("small"),
+            first_row_index: 0,
+        };
+        sparse_pages(
+            page,
+            1000,
+            1000,
+            std::slice::from_ref(&location),
+            Compression::SNAPPY,
+        )
+    };
+    assert!(walk(&page(220)).is_ok());
+    let err = walk(&page(221)).expect_err("past the bound");
+    assert!(
+        err.0.contains("larger than its compressed bytes"),
+        "{err:?}"
+    );
 }
