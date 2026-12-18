@@ -8,8 +8,8 @@ The real source is **sha-pinned**: ``bench/datasets/gharchive-pin.json`` names t
 the compressed bytes. ``fetch`` refuses a file whose digest differs. Until the first recorded download the pin holds no
 digest; ``krishiv-datasets gharchive --fetch --record-pin`` then downloads once, prints the digest and writes it
 into the pin, which is committed. A synthetic mode (``--synthetic ROWS``) writes GH Archive-shaped events from a
-seeded generator for tests, CI and runs without network access; its directory is named ``synthetic-<rows>`` so it is never mistaken for
-the real hour.
+seeded generator for tests, CI and runs without network access; its directory is named ``synthetic-<rows>`` so it
+is never mistaken for the real hour.
 
 Output ``$KRISHIV_DATA/gharchive/<name>-v1/``:
 
