@@ -99,7 +99,9 @@ fn row_bytes(batch: &RecordBatch, i: usize) -> usize {
         .fold(fixed, |n, c| n.saturating_add(value_bytes(c.as_ref(), i)))
 }
 
-/// The variable-length part of value `i` of `a`, rounded up to 8 bytes.
+/// The variable-length part of value `i` of `a`, rounded up to 8 bytes. A
+/// map is not counted (Spark's `UnsafeMapData`: 8 bytes, a key array and a
+/// value array), so a table with map columns is cut a little late.
 fn value_bytes(a: &dyn Array, i: usize) -> usize {
     if a.is_null(i) {
         return 0;
@@ -132,10 +134,18 @@ fn value_bytes(a: &dyn Array, i: usize) -> usize {
             let l = a.as_list::<i32>();
             let v = l.value(i);
             let n = v.len();
-            let slot = v.data_type().primitive_width().unwrap_or(8);
+            // Spark's slot is the type's `defaultSize`: 1 for a boolean, 8
+            // for a decimal that fits a long (more, held after it, above).
+            let slot = match v.data_type() {
+                DataType::Boolean => 1,
+                DataType::Decimal128(..) | DataType::Decimal256(..) => 8,
+                t => t.primitive_width().unwrap_or(8),
+            };
             let data = (0..n).fold(0, |m, j| m + value_bytes(v.as_ref(), j));
             8 + n.div_ceil(64) * 8 + pad(slot * n) + data
         }
+        // A decimal above 18 digits keeps its 16 bytes after the slot.
+        DataType::Decimal128(p, _) if *p > 18 => 16,
         _ => 0,
     }
 }
