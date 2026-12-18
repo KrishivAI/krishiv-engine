@@ -236,7 +236,7 @@ fn a_message_of_the_wrong_direction_fails_the_input() {
     let ((mut stx, _srx), (btx, brx)) = wire();
     let send = async {
         stx.send(hello()).await?;
-        stx.send(crate::stream_wire::credit(5)).await
+        stx.send(crate::stream_wire::credit(5, 0, false)).await
     };
     let (sent, bridged, got) = block_on(join3(
         send,
@@ -576,4 +576,87 @@ fn epoch_start(e: u64) -> StreamFrame {
         batch_timestamp_us: 0,
         watermark: WatermarkView::default(),
     }))
+}
+
+/// Pending once, so the other futures of a `join` run between two reads.
+fn yield_now() -> impl std::future::Future<Output = ()> {
+    let mut yielded = false;
+    futures::future::poll_fn(move |cx| {
+        if yielded {
+            std::task::Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    })
+}
+
+fn text_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![Field::new("s", DataType::Utf8, false)]))
+}
+
+fn text_row(len: usize) -> Batch {
+    let col = arrow_array::StringArray::from(vec!["x".repeat(len)]);
+    Batch::new(RecordBatch::try_new(text_schema(), vec![Arc::new(col)]).unwrap())
+}
+
+/// Fable's probe of #1263 at ab4cb0f5e: a backlog of small frames, then
+/// rows above `min_input_bytes`, read slowly. Each frame the receiver read
+/// used to admit one more large row, queued or not, and the reservation
+/// grew past 1.5 GiB against a bound of 8 MiB. A large row now goes only to
+/// an empty queue: at most one row past the budgets.
+#[test]
+fn large_rows_behind_a_backlog_keep_the_reservation_bounded() {
+    let config = small();
+    let ch = LocalStreamChannel::new(config);
+    let (root, mem) = memory(256 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let input = ch.bridged_input(EDGE, 0, 0, text_schema()).unwrap();
+    let ((stx, srx), (btx, brx)) = wire();
+    let log = Arc::new(Mutex::new(Log::default()));
+    let stx: Box<dyn WireTx> = Box::new(Tap(stx, Arc::clone(&log)));
+    let big = 64 << 10;
+    let send = async {
+        let mut tx = RemoteSender::connect(stx, srx, 0, config).await?;
+        for _ in 0..500 {
+            tx.send(StreamFrame::Data(text_row(8))).await?;
+        }
+        for _ in 0..40 {
+            tx.send(StreamFrame::Data(text_row(big))).await?;
+        }
+        tx.send(StreamFrame::End).await
+    };
+    let base = root.reserved();
+    let peak = AtomicUsize::new(base);
+    let read = async {
+        let mut rows = 0;
+        loop {
+            peak.fetch_max(root.reserved(), Ordering::SeqCst);
+            match rx.recv().await? {
+                Some((_, StreamFrame::Data(b))) => rows += b.num_rows(),
+                Some(_) => {}
+                None => break,
+            }
+            for _ in 0..4 {
+                yield_now().await;
+            }
+        }
+        Ok::<_, krishiv_common::error::KrishivError>(rows)
+    };
+    let (sent, bridged, got) = block_on(join3(send, bridge(input, btx, brx, 0), read));
+    sent.unwrap();
+    bridged.unwrap();
+    assert_eq!(got.unwrap(), 540);
+    let log = log.lock().unwrap();
+    let oversized = log.data.iter().filter(|d| d.2 > 0).count();
+    assert_eq!(oversized, 40, "{:?}", &log.data[500..]);
+    let peak = peak.load(Ordering::SeqCst);
+    let row = log.data.iter().map(|d| d.0).max().unwrap();
+    assert!(
+        peak <= base + config.receiver_bytes + config.min_input_bytes + row,
+        "peak {peak}, base {base}, row {row}"
+    );
+    drop(rx);
+    assert_eq!(root.reserved(), 0);
 }

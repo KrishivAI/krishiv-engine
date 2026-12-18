@@ -24,11 +24,21 @@
 //!   transport adds only its own buffers.
 //! - **Oversized rows.** A row whose body is larger than the sender's
 //!   credit and than `min_input_bytes` is sent alone, charged the credit
-//!   left, the rest as excess; a smaller one waits for credit, which the
-//!   input gets back once its queue is empty. The bridge grows the
-//!   reservation by the excess when the row arrives and keeps reading:
+//!   left, the rest as excess, but only as a local sender may: to an empty,
+//!   unblocked queue (S0 §1.3). A grant says whether the queue was empty and
+//!   how many of the sender's frames the bridge had seen; the sender sends
+//!   the row only right after an empty grant that saw every frame it sent,
+//!   and otherwise waits for one (the bridge tells an empty queue once per
+//!   frame, with or without new credit). A smaller row waits for credit,
+//!   which the input gets back once its queue is empty. The bridge grows
+//!   the reservation by the excess when the row arrives and keeps reading:
 //!   inputs may share a connection, and a bridge that stopped reading could
-//!   hold back the barrier that unblocks its own input.
+//!   hold back the barrier that unblocks its own input. It refuses an
+//!   oversized row that does not follow an empty grant, so the reservation
+//!   stays bounded by the budgets plus one row per input.
+//! - **Dictionaries.** A dictionary column writes its whole dictionary in
+//!   every frame. The frame is charged those bytes, so this costs credit and
+//!   bytes on the wire, not the bound.
 //! - **Failure.** A connection that ends before `End`, a malformed message
 //!   or a message of the wrong direction ends the bridge with an error and
 //!   drops its input, so the receiver fails the epoch (S0 §1.2). A receiver
@@ -121,6 +131,11 @@ pub struct RemoteSender {
     version: u8,
     /// Credit the bridge granted and this side has not spent.
     credit: usize,
+    /// Frames sent (`Data` and control).
+    sent: u64,
+    /// The last grant said the queue was empty after every frame sent: an
+    /// oversized row may go now.
+    may_oversize: bool,
 }
 
 impl std::fmt::Debug for RemoteSender {
@@ -153,6 +168,8 @@ impl RemoteSender {
             config,
             version,
             credit: 0,
+            sent: 0,
+            may_oversize: false,
         })
     }
 
@@ -163,10 +180,13 @@ impl RemoteSender {
     /// Takes in a `Credit` message.
     fn take(&mut self, msg: &WireMessage) -> Result<()> {
         match decode(self.version, msg).map_err(|e| wire_error(self.from, &e))? {
-            WireEvent::Credit(bytes) => {
+            WireEvent::Credit { bytes, seen, empty } => {
                 self.credit = self
                     .credit
                     .saturating_add(usize::try_from(bytes).unwrap_or(usize::MAX));
+                if empty && seen == self.sent {
+                    self.may_oversize = true;
+                }
                 Ok(())
             }
             other => Err(internal(format!(
@@ -215,14 +235,26 @@ impl RemoteSender {
         }
     }
 
+    /// Sends one forward message; the last grant's empty queue no longer
+    /// holds for it.
+    async fn send_msg(&mut self, msg: WireMessage) -> Result<()> {
+        self.may_oversize = false;
+        self.sent += 1;
+        self.tx.send(msg).await
+    }
+
     /// Sends `batch` in frames cut by credit ([`next_slice`] picks the rows
     /// by estimate; a frame whose encoded body is larger than the credit is
     /// cut again). Each frame is charged its body's bytes, so the receiver's
     /// reservation bounds what arrives. A single row whose body is larger
     /// than the credit goes as oversized only when it is larger than
     /// `min_input_bytes`, the credit the input is always granted again once
-    /// its queue is empty; a smaller one waits for credit (S0 §1.3).
+    /// its queue is empty, and only right after a grant that told an empty
+    /// queue; otherwise it waits for one (S0 §1.3).
     async fn send_data(&mut self, batch: krishiv_types::batch::Batch) -> Result<()> {
+        // Compacted once so `next_slice`'s estimate is of the rows' own
+        // bytes; a slice is compacted again only when it does not cover the
+        // whole batch (a slice of a view column shares its buffers).
         let batch = compact_batch(&batch)?;
         let mut offset = 0;
         while offset < batch.num_rows() {
@@ -234,7 +266,11 @@ impl RemoteSender {
             };
             let mut rows = slice.rows;
             loop {
-                let part = compact_batch(&batch.slice(offset, rows)?)?;
+                let part = if offset == 0 && rows == batch.num_rows() {
+                    batch.clone()
+                } else {
+                    compact_batch(&batch.slice(offset, rows)?)?
+                };
                 let body = DataBody::new(&part).map_err(|e| wire_error(self.from, &e))?;
                 let len = body.len();
                 let (charge, excess) = if len <= self.credit {
@@ -243,14 +279,14 @@ impl RemoteSender {
                     // `len > credit`, so this is fewer rows.
                     rows = (rows.saturating_mul(self.credit) / len).clamp(1, rows - 1);
                     continue;
-                } else if len > self.config.min_input_bytes && self.credit > 0 {
+                } else if len > self.config.min_input_bytes && self.credit > 0 && self.may_oversize
+                {
                     (self.credit, len - self.credit)
                 } else {
                     self.await_credit().await?;
                     break;
                 };
-                self.tx
-                    .send(body.charged(charge as u64, excess as u64))
+                self.send_msg(body.charged(charge as u64, excess as u64))
                     .await?;
                 self.credit -= charge;
                 offset += rows;
@@ -269,13 +305,13 @@ impl StreamSender for RemoteSender {
                 StreamFrame::End => {
                     self.take_waiting()?;
                     let msg = encode(&StreamFrame::End).map_err(|e| wire_error(self.from, &e))?;
-                    self.tx.send(msg).await?;
+                    self.send_msg(msg).await?;
                     self.await_close().await
                 }
                 frame => {
                     self.take_waiting()?;
                     let msg = encode(&frame).map_err(|e| wire_error(self.from, &e))?;
-                    self.tx.send(msg).await
+                    self.send_msg(msg).await
                 }
             }
         })
@@ -304,9 +340,14 @@ pub async fn bridge(
     // side before the last grant; what the connection delivers decides.
     let mut credit_open = true;
     loop {
-        let grant = input.take_credit()?;
-        if grant > 0 && credit_open {
-            credit_open = tx.send(credit(grant)).await.is_ok();
+        if credit_open && let Some(grant) = input.take_credit()? {
+            credit_open = tx
+                .send(credit(grant.bytes, grant.seen, grant.empty))
+                .await
+                .is_ok();
+            if credit_open {
+                input.told(grant);
+            }
         }
         let msg = match select(incoming.next(), Box::pin(input.changed())).await {
             Either::Left((Some(msg), _)) => msg?,
@@ -327,14 +368,7 @@ pub async fn bridge(
             } => {
                 let charge = usize::try_from(charge).unwrap_or(usize::MAX);
                 let excess = usize::try_from(excess).unwrap_or(usize::MAX);
-                // The sender charges a frame its body's bytes: a larger body
-                // would be bytes the receiver's reservation does not bound.
-                if body > charge.saturating_add(excess) {
-                    return Err(internal(format!(
-                        "stream input {from}: a frame of {body} bytes charged {charge} + {excess}"
-                    )));
-                }
-                input.push_data(batch, charge, excess)?;
+                input.push_data(batch, body, charge, excess)?;
             }
             WireEvent::Frame(StreamFrame::End) => {
                 input.push_control(StreamFrame::End)?;

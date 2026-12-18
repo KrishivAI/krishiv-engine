@@ -54,7 +54,7 @@ mod reader;
 mod route;
 mod writer;
 
-pub use bridge::BridgedInput;
+pub use bridge::{BridgedInput, Grant};
 pub use reader::StreamExchangeReader;
 pub use route::{route, stream_targets};
 pub use writer::StreamExchangeWriter;
@@ -317,6 +317,8 @@ impl LocalStreamChannel {
             from,
             schema,
             config: self.config,
+            seen: 0,
+            told_empty: false,
         })
     }
 }

@@ -6,6 +6,16 @@
 //! charged what the sender charged, so the receiver's reservation bounds the
 //! bytes on the wire too (the remote sender charges a frame its body's
 //! bytes, and the bridge refuses a body larger than its charge).
+//!
+//! An oversized row (S0 §1.3) may go only to an empty, unblocked queue, as
+//! from a local sender. A grant says so ([`Grant::empty`]) together with
+//! how many frames of the sender it has seen ([`Grant::seen`]); the sender
+//! sends an oversized row only right after such a grant that saw every
+//! frame it sent, and [`BridgedInput::push_data`] refuses one that does not
+//! follow such a grant. Only the sender fills the queue and only its own
+//! barrier blocks the input, so the statement still holds when the row
+//! arrives, and the reservation stays bounded by the budgets plus one row
+//! per input.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -28,6 +38,24 @@ pub struct BridgedInput {
     pub(super) from: u32,
     pub(super) schema: SchemaRef,
     pub(super) config: StreamChannelConfig,
+    /// Frames of the sender queued so far (`Data` and control).
+    pub(super) seen: u64,
+    /// A grant with [`Grant::empty`] was told since the last frame queued:
+    /// the one moment an oversized row may arrive.
+    pub(super) told_empty: bool,
+}
+
+/// What to tell the remote sender (see the module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Grant {
+    /// New credit in bytes.
+    pub bytes: u64,
+    /// Frames of the sender queued when the grant was made.
+    pub seen: u64,
+    /// The input's queue was empty and the input unblocked when the grant
+    /// was made: a row larger than the credit may follow, if the sender has
+    /// sent no frame past `seen`.
+    pub empty: bool,
 }
 
 impl std::fmt::Debug for BridgedInput {
@@ -39,32 +67,60 @@ impl std::fmt::Debug for BridgedInput {
 }
 
 impl BridgedInput {
-    /// The credit granted since the last call, in bytes: what to tell the
-    /// remote sender it may now spend. 0 after `End`.
+    /// The grant to tell the remote sender now, if any: the credit granted
+    /// since the last grant told, and whether the queue is empty and the
+    /// input unblocked. `None` after `End`.
     ///
     /// Small grants are merged: while the sender still holds at least
     /// `min_input_bytes` (all a frame waits for, and more than any row it may
     /// not send as oversized), new credit is told only once it reaches half
-    /// of `min_input_bytes`. A sender reads credit only when it sends, so
-    /// this bounds the messages an idle one leaves unread on a connection
-    /// shared with other inputs (every message a transport frame).
+    /// of `min_input_bytes`. An empty queue is told once per frame queued,
+    /// even with no new credit: a sender waiting to send an oversized row
+    /// waits for it. A sender reads grants only when it sends, so this
+    /// bounds the messages an idle one leaves unread on a connection shared
+    /// with other inputs (every message a transport frame).
+    ///
+    /// Call [`told`](Self::told) once the grant was sent.
     ///
     /// # Errors
     /// The receiver is gone.
-    pub fn take_credit(&mut self) -> Result<u64> {
-        let mut st = lock(&self.port.state);
+    pub fn take_credit(&mut self) -> Result<Option<Grant>> {
+        let st = lock(&self.port.state);
         if st.receiver_gone {
             return Err(self.receiver_gone());
         }
-        let input = st.inputs.entry(self.from).or_default();
-        let grant = input.grant();
-        let new = grant.saturating_sub(input.advertised);
-        let low = input.advertised < self.config.min_input_bytes;
-        if new == 0 || (!low && new < self.config.min_input_bytes / 2) {
-            return Ok(0);
+        let Some(input) = st.inputs.get(&self.from) else {
+            return Ok(None);
+        };
+        if input.sent_end {
+            return Ok(None);
         }
-        input.advertised = grant;
-        Ok(u64::try_from(new).unwrap_or(u64::MAX))
+        let new = input.grant().saturating_sub(input.advertised);
+        let low = input.advertised < self.config.min_input_bytes;
+        let credit = new > 0 && (low || new >= self.config.min_input_bytes / 2);
+        let empty = input.queue.is_empty() && !input.blocked;
+        if !credit && !(empty && !self.told_empty) {
+            return Ok(None);
+        }
+        Ok(Some(Grant {
+            bytes: u64::try_from(new).unwrap_or(u64::MAX),
+            seen: self.seen,
+            empty,
+        }))
+    }
+
+    /// Records that `grant`, from [`take_credit`](Self::take_credit), was
+    /// told to the sender: its bytes are now the sender's to spend.
+    pub fn told(&mut self, grant: Grant) {
+        let mut st = lock(&self.port.state);
+        if let Some(input) = st.inputs.get_mut(&self.from) {
+            input.advertised = input
+                .advertised
+                .saturating_add(usize::try_from(grant.bytes).unwrap_or(usize::MAX));
+        }
+        if grant.empty && grant.seen == self.seen {
+            self.told_empty = true;
+        }
     }
 
     /// Resolves when the input may have new credit or the receiver went
@@ -81,19 +137,48 @@ impl BridgedInput {
         async move { wake.notified().await }
     }
 
-    /// Enqueues a `Data` frame the remote sender charged `charge` bytes of
-    /// the advertised credit, `excess` more for an oversized row, and wakes
-    /// the receiver. An oversized row grows the receiver's reservation by
-    /// `excess` at once, queued or blocked: its bytes are already on this
-    /// host, and waiting for an empty queue would stop the bridge from
-    /// reading the connection, which other inputs may share (the remote
-    /// sender only sends a row larger than `min_input_bytes` as oversized).
+    /// Enqueues a `Data` frame of `body` bytes on the wire that the remote
+    /// sender charged `charge` bytes of the advertised credit, `excess` more
+    /// for an oversized row, and wakes the receiver. An oversized row grows
+    /// the receiver's reservation by `excess` at once and never waits (the
+    /// bridge keeps reading the connection, which other inputs may share);
+    /// it is accepted only as the sender may send one: a single row of more
+    /// than `min_input_bytes` bytes, charged some credit, right after a
+    /// grant that told an empty queue (see the module docs).
     ///
     /// # Errors
-    /// An ordering violation, a charge above the advertised credit
+    /// An ordering violation, a charge above the advertised credit, a body
+    /// larger than its charge, an oversized row the sender may not send
     /// (`INTERNAL_ERROR`), the receiver gone, or a memory error for the
     /// excess.
-    pub fn push_data(&mut self, batch: Batch, charge: usize, excess: usize) -> Result<()> {
+    pub fn push_data(
+        &mut self,
+        batch: Batch,
+        body: usize,
+        charge: usize,
+        excess: usize,
+    ) -> Result<()> {
+        // The sender charges a frame its body's bytes: a larger body would
+        // be bytes the receiver's reservation does not bound.
+        if body > charge.saturating_add(excess) {
+            return Err(internal(format!(
+                "stream input {}: a frame of {body} bytes charged {charge} + {excess}",
+                self.from
+            )));
+        }
+        if excess > 0
+            && !(self.told_empty
+                && charge > 0
+                && batch.num_rows() == 1
+                && body > self.config.min_input_bytes)
+        {
+            return Err(internal(format!(
+                "stream input {}: an oversized frame of {} rows, {body} bytes, charged \
+                 {charge} + {excess}, not right after an empty-queue grant",
+                self.from,
+                batch.num_rows()
+            )));
+        }
         let frame = StreamFrame::Data(batch);
         {
             let mut st = lock(&self.port.state);
@@ -118,6 +203,8 @@ impl BridgedInput {
             enqueue_charged(input, frame, charge, excess);
             input.advertised -= charge;
         }
+        self.seen += 1;
+        self.told_empty = false;
         self.port.receiver_wake.notify_one();
         Ok(())
     }
@@ -134,7 +221,10 @@ impl BridgedInput {
                 self.from
             )));
         }
-        push_control(&self.port, &self.config, self.from, &self.schema, frame)
+        push_control(&self.port, &self.config, self.from, &self.schema, frame)?;
+        self.seen += 1;
+        self.told_empty = false;
+        Ok(())
     }
 
     fn receiver_gone(&self) -> KrishivError {

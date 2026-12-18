@@ -116,7 +116,7 @@ fn control_frames_round_trip() {
     };
     assert_eq!(*got, ctx);
     assert!(matches!(round_trip(&StreamFrame::End), StreamFrame::End));
-    for msg in [encode(&StreamFrame::End).unwrap(), credit(1)] {
+    for msg in [encode(&StreamFrame::End).unwrap(), credit(1, 0, false)] {
         assert!(msg.body.is_empty());
     }
 }
@@ -124,9 +124,24 @@ fn control_frames_round_trip() {
 #[test]
 fn credit_and_hello() {
     assert!(matches!(
-        decode(FRAME_VERSION, &credit(u64::MAX)).unwrap(),
-        WireEvent::Credit(u64::MAX)
+        decode(FRAME_VERSION, &credit(u64::MAX, 7, true)).unwrap(),
+        WireEvent::Credit {
+            bytes: u64::MAX,
+            seen: 7,
+            empty: true
+        }
     ));
+    assert!(matches!(
+        decode(FRAME_VERSION, &credit(5, 0, false)).unwrap(),
+        WireEvent::Credit {
+            bytes: 5,
+            seen: 0,
+            empty: false
+        }
+    ));
+    let mut bad = credit(5, 0, false);
+    *bad.meta.last_mut().unwrap() = 2;
+    assert!(decode(FRAME_VERSION, &bad).is_err());
     assert!(matches!(
         decode(FRAME_VERSION, &hello()).unwrap(),
         WireEvent::Hello(FRAME_VERSION)
