@@ -348,6 +348,27 @@ impl PoolMonitor {
             .get()
             .map_or(Poll::Pending, |found| Poll::Ready(found.refusal.clone()))
     }
+
+    /// [`Self::refusal`] for the operator: the refusal's text, then each interpreter not used with its path
+    /// and why (a client's error names the missing packages, never a path). `None` when the pool runs workers.
+    pub fn operator_refusal(&self) -> std::task::Poll<Option<String>> {
+        use std::task::Poll;
+        let Some(inner) = self.inner.upgrade() else {
+            return Poll::Ready(None);
+        };
+        inner.inspection.get().map_or(Poll::Pending, |found| {
+            Poll::Ready(found.refusal.as_ref().map(|refusal| {
+                if found.rejected.is_empty() {
+                    refusal.to_string()
+                } else {
+                    format!(
+                        "{refusal} (interpreters not used: {})",
+                        found.rejected.join("; ")
+                    )
+                }
+            }))
+        })
+    }
 }
 
 /// The worker pool of one server. Cheap to clone; workers stop when the last clone is dropped.

@@ -256,6 +256,28 @@ def test_read_refuses_what_does_not_fit(output: Any, condition: str) -> None:
     assert raised.value.getCondition() == condition
 
 
+def _two_columns(first: str, second: str) -> Any:
+    return pa.RecordBatch.from_arrays([pa.array([1], pa.int64()), pa.array([2], pa.int64())], names=[first, second])
+
+
+def test_read_checks_every_batch_not_only_the_first() -> None:
+    both = ktypes.StructType([ktypes.StructField("a", ktypes.LongType()), ktypes.StructField("b", ktypes.LongType())])
+    # Both batches of the declared names and types: read as they are.
+    assert _read(Reader([_two_columns("a", "b"), _two_columns("a", "b")]), schema=both) == [
+        {"a": 1, "b": 2},
+        {"a": 1, "b": 2},
+    ]
+    # Only the second batch has its columns swapped: its values would reach the engine under the wrong names.
+    for later in (_two_columns("b", "a"), _arrow([1])):
+        with pytest.raises(kerrors.PySparkRuntimeError) as raised:
+            _read(Reader([_two_columns("a", "b"), later]), schema=both)
+        assert raised.value.getCondition() == "DATA_SOURCE_RETURN_SCHEMA_MISMATCH"
+    # A later element that is no batch is refused with the return-type error.
+    with pytest.raises(kerrors.PySparkRuntimeError) as raised:
+        _read(Reader([_two_columns("a", "b"), (1, 2)]), schema=both)
+    assert raised.value.getCondition() == "DATA_SOURCE_INVALID_RETURN_TYPE"
+
+
 def test_read_stops_over_the_limit() -> None:
     with pytest.raises(steps.SourceLimitError):
         _read(Reader([(1,)]), limit=1)

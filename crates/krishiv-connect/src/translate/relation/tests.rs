@@ -1270,16 +1270,22 @@ fn a_lateral_join_is_the_join_sql_lateral_lowers_to() {
             panic!("{kind:?}: not a join");
         };
         assert_eq!(got, want, "{kind:?}");
-        assert!(matches!(left.node, PlanNode::Read(_)), "{kind:?}");
-        assert!(matches!(right.node, PlanNode::Read(_)), "{kind:?}");
-        assert_eq!(
-            matches!(condition, JoinCondition::On(_)),
-            has_condition,
-            "{kind:?}"
-        );
-        if !has_condition {
-            assert_eq!(condition, JoinCondition::None);
-        }
+        // Each side is the read of its table, in the order the client sent them.
+        assert_eq!(left.node, node(&read_table("l")), "{kind:?}: left");
+        assert_eq!(right.node, node(&read_table("r")), "{kind:?}: right");
+        // The condition is the one an ordinary join of the same expression gets, never a placeholder.
+        let expected = if has_condition {
+            let PlanNode::Join { condition, .. } =
+                node(&join_of(join::JoinType::Inner as i32, on(), &[]))
+            else {
+                panic!("an ordinary join");
+            };
+            assert!(matches!(condition, JoinCondition::On(_)), "{kind:?}");
+            condition
+        } else {
+            JoinCondition::None
+        };
+        assert_eq!(condition, expected, "{kind:?}");
     }
 }
 

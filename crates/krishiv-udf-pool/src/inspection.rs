@@ -27,6 +27,9 @@ pub(crate) struct Inspected {
     pub(crate) interpreters: Vec<Interpreter>,
     /// Why every call is refused: no usable interpreter, else the sandbox the kernel cannot enforce.
     pub(crate) refusal: Option<KrishivError>,
+    /// Each listed interpreter not used, with its path and why: for the operator only (a client is never
+    /// told a path), whatever class `refusal` has.
+    pub(crate) rejected: Vec<String>,
 }
 
 /// The inspection of one pool: set once by its thread, read by everyone after.
@@ -159,6 +162,7 @@ impl Drop for Unfinished<'_> {
             refusal: Some(internal(
                 "the Python interpreter inspection ended without a result".to_owned(),
             )),
+            rejected: Vec::new(),
         });
     }
 }
@@ -201,6 +205,7 @@ fn conclude(
     Inspected {
         interpreters,
         refusal,
+        rejected,
     }
 }
 
@@ -312,6 +317,18 @@ mod tests {
         let found = conclude(
             vec![Err("/srv/gone: cannot run it".to_owned()), Ok(bare)],
             None,
+        );
+        // The operator still gets each interpreter's path and reason, whatever class the client is told.
+        assert_eq!(found.rejected.len(), 2, "{:?}", found.rejected);
+        assert!(
+            found.rejected[0].starts_with("/srv/gone: "),
+            "{:?}",
+            found.rejected
+        );
+        assert!(
+            found.rejected[1].starts_with("/srv/secret/python3: missing pyspark and pyarrow"),
+            "{:?}",
+            found.rejected
         );
         let refusal = found.refusal.expect("refused");
         assert_eq!(

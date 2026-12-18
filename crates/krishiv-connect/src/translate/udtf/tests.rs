@@ -222,6 +222,14 @@ fn an_inline_udtf_is_the_table_function_the_host_names_over_its_arguments() {
     };
     assert_eq!(name, "udtf1");
     assert_eq!(args.len(), 2);
+    assert!(
+        matches!(
+            &args[0].node,
+            ExprNode::Literal(krishiv_plan::Literal::Long(7))
+        ),
+        "the first argument is the literal 7: {:?}",
+        args[0]
+    );
     assert_eq!(args[1].to_string(), "x");
     let [u] = host.0.as_slice() else {
         panic!("one UDTF: {:?}", host.0);
@@ -252,6 +260,12 @@ fn a_named_argument_is_an_alias_as_sql_lowers_it() {
         panic!("a named argument: {:?}", args[0]);
     };
     assert_eq!(name, "n");
+    assert!(
+        matches!(&args[0].node, ExprNode::Alias { expr, .. }
+            if matches!(expr.node, ExprNode::Literal(krishiv_plan::Literal::Long(3)))),
+        "the alias keeps its child 3: {:?}",
+        args[0]
+    );
     // A plain alias is not a parameter name: Spark's `builder` passes it positionally, so the
     // argument is its child.
     let aliased = expr(ExprType::Alias(Box::new(pb::expression::Alias {
@@ -265,8 +279,11 @@ fn a_named_argument_is_an_alias_as_sql_lowers_it() {
         panic!("a table function: {plan}");
     };
     assert!(
-        matches!(args[0].node, ExprNode::Literal(_)),
-        "a positional argument: {:?}",
+        matches!(
+            args[0].node,
+            ExprNode::Literal(krishiv_plan::Literal::Long(3))
+        ),
+        "a positional argument, the child 3: {:?}",
         args[0]
     );
 }

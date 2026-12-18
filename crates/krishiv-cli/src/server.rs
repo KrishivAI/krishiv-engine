@@ -863,7 +863,7 @@ async fn run_listeners(
 #[expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")]
 async fn report_udf_refusal(pool: krishiv_udf_pool::PoolMonitor) {
     let refusal = loop {
-        match pool.refusal() {
+        match pool.operator_refusal() {
             std::task::Poll::Ready(refusal) => break refusal,
             std::task::Poll::Pending => tokio::time::sleep(Duration::from_millis(200)).await,
         }

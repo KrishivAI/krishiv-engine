@@ -188,7 +188,7 @@ impl SessionCatalog {
         if is_hidden_name(name) || is_python_source_name(name) {
             return false;
         }
-        self.remove_entry(name, case_sensitive)
+        self.remove_entry(name, case_sensitive).is_some()
     }
 
     /// Takes a hold on the derived name `name` of a Python data source, putting the entry `table`
@@ -205,15 +205,22 @@ impl SessionCatalog {
     /// Gives one hold of [`Self::hold_source`] back; the entry goes with the last.
     pub(crate) fn release_source(&self, name: &str) {
         let key = name.to_lowercase();
-        let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(held) = sources.get_mut(&key) else {
-            return;
-        };
-        *held -= 1;
-        if *held == 0 {
+        let removed = {
+            let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(held) = sources.get_mut(&key) else {
+                return;
+            };
+            *held -= 1;
+            if *held != 0 {
+                return;
+            }
             sources.remove(&key);
-            self.remove_entry(name, false);
-        }
+            // Removed under the lock, so a racing `hold_source` of the name never loses its new entry.
+            self.remove_entry(name, false)
+        };
+        // Dropped with no lock held: the entry's source may own a guard of another derived name, whose drop
+        // is a `release_source` that takes `sources` (and the table map) again.
+        drop(removed);
     }
 
     /// The derived names held now: tests only.
@@ -225,18 +232,18 @@ impl SessionCatalog {
             .len()
     }
 
-    /// Removes the entry `name`, whatever it is; whether it existed.
-    fn remove_entry(&self, name: &str, case_sensitive: bool) -> bool {
+    /// Removes the entry `name`, whatever it is, and hands it back (`None` when there was none). The caller
+    /// drops it: a dropped entry can run arbitrary drops (a Python source's closure owns the guards of the
+    /// sources it reads), which must not run while this map's lock is held.
+    fn remove_entry(&self, name: &str, case_sensitive: bool) -> Option<Arc<TempTable>> {
         let (map, epoch) = self.map_of(name);
         let mut tables = map.write().unwrap_or_else(PoisonError::into_inner);
-        let removed = tables
-            .remove(key_of(name, case_sensitive).as_ref())
-            .is_some();
-        if removed {
+        let removed = tables.remove(key_of(name, case_sensitive).as_ref());
+        if removed.is_some() {
             Self::collect_garbage(&mut tables);
             epoch.fetch_add(1, Ordering::AcqRel);
         }
-        removed
+        removed.map(|(_, table)| table)
     }
 
     /// Renames the temporary entry `from` to `to` (`SessionCatalog.renameTempView`): the entry keeps its

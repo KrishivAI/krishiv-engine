@@ -181,6 +181,17 @@ fn a_source_reads_its_partitions_with_its_options() {
     let batches = block_on(planned.read(LIMITS)).expect("read");
     assert!(batches.iter().all(|b| b.num_rows() == 2), "{batches:?}");
     assert_eq!(batches[1].column(1).data_type(), &ArrowType::Utf8View);
+    // The tuples' strings and the named Row's `s`, per partition.
+    let strings: Vec<String> = batches
+        .iter()
+        .flat_map(|b| {
+            let column = b.column(1).as_string_view();
+            (0..column.len())
+                .map(|i| column.value(i).to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(strings, ["0", "1", "2", "last", "0", "1", "2", "last"]);
 }
 
 #[test]
@@ -394,18 +405,29 @@ fn a_dropped_read_kills_its_worker() {
     );
     let instance = create(&udfs, &source, &[]).expect("create");
     let planned = block_on(instance.plan(&[], false)).expect("plan");
-    assert_eq!(pool.live_workers(), 1);
-    drop(planned.read(LIMITS));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while pool.live_workers() > 0 {
-        // A cancel before the call took its worker ends the call without killing the idle worker.
-        if std::time::Instant::now() > deadline {
-            break;
-        }
-        let pending = planned.read(LIMITS);
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        drop(pending);
-        std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(pool.snapshot().idle, 1, "the planned source's worker waits");
+    // Poll the read until it has taken that worker (it is busy in `time.sleep`, so the idle reaper cannot
+    // be what removes it), then drop the future: only the cancel path can end the worker now.
+    let mut pending = Box::pin(planned.read(LIMITS));
+    let waker = futures::task::noop_waker();
+    let mut cx = std::task::Context::from_waker(&waker);
+    let started = std::time::Instant::now();
+    while pool.snapshot().idle > 0 {
+        assert!(
+            pending.as_mut().poll(&mut cx).is_pending(),
+            "the read cannot finish: it sleeps"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "the read never took the worker"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(pool.live_workers(), 1, "the worker is busy with the read");
+    drop(pending);
+    let dropped = std::time::Instant::now();
+    while pool.live_workers() > 0 && dropped.elapsed() < std::time::Duration::from_secs(60) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert_eq!(pool.live_workers(), 0, "the sleeping worker is killed");
 }

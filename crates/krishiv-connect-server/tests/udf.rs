@@ -274,6 +274,36 @@ async fn analyze_schema(
     .map(tonic::Response::into_inner)
 }
 
+/// The one field `i bigint` that the range UDTFs declare (a DDL field is nullable), asserted exactly.
+fn assert_declared_i_bigint(response: pb::AnalyzePlanResponse) {
+    let schema = response
+        .result
+        .and_then(|r| match r {
+            pb::analyze_plan_response::Result::Schema(s) => Some(s),
+            _ => None,
+        })
+        .expect("a schema result");
+    let row = schema
+        .schema
+        .and_then(|t| t.kind)
+        .and_then(|k| match k {
+            pb::data_type::Kind::Struct(row) => Some(row),
+            _ => None,
+        })
+        .expect("a struct schema");
+    assert_eq!(row.fields.len(), 1, "one field: {row:?}");
+    let field = row.fields.first().expect("the field");
+    assert_eq!(field.name, "i");
+    assert!(field.nullable, "{field:?}");
+    assert!(
+        matches!(
+            field.data_type.as_ref().and_then(|t| t.kind.as_ref()),
+            Some(pb::data_type::Kind::Long(_))
+        ),
+        "{field:?}"
+    );
+}
+
 async fn release(channel: &Channel, token: &str) {
     let mut grpc = tonic::client::Grpc::new(channel.clone());
     grpc.ready().await.expect("ready");
@@ -2157,7 +2187,7 @@ async fn a_udtf_is_client_code_and_a_viewer_starts_no_worker() {
         let schema = analyze_schema(&run.channel, inline_udtf(typed()), token)
             .await
             .expect("a typed UDTF is analyzed without running it");
-        assert!(schema.result.is_some());
+        assert_declared_i_bigint(schema);
         // One with `analyze` runs Python to be typed: `Usage` on `System("udf")` first (ADR 0046 §3b).
         let s = analyze_schema(&run.channel, inline_udtf(analyzed()), token)
             .await
@@ -2217,7 +2247,14 @@ async fn admin_registers_and_calls_a_udtf_of_each_eval_type() {
         let again = execute(&run.channel, inline_udtf(message(vec![lit_long(2)])), ADMIN)
             .await
             .unwrap_or_else(|e| panic!("{eval_type}: {e:?}"));
-        assert_eq!(int_rows(&again).1.len(), 2);
+        assert_eq!(
+            int_rows(&again),
+            (
+                "struct<i:bigint>".to_owned(),
+                vec![vec![Some(0)], vec![Some(1)]]
+            ),
+            "{eval_type} again"
+        );
     }
     assert!(run.pool.live_workers() > 0);
 }
@@ -2418,7 +2455,7 @@ async fn a_typed_analyze_plan_of_an_inline_udtf_leaves_no_udtf_behind() {
         let schema = analyze_schema(&run.channel, inline_udtf(message), token)
             .await
             .expect("typed without running it");
-        assert!(schema.result.is_some());
+        assert_declared_i_bigint(schema);
         let s = execute(&run.channel, sql("SELECT * FROM range_udtf(3)"), token)
             .await
             .expect_err("analysis registered nothing");

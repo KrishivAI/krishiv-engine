@@ -213,7 +213,7 @@ def plan(instance: bytes, request: dict[str, Any]) -> tuple[dict[str, Any], byte
 
 def _batches(output: Any, schema: Any, arrow_schema: Any, max_rows: int, source: Any) -> Iterator[Any]:
     """``records_to_arrow_batches`` (``plan_data_source_read.py``, v4.2.0): the first element decides between
-    batches, passed on once their schema is checked, and rows, converted ``max_rows`` at a time."""
+    batches, each passed on once its schema is checked, and rows, converted ``max_rows`` at a time."""
     import pyarrow as pa
     from pyspark.sql.types import Row  # ty: ignore[unresolved-import]
 
@@ -233,15 +233,31 @@ def _batches(output: Any, schema: Any, arrow_schema: Any, max_rows: int, source:
     except StopIteration:
         return
     if isinstance(first, pa.RecordBatch):
-        if first.num_columns != len(names):
-            raise unlike(len(names), first.num_columns)
-        for name in names:
-            if name not in first.schema.names:
-                raise unlike(names, first.schema.names)
-        if not arrow_schema.equals(first.schema):
-            raise unlike(arrow_schema, first.schema)
-        yield first
-        yield from output
+
+        def checked(batch: Any) -> Any:
+            # Every batch, not only the first: the worker rebuilds each one under the declared names by position,
+            # so a later batch with its columns swapped would otherwise reach the engine under the wrong names.
+            if not isinstance(batch, pa.RecordBatch):
+                raise PySparkRuntimeError(
+                    errorClass="DATA_SOURCE_INVALID_RETURN_TYPE",
+                    messageParameters={
+                        "type": type(batch).__name__,
+                        "name": source.name(),
+                        "supported_types": "`pyarrow.RecordBatch`",
+                    },
+                )
+            if batch.num_columns != len(names):
+                raise unlike(len(names), batch.num_columns)
+            for name in names:
+                if name not in batch.schema.names:
+                    raise unlike(names, batch.schema.names)
+            if not arrow_schema.equals(batch.schema):
+                raise unlike(arrow_schema, batch.schema)
+            return batch
+
+        yield checked(first)
+        for batch in output:
+            yield checked(batch)
         return
 
     converters = [LocalDataToArrowConversion._create_converter(f.dataType) for f in schema.fields]

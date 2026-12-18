@@ -248,9 +248,10 @@ async fn a_stored_relation_of_a_derived_name_leaves_the_load_alone() {
             .map(|u| format!("{} {}", u.privilege, u.securable))
             .collect();
         assert_eq!(deleted.len(), 1, "{deleted:?}");
-        assert!(
-            deleted[0].starts_with("MODIFY ") && deleted[0].contains(&name),
-            "{deleted:?}"
+        assert_eq!(
+            deleted[0],
+            format!("MODIFY path 'file:{}'", dir.path().join(&name).display()),
+            "the directory the drop deletes"
         );
         assert_eq!(class_of(&session, &drop_it).await, "none");
         assert!(!dir.path().join(&name).exists(), "the stored table is gone");
@@ -317,4 +318,30 @@ fn only_a_derived_name_is_held() {
         .put_source_provider("t", "demo", schema, empty, None)
         .unwrap_err();
     assert_eq!(refused.error_class().name(), "INTERNAL_ERROR");
+}
+
+/// A source whose closure owns the guard of another derived name: dropping the outer guard drops the closure,
+/// hence the inner guard, from inside the removal of the outer entry. It used to wait on its own lock.
+#[test]
+fn dropping_a_source_that_owns_another_sources_guard_does_not_deadlock() {
+    let session = Session::builder().build().unwrap();
+    let inner = Counted::new(1).put(&session, &load(2));
+    let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int32, true)]));
+    let source: BatchSource = Arc::new(move || {
+        let _owned = &inner;
+        Ok(Vec::new())
+    });
+    let outer = session
+        .put_source_provider(&load(1), "outer", schema, source, None)
+        .unwrap();
+    assert_eq!(session.state.catalog.sources_held(), 2);
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(outer);
+        let _ = done.send(());
+    });
+    finished
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the drop of the outer guard finished");
+    assert_eq!(session.state.catalog.sources_held(), 0);
 }

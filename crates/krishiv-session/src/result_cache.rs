@@ -1003,8 +1003,20 @@ mod tests {
             "the stored table"
         );
         assert_eq!(rows("SELECT * FROM shadowed"), 1);
+        assert!(
+            key_of(&s, "SELECT * FROM shadowed").is_none(),
+            "the temporary table is not result-cached"
+        );
+        assert!(
+            key_of(&s, "SELECT * FROM default.shadowed").is_none(),
+            "a qualified read beside a temporary table of the name is not result-cached"
+        );
         assert!(s.drop_temp_view("shadowed"));
         assert_eq!(rows("SELECT * FROM shadowed"), 0);
+        assert!(
+            key_of(&s, "SELECT * FROM shadowed").is_some(),
+            "the stored table is result-cached once the temporary table is gone"
+        );
     }
 
     #[test]
