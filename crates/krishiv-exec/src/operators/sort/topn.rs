@@ -243,8 +243,18 @@ impl TopN {
         // `interleave` keeps the data buffers its views point into: a kept
         // row of a scan's batch would hold (and be charged for) a whole
         // decoded page per view column, and the tops of later merges every
-        // page a kept row ever came from. Copy the kept strings out.
-        let batch = compact_views(interleave_batches(&self.schema, &sources, &indices)?)?;
+        // page a kept row ever came from. Copy the kept strings out, but only
+        // when the buffers are far larger than the rows (the rule of
+        // `owned_rows`): kept rows compacted before, and only those, are not
+        // copied again on every merge.
+        let batch = interleave_batches(&self.schema, &sources, &indices)?;
+        let batch = if batch.data().get_array_memory_size()
+            > 2 * super::merge::data_bytes(&batch) + super::merge::SLICE_SLACK_BYTES
+        {
+            compact_views(batch)?
+        } else {
+            batch
+        };
         Ok((batch, rows))
     }
 
@@ -585,5 +595,32 @@ mod tests {
         assert_eq!(st.column(0).as_string_view().value(0), format!("{:064}", 0));
         let l = batch.data().column(2).as_list::<i32>();
         assert_eq!(l.value(1).as_string_view().value(0), format!("{:064}", 1));
+    }
+
+    /// Rows whose buffers are already about their size are not copied again
+    /// on a merge: the kept strings stay in the buffers they arrived in.
+    #[test]
+    fn compact_rows_are_not_copied_again() {
+        use arrow_array::StringViewArray;
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int64, false),
+            Field::new("s", DataType::Utf8View, false),
+        ]));
+        let strings =
+            StringViewArray::from_iter_values([format!("{:064}", 0), format!("{:064}", 1)]);
+        let buffer = strings.data_buffers()[0].as_ptr();
+        let b = Batch::new(
+            RecordBatch::try_new(
+                Arc::clone(&schema),
+                vec![Arc::new(Int64Array::from(vec![0, 1])), Arc::new(strings)],
+            )
+            .unwrap(),
+        );
+        let top = TopN::new(schema, &[SortKey::asc(0)], 0, 2).unwrap();
+        let rows = top.encoder.encode(b.data()).unwrap();
+        let (batch, _) = top.merge(None, &b, &rows, &[0, 1]).unwrap();
+        let kept = batch.data().column(1).as_string_view();
+        assert_eq!(kept.data_buffers()[0].as_ptr(), buffer);
+        assert_eq!(kept.value(1), format!("{:064}", 1));
     }
 }
