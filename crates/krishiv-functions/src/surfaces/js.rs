@@ -318,7 +318,7 @@ pub(crate) fn generate_with(
     Ok(files)
 }
 
-fn generate_for_registry() -> Result<Vec<(String, String)>, String> {
+pub(super) fn generate_for_registry() -> Result<Vec<(String, String)>, String> {
     let (names, unsupported) = super::registry_names();
     generate_with(&names, &unsupported)
 }
