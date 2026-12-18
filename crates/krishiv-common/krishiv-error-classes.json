@@ -456,7 +456,7 @@
   },
   "KRISHIV_PYTHON_DATA_SOURCE_LIMIT" : {
     "message" : [
-      "The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of this embedded read path, which holds a source's rows in memory when a scan runs. Read less of it per query (narrow the source's options or split it into smaller sources)."
+      "The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of a read, whose rows are held in memory. Read less of it per query (narrow the source's options or split it into smaller sources)."
     ],
     "sqlState" : "53400"
   },
@@ -489,6 +489,13 @@
       "Python UDFs cannot run on this server: no interpreter for UDF workers has <modules> installed. Install pyspark-client (Spark 4.0 and later) or pyspark (3.5), of the clients' version, and pyarrow in an interpreter listed in \"krishiv.python.worker.executables\"."
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_PYTHON_WORKER_UNAVAILABLE" : {
+    "message" : [
+      "This server has no Python interpreter that can run Python UDFs: <reason>. Have an administrator install \"pyspark-client\" (of the clients' PySpark version), \"pyarrow\" and \"pandas\" for a Python 3.11 or later on the server, list that interpreter in \"krishiv.python.worker.executables\" and restart the server."
+    ],
+    "sqlState" : "0A000",
+    "audience" : "operator"
   },
   "KRISHIV_QUERY_ABORTED_OUT_OF_MEMORY" : {
     "message" : [
@@ -534,7 +541,7 @@
   },
   "KRISHIV_RESERVED_TEMP_VIEW_NAME" : {
     "message" : [
-      "The temporary view name <relationName> is reserved: names starting with <prefix> (in any letter case) are reserved for internal snapshots. Choose a different name."
+      "The temporary view name <relationName> is reserved: names starting with <prefix> (in any letter case) are reserved for internal use. Choose a different name."
     ],
     "sqlState" : "42602"
   },
@@ -708,6 +715,18 @@
   "KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE" : {
     "message" : [
       "requirement failed: Percentiles must be in the range [0, 1]"
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_SUBSTITUTION_LIMIT" : {
+    "message" : [
+      "The <what> of a ${..} substitution exceeds <limit>."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE" : {
+    "message" : [
+      "requirement failed: Circular reference in <text>: <reference>"
     ],
     "sqlState" : "22023"
   },

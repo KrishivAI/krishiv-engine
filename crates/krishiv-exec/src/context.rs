@@ -794,9 +794,12 @@ impl QueryContext {
             // pass the query limit; the shared stats saw them together.
             om.peak_reserved = stats.peak_held() as u64;
         }
+        let gate = self.scan_gate.get();
         m.memory = QueryMemory {
             limit: self.pool.effective_limit().map(|l| l as u64),
             peak_reserved: self.pool.peak_reserved() as u64,
+            scan_unreserved_peak: gate.map_or(0, |g| g.peak_unreserved() as u64),
+            scan_revoked: gate.map_or(0, |g| g.revoked()),
         };
         m
     }

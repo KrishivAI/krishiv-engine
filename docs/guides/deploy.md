@@ -28,7 +28,10 @@ container, about 1.39 GiB in 2 GiB, 80% from about 4.4 GiB):
 the tightest cgroup limit that applies to the process (a Docker `--memory`, a Kubernetes memory limit, a systemd
 `MemoryMax`), else the machine's physical memory, or 2 GiB where neither can be read; when both a cgroup limit and the
 physical memory are known, the smaller of the two. A 4 GiB container on a 62 GB host therefore gets a pool of about
-3.2 GiB, not 50 GB. Set `krishiv.memory.limit` (a startup setting) to use another value.
+3.2 GiB, not 50 GB. Set `krishiv.memory.limit` (a startup setting) to use another value. A value that leaves less than
+384 MiB under the effective limit, once that eighth and 64 MiB are added, is lowered to the largest value that leaves
+it, with a warning: `krishiv.memory.limit` equal to a container's `--memory` gives about 1.39 GiB in 2 GiB and 4.94 GiB
+in 6 GiB, so the process spills instead of being OOM-killed.
 
 `SET krishiv.memory.limit` answers `<undefined>` while the key is unset, as `SET` does for any unset Spark key; it does
 not print the derived value. `EXPLAIN ANALYZE` prints the limit the query ran under (for example `limit 3.2 GiB`).

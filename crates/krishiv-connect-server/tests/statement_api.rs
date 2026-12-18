@@ -929,6 +929,52 @@ async fn chunks_are_cut_and_json_is_refused_past_its_limit() {
     );
 }
 
+/// Cells are counted, not only list and map elements: 500 `NULL` columns x 3,000 rows is 1.5 M
+/// cells with almost no Arrow bytes (review of bebc22275, P1).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wide_null_answer_is_refused_as_json_and_served_as_arrow() {
+    let api = api();
+    let a = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": format!("SELECT {} FROM range(3000)", (0..500).map(|i| format!("NULL c{i}")).collect::<Vec<_>>().join(",")), "format": "json"}),
+    )
+    .await;
+    let s = a.json();
+    assert!(s["result"].is_null(), "{s}");
+    let id = s["statement_id"].as_str().expect("id").to_owned();
+    let j = call(
+        &api,
+        "GET",
+        &format!("{BASE}/{id}/result"),
+        Some(OPERATOR),
+        Some("application/json"),
+        None,
+    )
+    .await;
+    assert_eq!(j.status, StatusCode::NOT_ACCEPTABLE);
+}
+
+/// `chunk` past 0 serves Arrow only: JSON is the whole answer (review of bebc22275, P3 4).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chunk_past_zero_is_arrow_only() {
+    let api = api();
+    let s = submit(&api, OPERATOR, json!({"statement": "SELECT 1 AS one"})).await;
+    let id = s.json()["statement_id"].as_str().expect("id").to_owned();
+    let get = |chunk: u32, accept: &'static str| {
+        let api = &api;
+        let url = format!("{BASE}/{id}/result?chunk={chunk}");
+        async move {
+            call(api, "GET", &url, Some(OPERATOR), Some(accept), None)
+                .await
+                .status
+        }
+    };
+    assert_eq!(get(1, "application/json").await, StatusCode::BAD_REQUEST);
+    assert_eq!(get(1, "*/*").await, StatusCode::BAD_REQUEST);
+    assert_eq!(get(99, "application/json").await, StatusCode::BAD_REQUEST);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn settings_and_schema_apply_to_the_statement() {
     let api = api();
@@ -2171,7 +2217,8 @@ async fn a_rebinding_host_is_421_on_a_loopback_listener() {
         None,
     )
     .await;
-    assert_ne!(a.status, StatusCode::MISDIRECTED_REQUEST);
+    assert_eq!(a.status, StatusCode::FORBIDDEN);
+    assert_eq!(error_class(&a), "KRISHIV_STATEMENT_ACCESS_DENIED");
     let open = api_with(|c| c.loopback = false);
     let a = call_with(
         &open,
@@ -2183,7 +2230,8 @@ async fn a_rebinding_host_is_421_on_a_loopback_listener() {
         None,
     )
     .await;
-    assert_ne!(a.status, StatusCode::MISDIRECTED_REQUEST);
+    assert_eq!(a.status, StatusCode::FORBIDDEN);
+    assert_eq!(error_class(&a), "KRISHIV_STATEMENT_ACCESS_DENIED");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2196,5 +2244,10 @@ async fn error_message_parameters_are_redacted_like_the_message() {
     )
     .await;
     let text = String::from_utf8_lossy(&a.body);
+    // The error path ran: the statement failed with an error that carries parameters.
+    let s = a.json();
+    assert_eq!(s["state"], "failed", "{text}");
+    assert!(s["error"]["error_class"].is_string(), "{text}");
+    assert!(text.contains("message_parameters"), "{text}");
     assert!(!text.contains("hunter2secret"), "{text}");
 }

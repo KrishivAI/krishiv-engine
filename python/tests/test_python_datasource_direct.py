@@ -235,14 +235,15 @@ def test_load_read_callback_and_dropped_session(spark: SparkSession, monkeypatch
         seen["read"]()
 
 
-def test_register_refuses_a_bad_name(spark: SparkSession) -> None:
+def test_register_accepts_an_empty_name(spark: SparkSession) -> None:
+    # As in Spark 4.3.0, which registers it.
     class Nameless(DataSource):
         @classmethod
         def name(cls) -> str:
             return ""
 
-    with pytest.raises(PySparkRuntimeError):
-        ds.DataSourceRegistration(spark).register(Nameless)
+    ds.DataSourceRegistration(spark).register(Nameless)
+    assert ds.registered(spark, "") is not None
 
 
 def test_save_refuses_unknown_mode(spark: SparkSession) -> None:
