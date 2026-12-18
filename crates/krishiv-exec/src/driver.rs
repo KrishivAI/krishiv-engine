@@ -507,6 +507,9 @@ struct Slots {
     slots: Vec<Slot>,
     /// Source at 0, operators `1..=n`, sink at `n + 1`.
     metrics: Vec<OperatorMetrics>,
+    /// Time spent in [`service`] over every slot, so a wait can leave out
+    /// the spills the driver ran during it.
+    service_time: Duration,
 }
 
 impl Slots {
@@ -534,7 +537,9 @@ struct Driver {
     /// The slot holding grant credit from the last `NeedMemory`.
     credit: Option<usize>,
     /// The wait in progress, timed even if the driver is aborted in it.
-    waiting: Option<(usize, Blocked, Instant)>,
+    /// The slot, what it waits on, since when, and the driver's
+    /// [`Slots::service_time`] then.
+    waiting: Option<(usize, Blocked, Instant, Duration)>,
     batches: u64,
     yields: u64,
     /// The source position last reported to the sink.
@@ -618,7 +623,11 @@ impl Driver {
         Ok(Self {
             coalesce_later,
             source_local,
-            slots: tokio::sync::Mutex::new(Slots { slots, metrics }),
+            slots: tokio::sync::Mutex::new(Slots {
+                slots,
+                metrics,
+                service_time: Duration::ZERO,
+            }),
             stack: Vec::new(),
             credit: None,
             waiting: None,
@@ -636,16 +645,24 @@ impl Driver {
         &mut self.slots.get_mut().metrics[k]
     }
 
-    /// Adds the wait in progress, if any, to its slot's metrics.
+    /// Adds the wait in progress, if any, to its slot's metrics, less the
+    /// time the driver spent spilling during it (counted as spill time).
     fn end_wait(&mut self) {
-        if let Some((k, what, start)) = self.waiting.take() {
-            let waited = since(&*self.run.executor, start);
+        if let Some((k, what, start, serviced)) = self.waiting.take() {
+            let spilling = self.slots.get_mut().service_time.saturating_sub(serviced);
+            let waited = since(&*self.run.executor, start).saturating_sub(spilling);
             let m = self.metrics(k);
             match what {
                 Blocked::Sink => m.blocked_on_sink += waited,
                 Blocked::Memory => m.blocked_on_memory += waited,
             }
         }
+    }
+
+    /// Starts a wait of slot `k` on `what`.
+    fn start_wait(&mut self, k: usize, what: Blocked) {
+        let serviced = self.slots.get_mut().service_time;
+        self.waiting = Some((k, what, self.run.executor.now(), serviced));
     }
 
     async fn run(mut self) -> Result<()> {
@@ -1109,7 +1126,7 @@ impl Driver {
             return Ok(match status {
                 SinkStatus::Finished => true,
                 SinkStatus::Blocked(space) => {
-                    self.waiting = Some((k, Blocked::Sink, run.executor.now()));
+                    self.start_wait(k, Blocked::Sink);
                     let waited = pause(&run, Some((&self.owner, &self.slots)), space).await;
                     self.end_wait();
                     waited?;
@@ -1170,7 +1187,7 @@ impl Driver {
     ) -> Result<Result<(), MemoryError>> {
         let run = Arc::clone(&self.run);
         let consumer = Arc::clone(self.slots.get_mut().slot(k)?.ctx.consumer().consumer());
-        self.waiting = Some((k, Blocked::Memory, run.executor.now()));
+        self.start_wait(k, Blocked::Memory);
         let slots = &self.slots;
         let run_ref = &*run;
         let service = || async move {
@@ -1259,6 +1276,7 @@ async fn service(run: &PipelineRun, slots: &mut Slots) -> Result<()> {
             continue;
         };
         let target = service.target();
+        let started = run.executor.now();
         let freed = match (k, slot.local.as_mut(), op) {
             // Sources have no spill hook; an operator whose state is gone
             // (no longer wanted) has freed its memory with it.
@@ -1273,7 +1291,10 @@ async fn service(run: &PipelineRun, slots: &mut Slots) -> Result<()> {
             }
         };
         service.complete(freed);
+        let took = since(&*run.executor, started);
+        slots.service_time += took;
         let metrics = &mut slots.metrics[k];
+        metrics.spill_time += took;
         metrics.spills += 1;
         metrics.spilled_bytes += freed as u64;
     }
