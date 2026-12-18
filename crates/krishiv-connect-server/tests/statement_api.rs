@@ -1651,6 +1651,8 @@ async fn submit_keyed_raw(api: &Api, token: &str, key: &str, body: String) -> An
     let mut request = Request::builder()
         .method("POST")
         .uri(BASE)
+        .header(header::HOST, "localhost:15002")
+        .header(header::CONTENT_TYPE, "application/json")
         .header(header::AUTHORIZATION, format!("Bearer {token}"))
         .header("idempotency-key", key)
         .body(Body::from(body))
@@ -1742,6 +1744,8 @@ async fn a_result_past_the_statement_limit_fails_whether_kept_or_streamed() {
     let mut request = Request::builder()
         .method("POST")
         .uri(BASE)
+        .header(header::HOST, "localhost:15002")
+        .header(header::CONTENT_TYPE, "application/json")
         .header(header::AUTHORIZATION, format!("Bearer {OPERATOR}"))
         .header(header::ACCEPT, "application/vnd.apache.arrow.stream")
         .body(Body::from(
