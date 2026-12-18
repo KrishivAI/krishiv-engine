@@ -380,6 +380,7 @@ pub krishiv_session::auth::Surface::Admin
 pub krishiv_session::auth::Surface::Connect
 pub krishiv_session::auth::Surface::FlightSql
 pub krishiv_session::auth::Surface::Metrics
+pub krishiv_session::auth::Surface::Statement
 pub krishiv_session::auth::Surface::Ui
 impl krishiv_session::auth::Surface
 pub const krishiv_session::auth::Surface::ALL: [Self; 5]
@@ -2156,6 +2157,7 @@ pub krishiv_session::CancelReason::Admin
 pub krishiv_session::CancelReason::ClientGone
 pub krishiv_session::CancelReason::Drain
 pub krishiv_session::CancelReason::Quota
+pub krishiv_session::CancelReason::ResultLimit
 pub krishiv_session::CancelReason::ScanLimit
 pub krishiv_session::CancelReason::Timeout
 pub krishiv_session::CancelReason::User
@@ -2316,6 +2318,7 @@ pub krishiv_session::Transport::Connect
 pub krishiv_session::Transport::Embedded
 pub krishiv_session::Transport::FlightSql
 pub krishiv_session::Transport::Mcp
+pub krishiv_session::Transport::Statement
 pub krishiv_session::Transport::Ui
 impl core::clone::Clone for krishiv_session::Transport
 pub fn krishiv_session::Transport::clone(&self) -> krishiv_session::Transport

@@ -344,6 +344,31 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_IVM_LATE_RETRACTION" : {
+    "message" : [
+      "An incremental refresh retracted a row that operator <operatorId> does not hold in its state <stateName>: the source removed or updated a row the materialized view never saw. Set \"krishiv.ivm.lateRetraction\" to \"full_refresh\" to recompute instead, or run REFRESH MATERIALIZED VIEW ... FULL."
+    ],
+    "sqlState" : "22000"
+  },
+  "KRISHIV_IVM_STATE_CORRUPT" : {
+    "message" : [
+      "The incremental state <stateName> of operator <operatorId> (key group <keyGroup>) cannot be read: <reason>. It is corrupt or was written by a newer build. Run REFRESH MATERIALIZED VIEW ... FULL to rebuild the state."
+    ],
+    "sqlState" : "XX001",
+    "audience" : "operator"
+  },
+  "KRISHIV_IVM_STATE_KEY_TOO_LARGE" : {
+    "message" : [
+      "An incremental refresh needs a state key of <size> bytes in the state <stateName> of operator <operatorId>, over the limit of <limit> bytes: the key holds the whole row the operator keeps, so a row this wide cannot be maintained incrementally. Remove the wide columns from the materialized view's query, or refresh it with REFRESH MATERIALIZED VIEW ... FULL."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_IVM_WEIGHT_OVERFLOW" : {
+    "message" : [
+      "An incremental refresh computed a row weight past the 64-bit range in the state <stateName> of operator <operatorId>: the multiplicity of equal rows, or of their join pairs, is too large to maintain incrementally. Refresh the materialized view with REFRESH MATERIALIZED VIEW ... FULL, or remove the duplicate rows from its query."
+    ],
+    "sqlState" : "22003"
+  },
   "KRISHIV_JOIN_PARTITION_TOO_LARGE" : {
     "message" : [
       "A hash join partition with <buildRows> build rows still does not fit in memory after <depth> rounds of repartitioning: its build side is skewed on very few join keys. Increase \"krishiv.memory.limit\", or rewrite the query so the skewed keys are joined separately."
@@ -376,9 +401,21 @@
   },
   "KRISHIV_MCP_STATEMENT_NOT_ALLOWED" : {
     "message" : [
-      "The read-only MCP server runs one read statement; this statement is of class <statementClass>."
+      "A read-only session runs read statements only; this statement is of class <statementClass>."
     ],
     "sqlState" : "42501"
+  },
+  "KRISHIV_MV_INCREMENTAL_REFRESH_FAILED" : {
+    "message" : [
+      "The materialized view <mvName> is declared INCREMENTAL ALWAYS, but this refresh cannot run incrementally: <reason>. Run REFRESH MATERIALIZED VIEW <mvName> FULL to recompute it."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_MV_NOT_INCREMENTALIZABLE" : {
+    "message" : [
+      "The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER."
+    ],
+    "sqlState" : "0A000"
   },
   "KRISHIV_NATIVE_ENGINE_UNAVAILABLE" : {
     "message" : [
@@ -465,15 +502,21 @@
     ],
     "sqlState" : "HY008"
   },
+  "KRISHIV_QUERY_RESULT_LIMIT" : {
+    "message" : [
+      "The query <queryId> returned more than its limit of <limit> <unit>, and was cancelled. The limit is its resource group's \"<setting>\", which only an administrator can raise: return less, with a LIMIT, a filter, an aggregate or fewer columns."
+    ],
+    "sqlState" : "HY008"
+  },
   "KRISHIV_QUERY_SCAN_LIMIT" : {
     "message" : [
-      "The query <queryId> read <bytesRead> bytes from storage, past its limit of <limit> bytes, and was cancelled. Raise \"krishiv.query.maxScanBytes\" (0 is no limit), or make the query read less: filter on partition columns, or select fewer columns."
+      "The query <queryId> read <bytesRead> bytes from storage, past its limit of <limit> bytes, set by \"<setting>\", and was cancelled. <advice>"
     ],
     "sqlState" : "HY008"
   },
   "KRISHIV_QUERY_TIMEOUT" : {
     "message" : [
-      "The query <queryId> ran longer than its limit of <limit> and was cancelled. Raise \"krishiv.query.maxExecutionTime\", or make the query cheaper."
+      "The query <queryId> ran longer than its limit of <limit>, set by \"<setting>\", and was cancelled. <advice>"
     ],
     "sqlState" : "HY008"
   },
@@ -577,6 +620,78 @@
     ],
     "sqlState" : "58030",
     "audience" : "operator"
+  },
+  "KRISHIV_STATEMENT_ACCESS_DENIED" : {
+    "message" : [
+      "The statement <statementId> does not exist or belongs to another caller."
+    ],
+    "sqlState" : "42501"
+  },
+  "KRISHIV_STATEMENT_EXPIRED" : {
+    "message" : [
+      "The result of statement <statementId> is no longer kept (\"krishiv.statement.resultTtl\"). Run the statement again."
+    ],
+    "sqlState" : "24000"
+  },
+  "KRISHIV_STATEMENT_INVALID_REQUEST" : {
+    "message" : [
+      "The statement request is invalid: <reason>."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STATEMENT_NOT_FINISHED" : {
+    "message" : [
+      "The statement <statementId> is <state>; its result can be read once it has succeeded."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_STATEMENT_RESULT_TOO_LARGE" : {
+    "message" : [
+      "The result of the statement passed the limit of <limitBytes> bytes (\"<limitKey>\"). Write large results with INSERT INTO or an export instead."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STATEMENT_RESULT_TOO_LARGE_FOR_JSON" : {
+    "message" : [
+      "The result has <rows> rows and <bytes> bytes; JSON serves at most <maxRows> rows and <maxBytes> bytes. Ask for application/vnd.apache.arrow.stream."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STATEMENT_TOO_LARGE" : {
+    "message" : [
+      "The statement text is <bytes> bytes long, over the limit of <limit> bytes."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STATEMENT_TOO_MANY" : {
+    "message" : [
+      "The caller has <active> statements pending or running, the limit of \"krishiv.statement.maxActivePerCaller\". Retry when one has finished."
+    ],
+    "sqlState" : "53400"
+  },
+  "KRISHIV_STATEMENT_TOO_MANY_READS" : {
+    "message" : [
+      "The caller has <reads> result reads of the statement API in progress, the most served at once. Retry when one has been read."
+    ],
+    "sqlState" : "53400"
+  },
+  "KRISHIV_STATEMENT_UNAUTHENTICATED" : {
+    "message" : [
+      "The statement API needs a valid bearer token: <reason>."
+    ],
+    "sqlState" : "28000"
+  },
+  "KRISHIV_STATEMENT_UNAVAILABLE" : {
+    "message" : [
+      "The statement API cannot serve the request now: <reason>. Retry later."
+    ],
+    "sqlState" : "08001"
+  },
+  "KRISHIV_STATEMENT_UNSUPPORTED_FORMAT" : {
+    "message" : [
+      "The statement API cannot answer in <format>: <reason>."
+    ],
+    "sqlState" : "0A000"
   },
   "KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE" : {
     "message" : [

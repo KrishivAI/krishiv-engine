@@ -119,6 +119,18 @@ async fn writes_ddl_and_state_are_refused() {
         assert!(err, "{sql}: {text}");
         assert!(text.contains("\"error_class\""), "{sql}: {text}");
     }
+    // A read-only Connect session may `USE` its own catalog and schema; an MCP call may not.
+    for sql in ["USE default", "USE SCHEMA default", "USE spark_catalog"] {
+        for tool in ["run_query", "explain_analyze"] {
+            let (text, err) = call(&t, tool, json!({"sql": sql})).await;
+            assert!(err, "{tool} {sql}: {text}");
+            assert!(
+                text.contains("KRISHIV_MCP_STATEMENT_NOT_ALLOWED"),
+                "{tool} {sql}: {text}"
+            );
+        }
+        assert!(krishiv_mcp::gate::check_read(sql).is_err(), "{sql}");
+    }
     let (text, _) = call(&t, "run_query", json!({"sql": "SET a.b=1"})).await;
     assert!(text.contains("KRISHIV_MCP_STATEMENT_NOT_ALLOWED"), "{text}");
 }
@@ -661,4 +673,116 @@ async fn sql_reference_finds_by_pattern_and_prints_plain_arities() {
     assert!(!text.contains("Arity"), "{text}");
     let (text, _) = call(&t, "sql_reference", json!({})).await;
     assert!(!text.contains("Arity {"), "{text}");
+}
+
+#[tokio::test]
+async fn run_query_returns_structured_content_with_the_same_rows() {
+    let (_d, t) = fixture();
+    let r = t
+        .call(
+            "run_query",
+            &args(&json!({"sql": "SELECT id, CAST(NULL AS STRING) AS gap, concat('n', id) AS name, NULL AS void FROM nums ORDER BY id LIMIT 2"})),
+        )
+        .await;
+    assert!(!r.is_error, "{}", r.text);
+    let s = r.structured.unwrap();
+    assert_eq!(
+        s["columns"],
+        json!([
+            {"name": "id", "type": "bigint"},
+            {"name": "gap", "type": "string"},
+            {"name": "name", "type": "string"},
+            {"name": "void", "type": "void"},
+        ])
+    );
+    // A void column is SQL NULL too, not an empty string.
+    assert_eq!(
+        s["rows"],
+        json!([["1", null, "n1", null], ["2", null, "n2", null]])
+    );
+    assert_eq!(s["status"], "complete");
+    assert_eq!(s["rows_shown"], 2);
+    assert_eq!(s["rows_total"], 2);
+    assert_eq!(s["total_exact"], true);
+    assert!(s["hash"].is_string());
+    assert!(s["query_id"].as_str().unwrap().starts_with('q'));
+}
+
+#[tokio::test]
+async fn structured_content_follows_the_row_cap() {
+    let (_d, t) = fixture();
+    let r = t
+        .call(
+            "run_query",
+            &args(&json!({"sql": "SELECT id FROM nums ORDER BY id", "max_rows": 3})),
+        )
+        .await;
+    let s = r.structured.unwrap();
+    assert_eq!(s["status"], "row_cap");
+    assert_eq!(s["rows"].as_array().unwrap().len(), 3);
+    assert_eq!(s["total_exact"], false);
+    assert!(s["hash"].is_null());
+}
+
+#[tokio::test]
+async fn describe_and_errors_carry_the_right_structure() {
+    let (_d, t) = fixture();
+    let r = t
+        .call(
+            "describe_table",
+            &args(&json!({"table": "nums", "sample_rows": 2})),
+        )
+        .await;
+    let s = r.structured.unwrap();
+    assert!(s["schema"]["rows"].as_array().unwrap().len() >= 2);
+    assert_eq!(s["sample"]["rows"].as_array().unwrap().len(), 2);
+    // No sample asked for: still `{schema, sample}`, the sample null.
+    let r = t
+        .call(
+            "describe_table",
+            &args(&json!({"table": "nums", "sample_rows": 0})),
+        )
+        .await;
+    let s = r.structured.unwrap();
+    assert!(s["schema"]["rows"].is_array() && s["sample"].is_null());
+    // A `system` table: no schema part, its columns are the sample's header.
+    let r = t
+        .call(
+            "describe_table",
+            &args(&json!({"table": "system.capabilities", "sample_rows": 1})),
+        )
+        .await;
+    assert!(!r.is_error, "{}", r.text);
+    let s = r.structured.unwrap();
+    assert!(s["schema"].is_null() && s["sample"]["columns"].is_array());
+    // An error has text and the error flag only.
+    let e = t
+        .call("run_query", &args(&json!({"sql": "DROP TABLE nums"})))
+        .await;
+    assert!(e.is_error && e.structured.is_none());
+    // Tools that answer prose have no structured form.
+    assert!(
+        t.call("list_catalogs", &args(&json!({})))
+            .await
+            .structured
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn structured_cells_are_cut_like_the_text_cells() {
+    let (_d, t) = fixture();
+    let r = t
+        .call(
+            "run_query",
+            &args(&json!({"sql": "SELECT repeat('x', 5000) AS big, INTERVAL '3' MONTH AS iv"})),
+        )
+        .await;
+    assert!(!r.is_error, "{}", r.text);
+    let s = r.structured.unwrap();
+    let big = s["rows"][0][0].as_str().unwrap();
+    assert!(big.ends_with('…') && big.chars().count() < 5000, "{big}");
+    // The interval prints as the text table prints it.
+    let iv = s["rows"][0][1].as_str().unwrap();
+    assert!(r.text.contains(iv), "{iv} not in {}", r.text);
 }

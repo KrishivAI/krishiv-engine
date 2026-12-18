@@ -4,21 +4,58 @@
 use super::*;
 
 impl Session {
-    /// Charges every byte `query` reads from now on to `krishiv.query.maxScanBytes`
+    /// As [`Self::run`] for a query the engine runs for itself: its rows go to the engine, not to
+    /// a caller, so the result caps of its resource group do not apply (`QueryEnv::internal`).
+    pub(crate) async fn run_internal(
+        &self,
+        physical: &krishiv_exec::planner::PhysicalPlan,
+        env: &super::QueryEnv,
+    ) -> Result<super::RecordBatchStream, krishiv_common::error::KrishivError> {
+        let mut env = env.clone();
+        env.internal = true;
+        self.run(physical, &env).await
+    }
+
+    /// Charges every byte `query` reads from now on to `krishiv.query.maxScanBytes`, or to
+    /// `fixed` (a resource group's limit) when that is smaller
     /// ([`crate::cancel::watch_scan_bytes`]), with this session's history row `row_id`.
     pub(crate) fn watch_scan_bytes(
         &self,
         query: &Arc<QueryContext>,
         config: &Config,
+        fixed: Option<u64>,
         row_id: &str,
     ) {
         crate::cancel::watch_scan_bytes(
             query,
             config,
+            fixed,
             &self.state.runtime.history,
             self.state.queries.session_id(),
             row_id,
         );
+    }
+
+    /// `stream` under the result caps `limits` fixes ([`crate::cancel::cap_result`]), or
+    /// `stream` itself when it fixes none.
+    pub(crate) fn cap_result(
+        &self,
+        stream: crate::RecordBatchStream,
+        query: &Arc<QueryContext>,
+        limits: crate::admission::QueryLimits,
+        row_id: &str,
+    ) -> crate::RecordBatchStream {
+        if !limits.caps_result() {
+            return stream;
+        }
+        crate::cancel::cap_result(
+            stream,
+            Arc::clone(query),
+            limits,
+            Arc::clone(&self.state.runtime.history),
+            self.state.queries.session_id(),
+            row_id,
+        )
     }
 
     /// The object stores one query's declared-catalog reads use: its configuration snapshot
@@ -842,16 +879,18 @@ impl Session {
             return Err(reserved_temp_view_name(name));
         }
         let (columns, table) = self.memory_table(schema, batches)?;
+        let case_sensitive = self.query_env().analysis.conf.case_sensitive;
         self.state.catalog.put(
             name,
             TempTable::Memory {
                 columns,
                 table: Arc::new(table),
             },
+            case_sensitive,
         );
         // Replacing a table drops what was cached from the old one, and the
         // registrations over it, as replacing a temporary view does in Spark.
-        self.state.cache.forget_table(name);
+        self.state.cache.forget_view(name, case_sensitive);
         Ok(())
     }
 }
@@ -906,6 +945,11 @@ impl Session {
             },
             estimate: env.catalog.estimate(),
         };
+        // Only a read returns rows to its caller; a write's or a command's own query (an
+        // `INSERT`'s write) and a query the engine runs for itself (a cache fill, a checkpoint,
+        // a row-level command's find query: `QueryEnv::internal`) are never stopped by a result cap.
+        let returns_rows =
+            request.statement_class == Some(krishiv_sql::StatementClass::Read) && !env.internal;
         let controller = Arc::clone(&self.state.admission);
         let mut admit = std::pin::pin!(controller.admit(&request));
         let mut queued = QueuedRow {
@@ -916,10 +960,12 @@ impl Session {
         let admitted = match std::future::poll_fn(|cx| Poll::Ready(admit.as_mut().poll(cx))).await {
             Poll::Ready(done) => done,
             Poll::Pending => {
-                self.state.queries.set_state(log_id, "queued");
+                // The group first: a reader that sees the row `queued` also sees its group
+                // (`resource_group_infos` shows a queued caller its group from the row).
                 if let Some(group) = controller.queued_group(&request) {
                     self.state.queries.set_group(log_id, &group);
                 }
+                self.state.queries.set_state(log_id, "queued");
                 let done = admit.await;
                 if done.is_ok() {
                     self.state.queries.set_state(log_id, "running");
@@ -936,7 +982,11 @@ impl Session {
                 self.state
                     .queries
                     .mark_started(log_id, permit.group(), queued_ns);
-                Ok(permit)
+                Ok(if returns_rows {
+                    permit
+                } else {
+                    permit.without_result_caps()
+                })
             }
             Err(error) => {
                 self.state.queries.record_failed_row(log_id, &error);

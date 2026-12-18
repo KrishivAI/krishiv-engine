@@ -424,6 +424,8 @@ mod observe_goldens;
 mod observe_python_udf;
 #[path = "offset_regexp.rs"]
 mod offset_regexp;
+#[path = "orc_reads.rs"]
+mod orc_reads;
 #[path = "ordered_collect.rs"]
 mod ordered_collect;
 #[path = "outer_star.rs"]
@@ -468,6 +470,8 @@ mod python_relations;
 mod python_udf;
 #[path = "python_udtf.rs"]
 mod python_udtf;
+#[path = "query_group_limits.rs"]
+mod query_group_limits;
 #[path = "query_scan_limit.rs"]
 mod query_scan_limit;
 #[path = "query_start.rs"]
@@ -482,6 +486,8 @@ mod range_string_bounds;
 mod range_temp_view;
 #[path = "range_tvf.rs"]
 mod range_tvf;
+#[path = "read_only_use.rs"]
+mod read_only_use;
 #[path = "read_user_schema_goldens.rs"]
 mod read_user_schema_goldens;
 #[path = "recursion.rs"]
@@ -650,6 +656,8 @@ mod temp_function_commands;
 mod temp_object_names;
 #[path = "temp_view_binding.rs"]
 mod temp_view_binding;
+#[path = "temp_view_case.rs"]
+mod temp_view_case;
 #[path = "text_bool_options.rs"]
 mod text_bool_options;
 #[path = "text_charsets.rs"]

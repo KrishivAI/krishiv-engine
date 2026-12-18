@@ -31,6 +31,7 @@
 pub mod ast;
 mod classify;
 mod error;
+pub mod explain_incremental;
 mod frontend;
 mod generated {
     pub(crate) mod letters;

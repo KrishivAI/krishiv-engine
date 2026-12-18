@@ -79,6 +79,8 @@ use crate::{
     YearMonthField,
 };
 
+mod time_travel;
+
 /// The version of the canonical encoding layout.
 pub const ENCODING_VERSION: u16 = 15;
 
@@ -1413,12 +1415,22 @@ impl<'k, 'a> Encoder<'k, 'a> {
         }
     }
 
-    fn source(&mut self, s: &ReadSource) {
+    fn source(&mut self, s: &'a ReadSource) {
         match s {
-            ReadSource::Table { name, options } => {
-                self.u8(1);
+            ReadSource::Table {
+                name,
+                options,
+                time_travel,
+            } => {
+                // Tag 1 stays byte-identical for a read of the current
+                // version; one with a time-travel clause is tag 5 (tag-1
+                // fields, then the clause).
+                self.u8(if time_travel.is_some() { 5 } else { 1 });
                 self.strs(name);
                 self.options(options);
+                if let Some(t) = time_travel {
+                    self.time_travel(t);
+                }
             }
             ReadSource::Local(l) => {
                 self.u8(3);
@@ -1432,16 +1444,27 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 paths,
                 options,
                 schema,
+                time_travel,
             } => {
                 // Tag 2 stays byte-identical for a read that infers; a
                 // declared schema is tag 4 (tag-2 fields, then the schema).
-                self.u8(if schema.is_some() { 4 } else { 2 });
+                // With a time-travel clause they are 6 and 7 (their fields,
+                // then the clause).
+                self.u8(match (schema.is_some(), time_travel.is_some()) {
+                    (false, false) => 2,
+                    (true, false) => 4,
+                    (false, true) => 6,
+                    (true, true) => 7,
+                });
                 self.str(format);
                 self.len(paths.len());
                 paths.iter().for_each(|p| self.option_value(p));
                 self.options(options);
                 if let Some(schema) = schema {
                     self.lossless_type(&krishiv_types::DataType::Struct(schema.clone()));
+                }
+                if let Some(t) = time_travel {
+                    self.time_travel(t);
                 }
             }
         }

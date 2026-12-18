@@ -31,9 +31,9 @@ use crate::features::{WriteProtocol, check_write};
 /// a backoff), where Delta checks every winner in one round: a writer far behind with a small
 /// `maxCommitAttempts` can run out of attempts sooner. No winner goes unchecked.
 #[cfg(not(test))]
-const WINNERS_PER_READ: usize = 1000;
+pub(super) const WINNERS_PER_READ: usize = 1000;
 #[cfg(test)]
-const WINNERS_PER_READ: usize = 4;
+pub(super) const WINNERS_PER_READ: usize = 4;
 
 /// What one attempt came to.
 enum Outcome {
@@ -117,7 +117,9 @@ pub async fn commit(
     }));
     let prepared = Arc::new(Prepared {
         engine_info: format!("krishiv {}", env!("CARGO_PKG_VERSION")),
-        blind_append,
+        // The kernel's blind append needs adds; a commit with no actions (VACUUM START/END) is
+        // blind for the conflict checker but not marked so in the kernel (`isBlindAppend` false).
+        blind_append: blind_append && !staged.adds.is_empty(),
         read_version,
         staged,
     });
@@ -354,6 +356,23 @@ async fn landed_check(
     }
 }
 
+/// The table's latest snapshot, on the log pool.
+pub(crate) async fn latest_snapshot(
+    engine: &DeltaEngine,
+    table: &str,
+) -> Result<SnapshotRef, KrishivError> {
+    let root = engine.table_root().as_str().to_owned();
+    let table = table.to_owned();
+    engine
+        .delta_blocking(move |e| {
+            Snapshot::builder_for(&root)
+                .with_cancellation_token(e.kernel_cancellation())
+                .build(e)
+                .map_err(|err| from_kernel(&err, &table))
+        })
+        .await?
+}
+
 /// The table's snapshot at `version`, on the log pool.
 async fn snapshot_at(
     engine: &DeltaEngine,
@@ -376,7 +395,7 @@ async fn snapshot_at(
 /// Waits before the next attempt after the `n`th conflict: `backoff_min` doubled per conflict up
 /// to `backoff_max`, less a jitter of up to half derived from the write id; ends early with
 /// `OPERATION_CANCELED` when the query is cancelled.
-async fn backoff(
+pub(super) async fn backoff(
     engine: &DeltaEngine,
     limits: &RetryLimits,
     write_id: &str,
@@ -576,7 +595,7 @@ pub(crate) fn write_id_row(
 }
 
 /// The partition columns of `snapshot`, in schema order.
-fn partition_columns(
+pub(super) fn partition_columns(
     snapshot: &Snapshot,
     table: &str,
 ) -> Result<Vec<PartitionColumn>, KrishivError> {
