@@ -330,20 +330,8 @@ fn a_message_schema_is_reserved_before_it_is_parsed() {
         let channels: &[Chan] = &[(1, 1, "/a", "json", &[])];
         let w = build::write(layout, schemas, channels, &messages(3, br#"{"c0":1}"#));
         let file = env.put(&format!("ddl-{}.mcap", layout.summary), w.bytes);
-        let meta = |limit: usize| {
-            use crate::format::FileFormat;
-            use crate::{McapFormat, MetadataNeeds};
-            use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
-            let pool = TreePool::new(&MemoryConfig {
-                limit: Some(limit),
-                ..MemoryConfig::default()
-            });
-            let io = env.io.clone().with_memory(pool.child("q", None));
-            let o = env.options(&kv);
-            env.rt
-                .block_on(McapFormat.read_metadata(&io, &file, MetadataNeeds::default(), &o))
-                .map_err(|e| e.into_error("ddl.mcap"))
-        };
+        let o = env.options(&kv);
+        let meta = |limit: usize| env.metadata(&file, &o, limit);
         let e = meta(SMALL).expect_err("the DDL is reserved");
         assert!(out_of_memory(&e), "{layout:?}: {e}");
         assert!(meta(LARGE).is_ok(), "{layout:?}");
@@ -388,20 +376,8 @@ fn a_schema_is_reserved_before_it_is_parsed() {
             let channels: &[Chan] = &[(1, 1, "/a", channel, &[])];
             let w = build::write(layout, schemas, channels, &messages(3, payload));
             let file = env.put(&format!("{name}-schema-{}.mcap", layout.summary), w.bytes);
-            let meta = |kv: &[(&str, &str)], limit: usize| {
-                use crate::format::FileFormat;
-                use crate::{McapFormat, MetadataNeeds};
-                use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
-                let pool = TreePool::new(&MemoryConfig {
-                    limit: Some(limit),
-                    ..MemoryConfig::default()
-                });
-                let io = env.io.clone().with_memory(pool.child("q", None));
-                let o = env.options(kv);
-                env.rt
-                    .block_on(McapFormat.read_metadata(&io, &file, MetadataNeeds::default(), &o))
-                    .map_err(|e| e.into_error("schema.mcap"))
-            };
+            let meta =
+                |kv: &[(&str, &str)], limit: usize| env.metadata(&file, &env.options(kv), limit);
             let e = meta(&kv, SMALL).expect_err("the schema is reserved");
             assert!(out_of_memory(&e), "{name} {layout:?}: {e}");
             assert!(meta(&kv, LARGE).is_ok(), "{name} {layout:?}");
@@ -445,20 +421,8 @@ fn a_schema_of_tiny_items_is_reserved_at_its_measured_peak_or_refused() {
             let channels: &[Chan] = &[(1, 1, "/a", channel, &[])];
             let w = build::write(layout, schemas, channels, &messages(3, b"{}"));
             let file = env.put(&format!("{name}-tiny-{}.mcap", layout.summary), w.bytes);
-            let meta = |limit: usize| {
-                use crate::format::FileFormat;
-                use crate::{McapFormat, MetadataNeeds};
-                use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
-                let pool = TreePool::new(&MemoryConfig {
-                    limit: Some(limit),
-                    ..MemoryConfig::default()
-                });
-                let io = env.io.clone().with_memory(pool.child("q", None));
-                let o = env.options(&kv);
-                env.rt
-                    .block_on(McapFormat.read_metadata(&io, &file, MetadataNeeds::default(), &o))
-                    .map_err(|e| e.into_error("tiny.mcap"))
-            };
+            let o = env.options(&kv);
+            let meta = |limit: usize| env.metadata(&file, &o, limit);
             if name == "pb" {
                 // Under the ceiling: reserved at 160 a byte (640 MB), past the small pool.
                 let small = meta(SMALL).expect_err("reserved");

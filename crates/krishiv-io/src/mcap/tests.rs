@@ -25,12 +25,13 @@ use std::sync::Arc;
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
 use krishiv_common::error::KrishivError;
+use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use object_store::ObjectStore;
 use object_store::memory::InMemory;
 use object_store::path::Path;
 
 use super::McapFormat;
-use crate::format::{FileFormat, UnitPlan};
+use crate::format::{FileFormat, FileMetadata, UnitPlan};
 use crate::io::{ByteRange, FileRef, IoConfig, IoContext, IoScheduler, StoreId};
 use crate::options::FormatOptions;
 use crate::request::ScanRequest;
@@ -70,6 +71,23 @@ impl Env {
             io: sched.context(),
             store,
         }
+    }
+
+    /// The metadata of `file` read in a pool of `limit` bytes.
+    fn metadata(
+        &self,
+        file: &FileRef,
+        o: &FormatOptions,
+        limit: usize,
+    ) -> Result<Arc<dyn FileMetadata>, KrishivError> {
+        let pool = TreePool::new(&MemoryConfig {
+            limit: Some(limit),
+            ..MemoryConfig::default()
+        });
+        let io = self.io.clone().with_memory(pool.child("q", None));
+        self.rt
+            .block_on(McapFormat.read_metadata(&io, file, MetadataNeeds::default(), o))
+            .map_err(|e| e.into_error("file.mcap"))
     }
 
     /// `bytes` as a file of the object store.

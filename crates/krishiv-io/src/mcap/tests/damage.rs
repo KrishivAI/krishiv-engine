@@ -847,12 +847,20 @@ fn a_chunk_index_whose_message_indexes_pass_the_end_of_the_file_fails() {
     }
 }
 
-#[test]
-fn the_summarys_records_are_reserved_as_they_are_read() {
-    let env = Env::new();
-    // Eight 1 MiB schemas no channel uses, listed in the summary: the
-    // summary reader keeps them all, and the catalog copies them.
-    let big_schemas: Vec<Vec<u8>> = (0..8_u8).map(|k| vec![b'a' + k; 1 << 20]).collect();
+/// Removes the first summary record of `opcode` (it must be id 1's) from `b`.
+fn cut_summary_record(b: &mut Vec<u8>, mut at: usize, opcode: u8) {
+    while b[at] != opcode {
+        let len = u64::from_le_bytes(b[at + 1..at + 9].try_into().unwrap());
+        at += 9 + usize::try_from(len).unwrap();
+    }
+    assert_eq!(u16::from_le_bytes([b[at + 9], b[at + 10]]), 1);
+    let len = usize::try_from(u64::from_le_bytes(b[at + 1..at + 9].try_into().unwrap())).unwrap();
+    b.drain(at..at + 9 + len);
+}
+
+/// A file whose summary lists eight 1 MiB schemas no channel uses; schema `k` is filled with `fill(k)`.
+fn big_summary(fill: impl Fn(u8) -> u8) -> (super::build::Written, Vec<(i32, Vec<u8>)>) {
+    let big_schemas: Vec<Vec<u8>> = (0..8_u8).map(|k| vec![fill(k); 1 << 20]).collect();
     let mut schemas = super::build::ROBOT_SCHEMAS.to_vec();
     for (k, data) in (0_u16..).zip(&big_schemas) {
         schemas.push((10 + k, "Big", "jsonschema", data));
@@ -863,21 +871,18 @@ fn the_summarys_records_are_reserved_as_they_are_read() {
         super::build::ROBOT_CHANNELS,
         &super::build::robot_messages(),
     );
+    (w, sorted_schemas(&schemas))
+}
+
+#[test]
+fn the_summarys_records_are_reserved_as_they_are_read() {
+    let env = Env::new();
+    // Eight 1 MiB schemas no channel uses, listed in the summary: the
+    // summary reader keeps them all, and the catalog copies them.
+    let (w, schemas) = big_summary(|k| b'a' + k);
     let file = env.put("big-summary.mcap", w.bytes.clone());
     let o = env.options(&[("table", "schemas")]);
-    let meta = |limit: usize| {
-        use crate::format::FileFormat;
-        use crate::{McapFormat, MetadataNeeds};
-        use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
-        let pool = TreePool::new(&MemoryConfig {
-            limit: Some(limit),
-            ..MemoryConfig::default()
-        });
-        let io = env.io.clone().with_memory(pool.child("q", None));
-        env.rt
-            .block_on(McapFormat.read_metadata(&io, &file, MetadataNeeds::default(), &o))
-            .map_err(|e| e.into_error("big-summary.mcap"))
-    };
+    let meta = |limit: usize| env.metadata(&file, &o, limit);
     // A window and a record fit in a few MiB; 8 MiB of schemas, twice,
     // do not fit in 12 MiB.
     let e = meta(12 << 20).expect_err("the summary is reserved");
@@ -888,7 +893,7 @@ fn the_summarys_records_are_reserved_as_they_are_read() {
     let req = ScanRequest::all(env.schema(&o));
     let batches = env.read_through(m, &file, &w.bytes, &req, &o);
     assert!(
-        schema_rows(&batches) == sorted_schemas(&schemas),
+        schema_rows(&batches) == schemas,
         "the schemas kept differ from those written"
     );
 }
@@ -970,17 +975,8 @@ fn a_chunk_index_too_large_for_memory_is_read_linearly() {
     let file = env.put("many-chunks.mcap", w.bytes.clone());
     let o = env.options(&[]);
     let meta = |limit: usize| {
-        use crate::format::FileFormat;
-        use crate::{McapFormat, MetadataNeeds};
-        use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
-        let pool = TreePool::new(&MemoryConfig {
-            limit: Some(limit),
-            ..MemoryConfig::default()
-        });
-        let io = env.io.clone().with_memory(pool.child("q", None));
-        env.rt
-            .block_on(McapFormat.read_metadata(&io, &file, MetadataNeeds::default(), &o))
-            .unwrap_or_else(|e| panic!("{limit}: {}", e.into_error("many-chunks.mcap")))
+        env.metadata(&file, &o, limit)
+            .unwrap_or_else(|e| panic!("{limit}: {e}"))
     };
     let low = meta(8 << 20);
     assert_eq!(low.unit_count(), None);
@@ -1006,48 +1002,18 @@ fn a_typed_read_lists_missing_channels_without_reading_the_summary_twice() {
     // (16 MiB reserved: the records and the catalog copied from them) is
     // held. That read keeps the schemas it meets and a window, but not the
     // summary a second time, so 32 MiB is enough.
-    let big_schemas: Vec<Vec<u8>> = (0..8_u8).map(|_| vec![b' '; 1 << 20]).collect();
-    let mut schemas = super::build::ROBOT_SCHEMAS.to_vec();
-    for (k, data) in (0_u16..).zip(&big_schemas) {
-        schemas.push((10 + k, "Big", "jsonschema", data));
-    }
-    let w = super::build::write(
-        Layout::indexed("zstd", 10),
-        &schemas,
-        super::build::ROBOT_CHANNELS,
-        &super::build::robot_messages(),
-    );
+    let (w, _) = big_summary(|_| b' ');
     let mut b = w.bytes.clone();
     // The summary's first channel record is /imu's (id 1): cut it out. The
     // records after it in the summary move; nothing points into it.
-    let mut at = w.summary_start.unwrap();
-    while b[at] != 0x04 {
-        let len = u64::from_le_bytes(b[at + 1..at + 9].try_into().unwrap());
-        at += 9 + usize::try_from(len).unwrap();
-    }
-    assert_eq!(u16::from_le_bytes([b[at + 9], b[at + 10]]), 1);
-    let len = usize::try_from(u64::from_le_bytes(b[at + 1..at + 9].try_into().unwrap())).unwrap();
-    b.drain(at..at + 9 + len);
+    cut_summary_record(&mut b, w.summary_start.unwrap(), 0x04);
     let file = env.put("incomplete-summary.mcap", b);
     let o = env.options(&[
         ("decode", "typed"),
         ("topics", "/imu"),
         ("messageSchema", "i BIGINT"),
     ]);
-    let meta = |limit: usize| {
-        use crate::format::FileFormat;
-        use crate::{McapFormat, MetadataNeeds};
-        use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
-        let pool = TreePool::new(&MemoryConfig {
-            limit: Some(limit),
-            ..MemoryConfig::default()
-        });
-        let io = env.io.clone().with_memory(pool.child("q", None));
-        env.rt
-            .block_on(McapFormat.read_metadata(&io, &file, MetadataNeeds::default(), &o))
-            .map(|m| m.schema())
-            .map_err(|e| e.into_error("incomplete-summary.mcap"))
-    };
+    let meta = |limit: usize| env.metadata(&file, &o, limit).map(|m| m.schema());
     let e = meta(16 << 20).expect_err("the summary alone takes 16 MiB");
     assert!(out_of_memory(&e), "{e}");
     let schema = meta(32 << 20).unwrap();
@@ -1070,47 +1036,17 @@ fn a_summary_that_cannot_be_listed_releases_its_memory_before_the_channel_scan()
     // (its records and the catalog copied from them) are released before
     // the typed read lists the channels with a linear read, which needs
     // about 9 MiB.
-    let big_schemas: Vec<Vec<u8>> = (0..8_u8).map(|_| vec![b' '; 1 << 20]).collect();
-    let mut schemas = super::build::ROBOT_SCHEMAS.to_vec();
-    for (k, data) in (0_u16..).zip(&big_schemas) {
-        schemas.push((10 + k, "Big", "jsonschema", data));
-    }
-    let w = super::build::write(
-        Layout::indexed("zstd", 10),
-        &schemas,
-        super::build::ROBOT_CHANNELS,
-        &super::build::robot_messages(),
-    );
+    let (w, _) = big_summary(|_| b' ');
     let mut b = w.bytes.clone();
     // The summary's first schema record is /imu's (id 1): cut it out.
-    let mut at = w.summary_start.unwrap();
-    while b[at] != 0x03 {
-        let len = u64::from_le_bytes(b[at + 1..at + 9].try_into().unwrap());
-        at += 9 + usize::try_from(len).unwrap();
-    }
-    assert_eq!(u16::from_le_bytes([b[at + 9], b[at + 10]]), 1);
-    let len = usize::try_from(u64::from_le_bytes(b[at + 1..at + 9].try_into().unwrap())).unwrap();
-    b.drain(at..at + 9 + len);
+    cut_summary_record(&mut b, w.summary_start.unwrap(), 0x03);
     let file = env.put("unlisted-summary.mcap", b);
     let o = env.options(&[
         ("decode", "typed"),
         ("topics", "/imu"),
         ("messageSchema", "i BIGINT"),
     ]);
-    let meta = |limit: usize| {
-        use crate::format::FileFormat;
-        use crate::{McapFormat, MetadataNeeds};
-        use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
-        let pool = TreePool::new(&MemoryConfig {
-            limit: Some(limit),
-            ..MemoryConfig::default()
-        });
-        let io = env.io.clone().with_memory(pool.child("q", None));
-        env.rt
-            .block_on(McapFormat.read_metadata(&io, &file, MetadataNeeds::default(), &o))
-            .map(|m| m.schema())
-            .map_err(|e| e.into_error("unlisted-summary.mcap"))
-    };
+    let meta = |limit: usize| env.metadata(&file, &o, limit).map(|m| m.schema());
     let e = meta(4 << 20).expect_err("the channel scan holds 8 MiB of schemas");
     assert!(out_of_memory(&e), "{e}");
     let schema = meta(20 << 20).unwrap();

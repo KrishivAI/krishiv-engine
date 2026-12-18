@@ -5,6 +5,7 @@
 //! the summary's own checks: its CRC and the footer's length.
 
 use std::cell::RefCell;
+use std::sync::LazyLock;
 
 use krishiv_common::error::ErrorClass;
 
@@ -208,76 +209,31 @@ fn an_ask_the_driver_has_not_granted_is_made_again() {
     assert_eq!(ignored[1..], granted[..], "{ignored:?} {granted:?}");
 }
 
+type Pairs = LazyLock<Vec<(&'static str, &'static str)>>;
+type Channels = LazyLock<Vec<Chan>>;
+
+/// The one-letter keys `letters` (each valued `v`) as a channel's metadata.
+fn pairs(letters: &str) -> Vec<(&'static str, &'static str)> {
+    let leak = |c: char| &*Box::leak(c.to_string().into_boxed_str());
+    letters.chars().map(|c| (leak(c), "v")).collect()
+}
+
+/// The channel `/extra` carrying `metadata`.
+fn channel(metadata: &'static Pairs) -> Vec<Chan> {
+    vec![(7, 0, "/extra", "raw", metadata.as_slice())]
+}
+
 /// Eighteen keys in descending order: distinct, but not sorted, so their
 /// check takes scratch memory.
-const UNSORTED: &[(&str, &str)] = &[
-    ("r", "v"),
-    ("q", "v"),
-    ("p", "v"),
-    ("o", "v"),
-    ("n", "v"),
-    ("m", "v"),
-    ("l", "v"),
-    ("k", "v"),
-    ("j", "v"),
-    ("i", "v"),
-    ("h", "v"),
-    ("g", "v"),
-    ("f", "v"),
-    ("e", "v"),
-    ("d", "v"),
-    ("c", "v"),
-    ("b", "v"),
-    ("a", "v"),
-];
-
+static UNSORTED: Pairs = LazyLock::new(|| pairs("rqponmlkjihgfedcba"));
 /// [`UNSORTED`] with its last key the same as its first.
-const REPEATED: &[(&str, &str)] = &[
-    ("r", "v"),
-    ("q", "v"),
-    ("p", "v"),
-    ("o", "v"),
-    ("n", "v"),
-    ("m", "v"),
-    ("l", "v"),
-    ("k", "v"),
-    ("j", "v"),
-    ("i", "v"),
-    ("h", "v"),
-    ("g", "v"),
-    ("f", "v"),
-    ("e", "v"),
-    ("d", "v"),
-    ("c", "v"),
-    ("b", "v"),
-    ("r", "v"),
-];
-
+static REPEATED: Pairs = LazyLock::new(|| pairs("rqponmlkjihgfedcbr"));
 /// [`UNSORTED`]'s keys in ascending order: their check takes no scratch.
-const SORTED: &[(&str, &str)] = &[
-    ("a", "v"),
-    ("b", "v"),
-    ("c", "v"),
-    ("d", "v"),
-    ("e", "v"),
-    ("f", "v"),
-    ("g", "v"),
-    ("h", "v"),
-    ("i", "v"),
-    ("j", "v"),
-    ("k", "v"),
-    ("l", "v"),
-    ("m", "v"),
-    ("n", "v"),
-    ("o", "v"),
-    ("p", "v"),
-    ("q", "v"),
-    ("r", "v"),
-];
+static SORTED: Pairs = LazyLock::new(|| pairs("abcdefghijklmnopqr"));
 
-const UNSORTED_CHANNEL: &[Chan] = &[(7, 0, "/extra", "raw", UNSORTED)];
-const SORTED_CHANNEL: &[Chan] = &[(7, 0, "/extra", "raw", SORTED)];
-const REPEATED_CHANNEL: &[Chan] = &[(7, 0, "/extra", "raw", REPEATED)];
+static UNSORTED_CHANNEL: Channels = LazyLock::new(|| channel(&UNSORTED));
+static SORTED_CHANNEL: Channels = LazyLock::new(|| channel(&SORTED));
+static REPEATED_CHANNEL: Channels = LazyLock::new(|| channel(&REPEATED));
 const SMALL_REPEATED_CHANNEL: &[Chan] =
     &[(7, 0, "/extra", "raw", &[("a", "1"), ("b", "2"), ("a", "3")])];
 
@@ -290,19 +246,19 @@ fn a_chunks_channel_that_repeats_a_key_fails_every_reader() {
             // summary): the indexed reader skips the chunks' copies, so
             // their keys are checked before.
             let ok = robot(Layout {
-                chunk_channels: UNSORTED_CHANNEL,
+                chunk_channels: &UNSORTED_CHANNEL,
                 ..base
             });
             let file = env.put("unsorted-keys.mcap", ok.bytes);
             let o = env.options(&[]);
             let read = env.scan(&file, &ScanRequest::all(env.schema(&o)), &o);
             assert_eq!(rows(&read.unwrap()), 40, "{base:?}");
-            for channels in [REPEATED_CHANNEL, SMALL_REPEATED_CHANNEL] {
+            for channels in [REPEATED_CHANNEL.as_slice(), SMALL_REPEATED_CHANNEL] {
                 // The summary lists the channel with keys that are fine;
                 // the chunks' copies repeat one.
                 let bad = robot(Layout {
                     chunk_channels: channels,
-                    summary_chunk_channels: Some(UNSORTED_CHANNEL),
+                    summary_chunk_channels: Some(&UNSORTED_CHANNEL),
                     ..base
                 });
                 let file = env.put("repeated-key.mcap", bad.bytes);
@@ -324,11 +280,11 @@ fn the_scratch_for_a_chunks_channel_keys_is_reserved_before_the_check() {
     // no channel in the chunk, take no such ask.
     let none = robot(Layout::indexed("zstd", 40));
     let sorted = robot(Layout {
-        chunk_channels: SORTED_CHANNEL,
+        chunk_channels: &SORTED_CHANNEL,
         ..Layout::indexed("zstd", 40)
     });
     let unsorted = robot(Layout {
-        chunk_channels: UNSORTED_CHANNEL,
+        chunk_channels: &UNSORTED_CHANNEL,
         ..Layout::indexed("zstd", 40)
     });
     let o = env.options(&[]);
@@ -361,8 +317,8 @@ fn the_scratch_check_of_a_chunks_channel_waits_for_its_grant() {
     // that scratch is granted. A decoder that checked before its grant
     // would fail while its ask was still withheld.
     let bad = robot(Layout {
-        chunk_channels: REPEATED_CHANNEL,
-        summary_chunk_channels: Some(UNSORTED_CHANNEL),
+        chunk_channels: &REPEATED_CHANNEL,
+        summary_chunk_channels: Some(&UNSORTED_CHANNEL),
         ..Layout::indexed("zstd", 40)
     });
     let file = env.put("repeated-key.mcap", bad.bytes.clone());
@@ -428,7 +384,7 @@ fn the_scratch_check_of_a_chunks_channel_waits_for_its_grant() {
     };
     let (asks, _, e) = run(usize::MAX, 0);
     let sorted = robot(Layout {
-        chunk_channels: SORTED_CHANNEL,
+        chunk_channels: &SORTED_CHANNEL,
         ..Layout::indexed("zstd", 40)
     });
     let s = env.put("sorted.mcap", sorted.bytes.clone());
