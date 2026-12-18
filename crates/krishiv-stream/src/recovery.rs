@@ -6,8 +6,12 @@ use krishiv_common::error::{KrishivError, KrishivStreamFailedStartsLimit};
 
 use crate::generation::{EndReason, GenerationEnd, GenerationFiles};
 
+mod background;
 mod start;
 
+pub use background::{
+    BackgroundCheck, BackgroundOutcome, FullCheckFiles, StateFile, VerifiedFiles,
+};
 pub use start::{
     ANCESTRY_WARNING, StartChecks, StartConfig, Started, VerifyError, full_due_after, start,
 };
