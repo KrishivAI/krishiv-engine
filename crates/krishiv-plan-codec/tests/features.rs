@@ -3031,9 +3031,9 @@ fn corrupted(name: &str, change: impl FnOnce(&mut pb::node::Kind)) -> CodecError
     decode(&m.encode_to_vec()).unwrap_err()
 }
 
-/// A decoder refuses malformed stream nodes (as the batch aggregate does, some are bytes the encoder writes): operator id 0, a delta join of one input or of key lists that
-/// differ in length, a change feed without a scan, a stream aggregate with a batch-only setting (partial output,
-/// unique keys, a sorted-runs key).
+/// A decoder refuses malformed stream nodes written by hand (the encoder writes none of them):
+/// operator id 0, a delta join of one input or of key lists that differ in length, a change feed without a scan,
+/// a stream aggregate with a batch-only setting (partial output, unique keys, a sorted-runs key).
 #[test]
 fn malformed_stream_nodes_are_refused() {
     use pb::node::Kind;
@@ -3184,6 +3184,29 @@ fn a_change_feed_keeps_unordered_versions() {
                 && s.to.map(|v| v.0) == Some(3_051_729_675_574_597_004)
     ));
     assert_eq!(encode(&plan).unwrap(), bytes);
+}
+
+/// The encoder refuses the stream nodes its decoder calls corrupt: operator id 0, a delta join of fewer than two
+/// inputs or of key lists of another length than `null_safe`.
+#[test]
+fn malformed_stream_nodes_are_refused_at_encode() {
+    let refused = |j: krishiv_exec::physical::StreamDeltaJoinPlan, what: &str| {
+        let e = encode(&plan_of(PhysNode::StreamDeltaJoin(j))).unwrap_err();
+        assert!(
+            matches!(&e, CodecError::Unsupported(m) if m.contains(what)),
+            "{what}: {e:?}"
+        );
+    };
+    let mut one = inventory::delta_join();
+    one.inputs.truncate(1);
+    refused(one, "fewer than two inputs");
+    let mut short = inventory::delta_join();
+    short.inputs[1].keys.pop();
+    refused(short, "differ in length");
+    let mut zero = inventory::delta_join();
+    zero.operator_id = krishiv_exec::physical::OperatorId(0);
+    refused(zero, "id 0");
+    encode(&plan_of(PhysNode::StreamDeltaJoin(inventory::delta_join()))).unwrap();
 }
 
 /// A row-id scan never reaches a change feed: encoding refuses it, and so does decoding one written by hand.

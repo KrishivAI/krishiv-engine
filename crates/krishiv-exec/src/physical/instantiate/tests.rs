@@ -406,15 +406,17 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
     use krishiv_common::error::ErrorClass;
     use krishiv_plan::{ReadSource, Scan};
 
-    let feed = || {
+    // Each feed has its own scan id, so a walk that returned the inputs out of order fails.
+    let feed = |id: u64| {
         PhysNode::StreamDeltaScan(Box::new(StreamDeltaScanPlan {
             scan: crate::physical::ScanNode {
                 decided: None,
-                id: crate::physical::ScanId(0),
+                id: crate::physical::ScanId(id),
                 scan: Scan {
                     source: ReadSource::Table {
                         name: vec!["t".to_owned()],
                         options: std::collections::BTreeMap::new(),
+                        time_travel: None,
                     },
                     output: Vec::new(),
                     version: None,
@@ -430,18 +432,18 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
         }))
     };
     let aggregate = || StreamAggregatePlan {
-        input: Box::new(feed()),
+        input: Box::new(feed(0)),
         operator_id: OperatorId(1),
         aggregate: single(),
     };
     let cases = [
-        (feed(), 0),
+        (feed(0), vec![]),
         (
             PhysNode::StreamDeltaJoin(StreamDeltaJoinPlan {
                 operator_id: OperatorId(1),
                 inputs: (0..3)
-                    .map(|_| DeltaJoinInput {
-                        input: feed(),
+                    .map(|i| DeltaJoinInput {
+                        input: feed(i),
                         keys: vec![0],
                         projection: vec![0],
                     })
@@ -449,29 +451,34 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
                 null_safe: vec![false],
                 residual: None,
             }),
-            3,
+            vec![0, 1, 2],
         ),
-        (PhysNode::StreamIncAggregate(aggregate()), 1),
-        (PhysNode::StreamRecomputeGroups(aggregate()), 1),
+        (PhysNode::StreamIncAggregate(aggregate()), vec![0]),
+        (PhysNode::StreamRecomputeGroups(aggregate()), vec![0]),
         (
             PhysNode::StreamDistinct(StreamDistinctPlan {
-                input: Box::new(feed()),
+                input: Box::new(feed(0)),
                 operator_id: OperatorId(1),
                 keys: vec![0],
                 args: Vec::new(),
             }),
-            1,
+            vec![0],
         ),
     ];
     let worker = super::WorkerContext::new(Arc::new(crate::planner::MemoryTables::new()));
+    let scan_ids = |children: Vec<&PhysNode>| -> Vec<u64> {
+        children
+            .into_iter()
+            .map(|c| match c {
+                PhysNode::StreamDeltaScan(s) => s.scan.id.0,
+                other => panic!("not a change feed: {other:?}"),
+            })
+            .collect()
+    };
     for (mut node, inputs) in cases {
-        assert_eq!(node.children().len(), inputs, "{node:?}");
-        assert!(
-            node.children()
-                .iter()
-                .all(|c| matches!(c, PhysNode::StreamDeltaScan(_)))
-        );
-        assert_eq!(node.children_mut().len(), inputs, "{node:?}");
+        assert_eq!(scan_ids(node.children()), inputs, "{node:?}");
+        let walked_mut = scan_ids(node.children_mut().into_iter().map(|c| &*c).collect());
+        assert_eq!(walked_mut, inputs, "{node:?}");
         let plan = crate::physical::PhysicalPlan::new(
             node,
             Arc::new(arrow_schema::Schema::empty()),

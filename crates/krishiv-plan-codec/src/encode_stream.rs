@@ -3,13 +3,24 @@
 //! `encode.rs`, which is near the file-size cap.
 
 use krishiv_exec::physical::{
-    StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
+    OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
 };
 
 use crate::decode_stream::batch_only_setting;
 use crate::encode::{Encoder, indexes};
 use crate::error::{CodecError, Result};
 use crate::proto as pb;
+
+/// A stateful operator's id on the wire. 0 is the serving-index slot, which the decoder refuses, so it is refused
+/// here too.
+fn operator_id(id: OperatorId) -> Result<u32> {
+    if id.0 == 0 {
+        return Err(CodecError::Unsupported(
+            "a stream operator with id 0 (the serving-index slot)".to_owned(),
+        ));
+    }
+    Ok(id.0)
+}
 
 impl Encoder {
     /// A change feed: the source scan as a batch scan writes it, and its version bounds. A row-id scan is
@@ -30,11 +41,23 @@ impl Encoder {
         })
     }
 
-    /// A delta join: its operator id, each arranged input with its keys and projection, and the residual.
+    /// A delta join: its operator id, each arranged input with its keys and projection, and the residual. A join
+    /// of fewer than two inputs, or an input whose key list is not one key per `null_safe` entry, is refused (the
+    /// decoder calls those bytes corrupt).
     pub(crate) fn stream_delta_join(
         &mut self,
         j: &StreamDeltaJoinPlan,
     ) -> Result<pb::StreamDeltaJoinNode> {
+        if j.inputs.len() < 2 {
+            return Err(CodecError::Unsupported(
+                "a delta join of fewer than two inputs".to_owned(),
+            ));
+        }
+        if j.inputs.iter().any(|i| i.keys.len() != j.null_safe.len()) {
+            return Err(CodecError::Unsupported(
+                "a delta join whose key lists differ in length".to_owned(),
+            ));
+        }
         let inputs = j
             .inputs
             .iter()
@@ -47,7 +70,7 @@ impl Encoder {
             })
             .collect::<Result<_>>()?;
         Ok(pb::StreamDeltaJoinNode {
-            operator_id: j.operator_id.0,
+            operator_id: operator_id(j.operator_id)?,
             inputs,
             null_safe: j.null_safe.clone(),
             residual: self.residual(j.residual.as_ref())?,
@@ -66,7 +89,7 @@ impl Encoder {
             )));
         }
         Ok(pb::StreamAggregateNode {
-            operator_id: a.operator_id.0,
+            operator_id: operator_id(a.operator_id)?,
             aggregate: Some(self.aggregate(&a.input, &a.aggregate)?),
         })
     }
@@ -75,7 +98,7 @@ impl Encoder {
     pub(crate) fn stream_distinct(&self, d: &StreamDistinctPlan) -> Result<pb::StreamDistinctNode> {
         Ok(pb::StreamDistinctNode {
             input: self.node_index(&d.input)?,
-            operator_id: d.operator_id.0,
+            operator_id: operator_id(d.operator_id)?,
             keys: indexes(&d.keys),
             args: indexes(&d.args),
         })
