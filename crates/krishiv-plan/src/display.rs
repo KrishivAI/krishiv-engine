@@ -760,7 +760,7 @@ struct SourceText<'a>(&'a ReadSource);
 impl Display for SourceText<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let options = match self.0 {
-            ReadSource::Table { name, options } => {
+            ReadSource::Table { name, options, .. } => {
                 write!(f, "{}", Name(name))?;
                 options
             }
@@ -769,6 +769,7 @@ impl Display for SourceText<'_> {
                 paths,
                 options,
                 schema,
+                ..
             } => {
                 write!(f, "{format} [")?;
                 for (i, p) in paths.iter().enumerate() {
@@ -792,6 +793,18 @@ impl Display for SourceText<'_> {
                 return Ok(());
             }
         };
+        match self.0.time_travel() {
+            None => {}
+            Some(crate::TimeTravel::Spec(crate::TableVersionSpec::Version(v))) => {
+                // Spark's `AsOfVersion` quotes the version, a number too.
+                write!(f, " VERSION AS OF '{v}'")?;
+            }
+            Some(crate::TimeTravel::Spec(crate::TableVersionSpec::TimestampMicros(m))) => {
+                write!(f, " TIMESTAMP AS OF {m}us")?;
+            }
+            Some(crate::TimeTravel::Timestamp(e)) => write!(f, " TIMESTAMP AS OF {}", Text(e))?,
+            Some(crate::TimeTravel::Unlowered) => f.write_str(" TIMESTAMP AS OF <expression>")?,
+        }
         if !options.is_empty() {
             f.write_str(" {")?;
             for (i, (k, v)) in options.iter().enumerate() {

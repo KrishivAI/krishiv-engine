@@ -40,8 +40,8 @@ pub struct CreatePipelineDataset {
     pub span: Span,
 }
 
-/// `[PRIMARY KEY (columns)] [REFRESH ...] [INCREMENTAL ...]` of a `CREATE MATERIALIZED VIEW`, in any order
-/// among the table clauses.
+/// `[PRIMARY KEY (columns)] [REFRESH ...] [INCREMENTAL ...]` of a `CREATE MATERIALIZED VIEW`, and
+/// `[ON DEFINITION CHANGE ERROR]` of a `CREATE OR REPLACE` one, in any order among the table clauses.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct ViewMaintenance {
     /// `PRIMARY KEY (columns)` written as a clause; empty when not written.
@@ -50,6 +50,9 @@ pub struct ViewMaintenance {
     pub refresh: Option<RefreshSchedule>,
     /// `INCREMENTAL ...`.
     pub incremental: Option<IncrementalMode>,
+    /// `ON DEFINITION CHANGE ERROR`: the replace is refused when the stored definition differs, instead of
+    /// recomputing the view.
+    pub on_definition_change_error: bool,
     /// The first of these clauses written a second time (`DUPLICATE_CLAUSES`).
     pub duplicate_clause: Option<&'static str>,
 }

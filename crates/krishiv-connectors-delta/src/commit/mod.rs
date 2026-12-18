@@ -50,7 +50,8 @@ use delta_kernel::expressions::PredicateRef;
 
 pub use self::run::commit;
 pub(crate) use self::run::{
-    commit_info, commit_info_schema, map_row, replace_lost, write_id_row, write_id_schema,
+    commit_info, commit_info_schema, latest_snapshot, map_row, replace_lost, write_id_row,
+    write_id_schema,
 };
 use self::winner::FileAction;
 
@@ -90,6 +91,10 @@ pub enum CommitOperation {
     Update,
     /// `MERGE`.
     Merge,
+    /// `VACUUM START`: no actions, before a VACUUM's deletes.
+    VacuumStart,
+    /// `VACUUM END`: no actions, after a VACUUM's deletes (`status` `COMPLETED` or `FAILED`).
+    VacuumEnd,
 }
 
 impl CommitOperation {
@@ -100,6 +105,8 @@ impl CommitOperation {
             Self::Delete => K::Delete,
             Self::Update => K::Update,
             Self::Merge => K::Merge,
+            Self::VacuumStart => K::Custom("VACUUM START".to_owned()),
+            Self::VacuumEnd => K::Custom("VACUUM END".to_owned()),
         }
     }
 }
