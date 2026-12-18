@@ -24,9 +24,9 @@ Known gaps, pinned by tests so a fix shows up as a failure to remove the marker:
   column and a scan over files of both writers fail (`test_string_filter_reads_krishiv_written_rows`,
   `test_pyiceberg_scan_over_files_of_both_writers`, strict `xfail`). Plain scans, partition pruning and the file
   metadata work.
-- Krishiv creates no Iceberg table in 0.3: `CREATE TABLE` is refused (`KRISHIV_UNSUPPORTED_FEATURE`; with
-  `USING iceberg`, `DATA_SOURCE_NOT_FOUND`, which the docs do not say), so PyIceberg makes every table Krishiv writes.
-  `test_create_table_is_refused_in_0_3` pins both.
+- Krishiv creates no Iceberg table in 0.3, so PyIceberg makes every table Krishiv writes. `CREATE TABLE` is refused
+  with `KRISHIV_UNSUPPORTED_FEATURE`; with `USING iceberg` it is refused with `DATA_SOURCE_NOT_FOUND`, not the class
+  docs/connectors/iceberg.md states (`test_create_table_is_refused_in_0_3`, strict `xfail` for that statement).
 - A session temp view is not found when `krishiv.catalog.default` names a declared catalog, so the suite qualifies
   names as `lake.<namespace>.<table>` and sets no default.
 

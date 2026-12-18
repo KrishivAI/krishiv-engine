@@ -169,6 +169,8 @@ def test_b_pyiceberg_reads_a_partitioned_table_krishiv_appended_to(lake: tuple[S
         if e.getCondition() != "KRISHIV_INVALID_CONFIG_VALUE":
             pytest.fail(f"expected KRISHIV_INVALID_CONFIG_VALUE, got {e.getCondition()}: {e}")
         raise
+    # Today the session is refused above. Once `option.write` is accepted, a `PySparkException` from a statement
+    # below would still count as the expected failure: narrow the mark then.
     s.sql("INSERT INTO lake.db.events VALUES (5, 'e', 'x'), (6, 'f', 'y')")
     s.createDataFrame([(7, "g", "x"), (8, "h's", "z")], "id BIGINT, name STRING, category STRING").writeTo(
         "lake.db.events"

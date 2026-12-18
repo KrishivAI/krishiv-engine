@@ -49,7 +49,8 @@ def test_insert_into_appends_and_pyiceberg_reads_the_rows(pyiceberg_catalog, ns,
     assert table.schema() == SCHEMA
     assert table.spec().is_unpartitioned()
     # One snapshot per statement, each an append that adds only its own rows.
-    snaps = sorted(table.snapshots(), key=lambda s: s.timestamp_ms)
+    # Commit order from the snapshot log: two commits can share a millisecond.
+    snaps = [table.snapshot_by_id(h.snapshot_id) for h in table.history()]
     assert [summary(s)["operation"] for s in snaps] == ["append", "append"]
     assert [summary(s)["added-records"] for s in snaps] == ["7", "5"]
     assert summary(snaps[-1])["total-records"] == "12"
@@ -115,7 +116,8 @@ def test_insert_overwrite_replaces_the_table_and_keeps_the_old_snapshot(pyiceber
 
     table = pyiceberg_catalog.load_table(f"{ns}.o")
     assert scan_rows(table, COLUMNS) == expected(new)
-    snaps = sorted(table.snapshots(), key=lambda s: s.timestamp_ms)
+    # Commit order from the snapshot log: two commits can share a millisecond.
+    snaps = [table.snapshot_by_id(h.snapshot_id) for h in table.history()]
     assert len(snaps) == 2
     assert summary(snaps[-1])["operation"] == "overwrite"
     assert summary(snaps[-1])["total-records"] == "4"
@@ -162,18 +164,30 @@ def test_a_session_without_the_write_option_cannot_write(pyiceberg_catalog, ns, 
 
 
 @pytest.mark.parametrize(
-    ("ddl", "condition"),
+    "ddl",
     [
-        ("CREATE TABLE lake.{ns}.c (id BIGINT)", "KRISHIV_UNSUPPORTED_FEATURE"),
-        ("CREATE TABLE lake.{ns}.c (id BIGINT) USING iceberg", "DATA_SOURCE_NOT_FOUND"),
+        "CREATE TABLE lake.{ns}.c (id BIGINT)",
+        pytest.param(
+            "CREATE TABLE lake.{ns}.c (id BIGINT) USING iceberg",
+            marks=pytest.mark.xfail(
+                strict=True,
+                raises=AssertionError,
+                reason="refused with DATA_SOURCE_NOT_FOUND, not the KRISHIV_UNSUPPORTED_FEATURE that "
+                "docs/connectors/iceberg.md states",
+            ),
+        ),
     ],
 )
-def test_create_table_is_refused_in_0_3(ns, krishiv_writer, pyiceberg_catalog, ddl, condition):
+def test_create_table_is_refused_in_0_3(ns, krishiv_writer, pyiceberg_catalog, ddl):
     """Krishiv creates no Iceberg table in 0.3, so PyIceberg makes the tables above. A fix fails this test."""
     with pytest.raises(PySparkException) as e:
         krishiv_writer.sql(ddl.format(ns=ns))
-    assert e.value.getCondition() == condition
+    condition = e.value.getCondition()
+    # Only the documented class, or today's wrong one with USING (the expected failure), may be seen.
+    if condition not in ("KRISHIV_UNSUPPORTED_FEATURE", "DATA_SOURCE_NOT_FOUND"):
+        pytest.fail(f"unexpected {condition}: {e.value}")
     assert not pyiceberg_catalog.table_exists(f"{ns}.c")
+    assert condition == "KRISHIV_UNSUPPORTED_FEATURE"
 
 
 def test_arrow_schema_matches_the_iceberg_schema():
