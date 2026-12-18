@@ -417,6 +417,62 @@ fn a_schema_is_reserved_before_it_is_parsed() {
     }
 }
 
+#[test]
+fn a_schema_of_tiny_items_is_reserved_at_its_measured_peak_or_refused() {
+    let env = Env::new();
+    let kv = [("decode", "typed")];
+    // 2,000,000 empty messages (`22 00`) in one file of a descriptor set: 4.0 MB, 619 MiB
+    // parsed (155 a byte); an `enum` of 2,000,000 `{"":1}`: 14 MB, 1,313 MiB parsed.
+    let mut file = Vec::new();
+    for _ in 0..2_000_000 {
+        file.extend_from_slice(&[0x22, 0x00]);
+    }
+    let mut set = Vec::new();
+    bytes_field(&mut set, 1, &file);
+    let protobuf: &'static [u8] = Box::leak(set.into_boxed_slice());
+    assert!(protobuf.len() < 4 << 20, "{}", protobuf.len());
+    let mut doc = String::from(r#"{"type":"object","properties":{"a":{"enum":[{"":1}"#);
+    doc.push_str(&r#",{"":1}"#.repeat(2_000_000));
+    doc.push_str("]}}}");
+    let doc: &'static [u8] = Box::leak(doc.into_bytes().into_boxed_slice());
+    assert!(doc.len() > 4 << 20);
+    for layout in layouts() {
+        for (name, schema, encoding, channel, full) in [
+            ("pb", protobuf, "protobuf", "protobuf", "t.Outer"),
+            ("json", doc, "jsonschema", "json", "A"),
+        ] {
+            let schemas: &[build::Sch<'_>] = &[(1, full, encoding, schema)];
+            let channels: &[Chan] = &[(1, 1, "/a", channel, &[])];
+            let w = build::write(layout, schemas, channels, &messages(3, b"{}"));
+            let file = env.put(&format!("{name}-tiny-{}.mcap", layout.summary), w.bytes);
+            let meta = |limit: usize| {
+                use crate::format::FileFormat;
+                use crate::{McapFormat, MetadataNeeds};
+                use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+                let pool = TreePool::new(&MemoryConfig {
+                    limit: Some(limit),
+                    ..MemoryConfig::default()
+                });
+                let io = env.io.clone().with_memory(pool.child("q", None));
+                let o = env.options(&kv);
+                env.rt
+                    .block_on(McapFormat.read_metadata(&io, &file, MetadataNeeds::default(), &o))
+                    .map_err(|e| e.into_error("tiny.mcap"))
+            };
+            if name == "pb" {
+                // Under the ceiling: reserved at 160 a byte (640 MB), past the small pool.
+                let small = meta(SMALL).expect_err("reserved");
+                assert!(out_of_memory(&small), "{name} {layout:?}: {small}");
+            } else {
+                // Over the ceiling: refused before the parse, in a pool that holds the record.
+                let large = meta(LARGE).expect_err("refused");
+                assert!(!out_of_memory(&large), "{name} {layout:?}: {large}");
+                assert!(large.to_string().contains("typed read parses"), "{large}");
+            }
+        }
+    }
+}
+
 /// `n` keys, short and in order, with empty values.
 fn keys(n: usize) -> &'static [(&'static str, &'static str)] {
     let kv: Vec<(&'static str, &'static str)> = (0..n)

@@ -138,6 +138,7 @@ impl Typed {
                         "protobuf channels without a protobuf schema cannot be decoded",
                     ));
                 };
+                too_big(s)?;
                 let set = DescriptorSet::parse(&s.data).map_err(FormatError::Other)?;
                 let decoder = protobuf::Decoder::for_full_name(&set, &s.name, std::iter::empty())
                     .map_err(FormatError::Other)?;
@@ -154,7 +155,10 @@ impl Typed {
                             "JSON channels without a schema need the struct to read into, given with messageSchema",
                         ));
                     }
-                    Some(s) if &*s.encoding == "jsonschema" => Some(s),
+                    Some(s) if &*s.encoding == "jsonschema" => {
+                        too_big(s)?;
+                        Some(s)
+                    }
                     Some(s) => {
                         return Err(FormatError::Other(unsupported(format!(
                             "typed MCAP JSON channels with a '{}' schema (jsonschema is read, or give messageSchema)",
@@ -174,8 +178,9 @@ impl Typed {
     /// the schema of the channels `opts` selects: the parsed protobuf
     /// descriptor set or JSON Schema document, and the type built from it,
     /// many times the size of the schema's data
-    /// ([`PROTOBUF_SCHEMA_BYTES`], [`JSON_SCHEMA_BYTES`]). The caller
-    /// reserves it before [`Self::of`].
+    /// ([`PROTOBUF_PARSE_BYTES`], [`JSON_PARSE_BYTES`]), for a schema of at
+    /// most [`MAX_SCHEMA_BYTES`] (a larger one is refused by [`Self::of`]).
+    /// The caller reserves it before [`Self::of`].
     pub(crate) fn build_bytes(catalog: &Catalog, opts: &McapOptions) -> usize {
         // A `messageSchema` is parsed whatever the channels are.
         let ddl = opts
@@ -188,10 +193,16 @@ impl Typed {
             .filter(|ch| selected(&ch.topic, opts))
             .filter_map(|ch| catalog.schema_of(ch))
             .map(|s| match &*s.encoding {
-                "protobuf" => s.data.len().saturating_mul(PROTOBUF_SCHEMA_BYTES),
-                "jsonschema" if opts.message_schema.is_none() => {
-                    s.data.len().saturating_mul(JSON_SCHEMA_BYTES)
-                }
+                "protobuf" => s
+                    .data
+                    .len()
+                    .min(MAX_SCHEMA_BYTES)
+                    .saturating_mul(PROTOBUF_PARSE_BYTES),
+                "jsonschema" if opts.message_schema.is_none() => s
+                    .data
+                    .len()
+                    .min(MAX_SCHEMA_BYTES)
+                    .saturating_mul(JSON_PARSE_BYTES),
                 _ => 0,
             })
             .max()
@@ -411,15 +422,38 @@ fn selected(topic: &str, opts: &McapOptions) -> bool {
         .is_none_or(|t| t.iter().any(|x| **x == *topic))
 }
 
-/// Bytes a protobuf descriptor set takes parsed, with the decoder built
-/// from it, for each byte of its encoding, at most: a set of many empty
+/// Bytes a protobuf descriptor set takes resident, with the decoder built
+/// from it, for each byte of its encoding: a set of many empty
 /// messages, or one message of many fields, takes about 60 (measured).
 const PROTOBUF_SCHEMA_BYTES: usize = 64;
 
-/// Bytes a JSON Schema takes parsed, with the type mapped from it, for each
-/// byte of its text, at most: many short properties or enum values take
-/// about 40 (measured).
-const JSON_SCHEMA_BYTES: usize = 48;
+/// Bytes of memory the parse of a protobuf descriptor set takes at its
+/// peak for each byte of its encoding, at most: items of 2 bytes (`22 00`,
+/// an empty message) take 155 (measured, 2,000,000 of them).
+const PROTOBUF_PARSE_BYTES: usize = 160;
+
+/// Bytes of memory the parse of a JSON Schema takes at its peak for each
+/// byte of its text, at most: an `enum` of `{"":1}` takes 94 (measured).
+const JSON_PARSE_BYTES: usize = 96;
+
+/// The largest schema (protobuf descriptor set or JSON Schema) a typed read
+/// parses, in bytes: far above any real one, and the ceiling of what
+/// [`Typed::build_bytes`] reserves.
+const MAX_SCHEMA_BYTES: usize = 4 << 20;
+
+/// Refuses a schema above [`MAX_SCHEMA_BYTES`].
+fn too_big(s: &SchemaInfo) -> FormatResult<()> {
+    if s.data.len() > MAX_SCHEMA_BYTES {
+        return Err(bad(format!(
+            "the {} schema '{}' is {} bytes, past the {MAX_SCHEMA_BYTES} a typed read parses; \
+             read the messages as envelopes (decode=envelope)",
+            s.encoding,
+            s.name,
+            s.data.len()
+        )));
+    }
+    Ok(())
+}
 
 /// Bytes a `messageSchema` DDL takes parsed, with the type built from it,
 /// for each byte of its text, at most: many short columns take about 20

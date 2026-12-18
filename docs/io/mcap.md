@@ -76,7 +76,7 @@ With `decode` set to `typed`, the `payload` column is replaced by `message`, a s
 - **JSON channels** decode the way `from_json` does, into the struct the channel's JSON Schema describes. Its fields
   come in name order, as Spark's JSON schema inference orders them. A property without a type reads as its JSON text,
   and an object without `properties` as `map<string, string>`. `messageSchema` gives the struct instead, as DDL; a
-  JSON channel without a schema needs it. Timestamps without an offset are read in `timeZone`, as `from_json` reads them.
+  JSON channel without a schema needs it. A protobuf descriptor set or JSON Schema above 4 MiB is refused with decode=typed (read such a file with decode=envelope). Timestamps without an offset are read in `timeZone`, as `from_json` reads them.
 - A protobuf schema may name a nested message by its full name, such as `pkg.Outer.Inner`.
 
 Every selected channel must share one schema, so a file that mixes message types is read one type at a time, with
