@@ -5,6 +5,8 @@
 //! handling of a query that does not plan). The nodes themselves are
 //! Krishiv's operators, not Spark's (ADR 0023).
 
+mod incremental;
+
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -70,10 +72,11 @@ impl Session {
                 .to_json();
             return self.one_row(&json).await;
         }
-        // `EXPLAIN INCREMENTAL` (P4-T046): the shell, until the incrementalization pass (M1) fills it.
+        // `EXPLAIN INCREMENTAL` (P4-T046): how the query would refresh as a materialized view.
         if e.mode == krishiv_sql::ast::ExplainMode::Incremental {
-            let shell = krishiv_sql::explain_incremental::IncrementalExplain::shell();
-            return self.one_row(&shell.render()).await;
+            // Boxed: the analysis would otherwise deepen every EXPLAIN's future.
+            let text = Box::pin(self.explain_incremental(&e.statement, env, redacted)).await?;
+            return self.one_row(&text).await;
         }
         if !matches!(&*e.statement, Statement::Query(_)) {
             let text = command_plan(&e.statement)?;

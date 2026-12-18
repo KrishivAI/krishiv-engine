@@ -614,3 +614,44 @@ fn a_syntax_error_comes_before_a_time_travel_fault() {
         Err("MULTIPLE_TIME_TRAVEL_SPEC".to_owned())
     );
 }
+
+#[test]
+fn a_timestamp_clause_is_refused_whether_or_not_it_folds() {
+    // D1 part B: analysis evaluates a constant `TIMESTAMP AS OF` to micros on the scan; the read
+    // is still refused (no table travels yet), and so is one that does not fold.
+    let s = session_with_table();
+    for sql in [
+        "select * from tbl timestamp as of '2024-01-01 00:00:00'",
+        "select * from tbl for system_time as of timestamp '2024-01-01 00:00:00'",
+        "select * from tbl timestamp as of date_sub(date '2024-01-02', 1)",
+        "select * from tbl timestamp as of 'not a timestamp'",
+        "select * from tbl version as of 'main'",
+    ] {
+        assert_eq!(
+            run(&s, sql),
+            Err("UNSUPPORTED_FEATURE.TIME_TRAVEL".to_owned()),
+            "{sql}"
+        );
+    }
+}
+
+/// Spark's `TimeTravelSpec.create` raises `INVALID_TIME_TRAVEL_TIMESTAMP_EXPR.*` before the
+/// relation resolves; which sub-class, and its order against `TABLE_OR_VIEW_NOT_FOUND` and
+/// `UNSUPPORTED_FEATURE.TIME_TRAVEL`, is the D1 §6 run's to pin.
+#[test]
+#[ignore = "waits on the D1 §6 Spark run"]
+fn an_invalid_timestamp_expression_is_refused_before_the_relation() {
+    let s = session_with_table();
+    for sql in [
+        "select * from tbl timestamp as of 'not a timestamp'",
+        "select * from tbl timestamp as of cast(null as string)",
+        "select * from tbl timestamp as of rand()",
+        "select * from nope timestamp as of 'not a timestamp'",
+    ] {
+        let class = run(&s, sql).expect_err(sql);
+        assert!(
+            class.starts_with("INVALID_TIME_TRAVEL_TIMESTAMP_EXPR"),
+            "{sql}: {class}"
+        );
+    }
+}
