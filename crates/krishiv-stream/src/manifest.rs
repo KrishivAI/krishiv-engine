@@ -131,6 +131,23 @@ mod wire {
 
     type Parse<T> = Result<T, String>;
 
+    /// The entries of the list `what` as a map; a repeated key is an error
+    /// (a map collect would keep the last silently).
+    fn unique<K: Ord + std::fmt::Debug, V>(
+        what: &str,
+        entries: impl IntoIterator<Item = Parse<(K, V)>>,
+    ) -> Parse<BTreeMap<K, V>> {
+        let mut map = BTreeMap::new();
+        for entry in entries {
+            let (k, v) = entry?;
+            if map.contains_key(&k) {
+                return Err(format!("{what}: duplicate entry {k:?}"));
+            }
+            map.insert(k, v);
+        }
+        Ok(map)
+    }
+
     #[derive(Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     pub(super) struct ManifestJson {
@@ -504,45 +521,55 @@ mod wire {
                     self.epoch_record_ref
                 ));
             }
-            let mut state = BTreeMap::new();
-            for op in self.state {
-                let snaps = op
-                    .snapshots
-                    .into_iter()
-                    .map(SnapshotJson::into_snapshot)
-                    .collect::<Parse<Vec<_>>>()?;
-                state.insert(StateOperatorId(op.operator), snaps);
-            }
-            let mut sinks = BTreeMap::new();
-            for s in self.sinks {
-                let groups = s
-                    .groups
-                    .into_iter()
-                    .map(|g| {
-                        Ok(SinkGroup {
-                            c: EpochId(g.c),
-                            txns: txns(g.txns)?,
+            let state = unique(
+                "state",
+                self.state.into_iter().map(|op| {
+                    let snaps = op
+                        .snapshots
+                        .into_iter()
+                        .map(SnapshotJson::into_snapshot)
+                        .collect::<Parse<Vec<_>>>()?;
+                    Ok((StateOperatorId(op.operator), snaps))
+                }),
+            )?;
+            let sinks = unique(
+                "sinks",
+                self.sinks.into_iter().map(|s| {
+                    let groups = s
+                        .groups
+                        .into_iter()
+                        .map(|g| {
+                            Ok(SinkGroup {
+                                c: EpochId(g.c),
+                                txns: txns(g.txns)?,
+                            })
                         })
-                    })
-                    .collect::<Parse<Vec<_>>>()?;
-                sinks.insert(
-                    sink_id(&s.sink_id)?,
-                    SinkManifest {
-                        committed_through: s.committed_through.map(EpochId),
-                        groups,
-                        open: txns(s.open)?,
-                        removed: s.removed,
-                    },
-                );
-            }
+                        .collect::<Parse<Vec<_>>>()?;
+                    if let Some(w) = groups.windows(2).find(|w| w[1].c <= w[0].c) {
+                        return Err(format!(
+                            "sink {}: commit group {} after {} (groups must increase)",
+                            s.sink_id, w[1].c.0, w[0].c.0
+                        ));
+                    }
+                    let id = sink_id(&s.sink_id)?;
+                    Ok((
+                        id,
+                        SinkManifest {
+                            committed_through: s.committed_through.map(EpochId),
+                            groups,
+                            open: txns(s.open)?,
+                            removed: s.removed,
+                        },
+                    ))
+                }),
+            )?;
             Ok(Manifest {
                 query_id: query_id(&self.query_id)?,
                 generation: self.generation,
                 epoch,
-                source_offsets: self
-                    .source_offsets
-                    .into_iter()
-                    .map(|e| {
+                source_offsets: unique(
+                    "source_offsets",
+                    self.source_offsets.into_iter().map(|e| {
                         Ok((
                             source_split(e.source, &e.split),
                             SourceOffset {
@@ -550,44 +577,51 @@ mod wire {
                                 bytes: unhex(&e.offset.bytes)?,
                             },
                         ))
-                    })
-                    .collect::<Parse<_>>()?,
+                    }),
+                )?,
                 state,
-                watermarks: self
-                    .watermarks
-                    .into_iter()
-                    .map(|w| (WatermarkId(w.id), w.value_us))
-                    .collect(),
-                split_watermarks: self
-                    .split_watermarks
-                    .into_iter()
-                    .map(|w| {
+                watermarks: unique(
+                    "watermarks",
+                    self.watermarks
+                        .into_iter()
+                        .map(|w| Ok((WatermarkId(w.id), w.value_us))),
+                )?,
+                split_watermarks: unique(
+                    "split_watermarks",
+                    self.split_watermarks.into_iter().map(|w| {
                         let state = match w.state {
                             InputStateJson::Active => InputState::Active,
                             InputStateJson::Paused => InputState::Paused,
                             InputStateJson::Idle => InputState::Idle,
                         };
-                        (source_split(w.source, &w.split), (w.value_us, state))
-                    })
-                    .collect(),
-                ended_splits: self
-                    .ended_splits
-                    .into_iter()
-                    .map(|e| {
-                        (
+                        Ok((source_split(w.source, &w.split), (w.value_us, state)))
+                    }),
+                )?,
+                ended_splits: unique(
+                    "ended_splits",
+                    self.ended_splits.into_iter().map(|e| {
+                        let mut seen = std::collections::BTreeSet::new();
+                        if let Some(d) = e.splits.iter().find(|s| !seen.insert(s.as_str())) {
+                            return Err(format!(
+                                "ended_splits of source {}: duplicate split {d:?}",
+                                e.source
+                            ));
+                        }
+                        Ok((
                             SourceId(e.source),
                             e.splits.iter().map(|s| SplitId::new(s)).collect(),
-                        )
-                    })
-                    .collect(),
+                        ))
+                    }),
+                )?,
                 key_group_hash: self.key_group_hash,
                 key_groups: self.key_groups,
                 key_group_ranges: self.key_group_ranges,
-                cleaned_through: self
-                    .cleaned_through
-                    .into_iter()
-                    .map(|c| (SourceId(c.source), EpochId(c.epoch)))
-                    .collect(),
+                cleaned_through: unique(
+                    "cleaned_through",
+                    self.cleaned_through
+                        .into_iter()
+                        .map(|c| Ok((SourceId(c.source), EpochId(c.epoch)))),
+                )?,
                 staged_cleanup_floor: self
                     .staged_cleanup_floor
                     .map(|f| (f.generation, EpochId(f.epoch))),

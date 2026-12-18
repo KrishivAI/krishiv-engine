@@ -73,15 +73,32 @@ fn barrier(e: u64) -> StreamFrame {
 async fn drain(rx: &mut Box<dyn StreamReceiver>) -> Result<Vec<(u32, String)>> {
     let mut out = Vec::new();
     while let Some((from, f)) = rx.recv().await? {
-        let k = match &f {
-            StreamFrame::Data(b) => format!("data{}", b.num_rows()),
-            StreamFrame::Barrier(b) => format!("barrier{}", b.epoch.0),
-            StreamFrame::End => "end".into(),
-            other => format!("{other:?}"),
-        };
-        out.push((from, k));
+        out.push((from, kind_of(&f)));
     }
     Ok(out)
+}
+
+fn kind_of(f: &StreamFrame) -> String {
+    match f {
+        StreamFrame::Data(b) => format!("data{}", b.num_rows()),
+        StreamFrame::Barrier(b) => format!("barrier{}", b.epoch.0),
+        StreamFrame::End => "end".into(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// [`drain`], plus each data frame's encoded body length per input.
+async fn drain_sized(
+    rx: &mut Box<dyn StreamReceiver>,
+) -> Result<(Vec<(u32, String)>, Vec<(u32, usize)>)> {
+    let (mut out, mut sizes) = (Vec::new(), Vec::new());
+    while let Some((from, f)) = rx.recv().await? {
+        if let StreamFrame::Data(b) = &f {
+            sizes.push((from, crate::stream_wire::DataBody::new(b).unwrap().len()));
+        }
+        out.push((from, kind_of(&f)));
+    }
+    Ok((out, sizes))
 }
 
 /// Serves `inputs` on a loopback port; a channel to it.
@@ -153,7 +170,7 @@ async fn frames_cross_in_order_from_two_hosts_inputs() {
         })
     };
     let (a, b) = (send(0), send(1));
-    let got = drain(&mut rx).await.unwrap();
+    let (got, sizes) = drain_sized(&mut rx).await.unwrap();
     a.await.unwrap().unwrap();
     b.await.unwrap().unwrap();
     assert!(inputs.is_empty());
@@ -167,6 +184,11 @@ async fn frames_cross_in_order_from_two_hosts_inputs() {
         assert_eq!(&mine[mine.len() - 2..], ["barrier2", "end"], "{got:?}");
         // Sliced by credit: no frame above the frame budget (2048 bytes).
         assert!(mine.len() >= 6, "{mine:?}");
+        for (f, size) in &sizes {
+            if *f == from {
+                assert!(*size <= small().max_frame_bytes, "{sizes:?}");
+            }
+        }
         assert_eq!(rows(&got, from), 1000);
     }
 }
