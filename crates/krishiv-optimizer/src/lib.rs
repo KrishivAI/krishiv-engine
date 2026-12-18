@@ -1499,8 +1499,9 @@ fn has_false_filter(root: &Arc<LogicalPlan>) -> bool {
 /// in each query's configuration).
 fn variant_pushdown_enabled(config: &Config) -> bool {
     config
-        .get_unregistered("spark.sql.variant.pushVariantIntoScan")
-        .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
+        .get(&krishiv_common::config::VARIANT_PUSH_INTO_SCAN)
+        .and_then(krishiv_common::config::ConfigValue::as_bool)
+        .unwrap_or(true)
 }
 
 /// The UDF folding context of one optimization: the session's library and

@@ -356,7 +356,7 @@ fn an_item_that_is_no_column_or_alias_stops_the_rewrite() {
 }
 
 #[test]
-fn the_session_switch_reads_false_only() {
+fn the_session_switch_is_a_boolean() {
     let mut config = Config::new();
     assert!(crate::variant_pushdown_enabled(&config));
     for (value, on) in [("FALSE", false), (" false ", false), ("true", true)] {
@@ -365,6 +365,13 @@ fn the_session_switch_reads_false_only() {
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(crate::variant_pushdown_enabled(&config), on, "{value}");
     }
+    // Not a Boolean: refused, and the switch keeps its value.
+    assert!(
+        config
+            .set("spark.sql.variant.pushVariantIntoScan", "maybe")
+            .is_err()
+    );
+    assert!(crate::variant_pushdown_enabled(&config));
 }
 
 fn null_test(op: Builtin, of: &BoundColumn) -> Arc<Expr> {

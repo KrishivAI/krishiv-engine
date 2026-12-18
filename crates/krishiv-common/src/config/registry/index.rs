@@ -225,6 +225,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ),
     ("krishiv.sql.cteRecursionRowLimit", &CTE_RECURSION_ROW_LIMIT),
     ("krishiv.sql.files.commitProtocol", &FILES_COMMIT_PROTOCOL),
+    ("krishiv.sql.variant.pushIntoScan", &VARIANT_PUSH_INTO_SCAN),
     (
         "krishiv.ui.embed.hideAttribution",
         &UI_EMBED_HIDE_ATTRIBUTION,
@@ -589,6 +590,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "spark.sql.timeTravel.atSyntax.enabled",
         &TIME_TRAVEL_AT_SYNTAX_ENABLED,
+    ),
+    (
+        "spark.sql.variant.pushVariantIntoScan",
+        &VARIANT_PUSH_INTO_SCAN,
     ),
     (
         "krishiv.advisor.missingStats.minQError",

@@ -8,8 +8,8 @@ use krishiv_common::config::{
     IO_JSON_SURROGATES, IO_PARQUET_INFER_EMPTY_FILES, IO_PARQUET_VARIANT_ANNOTATE,
     IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME, IO_TEXT_JAVA_CHARSETS,
     IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS, LEGACY_CODING_ERROR_ACTION, LEGACY_JAVA_CHARSETS,
-    LEGACY_TIME_PARSER_POLICY, PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, ValueType,
-    lookup,
+    LEGACY_TIME_PARSER_POLICY, PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope,
+    VARIANT_PUSH_INTO_SCAN, ValueType, lookup,
 };
 use krishiv_common::error::{
     CannotModifyConfig, CannotModifyStaticConfig, InvalidConfValueRequirement,
@@ -49,24 +49,8 @@ pub(crate) struct ConfStore {
     profile: SparkProfile,
 }
 
-/// Spark keys Krishiv does not register but reads unset as the newest release's default, whose default
-/// differs by release ([`profile_spark_default`]): `spark.sql.variant.pushVariantIntoScan` is false in 4.0.
-static PROFILE_SPARK_KEYS: [&str; 1] = ["spark.sql.variant.pushVariantIntoScan"];
-
-/// The value of the unregistered Spark key `key` unset under `profile`, where it differs from the newest
-/// release's (the one a reader of the unset key assumes).
-fn profile_spark_default(key: &'static str, profile: SparkProfile) -> Option<&'static str> {
-    use krishiv_common::config::{SparkDefault, spark_default};
-    let value = |line| match spark_default(line, key)?.default {
-        SparkDefault::Value(v) => Some(v),
-        _ => None,
-    };
-    let own = value(profile.line())?;
-    (value("4.3") != Some(own)).then_some(own)
-}
-
 /// The entries whose Spark default differs by release ([`profile_default`]).
-static PROFILE_KEYS: [&ConfigEntry; 14] = [
+static PROFILE_KEYS: [&ConfigEntry; 15] = [
     &ANSI_ENABLED,
     &PYTHON_UDTF_ARROW_ENABLED,
     &IO_TEXT_TIME_NANOS,
@@ -81,6 +65,7 @@ static PROFILE_KEYS: [&ConfigEntry; 14] = [
     &LEGACY_JAVA_CHARSETS,
     &LEGACY_CODING_ERROR_ACTION,
     &LEGACY_TIME_PARSER_POLICY,
+    &VARIANT_PUSH_INTO_SCAN,
 ];
 
 /// The default of `entry` under `profile` where Spark's differs by release from the registry's (Spark 4.2's):
@@ -130,7 +115,10 @@ fn profile_default(entry: &ConfigEntry, profile: SparkProfile) -> Option<ConfigV
         profile < SparkProfile::V4_0
     } else if entry.key == PYTHON_UDTF_ARROW_ENABLED.key {
         profile < SparkProfile::V4_2
-    } else if entry.key == IO_PARQUET_VARIANT_ANNOTATE.key {
+    } else if entry.key == IO_PARQUET_VARIANT_ANNOTATE.key
+        || entry.key == VARIANT_PUSH_INTO_SCAN.key
+    {
+        // `pushVariantIntoScan` is off in Spark 4.0 and on from 4.1.
         profile < SparkProfile::V4_1
     } else if entry.key == IO_TEXT_SECOND_OFFSETS.key {
         // `spark.sql.files.supportSecondOffsetFormat` (default true) came in Spark 4.0; 3.5 writes `[XXX]`.
@@ -271,12 +259,7 @@ impl ConfStore {
             .filter(|entry| !config.is_set(entry))
             .filter_map(|entry| Some((entry, profile_default(entry, self.profile)?)))
             .collect();
-        let spark_keys: Vec<(&str, &str)> = PROFILE_SPARK_KEYS
-            .into_iter()
-            .filter(|key| config.get_unregistered(key).is_none())
-            .filter_map(|key| Some((key, profile_spark_default(key, self.profile)?)))
-            .collect();
-        if !zone_unset && profile_keys.is_empty() && spark_keys.is_empty() {
+        if !zone_unset && profile_keys.is_empty() {
             return (config, version);
         }
         let mut effective = Config::clone(&config);
@@ -284,11 +267,6 @@ impl ConfStore {
         // `value` (review R2-2 of PR-26c-4).
         for (entry, value) in &profile_keys {
             if effective.set(entry.key, &value.to_string()).is_err() {
-                return (config, version);
-            }
-        }
-        for (key, value) in &spark_keys {
-            if effective.set(key, value).is_err() {
                 return (config, version);
             }
         }
