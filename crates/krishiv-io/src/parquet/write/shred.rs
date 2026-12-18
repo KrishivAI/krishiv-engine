@@ -104,7 +104,10 @@ fn row_bytes(batch: &RecordBatch, i: usize) -> usize {
 /// value array), so a table with map columns is cut a little late.
 fn value_bytes(a: &dyn Array, i: usize) -> usize {
     if a.is_null(i) {
-        return 0;
+        // Spark's `rowWriter.write(i, (Decimal) null, p, s)` still grows the
+        // row by 16 bytes for a decimal above 18 digits (an array's null
+        // element adds nothing: the list arm skips it).
+        return usize::from(matches!(a.data_type(), DataType::Decimal128(p, _) if *p > 18)) * 16;
     }
     match a.data_type() {
         DataType::Utf8 => pad(a.as_string::<i32>().value(i).len()),
@@ -141,7 +144,9 @@ fn value_bytes(a: &dyn Array, i: usize) -> usize {
                 DataType::Decimal128(..) | DataType::Decimal256(..) => 8,
                 t => t.primitive_width().unwrap_or(8),
             };
-            let data = (0..n).fold(0, |m, j| m + value_bytes(v.as_ref(), j));
+            let data = (0..n)
+                .filter(|&j| v.is_valid(j))
+                .fold(0, |m, j| m + value_bytes(v.as_ref(), j));
             8 + n.div_ceil(64) * 8 + pad(slot * n) + data
         }
         // A decimal above 18 digits keeps its 16 bytes after the slot.

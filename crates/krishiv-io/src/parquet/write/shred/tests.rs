@@ -106,3 +106,59 @@ fn the_sample_ends_at_4096_rows_inside_a_batch() {
         "rows past the 4,096th are not sampled"
     );
 }
+
+/// A one-column batch of `a`.
+fn one(a: arrow_array::ArrayRef) -> RecordBatch {
+    let f = Field::new("c", a.data_type().clone(), true);
+    RecordBatch::try_new(Arc::new(Schema::new(vec![f])), vec![a]).unwrap()
+}
+
+/// The sizes Spark's `UnsafeRow` gives booleans, decimals and arrays of them
+/// (`GenerateUnsafeProjection`): a boolean element takes 1 byte, a decimal of
+/// 18 digits or fewer a long slot, a larger one 16 bytes after its slot, and
+/// a null decimal(38) field still takes its 16 bytes (a null array element
+/// takes none).
+#[test]
+fn boolean_and_decimal_values_are_sized_as_spark_sizes_them() {
+    use arrow_array::builder::{BooleanBuilder, Decimal128Builder, ListBuilder};
+    use arrow_array::{ArrayRef, Decimal128Array};
+    use arrow_schema::DataType;
+
+    let dec = |p, v: Vec<Option<i128>>| -> ArrayRef {
+        Arc::new(
+            Decimal128Array::from(v)
+                .with_precision_and_scale(p, 0)
+                .unwrap(),
+        )
+    };
+    // bitset 8 + slot 8 (+ 16 for a decimal above 18 digits)
+    assert_eq!(row_bytes(&one(dec(38, vec![Some(1)])), 0), 32);
+    assert_eq!(row_bytes(&one(dec(38, vec![None])), 0), 32);
+    assert_eq!(row_bytes(&one(dec(10, vec![Some(1)])), 0), 16);
+    assert_eq!(row_bytes(&one(dec(10, vec![None])), 0), 16);
+
+    let mut b = ListBuilder::new(BooleanBuilder::new());
+    b.values().append_value(true);
+    b.values().append_value(false);
+    b.values().append_value(true);
+    b.append(true);
+    // 8 + 8 + (8 count + 8 bitset + pad(3))
+    assert_eq!(row_bytes(&one(Arc::new(b.finish())), 0), 40);
+
+    let list = |p: u8, nulls: bool| -> usize {
+        let t = DataType::Decimal128(p, 0);
+        let mut b = ListBuilder::new(Decimal128Builder::new().with_data_type(t));
+        b.values().append_value(1);
+        if nulls {
+            b.values().append_null();
+        } else {
+            b.values().append_value(2);
+        }
+        b.append(true);
+        row_bytes(&one(Arc::new(b.finish())), 0)
+    };
+    assert_eq!(list(10, false), 48);
+    assert_eq!(list(38, false), 80);
+    // a null element adds nothing to its 8-byte slot or its 16 bytes
+    assert_eq!(list(38, true), 80 - 16);
+}
