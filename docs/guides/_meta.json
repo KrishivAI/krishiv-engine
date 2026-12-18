@@ -23,7 +23,6 @@
   "access-control": "Access control",
   "flight-sql": "Arrow Flight SQL",
   "dbt": "Use dbt with Krishiv",
-  "statement-api": "The SQL statement API over HTTP",
   "metric-views": "Metric views",
   "time-types": "The TIME type",
   "python-data-sources": "Python data sources",

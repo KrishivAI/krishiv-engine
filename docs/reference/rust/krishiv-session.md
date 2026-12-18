@@ -283,7 +283,7 @@ The Arrow Flight SQL service (on the Spark Connect listener).
 
 ###### `Statement`
 
-The SQL statement API (`/api/sql/v1/`, on the Spark Connect listener; ADR 0067).
+The SQL statement API (`/api/sql/v1/`, on the Spark Connect listener).
 
 ##### Implementations
 

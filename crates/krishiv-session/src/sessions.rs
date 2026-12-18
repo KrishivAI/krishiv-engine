@@ -36,7 +36,7 @@ pub enum Transport {
     Mcp,
     /// The web UI.
     Ui,
-    /// The SQL statement API over HTTP (`/api/sql/v1/`, ADR 0067).
+    /// The SQL statement API over HTTP (`/api/sql/v1/`).
     Statement,
 }
 
