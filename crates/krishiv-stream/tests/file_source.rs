@@ -338,6 +338,27 @@ fn hidden_files_are_skipped() -> TestResult {
     Ok(())
 }
 
+/// Spark ignores `maxFileAge` when `latestFirst` meets `maxFilesPerTrigger`
+/// (`FileStreamSource.scala:105-110`), so the oldest file is still read.
+#[test]
+fn max_file_age_is_ignored_for_latest_first_with_a_file_limit() -> TestResult {
+    let day = 86_400_000;
+    let store = Arc::new(MemStore::default());
+    store.put("in/old.json", 10, 0, 1);
+    store.put("in/mid.json", 10, 7 * day, 2);
+    store.put("in/new.json", 10, 10 * day, 3);
+    let mut run = Run::new(source(
+        &store,
+        &[
+            ("latestFirst", "true"),
+            ("maxFilesPerTrigger", "1"),
+            ("maxFileAge", "1h"),
+        ],
+    )?)?;
+    assert_eq!(run.drain()?, vec![vec![3], vec![2], vec![1]]);
+    Ok(())
+}
+
 #[test]
 fn latest_first_reads_the_newest_file_first() -> TestResult {
     let store = Arc::new(MemStore::default());

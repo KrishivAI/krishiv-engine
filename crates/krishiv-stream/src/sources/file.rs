@@ -330,8 +330,12 @@ impl FileSource {
     /// Selects the next batch from `listed` and appends it; the newest batch id after.
     fn select(&self, listed: Vec<FileEntry>, limit: &ReadLimit) -> Result<i64> {
         let mut log = self.lock();
+        // Spark ignores `maxFileAge` when `latestFirst` meets `maxFilesPerTrigger`
+        // (`FileStreamSource.scala:105-110`): the oldest files would never be read.
+        let age_applies = !(self.options.latest_first && self.options.max_files.is_some());
         let threshold = log
             .newest_ms
+            .filter(|_| age_applies)
             .map(|newest| newest.saturating_sub(self.options.max_file_age_ms));
         let mut fresh: Vec<FileEntry> = listed
             .into_iter()
