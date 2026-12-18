@@ -197,5 +197,5 @@ def test_a_wrong_secret_is_refused(polaris, monkeypatch):
         .config("krishiv.catalog.lake.allowInsecure", "true")
         .create()
     )  # fmt: skip
-    with pytest.raises(Exception, match=r"(?i)auth|token|401|credential"):
+    with pytest.raises(Exception, match="refused the client credentials"):
         session.sql("SELECT * FROM lake.r.t").collect()

@@ -71,6 +71,6 @@ has remote signing, which Krishiv refuses on read (`KRISHIV_UNSUPPORTED_FEATURE`
 
 - Krishiv ignores the `s3.endpoint` a catalog vends by design (`declared/table.rs`); with `storage = vended` a MinIO or
   other non-AWS store also needs the session's `fs.s3a.endpoint` (and `fs.s3a.path.style.access`), or reads go to
-  `s3.us-east-1.amazonaws.com`. `docs/connectors/iceberg-rest-catalog.md` suggests `allowConfigKeys = s3.endpoint` applies
-  the vended endpoint; here it did not (see the PR description).
+  `s3.us-east-1.amazonaws.com`. `allowConfigKeys = s3.endpoint` does not apply
+  the vended endpoint either: the declaration accepts the key and nothing reads it.
 - Same `string_view` limit as above: appends are integer columns only.
