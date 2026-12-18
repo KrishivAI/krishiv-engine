@@ -12,10 +12,12 @@
 //! how many frames of the sender it has seen ([`Grant::seen`]); the sender
 //! sends an oversized row only right after such a grant that saw every
 //! frame it sent, and [`BridgedInput::push_data`] refuses one that does not
-//! follow such a grant. Only the sender fills the queue and only its own
-//! barrier blocks the input, so the statement still holds when the row
-//! arrives, and the reservation stays bounded by the budgets plus one row
-//! per input.
+//! follow such a grant. Only the sender fills the queue, and the input is
+//! blocked only at the sender's own barrier (true while
+//! [`StreamExchangeReader`](super::StreamExchangeReader)'s barrier
+//! alignment is the only caller of `block`; a new caller must keep it), so
+//! the statement still holds when the row arrives, and the reservation stays
+//! bounded by the budgets plus one row per input.
 
 use std::future::Future;
 use std::sync::Arc;
