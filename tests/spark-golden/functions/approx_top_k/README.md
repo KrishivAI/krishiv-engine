@@ -9,8 +9,10 @@ cases:
 - cases 92 and 94 (`approx_top_k_estimate` of a hand-built struct): 4.2.0 fails with
   `java.lang.NegativeArraySizeException`, 4.3.0 with `PARSE_SYNTAX_ERROR` (42601);
 - case 114 (`approx_top_k_accumulate(id % 300, 100)`, a sketch that purges): the sketch bytes differ. Both images
-  ship `datasketches-java-6.2.0.jar`, so the change is on Spark's side; not yet explained. Settle it (decode both
-  sketches) before the implementation claims 4.3.0.
+  ship `datasketches-java-6.2.0.jar`. Spark 4.2.0's bytes are the partial buffer merged into a fresh buffer by the
+  final aggregate (the merge re-adds items in slot order and purges again); Spark 4.3.0's are the partial sketch
+  unchanged (`purged_sketch_bytes_match_spark` in `crates/krishiv-functions/src/sketch/approx_top_k.rs` checks
+  both). Without a purge or a collision the two give the same bytes.
 
 Regenerate: `spark-submit gen.py fixture.json` inside `apache/spark:4.2.0` (run as the image's user; write to `/tmp`
 in the container, then copy out).

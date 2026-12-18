@@ -834,6 +834,67 @@ mod tests {
         assert_eq!(estimates, vec![1, 4, 2, 1, 0]);
     }
 
+    /// Fixture case 114: `approx_top_k_accumulate(id % 300, 100)` over `range(0, 30000)` purges.
+    /// Spark 4.2.0 merges the partial buffer into a fresh one in the final aggregate, which moves
+    /// items and purges again; Spark 4.3.0's bytes are the partial sketch unchanged.
+    #[test]
+    fn purged_sketch_bytes_match_spark() {
+        use sha2::{Digest, Sha256};
+        let sha = |b: &TopKBuffer<i64>| -> String {
+            Sha256::digest(b.to_bytes())
+                .iter()
+                .map(|x| format!("{x:02x}"))
+                .collect()
+        };
+        let mut partial = TopKBuffer::<i64>::new(lg_for(100));
+        for id in 0..30_000_i64 {
+            partial.update(Some(&(id % 300)));
+        }
+        let mut merged = TopKBuffer::<i64>::new(lg_for(100));
+        merged.merge(&partial);
+        assert_eq!(
+            sha(&merged),
+            "7757508a6c12a266da26d5d150f4d00ed11489a86b65dc6e63fb0aea85d98234",
+            "Spark 4.2.0"
+        );
+        assert_eq!(
+            sha(&partial),
+            "a032a163fedc0cfe0398eedcc44687c46b5ea5f19a612c2237a22f03b29d6c6a",
+            "Spark 4.3.0"
+        );
+    }
+
+    /// Fixture cases 97 and 98: `approx_top_k_combine` of two accumulated string sketches.
+    #[test]
+    fn combined_sketch_bytes_match_spark() {
+        let mut g1 = TopKBuffer::<String>::new(lg_for(10));
+        for v in ["a", "a", "b"] {
+            g1.update(Some(&v.to_owned()));
+        }
+        let mut g2 = TopKBuffer::<String>::new(lg_for(10));
+        for v in [Some("b"), Some("b"), Some("c"), None] {
+            g2.update(v.map(str::to_owned).as_ref());
+        }
+        let combine = |lg: u32| {
+            let mut out = TopKBuffer::<String>::new(lg);
+            out.merge(&g1);
+            out.merge(&g2);
+            out.to_bytes()
+                .iter()
+                .map(|x| format!("{x:02X}"))
+                .collect::<String>()
+        };
+        // Without a size the combining sketch has Spark's largest map (1,000,000 items, 2^21).
+        assert_eq!(
+            combine(lg_for(1_000_000)),
+            "04010A15030000000300000000000000060000000000000000000000000000000100000000000000030000000000000002000000000000000100000063010000006201000000610000000000000001"
+        );
+        assert_eq!(
+            combine(lg_for(20)),
+            "04010A05030000000300000000000000060000000000000000000000000000000100000000000000030000000000000002000000000000000100000063010000006201000000610000000000000001"
+        );
+    }
+
     #[test]
     fn empty_and_corrupt_bytes() {
         let empty = TopKBuffer::<i32>::new(4);

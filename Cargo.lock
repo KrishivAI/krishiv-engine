@@ -3433,6 +3433,7 @@ dependencies = [
  "quick-xml",
  "regex-automata",
  "regex-syntax",
+ "sha2",
 ]
 
 [[package]]
