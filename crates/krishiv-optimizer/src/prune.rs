@@ -601,6 +601,72 @@ fn keep(exprs: &[Arc<Expr>], req: &Attrs) -> Vec<Arc<Expr>> {
     kept
 }
 
+/// `p` with every aggregate on its top chain keeping only the outputs read above it, as
+/// [`prune`] would keep them (a common-subexpression input aside): the walk goes from `p`
+/// through filters, projections and aggregates, each aggregate and projection narrowed to what
+/// the node above reads, and stops at any other node, which stays the same `Arc` (a scan read elsewhere stays
+/// shared). A node whose input did not change is returned as it is.
+pub(crate) fn narrow_aggregate_outputs(p: &Arc<LogicalPlan>, req: &Attrs) -> Arc<LogicalPlan> {
+    match &p.node {
+        PlanNode::Aggregate {
+            input,
+            grouping,
+            aggregates,
+            unsorted_map_keys_from,
+        } => {
+            if contains_cse(input) {
+                return Arc::clone(p);
+            }
+            let kept = keep(aggregates, req);
+            let mut need = refs(&kept);
+            grouping_refs(p, &mut need);
+            let narrowed = narrow_aggregate_outputs(input, &need);
+            if kept.len() == aggregates.len() && Arc::ptr_eq(&narrowed, input) {
+                return Arc::clone(p);
+            }
+            replace(
+                p,
+                PlanNode::Aggregate {
+                    input: narrowed,
+                    grouping: grouping.clone(),
+                    aggregates: kept,
+                    unsorted_map_keys_from: *unsorted_map_keys_from,
+                },
+            )
+        }
+        PlanNode::Filter { input, predicate } => {
+            let mut need = req.clone();
+            references_into(predicate, &mut need);
+            let narrowed = narrow_aggregate_outputs(input, &need);
+            if Arc::ptr_eq(&narrowed, input) {
+                return Arc::clone(p);
+            }
+            replace(
+                p,
+                PlanNode::Filter {
+                    input: narrowed,
+                    predicate: Arc::clone(predicate),
+                },
+            )
+        }
+        PlanNode::Project { input, exprs } => {
+            let kept = keep(exprs, req);
+            let narrowed = narrow_aggregate_outputs(input, &refs(&kept));
+            if kept.len() == exprs.len() && Arc::ptr_eq(&narrowed, input) {
+                return Arc::clone(p);
+            }
+            replace(
+                p,
+                PlanNode::Project {
+                    input: narrowed,
+                    exprs: kept,
+                },
+            )
+        }
+        _ => Arc::clone(p),
+    }
+}
+
 /// The output columns of an expansion that are read (by position), keeping
 /// at least one so the row count survives.
 fn expand_keep(output: &[BoundColumn], req: &Attrs) -> Vec<usize> {
