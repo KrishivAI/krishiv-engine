@@ -372,17 +372,29 @@ async fn a_receiver_that_reads_nothing_stops_the_task_and_cancel_frees_it() {
         Arc::new(krishiv_exec::TokioClock),
     );
     let meter = task.meter();
-    let stalled = tokio::time::timeout(Duration::from_secs(5), task.run(&q)).await;
-    assert!(stalled.is_err(), "the task should wait for credit");
-    let read = meter.read();
-    assert!(read.rows_in > 0 && read.rows_in < 200 * 16, "{read:?}");
-    // The frames buffered at the receiver fit in its budget: nothing more was reserved.
-    assert_eq!(root.reserved(), budget);
-    q.cancel();
-    let e = task.run(&q).await.unwrap_err();
+    // The query is cancelled while `run` waits inside a send (review: cancel the pending run,
+    // never drop it).
+    let (ran, ()) = tokio::join!(task.run(&q), async {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let read = meter.read();
+        assert!(read.rows_in > 0 && read.rows_in < 200 * 16, "{read:?}");
+        assert!(
+            read.held_bytes > 0,
+            "the task waits inside a send: {read:?}"
+        );
+        // The frames buffered at the receiver fit in its budget: nothing more was reserved.
+        assert_eq!(root.reserved(), budget);
+        q.cancel();
+    });
+    let e = ran.unwrap_err();
     assert_eq!(
         e.error_class().name(),
         q.cancellation().error_class().name()
+    );
+    let again = task.run(&q).await.unwrap_err();
+    assert!(
+        again.to_string().contains("the task is finished"),
+        "{again}"
     );
     drop(task);
     drop(reader);
@@ -621,22 +633,25 @@ async fn cancel_during_a_sliced_send_fails_the_receivers_epoch() {
     )
     .with_in_flight(reservation(&root, "task"));
     let meter = task.meter();
-    let stalled = tokio::time::timeout(Duration::from_secs(5), task.run(&q)).await;
-    assert!(
-        stalled.is_err(),
-        "the task should wait for credit mid-batch"
-    );
-    assert!(
-        root.reserved() >= credit + big_bytes,
-        "the held batch is charged"
-    );
+    let (ran, ()) = tokio::join!(task.run(&q), async {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(
+            root.reserved() >= credit + big_bytes,
+            "the held batch is charged"
+        );
+        assert_eq!(
+            usize::try_from(meter.read().held_bytes).unwrap(),
+            big_bytes,
+            "the task waits for credit mid-batch; nothing went whole"
+        );
+        q.cancel();
+    });
+    // The cancel ends the send in flight (`cancellable` wins over it).
+    let e = ran.unwrap_err();
     assert_eq!(
-        usize::try_from(meter.read().held_bytes).unwrap(),
-        big_bytes,
-        "nothing went whole"
+        e.error_class().name(),
+        q.cancellation().error_class().name()
     );
-    q.cancel();
-    task.run(&q).await.unwrap_err();
     drop(task);
     let mut rows = 0;
     let e = loop {
@@ -651,4 +666,96 @@ async fn cancel_during_a_sliced_send_fails_the_receivers_epoch() {
     assert!(e.to_string().contains("without End"), "{e}");
     drop(reader);
     assert_eq!(root.reserved(), 0);
+}
+
+/// A `run` dropped mid-send (here by a timeout, without a cancel) leaves part of a batch unsent:
+/// the task refuses to run again, so the epoch's barrier never follows the partial batch.
+#[tokio::test(start_paused = true)]
+async fn a_task_whose_run_was_dropped_mid_send_refuses_to_run_again() {
+    let root = pool(1 << 20);
+    let q = query(Arc::clone(&root));
+    let channel = LocalStreamChannel::new(small());
+    let mut reader =
+        StreamExchangeReader::open(&channel, EDGE, 0, 0..1, reservation(&root, "r")).unwrap();
+    let writer = StreamExchangeWriter::open(&channel, &plan(), 0, 1).unwrap();
+    let frames = [StreamFrame::Data(batch(4096)), barrier(1), StreamFrame::End];
+    let mut task = StreamTask::new(
+        ListInput::new(frames),
+        PassThrough,
+        writer,
+        Arc::new(krishiv_exec::TokioClock),
+    );
+    let dropped = tokio::time::timeout(Duration::from_secs(5), task.run(&q)).await;
+    assert!(dropped.is_err(), "the task waits for credit mid-batch");
+    // Not cancelled: the second run would read the barrier and send it after the partial batch.
+    let again = task.run(&q).await.unwrap_err();
+    assert_eq!(again.error_class().name(), "INTERNAL_ERROR", "{again}");
+    assert!(
+        again.to_string().contains("the task is finished"),
+        "{again}"
+    );
+    drop(task);
+    let e = loop {
+        match reader.recv().await {
+            Ok(Some(StreamFrame::Data(_))) => {}
+            Ok(Some(other)) => panic!("no barrier after a partial batch: {other:?}"),
+            Ok(None) => panic!("the input must not finish cleanly"),
+            Err(e) => break e,
+        }
+    };
+    assert!(e.to_string().contains("without End"), "{e}");
+}
+
+fn text_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![Field::new("s", DataType::Utf8, false)]))
+}
+
+/// Design test (d): a 1 MiB row through the default 256 KiB floor takes the oversized path, and
+/// the epoch completes (no deadlock between the task's send and the receiver's credit).
+#[tokio::test(start_paused = true)]
+async fn a_row_larger_than_the_floor_goes_through_a_task_as_oversized() {
+    let root = pool(64 << 20);
+    let q = query(Arc::clone(&root));
+    let channel = LocalStreamChannel::new(StreamChannelConfig::default());
+    let mut reader =
+        StreamExchangeReader::open(&channel, EDGE, 0, 0..1, reservation(&root, "r")).unwrap();
+    let plan = StreamExchangePlan {
+        schema: text_schema(),
+        ..plan()
+    };
+    let writer = StreamExchangeWriter::open(&channel, &plan, 0, 1).unwrap();
+    let row = "x".repeat(1 << 20);
+    let big = Batch::new(
+        RecordBatch::try_new(
+            text_schema(),
+            vec![Arc::new(arrow_array::StringArray::from(vec![row.as_str()]))],
+        )
+        .unwrap(),
+    );
+    let frames = [
+        StreamFrame::Data(big.clone()),
+        StreamFrame::Data(big),
+        barrier(1),
+        StreamFrame::End,
+    ];
+    let mut task = StreamTask::new(
+        ListInput::new(frames),
+        PassThrough,
+        writer,
+        Arc::new(krishiv_exec::TokioClock),
+    );
+    let read = async {
+        let mut got = Vec::new();
+        while let Some(f) = reader.recv().await.unwrap() {
+            got.push(f);
+        }
+        got
+    };
+    let (ran, got) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(task.run(&q), read)
+    })
+    .await
+    .expect("no deadlock");
+    ran.unwrap();
+    assert_eq!(kinds(&got), ["data1", "data1", "barrier1", "end"]);
 }

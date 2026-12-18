@@ -315,12 +315,22 @@ fn cancelling_a_stalled_source_ends_it_and_the_sink_frees_its_memory() {
         );
         let meter = task.meter();
         let q = query();
-        let stalled = tokio::time::timeout(Duration::from_secs(2), task.run(&q)).await;
-        assert!(stalled.is_err(), "the source should wait for credit");
-        let read = meter.read().rows_in;
-        assert!(read > 0 && read < (FRAMES * ROWS) as u64, "{read}");
-        q.cancel();
-        let result = task.run(&q).await.map(|_| ()).map_err(|e| e.to_string());
+        // The query is cancelled while `run` waits inside a send: the cancel, not a dropped
+        // future, ends it.
+        let (ran, ()) = tokio::join!(task.run(&q), async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let read = meter.read();
+            assert!(
+                read.rows_in > 0 && read.rows_in < (FRAMES * ROWS) as u64,
+                "{read:?}"
+            );
+            assert!(
+                read.held_bytes > 0,
+                "the source waits inside a send: {read:?}"
+            );
+            q.cancel();
+        });
+        let result = ran.map(|_| ()).map_err(|e| e.to_string());
         r.lock().unwrap().source = Some(result.map(|()| meter.read()));
         // Dropping the task drops its sender: the sink's input ends without `End`.
         drop(task);

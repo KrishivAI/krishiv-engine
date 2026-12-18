@@ -162,31 +162,74 @@ pub fn encode(frame: &StreamFrame) -> Result<WireMessage, FrameError> {
 /// # Errors
 /// [`FrameError::Body`] when Arrow IPC cannot encode the batch.
 pub fn encode_data(batch: &Batch, charge: u64, excess: u64) -> Result<WireMessage, FrameError> {
-    let data = batch.data();
-    let (flag, constant, rb) = match batch.weights() {
-        Weights::Const(w) => (0_u8, *w, data.clone()),
-        Weights::Column(col) => {
-            let mut fields: Vec<_> = data.schema().fields().iter().cloned().collect();
-            fields.push(Arc::new(Field::new(WEIGHT_COLUMN, DataType::Int64, false)));
-            let mut columns: Vec<ArrayRef> = data.columns().to_vec();
-            columns.push(Arc::new(col.clone()));
-            let schema = Arc::new(Schema::new_with_metadata(
-                fields,
-                data.schema().metadata().clone(),
-            ));
-            let opts = RecordBatchOptions::new().with_row_count(Some(data.num_rows()));
-            let rb = RecordBatch::try_new_with_options(schema, columns, &opts)
-                .map_err(|e| FrameError::Body(e.to_string()))?;
-            (1, 0, rb)
+    Ok(DataBody::new(batch)?.charged(charge, excess))
+}
+
+/// The encoded body of a `Data` message before its charge is set: a remote
+/// sender charges a frame the length of its body.
+#[derive(Debug)]
+pub struct DataBody {
+    flag: u8,
+    constant: i64,
+    body: Vec<u8>,
+}
+
+impl DataBody {
+    /// `batch` encoded.
+    ///
+    /// # Errors
+    /// [`FrameError::Body`] when Arrow IPC cannot encode the batch.
+    pub fn new(batch: &Batch) -> Result<Self, FrameError> {
+        let data = batch.data();
+        let (flag, constant, rb) = match batch.weights() {
+            Weights::Const(w) => (0_u8, *w, data.clone()),
+            Weights::Column(col) => {
+                let mut fields: Vec<_> = data.schema().fields().iter().cloned().collect();
+                fields.push(Arc::new(Field::new(WEIGHT_COLUMN, DataType::Int64, false)));
+                let mut columns: Vec<ArrayRef> = data.columns().to_vec();
+                columns.push(Arc::new(col.clone()));
+                let schema = Arc::new(Schema::new_with_metadata(
+                    fields,
+                    data.schema().metadata().clone(),
+                ));
+                let opts = RecordBatchOptions::new().with_row_count(Some(data.num_rows()));
+                let rb = RecordBatch::try_new_with_options(schema, columns, &opts)
+                    .map_err(|e| FrameError::Body(e.to_string()))?;
+                (1, 0, rb)
+            }
+        };
+        Ok(Self {
+            flag,
+            constant,
+            body: batch_body(&rb)?,
+        })
+    }
+
+    /// The body's length in bytes.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.body.len()
+    }
+
+    /// Whether the body is empty (it never is: Arrow IPC writes a schema).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.body.is_empty()
+    }
+
+    /// The message, charged `charge` bytes of credit and `excess` past it.
+    #[must_use]
+    pub fn charged(self, charge: u64, excess: u64) -> WireMessage {
+        let mut meta = vec![FRAME_VERSION, KIND_DATA, self.flag];
+        meta.extend_from_slice(&self.constant.to_le_bytes());
+        meta.extend_from_slice(&crc32c(&self.body).to_le_bytes());
+        meta.extend_from_slice(&charge.to_le_bytes());
+        meta.extend_from_slice(&excess.to_le_bytes());
+        WireMessage {
+            meta,
+            body: self.body,
         }
-    };
-    let body = batch_body(&rb)?;
-    let mut meta = vec![FRAME_VERSION, KIND_DATA, flag];
-    meta.extend_from_slice(&constant.to_le_bytes());
-    meta.extend_from_slice(&crc32c(&body).to_le_bytes());
-    meta.extend_from_slice(&charge.to_le_bytes());
-    meta.extend_from_slice(&excess.to_le_bytes());
-    Ok(WireMessage { meta, body })
+    }
 }
 
 /// The event of a message sent at frame version `version` (from [`negotiate`];
