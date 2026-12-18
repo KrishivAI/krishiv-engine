@@ -387,3 +387,32 @@ fn sample_by_keeps_the_listed_strata() {
     same(&none, "SELECT * FROM t WHERE false");
     assert!(t.sample_by(&col("id"), [(lit(2), 1.5)], None).is_err());
 }
+
+#[test]
+fn describe_and_summary_print_the_statistics_as_text() {
+    let t = session().table("t");
+    let d = block_on(t.describe(&["id", "name"])).unwrap();
+    assert_eq!(
+        rows(&block_on(d.collect()).unwrap()),
+        [
+            "summary=count, id=4, name=3",
+            "summary=max, id=3, name=bob",
+            "summary=mean, id=2.0, name=NULL",
+            "summary=min, id=1, name=Alice",
+            "summary=stddev, id=0.816496580927726, name=NULL",
+        ]
+    );
+    let s = block_on(t.summary(&["count", "25%", "approx_count_distinct"])).unwrap();
+    assert_eq!(
+        rows(&block_on(s.collect()).unwrap()),
+        [
+            "summary=25%, id=1, name=NULL, x=2.0",
+            "summary=approx_count_distinct, id=3, name=2, x=3",
+            "summary=count, id=4, name=3, x=4",
+        ]
+    );
+    assert!(block_on(t.summary(&["bogus"])).is_err());
+    assert!(block_on(t.summary(&["150%"])).is_err());
+    assert!(block_on(t.summary(&["count", "count"])).is_err());
+    assert!(block_on(t.describe(&["nope"])).is_err());
+}

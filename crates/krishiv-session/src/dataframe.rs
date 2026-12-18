@@ -44,6 +44,7 @@ mod methods;
 mod pivot;
 pub(crate) mod show;
 mod stat;
+mod summary;
 mod temp_view;
 mod traced;
 
