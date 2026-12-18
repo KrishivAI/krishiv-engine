@@ -847,6 +847,7 @@ mod tests {
                 dir: root.clone(),
                 chunk_bytes: 1,
                 max_bytes: u64::MAX,
+                max_statement_bytes: u64::MAX,
             })
         };
         let first = open().unwrap();
