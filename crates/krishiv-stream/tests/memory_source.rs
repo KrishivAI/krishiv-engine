@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The in-process memory source (Spark's `MemoryStream`): one epoch holds the batches added since the
+//! previous cut, and a replay in the same process reads the same rows.
+#![expect(clippy::unwrap_used, clippy::panic, reason = "test code")]
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::pin;
+use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
+
+use arrow_array::cast::AsArray;
+use arrow_array::types::Int64Type;
+use arrow_array::{Int32Array, Int64Array, RecordBatch};
+use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use krishiv_stream::sources::memory::MemorySource;
+use krishiv_stream::{ReadLimit, ReadUnit, SplitEvent, StreamSource};
+use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
+
+/// The source never waits on I/O, so every future is ready when polled.
+fn block_on<F: Future>(future: F) -> F::Output {
+    let mut future = pin!(future);
+    loop {
+        if let Poll::Ready(out) = future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            return out;
+        }
+    }
+}
+
+fn schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, true)]))
+}
+
+fn batch(values: &[i64]) -> RecordBatch {
+    let column = Arc::new(Int64Array::from(values.to_vec()));
+    RecordBatch::try_new(schema(), vec![column]).unwrap()
+}
+
+fn source() -> MemorySource {
+    MemorySource::new(SourceId(1), schema())
+}
+
+fn split(source: &MemorySource) -> SplitId {
+    block_on(source.splits()).unwrap().remove(0)
+}
+
+fn start(source: &MemorySource) -> SourceOffset {
+    block_on(source.initial_offset(split(source), true)).unwrap()
+}
+
+fn cut(source: &MemorySource, from: &SourceOffset) -> SourceOffset {
+    let starts = BTreeMap::from([(split(source), from.clone())]);
+    let mut ends = block_on(source.latest_offset(&starts, &ReadLimit::All)).unwrap();
+    ends.remove(&split(source)).unwrap()
+}
+
+fn units(source: &MemorySource, from: &SourceOffset, to: &SourceOffset) -> Vec<ReadUnit> {
+    block_on(source.read_units(split(source), from.clone(), Some(to.clone()))).unwrap()
+}
+
+fn read(source: &MemorySource, from: &SourceOffset, to: &SourceOffset) -> Vec<i64> {
+    let mut rows = Vec::new();
+    for unit in units(source, from, to) {
+        let mut reader = block_on(source.reader(unit)).unwrap();
+        loop {
+            match block_on(reader.next()).unwrap() {
+                SplitEvent::Data(data) => {
+                    let column = data.data().column(0);
+                    rows.extend(column.as_primitive::<Int64Type>().values().iter());
+                }
+                SplitEvent::End => break,
+                other => panic!("unexpected event {other:?}"),
+            }
+        }
+    }
+    rows
+}
+
+#[test]
+fn an_epoch_without_new_batches_is_empty() {
+    let source = source();
+    let from = start(&source);
+    let to = cut(&source, &from);
+    assert_eq!(to, from);
+    assert!(units(&source, &from, &to).is_empty());
+}
+
+#[test]
+fn an_epoch_holds_the_batches_added_since_the_previous_cut() {
+    let source = source();
+    let from = start(&source);
+    source.add(batch(&[1, 2])).unwrap();
+    source.add(batch(&[3])).unwrap();
+    let first = cut(&source, &from);
+    source.add(batch(&[4])).unwrap();
+    assert_eq!(read(&source, &from, &first), [1, 2, 3]);
+    let second = cut(&source, &first);
+    assert_eq!(read(&source, &first, &second), [4]);
+}
+
+#[test]
+fn a_replay_reads_the_same_rows_after_later_adds_and_a_commit() {
+    let source = source();
+    let from = start(&source);
+    source.add(batch(&[1])).unwrap();
+    let to = cut(&source, &from);
+    source.add(batch(&[2])).unwrap();
+    let offsets = BTreeMap::from([(split(&source), to.clone())]);
+    block_on(source.committed(&offsets)).unwrap();
+    assert_eq!(read(&source, &from, &to), [1]);
+    assert!(source.replayable());
+    assert!(!source.committed_is_destructive());
+}
+
+#[test]
+fn a_reader_reports_its_start_until_its_batch_is_read() {
+    let source = source();
+    let from = start(&source);
+    source.add(batch(&[1])).unwrap();
+    let to = cut(&source, &from);
+    let unit = units(&source, &from, &to).remove(0);
+    let mut reader = block_on(source.reader(unit)).unwrap();
+    assert_eq!(reader.position(), from);
+    block_on(reader.next()).unwrap();
+    assert_eq!(reader.position(), to);
+}
+
+#[test]
+fn a_batch_of_another_schema_is_refused() {
+    let other = Arc::new(Schema::new(vec![Field::new("v", DataType::Int32, true)]));
+    let wrong = RecordBatch::try_new(other, vec![Arc::new(Int32Array::from(vec![1]))]).unwrap();
+    let error = source().add(wrong).unwrap_err();
+    assert!(error.to_string().contains("schema"), "{error}");
+}
+
+#[test]
+fn an_offset_from_another_process_is_refused() {
+    let before = source();
+    let from = start(&before);
+    before.add(batch(&[1])).unwrap();
+    let to = cut(&before, &from);
+    let after = source();
+    let error = block_on(after.read_units(split(&after), from, Some(to))).unwrap_err();
+    assert!(error.to_string().contains("within one process"), "{error}");
+    let starts = BTreeMap::from([(split(&after), cut(&before, &start(&before)))]);
+    let error = block_on(after.latest_offset(&starts, &ReadLimit::All)).unwrap_err();
+    assert!(error.to_string().contains("within one process"), "{error}");
+}
+
+#[test]
+fn malformed_offsets_units_and_unbounded_reads_are_refused() {
+    let source = source();
+    let from = start(&source);
+    let split = split(&source);
+    assert!(block_on(source.read_units(split.clone(), from.clone(), None)).is_err());
+    let short = SourceOffset::new(1, &[0; 3]);
+    assert!(block_on(source.read_units(split.clone(), short, Some(from.clone()))).is_err());
+    let unknown = SourceOffset::new(99, &from.bytes);
+    assert!(block_on(source.read_units(split.clone(), unknown, Some(from))).is_err());
+    assert!(source.combine_positions(split.clone(), &[]).is_err());
+    let unit = ReadUnit {
+        split,
+        index: 0,
+        version: 99,
+        descriptor: Arc::from([].as_slice()),
+    };
+    assert!(block_on(source.reader(unit)).is_err());
+}
