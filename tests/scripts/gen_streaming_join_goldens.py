@@ -56,14 +56,22 @@ def error_of(exc: BaseException) -> dict:
     get = lambda name: getattr(exc, name)() if hasattr(exc, name) else None  # noqa: E731
     cond = get("getCondition") or get("getErrorClass")
     msg = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
+    # Query ids, run ids and expression ids change on every run: scrub them, as in the plans.
+    params = get("getMessageParameters")
+    if params:
+        params = {k: scrub(v) if isinstance(v, str) else v for k, v in params.items()}
     return {
         "kind": "error",
         "python_type": type(exc).__name__,
         "condition": cond,
         "sqlstate": get("getSqlState"),
-        "parameters": get("getMessageParameters"),
-        "message": msg,
+        "parameters": params,
+        "message": scrub(msg),
     }
+
+
+def scrub(text: str) -> str:
+    return _EXPR_ID.sub("#N", _UUID.sub("<uuid>", text))
 
 
 def progress_entry(p: dict) -> dict:
@@ -113,7 +121,7 @@ def join_plan_lines(q, work: pathlib.Path) -> list[str]:
     for line in text.splitlines():
         if "StreamingSymmetricHashJoin" in line or "stateWatermark" in line or "state cleanup" in line:
             line = line.replace(str(work), "<work>").replace("file:<work>", "<work>")
-            line = _EXPR_ID.sub("#N", _UUID.sub("<uuid>", line))
+            line = scrub(line)
             out.append(line.strip())
     # The physical and executed sections repeat the node; keep each distinct line once, in order.
     return list(dict.fromkeys(out))
@@ -257,6 +265,16 @@ for cond in COND:
     if cond in ("interval_between",):
         continue
     RUNS.append({"id": f"derive-{cond}", "how": "inner", "cond": cond, "steps": STEPS_INTERVAL[:3]})
+# Raw event-time key (`lt = rt`) with a watermark on one side only (golden 3, design S13 D4 `KeyWatermark`): the state
+# watermark of each side, and which outer joins start and evict.
+for wm in ("left", "right"):
+    RUNS.append(
+        {"id": f"derive-equal_time-wm-{wm}", "how": "inner", "cond": "equal_time", "wm": wm, "steps": STEPS_INTERVAL}
+    )
+    for how in ("left_outer", "right_outer", "full_outer"):
+        RUNS.append(
+            {"id": f"{how}-equal_time-wm-{wm}", "how": how, "cond": "equal_time", "wm": wm, "steps": STEPS_INTERVAL}
+        )
 RUNS.append({"id": "chain-join-agg", "shape": "chain_join_agg", "mode": "append", "steps": STEPS_INTERVAL})
 RUNS.append({"id": "chain-join-join", "shape": "chain_join_join", "mode": "append", "steps": STEPS_INTERVAL})
 RUNS.append(
@@ -343,6 +361,10 @@ MATRIX_CONDS = [
     ("lower_only", "both"),
     ("upper_only", "both"),
     ("window_key", "both"),
+    ("equal_time", "both"),
+    ("equal_time", "left"),
+    ("equal_time", "right"),
+    ("equal_time", "none"),
     ("non_time_residual", "both"),
 ]
 

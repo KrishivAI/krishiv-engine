@@ -56,6 +56,13 @@ State watermark (golden 3, `join_plan` of `derive-*` and the other runs):
 6. A two-sided interval gives a value predicate on both sides; a one-sided bound (`lt > rt - 8 s`) gives one on the
    bounded side only and `null` on the other, whose state never expires (`*-lower_only`, `*-upper_only`).
 7. `lt = rt` and a window in the join key give **key** predicates (`derive-equal_time`, `*-window-key`).
+   **A raw event-time key with a watermark on one side only still gives the key predicate on both sides**, at the
+   global watermark, which is then that side's watermark (`derive-equal_time-wm-left`: `<= 00:00:20` after the left
+   side reaches 30, where both watermarks give `<= 00:00:10`). Left, right and full outer joins on `lt = rt` start
+   with the watermark on either side and are refused with none (`support_matrix` rows `equal_time`). A row of the
+   side without a watermark that is already below the predicate is not dropped: a preserved side emits it
+   null-extended in the batch it arrives in, without storing it (`right_outer-equal_time-wm-left` and
+   `left_outer-equal_time-wm-right` batch 6, the `late` row).
 8. A condition on `CAST(lt AS LONG)` derives the left bound but not the right (`derive-interval_cast_long`).
 9. A condition with no time part (`lv <> rv`) gives no predicate on either side.
 

@@ -88,11 +88,15 @@ fn condition(name: &str) -> (Vec<Conjunct>, Option<bool>) {
     (c, None)
 }
 
+/// `key` is the condition's time key; it carries the watermark only when one side has one (Spark's
+/// `isWatermarkInJoinKeys` reads the column's watermark metadata).
 fn inputs(watermark: &str, key: Option<bool>) -> JoinInputs {
+    let left_watermark = matches!(watermark, "both" | "left");
+    let right_watermark = matches!(watermark, "both" | "right");
     JoinInputs {
-        left_watermark: matches!(watermark, "both" | "left"),
-        right_watermark: matches!(watermark, "both" | "right"),
-        watermark_key: key,
+        left_watermark,
+        right_watermark,
+        watermark_key: key.filter(|_| left_watermark || right_watermark),
     }
 }
 
@@ -177,7 +181,7 @@ fn cleanup_matches_spark_4_2_0_join_plans() {
             }
         }
     }
-    assert_eq!(checked, 145, "join plans checked");
+    assert_eq!(checked, 185, "join plans checked");
 }
 
 /// The stream-stream outer and semi cells of the support matrix in append mode: a query starts exactly when
@@ -203,7 +207,7 @@ fn watermark_bound_matches_spark_4_2_0_support_matrix() {
         assert_eq!(watermark_bound(kind, &conjuncts, &inp), started, "{cell}");
         checked += 1;
     }
-    assert_eq!(checked, 36);
+    assert_eq!(checked, 52);
 }
 
 #[test]
