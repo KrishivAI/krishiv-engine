@@ -347,6 +347,16 @@ impl StreamChannel for LocalStreamChannel {
         inputs: Range<u32>,
         mut memory: Reservation,
     ) -> Result<Box<dyn StreamReceiver>> {
+        let shared = self.config.receiver_bytes / inputs.len().max(1).saturating_mul(2);
+        if self.config.min_input_bytes == 0 && shared == 0 {
+            return Err(internal(format!(
+                "stream edge {}: task {to} cannot give its {} inputs any credit \
+                 (min_input_bytes 0, receiver_bytes {})",
+                edge.0,
+                inputs.len(),
+                self.config.receiver_bytes
+            )));
+        }
         let port = self.port(edge, to);
         let floors = self.config.min_input_bytes.saturating_mul(inputs.len());
         memory
@@ -493,6 +503,9 @@ pub fn next_slice(
     may_oversize: bool,
     config: &StreamChannelConfig,
 ) -> Option<Slice> {
+    if rest == 0 {
+        return None;
+    }
     let one = rows_bytes(batch, 1);
     let want = rows_bytes(batch, rest).min(config.min_input_bytes);
     if grant >= want.max(1) && one <= grant {
@@ -527,7 +540,7 @@ fn check_order(
     match frame {
         StreamFrame::Barrier(b) => {
             if let Some(last) = input.last_barrier
-                && b.epoch.0 != last.0.wrapping_add(1)
+                && last.0.checked_add(1) != Some(b.epoch.0)
             {
                 return Err(internal(format!(
                     "stream input {from}: barrier {} after barrier {}",
@@ -539,8 +552,8 @@ fn check_order(
         }
         StreamFrame::EpochStart(ctx) => {
             if let Some(last) = input.last_barrier {
-                let next = last.0.wrapping_add(1);
-                if input.epoch_started || ctx.epoch.0 != next {
+                let next = last.0.checked_add(1);
+                if input.epoch_started || next != Some(ctx.epoch.0) {
                     return Err(internal(format!(
                         "stream input {from}: EpochStart({}) after barrier {}{}",
                         ctx.epoch.0,
@@ -760,7 +773,17 @@ impl LocalReceiver {
             let Some(input) = st.inputs.get_mut(&id) else {
                 continue;
             };
-            if input.blocked || input.received_end {
+            if input.received_end {
+                continue;
+            }
+            // A blocked input's queue waits for its unblock, which may never
+            // come once its sender failed: report the failure now.
+            if input.blocked {
+                if input.sender_gone && !input.sent_end {
+                    return Err(internal(format!(
+                        "stream input {id} ended without End (its sender is gone)"
+                    )));
+                }
                 continue;
             }
             if let Some(q) = input.queue.pop_front() {
@@ -831,11 +854,19 @@ impl Drop for LocalReceiver {
         st.receiver_gone = true;
         // The port outlives the receiver (the channel keeps it): give the
         // floors, the shared part and any grown excess back now.
+        // The queued frames are detached under the lock and dropped outside
+        // it, so freeing their batches never runs while a sender waits on it.
         let memory = st.memory.take();
-        for input in st.inputs.values() {
+        let mut queued = Vec::new();
+        for input in st.inputs.values_mut() {
+            let q = std::mem::take(&mut input.queue);
+            input.floor_held -= q.iter().map(|q| q.floor).sum::<usize>();
+            input.shared_held -= q.iter().map(|q| q.shared).sum::<usize>();
+            queued.push(q);
             input.sender_wake.notify_one();
         }
         drop(st);
+        drop(queued);
         drop(memory);
     }
 }

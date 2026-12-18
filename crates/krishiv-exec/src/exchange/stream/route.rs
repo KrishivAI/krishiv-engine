@@ -7,9 +7,10 @@
 //! the global key's state lives in that group, and from 8 tasks on its
 //! owner is not task 0.
 
-use arrow_array::{Array, BooleanArray};
+use arrow_array::{Array, Int64Array, UInt32Array};
+use arrow_select::take::{take, take_record_batch};
 use krishiv_kernels::hash::routing::{FOLD_INIT, partition_of};
-use krishiv_types::batch::Batch;
+use krishiv_types::batch::{Batch, Weights};
 
 use super::compact_batch;
 use crate::error::{Result, internal};
@@ -61,20 +62,60 @@ pub fn route(batch: &Batch, keys: &[usize], n: u32) -> Result<Vec<(u32, Batch)>>
         return Ok(Vec::new());
     };
     if targets.iter().all(|&t| t == first) {
-        return Ok(vec![(first, batch.clone())]);
+        return Ok(vec![(first, compact_batch(batch)?)]);
     }
-    let mut tasks = targets.clone();
-    tasks.sort_unstable();
-    tasks.dedup();
-    tasks
+    // One pass: a stable counting sort of the row indexes by task, one
+    // `take` into that order, then a slice per task (rows keep their order).
+    let mut counts: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
+    for &t in &targets {
+        *counts.entry(t).or_default() += 1;
+    }
+    let mut next: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
+    let mut at = 0;
+    for (&t, &c) in &counts {
+        next.insert(t, at);
+        at += c;
+    }
+    let mut order = vec![0u32; targets.len()];
+    for (row, &t) in targets.iter().enumerate() {
+        let slot = next.entry(t).or_default();
+        order[*slot] = u32::try_from(row)
+            .map_err(|_| internal(format!("stream routing: row {row} past u32")))?;
+        *slot += 1;
+    }
+    let grouped = take_rows(batch, &UInt32Array::from(order))?;
+    let mut offset = 0;
+    counts
         .into_iter()
-        .map(|t| {
-            let mask: BooleanArray = targets.iter().map(|&x| Some(x == t)).collect();
-            // A filtered view column keeps every buffer of the batch: each
+        .map(|(t, c)| {
+            let part = grouped.slice(offset, c)?;
+            offset += c;
+            // A view column's part keeps every buffer of the batch: each
             // task's part would hold, and be charged credit for, all of them.
-            Ok((t, compact_batch(&batch.filter(&mask)?)?))
+            Ok((t, compact_batch(&part)?))
         })
         .collect()
+}
+
+/// `batch`'s rows at `indices`, weights and split kept.
+fn take_rows(batch: &Batch, indices: &UInt32Array) -> Result<Batch> {
+    let data = take_record_batch(batch.data(), indices)
+        .map_err(|e| internal(format!("stream routing: {e}")))?;
+    let weights = match batch.weights() {
+        Weights::Const(w) => Weights::Const(*w),
+        Weights::Column(w) => {
+            let taken =
+                take(w, indices, None).map_err(|e| internal(format!("stream routing: {e}")))?;
+            Weights::Column(
+                taken
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .cloned()
+                    .ok_or_else(|| internal("stream routing: weights are not Int64".into()))?,
+            )
+        }
+    };
+    Ok(Batch::with_weights(data, weights)?.with_split(batch.split()))
 }
 
 #[cfg(test)]
@@ -152,6 +193,57 @@ mod tests {
         assert!(sum < whole * 2, "{sum} of {whole}");
         let rows: usize = routed.iter().map(|(_, p)| p.num_rows()).sum();
         assert_eq!(rows, 8192);
+    }
+
+    #[test]
+    fn a_single_destination_view_slice_is_compacted() {
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "s",
+            DataType::Utf8View,
+            false,
+        )]));
+        let text = StringViewArray::from_iter_values((0..8192).map(|i| format!("{i:0>1000}")));
+        let b = Batch::new(RecordBatch::try_new(schema, vec![Arc::new(text)]).unwrap());
+        let whole = b.data().get_array_memory_size();
+        // No keys: every row goes to one task.
+        let part = b.slice(0, 8).unwrap();
+        let routed = route(&part, &[], 4).unwrap();
+        assert_eq!(routed.len(), 1);
+        let held = routed[0].1.data().get_array_memory_size();
+        assert!(held < whole / 100, "{held} of {whole}");
+    }
+
+    #[test]
+    fn grouped_parts_keep_their_rows_weights_in_order() {
+        let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int64, false)]));
+        let keys = Int64Array::from_iter_values(0..1000);
+        let w = Int64Array::from_iter_values((0..1000).map(|i| if i % 3 == 0 { -1 } else { i }));
+        let b = Batch::with_weights(
+            RecordBatch::try_new(schema, vec![Arc::new(keys)]).unwrap(),
+            Weights::Column(w),
+        )
+        .unwrap();
+        let routed = route(&b, &[0], 8).unwrap();
+        assert!(routed.len() > 1);
+        let mut seen = 0;
+        for (_, part) in &routed {
+            let k = part
+                .data()
+                .column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap();
+            let Weights::Column(w) = part.weights() else {
+                panic!("weights lost");
+            };
+            for i in 0..part.num_rows() {
+                let v = k.value(i);
+                assert_eq!(w.value(i), if v % 3 == 0 { -1 } else { v });
+                assert!(i == 0 || k.value(i - 1) < v, "order kept");
+            }
+            seen += part.num_rows();
+        }
+        assert_eq!(seen, 1000);
     }
 
     #[test]

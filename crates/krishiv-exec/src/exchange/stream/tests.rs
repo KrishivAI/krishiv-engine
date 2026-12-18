@@ -923,3 +923,158 @@ async fn a_reader_refuses_mismatched_barriers_and_counts_ended_inputs_as_aligned
     within(r.recv()).await.unwrap();
     assert!(StreamExchangeReader::open(&ch, EDGE, 1, 0..0, memory(1 << 20).1).is_err());
 }
+
+/// A receiver that could give an input no credit at all (no floor and a
+/// shared part that rounds to zero per input) is refused up front instead of
+/// hanging its senders.
+#[test]
+fn receiver_refuses_a_config_with_no_credit_for_an_input() {
+    let ch = LocalStreamChannel::new(StreamChannelConfig {
+        min_input_bytes: 0,
+        receiver_bytes: 1,
+        max_frame_bytes: 2048,
+    });
+    let (_pool, mem) = memory(1 << 20);
+    let err = ch.receiver(EDGE, 0, 0..1, mem).err().map(|e| e.to_string());
+    assert!(
+        err.as_deref()
+            .is_some_and(|e| e.contains("cannot give its 1 inputs any credit")),
+        "{err:?}"
+    );
+    // A floor alone, or a shared part of at least one byte per input, is enough.
+    let ok = LocalStreamChannel::new(StreamChannelConfig {
+        min_input_bytes: 0,
+        receiver_bytes: 2,
+        max_frame_bytes: 2048,
+    });
+    let (_pool, mem) = memory(1 << 20);
+    assert!(ok.receiver(EDGE, 0, 0..1, mem).is_ok());
+}
+
+/// No rows left is never a frame (it used to clamp to `1..=0` and panic).
+#[test]
+fn next_slice_with_no_rows_left_is_none() {
+    let b = batch(4);
+    assert_eq!(next_slice(&b, 0, 4096, true, &small()), None);
+    assert_eq!(next_slice(&b, 0, 0, true, &small()), None);
+}
+
+/// A sender that fails while its input is blocked is reported at once, not
+/// after an unblock that may never come.
+#[tokio::test]
+async fn a_failed_sender_of_a_blocked_input_is_reported() {
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..2, mem).unwrap();
+    let mut a = ch.sender(EDGE, 0, 0, schema()).unwrap();
+    let _b = ch.sender(EDGE, 1, 0, schema()).unwrap();
+    rx.block(0);
+    a.send(barrier(0)).await.unwrap();
+    drop(a);
+    let err = within(rx.recv()).await.err().map(|e| e.to_string());
+    assert!(
+        err.as_deref()
+            .is_some_and(|e| e.contains("stream input 0 ended without End")),
+        "{err:?}"
+    );
+}
+
+/// Dropping the receiver frees the batches still queued (the port outlives
+/// it) and gives their memory back.
+#[tokio::test]
+async fn dropping_the_receiver_frees_queued_batches() {
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (root, mem) = memory(64 << 20);
+    let rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let mut tx = ch.sender(EDGE, 0, 0, schema()).unwrap();
+    tx.send(StreamFrame::EpochStart(context())).await.unwrap();
+    let b = batch(10);
+    let weak = Arc::downgrade(b.data().column(0));
+    tx.send(StreamFrame::Data(b)).await.unwrap();
+    drop(rx);
+    assert_eq!(root.reserved(), 0);
+    assert!(
+        weak.upgrade().is_none(),
+        "a queued batch outlived the receiver"
+    );
+}
+
+/// A channel whose one receiver replays a fixed list of frames: it reaches
+/// the reader's own checks with orders a real channel refuses at the sender.
+#[derive(Debug)]
+struct Scripted(std::sync::Mutex<Option<Vec<(u32, StreamFrame)>>>);
+
+#[derive(Debug)]
+struct ScriptedRx(std::collections::VecDeque<(u32, StreamFrame)>);
+
+impl StreamReceiver for ScriptedRx {
+    fn recv(&mut self) -> BoxFuture<'_, Result<Option<(u32, StreamFrame)>>> {
+        Box::pin(async move { Ok(self.0.pop_front()) })
+    }
+    fn block(&mut self, _input: u32) {}
+    fn unblock(&mut self, _input: u32) {}
+}
+
+impl StreamChannel for Scripted {
+    fn sender(&self, _: EdgeId, _: u32, _: u32, _: SchemaRef) -> Result<Box<dyn StreamSender>> {
+        Err(internal("scripted channel has no sender".into()))
+    }
+    fn receiver(
+        &self,
+        _: EdgeId,
+        _: u32,
+        _: Range<u32>,
+        _: Reservation,
+    ) -> Result<Box<dyn StreamReceiver>> {
+        let frames = lock(&self.0).take().unwrap_or_default();
+        Ok(Box::new(ScriptedRx(frames.into())))
+    }
+}
+
+#[expect(clippy::unwrap_used, reason = "test helper")]
+async fn scripted_error(inputs: u32, frames: Vec<(u32, StreamFrame)>) -> String {
+    let ch = Scripted(std::sync::Mutex::new(Some(frames)));
+    let mut r = StreamExchangeReader::open(&ch, EDGE, 0, 0..inputs, memory(1 << 20).1).unwrap();
+    loop {
+        match within(r.recv()).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return "no error".into(),
+            Err(e) => {
+                assert_eq!(e.error_class().name(), "INTERNAL_ERROR", "{e}");
+                return e.to_string();
+            }
+        }
+    }
+}
+
+/// The reader's own barrier checks: barriers 0 and 1 on different inputs, a
+/// skipped epoch, and the epoch after `u64::MAX` (no wrap to 0).
+#[tokio::test]
+async fn a_scripted_reader_refuses_mismatch_skip_and_rollover() {
+    let e = scripted_error(2, vec![(0, barrier(0)), (1, barrier(1))]).await;
+    assert!(e.contains("barrier 1 of input 1 while aligning 0"), "{e}");
+    let e = scripted_error(1, vec![(0, barrier(0)), (0, barrier(2))]).await;
+    assert!(e.contains("barrier 2 after 0"), "{e}");
+    let e = scripted_error(1, vec![(0, barrier(u64::MAX)), (0, barrier(0))]).await;
+    assert!(e.contains(&format!("barrier 0 after {}", u64::MAX)), "{e}");
+}
+
+/// The channel's sender refuses the epoch after `u64::MAX` too (no wrap to 0).
+#[tokio::test]
+async fn the_channel_refuses_an_epoch_rollover() {
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (_root, mem) = memory(64 << 20);
+    let _rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let mut tx = ch.sender(EDGE, 0, 0, schema()).unwrap();
+    tx.send(barrier(u64::MAX)).await.unwrap();
+    let start = tx.send(epoch_start(0)).await.unwrap_err();
+    assert!(
+        start.to_string().contains("EpochStart(0) after barrier"),
+        "{start}"
+    );
+    let wrap = tx.send(barrier(0)).await.unwrap_err();
+    assert!(
+        wrap.to_string().contains("barrier 0 after barrier"),
+        "{wrap}"
+    );
+}
