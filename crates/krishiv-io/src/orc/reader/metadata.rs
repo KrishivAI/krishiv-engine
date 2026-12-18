@@ -62,6 +62,10 @@ use crate::orc::reader::ChunkReader;
 
 const DEFAULT_FOOTER_SIZE: u64 = 16 * 1024;
 
+/// Krishiv: the most bytes the footer or the metadata section may decompress to (each), the same
+/// as the largest file tail read (`format.rs` `MAX_TAIL`).
+const MAX_SECTION_BYTES: u64 = 256 << 20;
+
 /// The file's metadata.
 #[derive(Debug, Clone)]
 pub(crate) struct FileMetadata {
@@ -276,19 +280,36 @@ fn to_usize(length: u64) -> Result<usize> {
 }
 
 fn deserialize_footer(bytes: Bytes, compression: Option<Compression>) -> Result<Footer> {
-    let mut buffer = vec![];
-    Decompressor::new(bytes, compression, vec![])
-        .read_to_end(&mut buffer)
-        .context(error::IoSnafu)?;
+    let buffer = decompress_section(bytes, compression, "footer", MAX_SECTION_BYTES)?;
     Footer::decode(buffer.as_slice()).context(error::DecodeProtoSnafu)
 }
 
 fn deserialize_footer_metadata(bytes: Bytes, compression: Option<Compression>) -> Result<Metadata> {
+    let buffer = decompress_section(bytes, compression, "metadata", MAX_SECTION_BYTES)?;
+    Metadata::decode(buffer.as_slice()).context(error::DecodeProtoSnafu)
+}
+
+/// Krishiv: a tail section decompressed, refused past `limit` bytes. The compressed bytes are
+/// bounded by the tail read; without this a few kilobytes of zlib or zstd could inflate to
+/// gigabytes before the protobuf decoder sees them.
+fn decompress_section(
+    bytes: Bytes,
+    compression: Option<Compression>,
+    what: &str,
+    limit: u64,
+) -> Result<Vec<u8>> {
     let mut buffer = vec![];
     Decompressor::new(bytes, compression, vec![])
+        .take(limit.saturating_add(1))
         .read_to_end(&mut buffer)
         .context(error::IoSnafu)?;
-    Metadata::decode(buffer.as_slice()).context(error::DecodeProtoSnafu)
+    if buffer.len() as u64 > limit {
+        return OutOfSpecSnafu {
+            msg: format!("the {what} decompresses to more than {limit} bytes"),
+        }
+        .fail();
+    }
+    Ok(buffer)
 }
 
 #[cfg(test)]
@@ -339,6 +360,39 @@ mod tail_tests {
         assert!(read_metadata(&mut f).is_err());
         let mut f = Bytes::from_static(&[0x00]);
         assert!(read_metadata(&mut f).is_err());
+    }
+
+    #[test]
+    fn a_section_that_inflates_past_its_limit_is_refused() {
+        use super::decompress_section;
+        use crate::orc::compression::Compression;
+        use crate::orc::proto::CompressionKind;
+
+        // Uncompressed: the limit is the section's own length.
+        let ok = decompress_section(Bytes::from_static(b"abcd"), None, "footer", 4).unwrap();
+        assert_eq!(ok, b"abcd");
+        let err = decompress_section(Bytes::from_static(b"abcde"), None, "footer", 4)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("footer decompresses to more than 4 bytes"),
+            "{err}"
+        );
+
+        // Zlib: two original chunks of 3 bytes (header `len << 1 | 1`) are 6 bytes out.
+        let zlib = Compression::from_proto(CompressionKind::Zlib, Some(1024));
+        let chunks = Bytes::from_static(&[7, 0, 0, b'a', b'b', b'c', 7, 0, 0, b'd', b'e', b'f']);
+        assert_eq!(
+            decompress_section(chunks.clone(), zlib, "metadata", 6).unwrap(),
+            b"abcdef"
+        );
+        let err = decompress_section(chunks, zlib, "metadata", 5)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("metadata decompresses to more than 5 bytes"),
+            "{err}"
+        );
     }
 
     #[test]

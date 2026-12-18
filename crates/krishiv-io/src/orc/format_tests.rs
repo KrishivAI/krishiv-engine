@@ -370,3 +370,61 @@ fn writes_are_refused() {
     let e = OrcFormat.check_write(&schema, &Env::options()).unwrap_err();
     assert!(e.to_string().contains("writing the orc format"), "{e}");
 }
+
+/// `next_decode_bytes`, `working_bytes` and `buffered_bytes` before the first push, then after
+/// the first batch, of a scan of `fields` over `STRIPES`.
+fn decode_estimates(env: &Env, file: &FileRef, fields: &[usize]) -> [usize; 6] {
+    use crate::format::Step;
+    let m = env.metadata(file).unwrap();
+    let projection = fields
+        .iter()
+        .map(|&i| ColumnPath::new(m.schema().field(i).name()))
+        .collect();
+    let req = ScanRequest::new(m.schema(), projection);
+    let plan = OrcFormat
+        .plan_units(m.as_ref(), &ByteRange::whole(file.size), &req)
+        .unwrap();
+    let mut d = env
+        .rt
+        .block_on(OrcFormat.open(&env.io, m, plan, &req, &Env::options()))
+        .unwrap();
+    let before = [d.next_decode_bytes(), d.working_bytes(), d.buffered_bytes()];
+    loop {
+        match d.step().unwrap() {
+            Step::NeedData(ranges) => {
+                let data = ranges
+                    .into_iter()
+                    .map(|r| {
+                        let b = bytes::Bytes::copy_from_slice(
+                            &STRIPES[usize::try_from(r.start).unwrap()
+                                ..usize::try_from(r.end).unwrap()],
+                        );
+                        (r, b)
+                    })
+                    .collect();
+                d.push(data).unwrap();
+            }
+            Step::Batch(_) => break,
+            Step::Done => panic!("no batch"),
+        }
+    }
+    let after = [d.next_decode_bytes(), d.working_bytes(), d.buffered_bytes()];
+    [
+        before[0], before[1], before[2], after[0], after[1], after[2],
+    ]
+}
+
+#[test]
+fn the_decode_estimate_is_reserved_apart_from_the_stripe_bytes() {
+    let env = Env::new();
+    let file = env.put("stripes.orc", STRIPES);
+    // The fixture is ZLIB with 10,000-byte blocks; its first stripe is 205 bytes for at least a
+    // batch of rows. Per column: three streams' blocks (30,000), plus a 4,096-row batch at one
+    // stored byte and a 16-byte slot a row (69,632 for one column, 135,168 for two).
+    let one = decode_estimates(&env, &file, &[0]);
+    assert_eq!(one, [99_632, 0, 0, 99_632, 99_632, 205]);
+    let two = decode_estimates(&env, &file, &[0, 1]);
+    assert_eq!(two, [195_168, 0, 0, 195_168, 195_168, 205]);
+    // Row counts only: nothing is decoded.
+    assert_eq!(decode_estimates(&env, &file, &[]), [0; 6]);
+}

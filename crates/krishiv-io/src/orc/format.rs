@@ -558,7 +558,17 @@ struct Open {
     rows: VecDeque<Range<u64>>,
     /// The stripe's bytes, held until it is read.
     bytes: usize,
+    /// The stripe's decoding estimate ([`OrcDecoder::decode_bytes`]).
+    decode: usize,
 }
+
+/// The streams of one column that each hold a decompressed block while it is decoded: PRESENT,
+/// DATA and LENGTH or SECONDARY (a dictionary's streams are read whole when the stripe opens and
+/// sit in the stripe's bytes, so they are not counted again).
+const STREAMS_PER_COLUMN: usize = 3;
+
+/// The widest fixed Arrow slot a column's value takes in a batch: a string view or a decimal.
+const ARROW_SLOT_BYTES: usize = 16;
 
 /// The decoder of one split's stripes.
 struct OrcDecoder {
@@ -572,6 +582,8 @@ struct OrcDecoder {
     projected: RootDataType,
     /// Whether any column is read.
     columns: bool,
+    /// The ORC columns read (every projected column and its children).
+    leaves: usize,
     /// The schema the reader decodes into and the Spark schema of the same columns.
     native: SchemaRef,
     spark: SchemaRef,
@@ -597,8 +609,14 @@ impl OrcDecoder {
             units: units.units.len() as u64,
             ..ScanUnitMetrics::default()
         };
+        let leaves = projected
+            .children()
+            .iter()
+            .map(|c| c.data_type().all_indices().len())
+            .sum();
         Ok(Self {
             columns: !projected.children().is_empty(),
+            leaves,
             meta,
             units: units.units,
             next: 0,
@@ -614,6 +632,32 @@ impl OrcDecoder {
             metrics,
             done: false,
         })
+    }
+
+    /// What decoding `unit` holds beyond its bytes: one decompressed block per stream of each
+    /// column read, and one output batch: per row the stripe's average stored width plus an
+    /// Arrow slot per column ([`ARROW_SLOT_BYTES`]). ORC records
+    /// no uncompressed sizes, so for a compressed file the batch is a lower bound; the block size
+    /// comes from the postscript and is clamped to the 23-bit chunk length. An estimate to
+    /// reserve, saturating.
+    fn decode_bytes(&self, unit: &ScanUnit) -> usize {
+        if !self.columns {
+            return 0;
+        }
+        let blocks = self
+            .meta
+            .file
+            .compression()
+            .map_or(0, |c| c.max_block_size())
+            .saturating_mul(STREAMS_PER_COLUMN)
+            .saturating_mul(self.leaves);
+        let rows = unit.rows.max(1);
+        let stored = (unit.bytes.end - unit.bytes.start).div_ceil(rows);
+        let slots = (ARROW_SLOT_BYTES as u64).saturating_mul(self.leaves as u64);
+        let batch = stored
+            .saturating_add(slots)
+            .saturating_mul((BATCH_ROWS as u64).min(rows));
+        blocks.saturating_add(usize::try_from(batch).unwrap_or(usize::MAX))
     }
 
     /// The file rows of `unit` to read, in order.
@@ -678,10 +722,12 @@ impl OrcDecoder {
             selection,
         )
         .map_err(|e| corrupt(e.to_string()))?;
+        let decode = self.decode_bytes(unit);
         self.open = Some(Open {
             decoder: Some(decoder),
             rows,
             bytes: held,
+            decode,
         });
         Ok(())
     }
@@ -794,6 +840,7 @@ impl Decoder for OrcDecoder {
                     decoder: None,
                     rows,
                     bytes: 0,
+                    decode: 0,
                 });
                 continue;
             }
@@ -842,10 +889,14 @@ impl Decoder for OrcDecoder {
         self.pending_bytes + self.open.as_ref().map_or(0, |o| o.bytes)
     }
 
+    fn working_bytes(&self) -> usize {
+        self.open.as_ref().map_or(0, |o| o.decode)
+    }
+
     fn next_decode_bytes(&self) -> usize {
-        self.units.get(self.next).map_or(0, |u| {
-            usize::try_from(u.bytes.end - u.bytes.start).unwrap_or(usize::MAX)
-        })
+        self.units
+            .get(self.next)
+            .map_or(0, |u| self.decode_bytes(u))
     }
 
     fn metrics(&self) -> ScanUnitMetrics {

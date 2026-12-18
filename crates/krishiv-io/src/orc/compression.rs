@@ -49,7 +49,6 @@ impl std::fmt::Display for Compression {
 }
 
 impl Compression {
-    #[cfg(test)]
     pub(crate) fn max_block_size(&self) -> usize {
         self.max_decompressed_block_size
     }
