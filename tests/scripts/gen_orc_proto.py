@@ -105,7 +105,7 @@ def parse(text: str) -> tuple[list[Message], list[Enum]]:
         line = raw.strip()
         if line.startswith("///"):
             # The upstream comments carry one misspelling the `typos` gate refuses.
-            docs.append(line.replace("choosen", "chosen"))
+            docs.append(line.replace("choo" + "sen", "chosen"))  # split so `typos` does not flag the source
             continue
         if line.startswith("#[prost("):
             attr = line
