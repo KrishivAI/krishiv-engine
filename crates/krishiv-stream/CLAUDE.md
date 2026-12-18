@@ -34,9 +34,11 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   verify depth, commit-marker assert, D5 downgrade check, D3 limits, D1/D2 plan check, fall-back, `.restore`);
   the plan and state checks come from the caller (`StartChecks`). A refused start writes its own `.end`.
 - `plan_check.rs` (+ `plan_check/tests.rs`): D1/D2, `OperatorKind` (Spark's short names), `OperatorDescriptor`,
-  `Matching::{Ordinal, Lineage}`, `match_operators` / `check_operators`; Spark 4.2.0 goldens
+  `Matching::{Ordinal, Lineage}`, `match_operators` / `check_operators`, `StoredOperator` and
+  `check_manifest_operators` (the manifest's operators in ordinal order; `LINEAGE_VERSION`); Spark 4.2.0 goldens
   `tests/fixtures/spark-4.2.0/stream-state-schema.json`.
-- `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2); its JSON form lives only in the private `wire` module.
+- `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2) with `operators` / `next_operator_id` (D1, D2; schemas
+  as Spark's `DataType.json` strings); its JSON form lives only in the private `wire` module.
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0015, 0016, 0017, 0018

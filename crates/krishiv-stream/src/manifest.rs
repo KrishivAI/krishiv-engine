@@ -15,6 +15,7 @@ use krishiv_types::stream::{
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_file::{self, CheckpointFileError, WriterId};
+use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas, StoredOperator};
 use crate::sink::{PreparedTxn, TxnPayload};
 
 /// The manifest format version this build writes; it reads this one and the one before (ADR 0026).
@@ -54,6 +55,12 @@ pub struct Manifest {
     pub staged_cleanup_floor: Option<(u32, EpochId)>,
     /// Per sink the checkpoint knows (removed ones too).
     pub sinks: BTreeMap<SinkId, SinkManifest>,
+    /// The plan's stateful operators by id, with their schemas (design D1, D2); a restart checks
+    /// its plan against them before any state is read. Ordinals are `0..len`, each once.
+    pub operators: BTreeMap<StateOperatorId, StoredOperator>,
+    /// The id the next new operator gets; ids are never reused, so every id in `operators` (and
+    /// in `state`) is below it.
+    pub next_operator_id: u32,
 }
 
 /// One sink's part of a [`Manifest`].
@@ -129,6 +136,7 @@ impl Manifest {
 /// changes only here.
 mod wire {
     use super::*;
+    use krishiv_types::{DataType, StructField, StructType};
 
     type Parse<T> = Result<T, String>;
 
@@ -150,6 +158,31 @@ mod wire {
         cleaned_through: Vec<CleanedJson>,
         staged_cleanup_floor: Option<FloorJson>,
         sinks: Vec<SinkJson>,
+        operators: Vec<OperatorJson>,
+        next_operator_id: u32,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OperatorJson {
+        id: u32,
+        ordinal: u32,
+        kind: String,
+        /// Hex: a u64 does not survive every JSON reader as a number.
+        lineage: String,
+        lineage_version: u16,
+        states: Vec<StateJson>,
+    }
+
+    /// A schema is Spark's JSON form of its struct type (`DataType.json`), kept as that string so
+    /// its keys stay in Spark's order.
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct StateJson {
+        name: String,
+        key_schema: String,
+        value_schema: String,
+        value_encoding_version: u8,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -311,6 +344,95 @@ mod wire {
             source: SourceId(source),
             split: SplitId::new(split),
         }
+    }
+
+    fn schema_json(fields: &[StructField]) -> Parse<String> {
+        Ok(DataType::Struct(StructType::new(fields.iter().cloned())).json())
+    }
+
+    fn schema_fields(v: &str) -> Parse<Vec<StructField>> {
+        match DataType::from_canonical_json(v) {
+            Ok(DataType::Struct(s)) => Ok(s.fields().to_vec()),
+            Ok(other) => Err(format!("schema {} is not a struct", other.json())),
+            Err(e) => Err(format!("schema {v:?}: {e}")),
+        }
+    }
+
+    impl OperatorJson {
+        fn from_operator(id: StateOperatorId, op: &StoredOperator) -> Parse<Self> {
+            let d = &op.descriptor;
+            Ok(Self {
+                id: id.0,
+                ordinal: op.ordinal,
+                kind: d.kind.spark_name().to_owned(),
+                lineage: format!("{:016x}", d.lineage),
+                lineage_version: op.lineage_version,
+                states: d
+                    .states
+                    .iter()
+                    .map(|(name, s)| {
+                        Ok(StateJson {
+                            name: name.clone(),
+                            key_schema: schema_json(&s.key)?,
+                            value_schema: schema_json(&s.value)?,
+                            value_encoding_version: s.value_encoding_version,
+                        })
+                    })
+                    .collect::<Parse<_>>()?,
+            })
+        }
+
+        fn into_operator(self) -> Parse<(StateOperatorId, StoredOperator)> {
+            let kind = OperatorKind::from_spark_name(&self.kind)
+                .ok_or_else(|| format!("unknown operator kind {:?}", self.kind))?;
+            let lineage = u64::from_str_radix(&self.lineage, 16)
+                .map_err(|_| format!("bad lineage {:?}", self.lineage))?;
+            let mut states = BTreeMap::new();
+            for s in self.states {
+                let schemas = StateSchemas {
+                    key: schema_fields(&s.key_schema)?,
+                    value: schema_fields(&s.value_schema)?,
+                    value_encoding_version: s.value_encoding_version,
+                };
+                if states.insert(s.name.clone(), schemas).is_some() {
+                    return Err(format!(
+                        "operator {} lists state {:?} twice",
+                        self.id, s.name
+                    ));
+                }
+            }
+            Ok((
+                StateOperatorId(self.id),
+                StoredOperator {
+                    ordinal: self.ordinal,
+                    lineage_version: self.lineage_version,
+                    descriptor: OperatorDescriptor {
+                        kind,
+                        lineage,
+                        states,
+                    },
+                },
+            ))
+        }
+    }
+
+    /// Ordinals `0..len` once each; every operator id below `next`.
+    fn check_operators(ops: &BTreeMap<StateOperatorId, StoredOperator>, next: u32) -> Parse<()> {
+        let mut ordinals: Vec<u32> = ops.values().map(|op| op.ordinal).collect();
+        ordinals.sort_unstable();
+        if ordinals.iter().zip(0u32..).any(|(&o, i)| o != i) {
+            return Err(format!(
+                "operator ordinals {ordinals:?} are not 0..{}",
+                ops.len()
+            ));
+        }
+        if let Some(id) = ops.keys().find(|id| id.0 >= next) {
+            return Err(format!(
+                "operator id {} is not below next_operator_id {next}",
+                id.0
+            ));
+        }
+        Ok(())
     }
 
     impl From<&StateSnapshot> for SnapshotJson {
@@ -488,6 +610,12 @@ mod wire {
                     epoch: e.0,
                 }),
                 sinks,
+                operators: m
+                    .operators
+                    .iter()
+                    .map(|(id, op)| OperatorJson::from_operator(*id, op))
+                    .collect::<Parse<_>>()?,
+                next_operator_id: m.next_operator_id,
             })
         }
 
@@ -514,6 +642,14 @@ mod wire {
                     .collect::<Parse<Vec<_>>>()?;
                 state.insert(StateOperatorId(op.operator), snaps);
             }
+            let mut operators = BTreeMap::new();
+            for op in self.operators {
+                let (id, op) = op.into_operator()?;
+                if operators.insert(id, op).is_some() {
+                    return Err(format!("operator id {} listed twice", id.0));
+                }
+            }
+            check_operators(&operators, self.next_operator_id)?;
             let mut sinks = BTreeMap::new();
             for s in self.sinks {
                 let groups = s
@@ -593,6 +729,8 @@ mod wire {
                     .staged_cleanup_floor
                     .map(|f| (f.generation, EpochId(f.epoch))),
                 sinks,
+                operators,
+                next_operator_id: self.next_operator_id,
             })
         }
     }

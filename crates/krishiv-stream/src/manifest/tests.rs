@@ -14,6 +14,7 @@ use super::*;
 use crate::checkpoint_file::{CheckpointFileError, WriterId};
 
 const W: WriterId = WriterId([1; 16]);
+use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas, StoredOperator};
 use crate::sink::{PreparedTxn, TxnPayload};
 
 fn split(source: u32, name: &str) -> SourceSplit {
@@ -97,7 +98,71 @@ pub(crate) fn sample() -> Manifest {
                 },
             ),
         ]),
+        operators: sample_operators(),
+        next_operator_id: 6,
     }
+}
+
+/// A dedupe (id 5, ordinal 1) under an aggregate (id 4, ordinal 0) with a nested key and two
+/// states, so the schema JSON round trip sees structs, arrays, maps and nullability.
+pub(crate) fn sample_operators() -> BTreeMap<StateOperatorId, StoredOperator> {
+    use krishiv_types::{ArrayType, DataType, MapType, StructField, StructType};
+    let nested = DataType::Struct(StructType::new([
+        StructField::new(
+            "a",
+            DataType::Array(ArrayType::new(DataType::Integer, false).into()),
+            true,
+        ),
+        StructField::new(
+            "m",
+            DataType::Map(
+                MapType::new(
+                    DataType::String,
+                    DataType::Decimal(krishiv_types::DecimalType::USER_DEFAULT),
+                    true,
+                )
+                .into(),
+            ),
+            false,
+        ),
+    ]));
+    let mut agg = OperatorDescriptor::new(
+        OperatorKind::StateStoreSave,
+        vec![StructField::new("_groupingexpression", nested, true)],
+        vec![StructField::new("count", DataType::Long, false)],
+    )
+    .with_lineage(u64::MAX - 1);
+    let other = agg.states["default"].clone();
+    agg.states.insert(
+        "right".to_owned(),
+        StateSchemas {
+            value_encoding_version: 2,
+            ..other
+        },
+    );
+    let dedupe = OperatorDescriptor::new(
+        OperatorKind::Dedupe,
+        vec![StructField::new("k", DataType::String, true)],
+        vec![],
+    );
+    BTreeMap::from([
+        (
+            StateOperatorId(4),
+            StoredOperator {
+                ordinal: 0,
+                lineage_version: 1,
+                descriptor: agg,
+            },
+        ),
+        (
+            StateOperatorId(5),
+            StoredOperator {
+                ordinal: 1,
+                lineage_version: 1,
+                descriptor: dedupe,
+            },
+        ),
+    ])
 }
 
 #[test]
@@ -109,6 +174,11 @@ fn round_trip() {
     assert!(text.starts_with("{\"kind\":\"manifest\",\"format_version\":1,"));
     assert!(text.contains("\"query_id\":\"01234567-89ab-cdef-0011-223344556677\""));
     assert!(text.contains("\"epoch_record_ref\":\"epochs/12.json\""));
+    // Schemas are Spark's JSON form of the struct; lineage is hex.
+    assert!(text.contains(
+        r#""key_schema":"{\"type\":\"struct\",\"fields\":[{\"name\":\"k\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}""#
+    ));
+    assert!(text.contains("\"lineage\":\"fffffffffffffffe\""));
     assert_eq!(Manifest::path(EpochId(12)), "manifests/12.json");
 }
 
@@ -162,6 +232,22 @@ fn bad_fields_are_refused() {
         ("\"groups_end\":4096", "\"groups_end\":4097"),
         ("\"bytes\":\"0001ff\"", "\"bytes\":\"0001f\""),
         ("\"bytes\":\"0001ff\"", "\"bytes\":\"0001fg\""),
+        ("\"kind\":\"dedupe\"", "\"kind\":\"dedup\""),
+        ("\"lineage\":\"fffffffffffffffe\"", "\"lineage\":\"x\""),
+        // Not a struct; not a type.
+        (
+            r#""value_schema":"{\"type\":\"struct\",\"fields\":[]}""#,
+            r#""value_schema":"\"long\"""#,
+        ),
+        (
+            r#""value_schema":"{\"type\":\"struct\",\"fields\":[]}""#,
+            r#""value_schema":"{""#,
+        ),
+        ("\"next_operator_id\":6", "\"next_operator_id\":5"),
+        ("\"name\":\"right\"", "\"name\":\"default\""),
+        ("\"id\":5", "\"id\":4"),
+        ("\"ordinal\":1", "\"ordinal\":2"),
+        ("\"ordinal\":1", "\"ordinal\":0"),
     ] {
         assert!(body.contains(from), "{from}");
         let changed = body.replacen(from, to, 1);

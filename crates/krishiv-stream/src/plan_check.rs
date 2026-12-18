@@ -22,6 +22,7 @@ use krishiv_common::error::{
     KrishivError, StateStoreKeySchemaNotCompatible, StateStoreValueSchemaNotCompatible,
     StreamingStatefulOperatorNotMatchInStateMetadata,
 };
+use krishiv_state::StateOperatorId;
 use krishiv_types::{DataType, StructField, StructType};
 
 /// A stateful operator's kind, with Spark's `StateStoreWriter.shortName`
@@ -61,6 +62,24 @@ impl OperatorKind {
             Self::GlobalLimit => "globalLimit",
             Self::TransformWithState => "transformWithStateExec",
         }
+    }
+
+    /// Every kind, in declaration order.
+    pub const ALL: [Self; 8] = [
+        Self::StateStoreSave,
+        Self::SessionWindowStateStoreSave,
+        Self::Dedupe,
+        Self::DedupeWithinWatermark,
+        Self::SymmetricHashJoin,
+        Self::FlatMapGroupsWithState,
+        Self::GlobalLimit,
+        Self::TransformWithState,
+    ];
+
+    /// The kind [`Self::spark_name`] names.
+    #[must_use]
+    pub fn from_spark_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.spark_name() == name)
     }
 
     /// Whether the value schema is compared: `dedupe` stores a placeholder value.
@@ -120,6 +139,56 @@ impl OperatorDescriptor {
         self.lineage = lineage;
         self
     }
+}
+
+/// The lineage hash version this build computes. A stored operator with another version has a
+/// lineage this build cannot reproduce: [`Matching::Lineage`] refuses it, never guesses.
+pub const LINEAGE_VERSION: u16 = 1;
+
+/// A stateful operator as the manifest stores it (D1): its place in the plan and its descriptor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredOperator {
+    /// The position in Spark's order, the operator nearest the sink 0.
+    pub ordinal: u32,
+    /// The [`LINEAGE_VERSION`] that computed `descriptor.lineage`.
+    pub lineage_version: u16,
+    /// Kind, lineage and states.
+    pub descriptor: OperatorDescriptor,
+}
+
+/// D1 and D2 against a manifest's operators: they are put in ordinal order and paired with `plan`
+/// by [`match_operators`].
+///
+/// Returns, for every pair, the stored operator's id and the plan operator's index; a plan
+/// operator in no pair is new.
+///
+/// # Errors
+/// As [`match_operators`]; under [`Matching::Lineage`] a stored operator whose lineage version is
+/// not [`LINEAGE_VERSION`] does not pair (`STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA`).
+pub fn check_manifest_operators(
+    stored: &BTreeMap<StateOperatorId, StoredOperator>,
+    plan: &[OperatorDescriptor],
+    matching: Matching,
+    schema_check: bool,
+) -> Result<Vec<(StateOperatorId, usize)>, KrishivError> {
+    let mut ordered: Vec<(&StateOperatorId, &StoredOperator)> = stored.iter().collect();
+    ordered.sort_by_key(|(_, op)| op.ordinal);
+    let descriptors: Vec<OperatorDescriptor> = ordered
+        .iter()
+        .map(|(_, op)| op.descriptor.clone())
+        .collect();
+    if matching == Matching::Lineage
+        && ordered
+            .iter()
+            .any(|(_, op)| op.lineage_version != LINEAGE_VERSION)
+    {
+        return Err(not_match(&descriptors, plan));
+    }
+    let pairs = match_operators(&descriptors, plan, matching, schema_check)?;
+    Ok(pairs
+        .into_iter()
+        .filter_map(|(s, p)| ordered.get(s).map(|(id, _)| (**id, p)))
+        .collect())
 }
 
 /// How stored operators pair with the plan's (D1).
