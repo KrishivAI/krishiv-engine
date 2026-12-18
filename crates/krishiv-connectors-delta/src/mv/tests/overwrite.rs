@@ -395,3 +395,54 @@ fn a_legacy_protocol_head_gets_the_deletion_vectors_feature_with_its_implied_fea
     assert!(actions[1].get("protocol").is_some(), "{actions:?}");
     assert!(actions[2].get("metaData").is_some(), "{actions:?}");
 }
+
+/// Writes `mv-reverted-mapped` under `$KRISHIV_DELTA_READBACK_OUT` for Spark's read-back
+/// (`write/tests/readback.rs`): a column-mapped MV table whose full refresh puts back
+/// Q = (`id`, `k`, `v`), so `k` and `v` keep ids 1 and 2 and `id` takes 3.
+#[test]
+#[ignore = "generates fixtures: KRISHIV_DELTA_READBACK_OUT=<dir>"]
+fn write_mv_readback_table() {
+    let out = std::path::PathBuf::from(std::env::var("KRISHIV_DELTA_READBACK_OUT").unwrap())
+        .join("mv-reverted-mapped");
+    let mut env = Env::new();
+    map_columns(&mut env);
+    let q: SchemaRef = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int64, true),
+        Field::new("k", DataType::Int64, true),
+        Field::new("v", DataType::Int64, true),
+    ]));
+    let b = batch(&[1, 2, 3]);
+    let rows = RecordBatch::try_new(
+        Arc::clone(&q),
+        vec![
+            Arc::new(arrow_array::Int64Array::from(vec![10_i64, 20, 30])),
+            Arc::clone(b.column(0)),
+            Arc::clone(b.column(1)),
+        ],
+    )
+    .unwrap();
+    let version = committed(&env.overwrite_as(1, TABLE_ID, q, vec![rows]));
+    let (_, schema) = new_metadata(&env, version);
+    let ids: Vec<_> = schema["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["metadata"]["delta.columnMapping.id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, [3, 1, 2]);
+    drop(std::fs::remove_dir_all(&out));
+    copy_dir(env.log.parent().unwrap(), &out);
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
