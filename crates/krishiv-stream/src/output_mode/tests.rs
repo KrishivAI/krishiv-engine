@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The output-mode check against Spark 4.2.0's `output_mode_matrix` golden and the rules it does not cover.
 
+use krishiv_common::error::ErrorClass;
 use serde_json::Value;
 
 use super::{JoinKind, OutputMode, ShapeNode, check_streaming};
@@ -380,4 +381,24 @@ fn modes_print_as_spark_objects() {
     let kinds = [JoinKind::Inner, JoinKind::LeftAnti, JoinKind::RightOuter];
     let names: Vec<String> = kinds.iter().map(ToString::to_string).collect();
     assert_eq!(names, ["Inner", "LeftAnti", "RightOuter"]);
+}
+
+#[test]
+fn refusals_carry_spark_error_classes() {
+    let mode = check_streaming(&agg(stream(), false), OutputMode::Append, true)
+        .expect_err("append refuses an aggregate without a watermark");
+    assert_eq!(
+        mode.error_class(),
+        ErrorClass::StreamingOutputModeUnsupportedOperation
+    );
+    assert_eq!(
+        mode.error_class().name(),
+        "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION"
+    );
+    assert_eq!(mode.sql_state(), Some("42KDE"));
+
+    let op = check_streaming(&agg(batch(), true), OutputMode::Complete, true)
+        .expect_err("a query without a streaming source is refused");
+    assert_eq!(op.error_class(), ErrorClass::LegacyErrorTemp3102);
+    assert_eq!(op.error_class().name(), "_LEGACY_ERROR_TEMP_3102");
 }
