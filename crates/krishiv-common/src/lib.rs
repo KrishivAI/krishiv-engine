@@ -11,6 +11,7 @@ pub mod cpu;
 pub mod error;
 pub mod experimental;
 pub mod names;
+pub mod origin;
 pub mod principal;
 pub mod redact;
 pub mod secret;

@@ -304,6 +304,9 @@ impl Session {
         n: &CreateNamespace,
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_create_namespace(n, original).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = self.namespace_name(&n.name, &env)?;
         check_new_name(&name)?;
@@ -389,6 +392,9 @@ impl Session {
         &self,
         n: &DropNamespace,
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_drop_namespace(n).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = self.database_name(&n.name, &env)?;
         let written = written_namespace(&n.name, &env)?;
@@ -823,7 +829,7 @@ impl Session {
         let Some(name) = self.own_temp_view_name(&parts) else {
             return Err(unsupported("qualified datasource temporary views"));
         };
-        if crate::catalog::is_reserved_view_name(name) {
+        if crate::catalog::is_unwritable_view_name(name) {
             return Err(crate::catalog::reserved_temp_view_name(name));
         }
         // The parser rejects IF NOT EXISTS on temporary views, as Spark does.
@@ -1870,32 +1876,6 @@ pub(crate) struct V2WriteSpec {
     pub bucket: Option<krishiv_sql::ast::BucketSpec>,
 }
 
-/// `CLUSTERED BY (columns) SORTED BY (sort) INTO buckets BUCKETS` as `bucketBy`/`sortBy` give it.
-pub(crate) fn bucket_spec(
-    buckets: u64,
-    columns: &[String],
-    sort: &[String],
-) -> krishiv_sql::ast::BucketSpec {
-    let ident = |name: &String| krishiv_sql::ast::Ident {
-        value: name.clone(),
-        quoted: false,
-        span: krishiv_sql::ast::Span::default(),
-    };
-    krishiv_sql::ast::BucketSpec {
-        clustered_by: columns.iter().map(ident).collect(),
-        sorted_by: sort
-            .iter()
-            .map(|c| krishiv_sql::ast::OrderedIdent {
-                name: ident(c),
-                asc: None,
-                span: krishiv_sql::ast::Span::default(),
-            })
-            .collect(),
-        buckets,
-        span: krishiv_sql::ast::Span::default(),
-    }
-}
-
 /// What [`Session::exec_write_v2`] does with the table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum V2Mode {
@@ -1948,7 +1928,10 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 #[cfg(test)]
 mod owned_directory_tests;
 
+mod bucket;
 mod declared_refs;
+pub(crate) use bucket::bucket_spec;
+mod declared_ddl;
 mod declared_writes;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
