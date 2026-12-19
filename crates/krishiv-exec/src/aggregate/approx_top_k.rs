@@ -22,19 +22,18 @@
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
-use arrow_array::types::{Decimal128Type, Float32Type, Float64Type, Int8Type, Int16Type};
 use arrow_array::{
-    Array, ArrayRef, BinaryArray, BinaryViewArray, BooleanArray, Decimal128Array, Float32Array,
-    Float64Array, Int8Array, Int16Array, Int32Array, Int64Array, LargeStringArray, StringArray,
-    StringViewArray, StructArray, make_array, new_null_array,
+    Array, ArrayRef, BinaryArray, BinaryViewArray, Int32Array, StructArray, new_null_array,
 };
 use arrow_schema::{DataType, Fields};
-use krishiv_common::error::{
-    ApproxTopKSketchSizeNotMatch, ApproxTopKSketchTypeNotMatch, KrishivError,
-};
+use krishiv_common::error::{ApproxTopKSketchSizeNotMatch, ApproxTopKSketchTypeNotMatch};
 use krishiv_functions::registry::approx_top_k::{MAX_ITEMS_TRACKED_LIMIT, VOID_MAX_ITEMS_TRACKED};
 use krishiv_functions::sketch::approx_top_k::{
-    ItemSerDe, JavaDouble, JavaFloat, JavaItem, SparkDecimal, TopKBuffer, lg_max_map_size,
+    JavaDouble, JavaFloat, SparkDecimal, TopKBuffer, lg_max_map_size,
+};
+
+use krishiv_functions::sketch::top_k_arrow::{
+    ArrowItem, ItemKind, ddl_sql_type, item_ddl, result_column,
 };
 
 use super::hll_sketch::BinaryRows;
@@ -94,43 +93,9 @@ impl TopKOp {
     }
 }
 
-/// An item type the sketch counts, from the Arrow type of the items.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Bool,
-    Byte,
-    Short,
-    /// `int` and `date`.
-    Int,
-    /// `bigint`, `timestamp` and `timestamp_ntz`.
-    Long,
-    Float,
-    Double,
-    /// Every string type, collated ones included.
-    Str,
-    Decimal(u8, u8),
-}
-
-impl Kind {
-    fn of(t: &DataType) -> Option<Self> {
-        Some(match t {
-            DataType::Boolean => Self::Bool,
-            DataType::Int8 => Self::Byte,
-            DataType::Int16 => Self::Short,
-            DataType::Int32 | DataType::Date32 => Self::Int,
-            DataType::Int64 | DataType::Timestamp(..) => Self::Long,
-            DataType::Float32 => Self::Float,
-            DataType::Float64 => Self::Double,
-            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => Self::Str,
-            DataType::Decimal128(p, s) => Self::Decimal(*p, u8::try_from(*s).ok()?),
-            _ => return None,
-        })
-    }
-}
-
 /// Whether the sketch counts items of Arrow type `t`.
 pub(crate) fn item_supported(t: &DataType) -> bool {
-    Kind::of(t).is_some()
+    ItemKind::of(t).is_some()
 }
 
 /// The Arrow type of `rule(item)`, a registry type rule over the item type (`result_type` or `state_type`).
@@ -141,199 +106,6 @@ pub(crate) fn typed(
     let t = krishiv_types::DataType::from_arrow(item)
         .map_err(|e| internal(format!("approx_top_k over items of type {item:?}: {e}")))?;
     Ok(rule(t).to_arrow())
-}
-
-/// Spark's `dataTypeToDDL` of the item type: `StructField("item", t, nullable = false).toDDL`, and for every string
-/// type `item string not null`.
-fn item_ddl(t: &DataType) -> Option<String> {
-    let sql = match t {
-        DataType::Boolean => "BOOLEAN".to_owned(),
-        DataType::Int8 => "TINYINT".to_owned(),
-        DataType::Int16 => "SMALLINT".to_owned(),
-        DataType::Int32 => "INT".to_owned(),
-        DataType::Date32 => "DATE".to_owned(),
-        DataType::Int64 => "BIGINT".to_owned(),
-        DataType::Timestamp(_, Some(_)) => "TIMESTAMP".to_owned(),
-        DataType::Timestamp(_, None) => "TIMESTAMP_NTZ".to_owned(),
-        DataType::Float32 => "FLOAT".to_owned(),
-        DataType::Float64 => "DOUBLE".to_owned(),
-        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => {
-            return Some("item string not null".to_owned());
-        }
-        DataType::Decimal128(p, s) => format!("DECIMAL({p},{s})"),
-        _ => return None,
-    };
-    Some(format!("item {sql} NOT NULL"))
-}
-
-/// `toSQLType` of the type a DDL of [`item_ddl`]'s form names (`"INT"`, `"STRING"`), for the mismatch errors.
-fn ddl_sql_type(ddl: &str) -> String {
-    let t = ddl.strip_prefix("item ").unwrap_or(ddl);
-    let t = t
-        .strip_suffix(" NOT NULL")
-        .or_else(|| t.strip_suffix(" not null"))
-        .unwrap_or(t);
-    format!("\"{}\"", t.to_uppercase())
-}
-
-/// An item as the aggregates read it from a column and write it to one.
-trait Item: ItemSerDe + JavaItem + Sized {
-    /// The serde context of a column of `kind`.
-    fn ctx(kind: Kind) -> Self::Context;
-    /// The value of non-NULL row `i` of `a`, a column of the item type.
-    fn read(a: &dyn Array, i: usize) -> Result<Self>;
-    /// Extra bytes an item holds outside the map.
-    fn heap(&self) -> usize {
-        0
-    }
-    /// A column of type `t` of these items.
-    fn column(items: Vec<Option<Self>>, t: &DataType) -> Result<ArrayRef>;
-}
-
-fn bad_column(t: &DataType) -> KrishivError {
-    internal(format!("an approx_top_k item column of type {t:?}"))
-}
-
-/// The column `a` reinterpreted as the primitive type `to` of the same layout (`date` as `int`, a timestamp as `bigint`).
-fn retype(a: &dyn Array, to: &DataType) -> Result<ArrayRef> {
-    let data = a
-        .to_data()
-        .into_builder()
-        .data_type(to.clone())
-        .build()
-        .map_err(|e| internal(format!("an approx_top_k item column: {e}")))?;
-    Ok(make_array(data))
-}
-
-/// `a`, a column of `from` items, as a column of type `t`.
-fn retyped(a: ArrayRef, t: &DataType) -> Result<ArrayRef> {
-    if a.data_type() == t {
-        Ok(a)
-    } else {
-        retype(&a, t)
-    }
-}
-
-macro_rules! primitive_item {
-    ($t:ty, $arrow:ty, $array:ty, $native:ty, $wrap:expr, $unwrap:expr) => {
-        impl Item for $t {
-            fn ctx(_: Kind) -> Self::Context {}
-            fn read(a: &dyn Array, i: usize) -> Result<Self> {
-                let v = if let Some(p) = a.as_primitive_opt::<$arrow>() {
-                    p.value(i)
-                } else {
-                    let r = retype(
-                        a,
-                        &<$arrow as arrow_array::types::ArrowPrimitiveType>::DATA_TYPE,
-                    )?;
-                    r.as_primitive::<$arrow>().value(i)
-                };
-                Ok(($wrap)(v))
-            }
-            fn column(items: Vec<Option<Self>>, t: &DataType) -> Result<ArrayRef> {
-                let a: $array = items.into_iter().map(|v| v.map($unwrap)).collect();
-                retyped(Arc::new(a), t)
-            }
-        }
-    };
-}
-
-primitive_item!(i8, Int8Type, Int8Array, i8, |v: i8| v, |v: i8| v);
-primitive_item!(i16, Int16Type, Int16Array, i16, |v: i16| v, |v: i16| v);
-primitive_item!(
-    i32,
-    arrow_array::types::Int32Type,
-    Int32Array,
-    i32,
-    |v: i32| v,
-    |v: i32| v
-);
-primitive_item!(
-    i64,
-    arrow_array::types::Int64Type,
-    Int64Array,
-    i64,
-    |v: i64| v,
-    |v: i64| v
-);
-primitive_item!(
-    JavaFloat,
-    Float32Type,
-    Float32Array,
-    f32,
-    JavaFloat,
-    |v: JavaFloat| v.0
-);
-primitive_item!(
-    JavaDouble,
-    Float64Type,
-    Float64Array,
-    f64,
-    JavaDouble,
-    |v: JavaDouble| v.0
-);
-
-impl Item for bool {
-    fn ctx(_: Kind) -> Self::Context {}
-    fn read(a: &dyn Array, i: usize) -> Result<Self> {
-        Ok(a.as_boolean_opt()
-            .ok_or_else(|| bad_column(a.data_type()))?
-            .value(i))
-    }
-    fn column(items: Vec<Option<Self>>, _: &DataType) -> Result<ArrayRef> {
-        Ok(Arc::new(BooleanArray::from(items)))
-    }
-}
-
-impl Item for String {
-    fn ctx(_: Kind) -> Self::Context {}
-    fn read(a: &dyn Array, i: usize) -> Result<Self> {
-        let s = match a.data_type() {
-            DataType::Utf8 => a.as_string::<i32>().value(i),
-            DataType::LargeUtf8 => a.as_string::<i64>().value(i),
-            DataType::Utf8View => a.as_string_view().value(i),
-            t => return Err(bad_column(t)),
-        };
-        Ok(s.to_owned())
-    }
-    fn heap(&self) -> usize {
-        self.len()
-    }
-    fn column(items: Vec<Option<Self>>, t: &DataType) -> Result<ArrayRef> {
-        Ok(match t {
-            DataType::Utf8View => Arc::new(StringViewArray::from_iter(items)),
-            DataType::LargeUtf8 => Arc::new(LargeStringArray::from_iter(items)),
-            _ => Arc::new(StringArray::from_iter(items)),
-        })
-    }
-}
-
-impl Item for SparkDecimal {
-    fn ctx(kind: Kind) -> Self::Context {
-        match kind {
-            Kind::Decimal(p, s) => (p, s),
-            _ => (38, 0),
-        }
-    }
-    fn read(a: &dyn Array, i: usize) -> Result<Self> {
-        let DataType::Decimal128(p, s) = a.data_type() else {
-            return Err(bad_column(a.data_type()));
-        };
-        Ok(Self {
-            unscaled: a.as_primitive::<Decimal128Type>().value(i),
-            precision: *p,
-            scale: u8::try_from(*s).map_err(|_| bad_column(a.data_type()))?,
-        })
-    }
-    fn column(items: Vec<Option<Self>>, t: &DataType) -> Result<ArrayRef> {
-        let DataType::Decimal128(p, s) = t else {
-            return Err(bad_column(t));
-        };
-        let a: Decimal128Array = items.into_iter().map(|v| v.map(|d| d.unscaled)).collect();
-        Ok(Arc::new(a.with_precision_and_scale(*p, *s).map_err(
-            |e| internal(format!("an approx_top_k decimal column: {e}")),
-        )?))
-    }
 }
 
 /// One group: its buffer, whether it folded raw rows, and the string bytes it was charged.
@@ -348,11 +120,11 @@ struct Group<T> {
 #[derive(Debug)]
 struct Groups<T> {
     lg: u32,
-    kind: Kind,
+    kind: ItemKind,
     groups: Vec<Group<T>>,
 }
 
-impl<T: Item> Groups<T> {
+impl<T: ArrowItem> Groups<T> {
     fn fresh(&self) -> Group<T> {
         Group {
             buf: TopKBuffer::new(self.lg),
@@ -427,14 +199,16 @@ impl<T: Item> Groups<T> {
         Ok(())
     }
 
-    /// Group `g`'s buffer as Spark's final aggregate holds it: one that folded raw rows merged into a fresh one.
+    /// Group `g`'s buffer as Spark's final aggregate holds it: one that folded raw rows is serialized and read back
+    /// (the read re-adds items in slot order, so colliding items can change places), then merged into a fresh one.
     fn finished(&self, g: u32) -> Result<std::borrow::Cow<'_, TopKBuffer<T>>> {
         let slot = self.groups.get(g as usize).ok_or_else(|| {
             internal("an approx_top_k group past the accumulator's groups".to_owned())
         })?;
         if slot.raw {
+            let partial = self.decode(&slot.buf.to_bytes(), "approx_top_k")?;
             let mut fresh = TopKBuffer::new(self.lg);
-            fresh.merge(&slot.buf);
+            fresh.merge(&partial);
             Ok(std::borrow::Cow::Owned(fresh))
         } else {
             Ok(std::borrow::Cow::Borrowed(&slot.buf))
@@ -452,44 +226,11 @@ impl<T: Item> Groups<T> {
 
     /// `approx_top_k`'s result of groups `ids`: `array<struct<item, count>>` of type `t`.
     fn top_k(&self, ids: &[u32], k: usize, t: &DataType) -> Result<ArrayRef> {
-        let bad = || {
-            internal(
-                "an approx_top_k result of a type other than array<struct<item, count>>".to_owned(),
-            )
-        };
-        let DataType::List(field) = t else {
-            return Err(bad());
-        };
-        let DataType::Struct(fields) = field.data_type() else {
-            return Err(bad());
-        };
-        let [item_field, _] = fields.iter().collect::<Vec<_>>()[..] else {
-            return Err(bad());
-        };
-        let mut offsets = Vec::with_capacity(ids.len() + 1);
-        offsets.push(0_i32);
-        let mut items = Vec::new();
-        let mut counts = Vec::new();
-        for &g in ids {
-            for (item, count) in self.finished(g)?.top_k(k) {
-                items.push(item);
-                counts.push(count);
-            }
-            offsets
-                .push(i32::try_from(items.len()).map_err(|_| {
-                    internal("an approx_top_k result of too many items".to_owned())
-                })?);
-        }
-        let items = T::column(items, item_field.data_type())?;
-        let counts = Arc::new(Int64Array::from(counts)) as ArrayRef;
-        let structs = StructArray::try_new(Fields::clone(fields), vec![items, counts], None)
-            .map_err(|e| internal(format!("an approx_top_k struct: {e}")))?;
-        Ok(super::quantile::finish_lists(
-            Arc::new(structs),
-            offsets,
-            Arc::clone(field),
-            None,
-        ))
+        let rows = ids
+            .iter()
+            .map(|&g| Ok(Some(self.finished(g)?.top_k(k))))
+            .collect::<Result<Vec<_>>>()?;
+        result_column(rows, t)
     }
 }
 
@@ -524,8 +265,8 @@ macro_rules! each_kind {
 }
 
 impl AnyGroups {
-    fn new(kind: Kind, lg: u32) -> Self {
-        fn g<T>(kind: Kind, lg: u32) -> Groups<T> {
+    fn new(kind: ItemKind, lg: u32) -> Self {
+        fn g<T>(kind: ItemKind, lg: u32) -> Groups<T> {
             Groups {
                 lg,
                 kind,
@@ -533,15 +274,15 @@ impl AnyGroups {
             }
         }
         match kind {
-            Kind::Bool => Self::Bool(g(kind, lg)),
-            Kind::Byte => Self::Byte(g(kind, lg)),
-            Kind::Short => Self::Short(g(kind, lg)),
-            Kind::Int => Self::Int(g(kind, lg)),
-            Kind::Long => Self::Long(g(kind, lg)),
-            Kind::Float => Self::Float(g(kind, lg)),
-            Kind::Double => Self::Double(g(kind, lg)),
-            Kind::Str => Self::Str(g(kind, lg)),
-            Kind::Decimal(..) => Self::Decimal(g(kind, lg)),
+            ItemKind::Bool => Self::Bool(g(kind, lg)),
+            ItemKind::Byte => Self::Byte(g(kind, lg)),
+            ItemKind::Short => Self::Short(g(kind, lg)),
+            ItemKind::Int => Self::Int(g(kind, lg)),
+            ItemKind::Long => Self::Long(g(kind, lg)),
+            ItemKind::Float => Self::Float(g(kind, lg)),
+            ItemKind::Double => Self::Double(g(kind, lg)),
+            ItemKind::Str => Self::Str(g(kind, lg)),
+            ItemKind::Decimal(..) => Self::Decimal(g(kind, lg)),
         }
     }
 }
@@ -573,7 +314,7 @@ impl ApproxTopKAcc {
     /// A new accumulator over items of Arrow type `item`.
     pub(crate) fn new(op: TopKOp, item: &DataType) -> Result<Self> {
         let unsupported = || internal(format!("{} over items of type {item:?}", op.name()));
-        let kind = Kind::of(item).ok_or_else(unsupported)?;
+        let kind = ItemKind::of(item).ok_or_else(unsupported)?;
         let ddl = item_ddl(item).ok_or_else(unsupported)?;
         Ok(Self {
             op,

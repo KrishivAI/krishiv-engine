@@ -647,8 +647,39 @@ fn int_or_null(e: &Expr) -> Option<Option<i32>> {
     match &e.node {
         ExprNode::Literal(Literal::Integer(v)) => Some(Some(*v)),
         ExprNode::Literal(Literal::Null(_)) => Some(None),
+        // The implicit cast of a `BIGINT` size: NULL when it overflows outside ANSI ([`size_cast_overflow`] raises
+        // the ANSI overflow first).
+        ExprNode::Cast {
+            expr,
+            to: krishiv_types::DataType::Integer,
+            ..
+        } => match &expr.node {
+            ExprNode::Literal(Literal::Long(v)) => Some(i32::try_from(*v).ok()),
+            _ => None,
+        },
         _ => None,
     }
+}
+
+/// `CAST_OVERFLOW` of a size argument that is an ANSI cast of a `BIGINT` literal past `INT` (Spark raises it when
+/// it evaluates the size).
+fn size_cast_overflow(e: &Expr) -> Result<()> {
+    if let ExprNode::Cast {
+        expr,
+        to: krishiv_types::DataType::Integer,
+        mode: krishiv_plan::CastMode::Ansi | krishiv_plan::CastMode::Default,
+    } = &e.node
+        && let ExprNode::Literal(Literal::Long(v)) = &expr.node
+        && i32::try_from(*v).is_err()
+    {
+        return Err(krishiv_common::error::CastOverflow {
+            value: format!("{v}L"),
+            source_type: "\"BIGINT\"".to_owned(),
+            target_type: "\"INT\"".to_owned(),
+        }
+        .into());
+    }
+    Ok(())
 }
 
 /// The `k` (`approx_top_k` only) and `maxItemsTracked` of an `approx_top_k` or `approx_top_k_accumulate` call (the
@@ -665,6 +696,9 @@ fn top_k_sizes(f: &ResolvedFunction) -> Result<Option<(Option<i32>, i32)>> {
         .into()
     };
     let agg = f.id.name() == "approx_top_k";
+    for size in f.args.iter().skip(1) {
+        size_cast_overflow(size)?;
+    }
     let k = if agg {
         let Some(k) = f.args.get(1).and_then(|e| int_or_null(e)) else {
             return Ok(None);

@@ -949,4 +949,135 @@ mod tests {
         tie.merge(&other);
         assert_eq!(tie.null_count, 2);
     }
+
+    /// The `approx_top_k_accumulate(c, 10)` cases of the session goldens whose `VALUES` Spark 4.2.0 (`local[2]`)
+    /// splits into two slices (`parallelize`: rows `[0, n/2)` and `[n/2, n)`): each slice is a partial buffer,
+    /// serialized, and the final aggregate merges each one read back into a fresh buffer, in slice order. The
+    /// order of tied items follows that split, so these bytes are checked here rather than through one Krishiv
+    /// scan; checked against the same merges run on Spark 4.2.0's own `ApproxTopKAccumulate`.
+    #[test]
+    fn two_slice_values_match_spark() {
+        fn two_slices<T: JavaItem + ItemSerDe>(
+            rows: &[Option<T>],
+            ctx: T::Context,
+            lg: u32,
+        ) -> TopKBuffer<T> {
+            let mut out = TopKBuffer::<T>::new(lg);
+            let half = rows.len() / 2;
+            for slice in [&rows[..half], &rows[half..]] {
+                let mut partial = TopKBuffer::<T>::new(lg);
+                for v in slice {
+                    partial.update(v.as_ref());
+                }
+                if let Some(read) = TopKBuffer::<T>::from_bytes(&partial.to_bytes(), ctx) {
+                    out.merge(&read);
+                }
+            }
+            out
+        }
+        fn merged<T: JavaItem + ItemSerDe>(rows: &[Option<T>], ctx: T::Context) -> String {
+            let out = two_slices(rows, ctx, lg_for(10));
+            out.to_bytes().iter().map(|b| format!("{b:02X}")).collect()
+        }
+        /// `approx_top_k(c)` (the merged buffer) and `approx_top_k_estimate(approx_top_k_accumulate(c))` (the
+        /// state read back), both at the default size.
+        fn top5<T: JavaItem + ItemSerDe>(
+            rows: &[Option<T>],
+            ctx: T::Context,
+        ) -> [Vec<(Option<T>, i64)>; 2] {
+            let out = two_slices(rows, ctx, lg_for(10_000));
+            let read = TopKBuffer::<T>::from_bytes(&out.to_bytes(), ctx);
+            [out.top_k(5), read.map(|r| r.top_k(5)).unwrap_or_default()]
+        }
+        let pre = "04010A0403000000";
+        let bytes = [1_i8, 1, -128, 127].map(Some);
+        assert_eq!(
+            merged::<i8>(&bytes, ()),
+            format!(
+                "{pre}030000000000000004000000000000000000000000000000010000000000000002000000000000000100000000000000027F020102800000000000000000"
+            )
+        );
+        let longs = [i64::MIN, i64::MAX, 5, 5, -5].map(Some);
+        assert_eq!(
+            merged::<i64>(&longs, ()),
+            format!(
+                "{pre}0400000000000000050000000000000000000000000000000100000000000000020000000000000001000000000000000100000000000000FFFFFFFFFFFFFF7F0500000000000000FBFFFFFFFFFFFFFF00000000000000800000000000000000"
+            )
+        );
+        let strings: Vec<Option<String>> = [
+            "a",
+            "b",
+            "c",
+            "c",
+            "c",
+            "c",
+            "d",
+            "d",
+            "",
+            "h\u{e9}llo w\u{f6}rld",
+        ]
+        .iter()
+        .map(|s| Some((*s).to_owned()))
+        .chain([None])
+        .collect();
+        assert_eq!(
+            merged::<String>(&strings, ()),
+            format!(
+                "{pre}06000000000000000A000000000000000000000000000000040000000000000001000000000000000200000000000000010000000000000001000000000000000100000000000000010000006300000000010000006401000000620D00000068C3A96C6C6F2077C3B6726C6401000000610000000000000001"
+            )
+        );
+        let names = |r: &[(Option<String>, i64)]| -> Vec<(String, i64)> {
+            r.iter()
+                .map(|(v, c)| (v.clone().unwrap_or_else(|| "NULL".to_owned()), *c))
+                .collect()
+        };
+        let [agg, estimate] = top5(&strings, ());
+        let want = |v: &[(&str, i64)]| -> Vec<(String, i64)> {
+            v.iter().map(|(s, c)| ((*s).to_owned(), *c)).collect()
+        };
+        assert_eq!(
+            names(&agg),
+            want(&[
+                ("c", 4),
+                ("d", 2),
+                ("h\u{e9}llo w\u{f6}rld", 1),
+                ("a", 1),
+                ("b", 1)
+            ])
+        );
+        assert_eq!(
+            names(&estimate),
+            want(&[
+                ("c", 4),
+                ("d", 2),
+                ("", 1),
+                ("h\u{e9}llo w\u{f6}rld", 1),
+                ("b", 1)
+            ])
+        );
+        let doubles = [1.5, 1.5, f64::NAN, 0.0, -0.0, f64::INFINITY].map(|v| Some(JavaDouble(v)));
+        let bits = |r: &[(Option<JavaDouble>, i64)]| -> Vec<(u64, i64)> {
+            r.iter()
+                .map(|(v, c)| (v.as_ref().map_or(0, |d| d.0.to_bits()), *c))
+                .collect()
+        };
+        let [agg, estimate] = top5(&doubles, ());
+        let want = |v: &[f64]| -> Vec<(u64, i64)> {
+            v.iter()
+                .enumerate()
+                .map(|(i, d)| (d.to_bits(), if i == 0 { 2 } else { 1 }))
+                .collect()
+        };
+        assert_eq!(bits(&agg), want(&[1.5, 0.0, f64::NAN, -0.0, f64::INFINITY]));
+        assert_eq!(
+            bits(&estimate),
+            want(&[1.5, 0.0, -0.0, f64::NAN, f64::INFINITY])
+        );
+        assert_eq!(
+            merged::<JavaDouble>(&doubles, ()),
+            format!(
+                "{pre}0500000000000000060000000000000000000000000000000100000000000000010000000000000001000000000000000200000000000000010000000000000000000000000000000000000000000080000000000000F07F000000000000F83F000000000000F87F0000000000000000"
+            )
+        );
+    }
 }

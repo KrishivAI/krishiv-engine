@@ -35,8 +35,9 @@ fn accumulate(rows: &[Option<&str>]) -> Result<ArrayRef> {
 fn combine_with_a_size_gives_sparks_bytes() -> Result<()> {
     let a = accumulate(&[Some("a"), Some("a"), Some("b")])?;
     let b = accumulate(&[Some("b"), Some("b"), Some("c"), None])?;
-    // Spark's GROUP BY emits group 2 first.
-    let states = arrow_select::concat::concat(&[b.as_ref(), a.as_ref()])
+    // Each state's sketch is the raw buffer serialized, read back and merged into a fresh one, as Spark's final
+    // aggregate reads its partial, so items that collide can trade places before the combine sees them.
+    let states = arrow_select::concat::concat(&[a.as_ref(), b.as_ref()])
         .map_err(|e| internal(e.to_string()))?;
     let mut acc = ApproxTopKAcc::new(TopKOp::Combine { max: Some(20) }, &DataType::Utf8)?;
     acc.resize(1);

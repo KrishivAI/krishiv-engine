@@ -9,7 +9,7 @@ description: "Accumulates items into a sketch."
 Accumulates items into a sketch.
 `maxItemsTracked` An optional positive INTEGER literal with upper limit of 1000000. If maxItemsTracked is not specified, it defaults to 10000.
 
-**Applies to:** not available in Krishiv yet. Spark: 4.1 and later.
+**Applies to:** Krishiv 0.4.0 and above. Spark: 4.1 and later.
 
 ## Syntax
 
@@ -21,7 +21,7 @@ approx_top_k_accumulate(expr, maxItemsTracked)
 
 | | |
 |---|---|
-| Krishiv | Not implemented yet |
+| Krishiv | Implemented |
 | Group | `agg_funcs` |
 | Kind | aggregate (function) |
 | Added in Spark | 4.1.0 |
@@ -46,6 +46,7 @@ Error: KRISHIV_UNSUPPORTED_FEATURE
 ## Version history
 
 - Added in Spark 4.1.0.
+- Added in Krishiv 0.4.0.
 
 ## Related
 
