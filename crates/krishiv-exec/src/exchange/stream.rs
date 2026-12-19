@@ -49,11 +49,13 @@ use tokio::sync::Notify;
 use crate::error::{Result, internal};
 use crate::sync::{Mutex, lock};
 
+mod align;
 mod bridge;
 mod reader;
 mod route;
 mod writer;
 
+pub use align::{EpochAligner, Step};
 pub use bridge::{BridgedInput, Grant};
 pub use reader::StreamExchangeReader;
 pub use route::{route, stream_targets};
