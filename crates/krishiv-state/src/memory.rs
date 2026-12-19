@@ -15,8 +15,8 @@ use futures::stream::{self, BoxStream, StreamExt as _};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_types::stream::EpochId;
 
-use crate::backend::{Result, StateBackend, StateHandle, internal};
-use crate::key::{KeyRef, key_group_of};
+use crate::backend::{InvalidWrite, Result, StateBackend, StateHandle, internal};
+use crate::key::{KeyRef, in_groups};
 use crate::snapshot::{StateNamespace, StateSnapshot};
 
 /// The backend name a `Memory` snapshot carries.
@@ -63,10 +63,6 @@ fn lock(store: &Store) -> Result<MutexGuard<'_, Shared>> {
         .map_err(|_| internal("memory state store lock poisoned".to_owned()))
 }
 
-fn in_groups(key: &[u8], groups: &Range<u32>) -> bool {
-    key_group_of(key).is_some_and(|g| groups.contains(&u32::from(g.get())))
-}
-
 /// The handle bytes: epoch, groups start, groups end (big-endian).
 fn encode_handle(epoch: EpochId, groups: &Range<u32>) -> [u8; 16] {
     let mut h = [0_u8; 16];
@@ -90,6 +86,9 @@ fn check_snapshot(ns: &StateNamespace, groups: &Range<u32>, s: &StateSnapshot) -
             "cannot restore state {ns:?} from snapshot: {why}"
         )))
     };
+    if !s.checksum_ok() {
+        return fail("checksum mismatch");
+    }
     if &*s.backend != MEMORY_BACKEND {
         return fail(&format!(
             "backend `{}` is not `{MEMORY_BACKEND}`",
@@ -101,9 +100,6 @@ fn check_snapshot(ns: &StateNamespace, groups: &Range<u32>, s: &StateSnapshot) -
             "format version {} is not {MEMORY_FORMAT_VERSION}",
             s.format_version
         ));
-    }
-    if !s.checksum_ok() {
-        return fail("checksum mismatch");
     }
     if &s.namespace != ns {
         return fail(&format!("snapshot namespace {:?}", s.namespace));
@@ -194,9 +190,9 @@ struct MemoryHandle {
     flushed: Vec<Op>,
     buffer: Vec<Op>,
     buffered: usize,
-    /// The first write outside the handle's key groups; fails every later commit (the buffered
+    /// The first write the handle refused; fails every later flush and commit (the buffered
     /// writes can no longer be committed, so a retry must not succeed).
-    invalid: Option<String>,
+    invalid: Option<InvalidWrite>,
 }
 
 /// The value of `versions` visible at `at`.
@@ -239,11 +235,8 @@ impl MemoryHandle {
     }
 
     fn check_key(&mut self, key: &[u8]) {
-        if self.invalid.is_none() && !in_groups(key, &self.groups) {
-            self.invalid = Some(format!(
-                "state write of a key outside key groups {:?} of {:?}",
-                self.groups, self.ns
-            ));
+        if self.invalid.is_none() {
+            self.invalid = InvalidWrite::check(key, &self.groups, &self.ns);
         }
     }
 
@@ -256,10 +249,10 @@ impl MemoryHandle {
         let next = u16::try_from(self.groups.end).map(u16::to_be_bytes);
         let to_ok = in_groups(to, &self.groups) || next.is_ok_and(|n| to == n);
         if !in_groups(from, &self.groups) || !to_ok {
-            self.invalid = Some(format!(
+            self.invalid = Some(InvalidWrite::OutsideGroups(format!(
                 "state range delete [{from:?}, {to:?}) outside key groups {:?} of {:?}",
                 self.groups, self.ns
-            ));
+            )));
         }
     }
 
@@ -311,7 +304,7 @@ impl MemoryHandle {
 
     fn commit(&mut self, epoch: EpochId) -> Result<StateSnapshot> {
         if let Some(why) = &self.invalid {
-            return Err(internal(why.clone()));
+            return Err(why.to_error());
         }
         if self.committed.is_some_and(|c| epoch <= c) {
             return Err(internal(format!(
@@ -407,6 +400,9 @@ impl StateHandle for MemoryHandle {
     }
 
     fn flush(&mut self) -> BoxFuture<'_, Result<()>> {
+        if let Some(why) = &self.invalid {
+            return future::ready(Err(why.to_error())).boxed();
+        }
         self.flushed.append(&mut self.buffer);
         self.buffered = 0;
         future::ready(Ok(())).boxed()
@@ -423,6 +419,9 @@ impl Drop for MemoryHandle {
             && let Some(live) = store.live.get_mut(&self.ns)
         {
             live.retain(|(id, _)| *id != self.id);
+            if live.is_empty() {
+                store.live.remove(&self.ns);
+            }
         }
     }
 }

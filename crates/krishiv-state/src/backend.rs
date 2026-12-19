@@ -10,10 +10,10 @@ use std::ops::Range;
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
-use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_common::error::{InternalError, KrishivError, KrishivStateKeyTooLarge};
 use krishiv_types::stream::EpochId;
 
-use crate::key::KeyRef;
+use crate::key::{KeyRef, MAX_KEY_BYTES, in_groups};
 use crate::snapshot::{StateNamespace, StateSnapshot};
 
 /// Result alias for this crate.
@@ -72,4 +72,47 @@ pub trait StateHandle: Send {
 /// `INTERNAL_ERROR`, for a broken engine invariant.
 pub(crate) fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
+}
+
+/// Why a handle refused a write. `put` and `delete` cannot fail (S0 §4), so the refusal is kept
+/// and returned by every later `flush` and `commit_epoch`.
+#[derive(Debug, Clone)]
+pub(crate) enum InvalidWrite {
+    /// A key outside the handle's key groups: an engine bug.
+    OutsideGroups(String),
+    /// A key longer than [`MAX_KEY_BYTES`]: the query's key values are too long.
+    KeyTooLarge { key_bytes: usize, namespace: String },
+}
+
+impl InvalidWrite {
+    /// Why `key` cannot be written by the handle of `ns` owning `groups`, if it cannot.
+    pub(crate) fn check(key: &[u8], groups: &Range<u32>, ns: &StateNamespace) -> Option<Self> {
+        if key.len() > MAX_KEY_BYTES {
+            Some(Self::KeyTooLarge {
+                key_bytes: key.len(),
+                namespace: format!("{ns:?}"),
+            })
+        } else if !in_groups(key, groups) {
+            Some(Self::OutsideGroups(format!(
+                "state write of a key outside key groups {groups:?} of {ns:?}"
+            )))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn to_error(&self) -> KrishivError {
+        match self {
+            Self::OutsideGroups(why) => internal(why.clone()),
+            Self::KeyTooLarge {
+                key_bytes,
+                namespace,
+            } => KrishivStateKeyTooLarge {
+                key_bytes: key_bytes.to_string(),
+                namespace: namespace.clone(),
+                max_bytes: MAX_KEY_BYTES.to_string(),
+            }
+            .into(),
+        }
+    }
 }

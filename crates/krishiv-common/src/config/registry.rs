@@ -40,6 +40,7 @@ mod runtime_filter_bloom;
 mod server;
 mod spill;
 mod sql_session;
+mod state;
 mod statement;
 mod stream;
 mod ui_embed;
@@ -100,7 +101,7 @@ pub use runtime_filter_bloom::{
     RUNTIME_FILTER_BLOOM_AT_SCALE, RUNTIME_FILTER_BLOOM_MEMORY_TIER, RUNTIME_FILTER_EQUATED_SITES,
     RUNTIME_FILTER_RESIDUAL_BOUNDS, RUNTIME_FILTER_SMALL_TABLE_WAIT,
 };
-// Every public item of `server` is a config entry (Connect, Flight SQL, server).
+// Every public item of `server` and `state` is a config entry.
 pub use server::*;
 pub use spill::{
     SPILL_COMPRESSION, SPILL_DIR, SPILL_DROP_BEHIND_BYTES, SPILL_MAX_BYTES, SPILL_ZSTD_LEVEL,
@@ -115,6 +116,7 @@ pub use sql_session::{
     SCHEMA_LEVEL_COLLATIONS_ENABLED, SESSION_TIME_ZONE, SQL_DEFAULT_PATH, SQL_PATH_ENABLED,
     STORE_ASSIGNMENT_POLICY, TIME_TRAVEL_AT_SYNTAX_ENABLED, TIME_TYPE,
 };
+pub use state::*;
 pub use statement::{
     STATEMENT_CHUNK_BYTES, STATEMENT_ENABLED, STATEMENT_MAX_ACTIVE_PER_CALLER,
     STATEMENT_MAX_RESULT_BYTES, STATEMENT_MAX_STORE_BYTES, STATEMENT_RESULT_DIR,
@@ -288,6 +290,9 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SPILL_COMPRESSION,
     &SPILL_ZSTD_LEVEL,
     &SPILL_DROP_BEHIND_BYTES,
+    &STATE_MAX_INSTANCES_PER_WORKER,
+    &STATE_PUT_BUFFER_BYTES,
+    &STATE_BLOCK_CACHE_BYTES,
     &EXPERIMENTAL_IVM,
     &EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
     &STREAM_MIN_INPUT_BYTES,

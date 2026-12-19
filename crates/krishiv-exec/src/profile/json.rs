@@ -353,6 +353,7 @@ fn operator_json(id: OperatorId, e: &OperatorEntry) -> Value {
             "spilled_bytes": m.spilled_bytes,
             "spill_files": m.spill_files,
             "spill_write_bytes": m.spill_write_bytes,
+            "spill_time_ns": ns(m.spill_time),
         },
         "extra": e.extra.iter().map(|(name, v)| match v {
             Metric::Count(n) => json!({"name": name, "kind": "count", "value": n}),
@@ -480,6 +481,9 @@ fn operator_of(v: &Value) -> R<(OperatorId, OperatorEntry)> {
         // Added within v1: absent in documents written before them.
         spill_files: opt_u64(m, "spill_files")?.unwrap_or(0),
         spill_write_bytes: opt_u64(m, "spill_write_bytes")?.unwrap_or(0),
+        // Added in minor 9: absent in earlier documents, whose memory
+        // wait still includes it.
+        spill_time: opt_u64(m, "spill_time_ns")?.map_or(Duration::ZERO, Duration::from_nanos),
         // Added in minor 1: absent in earlier documents. The count is the
         // driver count, so only the spread is read.
         min_driver_rows_out: instances.map_or(Ok(0), |i| u64_of(i, "min_rows_out"))?,
