@@ -407,13 +407,20 @@ fn ci_policy_wiring() {
         "the wheel legs come from `changes`"
     );
     // Tier 3: nightly and release branches only (a skipped required check passes).
-    for name in ["hack-shard", "release-dry-run", "msrv"] {
+    for name in ["hack-shard", "msrv"] {
         let condition = "    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'";
         assert!(
             job(&ci, name).lines().any(|line| line == condition),
             "{name} runs nightly only"
         );
     }
+    // release-dry-run (owner 2026-12-19) also runs in the merge queue, and on a pull request only when a manifest,
+    // the lock file, the publish script or the workflow changed (`changes.manifests`).
+    assert!(
+        job(&ci, "release-dry-run").lines().any(|line| line
+            == "    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.manifests == 'true')"),
+        "release-dry-run runs nightly, in the merge queue, and on a pull request that changes manifests"
+    );
     // The fuzz build also runs on a pull request and in the merge queue when fuzz/ or a crate it links changes
     // (nightly 48755805950: it broke on main unseen); the `docs-rust` check follows the same path filter.
     assert!(
@@ -559,7 +566,6 @@ fn ci_policy_wiring() {
         "miri-bridges",
         "udf-sandbox-docker",
         "hack-shard",
-        "release-dry-run",
         "fuzz-build",
     ] {
         assert!(
