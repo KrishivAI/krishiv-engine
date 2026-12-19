@@ -2397,6 +2397,71 @@ class DataFrame:
         """Not available: the engine does not report the files a plan reads (``NOT_IMPLEMENTED``)."""
         raise not_implemented("DataFrame.inputFiles")
 
+    def isLocal(self) -> bool:
+        """Whether :meth:`collect` and :meth:`take` can run without executors: ``True`` when the plan is a
+        scan of a local (in-memory) relation, as Spark's ``isLocal``."""
+        optimized = self._plan_text().split("== Optimized Logical Plan ==", 1)[-1].split("== Physical Plan ==", 1)[0]
+        return "__krishiv_arrow_" in optimized and optimized.count("Scan ") == 1 and len(optimized.split()) < 64
+
+    def repartitionById(self, numPartitions: int, partitionIdCol: ColumnOrName) -> DataFrame:
+        """Partitions by the id in ``partitionIdCol``; accepted and ignored on one node, as :meth:`repartition`."""
+        if not isinstance(numPartitions, int):
+            raise not_expected_type("numPartitions", "int", numPartitions)
+        _check_partitions(numPartitions)
+        if not isinstance(partitionIdCol, str | Column):
+            raise not_expected_type("partitionIdCol", "Column or str", partitionIdCol)
+        return self._new(self._df)
+
+    def zipWithIndex(self, indexColName: str = "index") -> DataFrame:
+        """Appends the column ``indexColName`` (``bigint``) numbering the rows ``0, 1, ...`` in the
+        DataFrame's current row order, as Spark 4.2's ``zipWithIndex``."""
+        from krishiv.sql import functions as F
+        from krishiv.sql.window import Window
+
+        if not isinstance(indexColName, str):
+            raise not_expected_type("indexColName", "str", indexColName)
+        order = Window.orderBy(F.monotonically_increasing_id())
+        return self.withColumn(indexColName, F.row_number().over(order) - F.lit(1))
+
+    def transpose(self, indexColumn: ColumnOrName | None = None) -> DataFrame:
+        """Transposes the DataFrame around ``indexColumn`` (default: the first column): its values become
+        the column names, and a ``key`` column holds the other columns' names, as Spark 4.0's
+        ``transpose``. The other columns are cast to their least common type; at most
+        ``spark.sql.dataframeTransposeMaxValues`` (500) index values are allowed."""
+        from krishiv.sql import functions as F
+
+        cols = self.columns
+        if not cols:
+            raise AnalysisException("[TRANSPOSE_NO_LEAST_COMMON_TYPE] cannot transpose a DataFrame without columns")
+        if indexColumn is None:
+            index = cols[0]
+        elif isinstance(indexColumn, str):
+            index = indexColumn
+        elif isinstance(indexColumn, Column):
+            (index,) = self.select(indexColumn).columns
+        else:
+            raise not_expected_type("indexColumn", "Column or str", indexColumn)
+        case_sensitive = _case_sensitive(self._session)
+        rest = [c for c in cols if not _same(c, index, case_sensitive)]
+        if len(rest) == len(cols):
+            raise AnalysisException(f"[UNRESOLVED_COLUMN.WITH_SUGGESTION] column `{index}` cannot be resolved")
+        limit = int(str(self._session.conf.get("spark.sql.dataframeTransposeMaxValues", "500")))
+        values = [
+            r[0] for r in self.select(_quoted(index)).distinct().orderBy(_quoted(index)).limit(limit + 1).collect()
+        ]
+        if len(values) > limit:
+            raise AnalysisException(
+                f"[TRANSPOSE_EXCEED_ROW_LIMIT] more than {limit} values in the transpose index `{index}`"
+            )
+        if not rest:
+            return self.select(F.lit(None).cast("string").alias("key")).limit(0)
+        long = self.unpivot(_quoted(index), [_quoted(c) for c in rest], "key", "__krishiv_value")
+        wide = long.groupBy("key").pivot(index, values).agg(_first("__krishiv_value"))
+        order = {c: i for i, c in enumerate(rest)}
+        keys = wide.collect()
+        keyed = sorted(keys, key=lambda r: order[r["key"]])
+        return self._session.createDataFrame(keyed, wide.schema)
+
     def _plan_text(self) -> str:
         return self._df.explain("extended", False)
 

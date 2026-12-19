@@ -1,0 +1,1 @@
+- python: `DataFrame.zipWithIndex`, `transpose`, `isLocal` and `repartitionById` (I4b, IE-3b part 2). `transpose` is not yet compared with a Spark 4.2.0 run.
