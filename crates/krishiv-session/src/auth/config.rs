@@ -166,7 +166,8 @@ struct TokenFields {
 
 impl AuthConfig {
     /// Reads every authentication setting in `settings` (other keys are ignored; see
-    /// [`is_auth_key`]). A key given twice keeps its last value.
+    /// [`is_auth_key`]), and `krishiv.compute.id`, which derives the OIDC compute audience
+    /// (HQ-E11). A key given twice keeps its last value.
     ///
     /// # Errors
     /// `KRISHIV_INVALID_CONFIG_VALUE` for an unknown `krishiv.auth.*` key, a bad value, a
@@ -186,6 +187,11 @@ impl AuthConfig {
         for (key, raw) in settings {
             if key == SPARK_TOKEN_KEY {
                 spark = Some(SecretRef::parse(key, raw, true)?);
+                continue;
+            }
+            if key == krishiv_common::config::COMPUTE_ID.key {
+                // Read, not taken: the engine runtime bills usage to the same id.
+                oidc.set_compute_id(raw);
                 continue;
             }
             let Some(rest) = key.strip_prefix(PREFIX) else {

@@ -39,8 +39,9 @@ impl Session {
     ) -> Result<Option<TableName>, KrishivError> {
         if self.session_qualifier()
             && let Some(view) = crate::catalog::session_view_name(parts)
-            // A hidden name or a global view's key is never written behind the qualifier.
-            && !crate::catalog::is_reserved_view_name(view)
+            // A hidden name, a global view's key or a Python source's derived name is never written
+            // behind the qualifier.
+            && !crate::catalog::is_unwritable_view_name(view)
             && self
                 .state
                 .catalog

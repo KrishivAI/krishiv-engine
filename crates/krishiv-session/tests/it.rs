@@ -278,6 +278,8 @@ mod group_by_alias_key;
 mod grouping_analytics;
 #[path = "grouping_analytics_api.rs"]
 mod grouping_analytics_api;
+#[path = "hash_map_type.rs"]
+mod hash_map_type;
 #[path = "having_resolution.rs"]
 mod having_resolution;
 #[path = "hf_missing.rs"]
@@ -424,6 +426,8 @@ mod observe_goldens;
 mod observe_python_udf;
 #[path = "offset_regexp.rs"]
 mod offset_regexp;
+#[path = "orc_reads.rs"]
+mod orc_reads;
 #[path = "ordered_collect.rs"]
 mod ordered_collect;
 #[path = "outer_star.rs"]
@@ -652,6 +656,8 @@ mod tablesample_goldens;
 mod temp_function_commands;
 #[path = "temp_object_names.rs"]
 mod temp_object_names;
+#[path = "temp_shadows_stored.rs"]
+mod temp_shadows_stored;
 #[path = "temp_view_binding.rs"]
 mod temp_view_binding;
 #[path = "temp_view_case.rs"]
@@ -734,6 +740,8 @@ mod using_hidden;
 mod using_hidden_columns;
 #[path = "v35_percentile_grammar.rs"]
 mod v35_percentile_grammar;
+#[path = "variable_substitution_spark.rs"]
+mod variable_substitution_spark;
 #[path = "variant_casts.rs"]
 mod variant_casts;
 #[path = "variant_edit_named.rs"]

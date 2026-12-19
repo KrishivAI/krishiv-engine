@@ -14,7 +14,9 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use krishiv_common::error::{InternalError, KrishivError, KrishivPythonWorkerModuleMissing};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivPythonWorkerModuleMissing, KrishivPythonWorkerUnavailable,
+};
 
 use crate::interpreter::Interpreter;
 
@@ -25,6 +27,9 @@ pub(crate) struct Inspected {
     pub(crate) interpreters: Vec<Interpreter>,
     /// Why every call is refused: no usable interpreter, else the sandbox the kernel cannot enforce.
     pub(crate) refusal: Option<KrishivError>,
+    /// Each listed interpreter not used, with its path and why: for the operator only (a client is never
+    /// told a path), whatever class `refusal` has.
+    pub(crate) rejected: Vec<String>,
 }
 
 /// The inspection of one pool: set once by its thread, read by everyone after.
@@ -157,6 +162,7 @@ impl Drop for Unfinished<'_> {
             refusal: Some(internal(
                 "the Python interpreter inspection ended without a result".to_owned(),
             )),
+            rejected: Vec::new(),
         });
     }
 }
@@ -199,6 +205,7 @@ fn conclude(
     Inspected {
         interpreters,
         refusal,
+        rejected,
     }
 }
 
@@ -212,14 +219,14 @@ fn no_interpreter(missing: &BTreeSet<&str>, rejected: &[String]) -> KrishivError
         }
         .into();
     }
-    let why = if rejected.is_empty() {
-        "none listed".to_owned()
-    } else {
-        rejected.join("; ")
-    };
-    internal(format!(
-        "no usable Python interpreter for UDF workers (\"krishiv.python.worker.executables\"): {why}"
-    ))
+    KrishivPythonWorkerUnavailable {
+        reason: if rejected.is_empty() {
+            "none listed".to_owned()
+        } else {
+            rejected.join("; ")
+        },
+    }
+    .into()
 }
 
 fn internal(message: String) -> KrishivError {
@@ -278,6 +285,31 @@ mod tests {
         assert!(why.contains("gone") && !why.contains("sandbox"), "{why}");
     }
 
+    /// Triage 2026-12-11 row 6: the default `python3` without PySpark was an `INTERNAL_ERROR`, so a Connect
+    /// client saw only `*********(redacted)`. The client gets the fix, not the server's paths.
+    #[test]
+    fn no_usable_interpreter_names_the_fix_to_the_client_without_the_servers_paths() {
+        let path = "/srv/secret-layout/bin/python3";
+        let found = Inspection::start_with(None, move |_| {
+            vec![Err(format!("{path}: missing pyspark and pyarrow"))]
+        })
+        .expect("start");
+        let refusal = found.wait().refusal.clone().expect("refused");
+        assert_eq!(
+            refusal.error_class(),
+            krishiv_common::error::ErrorClass::KrishivPythonWorkerUnavailable
+        );
+        assert!(refusal.to_string().contains(path), "{refusal}");
+        let client = refusal.for_client();
+        let shown = client.error().to_string();
+        assert!(
+            shown.contains("krishiv.python.worker.executables"),
+            "{shown}"
+        );
+        assert!(shown.contains("pyspark-client"), "{shown}");
+        assert!(!shown.contains("secret-layout"), "{shown}");
+    }
+
     #[test]
     fn missing_modules_are_named_to_the_client_without_a_path() {
         let record = serde_json::json!({"version": [3, 12, 1], "pandas": "2.3.0"});
@@ -285,6 +317,18 @@ mod tests {
         let found = conclude(
             vec![Err("/srv/gone: cannot run it".to_owned()), Ok(bare)],
             None,
+        );
+        // The operator still gets each interpreter's path and reason, whatever class the client is told.
+        assert_eq!(found.rejected.len(), 2, "{:?}", found.rejected);
+        assert!(
+            found.rejected[0].starts_with("/srv/gone: "),
+            "{:?}",
+            found.rejected
+        );
+        assert!(
+            found.rejected[1].starts_with("/srv/secret/python3: missing pyspark and pyarrow"),
+            "{:?}",
+            found.rejected
         );
         let refusal = found.refusal.expect("refused");
         assert_eq!(
