@@ -564,6 +564,23 @@ fn a_cleaned_up_since_is_history_expired() {
 }
 
 #[test]
+fn the_newest_commit_is_found_from_a_cleaned_up_version() {
+    let mut env = Env::new();
+    env.own_commit(1);
+    env.own_commit(2);
+    let head = env.own_commit(3);
+    std::fs::remove_file(env.log.join(format!("{:020}.json", 1))).unwrap();
+    std::fs::remove_file(env.log.join(format!("{:020}.json", 2))).unwrap();
+    // A walk from the missing version 1 would stop at once and report 1.
+    assert_eq!(env.rt.block_on(env.mv.last_commit_from(1)).unwrap(), head);
+    // Nothing above the head: the version asked about.
+    assert_eq!(
+        env.rt.block_on(env.mv.last_commit_from(head)).unwrap(),
+        head
+    );
+}
+
+#[test]
 fn newest_own_commit_finds_the_mark_its_version_and_tags() {
     let mut env = Env::new();
     env.own_commit(1);

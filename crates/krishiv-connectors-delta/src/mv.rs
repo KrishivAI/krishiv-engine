@@ -31,6 +31,7 @@ use krishiv_exec::mv_table::{
     ConstraintChange, MetadataChange, MvTable, OwnCommit, SinkMark, TableCheck, TableVersion,
 };
 use serde_json::{Map, Value};
+use url::Url;
 
 use crate::commit::winner::{WinningCommit, commit_url, read_one};
 use crate::engine::DeltaEngine;
@@ -241,16 +242,31 @@ impl DeltaMvTable {
         Ok(TableCheck::Clean { head: delta(head) })
     }
 
-    /// The last version with a commit file, from `from` on (`from` when it has none either).
+    /// The newest version with a commit file at or above `from` (`from` when the log has none
+    /// above it). A listing, not a walk from `from`: when `from` itself was cleaned up, a walk
+    /// would stop at the first missing file and report `from` as the head.
     async fn last_commit_from(&self, from: u64) -> Result<u64, KrishivError> {
-        let mut version = from;
-        while let Some(next) = version.checked_add(1) {
-            if !self.commit_present(next).await? {
-                break;
-            }
-            version = next;
-        }
-        Ok(version)
+        let root = self.label();
+        self.engine
+            .delta_blocking(move |e| -> Result<u64, KrishivError> {
+                use delta_kernel::StorageHandler as _;
+                let after = commit_url(e.table_root(), from)?;
+                let listed = e
+                    .storage()
+                    .list_from(&after)
+                    .map_err(|err| from_kernel(&err, &root))?;
+                let mut newest = from;
+                for file in listed {
+                    let file = file.map_err(|err| from_kernel(&err, &root))?;
+                    if let Some(v) = commit_version(&file.location)
+                        && v > newest
+                    {
+                        newest = v;
+                    }
+                }
+                Ok(newest)
+            })
+            .await?
     }
 
     /// The version of the newest commit at or below `head` whose `txn` for `app` is at `epoch`
@@ -650,3 +666,14 @@ fn internal(message: String) -> KrishivError {
 
 #[cfg(test)]
 mod tests;
+
+/// The version a `_delta_log/<20 digits>.json` url names; `None` for any other file.
+fn commit_version(url: &Url) -> Option<u64> {
+    let name = url.path_segments()?.next_back()?;
+    let stem = name.strip_suffix(".json")?;
+    if stem.len() == 20 && stem.bytes().all(|b| b.is_ascii_digit()) {
+        stem.parse().ok()
+    } else {
+        None
+    }
+}
