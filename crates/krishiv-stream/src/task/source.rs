@@ -18,10 +18,11 @@
 //! [`StreamTask`]: super::StreamTask
 
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use futures::future::{BoxFuture, Either, select};
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::stream::StreamFrame;
 use krishiv_memory::Clock;
 use krishiv_types::stream::{SourceOffset, SourceSplit};
@@ -102,6 +103,10 @@ impl<R: SplitReader, C: FrameInput> SourceInput<R, C> {
     }
 
     async fn next_frame(&mut self) -> Result<Option<StreamFrame>, KrishivError> {
+        // Ready watermark hints in a row since the last yield; past `WATERMARK_RUN` the read yields
+        // once to the executor, so a reader that is always ready does not hold the thread and the
+        // caller's cancellation race gets polled.
+        let mut hints = 0usize;
         loop {
             if self.reader_done {
                 return control_frame(self.control.next().await);
@@ -114,10 +119,24 @@ impl<R: SplitReader, C: FrameInput> SourceInput<R, C> {
             };
             match event {
                 SplitEvent::Data(batch) => return Ok(Some(StreamFrame::Data(batch))),
-                SplitEvent::Watermark(us) => self.watermark_hint_us = Some(us),
+                SplitEvent::Watermark(us) => {
+                    self.watermark_hint_us = Some(us);
+                    hints += 1;
+                    if hints >= WATERMARK_RUN {
+                        hints = 0;
+                        yield_once().await;
+                    }
+                }
                 SplitEvent::End => self.reader_done = true,
                 SplitEvent::Idle => {
-                    let deadline = self.clock.now() + self.idle_backoff;
+                    let deadline = self.clock.now().checked_add(self.idle_backoff).ok_or_else(
+                        || InternalError {
+                            message: format!(
+                                "stream source: the idle back-off {:?} is past the clock's range",
+                                self.idle_backoff
+                            ),
+                        },
+                    )?;
                     let sleep = self.clock.sleep_until(deadline)?;
                     if let Either::Left((control, _)) = select(self.control.next(), sleep).await {
                         return control_frame(control);
@@ -126,6 +145,24 @@ impl<R: SplitReader, C: FrameInput> SourceInput<R, C> {
             }
         }
     }
+}
+
+/// Ready watermark hints a source input reads in a row before it yields to the executor.
+const WATERMARK_RUN: usize = 64;
+
+/// Returns `Pending` once (waking itself at once), then `Ready`: one turn back to the executor.
+async fn yield_once() {
+    let mut yielded = false;
+    futures::future::poll_fn(|cx| {
+        if yielded {
+            Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await;
 }
 
 /// A control input's frame, without its input index (a source task has one input).

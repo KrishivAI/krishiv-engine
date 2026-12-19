@@ -173,6 +173,11 @@ impl CheckpointTimer {
 /// The ceiling of a run's epoch interval: `krishiv.stream.maxEpochInterval` from the run's fixed
 /// confs, else its default lowered to `checkpoint` when that is shorter, never below `base`.
 ///
+/// A `base` above `checkpoint` keeps the default ceiling at `base`, above `checkpoint`: the epoch
+/// cannot be shorter than `base`, so it never grows and every barrier is a checkpoint barrier
+/// ([`CheckpointTimer`]); a set value is then refused, since none is both at most `checkpoint`
+/// and at least `base`.
+///
 /// # Errors
 /// `KRISHIV_INVALID_CONFIG_VALUE` when the value is no duration, or a set value is above
 /// `checkpoint` (`krishiv.checkpointInterval`: a grown epoch would stretch it) or below `base`

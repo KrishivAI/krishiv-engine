@@ -16,8 +16,12 @@
 //! back-off as idle is left for when ST-8(a) reports sources.
 //!
 //! Each wait races the query's cancellation: cancelling the query ends [`StreamTask::run`] with the
-//! query's cancellation error at its next await, and dropping the task (or the `run` future)
-//! drops its reader and writer, which release their credit reservations.
+//! query's cancellation error at its next await. The task owns its reader and writer: dropping
+//! the task drops them, which releases their credit reservations and closes the exchange, but a
+//! failed `run`, or a dropped `run` future, does not (`run` only borrows the task). A caller
+//! drops the task after a failed or cancelled `run` before it waits on the task's peers, which
+//! otherwise see neither `End` nor a closed sender. After a normal finish the `End` went out
+//! before the task is dropped.
 //!
 //! **Cancel safety.** A pending output send, and a pending step or ack future, is never dropped
 //! except when the task itself is cancelled, and a task whose `run` was dropped between a frame's
@@ -277,6 +281,9 @@ pub struct StreamTask<I, S, O> {
     /// `run` dropped in between (or one that failed) may leave part of the step's output unsent,
     /// so the task must not read on and let a `Barrier` follow a partly sent batch.
     poisoned: bool,
+    /// The totals of the `run` that finished (its input ended or `End` went out): a later `run`
+    /// returns them without reading or sending.
+    finished: Option<TaskTimes>,
 }
 
 impl<I, S, O> std::fmt::Debug for StreamTask<I, S, O> {
@@ -301,6 +308,7 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
             acks: None,
             operator: None,
             poisoned: false,
+            finished: None,
         }
     }
 
@@ -345,7 +353,8 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
     /// The input's, step's or output's first error, or the query's cancellation error once
     /// `query` is cancelled. The task is finished after an error, or after a `run` future dropped
     /// between a frame's `accept` and its last output or ack: a later `run` is an
-    /// `INTERNAL_ERROR`.
+    /// `INTERNAL_ERROR`. A `run` after one that finished reads and sends nothing and returns the
+    /// same totals.
     pub async fn run(&mut self, query: &QueryContext) -> Result<TaskTimes, KrishivError> {
         if self.poisoned {
             return Err(InternalError {
@@ -355,9 +364,13 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
             }
             .into());
         }
+        if let Some(times) = self.finished {
+            return Ok(times);
+        }
         let result = self.run_frames(query).await;
-        if result.is_err() {
-            self.poisoned = true;
+        match &result {
+            Ok(times) => self.finished = Some(*times),
+            Err(_) => self.poisoned = true,
         }
         // `run` returns only once the task is done (its input ended, `End`
         // went out, or it failed), so its counters are one driver's, merged
@@ -372,10 +385,10 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
         loop {
             query.check_cancelled()?;
             let t0 = self.clock.now();
-            let next = cancellable(query, self.input.next()).await?;
+            let next = cancellable(query, self.input.next()).await;
             let t1 = self.clock.now();
             add(&self.meter.idle_ns, nanos(t0, t1));
-            let Some((input, frame)) = next else {
+            let Some((input, frame)) = next? else {
                 return Ok(self.meter.read());
             };
             if let Some((rows, bytes)) = rows_and_bytes(&frame) {
@@ -501,14 +514,21 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
         let counted = rows_and_bytes(&frame);
         let held = counted.map_or(0, |(_, bytes)| usize::try_from(bytes).unwrap_or(usize::MAX));
         self.meter.held_bytes.store(held as u64, Ordering::Relaxed);
+        // Resets the gauge and gives the charge back however the send ends: sent, failed, or
+        // its `run` future dropped while it waits for memory or credit.
+        let mut charge = HeldCharge {
+            reservation: None,
+            charged: 0,
+            meter: &self.meter,
+        };
         if let Some(reservation) = self.in_flight.as_mut()
             && held > 0
         {
+            // A cancelled `grow` refunds what it took, so nothing is charged until it returns.
             let grow = async { reservation.grow(held).await.map_err(KrishivError::from) };
-            if let Err(e) = cancellable(query, Box::pin(grow)).await {
-                self.meter.held_bytes.store(0, Ordering::Relaxed);
-                return Err(e);
-            }
+            cancellable(query, Box::pin(grow)).await?;
+            charge.reservation = Some(reservation);
+            charge.charged = held;
         }
         let sent = cancellable(query, self.output.send(frame)).await;
         if let (Ok(()), Some((rows, bytes))) = (&sent, counted) {
@@ -519,11 +539,25 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
                 m.batches_out += 1;
             }
         }
-        if let Some(reservation) = self.in_flight.as_mut() {
-            reservation.shrink(held);
+        drop(charge);
+        sent
+    }
+}
+
+/// The in-flight charge of one output being sent; dropping it shrinks the reservation by the
+/// charge and zeroes the held-bytes gauge.
+struct HeldCharge<'a> {
+    reservation: Option<&'a mut Reservation>,
+    charged: usize,
+    meter: &'a TaskMeter,
+}
+
+impl Drop for HeldCharge<'_> {
+    fn drop(&mut self) {
+        if let Some(reservation) = self.reservation.as_mut() {
+            reservation.shrink(self.charged);
         }
         self.meter.held_bytes.store(0, Ordering::Relaxed);
-        sent
     }
 }
 
