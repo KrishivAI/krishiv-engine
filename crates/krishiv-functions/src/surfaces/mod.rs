@@ -120,7 +120,11 @@ impl Exclusion {
     pub(crate) const fn python_rust(name: &'static str, reason: &'static str) -> Self {
         Self {
             name,
-            surfaces: Surfaces::ALL,
+            surfaces: Surfaces {
+                python: true,
+                rust: true,
+                js: false,
+            },
             reason,
         }
     }
