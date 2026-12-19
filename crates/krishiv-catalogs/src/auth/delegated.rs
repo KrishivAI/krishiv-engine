@@ -545,6 +545,7 @@ impl Delegated {
         }
         let request = Request {
             post: true,
+            delete: false,
             url: endpoint.clone(),
             bearer: None,
             form: Some(SecretString::new(form_body(&pairs))),

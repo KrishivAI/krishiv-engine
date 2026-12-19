@@ -1379,6 +1379,10 @@ fn order_and_restrict(
         } else {
             Arc::clone(&rewritten)
         };
+        // What a join's disjunctions imply on its inputs, over the inputs ordering made: a join
+        // whose input grew (`x2 join x3` where `x3` stood) implies more on it, and a second
+        // optimization would add that (seed 8099053376257679818). Pushdown drops what an input holds.
+        let inferred = dag::rewrite_up(inferred, &mut |p| Ok(pushdown::imply_join_condition(p)))?;
         t.step(
             "JoinOrder",
             round,

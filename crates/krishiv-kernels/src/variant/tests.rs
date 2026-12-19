@@ -645,3 +645,26 @@ fn objects_matching_ignoring_case_merge_as_one() {
         assert_eq!(schema_of(json), want, "{json}");
     }
 }
+
+/// A forced shredding schema with a type that has no shredded form (a map, an
+/// interval) is `INVALID_VARIANT_SHREDDING_SCHEMA`, as in Spark.
+#[test]
+fn a_forced_schema_with_a_map_is_an_invalid_variant_shredding_schema() {
+    for ddl in [
+        "map<string, int>",
+        "struct<a: map<string, int>>",
+        "interval day",
+    ] {
+        let e = ShreddedType::from_ddl(ddl).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::InvalidVariantShreddingSchema,
+            "{ddl}"
+        );
+        assert_eq!(
+            e.error_class().name(),
+            "INVALID_VARIANT_SHREDDING_SCHEMA",
+            "{ddl}"
+        );
+    }
+}

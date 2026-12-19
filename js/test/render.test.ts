@@ -1,145 +1,144 @@
 // SPDX-License-Identifier: Apache-2.0
-// The SQL text each hand-written method renders (design/0.4-IE-0-builders.md D1a: the SQL text is the transport).
+// The SQL text of names, literals and generated builders: the one place a JS builder could build a
+// different call than PySpark's.
 import { describe, expect, it } from "vitest";
-import { tableFromArrays } from "apache-arrow";
-import type { Backend, ResultStream } from "../src/backend.js";
-import { Column, DataFrame, Window, col, lit, max, sum, when } from "../src/index.js";
+import { KrishivError, col, lit } from "../src/index.js";
+import * as generated from "../src/functions/generated.js";
+import { double, int } from "../src/functions/support.js";
 
-function recorder() {
-  const sql: string[] = [];
-  const backend: Backend = {
-    async execute(text): Promise<ResultStream> {
-      sql.push(text);
-      const t = tableFromArrays({ a: [1, 2, 3, 4] });
-      return { schema: t.schema, async *batches() { yield* t.batches; } };
-    },
-    async setConf() {},
-    async getConf() { return undefined; },
-    async close() {},
-  };
-  return { sql, df: new DataFrame(backend, "SELECT 1"), backend };
-}
-const c = (name: string): Column => col(name);
+describe("column names", () => {
+  it.each([
+    ["a", "`a`"],
+    ["a.b", "`a`.`b`"],
+    ["`a.b`", "`a.b`"],
+    ["`a``b`", "`a``b`"],
+    ["t.`a.b`.c", "`t`.`a.b`.`c`"],
+    ["*", "*"],
+    ["t.*", "`t`.*"],
+    ["`*`", "`*`"],
+    ["order", "`order`"],
+  ])("%s", (name, sql) => expect(col(name).sql).toBe(sql));
 
-describe("Column", () => {
-  it.each<[string, Column, string]>([
-    ["ascNullsFirst", c("a").ascNullsFirst(), "`a` ASC NULLS FIRST"],
-    ["ascNullsLast", c("a").ascNullsLast(), "`a` ASC NULLS LAST"],
-    ["descNullsFirst", c("a").descNullsFirst(), "`a` DESC NULLS FIRST"],
-    ["descNullsLast", c("a").descNullsLast(), "`a` DESC NULLS LAST"],
-    ["name", c("a").name("b"), "`a` AS `b`"],
-    ["cast", c("a").cast("decimal(10,2)"), "CAST(`a` AS decimal(10,2))"],
-    ["astype", c("a").astype("int"), "CAST(`a` AS int)"],
-    ["tryCast", c("a").tryCast("int"), "TRY_CAST(`a` AS int)"],
-    ["between", c("a").between(1, 5), "(`a` BETWEEN 1 AND 5)"],
-    ["eqNullSafe", c("a").eqNullSafe(null), "(`a` <=> NULL)"],
-    ["isNaN", c("a").isNaN(), "isnan(`a`)"],
-    ["isin", c("a").isin(1, 2, 3), "(`a` IN (1, 2, 3))"],
-    ["isin array", c("a").isin(["x", "it's"]), "(`a` IN ('x', 'it\\'s'))"],
-    ["isin none", c("a").isin(), "(CASE WHEN `a` IS NULL THEN NULL ELSE FALSE END)"],
-    ["like", c("a").like("x%"), "(`a` LIKE 'x%')"],
-    ["ilike", c("a").ilike("x%"), "(`a` ILIKE 'x%')"],
-    ["rlike", c("a").rlike("^\\d+$"), "(`a` RLIKE '^\\\\d+$')"],
-    ["contains", c("a").contains("x"), "contains(`a`, 'x')"],
-    ["startsWith", c("a").startsWith("x"), "startswith(`a`, 'x')"],
-    ["endsWith", c("a").endsWith(c("b")), "endswith(`a`, `b`)"],
-    ["substr", c("a").substr(2, 3), "substr(`a`, 2, 3)"],
-    ["bitwiseAND", c("a").bitwiseAND(6), "(`a` & 6)"],
-    ["bitwiseOR", c("a").bitwiseOR(6), "(`a` | 6)"],
-    ["bitwiseXOR", c("a").bitwiseXOR(6), "(`a` ^ 6)"],
-    ["getItem", c("a").getItem(0), "`a`[0]"],
-    ["getItem key", c("a").getItem("k"), "`a`['k']"],
-    ["getField", c("a").getField("f"), "`a`.`f`"],
-  ])("%s", (_name, column, text) => expect(column.sql).toBe(text));
-
-  it("chains when and otherwise", () => {
-    expect(when(c("a").gt(1), "big").when(c("a").gt(0), "small").otherwise("none").sql).toBe(
-      "CASE WHEN (`a` > 1) THEN 'big' WHEN (`a` > 0) THEN 'small' ELSE 'none' END",
-    );
-    expect(when(c("a").isNull(), 0).sql).toBe("CASE WHEN (`a` IS NULL) THEN 0 END");
-  });
-
-  it("refuses when and otherwise on a column that is no chain", () => {
-    expect(() => c("a").when(c("b"), 1)).toThrow(RangeError);
-    expect(() => c("a").otherwise(1)).toThrow(RangeError);
-  });
-
-  it("renders a window", () => {
-    const w = Window.partitionBy("k", c("j")).orderBy(c("a").desc()).rowsBetween(Window.unboundedPreceding, Window.currentRow);
-    expect(sum("a").over(w).sql).toBe(
-      "SUM(`a`) OVER (PARTITION BY `k`, `j` ORDER BY `a` DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
-    );
-    expect(max("a").over(Window.orderBy("a").rangeBetween(-2, 3)).sql).toBe(
-      "MAX(`a`) OVER (ORDER BY `a` RANGE BETWEEN 2 PRECEDING AND 3 FOLLOWING)",
-    );
-    expect(c("a").over(Window.partitionBy("k").rowsBetween(0, Window.unboundedFollowing)).sql).toBe(
-      "`a` OVER (PARTITION BY `k` ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)",
-    );
-    expect(c("a").over(Window.orderBy("a")).sql).toBe("`a` OVER (ORDER BY `a`)");
-    expect(() => Window.rowsBetween(1.5, 2)).toThrow(RangeError);
+  it.each(["`a", "a`b", "`a`b", "a..b", ".a", "a."])("%s is refused", (name) => {
+    let thrown: unknown;
+    try {
+      col(name);
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBeInstanceOf(KrishivError);
+    expect((thrown as KrishivError).errorClass).toBe("INVALID_ATTRIBUTE_NAME_SYNTAX");
   });
 });
 
-describe("DataFrame", () => {
-  const norm = (s: string) => s.replace(/_[tlr]\d+/g, "_x");
-  it.each<[string, (df: DataFrame, other: DataFrame) => DataFrame, string]>([
-    ["sort", (d) => d.sort("a", c("b").desc()), "SELECT * FROM (SELECT 1) AS _x ORDER BY `a`, `b` DESC"],
-    ["offset", (d) => d.orderBy("a").offset(5), "SELECT * FROM (SELECT * FROM (SELECT 1) AS _x ORDER BY `a`) AS _x OFFSET 5"],
-    ["selectExpr", (d) => d.selectExpr("a + 1 AS b", "c"), "SELECT a + 1 AS b, c FROM (SELECT 1) AS _x"],
-    ["withColumns", (d) => d.withColumns({ x: lit(1), y: c("a") }), "SELECT *, 1 AS `x`, `a` AS `y` FROM (SELECT 1) AS _x"],
-    ["transform", (d) => d.transform((x) => x.limit(2)), "SELECT * FROM (SELECT 1) AS _x LIMIT 2"],
-    ["union", (d, o) => d.union(o), "SELECT * FROM (SELECT 1) AS _x UNION ALL SELECT * FROM (SELECT 2) AS _x"],
-    ["unionAll", (d, o) => d.unionAll(o), "SELECT * FROM (SELECT 1) AS _x UNION ALL SELECT * FROM (SELECT 2) AS _x"],
-    ["intersect", (d, o) => d.intersect(o), "SELECT * FROM (SELECT 1) AS _x INTERSECT DISTINCT SELECT * FROM (SELECT 2) AS _x"],
-    ["intersectAll", (d, o) => d.intersectAll(o), "SELECT * FROM (SELECT 1) AS _x INTERSECT ALL SELECT * FROM (SELECT 2) AS _x"],
-    ["subtract", (d, o) => d.subtract(o), "SELECT * FROM (SELECT 1) AS _x EXCEPT DISTINCT SELECT * FROM (SELECT 2) AS _x"],
-    ["exceptAll", (d, o) => d.exceptAll(o), "SELECT * FROM (SELECT 1) AS _x EXCEPT ALL SELECT * FROM (SELECT 2) AS _x"],
-    ["crossJoin", (d, o) => d.crossJoin(o), "SELECT * FROM (SELECT 1) AS _x CROSS JOIN (SELECT 2) AS _x"],
-    ["agg", (d) => d.agg(sum("a").alias("s")), "SELECT SUM(`a`) AS `s` FROM (SELECT 1) AS _x"],
-    ["rollup", (d) => d.rollup("a", "b").count(), "SELECT `a`, `b`, COUNT(*) AS `count` FROM (SELECT 1) AS _x GROUP BY ROLLUP (`a`, `b`)"],
-    ["cube", (d) => d.cube("a").agg(sum("b")), "SELECT `a`, SUM(`b`) FROM (SELECT 1) AS _x GROUP BY CUBE (`a`)"],
-    ["sum", (d) => d.groupBy("k").sum("a", "b"), "SELECT `k`, SUM(`a`) AS `sum(a)`, SUM(`b`) AS `sum(b)` FROM (SELECT 1) AS _x GROUP BY `k`"],
-    ["avg", (d) => d.groupBy("k").avg("a"), "SELECT `k`, AVG(`a`) AS `avg(a)` FROM (SELECT 1) AS _x GROUP BY `k`"],
-    ["mean", (d) => d.groupBy("k").mean("a"), "SELECT `k`, AVG(`a`) AS `avg(a)` FROM (SELECT 1) AS _x GROUP BY `k`"],
-    ["min", (d) => d.groupBy("k").min("a"), "SELECT `k`, MIN(`a`) AS `min(a)` FROM (SELECT 1) AS _x GROUP BY `k`"],
-    ["max", (d) => d.groupBy("k").max("a"), "SELECT `k`, MAX(`a`) AS `max(a)` FROM (SELECT 1) AS _x GROUP BY `k`"],
-  ])("%s", (_name, f, text) => {
-    const { df, backend } = recorder();
-    expect(norm(f(df, new DataFrame(backend, "SELECT 2")).toSQL())).toBe(text);
+describe("untyped literals", () => {
+  it.each([
+    [1, "1"],
+    [-2147483648, "-2147483648"],
+    [2147483647, "2147483647"],
+    [2147483648, "2147483648L"],
+    [1.5, "1.5D"],
+    [1e-7, "1e-7D"],
+    [-0, "-0.0D"],
+    [NaN, "CAST('NaN' AS DOUBLE)"],
+    [Infinity, "CAST('Infinity' AS DOUBLE)"],
+    [-Infinity, "CAST('-Infinity' AS DOUBLE)"],
+    [5n, "5L"],
+    [true, "true"],
+    [null, "NULL"],
+  ])("%s", (value, sql) => expect(lit(value).sql).toBe(sql));
+
+  it("refuses a bigint outside BIGINT", () => {
+    expect(() => lit(2n ** 63n)).toThrow(RangeError);
   });
 
-  it("refuses a grouped sum with no column, and a negative offset", () => {
-    const { df } = recorder();
-    expect(() => df.groupBy("k").sum()).toThrow(RangeError);
-    expect(() => df.offset(-1)).toThrow(RangeError);
+  it("renders bytes as BINARY", () => {
+    expect(lit(Uint8Array.of(0, 171, 255)).sql).toBe("X'00ABFF'");
+  });
+});
+
+describe("string literals read the same with escapedStringLiterals off and on", () => {
+  it.each([
+    ["plain", "'plain'"],
+    ["", "''"],
+    ["grüße", "'grüße'"],
+    ["a'b", "CAST(X'612762' AS STRING)"],
+    ["a\\b", "CAST(X'615C62' AS STRING)"],
+    ["a\nb", "CAST(X'610A62' AS STRING)"],
+    // The engine rewrites `${...}` in SQL text (spark.sql.variable.substitute), so the pair takes the hex form.
+    ["${spark.sql.ansi.enabled}", "CAST(X'247B737061726B2E73716C2E616E73692E656E61626C65647D' AS STRING)"],
+    ["${env:HOME}", "CAST(X'247B656E763A484F4D457D' AS STRING)"],
+    ["$5 {x}", "'$5 {x}'"],
+  ])("%j", (value, sql) => expect(lit(value).sql).toBe(sql));
+});
+
+describe("a Date is an instant, rendered with its offset", () => {
+  it.each([
+    // Either side of the America/Los_Angeles change of 2026-03-08.
+    ["2026-03-08T09:59:59.999Z", "TIMESTAMP '2026-03-08 09:59:59.999000+00:00'"],
+    ["2026-03-08T10:00:00.000Z", "TIMESTAMP '2026-03-08 10:00:00.000000+00:00'"],
+    // The same calendar day in Pacific/Kiritimati (+14) and Pacific/Pago_Pago (-11).
+    ["2026-01-02T00:00:00+14:00", "TIMESTAMP '2026-01-01 10:00:00.000000+00:00'"],
+    ["2026-01-02T00:00:00-11:00", "TIMESTAMP '2026-01-02 11:00:00.000000+00:00'"],
+  ])("%s", (iso, sql) => expect(lit(new Date(iso)).sql).toBe(sql));
+});
+
+describe("a value of the wrong type is refused, never rendered as SQL", () => {
+  it.each([[["1' AS DOUBLE) + (SELECT 1) -- "]], [{ a: 1 }], [undefined], [Symbol("s")]])("lit(%o)", (value) => {
+    expect(() => lit(value as never)).toThrow(TypeError);
   });
 
-  it("creates views", async () => {
-    const { df, sql } = recorder();
-    await df.createTempView("v");
-    await df.createOrReplaceTempView("v");
-    await df.createGlobalTempView("g");
-    await df.createOrReplaceGlobalTempView("g");
-    expect(sql).toEqual([
-      "CREATE TEMPORARY VIEW `v` AS SELECT 1",
-      "CREATE OR REPLACE TEMPORARY VIEW `v` AS SELECT 1",
-      "CREATE GLOBAL TEMPORARY VIEW `g` AS SELECT 1",
-      "CREATE OR REPLACE GLOBAL TEMPORARY VIEW `g` AS SELECT 1",
-    ]);
+  it("double and options", () => {
+    expect(() => double("1" as never)).toThrow(TypeError);
+    expect(() => generated.fromJson(col("j"), "a INT", { mode: 1 } as never)).toThrow(TypeError);
+    for (const bad of [42, "mode", null, ["a"]]) {
+      expect(() => generated.fromJson(col("j"), "a INT", bad as never)).toThrow(TypeError);
+    }
   });
 
-  it("reads rows", async () => {
-    const { df } = recorder();
-    expect(await df.columns()).toEqual(["a"]);
-    expect(await df.isEmpty()).toBe(false);
-    expect(await df.head()).toEqual({ a: 1 });
-    expect((await df.head(2)).length).toBe(4); // the fake answers 4 rows whatever the LIMIT says
-    expect(await df.first()).toEqual({ a: 1 });
-    expect(await df.tail(2)).toEqual([{ a: 3 }, { a: 4 }]);
-    expect(await df.tail(0)).toEqual([]);
-    const seen: unknown[] = [];
-    for await (const r of df.toLocalIterator()) seen.push(r);
-    expect(seen).toHaveLength(4);
-    expect(df.isStreaming).toBe(false);
+  it("a Date outside the years 0001 to 9999", () => {
+    expect(() => lit(new Date("+010000-01-01T00:00:00Z"))).toThrow(RangeError);
+    expect(() => lit(new Date("-000001-01-01T00:00:00Z"))).toThrow(RangeError);
+  });
+
+  it("a column name that holds a variable reference", () => {
+    expect(() => col("${env:HOME}")).toThrow(TypeError);
+    expect(() => col("a.`${x}`")).toThrow(TypeError);
+    expect(() => col("a").alias("${env:HOME}")).toThrow(TypeError);
+    expect(col("$x.{y}").sql).toBe("`$x`.`{y}`");
+  });
+});
+
+describe("declared kinds", () => {
+  it.each([
+    [int(3), "3"],
+    [int(2147483648), "2147483648L"],
+    [int(3n), "3"],
+    [double(3), "3.0D"],
+    [double(0.5), "0.5D"],
+    [double(NaN), "CAST('NaN' AS DOUBLE)"],
+  ])("%o", (column, sql) => expect(column.sql).toBe(sql));
+
+  it.each([1.5, NaN, 2 ** 60])("an integer parameter refuses %s", (value) => {
+    expect(() => int(value)).toThrow(TypeError);
+  });
+});
+
+describe("generated builders", () => {
+  it("takes a string as a column name where the parameter is ColumnOrName", () => {
+    expect(generated.abs("x").sql).toBe("abs(`x`)");
+  });
+
+  it("calls the registry function, not the PySpark name", () => {
+    expect(generated.upper(lit("a")).sql).toBe("upper('a')");
+  });
+
+  it("refuses a number where the parameter takes a column or a name", () => {
+    expect(() => generated.abs(3 as unknown as string)).toThrow(TypeError);
+  });
+
+  it("leaves a trailing optional argument out", () => {
+    expect(generated.lower(col("t.s")).sql).toBe("lower(`t`.`s`)");
+    expect(generated.coalesce("a", "b").sql).toBe("coalesce(`a`, `b`)");
   });
 });
