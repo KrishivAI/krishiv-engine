@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Spill-file drop-behind (`krishiv.spill.dropBehindBytes`): a finished
-//! spill file's pages are written back and dropped from the page cache, so
+//! spill file over the manager's unsynced budget is written back and dropped from the page cache, so
 //! they no longer count against a memory cgroup; with the window at 0 they
 //! stay cached. Either way the file reads back intact. Page residency is
 //! read with `mincore` on a mapping of the file (Linux, on a disk file
@@ -132,8 +132,8 @@ struct Written {
 
 /// Writes [`batches`] with drop-behind window `window` and returns the file
 /// with its manager. With `ram` false and a window set, the periodic
-/// drop-behind during the write (before `finish`, which drops everything
-/// itself) is tested halfway: the test syncs the file being written, so
+/// drop-behind during the write (before `finish`, which starts the rest of
+/// the writeback and, past the manager's unsynced budget, syncs and drops) is tested halfway: the test syncs the file being written, so
 /// every page written so far is clean, then writes two more batches (each
 /// almost a window, so the writer drops at least once). A drop discards
 /// every clean page, so what is still cached afterwards is at most what was
@@ -227,7 +227,15 @@ fn a_finished_spill_file_is_dropped_from_the_page_cache_and_reads_back() {
     let on = write(1 << 20, ram);
     let (resident, pages) = resident_pages(on.file.path());
     eprintln!("drop-behind on: {resident} of {pages} pages cached");
-    if !ram {
+    // A finished file's writeback is only started; it is synced and dropped
+    // once the manager's unsynced files pass the window per core, which this
+    // one file does alone below 52 cores.
+    let cores = std::thread::available_parallelism().map_or(8, usize::from);
+    let synced = on.file.bytes() > (1 << 20) * u64::try_from(cores).unwrap();
+    if !synced {
+        eprintln!("{cores} cores: the file is within the unsynced budget, residency not checked");
+    }
+    if !ram && synced {
         assert!(pages > 1000, "{pages}");
         assert!(
             resident * 100 <= pages,

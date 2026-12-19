@@ -37,9 +37,11 @@ const BUF_BYTES: usize = 64 << 10;
 /// complete, and a writer that is dropped, fails or is cancelled leaves
 /// nothing behind. Durability is not a goal: spill files are scratch data
 /// that is only meaningful to the process that wrote them, and after a crash
-/// they are deleted at the next start, never read. The `fdatasync` at
-/// `finish` (with drop-behind on) is for memory, not durability: it makes
-/// the file's pages clean so they can be dropped from the page cache. Errors that surface only at `close` are not
+/// they are deleted at the next start, never read. The `fdatasync` of a
+/// finished file (with drop-behind on, once the manager's unsynced files pass
+/// their budget, see [`unsynced`](super::unsynced)) is for memory, not
+/// durability: it makes the file's pages clean so they can be dropped from
+/// the page cache. Errors that surface only at `close` are not
 /// observable on a local file system, which is why a network one is refused.
 ///
 /// # Accounting
@@ -76,7 +78,7 @@ const BUF_BYTES: usize = 64 << 10;
 /// The I/O is blocking: call it from `spawn_blocking`. Each writer holds one
 /// file descriptor until it finishes or drops. That includes waiting for the
 /// disk: the drop-behind (`krishiv.spill.dropBehindBytes`, see the module
-/// docs) syncs the file at `finish`.
+/// docs) may sync older finished files at `finish`.
 #[derive(Debug)]
 pub struct SpillWriter {
     scope: Arc<ScopeInner>,
@@ -272,6 +274,17 @@ impl SpillWriter {
         if let Some(h) = self.reservation.handle() {
             h.spill_stats().record(bytes);
         }
+        // Its writeback was started, not waited for (`drop_behind`): the
+        // record bounds such files' bytes, syncing the oldest past it.
+        let unsynced = (self.window > 0).then(|| {
+            let manager = self.scope.manager();
+            let (id, due) =
+                manager
+                    .unsynced
+                    .add(self.dest.clone(), bytes, manager.unsynced_budget());
+            due.settle();
+            id
+        });
         Ok(SpillFile::new(
             Arc::clone(&self.scope),
             self.dest.clone(),
@@ -280,6 +293,7 @@ impl SpillWriter {
             self.rows,
             self.batches,
             self.max_read,
+            unsynced,
         ))
     }
 
@@ -383,9 +397,11 @@ impl SpillWriter {
     /// Each time a window of bytes (`krishiv.spill.dropBehindBytes`) has
     /// been written, the file so far is advised `DONTNEED`: that starts
     /// writeback of what is dirty and drops what earlier calls had started
-    /// writing back (clean by now). At `finish` the file is synced and
-    /// dropped. Spill files are mostly smaller than a window, so for most
-    /// files only the `finish` step runs. Only complete frames are covered
+    /// writing back (clean by now). At `finish` the same advice starts the
+    /// rest of the writeback without waiting; the manager's record of such
+    /// files ([`unsynced`](super::unsynced)) syncs and drops the oldest once
+    /// their bytes pass `dropBehindBytes` per writer. Spill files are mostly
+    /// smaller than a window, so for most files only the `finish` step runs. Only complete frames are covered
     /// (their headers are patched in place before), so no byte is written
     /// after its range was dropped. The calls are advisory: a failure is
     /// logged and the write goes on.
@@ -397,11 +413,9 @@ impl SpillWriter {
         if let Some(out) = self.file.as_mut() {
             out.flush()
                 .map_err(|e| SpillError::io("write to", &self.tmp, e))?;
-            let file = out.get_ref();
-            if finish {
-                advisory(&self.tmp, cache::sync(file));
-            }
-            advisory(&self.tmp, cache::drop_range(file, 0, end));
+            // At `finish` too this only starts the writeback: the manager's
+            // record of unsynced files bounds what is left (`finish`).
+            advisory(&self.tmp, cache::drop_range(out.get_ref(), 0, end));
             self.started = end;
         }
         Ok(())
@@ -538,7 +552,7 @@ static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 
 /// Logs a failed page-cache call (a warning once per process, then at debug
 /// level); the spill goes on.
-fn advisory(tmp: &Path, result: std::io::Result<()>) {
+pub(super) fn advisory(tmp: &Path, result: std::io::Result<()>) {
     if let Err(e) = result {
         if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
             tracing::warn!(
