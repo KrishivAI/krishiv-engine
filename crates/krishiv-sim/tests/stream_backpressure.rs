@@ -22,9 +22,7 @@ use krishiv_exec::{ExecConfig, QueryContext, QueryId, TokioClock, WorkloadClass}
 use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
 use krishiv_shuffle::stream_remote::{RemoteSender, bridge};
 use krishiv_sim::stream::tcp_wire;
-use krishiv_stream::task::{
-    FrameInput, FrameOutput, PassThrough, StreamTask, TaskMeter, TaskTimes,
-};
+use krishiv_stream::task::{FrameInput, FrameOutput, PassThrough, StreamTask, TaskTimes};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EdgeId, EpochContext, EpochId, WatermarkView};
 use turmoil::net::{TcpListener, TcpStream};
@@ -124,13 +122,38 @@ impl FrameInput for Generator {
     }
 }
 
-/// The remote sender as a task's output.
-struct Remote(RemoteSender);
+/// The remote sender as a task's output; with a run, it appends `Sent` (the rows sent so far)
+/// to the run's log after each send.
+struct Remote(RemoteSender, Option<Arc<Mutex<Run>>>, u64);
 
 impl FrameOutput for Remote {
     fn send(&mut self, frame: StreamFrame) -> BoxFuture<'_, Result<(), KrishivError>> {
-        self.0.send(frame)
+        let rows = match &frame {
+            StreamFrame::Data(b) => b.num_rows() as u64,
+            _ => 0,
+        };
+        let Self(sender, log, sent) = self;
+        Box::pin(async move {
+            sender.send(frame).await?;
+            *sent += rows;
+            if let Some(log) = log {
+                log.lock().unwrap().events.push(Event::Sent(*sent));
+            }
+            Ok(())
+        })
     }
+}
+
+/// One host's observation, appended to the run's shared log in the order it happened; no host
+/// reads the log while the simulation runs (nothing live crosses a host).
+#[derive(Debug, Clone, Copy)]
+enum Event {
+    /// The source finished sending a frame; rows sent so far.
+    Sent(u64),
+    /// The sink received a frame: rows taken before it, and after it.
+    Received { before: u64, after: u64 },
+    /// The source task returned.
+    SourceEnd,
 }
 
 async fn connect(host: &str) -> Result<RemoteSender, KrishivError> {
@@ -149,8 +172,8 @@ async fn connect(host: &str) -> Result<RemoteSender, KrishivError> {
 struct Run {
     /// The sink's rows in order.
     keys: Vec<i64>,
-    /// Data frames the sink had taken when the source finished.
-    taken_at_source_end: Option<usize>,
+    /// Both hosts' observations, in order; read only after the simulation.
+    events: Vec<Event>,
     /// Sim time the source ran.
     source_elapsed: Duration,
     source: Option<Result<TaskTimes, String>>,
@@ -160,10 +183,6 @@ struct Run {
     reserved_max: usize,
     /// The sink pool's reservation after the reader and bridge were dropped.
     reserved_end: Option<usize>,
-    /// The source's meter, so the sink can see how far ahead it is.
-    source_meter: Option<Arc<TaskMeter>>,
-    /// The most rows sent by the source and not yet taken by the sink (queued, on the wire).
-    backlog_max_rows: u64,
     /// The most the source held unsent (its meter's gauge), and whether its pool was charged
     /// meanwhile, sampled every millisecond.
     source_held_max: u64,
@@ -205,15 +224,13 @@ async fn sink(pause: Option<Duration>, run: Arc<Mutex<Run>>) -> turmoil::Result 
             {
                 let mut r = run.lock().unwrap();
                 r.reserved_max = r.reserved_max.max(root.reserved());
-                if let Some(meter) = &r.source_meter {
-                    let taken = r.keys.len() as u64;
-                    let backlog = meter.read().rows_out.saturating_sub(taken);
-                    r.backlog_max_rows = r.backlog_max_rows.max(backlog);
-                }
+                let before = r.keys.len() as u64;
                 if let StreamFrame::Data(b) = &frame {
                     let col = b.data().column(0).as_any().downcast_ref::<Int64Array>();
                     r.keys.extend(col.unwrap().values().iter().copied());
                 }
+                let after = r.keys.len() as u64;
+                r.events.push(Event::Received { before, after });
             }
             if let Some(pause) = pause {
                 tokio::time::sleep(pause).await;
@@ -235,7 +252,7 @@ fn a_fast_source_slows_to_a_slow_sink_and_its_time_is_backpressured() {
     sim.client("sink", sink(Some(SINK_PAUSE), Arc::clone(&run)));
     let r = Arc::clone(&run);
     sim.client("source", async move {
-        let output = Remote(connect("sink").await?);
+        let output = Remote(connect("sink").await?, Some(Arc::clone(&r)), 0);
         let root = pool();
         let held = root.child("source", None);
         let id = held.register("in-flight", None);
@@ -246,7 +263,6 @@ fn a_fast_source_slows_to_a_slow_sink_and_its_time_is_backpressured() {
             Arc::new(TokioClock),
         )
         .with_in_flight(Reservation::new(held, id));
-        r.lock().unwrap().source_meter = Some(task.meter());
         let start = tokio::time::Instant::now();
         let q = query_on(Arc::clone(&root));
         let sampled = Arc::clone(&r);
@@ -268,7 +284,7 @@ fn a_fast_source_slows_to_a_slow_sink_and_its_time_is_backpressured() {
         };
         let mut r = r.lock().unwrap();
         r.source_elapsed = start.elapsed();
-        r.taken_at_source_end = Some(r.keys.len() / ROWS_N);
+        r.events.push(Event::SourceEnd);
         r.source = Some(result);
         Ok(())
     });
@@ -281,7 +297,22 @@ fn a_fast_source_slows_to_a_slow_sink_and_its_time_is_backpressured() {
     assert_eq!(times.rows_out, (FRAMES * ROWS) as u64);
     // The source could not run ahead: when it finished, the sink had taken all but what the
     // receiver's credit and the wire hold, so the source ran at the sink's pace.
-    let behind = FRAMES_N - r.taken_at_source_end.unwrap();
+    // Replayed from the log: rows sent and taken when the source ended, and the most rows sent
+    // and not yet taken when the sink received a frame (queued, on the wire).
+    let (mut sent, mut taken, mut taken_at_source_end, mut backlog_max_rows) = (0, 0, None, 0);
+    for event in &r.events {
+        match *event {
+            Event::Sent(rows) => sent = rows,
+            Event::Received { before, after } => {
+                backlog_max_rows = backlog_max_rows.max(sent.saturating_sub(before));
+                taken = after;
+            }
+            Event::SourceEnd => {
+                taken_at_source_end = Some(usize::try_from(taken).unwrap() / ROWS_N);
+            }
+        }
+    }
+    let behind = FRAMES_N - taken_at_source_end.unwrap();
     assert!(
         behind < FRAMES_N / 4,
         "the source ran {behind} frames ahead"
@@ -298,9 +329,9 @@ fn a_fast_source_slows_to_a_slow_sink_and_its_time_is_backpressured() {
     // fit in the receiver's credit plus one frame: the receiver's budget is the real bound.
     let config = config();
     let bound = config.min_input_bytes + config.receiver_bytes + config.max_frame_bytes;
-    let held = usize::try_from(r.backlog_max_rows).unwrap() * bytes_per_row();
+    let held = usize::try_from(backlog_max_rows).unwrap() * bytes_per_row();
     assert!(
-        r.backlog_max_rows > 0 && held <= bound,
+        backlog_max_rows > 0 && held <= bound,
         "{held} bytes held, bound {bound}"
     );
     assert!(r.reserved_open >= 1024 + 4096);
@@ -323,7 +354,7 @@ fn cancelling_a_stalled_source_ends_it_and_the_sink_frees_its_memory() {
     sim.client("sink", sink(None, Arc::clone(&run)));
     let r = Arc::clone(&run);
     sim.client("source", async move {
-        let output = Remote(connect("sink").await?);
+        let output = Remote(connect("sink").await?, None, 0);
         let mut task = StreamTask::new(
             Generator::new(),
             PassThrough::default(),

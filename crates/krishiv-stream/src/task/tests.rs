@@ -37,6 +37,24 @@ fn batch(rows: i64) -> Batch {
     Batch::new(RecordBatch::try_new(schema(), vec![Arc::new(col)]).unwrap())
 }
 
+/// `rows` values `start..start + rows`.
+fn batch_from(start: i64, rows: i64) -> Batch {
+    let col = Int64Array::from_iter_values(start..start + rows);
+    Batch::new(RecordBatch::try_new(schema(), vec![Arc::new(col)]).unwrap())
+}
+
+/// The values of a `batch` column, in order.
+fn values(batch: &Batch) -> Vec<i64> {
+    batch
+        .data()
+        .column(0)
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .unwrap()
+        .values()
+        .to_vec()
+}
+
 fn query(pool: Arc<dyn MemoryPool>) -> Arc<QueryContext> {
     QueryContext::new(
         QueryId(1),
@@ -119,12 +137,20 @@ impl FrameInput for ListInput {
 struct ListOutput {
     sent: Vec<StreamFrame>,
     clock: Option<(Arc<ManualClock>, u64)>,
+    /// Logs `sent:<kind>` for each frame, after it is kept.
+    log: Option<Log>,
 }
 
 impl FrameOutput for ListOutput {
     fn send(&mut self, frame: StreamFrame) -> BoxFuture<'_, Result<(), KrishivError>> {
         if let Some((clock, cost)) = &self.clock {
             clock.advance(*cost);
+        }
+        if let Some(log) = &self.log {
+            log.push(format!(
+                "sent:{}",
+                kinds(std::slice::from_ref(&frame)).remove(0)
+            ));
         }
         self.sent.push(frame);
         Box::pin(async { Ok(()) })
@@ -234,6 +260,7 @@ async fn each_wait_is_timed_as_idle_busy_or_backpressured() {
     let output = ListOutput {
         sent: Vec::new(),
         clock: Some((Arc::clone(&clock), 7)),
+        log: None,
     };
     let step = Doubler::new(Arc::clone(&clock), 100);
     let mut task = StreamTask::new(input, step, output, Arc::clone(&clock) as Arc<dyn Clock>);
@@ -262,6 +289,7 @@ async fn an_operator_task_reports_its_busy_time_as_compute_time_once() {
     let output = ListOutput {
         sent: Vec::new(),
         clock: Some((Arc::clone(&clock), 7)),
+        log: None,
     };
     let step = Doubler::new(Arc::clone(&clock), 100);
     let query = query(pool(1 << 20));
@@ -447,7 +475,7 @@ async fn rows_pass_a_chain_of_tasks_under_backpressure() {
     let mut sink_in =
         StreamExchangeReader::open(&b, EdgeId(4), 0, 0..1, reservation(&root, "b")).unwrap();
     let mut frames = vec![epoch_start(0)];
-    frames.extend((0..50).map(|_| StreamFrame::Data(batch(16))));
+    frames.extend((0..50).map(|i| StreamFrame::Data(batch_from(i * 16, 16))));
     frames.push(StreamFrame::End);
     let clock: Arc<dyn Clock> = Arc::new(krishiv_exec::TokioClock);
     let mut source = StreamTask::new(
@@ -464,19 +492,20 @@ async fn rows_pass_a_chain_of_tasks_under_backpressure() {
     );
     let mid_meter = mid.meter();
     let sink = async {
-        let mut rows = 0;
+        let mut seen = Vec::new();
         while let Some(frame) = sink_in.recv().await.unwrap() {
             if let StreamFrame::Data(batch) = frame {
-                rows += batch.num_rows();
+                seen.extend(values(&batch));
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
-        rows
+        seen
     };
-    let (s, m, rows) = tokio::join!(source.run(&q), mid.run(&q), sink);
+    let (s, m, seen) = tokio::join!(source.run(&q), mid.run(&q), sink);
     assert_eq!(s.unwrap().rows_out, 50 * 16);
     assert_eq!(m.unwrap().rows_out, 50 * 16);
-    assert_eq!(rows, 50 * 16);
+    // Every value once, in the order sent: no batch reordered, lost or repeated.
+    assert_eq!(seen, (0..50 * 16).collect::<Vec<i64>>());
     assert!(mid_meter.read().backpressured_ns > 0);
 }
 
@@ -835,9 +864,23 @@ fn ack(epoch: u64, source_positions: SourcePositions) -> BarrierAck {
     }
 }
 
-/// Keeps the acks it is handed.
+/// One ordered record of what a task's step built, its output sent and its ack sink took.
 #[derive(Default, Clone)]
-struct Acks(Arc<std::sync::Mutex<Vec<(BarrierAck, AckKind)>>>);
+struct Log(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl Log {
+    fn push(&self, event: String) {
+        self.0.lock().unwrap().push(event);
+    }
+
+    fn events(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// Keeps the acks it is handed, and logs each as `ack<epoch>:<kind>`.
+#[derive(Default, Clone)]
+struct Acks(Arc<std::sync::Mutex<Vec<(BarrierAck, AckKind)>>>, Log);
 
 impl Acks {
     fn taken(&self) -> Vec<(BarrierAck, AckKind)> {
@@ -847,7 +890,27 @@ impl Acks {
 
 impl AckSink for Acks {
     fn ack(&self, ack: BarrierAck, kind: AckKind) -> BoxFuture<'_, Result<(), KrishivError>> {
+        self.1.push(format!("ack{}:{kind:?}", ack.epoch.0));
         self.0.lock().unwrap().push((ack, kind));
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// Logs each frame it is sent as `sent:<kind>` (with the pool's reservation when it holds a
+/// pool) and drops it: nothing outside the task holds a batch.
+struct LoggedOutput {
+    log: Log,
+    pool: Option<Arc<dyn MemoryPool>>,
+}
+
+impl FrameOutput for LoggedOutput {
+    fn send(&mut self, frame: StreamFrame) -> BoxFuture<'_, Result<(), KrishivError>> {
+        let kind = kinds(std::slice::from_ref(&frame)).remove(0);
+        let event = match &self.pool {
+            Some(pool) => format!("sent:{kind}@{}", pool.reserved()),
+            None => format!("sent:{kind}"),
+        };
+        self.log.push(event);
         Box::pin(async { Ok(()) })
     }
 }
@@ -864,6 +927,8 @@ struct Acking {
     ack: Option<BarrierAck>,
     ack_at_end: bool,
     ending: bool,
+    /// Logs `built` each time an emit batch is built.
+    log: Option<Log>,
 }
 
 impl FrameStep for Acking {
@@ -898,6 +963,9 @@ impl FrameStep for Acking {
         } else if self.emit > 0 && self.ending {
             // Built only when asked for: the step never holds more than one.
             self.emit -= 1;
+            if let Some(log) = &self.log {
+                log.push("built".to_owned());
+            }
             Some(StreamFrame::Data(batch(self.rows)))
         } else if self.ending {
             self.ending = false;
@@ -920,33 +988,62 @@ async fn a_stepped_emit_larger_than_the_memory_limit_runs_within_it() {
     let one = batch(1024).data().get_array_memory_size();
     let root = pool(one * 3);
     let q = query(Arc::clone(&root));
+    let log = Log::default();
     let step = Acking {
         emit: 64,
         rows: 1024,
         ack_at_end: true,
+        log: Some(log.clone()),
         ..Acking::default()
     };
-    let acks = Acks::default();
+    let acks = Acks(Arc::default(), log.clone());
+    let output = LoggedOutput {
+        log: log.clone(),
+        pool: Some(Arc::clone(&root)),
+    };
     let mut task = StreamTask::new(
         ListInput::new([barrier(1), StreamFrame::End]),
         step,
-        ListOutput::default(),
+        output,
         Arc::new(krishiv_exec::TokioClock),
     )
     .with_in_flight(reservation(&root, "task"))
-    .with_acks(Box::new(acks.clone()));
+    .with_acks(Box::new(acks));
     let times = task.run(&q).await.unwrap();
     assert_eq!(
         times.rows_out,
         64 * 1024,
         "64 outputs of {one} bytes under a limit of 3"
     );
-    let sent = task.into_parts().2.sent;
-    assert_eq!(sent.len(), 66);
-    assert!(matches!(sent.last(), Some(StreamFrame::End)));
+    // Each batch is built only after the one before it went, and is charged alone while it is
+    // sent (the pool holds one batch's charge, rounded to its grant, never two); the barrier's
+    // ack follows the barrier, and the ended ack `End`.
+    let charged = times.bytes_out / 64;
+    let events = log.events();
+    let held: Vec<u64> = events
+        .iter()
+        .filter_map(|e| e.strip_prefix("sent:data1024@"))
+        .map(|n| n.parse().unwrap())
+        .collect();
+    assert_eq!(held.len(), 64);
+    assert!(
+        held.iter().all(|h| *h >= charged && *h < 2 * charged),
+        "one batch of {charged} bytes charged per send: {held:?}"
+    );
+    let mut want = vec!["sent:barrier1@0".to_owned(), "ack1:Barrier".to_owned()];
+    for _ in 0..64 {
+        want.extend(["built".to_owned(), "sent:data".to_owned()]);
+    }
+    want.extend(["sent:end@0".to_owned(), "ack2:Ended".to_owned()]);
+    let shape: Vec<String> = events
+        .iter()
+        .map(|e| match e.strip_prefix("sent:data1024@") {
+            Some(_) => "sent:data".to_owned(),
+            None => e.clone(),
+        })
+        .collect();
+    assert_eq!(shape, want);
     assert_eq!(root.reserved(), 0);
-    let kinds: Vec<_> = acks.taken().iter().map(|(a, k)| (a.epoch.0, *k)).collect();
-    assert_eq!(kinds, [(1, AckKind::Barrier), (2, AckKind::Ended)]);
 }
 
 /// A source task's barrier ack holds the reader's position at the barrier: exactly the rows
@@ -968,18 +1065,33 @@ async fn a_barrier_ack_holds_the_source_positions_at_its_cut() {
     };
     let input = SourceInput::new(reader, control, Arc::clone(&clock))
         .with_unit(split.clone(), unit.clone());
-    let acks = Acks::default();
+    let log = Log::default();
+    let acks = Acks(Arc::default(), log.clone());
+    let output = ListOutput {
+        log: Some(log.clone()),
+        ..ListOutput::default()
+    };
     let mut task = StreamTask::new(
         input,
         Acking {
             ack_at_end: true,
             ..Acking::default()
         },
-        ListOutput::default(),
+        output,
         clock,
     )
     .with_acks(Box::new(acks.clone()));
     task.run(&query(pool(1 << 20))).await.unwrap();
+    // Each ack is handed over right after its frame went: `Barrier(1)` then its ack, `End` then
+    // the ended ack, last.
+    let events = log.events();
+    let at = |e: &str| events.iter().position(|x| x == e).unwrap();
+    assert_eq!(at("ack1:Barrier"), at("sent:barrier1") + 1, "{events:?}");
+    assert_eq!(
+        &events[events.len() - 2..],
+        ["sent:end", "ack2:Ended"],
+        "{events:?}"
+    );
     let sent = task.into_parts().2.sent;
     let before: usize = sent
         .iter()
@@ -1013,7 +1125,8 @@ async fn a_barrier_ack_holds_the_source_positions_at_its_cut() {
 /// a stateless step (no ack) at a barrier hands nothing over.
 #[tokio::test]
 async fn an_ack_at_end_is_delivered_as_ended() {
-    let acks = Acks::default();
+    let log = Log::default();
+    let acks = Acks(Arc::default(), log.clone());
     let mut task = StreamTask::new(
         ListInput::new([StreamFrame::Data(batch(2)), StreamFrame::End]),
         Acking {
@@ -1021,13 +1134,17 @@ async fn an_ack_at_end_is_delivered_as_ended() {
             epoch: 6,
             ..Acking::default()
         },
-        ListOutput::default(),
+        LoggedOutput {
+            log: log.clone(),
+            pool: None,
+        },
         ManualClock::new(),
     )
     .with_acks(Box::new(acks.clone()));
     task.run(&query(pool(1 << 20))).await.unwrap();
     let taken: Vec<_> = acks.taken().iter().map(|(a, k)| (a.epoch.0, *k)).collect();
     assert_eq!(taken, [(7, AckKind::Ended)]);
+    assert_eq!(log.events(), ["sent:data2", "sent:end", "ack7:Ended"]);
 
     let quiet = Acks::default();
     let mut task = StreamTask::new(
@@ -1282,4 +1399,160 @@ async fn a_run_dropped_inside_the_step_refuses_to_run_again() {
         again.to_string().contains("the task is finished"),
         "{again}"
     );
+}
+
+// ---- Review of 05b96b6f6 (CodeRabbit): finished runs, dropped sends, timing, source reads ----
+
+/// A `run` after one that sent `End` reads and sends nothing more and returns the same totals.
+#[tokio::test]
+async fn a_run_after_end_reads_and_sends_nothing() {
+    let mut task = StreamTask::new(
+        ListInput::new([
+            StreamFrame::Data(batch(3)),
+            StreamFrame::End,
+            StreamFrame::Data(batch(9)),
+        ]),
+        PassThrough::default(),
+        ListOutput::default(),
+        ManualClock::new(),
+    );
+    let q = query(pool(1 << 20));
+    let first = task.run(&q).await.unwrap();
+    let again = task.run(&q).await.unwrap();
+    assert_eq!(again, first);
+    let (input, _, output) = task.into_parts();
+    assert_eq!(kinds(&output.sent), ["data3", "end"]);
+    assert_eq!(input.frames.len(), 1, "the frame after End is never read");
+}
+
+/// An output that never takes its frame.
+struct StuckOutput;
+
+impl FrameOutput for StuckOutput {
+    fn send(&mut self, _: StreamFrame) -> BoxFuture<'_, Result<(), KrishivError>> {
+        Box::pin(futures::future::pending())
+    }
+}
+
+/// A `run` future dropped while a charged output waits to be sent gives the charge back and
+/// zeroes the held-bytes gauge; the task is poisoned, not leaking.
+#[tokio::test(start_paused = true)]
+async fn a_run_dropped_during_a_charged_send_gives_the_charge_back() {
+    let root = pool(1 << 20);
+    let q = query(Arc::clone(&root));
+    let mut task = StreamTask::new(
+        ListInput::new([StreamFrame::Data(batch(1024)), StreamFrame::End]),
+        PassThrough::default(),
+        StuckOutput,
+        Arc::new(krishiv_exec::TokioClock),
+    )
+    .with_in_flight(reservation(&root, "task"));
+    let meter = task.meter();
+    let timed_out = tokio::time::timeout(Duration::from_secs(1), async {
+        let mut run = std::pin::pin!(task.run(&q));
+        let waiting =
+            futures::future::poll_fn(|cx| std::task::Poll::Ready(run.as_mut().poll(cx))).await;
+        assert!(waiting.is_pending());
+        assert!(meter.read().held_bytes > 0, "the send holds its batch");
+        assert!(root.reserved() > 0, "and its charge");
+        run.await
+    })
+    .await;
+    assert!(timed_out.is_err(), "the send never finishes");
+    assert_eq!(meter.read().held_bytes, 0);
+    assert_eq!(root.reserved(), 0);
+    let e = task.run(&q).await.unwrap_err();
+    assert!(e.to_string().contains("the task is finished"), "{e}");
+}
+
+/// An input that waits `cost` ns on the clock, then fails.
+struct FailingInput(Arc<ManualClock>, u64);
+
+impl FrameInput for FailingInput {
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<(usize, StreamFrame)>, KrishivError>> {
+        self.0.advance(self.1);
+        Box::pin(async {
+            Err(InternalError {
+                message: "input broke".into(),
+            }
+            .into())
+        })
+    }
+}
+
+/// The wait for an input that then fails still counts as idle time.
+#[tokio::test]
+async fn a_failed_read_still_counts_its_wait_as_idle() {
+    let clock = ManualClock::new();
+    let mut task = StreamTask::new(
+        FailingInput(Arc::clone(&clock), 5),
+        PassThrough::default(),
+        ListOutput::default(),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    );
+    let meter = task.meter();
+    let e = task.run(&query(pool(1 << 20))).await.unwrap_err();
+    assert!(e.to_string().contains("input broke"), "{e}");
+    assert_eq!(meter.read().idle_ns, 5);
+}
+
+/// A reader that always has a watermark hint ready.
+struct HintReader(Arc<AtomicU64>);
+
+impl SplitReader for HintReader {
+    fn next(&mut self) -> BoxFuture<'_, krishiv_exec::Result<SplitEvent>> {
+        let n = self.0.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move { Ok(SplitEvent::Watermark(i64::try_from(n).unwrap())) })
+    }
+
+    fn position(&self) -> SourceOffset {
+        SourceOffset {
+            version: 1,
+            bytes: 0u64.to_le_bytes().into(),
+        }
+    }
+}
+
+/// A reader that always has a watermark hint ready still lets the executor run others and the
+/// query's cancellation through: the read yields after a bounded run of hints, keeping the latest.
+#[tokio::test(flavor = "current_thread")]
+async fn a_source_flooded_with_watermark_hints_still_yields() {
+    let reads = Arc::new(AtomicU64::new(0));
+    let clock: Arc<dyn Clock> = Arc::new(krishiv_exec::TokioClock);
+    let input = SourceInput::new(
+        HintReader(Arc::clone(&reads)),
+        TimedControl::new([]),
+        Arc::clone(&clock),
+    );
+    let mut task = StreamTask::new(input, PassThrough::default(), ListOutput::default(), clock);
+    let q = query(pool(1 << 20));
+    // `join!` polls the run first; the cancel runs only once the run has yielded.
+    let (ran, ()) = tokio::join!(task.run(&q), async { q.cancel() });
+    let e = ran.unwrap_err();
+    assert_eq!(
+        e.error_class().name(),
+        q.cancellation().error_class().name()
+    );
+    let reads = reads.load(Ordering::Relaxed);
+    assert!(reads >= 64, "{reads} reads");
+    let (input, _, output) = task.into_parts();
+    assert_eq!(
+        input.watermark_hint_us(),
+        Some(i64::try_from(reads).unwrap() - 1)
+    );
+    assert!(output.sent.is_empty());
+}
+
+/// An idle back-off past the clock's range is an `INTERNAL_ERROR`, not a panic.
+#[tokio::test]
+async fn an_unrepresentable_idle_backoff_is_an_error() {
+    let mut reader = TickReader::new(Duration::ZERO, 0);
+    reader.idle = true;
+    let clock: Arc<dyn Clock> = Arc::new(krishiv_exec::TokioClock);
+    let input = SourceInput::new(reader, TimedControl::new([]), Arc::clone(&clock))
+        .with_idle_backoff(Duration::MAX);
+    let mut task = StreamTask::new(input, PassThrough::default(), ListOutput::default(), clock);
+    let e = task.run(&query(pool(1 << 20))).await.unwrap_err();
+    assert_eq!(e.error_class().name(), "INTERNAL_ERROR");
+    assert!(e.to_string().contains("past the clock's range"), "{e}");
 }

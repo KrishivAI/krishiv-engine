@@ -151,6 +151,22 @@ fn the_ceiling_is_at_most_the_checkpoint_interval_and_at_least_the_base() {
     assert!(epoch_ceiling(&conf(&[(key, "soon")]), ms(100), ms(5000)).is_err());
 }
 
+/// A base above the checkpoint interval: unset, the ceiling is the base (the epoch never grows,
+/// and every barrier is a checkpoint barrier); any set value is refused, as no value is both at
+/// most the checkpoint interval and at least the base.
+#[test]
+fn a_base_above_the_checkpoint_interval_pins_the_ceiling_to_the_base() {
+    let key = "krishiv.stream.maxEpochInterval";
+    let (base, checkpoint) = (Duration::from_secs(20), Duration::from_secs(5));
+    assert_eq!(epoch_ceiling(&conf(&[]), base, checkpoint).unwrap(), base);
+    for value in ["5s", "20s", "30s"] {
+        assert!(
+            epoch_ceiling(&conf(&[(key, value)]), base, checkpoint).is_err(),
+            "{value}"
+        );
+    }
+}
+
 #[test]
 fn epoch_batched_runs_adapt_only_when_the_experimental_key_says_so() {
     let key = "krishiv.experimental.stream.adaptEpochs";

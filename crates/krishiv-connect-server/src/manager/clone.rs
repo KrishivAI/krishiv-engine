@@ -102,6 +102,8 @@ impl SessionManager {
             // future key change let it reach a writable source.
             let session = if caller.read_only && !session.is_read_only() {
                 session.new_read_only_session_with_profile(session.spark_profile())
+            } else if caller.no_paths && !session.is_restricted() {
+                session.new_no_paths_session_with_profile(session.spark_profile())
             } else {
                 session
             };
