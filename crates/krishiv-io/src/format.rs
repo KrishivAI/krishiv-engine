@@ -514,6 +514,12 @@ pub trait Encoder: Send {
         Ok(())
     }
 
+    /// Whether rows are held back to infer the file's layout from them, so
+    /// that a [`flush`](Self::flush) now would infer it from fewer rows.
+    fn sampling(&self) -> bool {
+        false
+    }
+
     /// Encoded bytes ready to upload, in file order.
     fn take_bytes(&mut self) -> Option<Bytes>;
 
