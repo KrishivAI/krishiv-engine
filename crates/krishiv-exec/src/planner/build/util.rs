@@ -418,10 +418,30 @@ pub(super) fn narrow_scan(
         .filter(|c| demand.contains(&c.id))
         .cloned()
         .collect();
+    // A request for a column the instance does not read is dropped with it (VS1a).
+    let variant_requests = scan
+        .variant_requests
+        .iter()
+        .filter(|r| output.iter().any(|c| r.column.root() == c.name))
+        .cloned()
+        .collect();
     (!output.is_empty() && output.len() < scan.output.len()).then(|| krishiv_plan::Scan {
         output,
+        variant_requests,
         ..scan.clone()
     })
+}
+
+/// Keeps only a scan's partition-column sites, each for Spark's dynamic
+/// partition pruning filter alone: the scan reads every row of a partition
+/// it reads, so no runtime filter keeps a row from a conjunct (or a pushed
+/// strict `variant_get`, which Spark's reader evaluates on every row it
+/// reads) that may raise on it.
+pub(in crate::planner) fn no_runtime_filters_under(scan: &mut Planned) {
+    scan.sites.retain(|s| s.partition);
+    for s in &mut scan.sites {
+        s.dpp_only = true;
+    }
 }
 
 impl Planner<'_> {
@@ -430,14 +450,18 @@ impl Planner<'_> {
     /// the filter over the scan, so it never keeps that conjunct from
     /// seeing a row (it raises on a row whose key matches nothing, even
     /// alone in its file). Dropping the scan's sites keeps joins above from
-    /// targeting it.
+    /// targeting it, except its partition columns' sites, kept for Spark's
+    /// dynamic partition pruning filter alone ([`Site::dpp_only`](crate::planner::runtime_filter::Site::dpp_only)): Spark
+    /// prunes partitions before the filter reads a row, and a partition's
+    /// rows share the value, so the filter keeps every row of a partition it
+    /// reads.
     pub(in crate::planner) fn no_runtime_filters_before(
         &self,
         scan: &mut Planned,
         predicate: &Expr,
     ) {
         if krishiv_plan::may_raise(predicate, self.env.ansi) {
-            scan.sites.clear();
+            no_runtime_filters_under(scan);
         }
     }
 

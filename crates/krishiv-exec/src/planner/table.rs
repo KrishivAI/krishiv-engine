@@ -51,6 +51,13 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
         false
     }
 
+    /// Whether a scan of the table decodes variant extractions in place of
+    /// a variant column (`ScanPushdowns::variant_requests`). The default
+    /// says no; a table whose rows on disk are not its rows must keep it.
+    fn reads_variant_requests(&self) -> bool {
+        false
+    }
+
     /// The write modes the table declared (Spark's `TableCapability`). The
     /// session checks them before planning a write; the default declares
     /// none, so a read-only table is never offered one.
@@ -190,6 +197,12 @@ impl Statistics for ProviderStatistics {
         self.0
             .provider(scan)
             .is_ok_and(|p| p.reads_rows_without_columns())
+    }
+
+    fn reads_variant_requests(&self, scan: &Scan) -> bool {
+        self.0
+            .provider(scan)
+            .is_ok_and(|p| p.reads_variant_requests())
     }
 }
 

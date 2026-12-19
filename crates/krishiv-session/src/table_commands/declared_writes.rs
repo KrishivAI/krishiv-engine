@@ -525,6 +525,7 @@ impl Session {
             },
             output: bound(&loaded.meta.columns),
             version,
+            variant_requests: Vec::new(),
         };
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let mut request = WriteRequest::new(mode, &quoted, Arc::clone(physical.schema()));

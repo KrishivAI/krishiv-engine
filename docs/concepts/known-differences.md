@@ -528,6 +528,23 @@ annotated file), and a read that asks for anything but a `variant` over an annot
 - In the `_LEGACY_ERROR_TEMP_3071` message, a read-schema field missing from the file whose type is a variant is left out
   of the printed group; Spark prints it as its Parquet form.
 
+## Variant fields read in the scan, and which partitions raise
+
+With `spark.sql.variant.pushVariantIntoScan` on, a strict `variant_get` or cast of a Parquet variant runs in the scan,
+so it raises on every row of every file the scan reads, as in Spark 4.1 and later. Which files a scan reads under a
+join follows Spark's dynamic partition pruning, with these differences:
+
+- Krishiv prunes partitions dynamically for such a scan only when the other side of the join is broadcast by a
+  `BROADCAST` hint on that side alone. Spark also prunes when it broadcasts the side by its size estimate, so where
+  Spark's estimate chooses a broadcast, Krishiv reads, and raises on, partitions Spark skips.
+- A distributed (cut) plan does not prune such a scan dynamically at all.
+- The extraction moves into the scan only for queries planned through a session (SQL, DataFrames, Spark Connect);
+  a plan optimized without session settings keeps it above the scan.
+- With the setting off, `variant_get` runs in the projection. When several strict extractions of one `SELECT` fail on
+  different rows, Spark raises the first failing row's error; Krishiv evaluates one expression over a batch at a time
+  and raises the first failing expression's, so the error class is the same and the value it names can differ. With
+  the setting on, both raise the first failing variant column's error.
+
 ## Temporary views whose names differ only in case
 
 With `spark.sql.caseSensitive=true`, `Foo` and `foo` are two temporary views, as in Spark. One query that reads

@@ -962,6 +962,7 @@ fn scan_of(table: &str, cols: &[(u64, &str)], filter: Option<Expr>) -> PhysNode 
         decided: None,
         id: ScanId(0),
         scan: krishiv_plan::Scan {
+            variant_requests: Vec::new(),
             source: krishiv_plan::ReadSource::Table {
                 time_travel: None,
                 name: table.split('.').map(str::to_owned).collect(),

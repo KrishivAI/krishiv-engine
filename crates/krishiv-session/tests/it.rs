@@ -748,6 +748,8 @@ mod variable_substitution_spark;
 mod variant_casts;
 #[path = "variant_edit_named.rs"]
 mod variant_edit_named;
+#[path = "variant_error_timing.rs"]
+mod variant_error_timing;
 #[path = "variant_get_names.rs"]
 mod variant_get_names;
 #[path = "variant_parquet.rs"]

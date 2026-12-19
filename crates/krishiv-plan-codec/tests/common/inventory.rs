@@ -163,6 +163,7 @@ pub(crate) fn table_scan() -> ScanNode {
         decided: None,
         id: ScanId(7),
         scan: Scan {
+            variant_requests: Vec::new(),
             source: ReadSource::Table {
                 time_travel: None,
                 name: vec!["spark_catalog".into(), "default".into(), "t".into()],
@@ -181,6 +182,7 @@ pub(crate) fn table_scan() -> ScanNode {
             id: FilterId(3),
             column: ColumnPath::new("a"),
             key_type: ArrowType::Int32,
+            spark_dpp: false,
         }],
         row_stage: RowStageSettings {
             min_rows: 1000,
@@ -196,6 +198,7 @@ pub(crate) fn file_scan() -> ScanNode {
         decided: None,
         id: ScanId(8),
         scan: Scan {
+            variant_requests: Vec::new(),
             source: ReadSource::files(
                 "parquet".to_owned(),
                 vec![
@@ -2140,6 +2143,44 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     ]),
                 }),
                 ..join_plan(JoinType::Inner)
+            }),
+        ),
+        (
+            // A runtime filter marked as Spark's dynamic partition pruning
+            // filter (VS-1 note §4 item 2).
+            "spark_dpp_filter",
+            PhysNode::Scan({
+                let mut s = table_scan();
+                s.runtime_filters[0].spark_dpp = true;
+                s
+            }),
+        ),
+        (
+            // Variant extractions pushed into the scan (design 0.4-VS1 §3):
+            // a value field and its 4.3 cast-error companion.
+            "variant_scan_request",
+            PhysNode::Scan({
+                let mut s = table_scan();
+                s.scan.variant_requests = vec![krishiv_io::VariantRequest {
+                    column: ColumnPath::new("v"),
+                    fields: vec![
+                        krishiv_io::VariantField {
+                            kind: krishiv_io::VariantFieldKind::Value,
+                            path: "$.a[1]".to_owned(),
+                            data_type: krishiv_types::DataType::Integer,
+                            fail_on_error: true,
+                            time_zone: "UTC".to_owned(),
+                        },
+                        krishiv_io::VariantField {
+                            kind: krishiv_io::VariantFieldKind::CastErrorFor("0".to_owned()),
+                            path: "$.a[1]".to_owned(),
+                            data_type: krishiv_types::DataType::String,
+                            fail_on_error: false,
+                            time_zone: "UTC".to_owned(),
+                        },
+                    ],
+                }];
+                s
             }),
         ),
         (

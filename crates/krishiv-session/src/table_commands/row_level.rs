@@ -764,6 +764,7 @@ impl Session {
             .collect();
         let plan =
             krishiv_plan::LogicalPlan::new(krishiv_plan::PlanNode::Scan(krishiv_plan::Scan {
+                variant_requests: Vec::new(),
                 source: krishiv_plan::ReadSource::Table {
                     time_travel: None,
                     name: vec![name.to_owned()],
