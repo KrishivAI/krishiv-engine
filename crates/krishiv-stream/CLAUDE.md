@@ -35,7 +35,9 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   per-epoch work is over half the interval and a task is backpressured, halves back after 3 calm epochs under a tenth;
   integer shares so replays agree), `CheckpointTimer` (a checkpoint barrier once `krishiv.checkpointInterval` has
   passed, S0 §2.4 as amended), `epoch_ceiling` (`krishiv.stream.maxEpochInterval`, at most the checkpoint interval),
-  `epoch_batched_adapts` (`krishiv.experimental.stream.adaptEpochs`).
+  `epoch_batched_adapts` (`krishiv.experimental.stream.adaptEpochs`); `store.rs` `CheckpointStore` (put-if-absent,
+  read, list), `create` (R13: `Created | AlreadyExists | Unknown`; an "exists" read back with identical bytes is our
+  own landed create), `MemoryCheckpointStore` with injected landed/lost/late puts.
 - `checkpoint_file.rs`: the file form of every checkpoint file (header line: kind, format version, length, CRC32C).
 - `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2); its JSON form lives only in the private `wire` module.
 
