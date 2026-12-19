@@ -55,6 +55,7 @@ use serde_json::{Value, json};
 use super::sink::{is_conflict, sink_txn};
 use super::{DeltaMvTable, delta, internal};
 use crate::commit::commit;
+use crate::engine::DeltaEngine;
 use crate::features::{WriteProtocol, check_write};
 use crate::table::{DeltaTable, OpenOptions};
 use crate::write::dml::{RowLevelPlan, stage};
@@ -118,8 +119,13 @@ impl DeltaMvTable {
         } else {
             Written::default()
         };
-        let mut files: Vec<Path> = written.paths.clone();
-        let dv_files: Mutex<Vec<Path>> = Mutex::new(Vec::new());
+        let dv_files: Arc<Mutex<Vec<Path>>> = Arc::new(Mutex::new(Vec::new()));
+        let mut guard = FileGuard {
+            engine: self.engine.clone(),
+            paths: written.paths.clone(),
+            dv_files: Arc::clone(&dv_files),
+            armed: true,
+        };
         let write_id = file_uuid();
         let query = QueryContext::new(
             QueryId(0),
@@ -154,20 +160,15 @@ impl DeltaMvTable {
             .ok_or_else(|| internal("an MV MERGE that changes nothing".to_owned()))
         }
         .await;
-        files.extend(
-            dv_files
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .drain(..),
-        );
         let mut staged = match staged {
             Ok(s) => s,
             Err(e) => {
-                delete_files(&self.engine, &files).await;
+                guard.delete_now().await;
                 return Err(e);
             }
         };
         staged.sink = Some(txn.clone());
+        let files = guard.take();
         match commit(&self.engine, snapshot, staged, w.retry).await {
             Ok(done) if done.deduplicated => {
                 delete_files(&self.engine, &files).await;
@@ -362,5 +363,56 @@ impl DeltaMvTable {
     ) -> futures::future::BoxFuture<'a, krishiv_exec::Result<DeltaAttempt>> {
         use futures::FutureExt as _;
         self.run_apply(commit, head, change).boxed()
+    }
+}
+
+/// The files one attempt wrote before its commit starts: deleted in the background when the
+/// attempt's future is dropped (a cancelled query), unless `take` disarmed it at the commit.
+struct FileGuard {
+    engine: DeltaEngine,
+    paths: Vec<Path>,
+    dv_files: Arc<Mutex<Vec<Path>>>,
+    armed: bool,
+}
+
+impl FileGuard {
+    fn all(&self) -> Vec<Path> {
+        let mut files = self.paths.clone();
+        files.extend(
+            self.dv_files
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .cloned(),
+        );
+        files
+    }
+
+    /// Deletes the files now (the attempt failed before its commit).
+    async fn delete_now(&mut self) {
+        let files = self.all();
+        delete_files(&self.engine, &files).await;
+        self.armed = false;
+    }
+
+    /// Hands the files to the commit, whose outcome may be a landed commit: no cleanup on drop.
+    fn take(&mut self) -> Vec<Path> {
+        self.armed = false;
+        self.all()
+    }
+}
+
+impl Drop for FileGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let files = self.all();
+        let engine = self.engine.clone();
+        drop(
+            self.engine
+                .handle()
+                .spawn(async move { delete_files(&engine, &files).await }),
+        );
     }
 }
