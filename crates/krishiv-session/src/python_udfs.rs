@@ -710,7 +710,7 @@ impl crate::Session {
         &self,
         def: PythonUdtfDef,
     ) -> Result<PythonUdtfEntry, KrishivError> {
-        if self.state.read_only {
+        if self.state.mode.restricted() {
             return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
         }
         self.state.python_udfs.register_udtf(def)

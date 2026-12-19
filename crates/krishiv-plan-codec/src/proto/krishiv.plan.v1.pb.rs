@@ -169,7 +169,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -268,6 +268,27 @@ pub mod node {
         /// feature: tail
         #[prost(message, tag = "35")]
         Tail(super::TailNode),
+        /// feature: stream_exchange
+        #[prost(message, tag = "36")]
+        StreamExchange(super::StreamExchangeNode),
+        /// feature: stream_exchange
+        #[prost(message, tag = "37")]
+        StreamExchangeSource(super::StreamExchangeSourceNode),
+        /// feature: ivm_v1
+        #[prost(message, tag = "38")]
+        StreamDeltaScan(super::StreamDeltaScanNode),
+        /// feature: ivm_v1
+        #[prost(message, tag = "39")]
+        StreamDeltaJoin(super::StreamDeltaJoinNode),
+        /// feature: ivm_v1
+        #[prost(message, tag = "40")]
+        StreamIncAggregate(super::StreamAggregateNode),
+        /// feature: ivm_v1
+        #[prost(message, tag = "41")]
+        StreamDistinct(super::StreamDistinctNode),
+        /// feature: ivm_v1
+        #[prost(message, tag = "42")]
+        StreamRecomputeGroups(super::StreamAggregateNode),
     }
 }
 /// feature: table_write
@@ -450,6 +471,79 @@ pub struct TailNode {
     pub input: u32,
     #[prost(uint64, tag = "2")]
     pub limit: u64,
+}
+/// feature: ivm_v1
+/// A source's change feed between two table versions, `(from_version,
+/// to_version]`, for an incremental refresh. `scan` is the source scan as a
+/// batch scan writes it (never a row-id scan). The versions are not compared:
+/// an Iceberg snapshot id is not ordered (the change reader knows the order).
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct StreamDeltaScanNode {
+    #[prost(message, optional, tag = "1")]
+    pub scan: ::core::option::Option<ScanNode>,
+    /// Absent: the whole table at `to_version`, read as insertions.
+    #[prost(int64, optional, tag = "2")]
+    pub from_version: ::core::option::Option<i64>,
+    /// Absent: up to the latest version.
+    #[prost(int64, optional, tag = "3")]
+    pub to_version: ::core::option::Option<i64>,
+}
+/// feature: ivm_v1
+/// One arranged input of a delta join.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DeltaJoinInput {
+    #[prost(uint32, tag = "1")]
+    pub input: u32,
+    /// The join-key columns, in the join's key order.
+    #[prost(uint64, repeated, tag = "2")]
+    pub keys: ::prost::alloc::vec::Vec<u64>,
+    /// The columns the arrangement stores and the join emits.
+    #[prost(uint64, repeated, tag = "3")]
+    pub projection: ::prost::alloc::vec::Vec<u64>,
+}
+/// feature: ivm_v1
+/// The n-way inner equi-join delta rule on one key tuple: at least two inputs,
+/// each with as many keys as `null_safe` has entries.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct StreamDeltaJoinNode {
+    /// The stateful operator's stable id in its query (at least 1).
+    #[prost(uint32, tag = "1")]
+    pub operator_id: u32,
+    #[prost(message, repeated, tag = "2")]
+    pub inputs: ::prost::alloc::vec::Vec<DeltaJoinInput>,
+    #[prost(bool, repeated, tag = "3")]
+    pub null_safe: ::prost::alloc::vec::Vec<bool>,
+    #[prost(message, optional, tag = "4")]
+    pub residual: ::core::option::Option<Residual>,
+}
+/// feature: ivm_v1
+/// An aggregate maintained per touched group (`stream_inc_aggregate`:
+/// invertible accumulators; `stream_recompute_groups`: recomputed from the
+/// stored input). `aggregate.input` is the input change stream. Its batch-only
+/// settings are refused on both sides: `output` is always final, `unique_keys`
+/// false (a retraction repeats its key) and `sorted_key` absent.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct StreamAggregateNode {
+    /// The stateful operator's stable id in its query (at least 1).
+    #[prost(uint32, tag = "1")]
+    pub operator_id: u32,
+    #[prost(message, optional, tag = "2")]
+    pub aggregate: ::core::option::Option<AggregateNode>,
+}
+/// feature: ivm_v1
+/// Weight counts per distinct row, emitting on zero crossings.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamDistinctNode {
+    #[prost(uint32, tag = "1")]
+    pub input: u32,
+    /// The stateful operator's stable id in its query (at least 1).
+    #[prost(uint32, tag = "2")]
+    pub operator_id: u32,
+    #[prost(uint64, repeated, tag = "3")]
+    pub keys: ::prost::alloc::vec::Vec<u64>,
+    /// A distinct aggregate's argument columns; empty for `SELECT DISTINCT`.
+    #[prost(uint64, repeated, tag = "4")]
+    pub args: ::prost::alloc::vec::Vec<u64>,
 }
 /// feature: observe
 /// `Dataset.observe`: the rows of `input` pass through unchanged while the
@@ -645,6 +739,35 @@ pub struct ExchangeSourceNode {
     /// How the exchange placed its rows.
     #[prost(message, optional, tag = "2")]
     pub partitioning: ::core::option::Option<Partitioning>,
+    /// Its columns (Arrow IPC `Schema` flatbuffer).
+    #[prost(bytes = "vec", tag = "3")]
+    pub schema: ::prost::alloc::vec::Vec<u8>,
+}
+/// feature: stream_exchange
+/// A stream exchange (0.4 S1): the rows of `input` sent over the stream edge
+/// `edge` to the task owning each row's key group (key-group hash of `keys`;
+/// none: the owner of the empty key's group). Stream plans only.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamExchangeNode {
+    #[prost(uint32, tag = "1")]
+    pub edge: u32,
+    #[prost(uint32, tag = "2")]
+    pub input: u32,
+    #[prost(uint64, repeated, tag = "3")]
+    pub keys: ::prost::alloc::vec::Vec<u64>,
+    /// Its input's columns (Arrow IPC `Schema` flatbuffer).
+    #[prost(bytes = "vec", tag = "4")]
+    pub schema: ::prost::alloc::vec::Vec<u8>,
+}
+/// feature: stream_exchange
+/// The rows a stream task receives on `edge`: a leaf of a stream plan
+/// fragment. Which senders it reads is task data.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamExchangeSourceNode {
+    #[prost(uint32, tag = "1")]
+    pub edge: u32,
+    #[prost(uint64, repeated, tag = "2")]
+    pub keys: ::prost::alloc::vec::Vec<u64>,
     /// Its columns (Arrow IPC `Schema` flatbuffer).
     #[prost(bytes = "vec", tag = "3")]
     pub schema: ::prost::alloc::vec::Vec<u8>,
