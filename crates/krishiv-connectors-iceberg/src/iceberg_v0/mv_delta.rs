@@ -92,7 +92,13 @@ impl IcebergMvTable {
         let head_version = head;
         let head = self.head_snapshot(&head_version)?;
         let base = self.committer.load(false).await?;
-        self.same_table(&head_version, &base)?;
+        if let Err(e) = self.same_table(&head_version, &base) {
+            return if e.error_class() == ErrorClass::KrishivIcebergCommitConflict {
+                Ok(DeltaAttempt::LostRace(e))
+            } else {
+                Err(e)
+            };
+        }
         if head_id(&base, &self.ref_name)?.is_none() && head.is_some() {
             return Err(internal(format!(
                 "the MV MERGE into the Iceberg table {}: ref `{}` is gone",

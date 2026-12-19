@@ -338,7 +338,11 @@ fn an_append_checked_on_another_table_is_refused_before_any_file() {
         .rt
         .block_on(sink.append(&commit(own(), 1), head, vec![range(0, 1)]))
         .unwrap_err();
-    assert_eq!(err.error_class(), ErrorClass::InternalError, "{err}");
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivIcebergCommitConflict,
+        "{err}"
+    );
     assert!(parquet_files(&f.env, false).is_empty());
     assert_eq!(f.catalog.metadata().snapshots().count(), 0);
 }

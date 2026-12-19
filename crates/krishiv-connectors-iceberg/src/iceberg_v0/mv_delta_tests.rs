@@ -574,3 +574,29 @@ fn a_key_out_of_schema_order_is_matched_by_its_columns() {
         rendered(&[(0, "n0"), (1, "u1"), (2, "n2")])
     );
 }
+
+#[test]
+fn a_merge_checked_on_another_table_is_a_lost_race_before_any_file() {
+    let f = Fixture::new(ixn_schema());
+    let sink = mv_sink(&f, "main");
+    let mut head = f.head("main");
+    let TableVersion::Iceberg { table_uuid, .. } = &mut head else {
+        panic!("not an Iceberg version");
+    };
+    *table_uuid = "00000000-0000-0000-0000-000000000000".to_owned();
+    let out = f
+        .env
+        .rt
+        .block_on(sink.apply_delta(&commit(own(), 1), head, &keyed(&[(1, "n1", 1)])))
+        .unwrap();
+    let DeltaAttempt::LostRace(e) = out else {
+        panic!("not a lost race: {out:?}");
+    };
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivIcebergCommitConflict,
+        "{e}"
+    );
+    assert!(parquet_files(&f.env, false).is_empty());
+    assert_eq!(f.catalog.metadata().snapshots().count(), 0);
+}

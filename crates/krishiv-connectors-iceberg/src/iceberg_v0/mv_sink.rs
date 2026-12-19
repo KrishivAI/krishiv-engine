@@ -46,7 +46,7 @@ use futures::future::BoxFuture;
 use iceberg::io::FileIO;
 use iceberg::spec::{Schema, TableMetadataBuilder};
 use iceberg::spec::{Snapshot, TableMetadata};
-use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_common::error::{ErrorClass, KrishivError, KrishivIcebergCommitConflict};
 use krishiv_exec::Executor;
 use krishiv_exec::mv_table::{
     ConstraintChange, DeltaAttempt, ICEBERG_MV_SOURCE_VERSIONS, MetadataChange, MvCommit, MvDelta,
@@ -259,12 +259,19 @@ impl IcebergMvTable {
             TableVersion::Iceberg { table_uuid, .. }
                 if !table_uuid.eq_ignore_ascii_case(&base.uuid().to_string()) =>
             {
-                Err(internal(format!(
-                    "the MV write to the Iceberg table {}: the table at the location is \
-                     {}, not the {table_uuid} that was checked",
-                    self.committer.name(),
-                    base.uuid()
-                )))
+                Err(KrishivError::from(KrishivIcebergCommitConflict {
+                    table: self.committer.name(),
+                    snapshot_id: "none".to_owned(),
+                    conflicting_snapshot_id: "none".to_owned(),
+                    check: "table identity".to_owned(),
+                    message: format!(
+                        "the MV write to the Iceberg table {}: the table at the location is \
+                         {}, not the {table_uuid} that was checked",
+                        self.committer.name(),
+                        base.uuid()
+                    ),
+                    files: "no file was written".to_owned(),
+                }))
             }
             _ => Ok(()),
         }
