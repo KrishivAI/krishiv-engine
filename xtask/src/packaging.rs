@@ -225,8 +225,30 @@ const ROWS: &[Row] = &[
         key: "unity",
         name: "Unity Catalog",
         source: Source::Feature("krishiv-catalogs", "unity"),
-        everywhere: Some("no artifact enables `krishiv-catalogs/unity` yet"),
-        reasons: &[],
+        everywhere: None,
+        reasons: &[
+            (
+                "cargo-install",
+                "the CLI has no `catalog-unity` feature; the Python wheel declares Unity catalogs",
+            ),
+            (
+                "cli-release",
+                "the CLI has no `catalog-unity` feature; the Python wheel declares Unity catalogs",
+            ),
+            (
+                "docker",
+                "the image's server has no `catalog-unity` feature; the Python wheel declares Unity catalogs",
+            ),
+            (
+                "crate",
+                "the facade has no `unity` feature; depend on `krishiv-catalogs` with feature `unity-session`",
+            ),
+            (
+                "crate-full",
+                "the facade has no `unity` feature; depend on `krishiv-catalogs` with feature `unity-session`",
+            ),
+            ("npm", "the addon has no catalog support yet"),
+        ],
     },
     Row {
         key: "hive",
