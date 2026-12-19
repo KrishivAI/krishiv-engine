@@ -41,7 +41,7 @@ fn a_column_in_the_clause_is_legacy_0056_at_the_expression() {
     assert_eq!(&JOIN[e.span.start..e.span.end], "l.t");
 }
 
-/// No column: a constant, a function call, a lambda's own parameter, a subquery, a version.
+/// No column: a constant, a function call, anything in a lambda body, a subquery, a version.
 #[test]
 fn a_clause_without_a_column_parses() {
     for sql in [
@@ -51,6 +51,11 @@ fn a_clause_without_a_column_parses() {
          element_at(transform(array(TIMESTAMP'2026-01-01 00:00:00'), x -> x), 1)",
         "SELECT * FROM r TIMESTAMP AS OF (SELECT max(t) FROM s)",
         "SELECT * FROM r VERSION AS OF 3",
+        // Spark's `visitLambda` makes every name in a lambda body a lambda variable, so no
+        // `references` (Spark 4.2.0 then fails analysis with `UNRESOLVED_COLUMN`, not 0056).
+        "SELECT * FROM r TIMESTAMP AS OF element_at(transform(array(1), x -> t), 1)",
+        "SELECT * FROM l JOIN r FOR SYSTEM_TIME AS OF \
+         aggregate(array(1), TIMESTAMP'2026-01-01 00:00:00', (acc, x) -> l.t) ON l.k = r.k",
     ] {
         if let Err(e) = parse_statement(sql, &ParserOptions::default()) {
             panic!("{sql}: {}", e.error);
@@ -123,8 +128,90 @@ fn with_the_flag_a_join_is_a_temporal_join_this_build_refuses() {
 #[test]
 fn the_flag_is_read_from_the_session_config() {
     let on = ParserOptions::from_conf(|k| {
-        (k == "krishiv.experimental.streaming.temporalJoin.enabled").then_some("true")
+        (k == "krishiv.experimental.streaming.temporalJoin.enabled"
+            || k == "krishiv.experimental.streaming.lookupJoin.enabled")
+            .then_some("true")
     });
-    assert!(on.temporal_join);
+    assert!(on.temporal_join && on.lookup_join);
     assert!(!ParserOptions::default().temporal_join);
+    assert!(!ParserOptions::default().lookup_join);
+}
+
+fn lookup_on() -> ParserOptions {
+    ParserOptions {
+        lookup_join: true,
+        ..ParserOptions::default()
+    }
+}
+
+#[test]
+fn with_the_lookup_flag_a_hinted_join_is_a_lookup_join_this_build_refuses() {
+    let sql = "SELECT /*+ LOOKUP(r) */ * FROM s JOIN r ON s.k = r.k";
+    let e = err(sql, &lookup_on());
+    assert_eq!(
+        e.error.error_class(),
+        ErrorClass::KrishivLookupJoinUnsupportedNotBuilt
+    );
+    assert_eq!(
+        e.error.message_parameters(),
+        [("relation", "`r`".to_owned())]
+    );
+    assert_eq!(&sql[e.span.start..e.span.end], "LOOKUP(r)");
+    for sql in [
+        "SELECT /*+ lookup(d, 'capacity', '100') */ * FROM s LEFT JOIN db.dim AS d ON s.k = d.k",
+        "SELECT /*+ LOOKUP(dim) */ * FROM s JOIN db.dim ON s.k = dim.k",
+    ] {
+        assert_eq!(
+            err(sql, &lookup_on()).error.error_class(),
+            ErrorClass::KrishivLookupJoinUnsupportedNotBuilt,
+            "{sql}"
+        );
+    }
+    for (sql, join_type) in [
+        (
+            "SELECT /*+ LOOKUP(r) */ * FROM s FULL JOIN r ON s.k = r.k",
+            "FULL OUTER",
+        ),
+        (
+            "SELECT /*+ LOOKUP(r) */ * FROM s RIGHT JOIN r ON s.k = r.k",
+            "RIGHT OUTER",
+        ),
+        ("SELECT /*+ LOOKUP(r) */ * FROM s CROSS JOIN r", "CROSS"),
+    ] {
+        let e = err(sql, &lookup_on());
+        assert_eq!(
+            e.error.error_class(),
+            ErrorClass::KrishivLookupJoinUnsupportedJoinType,
+            "{sql}"
+        );
+        assert!(
+            e.error.to_string().contains(join_type),
+            "{sql}: {}",
+            e.error
+        );
+    }
+    // The flag off, a hint naming no join's right side, or another hint: ignored.
+    for (sql, opts) in [
+        (
+            "SELECT /*+ LOOKUP(r) */ * FROM s JOIN r ON s.k = r.k",
+            ParserOptions::default(),
+        ),
+        (
+            "SELECT /*+ LOOKUP(x) */ * FROM s JOIN r ON s.k = r.k",
+            lookup_on(),
+        ),
+        (
+            "SELECT /*+ LOOKUP(s) */ * FROM s JOIN r ON s.k = r.k",
+            lookup_on(),
+        ),
+        ("SELECT /*+ LOOKUP(r) */ * FROM r", lookup_on()),
+        (
+            "SELECT /*+ BROADCAST(r) */ * FROM s JOIN r ON s.k = r.k",
+            lookup_on(),
+        ),
+    ] {
+        if let Err(e) = parse_statement(sql, &opts) {
+            panic!("{sql}: {}", e.error);
+        }
+    }
 }

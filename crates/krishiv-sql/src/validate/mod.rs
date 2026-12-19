@@ -1416,7 +1416,7 @@ impl Checker<'_> {
         for hint in &s.hints {
             hint.params.iter().try_for_each(|e| self.expr(e))?;
         }
-        Ok(())
+        self.lookup_hints(s)
     }
 
     fn select_items(&self, items: &[SelectItem]) -> R {

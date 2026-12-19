@@ -2,6 +2,11 @@
 //! The batch cases of `tests/spark-golden/stream-join-temporal/spark-4.2.0.json` (S18 part A,
 //! step 0) with the temporal and lookup join flags off: `FOR SYSTEM_TIME AS OF` on a joined
 //! relation fails as in Spark 4.2.0, and the `LOOKUP` hint changes nothing.
+//!
+//! Not checked here: the cases with `mode == "stream"` (this harness has no streaming source and
+//! sink; they come with the stream-static join's tests in parts B and C) and every case's
+//! `warnings` (the JVM's `Unrecognized hint: LOOKUP(r)` log line: Krishiv has no hint warning
+//! surface yet). Rows and errors of the batch cases are checked in full.
 #![cfg(test)]
 
 use arrow_array::{Array, RecordBatch, StringArray};
