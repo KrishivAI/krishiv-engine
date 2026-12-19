@@ -135,7 +135,7 @@ fn text_substituted_by_the_host_is_not_substituted_again() {
     // Text as written is substituted once: `${my.a}` is `$`, then `{my.b}` is not a reference.
     assert_eq!(shown(&run(&s, text)), ["${my.b}"]);
     // Substituted text is left as it is, by `sql` and by `sql_over` alike.
-    let (a, b) = (s.substitute_variables(text), "SELECT '${my.b}' y");
+    let (a, b) = (s.substitute_variables(text).unwrap(), "SELECT '${my.b}' y");
     assert_eq!(
         shown(&block_on(s.sql_substituted_boxed(&a)).unwrap()),
         ["${my.b}"]
@@ -204,15 +204,22 @@ fn a_variable_substituter_reads_one_configuration_snapshot() {
     s.conf().set("my.snap", "first").unwrap();
     let substitute = s.variable_substituter();
     s.conf().set("my.snap", "second").unwrap();
-    assert_eq!(substitute("'${my.snap}'"), "'first'");
-    assert_eq!(s.substitute_variables("'${my.snap}'"), "'second'");
+    assert_eq!(substitute("'${my.snap}'").unwrap(), "'first'");
+    assert_eq!(s.substitute_variables("'${my.snap}'").unwrap(), "'second'");
 }
 
 #[test]
 fn generated_expressions_are_not_substituted() {
     let s = Session::new().unwrap();
-    // Unset, `${my.x}` stays as written: the struct has a field of that name.
+    // With substitution off `${my.x}` stays as written (an unset key reads as the empty string
+    // otherwise): the struct has a field of that name.
+    s.conf()
+        .set("spark.sql.variable.substitute", "false")
+        .unwrap();
     let df = run(&s, "SELECT named_struct('${my.x}', 1, 'other', 2) AS s");
+    s.conf()
+        .set("spark.sql.variable.substitute", "true")
+        .unwrap();
     s.conf().set("my.x", "other").unwrap();
     let text = "s.`${my.x}`";
     assert_eq!(

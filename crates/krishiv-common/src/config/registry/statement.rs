@@ -30,7 +30,8 @@ pub static STATEMENT_RESULT_DIR: ConfigEntry = ConfigEntry {
           statement). It is created private to the server's user (0700); an existing \
           directory others may read, write or enter is refused at start. It is emptied at \
           start-up: results do not survive a restart. Unset: `krishiv server` uses a `statement-results-<port>` \
-          directory (the Spark Connect port) inside the spill directory (`krishiv.spill.dir`). Prefer a local disk.",
+          directory (the Spark Connect port) inside the spill directory (`krishiv.spill.dir`). Prefer a local disk: the directory is locked with `flock`, which on a network file system \
+          may not keep a second host out of it.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.3.3",

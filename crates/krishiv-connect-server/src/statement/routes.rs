@@ -71,7 +71,92 @@ pub(super) fn router(inner: Arc<StatementInner>) -> Router {
         .route("/api/sql/v1", any(no_route))
         .route("/api/sql/v1/", any(no_route))
         .route("/api/sql/v1/{*rest}", any(no_route))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&inner),
+            browser_guard,
+        ))
         .with_state(inner)
+}
+
+/// Requests from a browser (threat model T-W1, T-W5). With authentication off there is no token,
+/// so the shape of a request is the only defence against a web page in the operator's browser:
+/// a request that is not `GET` or `HEAD` must be `application/json`, which no CORS-simple
+/// cross-origin request can be (`415`), and on a loopback listener a `Host` outside `localhost`,
+/// `127.0.0.1`, `[::1]` and the allowed hosts is refused (`421`, DNS rebinding). Both checks come
+/// before authentication and apply to every route, 404 included.
+async fn browser_guard(
+    State(inner): State<Arc<StatementInner>>,
+    request: Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if inner.config.loopback && !host_allowed(&request, &inner.config.allowed_hosts) {
+        return refuse(
+            StatusCode::MISDIRECTED_REQUEST,
+            "the Host header is not one this listener serves",
+        );
+    }
+    if !matches!(
+        *request.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD
+    ) && !json_content_type(request.headers())
+    {
+        return refuse(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "the Content-Type must be application/json",
+        );
+    }
+    next.run(request).await
+}
+
+fn refuse(status: StatusCode, reason: &str) -> Response {
+    let mut response = invalid(reason);
+    *response.status_mut() = status;
+    response
+}
+
+fn json_content_type(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("application/json")
+        })
+}
+
+/// The host part of `Host` (no port) is a loopback name or one the operator allowed.
+fn host_allowed(request: &Request, allowed: &[String]) -> bool {
+    let Some(host) = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| request.uri().host())
+    else {
+        return false;
+    };
+    let is_port = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    // `[v6]` or `[v6]:port` for an IPv6 literal, else `name` or `name:port`; anything else is refused.
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        let Some((inner, tail)) = rest.split_once(']') else {
+            return false;
+        };
+        if !(tail.is_empty() || tail.strip_prefix(':').is_some_and(is_port)) {
+            return false;
+        }
+        format!("[{inner}]")
+    } else {
+        match host.rsplit_once(':') {
+            Some((h, port)) if is_port(port) => h.to_owned(),
+            Some(_) => return false,
+            None => host.to_owned(),
+        }
+    };
+    let name = name.to_ascii_lowercase();
+    matches!(name.as_str(), "localhost" | "127.0.0.1" | "[::1]")
+        || allowed.iter().any(|a| a.eq_ignore_ascii_case(&name))
 }
 
 fn json_response(status: StatusCode, body: &Value) -> Response {
@@ -243,11 +328,20 @@ fn accepted(headers: &HeaderMap, can: &[Format]) -> Option<Format> {
             }
             let mut q = 1000;
             for param in parts {
-                if let Some((k, v)) = param.split_once('=')
-                    && k.trim().eq_ignore_ascii_case("q")
-                {
-                    // A weight that does not parse is no range at all.
-                    q = weight(v.trim())?;
+                match param.split_once('=') {
+                    Some((k, v)) if k.trim().eq_ignore_ascii_case("q") => {
+                        // A weight that does not parse is no range at all.
+                        q = weight(v.trim())?;
+                    }
+                    // Neither representation has parameters (RFC 9110 §12.5.1): a range that
+                    // asks for one (`profile=`, `charset=`) matches neither.
+                    _ if param.trim().is_empty() => {}
+                    // `charset=utf-8` is what JSON already is, and some clients send it.
+                    Some((k, v))
+                        if k.trim().eq_ignore_ascii_case("charset")
+                            && v.trim().trim_matches('"').eq_ignore_ascii_case("utf-8")
+                            && media == "application/json" => {}
+                    _ => return None,
                 }
             }
             Some((media, q))
@@ -316,6 +410,8 @@ enum ReadFailure {
     Gone,
     /// Anything else (an engine bug): `500`.
     Internal(KrishivError),
+    /// More list or map elements than a JSON answer holds: Arrow serves it.
+    TooManyElements,
 }
 
 fn internal(what: &str, e: &dyn std::fmt::Display) -> KrishivError {
@@ -331,11 +427,14 @@ async fn read_json(
     inner: &Arc<StatementInner>,
     record: &Record,
     manifest: &model::Manifest,
-) -> Result<Value, ReadFailure> {
+    permit: ReadPermit,
+) -> Result<(Value, ReadPermit), ReadFailure> {
     let store = Arc::clone(&inner.store);
     let id = record.id.clone();
     let chunks = manifest.chunks.len();
     let types: Vec<_> = manifest.columns.iter().map(|c| c.spark.clone()).collect();
+    // The permit moves into the job: a request dropped mid-read leaves the read running, and its
+    // slot stays taken until the job ends.
     tokio::task::spawn_blocking(move || {
         let mut batches = Vec::new();
         for index in 0..chunks {
@@ -356,8 +455,11 @@ async fn read_json(
             }
         }
         super::json::rows(&batches, &types)
-            .map(Value::Array)
-            .map_err(ReadFailure::Internal)
+            .map(|rows| (Value::Array(rows), permit))
+            .map_err(|e| match e {
+                super::json::RowsError::TooManyElements => ReadFailure::TooManyElements,
+                super::json::RowsError::Internal(e) => ReadFailure::Internal(e),
+            })
     })
     .await
     .map_err(|e| ReadFailure::Internal(internal("a kept result read", &e)))?
@@ -403,7 +505,7 @@ async fn inline_rows(
     let Ok(permit) = inner.reads.acquire(&record.owner) else {
         return Ok(None);
     };
-    let rows = read_json(inner, record, manifest).await?;
+    let (rows, permit) = read_json(inner, record, manifest, permit).await?;
     Ok(Some((rows, permit)))
 }
 
@@ -437,17 +539,20 @@ const PIECE_BYTES: usize = 64 * 1024;
 fn chunk_body(file: std::fs::File, permit: ReadPermit) -> Body {
     let pieces = futures::stream::unfold(Some((file, permit)), |state| async move {
         let (mut file, permit) = state?;
+        // The permit rides in the job, so a dropped body cannot free it under a running read.
         let read = tokio::task::spawn_blocking(move || {
             use std::io::Read as _;
             let mut buf = vec![0_u8; PIECE_BYTES];
             let n = file.read(&mut buf)?;
             buf.truncate(n);
-            Ok::<_, std::io::Error>((file, buf))
+            Ok::<_, std::io::Error>((file, buf, permit))
         })
         .await;
         match read {
-            Ok(Ok((_, buf))) if buf.is_empty() => None,
-            Ok(Ok((file, buf))) => Some((Ok(bytes::Bytes::from(buf)), Some((file, permit)))),
+            Ok(Ok((_, buf, _))) if buf.is_empty() => None,
+            Ok(Ok((file, buf, permit))) => {
+                Some((Ok(bytes::Bytes::from(buf)), Some((file, permit))))
+            }
             Ok(Err(e)) => Some((Err(e), None)),
             Err(e) => Some((Err(std::io::Error::other(e)), None)),
         }
@@ -769,36 +874,37 @@ async fn result_of(inner: &Arc<StatementInner>, parts: &Parts, record: &Record) 
         },
     };
     // JSON only when the whole result fits it; a client that accepts nothing else is told why.
-    let can: &[Format] = if fits_json(&manifest) {
+    // JSON is the whole result, so only chunk 0 offers it: a later chunk goes to Arrow when the
+    // request accepts it, and a JSON-only request for one is refused as such.
+    let can: &[Format] = if fits_json(&manifest) && chunk == 0 {
         &[Format::ArrowStream, Format::Json]
     } else {
         &[Format::ArrowStream]
     };
-    match accepted(&parts.headers, can) {
+    let chosen = accepted(&parts.headers, can);
+    if chosen.is_none()
+        && chunk != 0
+        && fits_json(&manifest)
+        && accepted(&parts.headers, &[Format::Json]).is_some()
+    {
+        return invalid("a JSON answer is the whole result: chunk must be 0");
+    }
+    match chosen {
         Some(Format::Json) => {
-            if chunk != 0 {
-                return invalid("a JSON answer is the whole result: chunk must be 0");
-            }
             let permit = match inner.reads.acquire(&record.owner) {
                 Ok(p) => p,
                 Err(e) => return too_many(&e),
             };
-            match read_json(inner, record, &manifest).await {
-                Ok(rows) => held_json_response(&json!({ "rows": rows }), permit),
+            match read_json(inner, record, &manifest, permit).await {
+                Ok((rows, permit)) => held_json_response(&json!({ "rows": rows }), permit),
                 Err(ReadFailure::Gone) => gone(id),
                 Err(ReadFailure::Internal(e)) => internal_error(&e),
+                Err(ReadFailure::TooManyElements) => too_large_for_json(&manifest),
             }
         }
-        None if accepted(&parts.headers, &[Format::Json]).is_some() => error_response(
-            StatusCode::NOT_ACCEPTABLE,
-            &KrishivStatementResultTooLargeForJson {
-                rows: manifest.total_rows().to_string(),
-                bytes: manifest.total_bytes().to_string(),
-                max_rows: MAX_JSON_ROWS.to_string(),
-                max_bytes: MAX_JSON_BYTES.to_string(),
-            }
-            .into(),
-        ),
+        None if accepted(&parts.headers, &[Format::Json]).is_some() => {
+            too_large_for_json(&manifest)
+        }
         Some(Format::ArrowStream) => {
             let permit = match inner.reads.acquire(&record.owner) {
                 Ok(p) => p,
@@ -806,8 +912,14 @@ async fn result_of(inner: &Arc<StatementInner>, parts: &Parts, record: &Record) 
             };
             let store = Arc::clone(&inner.store);
             let rid = record.id.clone();
-            match tokio::task::spawn_blocking(move || store.open_chunk(&rid, chunk)).await {
-                Ok(Ok((file, len))) => {
+            let opened = tokio::task::spawn_blocking(move || {
+                store
+                    .open_chunk(&rid, chunk)
+                    .map(|(file, len)| (file, len, permit))
+            })
+            .await;
+            match opened {
+                Ok(Ok((file, len, permit))) => {
                     let mut response = Response::new(chunk_body(file, permit));
                     let headers = response.headers_mut();
                     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(ARROW_STREAM));
@@ -825,6 +937,21 @@ async fn result_of(inner: &Arc<StatementInner>, parts: &Parts, record: &Record) 
             "ask for application/vnd.apache.arrow.stream or application/json",
         ),
     }
+}
+
+/// `406`: the result does not fit a JSON answer (rows, bytes, or list and map elements); Arrow
+/// serves it.
+fn too_large_for_json(manifest: &model::Manifest) -> Response {
+    error_response(
+        StatusCode::NOT_ACCEPTABLE,
+        &KrishivStatementResultTooLargeForJson {
+            rows: manifest.total_rows().to_string(),
+            bytes: manifest.total_bytes().to_string(),
+            max_rows: MAX_JSON_ROWS.to_string(),
+            max_bytes: MAX_JSON_BYTES.to_string(),
+        }
+        .into(),
+    )
 }
 
 fn gone(id: &str) -> Response {
@@ -862,6 +989,22 @@ mod tests {
         assert_eq!(accepted(&h, &can), Some(Format::Json));
         h.append(header::ACCEPT, HeaderValue::from_static(ARROW_STREAM));
         assert_eq!(accepted(&h, &can), Some(Format::ArrowStream));
+    }
+
+    #[test]
+    fn a_parameterized_range_matches_neither_representation() {
+        let can = [Format::ArrowStream, Format::Json];
+        let h = headers(Some(
+            "application/json;profile=\"x\", application/vnd.apache.arrow.stream;q=0.5",
+        ));
+        assert_eq!(accepted(&h, &can), Some(Format::ArrowStream));
+        // A parameterless range, and one with only a weight, still match.
+        let h = headers(Some("application/json; charset=utf-8"));
+        assert_eq!(accepted(&h, &[Format::Json]), Some(Format::Json));
+        let h = headers(Some("application/json;q=0.9"));
+        assert_eq!(accepted(&h, &can), Some(Format::Json));
+        let h = headers(Some("application/json;profile=\"x\""));
+        assert_eq!(accepted(&h, &[Format::Json]), None);
     }
 
     #[test]

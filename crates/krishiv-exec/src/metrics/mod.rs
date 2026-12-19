@@ -387,18 +387,30 @@ pub struct QueryMemory {
     /// The most bytes the query held reserved at once (summed over
     /// workers: an upper bound of the query-wide peak).
     pub peak_reserved: u64,
+    /// The most bytes the scans' decoders held at once without a
+    /// reservation (`krishiv_io::ScanGate::peak_unreserved`): memory in use
+    /// that the pool did not count (summed over workers).
+    pub scan_unreserved_peak: u64,
+    /// Bytes of the scans' decode shares the arbitrator revoked to fund
+    /// other operators (`krishiv_io::ScanGate::revoked`); revoked bytes stay
+    /// in use until their units end.
+    pub scan_revoked: u64,
 }
 
 impl QueryMemory {
     /// Adds `o`, another worker's memory: limits add (each worker has its
     /// own pool; one unlimited worker leaves the query unlimited), as do
-    /// peaks.
+    /// peaks and the scans' unreserved bytes.
     pub fn merge(&mut self, o: &Self) {
         self.limit = match (self.limit, o.limit) {
             (Some(a), Some(b)) => Some(a.saturating_add(b)),
             _ => None,
         };
         self.peak_reserved = self.peak_reserved.saturating_add(o.peak_reserved);
+        self.scan_unreserved_peak = self
+            .scan_unreserved_peak
+            .saturating_add(o.scan_unreserved_peak);
+        self.scan_revoked = self.scan_revoked.saturating_add(o.scan_revoked);
     }
 }
 
