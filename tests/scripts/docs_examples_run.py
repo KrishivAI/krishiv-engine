@@ -31,6 +31,7 @@ import re
 import subprocess
 import sys
 import traceback
+from typing import Any
 
 DOCS = pathlib.Path("docs")
 PAGES = [DOCS / "get-started" / "index.md", DOCS / "guides" / "pyspark-migration.md"]
@@ -111,13 +112,13 @@ def _session():
     return krishiv.session()
 
 
-def run_page(label: str, page: list[tuple[str, str, str | None]], exempt: dict[str, str]) -> dict:
+def run_page(label: str, page: list[tuple[str, str, str | None]], exempt: dict[str, str]) -> dict[str, Any]:
     """Run one page's steps in one namespace. Every failing block is reported and the rest still run.
 
     A block is exempt when it has an inline `no-run` marker, or when the exceptions file lists its number or `*`.
     A numbered exception that now runs cleanly is stale: it is reported and the run fails, so the list shrinks.
     """
-    result = {"run": 0, "skipped": 0, "failed": 0, "reasons": {}, "stale": [], "failures": []}
+    result: dict[str, Any] = {"run": 0, "skipped": 0, "failed": 0, "reasons": {}, "stale": [], "failures": []}
     ns: dict = {"__name__": "__docs__", "spark": _session()}
 
     def skip(reason: str) -> None:
@@ -155,9 +156,9 @@ def run_page(label: str, page: list[tuple[str, str, str | None]], exempt: dict[s
     return result
 
 
-def notebook_job(nb: pathlib.Path) -> dict:
+def notebook_job(nb: pathlib.Path) -> dict[str, Any]:
     nb = nb.resolve()
-    result = {"run": 0, "skipped": 0, "failed": 0, "reasons": {}, "stale": [], "failures": []}
+    result: dict[str, Any] = {"run": 0, "skipped": 0, "failed": 0, "reasons": {}, "stale": [], "failures": []}
     ns: dict = {"__name__": "__docs__"}
     before = pathlib.Path.cwd()
     os.chdir(nb.parent)
@@ -186,7 +187,7 @@ def job_list(every: bool) -> list[pathlib.Path]:
     return list(pages) + sorted((DOCS / "notebooks").glob("*.ipynb"))
 
 
-def run_one(path: pathlib.Path) -> dict:
+def run_one(path: pathlib.Path) -> dict[str, Any]:
     if path.suffix == ".ipynb":
         return notebook_job(path)
     rel = path.as_posix()
@@ -207,13 +208,13 @@ def main() -> int:
         for t in targets:
             print(t, len(steps(t.read_text(encoding="utf-8"))) if t.suffix == ".md" else "notebook")
         return 0
-    total = {"pages": 0, "run": 0, "skipped": 0, "failed": 0, "reasons": {}}
+    total: dict[str, Any] = {"pages": 0, "run": 0, "skipped": 0, "failed": 0, "reasons": {}}
     for t in targets:
         # Each page gets a fresh interpreter, so no session state leaks between pages.
         proc = subprocess.run(
             [sys.executable, "-I", __file__, "--child", str(t)], capture_output=True, text=True, check=False
         )
-        result = {"run": 0, "skipped": 0, "failed": 0, "reasons": {}}
+        result: dict[str, Any] = {"run": 0, "skipped": 0, "failed": 0, "reasons": {}}
         for line in proc.stdout.splitlines():
             if line.startswith("RESULT "):
                 result = json.loads(line[len("RESULT ") :])
