@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The batch cases of `tests/spark-golden/stream-join-temporal/spark-4.2.0.json` (S18 part A,
-//! step 0) with the temporal and lookup join flags off: `FOR SYSTEM_TIME AS OF` on a joined
-//! relation fails as in Spark 4.2.0, and the `LOOKUP` hint changes nothing.
+//! Every case of `tests/spark-golden/stream-join-temporal/spark-4.2.0.json` (S18 part A, step 0)
+//! with the temporal and lookup join flags off: `FOR SYSTEM_TIME AS OF` on a joined relation
+//! fails as in Spark 4.2.0, and the `LOOKUP` hint changes nothing. Rows, error classes, SQLSTATEs
+//! and every named error parameter are compared exactly.
 //!
-//! Not checked here: the cases with `mode == "stream"` (this harness has no streaming source and
-//! sink; they come with the stream-static join's tests in parts B and C) and every case's
-//! `warnings` (the JVM's `Unrecognized hint: LOOKUP(r)` log line: Krishiv has no hint warning
-//! surface yet). Rows and errors of the batch cases are checked in full.
+//! The `mode == "stream"` cases read `ls`, in Spark a JSON file stream of the left rows. This
+//! harness has no streaming source, so `ls` is a view of the same rows: the check proves the
+//! query text gives Spark's recorded outcome (the errors are raised while parsing, before the
+//! source kind matters; the inner join's rows are the same for one micro-batch of every row), not
+//! that a streaming left side keeps it. The stream-static join's own tests come in parts B and C.
+//! Not checked: every case's `warnings` (the JVM's `Unrecognized hint: LOOKUP(r)` log line;
+//! Krishiv has no hint warning surface yet).
 #![cfg(test)]
 
 use arrow_array::{Array, RecordBatch, StringArray};
@@ -53,6 +57,8 @@ fn session(g: &Value) -> (Session, TempDir) {
     let right = values(&g["right"], "w");
     for sql in [
         format!("CREATE TEMPORARY VIEW l AS SELECT * FROM VALUES {left} AS x(k, t, v)"),
+        // The stream cases' left side, as a batch view (see the module doc).
+        "CREATE TEMPORARY VIEW ls AS SELECT * FROM l".to_owned(),
         format!("CREATE TEMPORARY VIEW r AS SELECT * FROM VALUES {right} AS x(k, t, w)"),
         "CREATE TABLE rt (k STRING, t TIMESTAMP, w STRING) USING parquet".to_owned(),
         format!("INSERT INTO rt VALUES {right}"),
@@ -132,13 +138,36 @@ fn check(s: &Session, case: &Value) -> Result<(), String> {
                     e.error_class().name()
                 ));
             }
-            for (name, value) in want["parameters"].as_object().expect("parameters") {
-                let value = value.as_str().expect("parameter text");
-                if !e.to_string().contains(value) {
-                    return Err(format!("{e}: no {name} {value}"));
-                }
+            if e.sql_state() != want["sqlstate"].as_str() {
+                return Err(format!(
+                    "{e}: SQLSTATE {:?}, Spark {}",
+                    e.sql_state(),
+                    want["sqlstate"]
+                ));
             }
-            Ok(())
+            let mut got: Vec<(String, String)> = e
+                .message_parameters()
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), value.clone()))
+                .collect();
+            got.sort();
+            let mut spark: Vec<(String, String)> = want["parameters"]
+                .as_object()
+                .expect("parameters")
+                .iter()
+                .map(|(name, value)| {
+                    (
+                        name.clone(),
+                        value.as_str().expect("parameter text").to_owned(),
+                    )
+                })
+                .collect();
+            spark.sort();
+            if got == spark {
+                Ok(())
+            } else {
+                Err(format!("{e}: parameters {got:?}, Spark {spark:?}"))
+            }
         }
     }
 }
@@ -150,8 +179,11 @@ fn run_section(section: &str) {
         .as_array()
         .expect("cases")
         .iter()
-        .filter(|c| c["mode"] == "batch")
-        .filter_map(|c| check(&s, c).err().map(|e| format!("{}: {e}", c["id"])))
+        .filter_map(|c| {
+            check(&s, c)
+                .err()
+                .map(|e| format!("{} ({}): {e}", c["id"], c["mode"]))
+        })
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
