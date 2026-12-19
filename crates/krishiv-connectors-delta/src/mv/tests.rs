@@ -384,8 +384,12 @@ fn schema_changes_and_constraints() {
     let mut env = Env::new();
     let mut commented = base_fields();
     commented[0]["metadata"] = json!({"comment": "the key"});
-    env.alter(&commented, &[], &mv_config());
-    assert!(env.check(1).is_clean(), "a column comment is accepted");
+    let comment = env.alter(&commented, &[], &mv_config());
+    assert_eq!(
+        env.check(1),
+        TableCheck::Clean { head: v(comment) },
+        "a column comment is accepted"
+    );
 
     let added = env.alter(
         &json!([field("k", true), field("v", true), field("extra", true)]),
@@ -457,8 +461,8 @@ fn properties_follow_the_mv_allow_list() {
         "interval 1 days",
     );
     config = with(&config, "owner", "team-a");
-    env.alter(&base_fields(), &[], &config);
-    assert!(env.check(1).is_clean());
+    let accepted = env.alter(&base_fields(), &[], &config);
+    assert_eq!(env.check(1), TableCheck::Clean { head: v(accepted) });
 
     for (key, value, expected) in [
         (
@@ -508,11 +512,11 @@ fn properties_follow_the_mv_allow_list() {
 #[test]
 fn protocol_features_outside_the_list_are_named() {
     let mut env = Env::new();
-    env.commit(&[
+    let upgraded = env.commit(&[
         info("UPGRADE PROTOCOL", &json!({})),
         protocol(&["deletionVectors", "v2Checkpoint", "domainMetadata"]),
     ]);
-    assert!(env.check(1).is_clean());
+    assert_eq!(env.check(1), TableCheck::Clean { head: v(upgraded) });
     let ict = env.commit(&[
         info("UPGRADE PROTOCOL", &json!({})),
         protocol(&[
