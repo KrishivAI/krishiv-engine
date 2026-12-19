@@ -167,8 +167,8 @@ fn overwrite_validation(commit: &MvCommit) -> Validation {
 
 /// What a commit made: this write's snapshot, or a replay of its group that landed first.
 pub(super) enum Made {
-    /// This write's snapshot, the ref's head.
-    Ours(TableMetadata),
+    /// This write's snapshot (found by its write id; a later commit may sit above it).
+    Ours(TableMetadata, i64),
     /// The snapshot of the replay (§3.2 step 5); this write's files are deleted.
     Replay(TableMetadata, i64),
 }
@@ -177,8 +177,7 @@ impl Made {
     /// The version made: the ref head, or the replay's snapshot.
     pub(super) fn version(&self, ref_name: &str) -> Result<TableVersion, KrishivError> {
         Ok(match self {
-            Self::Ours(m) => version_at(m, ref_name, head_id(m, ref_name)?),
-            Self::Replay(m, id) => version_at(m, ref_name, Some(*id)),
+            Self::Ours(m, id) | Self::Replay(m, id) => version_at(m, ref_name, Some(*id)),
         })
     }
 }
@@ -342,7 +341,7 @@ impl IcebergMvTable {
                 )
                 .await;
             return match result {
-                Ok(made @ Made::Ours(_)) => Ok(SinkCommit::Committed {
+                Ok(made @ Made::Ours(..)) => Ok(SinkCommit::Committed {
                     version: made.version(&self.ref_name)?,
                 }),
                 Ok(made @ Made::Replay(..)) => Ok(SinkCommit::NoOp {
@@ -486,9 +485,10 @@ impl IcebergMvTable {
         .await?;
         let ours = m
             .snapshots()
-            .any(|s| s.summary().additional_properties.get(WRITE_ID_PROP) == Some(&write_id));
-        if ours {
-            return Ok(Made::Ours(m));
+            .find(|s| s.summary().additional_properties.get(WRITE_ID_PROP) == Some(&write_id))
+            .map(|s| s.snapshot_id());
+        if let Some(id) = ours {
+            return Ok(Made::Ours(m, id));
         }
         // Not ours: the loop found this group landed by a replay (`Validation::replay_in`, as
         // its own-key search picks it) and deleted this write's files.

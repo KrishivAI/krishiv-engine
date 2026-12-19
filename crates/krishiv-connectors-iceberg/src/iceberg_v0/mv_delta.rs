@@ -261,7 +261,7 @@ impl IcebergMvTable {
             .boxed()
             .await;
         match made {
-            Ok(made @ Made::Ours(_)) => Ok(DeltaAttempt::Done(SinkCommit::Committed {
+            Ok(made @ Made::Ours(..)) => Ok(DeltaAttempt::Done(SinkCommit::Committed {
                 version: made.version(&self.ref_name)?,
             })),
             Ok(made @ Made::Replay(..)) => Ok(DeltaAttempt::Done(SinkCommit::NoOp {
