@@ -1,0 +1,1 @@
+- python: `spark.catalog.dropTable`, `dropView`, `createDatabase`, `dropDatabase`, `listPartitions`, `listViews`, `getTableProperties`, `getCreateTableString`, `truncateTable` and `analyzeTable`, as PySpark 4.2.0 (I4b, IE-3b part 1).

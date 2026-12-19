@@ -21,7 +21,7 @@ from krishiv.errors import (
     unsupported_feature,
 )
 from krishiv.sql import _rowconv
-from krishiv.sql.catalog import CatalogMetadata, Column, Database, Function, Table
+from krishiv.sql.catalog import CatalogMetadata, Column, Database, Function, Table, TablePartition
 from krishiv.sql.column import _operand
 from krishiv.sql.conf import RuntimeConfig, _warn_if_cluster_setting
 from krishiv.sql.dataframe import DataFrame
@@ -928,6 +928,16 @@ def _qualified(name: str, db: str | None, *, global_temp_bare: bool = False) -> 
     return ".".join("`" + part.replace("`", "``") + "`" for part in parts)
 
 
+def _check_str(name: str, value: Any) -> None:
+    if not isinstance(value, str):
+        raise not_expected_type(name, "str", value)
+
+
+def _sql_str(text: str) -> str:
+    """A SQL string literal for ``text``."""
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
 class Catalog:
     """The catalog API, as ``pyspark.sql.catalog.Catalog``; the lists are Python lists of named tuples.
 
@@ -1128,6 +1138,74 @@ class Catalog:
             "createExternalTable is deprecated since Spark 2.2, use createTable instead.", FutureWarning, stacklevel=2
         )
         return self.createTable(tableName, path, source, schema, None, **options)
+
+    def dropTable(self, tableName: str, ifExists: bool = False, purge: bool = False) -> None:
+        """Drops a persistent table (``DROP TABLE``); temporary views stay (:meth:`dropTempView`)."""
+        _check_str("tableName", tableName)
+        self._session.sql(f"DROP TABLE{' IF EXISTS' if ifExists else ''} {tableName}{' PURGE' if purge else ''}")
+
+    def dropView(self, viewName: str, ifExists: bool = False) -> None:
+        """Drops a persistent view (``DROP VIEW``)."""
+        _check_str("viewName", viewName)
+        self._session.sql(f"DROP VIEW{' IF EXISTS' if ifExists else ''} {viewName}")
+
+    def createDatabase(self, dbName: str, ifNotExists: bool = False, properties: dict[str, str] | None = None) -> None:
+        """Creates a namespace (``CREATE NAMESPACE``); ``properties`` become its ``WITH DBPROPERTIES``."""
+        _check_str("dbName", dbName)
+        props = ""
+        if properties:
+            props = (
+                " WITH DBPROPERTIES ("
+                + ", ".join(f"{_sql_str(k)} = {_sql_str(v)}" for k, v in properties.items())
+                + ")"
+            )
+        self._session.sql(f"CREATE NAMESPACE{' IF NOT EXISTS' if ifNotExists else ''} {dbName}{props}")
+
+    def dropDatabase(self, dbName: str, ifExists: bool = False, cascade: bool = False) -> None:
+        """Drops a namespace (``DROP NAMESPACE``); ``cascade`` also drops its tables."""
+        _check_str("dbName", dbName)
+        self._session.sql(f"DROP NAMESPACE{' IF EXISTS' if ifExists else ''} {dbName}{' CASCADE' if cascade else ''}")
+
+    def listPartitions(self, tableName: str) -> list[TablePartition]:
+        """The partitions of ``tableName`` (``SHOW PARTITIONS``), each as its spec string."""
+        _check_str("tableName", tableName)
+        return [
+            TablePartition(partition=str(r[0])) for r in self._session.sql(f"SHOW PARTITIONS {tableName}").collect()
+        ]
+
+    def listViews(self, dbName: str | None = None, pattern: str | None = None) -> list[Table]:
+        """The views of ``dbName`` (default: the current database), filtered by the ``LIKE`` ``pattern``."""
+        if dbName is not None:
+            _check_str("dbName", dbName)
+        if pattern is not None:
+            _check_str("pattern", pattern)
+        if pattern is not None and dbName is None:
+            dbName = self.currentDatabase()
+        clause = f" IN {dbName}" if dbName is not None else ""
+        like = f" LIKE {_sql_str(pattern)}" if pattern is not None else ""
+        names = {str(r["viewName"]) for r in self._session.sql(f"SHOW VIEWS{clause}{like}").collect()}
+        return [t for t in self.listTables(dbName) if t.name in names]
+
+    def getTableProperties(self, tableName: str) -> dict[str, str]:
+        """The properties of the table or view (``SHOW TBLPROPERTIES``)."""
+        _check_str("tableName", tableName)
+        return {str(r[0]): str(r[1]) for r in self._session.sql(f"SHOW TBLPROPERTIES {tableName}").collect()}
+
+    def getCreateTableString(self, tableName: str, asSerde: bool = False) -> str:
+        """The ``SHOW CREATE TABLE`` DDL of a table or view; ``asSerde`` asks for the Hive serde form."""
+        _check_str("tableName", tableName)
+        rows = self._session.sql(f"SHOW CREATE TABLE {tableName}{' AS SERDE' if asSerde else ''}").collect()
+        return str(rows[0][0]) if rows else ""
+
+    def truncateTable(self, tableName: str) -> None:
+        """Removes all rows of a table (``TRUNCATE TABLE``); views are refused."""
+        _check_str("tableName", tableName)
+        self._session.sql(f"TRUNCATE TABLE {tableName}")
+
+    def analyzeTable(self, tableName: str, noScan: bool = False) -> None:
+        """Computes table statistics (``ANALYZE TABLE ... COMPUTE STATISTICS``); ``noScan`` skips reading the data."""
+        _check_str("tableName", tableName)
+        self._session.sql(f"ANALYZE TABLE {tableName} COMPUTE STATISTICS{' NOSCAN' if noScan else ''}")
 
     def recoverPartitions(self, tableName: str) -> None:
         """Recovers all the partitions of the table found in its location (``MSCK REPAIR TABLE``)."""
