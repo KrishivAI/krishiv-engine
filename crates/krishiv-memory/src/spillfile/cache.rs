@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Page-cache control for written spill ranges (Linux, through `rustix`;
-//! no-ops returning `Ok` elsewhere). Advisory: callers log failures and go
+//! Page-cache control for written spill ranges (Linux, through `rustix` and
+//! `libc`; no-ops returning `Ok` elsewhere). Advisory: callers log failures and go
 //! on, since the data is written either way.
 //!
 //! `POSIX_FADV_DONTNEED` on Linux starts writeback of the range's dirty
 //! pages without waiting, then drops the pages that are clean: called on a
 //! range once starts its writeback, called again later drops it.
-//! [`sync`] waits for the file's writeback (`fdatasync`), after which a
-//! drop removes everything.
+//! [`sync`] writes the file's dirty pages and waits for that writeback
+//! (`sync_file_range`), after which a drop removes everything. It waits for
+//! the data only, never a journal commit: spill files are scratch, not
+//! durable, and `fdatasync`'s commit of a new file's metadata (about 8-9 ms
+//! a file) was most of a spill's wall time (q13 SF10 200m: 824 files).
 
 use std::fs::File;
 use std::io;
@@ -23,10 +26,30 @@ pub(crate) fn drop_range(file: &File, offset: u64, len: u64) -> io::Result<()> {
     Ok(())
 }
 
-/// Waits until the file's written data is on disk (`fdatasync`).
+/// Writes the whole file's dirty pages and waits until that writeback is
+/// done, so a drop that follows removes every page. Data only: no journal
+/// commit and no metadata (see the module docs).
 pub(crate) fn sync(file: &File) -> io::Result<()> {
     #[cfg(target_os = "linux")]
-    rustix::fs::fdatasync(file)?;
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: `file` is an open file for the whole call, so its raw fd is
+        // valid; offset 0 and length 0 name the whole file; the call takes no
+        // pointers and only reads its integer arguments.
+        let r = unsafe {
+            libc::sync_file_range(
+                file.as_raw_fd(),
+                0,
+                0,
+                libc::SYNC_FILE_RANGE_WAIT_BEFORE
+                    | libc::SYNC_FILE_RANGE_WRITE
+                    | libc::SYNC_FILE_RANGE_WAIT_AFTER,
+            )
+        };
+        if r != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
     #[cfg(not(target_os = "linux"))]
     let _ = file;
     Ok(())
@@ -41,12 +64,11 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn errors_are_reported_and_empty_ranges_skipped() {
-        // A directory opened read-only: `fdatasync` and `fadvise` on it are
-        // refused or no-ops depending on the file system, but a pipe end
-        // always refuses `fadvise` (ESPIPE).
+        // A pipe end always refuses `fadvise` and `sync_file_range` (ESPIPE).
         let (r, _w) = std::io::pipe().unwrap();
         let file = File::from(std::os::fd::OwnedFd::from(r));
         assert!(drop_range(&file, 0, 4096).is_err());
+        assert!(sync(&file).is_err());
         assert!(drop_range(&file, 0, 0).is_ok(), "empty: nothing to do");
         let dir = tempfile::tempdir().unwrap();
         let f = File::create(dir.path().join("x")).unwrap();

@@ -63,18 +63,15 @@
 //!
 //! # Page cache
 //! A writer advises the kernel to write its file back and drop it from the
-//! page cache every `krishiv.spill.dropBehindBytes`, and starts the rest of
-//! the writeback at `finish` without waiting (Linux, through `rustix`).
-//! Finished files not yet synced are bounded per manager (`dropBehindBytes`
-//! per writer): past it the oldest are synced and dropped, and a file deleted
-//! before then costs no wait (module `unsynced`). Most spill files are smaller than
+//! page cache every `krishiv.spill.dropBehindBytes`, and syncs and drops it
+//! at `finish` (Linux, through `rustix`). Most spill files are smaller than
 //! the window, so for them only the `finish` step runs.
 //! Dirty spill pages count against a memory cgroup and cannot be reclaimed
 //! until they are written back: left to the kernel's writeback, a spilling
 //! query can hold hundreds of MiB of them and push its cgroup to its limit,
 //! where the OOM killer ends the process. The cost is that spill data is
 //! written to disk even when its file is deleted before the kernel would
-//! have written it, unless it is deleted before the unsynced bound syncs it.
+//! have written it.
 
 use arrow_ipc::CompressionType;
 use arrow_ipc::writer::IpcWriteOptions;
@@ -86,7 +83,6 @@ mod dir;
 mod error;
 mod format;
 mod reader;
-mod unsynced;
 mod writer;
 
 #[cfg(test)]

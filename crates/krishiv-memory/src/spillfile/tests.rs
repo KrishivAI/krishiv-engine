@@ -948,7 +948,6 @@ impl Sample {
             self.rows,
             self.batches,
             0,
-            None,
         )
     }
 
@@ -1890,61 +1889,4 @@ fn a_compressed_write_reserves_its_padded_body() {
         w.write(&batch).unwrap();
         assert_eq!(read_all(&w.finish().unwrap(), &pool).unwrap().len(), 1);
     }
-}
-
-/// Finished files are recorded unsynced up to `dropBehindBytes` per writer;
-/// past it the oldest are synced and leave the record, a dropped file leaves
-/// it at once, and with drop-behind off nothing is recorded.
-#[test]
-fn finished_unsynced_bytes_stay_within_the_budget() {
-    let dir = TestDir::new();
-    let manager = SpillManager::open(&SpillConfig {
-        drop_behind: 64 << 10,
-        ..dir.config(SpillCodec::None)
-    })
-    .unwrap()
-    .keeping(2);
-    let budget = manager.inner().unsynced_budget();
-    assert_eq!(budget, 128 << 10);
-    let scope = manager.scope().unwrap();
-    let pool = Pool::new(None);
-    let unsynced = || manager.inner().unsynced.total();
-    // About 48 KiB each: two fit the budget, a third pushes the first out.
-    let write = |start| write_file(&scope, &pool, &[int_batch(start, 6000, Weights::Const(1))]);
-    let a = write(0);
-    assert_eq!(unsynced(), a.bytes());
-    let b = write(10_000);
-    assert_eq!(unsynced(), a.bytes() + b.bytes());
-    let c = write(20_000);
-    assert_eq!(unsynced(), b.bytes() + c.bytes(), "the oldest was synced");
-    assert!(unsynced() <= budget);
-    drop(a);
-    assert_eq!(
-        unsynced(),
-        b.bytes() + c.bytes(),
-        "a was no longer recorded"
-    );
-    drop(b);
-    assert_eq!(unsynced(), c.bytes(), "a deleted file leaves the record");
-    let big = write_file(
-        &scope,
-        &pool,
-        &(0..4)
-            .map(|i| int_batch(i * 6000, 6000, Weights::Const(1)))
-            .collect::<Vec<_>>(),
-    );
-    assert!(big.bytes() > budget);
-    assert_eq!(unsynced(), 0, "over the budget alone: synced at once");
-    assert_eq!(read_all(&big, &pool).unwrap().len(), 4);
-    drop((c, big));
-
-    let dir = TestDir::new();
-    let manager = SpillManager::open(&SpillConfig {
-        drop_behind: 0,
-        ..dir.config(SpillCodec::None)
-    })
-    .unwrap();
-    let scope = manager.scope().unwrap();
-    let _f = write_file(&scope, &pool, &[int_batch(0, 6000, Weights::Const(1))]);
-    assert_eq!(manager.inner().unsynced.total(), 0, "drop-behind off");
 }

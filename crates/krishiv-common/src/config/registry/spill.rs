@@ -76,9 +76,8 @@ pub static SPILL_DROP_BEHIND_BYTES: ConfigEntry = ConfigEntry {
     doc: "How many bytes a spill writer writes before it asks the kernel to write them to disk \
           and drop them from the page cache (Linux). Dirty spill pages count against a memory \
           cgroup's limit and cannot be reclaimed until written back, so without this a spilling \
-          query can push its cgroup into the OOM killer. A finished file's writeback is started \
-          without waiting; finished files not yet synced are kept to this many bytes per core, \
-          past which the oldest are synced and dropped. `0` disables it; other platforms ignore it.",
+          query can push its cgroup into the OOM killer. A finished file is written back and \
+          dropped too. `0` disables it; other platforms ignore it.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.1.0",

@@ -39,7 +39,6 @@ use krishiv_common::config::{
     SPILL_ZSTD_LEVEL,
 };
 
-use super::unsynced::Unsynced;
 use super::writer::SpillWriter;
 use super::{SpillCodec, SpillError};
 use crate::Reservation;
@@ -206,9 +205,6 @@ pub(crate) struct ManagerInner {
     /// write running).
     contexts: Mutex<Vec<(IpcWriteContext, ContextUse)>>,
     pub(crate) keep: usize,
-    /// Finished files whose writeback was started but not waited for
-    /// ([`unsynced`](super::unsynced)), bounded by [`Self::unsynced_budget`].
-    pub(crate) unsynced: Unsynced,
     /// Holds the advisory lock; released by the kernel when dropped or when
     /// the process dies.
     _lock: File,
@@ -234,14 +230,6 @@ impl ManagerInner {
                 Err(actual) => used = actual,
             }
         }
-    }
-
-    /// The most bytes of finished, unsynced files kept in the page cache:
-    /// the drop-behind window per writer (`keep`, the cores), the bound the
-    /// running writers' windows already allow.
-    pub(crate) fn unsynced_budget(&self) -> u64 {
-        self.drop_behind
-            .saturating_mul(u64::try_from(self.keep).unwrap_or(u64::MAX))
     }
 
     /// Returns `bytes` to the cap.
@@ -429,7 +417,6 @@ impl SpillManager {
                     stale_removed,
                     contexts: Mutex::new(Vec::new()),
                     keep: std::thread::available_parallelism().map_or(8, usize::from),
-                    unsynced: Unsynced::default(),
                     _lock: lock,
                 }),
             });
@@ -554,7 +541,7 @@ impl SpillScope {
 
     /// For tests only: runs `hook` on the finishing thread at the start of
     /// every later [`SpillWriter::finish`](super::SpillWriter::finish) of a
-    /// writer of this scope and its clones (the footer, `fdatasync` and
+    /// writer of this scope and its clones (the footer, writeback wait and
     /// rename follow it), to make a finish slow. The first hook set stays
     /// for the scope's life.
     #[doc(hidden)]

@@ -30,17 +30,12 @@ struct FileInner {
     batches: u64,
     /// The most a reader reserves at once: a frame plus its decoded bound.
     max_read: usize,
-    /// Its id in the manager's record of unsynced files, if recorded.
-    unsynced: Option<u64>,
 }
 
 impl Drop for FileInner {
     fn drop(&mut self) {
         // A failure to delete is left to the scope and session cleanup.
         let _ = fs::remove_file(&self.path);
-        if let Some(id) = self.unsynced {
-            self.scope.manager().unsynced.forget(id);
-        }
         self.scope.manager().uncharge(self.bytes);
     }
 }
@@ -54,10 +49,6 @@ pub struct SpillFile {
 }
 
 impl SpillFile {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one field each of the file's description, set once by the writer"
-    )]
     pub(crate) fn new(
         scope: Arc<ScopeInner>,
         path: PathBuf,
@@ -66,7 +57,6 @@ impl SpillFile {
         rows: u64,
         batches: u64,
         max_read: usize,
-        unsynced: Option<u64>,
     ) -> Self {
         Self {
             inner: Arc::new(FileInner {
@@ -77,7 +67,6 @@ impl SpillFile {
                 rows,
                 batches,
                 max_read,
-                unsynced,
             }),
         }
     }

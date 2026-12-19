@@ -16,7 +16,7 @@ Paths are relative to this crate.
 - `src/arbitrate.rs` memory arbitrator (a breaker's finalize in progress, `ConsumerHandle::finishing` (the hash join build making its tables), counts as about to become spillable: another driver's round that cannot spill enough waits for it, then asks for spills again, before it fails or aborts; abort victim: lowest `MemoryPool::child_with_priority` priority first, default 50, then the query furthest above its share; idle finished outputs, `Spillable::idle`, rank first in a round, and `MemoryPool::spill_idle` asks the requester's query's idle outputs before `SpillOwner::reserve` self-spills: study 30 M2); `src/limit.rs` memory-limit detection (cgroup and meminfo fixtures)
 - `src/spill.rs` spill scopes and spill accounting
 - `src/spillfile/format.rs` on-disk spill format; `src/spillfile/writer.rs` and `reader.rs` frame I/O
-- `src/spillfile/dir.rs` spill directory, advisory lock and crash reclaim; `src/spillfile/unsynced.rs` the bound on finished, unsynced spill bytes
+- `src/spillfile/dir.rs` spill directory, advisory lock and crash reclaim
 - `src/loom_model.rs` loom models; `src/sync.rs` loom/std primitive switch
 
 ## Extension points
@@ -30,11 +30,11 @@ Paths are relative to this crate.
 - Concurrency primitives tested with loom (`src/loom_model.rs`; `src/sync.rs` swaps in loom's types).
 - Arbitration is cooperative: never call into, lock or mutate another task's operator state; no sync lock across an await.
 - `unsafe` allowed; every block has a `// SAFETY:` comment; runs under Miri in CI and nightly ASan/TSan (ADR 0029).
-- Spill files (`spillfile`): a finished `.spill` is complete (temp file + rename; not durable by design (any `fdatasync` is for memory): scratch data, deleted at the
+- Spill files (`spillfile`): a finished `.spill` is complete (temp file + rename; not durable by design (the drop-behind's writeback wait is for memory): scratch data, deleted at the
   next start after a crash); every frame is checksummed, so damage is `SpillError::Corrupt`, never wrong data; all names are
   generated, never user-supplied; files go on drop, a query's directory on drop or `SpillScope::cancel`; crashed sessions are
   reclaimed via a held advisory lock (not a pid); write/read scratch is accounted in the caller's `Reservation`, except the codec state and metadata builder a compressed write borrows (`spillfile/dir.rs` `ManagerInner::contexts`: one per write running plus an idle set of at most 16 MiB over all managers of the process, outside the pools; charging it failed spills at tight limits); writers drop their written pages from the page cache as they go
-  (`krishiv.spill.dropBehindBytes`, `spillfile/cache.rs` via `rustix`, no `unsafe`; advisory, failures are logged; a finished file's writeback is started, not awaited; `spillfile/unsynced.rs` bounds the bytes of such files per manager at `dropBehindBytes` x cores, syncing and dropping the oldest past it), so dirty spill pages never pile up in a cgroup.
+  (`krishiv.spill.dropBehindBytes`, `spillfile/cache.rs` via `rustix` and one `libc::sync_file_range` block; advisory, failures are logged; a finished file's data writeback is waited for (`sync_file_range`, no journal commit: `fdatasync` was ~8-9 ms a file) before its pages are dropped), so dirty spill pages never pile up in a cgroup.
 - No `unwrap`/`expect`/`panic` in library code; errors carry a Spark error class + SQLSTATE.
 
 ## ADRs (in `../krishiv-internal/adr/`)
