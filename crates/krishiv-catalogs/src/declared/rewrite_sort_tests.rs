@@ -254,6 +254,15 @@ fn every_recorded_rewrite_is_sparks() {
                 }
             }
         }
+        if name == "order.truncate" {
+            // Ids 4 and 7 tie on both keys (`truncate(4, id)` and `s`): Spark does not define
+            // their order, and ours follows how many drivers sort.
+            for (_, ids) in files.iter_mut().chain(&mut want) {
+                for id in ids.iter_mut().filter(|id| **id == Some(7)) {
+                    *id = Some(4);
+                }
+            }
+        }
         files.sort();
         want.sort();
         if files != want {
