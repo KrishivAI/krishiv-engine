@@ -24,6 +24,7 @@ pub(crate) mod manifest_cache;
 pub(crate) mod merge;
 pub(crate) mod mor_sink;
 pub(crate) mod mv;
+pub(crate) mod mv_delta;
 pub(crate) mod mv_sink;
 pub(crate) mod overwrite;
 pub(crate) mod provider;
@@ -80,6 +81,10 @@ mod mor_fault_tests;
 mod mor_sink_tests;
 #[cfg(test)]
 mod mor_tests;
+#[cfg(test)]
+mod mv_delta_interop_tests;
+#[cfg(test)]
+mod mv_delta_tests;
 #[cfg(test)]
 mod mv_overwrite_tests;
 #[cfg(test)]

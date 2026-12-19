@@ -47,9 +47,10 @@ use iceberg::io::FileIO;
 use iceberg::spec::{Schema, TableMetadataBuilder};
 use iceberg::spec::{Snapshot, TableMetadata};
 use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_exec::Executor;
 use krishiv_exec::mv_table::{
-    ConstraintChange, ICEBERG_MV_SOURCE_VERSIONS, MetadataChange, MvCommit, MvSink, SinkCommit,
-    TableCheck, TableVersion,
+    ConstraintChange, DeltaAttempt, ICEBERG_MV_SOURCE_VERSIONS, MetadataChange, MvCommit, MvDelta,
+    MvSink, SinkCommit, TableCheck, TableVersion,
 };
 use krishiv_io::PushdownExpr;
 use krishiv_memory::{ConsumerHandle, MemoryPool};
@@ -80,6 +81,11 @@ pub(crate) struct MvWriter {
     /// `history.expire.max-snapshot-age-ms` by a full refresh
     /// ([`IcebergMvTable::with_retention_ms`]).
     pub(super) retention_ms: Option<u64>,
+    /// The table the sink was opened on: an incremental MERGE plans its head through it
+    /// (`mv_delta.rs`, over newer metadata).
+    pub(super) table: Arc<IcebergTable>,
+    /// Where an incremental MERGE's position read runs ([`IcebergMvTable::with_executor`]).
+    pub(super) executor: Option<Arc<dyn Executor>>,
 }
 
 /// §2.4's snapshot retention property.
@@ -124,6 +130,8 @@ impl IcebergTable {
             clock,
             pool,
             retention_ms: None,
+            table: Arc::new(self.at_metadata(self.table.metadata().clone())?),
+            executor: None,
         });
         Ok(Some(table))
     }
@@ -131,7 +139,7 @@ impl IcebergTable {
 
 /// §3.2 step 6's validation from `head`: any data-changing snapshot after it that is not the
 /// sink's own (step 5: its own group below `c` passes, at `c` or above is this group, landed).
-fn data_changed_since(commit: &MvCommit, head: Option<i64>) -> Validation {
+pub(super) fn data_changed_since(commit: &MvCommit, head: Option<i64>) -> Validation {
     Validation {
         checks: Checks {
             added_data_files: true,
@@ -158,7 +166,7 @@ fn overwrite_validation(commit: &MvCommit) -> Validation {
 }
 
 /// What a commit made: this write's snapshot, or a replay of its group that landed first.
-enum Made {
+pub(super) enum Made {
     /// This write's snapshot, the ref's head.
     Ours(TableMetadata),
     /// The snapshot of the replay (§3.2 step 5); this write's files are deleted.
@@ -167,7 +175,7 @@ enum Made {
 
 impl Made {
     /// The version made: the ref head, or the replay's snapshot.
-    fn version(&self, ref_name: &str) -> Result<TableVersion, KrishivError> {
+    pub(super) fn version(&self, ref_name: &str) -> Result<TableVersion, KrishivError> {
         Ok(match self {
             Self::Ours(m) => version_at(m, ref_name, head_id(m, ref_name)?),
             Self::Replay(m, id) => version_at(m, ref_name, Some(*id)),
@@ -226,7 +234,7 @@ impl IcebergMvTable {
     }
 
     /// The snapshot `head` names at this table's ref.
-    fn head_snapshot(&self, head: &TableVersion) -> Result<Option<i64>, KrishivError> {
+    pub(super) fn head_snapshot(&self, head: &TableVersion) -> Result<Option<i64>, KrishivError> {
         match head {
             TableVersion::Iceberg {
                 ref_name,
@@ -344,7 +352,7 @@ impl IcebergMvTable {
     /// overwrite of every live file whose files are written under `writing` (`base` with
     /// `schema` current) and whose every attempt sets `schema`; `fresh_after` is the last column
     /// id `schema`'s fresh ids follow, if it assigned any (a rebase past it is a conflict).
-    async fn write_and_commit(
+    pub(super) async fn write_and_commit(
         &self,
         w: &MvWriter,
         commit: &MvCommit,
@@ -492,5 +500,14 @@ impl MvSink for IcebergMvTable {
         rows: Vec<RecordBatch>,
     ) -> BoxFuture<'a, Result<SinkCommit, KrishivError>> {
         self.run_overwrite(commit, table_id, schema, rows).boxed()
+    }
+
+    fn apply_delta<'a>(
+        &'a self,
+        commit: &'a MvCommit,
+        head: TableVersion,
+        delta: &'a MvDelta,
+    ) -> BoxFuture<'a, Result<DeltaAttempt, KrishivError>> {
+        self.run_apply(commit, head, delta).boxed()
     }
 }

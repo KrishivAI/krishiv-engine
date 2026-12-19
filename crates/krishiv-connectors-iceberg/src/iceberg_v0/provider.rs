@@ -402,7 +402,14 @@ impl IcebergTableProvider {
         (self.scan.env.io.clone(), Arc::clone(&self.scan.env.locate))
     }
 
-    /// The write target (a committer and the current version).
+    /// This provider committing to `target` (the MV sink's incremental MERGE: the snapshot its
+    /// ref's head names, with the metadata loaded for the commit, `mv_delta.rs`).
+    pub(super) fn with_write_target(mut self, target: Arc<WriteTarget>) -> Self {
+        self.write = Some(target);
+        self
+    }
+
+    /// Where an append or a row-level change of this provider commits, when it is a write target.
     pub(super) fn write_target(&self) -> Option<&Arc<WriteTarget>> {
         self.write.as_ref()
     }

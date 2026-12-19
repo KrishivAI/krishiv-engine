@@ -28,7 +28,7 @@ use super::sink_tests::{
 
 /// The catalog state after `land` commits, put back to the state before it: `land`'s commit
 /// is staged to land later ([`in_the_window`]).
-fn staged(f: &Fixture, land: impl FnOnce()) -> (TableMetadata, String) {
+pub(super) fn staged(f: &Fixture, land: impl FnOnce()) -> (TableMetadata, String) {
     let before = f.catalog.state();
     land();
     let after = f.catalog.state();
@@ -38,7 +38,10 @@ fn staged(f: &Fixture, land: impl FnOnce()) -> (TableMetadata, String) {
 
 /// `state` lands when the next commit request reaches the catalog, once: after the sink
 /// loaded its base, before its request is applied.
-fn in_the_window(catalog: &Arc<Catalog>, state: (TableMetadata, String)) -> Arc<AtomicBool> {
+pub(super) fn in_the_window(
+    catalog: &Arc<Catalog>,
+    state: (TableMetadata, String),
+) -> Arc<AtomicBool> {
     let fired = Arc::new(AtomicBool::new(false));
     let (weak, flag) = (Arc::downgrade(catalog), Arc::clone(&fired));
     let state = std::sync::Mutex::new(Some(state));

@@ -261,6 +261,49 @@ impl IcebergTable {
         self
     }
 
+    /// The same table (storage, limits, committer, clock) over `metadata`, a newer load of it
+    /// (the MV sink's incremental MERGE plans the head it resolves against, `mv_delta.rs`).
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when the storage's I/O runtime is gone or iceberg-rust refuses the
+    /// table.
+    pub(crate) fn at_metadata(&self, metadata: TableMetadata) -> Result<Self, KrishivError> {
+        let handle = self
+            .registered
+            .io
+            .scheduler()
+            .runtime()
+            .cloned()
+            .ok_or_else(|| {
+                KrishivError::from(krishiv_common::error::InternalError {
+                    message: "iceberg-rust needs the I/O scheduler's runtime; this scheduler has \
+                              none"
+                        .to_owned(),
+                })
+            })?;
+        let runtime = {
+            let _entered = handle.enter();
+            iceberg::Runtime::try_current().map_err(from_iceberg)?
+        };
+        let mut builder = Table::builder()
+            .metadata(metadata)
+            .identifier(self.table.identifier().clone())
+            .file_io(self.table.file_io().clone())
+            .runtime(runtime)
+            .readonly(true);
+        if let Some(location) = self.table.metadata_location() {
+            builder = builder.metadata_location(location);
+        }
+        Ok(Self {
+            table: builder.build().map_err(from_iceberg)?,
+            registered: self.registered.clone(),
+            max_metadata_bytes: self.max_metadata_bytes,
+            manifest_cache_bytes: self.manifest_cache_bytes,
+            committer: self.committer.clone(),
+            clock: self.clock.clone(),
+        })
+    }
+
     /// The same table with maintenance procedures reading `clock`.
     #[cfg(test)]
     pub(crate) fn with_clock(mut self, clock: Arc<dyn CommitClock>) -> Self {
