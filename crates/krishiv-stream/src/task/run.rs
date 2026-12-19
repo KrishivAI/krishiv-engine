@@ -6,7 +6,7 @@
 //! backpressure reaches the sources through the await chain, with no buffer of its own.
 //!
 //! Every wait is timed into a [`TaskMeter`] (ST-8(a)): reading is *idle*, the step is *busy*,
-//! sending is *backpressured*. The meter is shared, so a reporter reads it while the task runs.
+//! sending (and handing an ack to the [`AckSink`]) is *backpressured*. The meter is shared, so a reporter reads it while the task runs.
 //! A task that runs an operator ([`StreamTask::for_operator`]) also counts its busy time as the
 //! operator's `compute_time`, with its rows and batches, in plain fields merged into the query's
 //! `EXPLAIN ANALYZE` metrics once, when [`StreamTask::run`] returns (S3 design item 4; idle and
@@ -46,7 +46,9 @@
 //! ([`FrameStep::take_ack`]) and hands it to the task's [`AckSink`] as [`AckKind::Barrier`]; after
 //! an `End` went out, as [`AckKind::Ended`] (the ended task's last ack, S2 R15), so the rows after
 //! its last barrier reach a manifest. A step that returns an ack in a task without a sink is an
-//! `INTERNAL_ERROR`: the ack would be lost.
+//! `INTERNAL_ERROR`: the ack would be lost. So is an ack after `Barrier(e)` whose epoch is not
+//! `e` (it would carry another epoch's positions under this barrier), and an output after a sent
+//! `End` (the task has ended; a second `End` would be a second `Ended` ack).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -209,7 +211,7 @@ pub struct TaskTimes {
     /// The part of `busy_ns` spent on `Barrier` frames (the per-epoch work S3-B's epoch sizing
     /// weighs).
     pub barrier_ns: u64,
-    /// Nanoseconds waiting to send (no credit downstream).
+    /// Nanoseconds waiting to send (no credit downstream), and handing acks to the sink.
     pub backpressured_ns: u64,
     /// Nanoseconds waiting for input.
     pub idle_ns: u64,
@@ -273,9 +275,7 @@ pub struct StreamTask<I, S, O> {
     operator: Option<(OperatorId, OperatorMetrics)>,
     /// Set from a frame's `accept` until its last output and ack went, and after any error: a
     /// `run` dropped in between (or one that failed) may leave part of the step's output unsent,
-    /// so the task must not read on and let a `Barrier` follow a partly sent batch. Set while a send is under way and after any error: a `run` dropped mid-send (or one that
-    /// failed) leaves part of the step's output unsent, so the task must not read on and let a
-    /// `Barrier` follow a partly sent batch.
+    /// so the task must not read on and let a `Barrier` follow a partly sent batch.
     poisoned: bool,
 }
 
@@ -344,12 +344,13 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
     /// # Errors
     /// The input's, step's or output's first error, or the query's cancellation error once
     /// `query` is cancelled. The task is finished after an error, or after a `run` future dropped
-    /// while it was sending: a later `run` is an `INTERNAL_ERROR`.
+    /// between a frame's `accept` and its last output or ack: a later `run` is an
+    /// `INTERNAL_ERROR`.
     pub async fn run(&mut self, query: &QueryContext) -> Result<TaskTimes, KrishivError> {
         if self.poisoned {
             return Err(InternalError {
-                message: "stream task: run after a failed run or one dropped while it was \
-                          sending; the task is finished"
+                message: "stream task: run after a failed run or one dropped between a frame's \
+                          accept and its last output or ack; the task is finished"
                     .into(),
             }
             .into());
@@ -433,15 +434,24 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
             let Some(frame) = next? else {
                 return Ok(ended);
             };
-            let kind = match frame {
-                StreamFrame::Barrier(_) => Some(AckKind::Barrier),
-                StreamFrame::End => Some(AckKind::Ended),
+            if ended {
+                return Err(InternalError {
+                    message: format!(
+                        "stream task: the step returned an output ({}) after its End went out",
+                        frame_kind(&frame)
+                    ),
+                }
+                .into());
+            }
+            let kind = match &frame {
+                StreamFrame::Barrier(b) => Some((AckKind::Barrier, Some(b.epoch.0))),
+                StreamFrame::End => Some((AckKind::Ended, None)),
                 _ => None,
             };
-            ended |= kind == Some(AckKind::Ended);
+            ended = matches!(kind, Some((AckKind::Ended, _)));
             let sent = self.send_one(query, frame).await;
             let sent = match (sent, kind) {
-                (Ok(()), Some(kind)) => self.hand_ack(query, kind).await,
+                (Ok(()), Some((kind, epoch))) => self.hand_ack(query, kind, epoch).await,
                 (sent, _) => sent,
             };
             add(&self.meter.backpressured_ns, nanos(t1, self.clock.now()));
@@ -449,11 +459,26 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
         }
     }
 
-    /// Hands the step's ack, if any, to the sink as `kind`.
-    async fn hand_ack(&mut self, query: &QueryContext, kind: AckKind) -> Result<(), KrishivError> {
+    /// Hands the step's ack, if any, to the sink as `kind`; after `Barrier(e)` (`barrier` is `e`)
+    /// the ack must be epoch `e`'s.
+    async fn hand_ack(
+        &mut self,
+        query: &QueryContext,
+        kind: AckKind,
+        barrier: Option<u64>,
+    ) -> Result<(), KrishivError> {
         let Some(ack) = self.step.take_ack() else {
             return Ok(());
         };
+        if let Some(e) = barrier.filter(|e| *e != ack.epoch.0) {
+            return Err(InternalError {
+                message: format!(
+                    "stream task: the step returned an ack of epoch {} after Barrier({e}) went out",
+                    ack.epoch.0
+                ),
+            }
+            .into());
+        }
         let Some(sink) = self.acks.as_ref() else {
             return Err(InternalError {
                 message: format!(
@@ -499,6 +524,17 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
         }
         self.meter.held_bytes.store(0, Ordering::Relaxed);
         sent
+    }
+}
+
+/// The name of `frame`'s kind, for errors.
+fn frame_kind(frame: &StreamFrame) -> &'static str {
+    match frame {
+        StreamFrame::Data(_) => "Data",
+        StreamFrame::Barrier(_) => "Barrier",
+        StreamFrame::Watermark(_) => "Watermark",
+        StreamFrame::EpochStart(_) => "EpochStart",
+        StreamFrame::End => "End",
     }
 }
 

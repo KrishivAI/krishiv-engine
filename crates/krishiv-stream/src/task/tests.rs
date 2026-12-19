@@ -1147,3 +1147,114 @@ async fn a_cancel_during_next_output_drops_it_and_nothing_else_does() {
         "only the first output went"
     );
 }
+
+/// A step that forwards its frames, and after them emits `extra`; at a barrier it keeps an ack of
+/// `ack_skew` epochs after the barrier's.
+#[derive(Default)]
+struct Misstep {
+    out: VecDeque<StreamFrame>,
+    extra: Vec<StreamFrame>,
+    ack_skew: u64,
+    ack: Option<BarrierAck>,
+}
+
+impl FrameStep for Misstep {
+    fn accept<'a>(
+        &'a mut self,
+        _: usize,
+        frame: StreamFrame,
+        _: &'a StepInput<'a>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        if let StreamFrame::Barrier(b) = &frame {
+            self.ack = Some(ack(b.epoch.0 + self.ack_skew, Vec::new()));
+        }
+        let end = matches!(frame, StreamFrame::End);
+        self.out.push_back(frame);
+        if end {
+            self.out.extend(self.extra.drain(..));
+        }
+        Box::pin(async { Ok(()) })
+    }
+
+    fn next_output(&mut self) -> BoxFuture<'_, Result<Option<StreamFrame>, KrishivError>> {
+        let next = self.out.pop_front();
+        Box::pin(async move { Ok(next) })
+    }
+
+    fn take_ack(&mut self) -> Option<BarrierAck> {
+        self.ack.take()
+    }
+}
+
+/// An ack after `Barrier(e)` that is not epoch `e`'s fails the task before it reaches the sink:
+/// it would carry another epoch's positions under this barrier.
+#[tokio::test]
+async fn an_ack_of_another_epoch_than_its_barrier_is_an_internal_error() {
+    let acks = Acks::default();
+    let mut task = StreamTask::new(
+        ListInput::new([barrier(4), StreamFrame::End]),
+        Misstep {
+            ack_skew: 1,
+            ..Misstep::default()
+        },
+        ListOutput::default(),
+        ManualClock::new(),
+    )
+    .with_acks(Box::new(acks.clone()));
+    let e = task.run(&query(pool(1 << 20))).await.unwrap_err();
+    assert_eq!(e.error_class().name(), "INTERNAL_ERROR", "{e}");
+    assert!(
+        e.to_string().contains("ack of epoch 5 after Barrier(4)"),
+        "{e}"
+    );
+    assert!(acks.taken().is_empty());
+}
+
+/// An output after a sent `End` fails the task and is not sent: the task has ended, and a second
+/// `End` would hand over a second `Ended` ack.
+#[tokio::test]
+async fn an_output_after_end_is_an_internal_error() {
+    for extra in [StreamFrame::End, StreamFrame::Data(batch(1))] {
+        let mut task = StreamTask::new(
+            ListInput::new([StreamFrame::End]),
+            Misstep {
+                extra: vec![extra],
+                ..Misstep::default()
+            },
+            ListOutput::default(),
+            ManualClock::new(),
+        );
+        let e = task.run(&query(pool(1 << 20))).await.unwrap_err();
+        assert_eq!(e.error_class().name(), "INTERNAL_ERROR", "{e}");
+        assert!(e.to_string().contains("after its End went out"), "{e}");
+        let sent = task.into_parts().2.sent;
+        assert_eq!(kinds(&sent), kinds(&[StreamFrame::End]));
+    }
+}
+
+/// A `run` future dropped (not cancelled, no error) while the step's `next_output` is pending
+/// leaves the task poisoned: the frame was accepted and not drained, so a later `run` refuses.
+#[tokio::test(start_paused = true)]
+async fn a_run_dropped_inside_the_step_refuses_to_run_again() {
+    let step = Slow {
+        stall: true,
+        ..Slow::default()
+    };
+    let dropped = Arc::clone(&step.dropped);
+    let q = query(pool(1 << 20));
+    let mut task = StreamTask::new(
+        ListInput::new([StreamFrame::Data(batch(1)), StreamFrame::End]),
+        step,
+        ListOutput::default(),
+        Arc::new(krishiv_exec::TokioClock),
+    );
+    let timed_out = tokio::time::timeout(Duration::from_secs(1), task.run(&q)).await;
+    assert!(timed_out.is_err(), "the step stalls");
+    assert_eq!(dropped.load(Ordering::Relaxed), 1, "dropped in next_output");
+    let again = task.run(&q).await.unwrap_err();
+    assert_eq!(again.error_class().name(), "INTERNAL_ERROR", "{again}");
+    assert!(
+        again.to_string().contains("the task is finished"),
+        "{again}"
+    );
+}
