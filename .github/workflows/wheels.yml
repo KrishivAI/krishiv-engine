@@ -270,6 +270,20 @@ jobs:
         with:
           name: notices-wheel
           path: python/krishiv
+      # The fat-LTO link of krishiv-python is killed by the kernel (rustc "signal: 9", about 19 minutes in)
+      # on the 16 GB Arm runner; some runs squeak through, so the peak is just over RAM. A swap file on the
+      # host (the build container shares its memory) absorbs the overshoot; the shipped profile is unchanged.
+      - name: Swap file for the fat-LTO link
+        run: |
+          free -g; df -h / /mnt 2> /dev/null || true
+          sudo swapoff -a || true
+          for f in /mnt/krishiv-swap /krishiv-swap; do
+            if sudo fallocate -l 24G "$f" 2> /dev/null; then
+              sudo chmod 600 "$f"; sudo mkswap "$f"; sudo swapon "$f"; break
+            fi
+            sudo rm -f "$f"
+          done
+          free -g
       - name: A release-candidate tag builds the candidate's version
         shell: bash
         run: .github/scripts/rc-version.sh

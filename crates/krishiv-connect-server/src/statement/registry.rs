@@ -12,7 +12,9 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
-use krishiv_common::error::{KrishivError, KrishivServerDraining, KrishivStatementTooMany};
+use krishiv_common::error::{
+    KrishivError, KrishivServerDraining, KrishivStatementTooMany, KrishivStatementTooManyKeys,
+};
 use krishiv_session::Session;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -23,6 +25,38 @@ use crate::auth::SessionOwner;
 
 /// How long a finished statement's record is kept (ADR 0067 §2).
 pub(crate) const FORGET_AFTER: Duration = Duration::from_secs(24 * 3600);
+
+/// How long an `Idempotency-Key` answers with its first statement (HQ12): at most this, and no
+/// longer than the process lives (a compute keeps no state across a replacement).
+pub(crate) const IDEMPOTENCY_TTL: Duration = Duration::from_secs(24 * 3600);
+
+/// What [`Registry::admit_keyed`] decided.
+#[derive(Debug)]
+pub(crate) enum Admitted {
+    /// A new statement, to run.
+    New(Arc<Record>),
+    /// The key's first statement, answered again; nothing runs.
+    Replay(Arc<Record>),
+    /// The key was used with a different request.
+    Conflict,
+    /// The key's first statement is no longer kept (its record was forgotten, or only the key
+    /// is left): nothing runs, because running it again could repeat its effects. Carries its id.
+    Expired(String),
+}
+
+/// The most live `Idempotency-Key`s one caller holds. Past it a keyed request is refused (`429`)
+/// until older keys age out: a live key is never dropped to make room, since that would let its
+/// retry run the statement again. At most 255 bytes of key plus a cloned `SessionOwner` and a
+/// statement id per entry: some tens of MB per caller at the bound, for 24 hours, unaccounted.
+pub(crate) const MAX_KEYS_PER_CALLER: usize = 100_000;
+
+/// The first statement of one `(caller, Idempotency-Key)`.
+#[derive(Debug)]
+struct Keyed {
+    id: String,
+    fingerprint: u64,
+    at: Instant,
+}
 
 /// The most finished statements a caller's records keep (ADR 0067 §2): past it the oldest is
 /// forgotten and its result removed.
@@ -212,6 +246,9 @@ pub(crate) fn new_id() -> Result<String, KrishivError> {
 struct Inner {
     records: HashMap<String, Arc<Record>>,
     active: HashMap<SessionOwner, usize>,
+    keyed: HashMap<(SessionOwner, String), Keyed>,
+    /// Live keys per caller, for [`MAX_KEYS_PER_CALLER`].
+    key_counts: HashMap<SessionOwner, usize>,
     /// Each caller's finished statements, oldest first.
     finished: HashMap<SessionOwner, VecDeque<String>>,
     /// Set at shutdown ([`Registry::close`]): nothing more is admitted.
@@ -252,9 +289,102 @@ impl Registry {
         owner: SessionOwner,
         format: Format,
     ) -> Result<Arc<Record>, KrishivError> {
+        let mut inner = lock(&self.inner);
+        self.admit_locked(&mut inner, owner, format)
+    }
+
+    /// [`Self::admit`] for a request with an `Idempotency-Key`: the lookup and the admission are one
+    /// step under the registry's lock, so two requests with one key never both run. The key holds for
+    /// [`IDEMPOTENCY_TTL`] from its first request; a key is the caller's own, and a request that
+    /// differs from the first (`fingerprint`) is a [`Admitted::Conflict`].
+    ///
+    /// # Errors
+    /// As [`Self::admit`].
+    pub(crate) fn admit_keyed(
+        &self,
+        owner: SessionOwner,
+        format: Format,
+        key: &str,
+        fingerprint: u64,
+        now: Instant,
+    ) -> Result<Admitted, KrishivError> {
+        let mut inner = lock(&self.inner);
+        let cap = owner.cap_key();
+        let slot = (cap.clone(), key.to_owned());
+        if let Some(first) = inner.keyed.get(&slot) {
+            if now.saturating_duration_since(first.at) < IDEMPOTENCY_TTL {
+                let id = first.id.clone();
+                if first.fingerprint != fingerprint {
+                    return Ok(Admitted::Conflict);
+                }
+                return Ok(match inner.records.get(&id).cloned() {
+                    Some(record) => Admitted::Replay(record),
+                    None => Admitted::Expired(id),
+                });
+            }
+            inner.keyed.remove(&slot);
+            Self::uncount(&mut inner, &cap);
+        }
+        if inner.key_counts.get(&cap).copied().unwrap_or(0) >= MAX_KEYS_PER_CALLER {
+            return Err(KrishivStatementTooManyKeys {
+                keys: MAX_KEYS_PER_CALLER.to_string(),
+            }
+            .into());
+        }
+        let record = self.admit_locked(&mut inner, owner, format)?;
+        inner.keyed.insert(
+            slot,
+            Keyed {
+                id: record.id.clone(),
+                fingerprint,
+                at: now,
+            },
+        );
+        *inner.key_counts.entry(cap).or_default() += 1;
+        Ok(Admitted::New(record))
+    }
+
+    /// What a key already decided, without admitting anything: `None` when the key is new (or
+    /// past its time), so the caller goes on to [`Self::admit_keyed`]. A lookup before the work of
+    /// opening a session; the answer can still change before `admit_keyed`, which decides again.
+    pub(crate) fn peek_keyed(
+        &self,
+        owner: &SessionOwner,
+        key: &str,
+        fingerprint: u64,
+        now: Instant,
+    ) -> Option<Admitted> {
+        let inner = lock(&self.inner);
+        let first = inner.keyed.get(&(owner.cap_key(), key.to_owned()))?;
+        if now.saturating_duration_since(first.at) >= IDEMPOTENCY_TTL {
+            return None;
+        }
+        if first.fingerprint != fingerprint {
+            return Some(Admitted::Conflict);
+        }
+        Some(match inner.records.get(&first.id).cloned() {
+            Some(record) => Admitted::Replay(record),
+            None => Admitted::Expired(first.id.clone()),
+        })
+    }
+
+    fn uncount(inner: &mut Inner, cap: &SessionOwner) {
+        if let Some(n) = inner.key_counts.get_mut(cap) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                inner.key_counts.remove(cap);
+            }
+        }
+    }
+
+    fn admit_locked(
+        &self,
+        inner: &mut Inner,
+        owner: SessionOwner,
+        format: Format,
+    ) -> Result<Arc<Record>, KrishivError> {
         let id = new_id()?;
         let key = owner.cap_key();
-        let mut inner = lock(&self.inner);
         // Under the map's lock: a statement is either admitted before the shutdown closed the
         // registry (and so cancelled and waited for by it) or refused.
         if inner.closed {
@@ -422,6 +552,21 @@ impl Registry {
                 }
             }
         }
+        {
+            let mut inner = lock(&self.inner);
+            let Inner {
+                keyed, key_counts, ..
+            } = &mut *inner;
+            // Only the age decides: a key outlives its record, so a retry never runs it again.
+            keyed.retain(|(cap, _), k| {
+                let live = now.saturating_duration_since(k.at) < IDEMPOTENCY_TTL;
+                if !live && let Some(n) = key_counts.get_mut(cap) {
+                    *n = n.saturating_sub(1);
+                }
+                live
+            });
+            key_counts.retain(|_, n| *n > 0);
+        }
         expired
     }
 
@@ -537,8 +682,152 @@ mod tests {
         assert!(r.get(&a.id, &owner("alice")).is_none());
     }
 
-    /// A `resultTtl` above [`FORGET_AFTER`]: the statement is forgotten at [`FORGET_AFTER`] and its
-    /// result is handed back for removal then, not left on disk (rev-f1 round 2, finding 1).
+    fn keyed(r: &Registry, who: &str, key: &str, fp: u64, now: Instant) -> Admitted {
+        r.admit_keyed(owner(who), Format::ArrowStream, key, fp, now)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_key_replays_its_first_statement_and_a_different_request_conflicts() {
+        let r = Registry::new(5);
+        let now = Instant::now();
+        let Admitted::New(first) = keyed(&r, "alice", "k", 1, now) else {
+            panic!("a new key admits");
+        };
+        let Admitted::Replay(again) = keyed(&r, "alice", "k", 1, now) else {
+            panic!("the same request replays");
+        };
+        assert_eq!(again.id, first.id);
+        assert!(matches!(
+            keyed(&r, "alice", "k", 2, now),
+            Admitted::Conflict
+        ));
+        // Neither the replay nor the conflict took a slot or made a record.
+        assert_eq!(lock(&r.inner).active.get(&owner("alice")).copied(), Some(1));
+        assert_eq!(lock(&r.inner).records.len(), 1);
+        // The key is the caller's own, and another key is another statement.
+        assert!(matches!(keyed(&r, "bob", "k", 1, now), Admitted::New(_)));
+        assert!(matches!(keyed(&r, "alice", "k2", 1, now), Admitted::New(_)));
+    }
+
+    #[test]
+    fn a_refused_admission_records_no_key() {
+        let r = Registry::new(1);
+        let now = Instant::now();
+        let _held = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+        assert!(
+            r.admit_keyed(owner("alice"), Format::ArrowStream, "k", 1, now)
+                .is_err()
+        );
+        assert!(lock(&r.inner).keyed.is_empty());
+    }
+
+    #[test]
+    fn a_key_expires_after_its_ttl_only() {
+        let r = Registry::new(5);
+        let t0 = Instant::now();
+        let Admitted::New(first) = keyed(&r, "alice", "k", 1, t0) else {
+            panic!("new");
+        };
+        let almost = t0 + IDEMPOTENCY_TTL - Duration::from_secs(1);
+        assert!(matches!(
+            keyed(&r, "alice", "k", 1, almost),
+            Admitted::Replay(_)
+        ));
+        let Admitted::New(second) = keyed(&r, "alice", "k", 1, t0 + IDEMPOTENCY_TTL) else {
+            panic!("an expired key admits a new statement");
+        };
+        assert_ne!(second.id, first.id);
+    }
+
+    #[test]
+    fn a_key_outlives_its_forgotten_record_and_never_runs_the_statement_again() {
+        // One finished statement is kept per caller: the next one pushes the first out.
+        let r = Registry::with_finished_kept(5, 1);
+        let now = Instant::now();
+        let Admitted::New(first) = keyed(&r, "alice", "k", 1, now) else {
+            panic!("new");
+        };
+        assert!(r.finish(&first, State::Succeeded, None, None, 0).is_empty());
+        for i in 0..3 {
+            let other = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+            let _ = r.finish(&other, State::Succeeded, None, None, i);
+        }
+        assert!(!lock(&r.inner).records.contains_key(&first.id));
+        // The same request: answered as expired with the first id; a different one: a conflict.
+        match keyed(&r, "alice", "k", 1, now) {
+            Admitted::Expired(id) => assert_eq!(id, first.id),
+            other => panic!("a forgotten record must not admit again: {other:?}"),
+        }
+        assert!(matches!(
+            keyed(&r, "alice", "k", 2, now),
+            Admitted::Conflict
+        ));
+        assert!(matches!(
+            r.peek_keyed(&owner("alice"), "k", 1, now),
+            Some(Admitted::Expired(_))
+        ));
+        assert!(r.peek_keyed(&owner("alice"), "new", 1, now).is_none());
+    }
+
+    #[test]
+    fn a_caller_holds_a_bounded_number_of_keys() {
+        let r = Registry::new(usize::MAX);
+        let now = Instant::now();
+        let Admitted::New(first) = keyed(&r, "alice", "held", 1, now) else {
+            panic!("new");
+        };
+        {
+            let mut inner = lock(&r.inner);
+            inner
+                .key_counts
+                .insert(owner("alice").cap_key(), MAX_KEYS_PER_CALLER);
+        }
+        let e = r
+            .admit_keyed(owner("alice"), Format::ArrowStream, "k", 1, now)
+            .unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::KrishivStatementTooManyKeys);
+        // A live key is never dropped to make room: an existing one still answers.
+        match keyed(&r, "alice", "held", 1, now) {
+            Admitted::Replay(record) => assert_eq!(record.id, first.id),
+            other => panic!("the held key must replay: {other:?}"),
+        }
+        // Another caller is unaffected, and a request without a key is still admitted.
+        assert!(matches!(keyed(&r, "bob", "k", 1, now), Admitted::New(_)));
+        assert!(r.admit(owner("alice"), Format::ArrowStream).is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#[tokio::test] blocks on its own runtime"
+    )]
+    async fn the_sweep_drops_keys_by_age_only() {
+        let r = Registry::new(5);
+        let ttl = Duration::from_secs(3600);
+        let Admitted::New(a) = keyed(&r, "alice", "old", 1, Instant::now()) else {
+            panic!("new");
+        };
+        assert!(r.finish(&a, State::Failed, None, None, 0).is_empty());
+        assert!(matches!(
+            keyed(&r, "alice", "live", 1, Instant::now()),
+            Admitted::New(_)
+        ));
+        let _ = r.sweep(Instant::now(), ttl);
+        assert_eq!(lock(&r.inner).keyed.len(), 2, "nothing is old yet");
+        // The record goes, the key stays (its count too) until its own time.
+        lock(&r.inner).records.remove(&a.id);
+        let _ = r.sweep(Instant::now(), ttl);
+        assert_eq!(lock(&r.inner).keyed.len(), 2);
+        tokio::time::advance(IDEMPOTENCY_TTL).await;
+        let _ = r.sweep(Instant::now(), ttl);
+        assert!(
+            lock(&r.inner).keyed.is_empty(),
+            "both keys are past their ttl"
+        );
+        assert!(lock(&r.inner).key_counts.is_empty());
+    }
+
     #[tokio::test(start_paused = true)]
     #[expect(
         clippy::disallowed_methods,

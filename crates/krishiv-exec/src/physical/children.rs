@@ -13,6 +13,7 @@ impl PhysNode {
             | Self::Range(_)
             | Self::SharedRead { .. }
             | Self::ExchangeSource { .. }
+            | Self::StreamExchangeSource { .. }
             | Self::LoopRef { .. }
             | Self::StreamDeltaScan(_) => Vec::new(),
             Self::Filter {
@@ -51,6 +52,7 @@ impl PhysNode {
             | Self::WriteFiles { input, .. }
             | Self::TableWrite { input, .. } => vec![input.as_ref()],
             Self::Exchange(e) => vec![e.input.as_ref()],
+            Self::StreamExchange(e) => vec![e.input.as_ref()],
             Self::HashJoin(j) => vec![j.probe.as_ref(), j.build.as_ref()],
             Self::SortMergeJoin(j) => vec![j.probe.as_ref(), j.build.as_ref()],
             Self::NestedLoopJoin(j) => vec![j.probe.as_ref(), j.build.as_ref()],
@@ -84,6 +86,7 @@ impl PhysNode {
             | Self::Range(_)
             | Self::SharedRead { .. }
             | Self::ExchangeSource { .. }
+            | Self::StreamExchangeSource { .. }
             | Self::LoopRef { .. }
             | Self::StreamDeltaScan(_) => Vec::new(),
             Self::Filter {
@@ -122,6 +125,7 @@ impl PhysNode {
             | Self::WriteFiles { input, .. }
             | Self::TableWrite { input, .. } => vec![input.as_mut()],
             Self::Exchange(e) => vec![e.input.as_mut()],
+            Self::StreamExchange(e) => vec![e.input.as_mut()],
             Self::HashJoin(j) => vec![j.probe.as_mut(), j.build.as_mut()],
             Self::SortMergeJoin(j) => vec![j.probe.as_mut(), j.build.as_mut()],
             Self::NestedLoopJoin(j) => vec![j.probe.as_mut(), j.build.as_mut()],

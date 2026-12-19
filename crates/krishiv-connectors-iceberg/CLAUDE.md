@@ -326,6 +326,13 @@ result. Pending, not stubbed: MERGE through SQL. Concurrent writers: `race_k` (t
   covered (no REST requirement names a ref that did not exist), so the server drops that new ref with the snapshot and
   its files are deleted. Iceberg 1.12.0 has the same window: `UpdateRequirements` asserts nothing for
   `remove-snapshots`.
+- **Refs and snapshot procedures (W5a, PR-I2, `maintenance/refs.rs`, tests `refs_tests.rs`):** `change_refs` runs branch and tag `CREATE`/`REPLACE`/`DROP`, `fast_forward`, `set_current_snapshot` and the two `rollback_to_*` as one commit of ref updates: resolved once on the first load, the same operation applied to each reload after a conflict, within `commit.retry.*`. `CREATE BRANCH` on a table without a snapshot commits an empty append to the branch (`main` keeps none), one manifest list per attempt, the lists of attempts known not applied deleted. An unknown answer is never probed (`KRISHIV_ICEBERG_REFS_COMMIT_STATE_UNKNOWN`). When another writer creates the same branch during that empty append, the statement is refused ("Ref b already exists"); Java's transaction re-applies the append onto the other writer's branch (from memory of its source, neither read nor run for this: check before review). The ref DDL grammar and its session wiring are not here yet; `cherrypick_snapshot` is PR-I4.
+- **Expire and gzip metadata (review of #983):** `maintenance/expire.rs` `checked_load` parses the `metadata.json` an
+  answer names as plain JSON, so a table written with `write.metadata.compression-codec=gzip` (`*.gz.metadata.json`) is
+  refused with the "snapshot list that differs from its metadata file" text until gzip metadata is read. Refused at
+  the first load, nothing is committed or deleted. A table switched to gzip after that load can still take the commit:
+  the reload after it is then refused, so the snapshots are gone, no file is deleted (orphans for
+  `remove_orphan_files`) and the procedure returns that error.
 - `statistics()` takes no filter: the row estimate sums every live file, not the files left after pruning.
 - A deletion vector is read at the length its manifest declares (`deletes.rs` `read_dv`) without the
   `krishiv.catalog.maxMetadataBytes` cap the metadata files get; its memory is charged to the query (the decode's transient copy aside; review of the
