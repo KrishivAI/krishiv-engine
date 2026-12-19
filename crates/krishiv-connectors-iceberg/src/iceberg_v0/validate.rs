@@ -236,6 +236,12 @@ pub(crate) struct Validation {
     /// group that landed first); at `c` or above the commit loop's own-key search takes it as
     /// this write already in the table (`commit.rs`).
     pub(crate) own_mark: Option<(SinkMark, u64)>,
+    /// An MV MERGE (design §3.2 step 5): the sink's own snapshot below `c` after the start is a
+    /// conflict, not skipped, because the MERGE resolved its positions at the old head and an
+    /// own group that landed since (an unknown outcome landing late, §4.1) may have deleted
+    /// rows of the same files. The commit loop's caller then checks again and resolves on the
+    /// new head. An append resolves nothing and leaves it off.
+    pub(crate) own_conflicts: bool,
 }
 
 impl Default for Validation {
@@ -263,6 +269,7 @@ impl Validation {
             hint: None,
             no_required_fields: false,
             own_mark: None,
+            own_conflicts: false,
         }
     }
 
@@ -982,6 +989,25 @@ pub(crate) async fn validate(
     };
     if walked.is_empty() {
         return Ok(None);
+    }
+    if v.own_conflicts {
+        let own = walked.iter().copied().find(|id| {
+            m.snapshot_by_id(*id)
+                .is_some_and(|s| v.is_own(&s.summary().additional_properties))
+        });
+        if let Some(id) = own {
+            return Ok(Some(with_hint(
+                Fired {
+                    check: "own MV commit",
+                    snapshot_id: Some(id),
+                    message: format!(
+                        "an earlier group of this MV sink committed snapshot {id} after the \
+                         positions were resolved"
+                    ),
+                },
+                v,
+            )));
+        }
     }
     let history = read_history(io, m, &walked, s0, v, max_bytes).await?;
     Ok(check(&history, v, &Judge::of(m)).map(|f| with_hint(f, v)))

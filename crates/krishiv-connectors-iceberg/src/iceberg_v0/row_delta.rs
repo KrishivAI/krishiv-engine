@@ -439,6 +439,7 @@ impl MergeOnReadWrite {
             max_intervening: t.max_intervening,
             start: mv.map(|m| m.start),
             own_mark: mv.map(|m| m.own_mark.clone()),
+            own_conflicts: mv.is_some(),
             ..Validation::none()
         };
         // From here the commit loop owns cleanup (design note §7.4).

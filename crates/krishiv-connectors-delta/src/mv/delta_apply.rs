@@ -27,8 +27,9 @@
 //!    insert alone an insert; `numSourceRows` = the keys the change names, a bag's copies),
 //!    the vector counts as `DESCRIBE HISTORY` shows them; `operationParameters` name the
 //!    identity as the `ON` condition and the clauses the change used. The `txn` mark and tags
-//!    as the append's; the read set is the files marked, not the whole table, so a compaction
-//!    of other files is rebased over while one of a marked file conflicts.
+//!    as the append's. The commit loop reads the whole table (`run.rs` widens a read set of
+//!    files with no predicate), so a compaction of any file after the head is a lost race:
+//!    the attempt's files are deleted and the next attempt resolves again on the new head.
 //!
 //! Outcomes: landed → `Committed`; a winner holding the mark at the epoch or above → `NoOp`
 //! (the written files deleted); a conflict the commit loop cannot rebase over → `LostRace`,
@@ -167,9 +168,6 @@ impl DeltaMvTable {
             }
         };
         staged.sink = Some(txn);
-        // The files marked are the read set (already in `files`): a compaction of other files
-        // is rebased over.
-        staged.read_set.whole_table = false;
         match commit(&self.engine, snapshot, staged, w.retry).await {
             Ok(done) if done.deduplicated => {
                 delete_files(&self.engine, &files).await;

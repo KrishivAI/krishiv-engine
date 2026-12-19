@@ -500,3 +500,77 @@ fn a_sink_without_an_executor_refuses_to_resolve() {
     .unwrap_err();
     assert_eq!(err.error_class(), ErrorClass::InternalError, "{err}");
 }
+
+/// An earlier group of the sink's own mark lands after the head the positions were resolved
+/// at (an unknown outcome landing late, §4.1): the attempt is a lost race, and through
+/// `commit_delta` the positions are resolved again on the new head.
+fn an_own_group_in_the_window_is_a_lost_race(v3: bool) {
+    let f = Fixture::new(ixn_schema());
+    if v3 {
+        upgrade(&f.env, &f.catalog);
+    }
+    let sink = mv_sink(&f, "main");
+    let first = seeded(&f, &sink, &[(0, "n0"), (1, "n1"), (2, "n2")]);
+    let landed = super::mv_race_tests::staged(&f, || {
+        // The earlier group (epoch 2) deletes row 1 and the later one (epoch 3) retracts row 0.
+        committed(apply(
+            &f,
+            &sink,
+            &commit(own(), 2),
+            first.clone(),
+            &keyed(&[(1, "n1", -1)]),
+        ));
+    });
+    let fired = super::mv_race_tests::in_the_window(&f.catalog, landed);
+    let attempt = f.env.rt.block_on(sink.apply_delta(
+        &commit(own(), 3),
+        first.clone(),
+        &keyed(&[(0, "n0", -1)]),
+    ));
+    assert!(fired.load(Ordering::SeqCst), "the own group landed");
+    assert!(
+        matches!(attempt, Ok(DeltaAttempt::LostRace(_))),
+        "not a lost race: {attempt:?}"
+    );
+
+    // Through `commit_delta` both groups' rows are gone.
+    let out = apply(
+        &f,
+        &sink,
+        &commit(own(), 3),
+        first,
+        &keyed(&[(0, "n0", -1)]),
+    );
+    committed(out);
+    assert_eq!(read_back(&f.env, &f.catalog), rendered(&[(2, "n2")]));
+    assert_eq!(f.pool.reserved(), 0);
+}
+
+#[test]
+fn an_own_group_in_the_window_is_a_lost_race_v2() {
+    an_own_group_in_the_window_is_a_lost_race(false);
+}
+
+#[test]
+fn an_own_group_in_the_window_is_a_lost_race_v3() {
+    an_own_group_in_the_window_is_a_lost_race(true);
+}
+
+#[test]
+fn a_key_out_of_schema_order_is_matched_by_its_columns() {
+    // Key (name, id): the identity columns are read in key order, not schema order.
+    let f = Fixture::new(ixn_schema());
+    let sink = mv_sink(&f, "main");
+    let first = seeded(&f, &sink, &[(0, "n0"), (1, "n1"), (2, "n2")]);
+    let delta = MvDelta::new(
+        MV,
+        Some(vec![2, 0]),
+        vec![change(&[(1, "n1", -1), (1, "u1", 1)])],
+    )
+    .unwrap();
+    committed(apply(&f, &sink, &commit(own(), 2), first, &delta));
+    assert_eq!(
+        read_back(&f.env, &f.catalog),
+        rendered(&[(0, "n0"), (1, "u1"), (2, "n2")])
+    );
+}

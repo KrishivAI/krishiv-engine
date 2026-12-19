@@ -396,7 +396,7 @@ impl IcebergMvTable {
                 (pa, a.1).cmp(&(pb, b.1))
             });
             let take = usize::try_from(*want).unwrap_or(usize::MAX).min(rows.len());
-            remaining -= take as u64;
+            remaining -= u64::try_from(take).unwrap_or(u64::MAX);
             out.extend(rows.into_iter().take(take));
         }
         if remaining > 0 {

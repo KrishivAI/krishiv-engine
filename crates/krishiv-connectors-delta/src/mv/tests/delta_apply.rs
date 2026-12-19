@@ -311,17 +311,25 @@ fn a_replay_is_a_no_op_and_a_foreign_append_is_not_clean() {
     }
 }
 
-/// A compaction of the marked file after the head the attempt resolved on: the attempt's
-/// commit conflicts, its files are deleted, and `commit_delta` resolves again on the new head.
-#[test]
-fn a_compaction_of_a_marked_file_is_a_lost_race_then_resolved_again() {
-    let mut env = Env::seeded(vec![file(&[(1, 10), (2, 20)])]);
+/// A compaction of file `compact` after the head the attempt resolved on, the attempt
+/// retracting `(1, 10)` of file 0 (rows (1, 10), (3, 30); file 1 holds (2, 20)): its commit conflicts (the commit loop reads the whole table,
+/// so a compaction of an unmarked file is a lost race too), its files are deleted, and
+/// `commit_delta` resolves again on the new head.
+fn a_compaction_is_a_lost_race_then_resolved_again(compact: usize) {
+    let files = [file(&[(1, 10), (3, 30)]), file(&[(2, 20)])];
+    let mut env = Env::seeded(files.to_vec());
     let head = env.head();
     let table = env.open_latest();
-    let old = table.units()[0].clone();
+    // Units are told apart by their row counts (file 0 has two rows, file 1 one).
+    let old = table
+        .units()
+        .iter()
+        .find(|u| u.records == Some(2 - compact as u64))
+        .unwrap()
+        .clone();
     // The compaction: the same rows in a new file, the old one removed without a data change.
     let sink = env.sink();
-    let compacted_rows = file(&[(1, 10), (2, 20)]);
+    let compacted_rows = files[compact].clone();
     // Write the new file through an append of another mark, then rewrite that commit as a
     // compaction (dataChange false, no txn).
     let other_group = krishiv_exec::mv_table::MvCommit::new(other(), 0, Default::default());
@@ -365,7 +373,17 @@ fn a_compaction_of_a_marked_file_is_a_lost_race_then_resolved_again() {
     );
     // Through `commit_delta`: check(head) is clean (a compaction), the retry resolves on it.
     committed(&env.apply(10, head, &d).unwrap());
-    assert_eq!(env.kv(), [(2, 20)]);
+    assert_eq!(env.kv(), [(2, 20), (3, 30)]);
+}
+
+#[test]
+fn a_compaction_of_a_marked_file_is_a_lost_race_then_resolved_again() {
+    a_compaction_is_a_lost_race_then_resolved_again(0);
+}
+
+#[test]
+fn a_compaction_of_another_file_is_a_lost_race_then_resolved_again() {
+    a_compaction_is_a_lost_race_then_resolved_again(1);
 }
 
 // ---- delta-spark 4.4.1's MERGE metrics (DVS.json) ----
