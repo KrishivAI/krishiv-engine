@@ -206,6 +206,7 @@ func main() {
 			rep.Results = append(rep.Results, result{Name: q.Name, Status: status, Detail: detail, Millis: time.Since(start).Milliseconds()})
 		}
 		rep.Results = append(rep.Results, apiChecks(ctx, spark)...)
+		rep.Results = append(rep.Results, relationChecks(ctx, spark)...)
 	}
 
 	body, _ := json.MarshalIndent(rep, "", "  ")

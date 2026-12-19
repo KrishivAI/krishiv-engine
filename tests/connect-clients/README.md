@@ -48,6 +48,11 @@ Two more runs use the pinned pyspark client of `bench/` (run with `uv`, no Docke
   counts. Output: `tpcds.json`, `tpcds-summary.md`. It is not in the weekly workflow (no TPC-DS data on the runner).
   For timings use `krishiv-bench run --engine krishiv-connect --suite tpcds` (`bench/README.md`).
 
+The Go client also runs seven relation checks (`go/relations.go`, names `rel_*`): a local relation, filter and
+project, group-by aggregate, sort and limit, inner join, union and distinct, and a temp view read back by SQL. They
+build plans from DataFrame calls, so the server sees `LocalRelation`, `Filter`, `Aggregate`, `Join` and the other
+relations a SQL string never sends (IE-7a). They pass on Krishiv today.
+
 To add a check, add an entry to `queries.json` (`rows`, or `error` for a failing statement); both
 clients pick it up. Keep values to integers, strings and booleans (cast anything else to a string in
 the query) so the two clients' renderings agree.
