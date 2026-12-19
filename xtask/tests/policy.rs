@@ -1528,7 +1528,29 @@ fn release_publishing_is_manual_and_gated() {
                 assert!(
                     publish.contains("secrets.CARGO_REGISTRY_TOKEN")
                         && publish.matches("secrets.").count() == 1,
-                    "{file}: the publish job reads exactly CARGO_REGISTRY_TOKEN"
+                    "{file}: the publish job reads exactly CARGO_REGISTRY_TOKEN (the fallback)"
+                );
+                assert!(
+                    publish.contains("id-token: write")
+                        && publish.contains("rust-lang/crates-io-auth-action@")
+                        && publish.contains("OIDC_TOKEN: ${{ steps.auth.outputs.token }}")
+                        && publish.contains(r#"200) token="$oidc""#),
+                    "{file}: crates.io trusted publishing (auth action, its token for a crate that exists)"
+                );
+                assert!(
+                    publish.contains(r#"404) token="$first_upload""#)
+                        && publish.contains(r#"CARGO_REGISTRY_TOKEN="$token" cargo"#)
+                        && !publish.contains("steps.auth.outputs.token ||")
+                        && !publish.contains("continue-on-error"),
+                    "{file}: the secret is only for a crate name crates.io does not know, and a failed exchange stops the job"
+                );
+                assert!(
+                    publish.contains("--locked --no-verify >")
+                        && publish.contains("unset OIDC_TOKEN FIRST_UPLOAD_TOKEN")
+                        && publish.contains(
+                            "env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN .github/scripts/publish-dry-run.sh --package-only"
+                        ),
+                    "{file}: no dependency build code runs where an upload token or the OIDC request variables exist"
                 );
                 assert!(
                     publish.contains("publish-crates.txt"),
