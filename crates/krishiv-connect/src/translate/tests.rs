@@ -373,9 +373,9 @@ fn a_sql_command_translates_as_the_sql_relation_of_a_query() {
 
 #[test]
 fn variables_are_equal_only_when_they_are_the_same_substitution() {
-    let upper = Variables::new(str::to_uppercase);
+    let upper = Variables::new(|text: &str| Ok(text.to_uppercase()));
     assert_eq!(upper, upper.clone());
-    assert_ne!(upper, Variables::new(str::to_uppercase));
+    assert_ne!(upper, Variables::new(|text: &str| Ok(text.to_uppercase())));
     assert_ne!(upper, Variables::default());
     assert_eq!(Variables::default(), Variables::default());
     assert_eq!(format!("{upper:?}"), "Variables(true)");
@@ -402,7 +402,7 @@ fn variables_can_leave_the_text_of_a_sql_relation_as_written() {
             other => panic!("not a SQL relation: {other:?}"),
         }
     };
-    let upper = Variables::new(str::to_uppercase);
+    let upper = Variables::new(|text: &str| Ok(text.to_uppercase()));
     assert_eq!(query(upper.clone()), "SELECT '${X}'");
     let kept = upper.clone().keeping_sql_text();
     assert_eq!(query(kept.clone()), "SELECT '${x}'");

@@ -183,6 +183,7 @@ impl UnityError {
                     .to_owned()
             }
             Self::Egress(_) => "the egress policy refused the host".to_owned(),
+            Self::TokenFile(_) => "the catalog's token file could not be read".to_owned(),
             Self::TokenRefused { status, .. } => {
                 format!("the token endpoint refused the client credentials (HTTP {status})")
             }
@@ -344,6 +345,15 @@ mod tests {
         .into_error("uc", "`s`.`t`", &limits);
         assert_eq!(refused.error_class(), ErrorClass::KrishivCatalogFailure);
         assert!(refused.to_string().contains("HTTP 401"), "{refused}");
+        let token_file = UnityError::from(HttpError::TokenFile("the token file is empty".into()))
+            .into_error("uc", "`s`.`t`", &limits);
+        assert_eq!(token_file.error_class(), ErrorClass::KrishivCatalogFailure);
+        assert!(
+            token_file
+                .to_string()
+                .contains("token file could not be read"),
+            "{token_file}"
+        );
         let delegated = UnityError::from(HttpError::Delegation("no user token".into()))
             .into_error("uc", "`s`.`t`", &limits);
         assert_eq!(
