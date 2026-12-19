@@ -1314,6 +1314,7 @@ fn a_reader_without_partitioned_writes_refuses_the_plan_naming_it() {
         ("aggregate_hll_sketches", "hll_sketch_aggregates"),
         ("aggregate_theta_sketches", "theta_sketch_aggregates"),
         ("aggregate_kll_sketches", "kll_sketch_aggregates"),
+        ("aggregate_approx_top_k", "approx_top_k_aggregates"),
         ("aggregate_tuple_sketches", "tuple_sketch_aggregates"),
         ("aggregate_count_min_sketch", "count_min_sketch_aggregate"),
         ("aggregate_moments", "moment_aggregates"),
