@@ -13,8 +13,7 @@ workspace = true
 
 [features]
 # The SlateDB backend (ADR 0019). On by default so this crate's own tests and benches run it; dependents take
-# `default-features = false` until a binary needs durable state, so the CLI and wheels do not link SlateDB and
-# Foyer (about 70 crates, one C build: lz4-sys through foyer-storage) before then.
+# `default-features = false` until a binary needs durable state, so the CLI and wheels do not link SlateDB before then.
 default = ["slatedb"]
 slatedb = ["dep:slatedb", "dep:object_store", "dep:tokio", "dep:uuid"]
 
@@ -25,9 +24,10 @@ krishiv-common = { path = "../krishiv-common" }
 krishiv-kernels = { path = "../krishiv-kernels" }
 krishiv-types = { path = "../krishiv-types" }
 object_store = { workspace = true, optional = true, features = ["fs"] }
-# `foyer`: the block cache (`krishiv.state.blockCacheBytes`); `wal_disable`: instances run with the WAL off
+# `moka`: the block cache (`krishiv.state.blockCacheBytes`; not `foyer`, whose foyer-common pulls the unmaintained
+# bincode 1 and whose foyer-intrusive-collections declares no SPDX license); `wal_disable`: instances run with the WAL off
 # (a flush writes L0 SSTs, `commit_epoch` makes them durable).
-slatedb = { workspace = true, optional = true, features = ["foyer", "wal_disable"] }
+slatedb = { workspace = true, optional = true, features = ["moka", "wal_disable"] }
 tokio = { workspace = true, optional = true, features = ["rt"] }
 uuid = { workspace = true, optional = true, features = ["v4"] }
 

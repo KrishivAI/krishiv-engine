@@ -24,6 +24,12 @@ ignore = [
     # it (arrow-array 60.1 among them). Unmaintained, not a vulnerability. Review by 2027-01-31,
     # or when Arrow switches.
     { id = "RUSTSEC-2026-0543", reason = "unmaintained; required by every Arrow crate (arrow-array 60.1); no safe upgrade; review by 2027-01-31" },
+    # unsafe-libyaml is unmaintained (archived) and has no successor release. It comes only from
+    # serde_yaml 0.9 through figment's `yaml` feature, which SlateDB 0.18.1 enables unconditionally
+    # for reading its `Settings` files; Krishiv never calls figment (krishiv-state builds `Settings`
+    # from Krishiv config keys), so no YAML is parsed. Behind krishiv-state's `slatedb` feature, off
+    # for the CLI and wheels. Drop when SlateDB makes figment's formats optional.
+    { id = "RUSTSEC-2024-0449", reason = "unmaintained; only through SlateDB 0.18.1's figment yaml feature, never called; no safe upgrade; review by 2027-03-31" },
     # humantime was declared unmaintained in the same announcement as chrono
     # (chronotope/chrono#1768); it has no dependencies of its own. It is in default
     # builds through krishiv-store's `cloud` feature (HTTP client duration
@@ -140,9 +146,7 @@ deny = [
     # build time and its dependencies are not linked into any Krishiv binary), and `iceberg`
     # (iceberg-rust's own error type wraps anyhow; ADR 0028 update 2026-10-17, verified
     # with the skip-tree; Krishiv code never names anyhow and maps iceberg errors to its own).
-    # The foyer crates (the SlateDB block cache, ADR 0028 update 2026-12-17, behind krishiv-state's `slatedb` feature) use
-    # anyhow inside foyer; their errors reach Krishiv only as SlateDB errors, which krishiv-state maps to its classes.
-    { crate = "anyhow", wrappers = ["codspeed", "prost-derive", "iceberg", "foyer", "foyer-common", "foyer-memory", "foyer-storage"], reason = "libraries use thiserror (ADR 0028)" },
+    { crate = "anyhow", wrappers = ["codspeed", "prost-derive", "iceberg"], reason = "libraries use thiserror (ADR 0028)" },
     # OpenDAL stays off every path (design/P3-lakehouse.md §5.1): iceberg file access goes
     # through Krishiv's own StorageFactory over krishiv-io, never iceberg-storage-opendal.
     { crate = "opendal", reason = "iceberg file access goes through krishiv-io (P3 lakehouse §5.1)" },

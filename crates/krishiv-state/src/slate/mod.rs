@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ::slatedb::admin::Admin;
 use ::slatedb::config::{CheckpointOptions, CheckpointScope, FlushOptions, FlushType, Settings};
 use ::slatedb::db_cache::DbCache;
-use ::slatedb::db_cache::foyer::{FoyerCache, FoyerCacheOptions};
+use ::slatedb::db_cache::moka::{MokaCache, MokaCacheOptions};
 use ::slatedb::{CloneSourceSpec, CloseReason, Db, DbIterator, DbSnapshot, ErrorKind, WriteBatch};
 use bytes::Bytes;
 use futures::future::{BoxFuture, FutureExt as _};
@@ -120,10 +120,10 @@ impl SlateDbBackend {
     /// A backend keeping its instances under `root` in `store`.
     #[must_use]
     pub fn new(store: Arc<dyn ObjectStore>, root: Path, options: &SlateDbOptions) -> Self {
-        let shards = std::thread::available_parallelism().map_or(4, usize::from);
-        let cache = FoyerCache::new_with_opts(FoyerCacheOptions {
+        let cache = MokaCache::new_with_opts(MokaCacheOptions {
             max_capacity: options.block_cache_bytes,
-            shards,
+            time_to_live: None,
+            time_to_idle: None,
         });
         Self {
             store,
