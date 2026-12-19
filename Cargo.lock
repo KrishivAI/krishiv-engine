@@ -3866,6 +3866,7 @@ dependencies = [
  "arrow-array 60.2.0",
  "arrow-schema 60.2.0",
  "futures",
+ "getrandom 0.4.3",
  "krishiv-common",
  "krishiv-exec",
  "krishiv-memory",

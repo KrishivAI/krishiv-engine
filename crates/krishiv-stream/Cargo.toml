@@ -19,6 +19,8 @@ krishiv-exec = { path = "../krishiv-exec" }
 krishiv-memory = { path = "../krishiv-memory" }
 krishiv-state = { path = "../krishiv-state" }
 krishiv-types = { path = "../krishiv-types" }
+# The checkpoint header's writer id, a UUID v4 (S0 §5.1).
+getrandom.workspace = true
 # The checkpoint files' JSON form (S0 §5.2).
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
