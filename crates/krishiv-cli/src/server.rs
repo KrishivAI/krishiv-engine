@@ -584,11 +584,13 @@ fn statement_api(
     let default_dir = krishiv_memory::SpillConfig::from_config(config)
         .dir
         .join(format!("statement-results-{}", bound.port()));
+    let mut statement = StatementConfig::from_config(config, default_dir);
+    statement.loopback = bound.ip().is_loopback();
     let api = StatementApi::new(
         Arc::clone(manager),
         Arc::new(auth),
         connect.draining(),
-        StatementConfig::from_config(config, default_dir),
+        statement,
     )
     .map_err(|e| format!("cannot open the statement API's result directory: {e}"))?;
     let sweeper = api.spawn_sweeper();

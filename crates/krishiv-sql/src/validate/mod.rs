@@ -828,7 +828,9 @@ impl Checker<'_> {
             }
             AlterTableAction::SetLocation(_)
             | AlterTableAction::SetComment(_)
-            | AlterTableAction::RecoverPartitions => Ok(()),
+            | AlterTableAction::RecoverPartitions
+            | AlterTableAction::CreateRef(_)
+            | AlterTableAction::DropRef { .. } => Ok(()),
         }
     }
 

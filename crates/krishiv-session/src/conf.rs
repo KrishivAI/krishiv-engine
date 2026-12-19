@@ -6,10 +6,10 @@ use std::sync::{Arc, PoisonError, RwLock};
 use krishiv_common::config::{
     ANSI_ENABLED, Config, ConfigEntry, ConfigValue, CoreType, IO_JSON_EXACT_STRINGS,
     IO_JSON_SURROGATES, IO_PARQUET_INFER_EMPTY_FILES, IO_PARQUET_VARIANT_ANNOTATE,
-    IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME, IO_TEXT_JAVA_CHARSETS,
-    IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS, LEGACY_CODING_ERROR_ACTION, LEGACY_JAVA_CHARSETS,
-    LEGACY_TIME_PARSER_POLICY, PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, ValueType,
-    lookup,
+    IO_PARQUET_VARIANT_FIELD_STATISTICS, IO_PARQUET_VARIANT_SHRED, IO_TEXT_COMPRESSION_SUFFIXES,
+    IO_TEXT_INFER_TIME, IO_TEXT_JAVA_CHARSETS, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS,
+    LEGACY_CODING_ERROR_ACTION, LEGACY_JAVA_CHARSETS, LEGACY_TIME_PARSER_POLICY,
+    PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, ValueType, lookup,
 };
 use krishiv_common::error::{
     CannotModifyConfig, CannotModifyStaticConfig, InvalidConfValueRequirement,
@@ -50,7 +50,7 @@ pub(crate) struct ConfStore {
 }
 
 /// The entries whose Spark default differs by release ([`profile_default`]).
-static PROFILE_KEYS: [&ConfigEntry; 14] = [
+static PROFILE_KEYS: [&ConfigEntry; 16] = [
     &ANSI_ENABLED,
     &PYTHON_UDTF_ARROW_ENABLED,
     &IO_TEXT_TIME_NANOS,
@@ -59,6 +59,8 @@ static PROFILE_KEYS: [&ConfigEntry; 14] = [
     &IO_PARQUET_INFER_EMPTY_FILES,
     &IO_TEXT_COMPRESSION_SUFFIXES,
     &IO_PARQUET_VARIANT_ANNOTATE,
+    &IO_PARQUET_VARIANT_SHRED,
+    &IO_PARQUET_VARIANT_FIELD_STATISTICS,
     &IO_TEXT_JAVA_CHARSETS,
     &IO_JSON_EXACT_STRINGS,
     &IO_JSON_SURROGATES,
@@ -109,12 +111,18 @@ fn profile_default(entry: &ConfigEntry, profile: SparkProfile) -> Option<ConfigV
     if entry.key == IO_PARQUET_INFER_EMPTY_FILES.key {
         return (profile < SparkProfile::V4_3).then_some(ConfigValue::Bool(true));
     }
+    // Spark 4.3 rewrote the inference of VARIANT shredding schemas.
+    if entry.key == IO_PARQUET_VARIANT_FIELD_STATISTICS.key {
+        return (profile >= SparkProfile::V4_3).then_some(ConfigValue::Bool(true));
+    }
     let off = if entry.key == ANSI_ENABLED.key || entry.key == IO_JSON_EXACT_STRINGS.key {
         // `spark.sql.json.enableExactStringParsing` came in Spark 4.0.
         profile < SparkProfile::V4_0
     } else if entry.key == PYTHON_UDTF_ARROW_ENABLED.key {
         profile < SparkProfile::V4_2
-    } else if entry.key == IO_PARQUET_VARIANT_ANNOTATE.key {
+    } else if entry.key == IO_PARQUET_VARIANT_ANNOTATE.key
+        || entry.key == IO_PARQUET_VARIANT_SHRED.key
+    {
         profile < SparkProfile::V4_1
     } else if entry.key == IO_TEXT_SECOND_OFFSETS.key {
         // `spark.sql.files.supportSecondOffsetFormat` (default true) came in Spark 4.0; 3.5 writes `[XXX]`.
@@ -790,7 +798,10 @@ pub struct RuntimeConf {
     store: Arc<ConfStore>,
     /// `Some` for the configuration of a read-only session (ON-E1): `set` and `unset` are refused,
     /// and the refusal is audited against the session while it lives.
-    read_only: Option<std::sync::Weak<crate::session::SessionState>>,
+    read_only: Option<(
+        std::sync::Weak<crate::session::SessionState>,
+        crate::session::SessionMode,
+    )>,
 }
 
 impl RuntimeConf {
@@ -805,21 +816,32 @@ impl RuntimeConf {
     pub(crate) fn of(session: &Arc<crate::session::SessionState>) -> Self {
         Self {
             store: Arc::clone(&session.conf),
-            read_only: session.read_only.then(|| Arc::downgrade(session)),
+            read_only: session
+                .mode
+                .restricted()
+                .then(|| (Arc::downgrade(session), session.mode)),
         }
     }
 
     /// ON-E1: `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` (`SESSION`) for a change of a read-only session's
     /// configuration, as `SET` gives it; `Ok` for any other session.
     fn refuse_read_only(&self) -> Result<(), KrishivError> {
-        let Some(state) = &self.read_only else {
+        let Some((state, mode)) = &self.read_only else {
             return Ok(());
         };
         let class = krishiv_sql::StatementClass::Session;
-        let e: KrishivError = krishiv_common::error::KrishivMcpStatementNotAllowed {
-            statement_class: class.name().to_owned(),
-        }
-        .into();
+        // A no-paths session refuses with its own class and names its mode, as every other refusal
+        // of it does; the mode is kept here, so the class holds after the session has ended.
+        let e: KrishivError = match mode {
+            crate::session::SessionMode::NoPaths => crate::access::mode_not_allowed(
+                *mode,
+                format!("a statement of class {}", class.name()),
+            ),
+            _ => krishiv_common::error::KrishivMcpStatementNotAllowed {
+                statement_class: class.name().to_owned(),
+            }
+            .into(),
+        };
         Err(match state.upgrade() {
             Some(state) => crate::access::audit_read_only(&state, class, e),
             None => e,
@@ -832,7 +854,7 @@ impl RuntimeConf {
     pub(crate) fn read_only_session_alive(&self) -> bool {
         self.read_only
             .as_ref()
-            .is_some_and(|w| w.strong_count() > 0)
+            .is_some_and(|(w, _)| w.strong_count() > 0)
     }
 
     /// The value of `key`: a set value or a registered entry's default;
