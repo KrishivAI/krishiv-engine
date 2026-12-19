@@ -360,14 +360,8 @@ fn lost_mv_properties_are_put_back_with_the_schema_kept() {
 #[test]
 fn a_revert_over_a_head_whose_in_commit_timestamp_is_ahead_stays_above_it() {
     let mut env = Env::new();
-    let ahead = i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis(),
-    )
-    .unwrap()
-        + 86_400_000;
+    // Year 2100: ahead of any clock the commit could read.
+    let ahead = 4_102_444_800_000_i64;
     let mut config = mv_config();
     // A lost §2.4 property, so the overwrite reverts through the virtual head.
     config["delta.enableDeletionVectors"] = json!("false");
