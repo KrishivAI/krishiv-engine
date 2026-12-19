@@ -44,7 +44,7 @@ pub(crate) fn revert_metadata(
     q: &Value,
     retention: Option<&str>,
     new_physical: &mut dyn FnMut() -> String,
-) -> Value {
+) -> Result<Value, String> {
     let mut out = head.clone();
     let config = out
         .get("configuration")
@@ -67,9 +67,16 @@ pub(crate) fn revert_metadata(
             .and_then(Value::as_str)
             .and_then(|s| s.parse::<i64>().ok())
             .unwrap_or(0),
+        overflow: false,
         new_physical,
     };
     let schema = revert_type(Some(&head_schema), q, &mut ids);
+    if ids.overflow {
+        return Err(format!(
+            "`{MAX_ID}` is {}: no column id is left for a new column",
+            ids.max
+        ));
+    }
     let mut config = config;
     for (k, v) in MV_PROPERTIES {
         config.insert(k.to_owned(), Value::String(v.to_owned()));
@@ -84,12 +91,14 @@ pub(crate) fn revert_metadata(
         m.insert("schemaString".to_owned(), Value::String(schema.to_string()));
         m.insert("configuration".to_owned(), Value::Object(config));
     }
-    out
+    Ok(out)
 }
 
 struct Ids<'a> {
     mapped: bool,
     max: i64,
+    /// A new column needed an id past `i64::MAX`.
+    overflow: bool,
     new_physical: &'a mut dyn FnMut() -> String,
 }
 
@@ -172,7 +181,10 @@ fn revert_field(head_fields: Option<&Vec<Value>>, q: &Value, ids: &mut Ids<'_>) 
                 metadata.insert(PHYSICAL.to_owned(), physical);
             }
             None => {
-                ids.max += 1;
+                match ids.max.checked_add(1) {
+                    Some(m) => ids.max = m,
+                    None => ids.overflow = true,
+                }
                 metadata.insert(ID.to_owned(), Value::from(ids.max));
                 metadata.insert(PHYSICAL.to_owned(), Value::String((ids.new_physical)()));
             }

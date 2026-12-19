@@ -183,7 +183,9 @@ impl DeltaMvTable {
             if head_version.is_some_and(|h| version >= h) {
                 break;
             }
-            let next = version + 1;
+            let Some(next) = version.checked_add(1) else {
+                break;
+            };
             let Some(commit) = self.read(next).await? else {
                 match head_version {
                     // A gap below the head the kernel read: the history is gone.
@@ -234,8 +236,11 @@ impl DeltaMvTable {
     /// The last version with a commit file, from `from` on (`from` when it has none either).
     async fn last_commit_from(&self, from: u64) -> Result<u64, KrishivError> {
         let mut version = from;
-        while self.commit_present(version + 1).await? {
-            version += 1;
+        while let Some(next) = version.checked_add(1) {
+            if !self.commit_present(next).await? {
+                break;
+            }
+            version = next;
         }
         Ok(version)
     }

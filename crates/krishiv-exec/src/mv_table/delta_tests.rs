@@ -398,3 +398,10 @@ async fn the_formats_retry_budget_bounds_lost_races() {
     assert_eq!(t.calls().len(), 2 * n);
     assert_eq!(commit(2).with_max_attempts(0).max_attempts(), 1);
 }
+
+#[test]
+fn an_empty_keyed_change_has_an_encoder_without_columns() {
+    let d = MvDelta::new("cat.db.mv", Some(vec![0]), Vec::new()).unwrap();
+    assert!(d.is_empty());
+    assert!(d.encoder().unwrap().columns.is_empty());
+}

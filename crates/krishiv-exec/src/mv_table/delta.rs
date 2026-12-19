@@ -271,7 +271,12 @@ impl MvDelta {
     /// # Errors
     /// `INTERNAL_ERROR` for a column type Arrow's row format does not encode.
     pub fn encoder(&self) -> Result<KeyEncoder> {
-        let columns = self.identity();
+        // An empty change has no schema; its key indexes name no column.
+        let columns = if self.schema.fields().is_empty() {
+            Vec::new()
+        } else {
+            self.identity()
+        };
         let fields = columns
             .iter()
             .map(|i| SortField::new(self.schema.field(*i).data_type().clone()))

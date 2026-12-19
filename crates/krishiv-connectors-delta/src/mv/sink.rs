@@ -495,7 +495,8 @@ impl DeltaMvTable {
         };
         let head = serde_json::to_value(snapshot.table_configuration().metadata())
             .map_err(|e| internal(format!("the head's metaData as JSON: {e}")))?;
-        let metadata = revert_metadata(&head, q, retention, &mut || format!("col-{}", file_uuid()));
+        let metadata = revert_metadata(&head, q, retention, &mut || format!("col-{}", file_uuid()))
+            .map_err(|e| internal(format!("the MV's revert metadata: {e}")))?;
         // §2.4's deletion vectors, and `timestamp_ntz` columns, need their table features.
         let mut needed = vec!["deletionVectors".to_owned()];
         if q.to_string().contains("\"timestamp_ntz\"") {

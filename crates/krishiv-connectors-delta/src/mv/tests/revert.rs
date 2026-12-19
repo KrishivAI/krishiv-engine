@@ -39,7 +39,7 @@ fn run(head: &Value, q: &Value, retention: Option<&str>) -> (Value, Value) {
         n += 1;
         format!("col-new-{n}")
     };
-    let out = revert_metadata(head, q, retention, &mut next);
+    let out = revert_metadata(head, q, retention, &mut next).unwrap();
     let schema = serde_json::from_str(out["schemaString"].as_str().unwrap()).unwrap();
     (out, schema)
 }
@@ -171,4 +171,19 @@ fn a_mapped_revert_never_lowers_the_max_and_a_kind_change_drops_the_children() {
         out["configuration"]["delta.columnMapping.maxColumnId"],
         "42"
     );
+}
+
+#[test]
+fn a_max_column_id_at_i64_max_refuses_a_new_column() {
+    let h = head(
+        &json!({"type": "struct", "fields": []}),
+        &json!({
+            "delta.columnMapping.mode": "name",
+            "delta.columnMapping.maxColumnId": i64::MAX.to_string(),
+        }),
+    );
+    let q = json!({"type": "struct", "fields": [field("x", json!("long"), json!({}))]});
+    let mut next = || "col-new".to_owned();
+    let err = revert_metadata(&h, &q, None, &mut next).unwrap_err();
+    assert!(err.contains("maxColumnId"), "{err}");
 }
