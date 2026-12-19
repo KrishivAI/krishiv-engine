@@ -9,8 +9,16 @@ use krishiv_plan::analyzer::{AccessPolicy, Privilege, Securable};
 use krishiv_sql::StatementClass;
 use krishiv_sql::ast::Statement;
 
-use super::{READ_ONLY_PRIVILEGES, ReadOnlyPolicy};
+use super::{READ_ONLY_PRIVILEGES, READ_ONLY_PROVIDER, ReadOnlyPolicy};
 use crate::session::SessionMode;
+
+/// The provider name a refusal in `mode` is audited under: `no_paths` for a no-paths session, else `read_only`.
+pub(super) fn refusal_provider(mode: SessionMode) -> &'static str {
+    match mode {
+        SessionMode::NoPaths => "no_paths",
+        _ => READ_ONLY_PROVIDER,
+    }
+}
 
 /// `KRISHIV_SESSION_MODE_NOT_ALLOWED`: what a restricted session of `mode` refuses, by name.
 pub(super) fn mode_not_allowed(mode: SessionMode, what: String) -> KrishivError {

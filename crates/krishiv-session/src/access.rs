@@ -44,7 +44,7 @@ pub use statement_context::StatementContext;
 
 use crate::dataframe::DataFrame;
 use crate::session::{QueryEnv, Session, SessionMode, SessionState, sql_context};
-use no_paths::{mode_not_allowed, no_paths_refusal, no_paths_statement};
+use no_paths::{mode_not_allowed, no_paths_refusal, no_paths_statement, refusal_provider};
 
 /// The namespace global temporary views live in (Spark's default
 /// `spark.sql.globalTempDatabase`).
@@ -360,9 +360,6 @@ pub(crate) fn log_denial(session: &SessionState, class: StatementClass, e: &Kris
 /// any policy was asked (ON-E1): a statement class, a setting, a temporary view.
 const READ_ONLY_PROVIDER: &str = "read_only";
 
-/// [`READ_ONLY_PROVIDER`] for the refusals of a no-paths session (WR-1).
-const NO_PATHS_PROVIDER: &str = "no_paths";
-
 /// ON-E1: writes the one `krishiv::audit` record of `e`, a `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` the
 /// read-only rule of `session` made itself (no policy was asked, so [`audit`] never sees it), with
 /// `provider` `read_only`, and returns `e`. It is not counted: the session's denial counts are by
@@ -372,11 +369,7 @@ pub(crate) fn audit_read_only(
     class: StatementClass,
     e: KrishivError,
 ) -> KrishivError {
-    let provider = match session.mode {
-        SessionMode::NoPaths => NO_PATHS_PROVIDER,
-        _ => READ_ONLY_PROVIDER,
-    };
-    log_denial_by(session, class, &e, Some(provider));
+    log_denial_by(session, class, &e, Some(refusal_provider(session.mode)));
     e
 }
 
