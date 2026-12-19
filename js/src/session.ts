@@ -9,12 +9,18 @@ export class Reader {
   /** @internal */
   constructor(private readonly backend: Backend) {}
   /** `SELECT * FROM <format>.`path``, which Spark SQL reads straight from files. */
-  private from(format: "parquet" | "csv" | "json", path: string): DataFrame {
+  private from(format: "parquet" | "csv" | "json" | "orc" | "text", path: string): DataFrame {
     return new DataFrame(this.backend, `SELECT * FROM ${format}.\`${path.replaceAll("`", "``")}\``);
   }
   parquet(path: string): DataFrame { return this.from("parquet", path); }
   csv(path: string): DataFrame { return this.from("csv", path); }
   json(path: string): DataFrame { return this.from("json", path); }
+  orc(path: string): DataFrame { return this.from("orc", path); }
+  text(path: string): DataFrame { return this.from("text", path); }
+  /** A table or view by name, as `SELECT * FROM <name>` (a dotted name is quoted part by part). */
+  table(name: string): DataFrame {
+    return new DataFrame(this.backend, `SELECT * FROM ${name.split(".").map((p) => `\`${p.replaceAll("`", "``")}\``).join(".")}`);
+  }
 }
 
 export class Conf {
