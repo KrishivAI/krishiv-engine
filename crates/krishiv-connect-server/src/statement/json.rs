@@ -35,15 +35,34 @@ pub(crate) const MAX_JSON_ROWS: u64 = 10_000;
 /// The most Arrow bytes a result answered as JSON may take (HQ8, LR14: 10 MB).
 pub(crate) const MAX_JSON_BYTES: u64 = 10 * 1024 * 1024;
 
-/// The most cells, struct fields, list and map elements one JSON answer may hold, each byte of a struct field name
-/// counting as one more (every row clones its names). Rows and Arrow bytes alone do not bound it: a list of `NULL`s
-/// (`array_repeat(NULL, n)`) has a child with no buffers, and a struct's names are in the schema, once.
+/// The most cells, struct fields, list and map elements one JSON answer may hold. Rows and Arrow bytes alone do not
+/// bound it: a list of `NULL`s (`array_repeat(NULL, n)`) has a child with no buffers.
 pub(crate) const MAX_JSON_ELEMENTS: u64 = 1_000_000;
+
+/// The most bytes of struct field names one JSON answer may clone (every row clones its struct's names, which the
+/// schema holds once); the same size as the Arrow bytes a JSON answer may take.
+pub(crate) const MAX_JSON_NAME_BYTES: u64 = MAX_JSON_BYTES;
 
 thread_local! {
     /// Elements still allowed in the answer being built on this thread, and whether it ran out.
     static ELEMENTS_LEFT: std::cell::Cell<u64> = const { std::cell::Cell::new(MAX_JSON_ELEMENTS) };
     static ELEMENTS_EXCEEDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Struct field name bytes still allowed in the answer being built on this thread.
+    static NAME_BYTES_LEFT: std::cell::Cell<u64> = const { std::cell::Cell::new(MAX_JSON_NAME_BYTES) };
+}
+
+/// Spends `n` bytes of cloned struct field names; `false` once over (the answer then counts as exceeded).
+fn spend_name_bytes(n: usize) -> bool {
+    let n = u64::try_from(n).unwrap_or(u64::MAX);
+    NAME_BYTES_LEFT.with(|left| {
+        if n > left.get() {
+            ELEMENTS_EXCEEDED.with(|e| e.set(true));
+            false
+        } else {
+            left.set(left.get() - n);
+            true
+        }
+    })
 }
 
 /// Spends `n` elements of the answer's budget; `false` once it is over.
@@ -86,6 +105,7 @@ pub(crate) fn rows(
 ) -> Result<Vec<Value>, RowsError> {
     ELEMENTS_LEFT.with(|left| left.set(MAX_JSON_ELEMENTS));
     ELEMENTS_EXCEEDED.with(|e| e.set(false));
+    NAME_BYTES_LEFT.with(|left| left.set(MAX_JSON_NAME_BYTES));
     rows_within_budget(batches, types).map_err(|e| {
         if ELEMENTS_EXCEEDED.with(std::cell::Cell::get) {
             RowsError::TooManyElements
@@ -355,8 +375,10 @@ fn cell(column: &ArrayRef, row: usize, spark: Option<&SparkType>) -> Result<Valu
                 }
                 _ => vec![None; fields.len()],
             };
-            let name_bytes: usize = fields.iter().map(|f| f.name().len()).sum();
-            if !spend(fields.len().saturating_add(name_bytes)) {
+            let name_bytes = fields
+                .iter()
+                .fold(0usize, |sum, f| sum.saturating_add(f.name().len()));
+            if !spend(fields.len()) || !spend_name_bytes(name_bytes) {
                 return Err(internal(&"the answer holds too many struct fields"));
             }
             let mut values = Vec::with_capacity(fields.len());
@@ -558,9 +580,9 @@ mod tests {
     fn a_long_struct_field_name_is_charged_once_per_row() {
         use arrow_array::Int32Array;
         use arrow_schema::{Field, Fields, Schema};
-        // One field with a 100,000-byte name over 11 rows: 1.1 million bytes of names to clone.
+        // One field with a 1 MiB name over 11 rows: 11 MiB of names to clone, past the 10 MiB name budget.
         let rows_n = 11;
-        let name = "n".repeat(100_000);
+        let name = "n".repeat(1024 * 1024);
         let fields: Fields = vec![Field::new(name, DataType::Int32, false)].into();
         let child: ArrayRef = Arc::new(Int32Array::from(vec![1; rows_n]));
         let st = StructArray::new(fields, vec![child], None);
@@ -574,6 +596,29 @@ mod tests {
             rows(&[batch], &[None]),
             Err(RowsError::TooManyElements)
         ));
+    }
+
+    #[test]
+    fn an_ordinary_wide_struct_over_the_row_cap_is_served() {
+        use arrow_array::Int32Array;
+        use arrow_schema::{Field, Fields, Schema};
+        // 10,000 rows of a struct with 20 fields named `field_name_NN`: 210,000 elements and 2.6 MB of names.
+        let rows_n = 10_000;
+        let fields: Fields = (0..20)
+            .map(|i| Field::new(format!("field_name_{i:02}"), DataType::Int32, false))
+            .collect::<Vec<_>>()
+            .into();
+        let children: Vec<ArrayRef> = (0..20)
+            .map(|_| Arc::new(Int32Array::from(vec![1; rows_n])) as ArrayRef)
+            .collect();
+        let st = StructArray::new(fields, children, None);
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "s",
+            st.data_type().clone(),
+            true,
+        )]));
+        let batch = RecordBatch::try_new(schema, vec![Arc::new(st)]).unwrap();
+        assert_eq!(rows(&[batch], &[None]).unwrap().len(), rows_n);
     }
 
     #[test]

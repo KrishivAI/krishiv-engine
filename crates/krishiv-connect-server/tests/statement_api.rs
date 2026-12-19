@@ -958,12 +958,12 @@ async fn a_wide_null_answer_is_refused_as_json_and_served_as_arrow() {
 /// `chunk` past 0 serves Arrow only: JSON is the whole answer (review of bebc22275, P3 4).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chunk_past_zero_is_arrow_only() {
-    // A result of several chunks, so chunk 1 exists and only the content type refuses it.
+    // A result that fits JSON and still has several chunks: only the chunk-0-only rule refuses chunk 1 as JSON.
     let api = api_with(|c| c.chunk_bytes = 1);
     let s = submit(
         &api,
         OPERATOR,
-        json!({"statement": "SELECT id FROM range(20000)"}),
+        json!({"statement": "SELECT id FROM range(10000)"}),
     )
     .await
     .json();
@@ -979,8 +979,9 @@ async fn a_chunk_past_zero_is_arrow_only() {
                 .status
         }
     };
-    // JSON is the whole answer of a one-chunk result only: here it is not acceptable at all.
-    assert_eq!(get(1, "application/json").await, StatusCode::NOT_ACCEPTABLE);
+    // The result fits JSON (10,000 rows), so chunk 0 offers it and a later chunk refuses it by its chunk.
+    assert_eq!(get(0, "application/json").await, StatusCode::OK);
+    assert_eq!(get(1, "application/json").await, StatusCode::BAD_REQUEST);
     assert_eq!(get(1, "*/*").await, StatusCode::OK);
     assert_eq!(
         get(1, "application/vnd.apache.arrow.stream").await,
