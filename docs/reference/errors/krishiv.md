@@ -955,6 +955,14 @@ SQLSTATE `0A000`.
 The statement API cannot answer in <format>: <reason>.
 ~~~
 
+## KRISHIV_STATE_KEY_TOO_LARGE
+
+SQLSTATE `54000`.
+
+~~~text
+A streaming state key of <keyBytes> bytes in <namespace> is longer than the limit of <maxBytes> bytes. The key holds the grouping, join or deduplication columns of a stateful operator: use shorter key values, or group by a hash of the long column.
+~~~
+
 ## KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE
 
 SQLSTATE `22023`.

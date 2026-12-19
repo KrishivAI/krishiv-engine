@@ -111,6 +111,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.resultCache.maxBytes", &RESULT_CACHE_MAX_BYTES),
     ("krishiv.sql.session.timeZone", &SESSION_TIME_ZONE),
     ("krishiv.sql.timeType.enabled", &TIME_TYPE),
+    ("krishiv.state.putBufferBytes", &STATE_PUT_BUFFER_BYTES),
     ("krishiv.statement.chunkBytes", &STATEMENT_CHUNK_BYTES),
     ("krishiv.write.idempotencyKey", &WRITE_IDEMPOTENCY_KEY),
     ("spark.sql.shuffle.partitions", &SHUFFLE_PARTITIONS_HINT),
@@ -130,6 +131,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.spill.dropBehindBytes", &SPILL_DROP_BEHIND_BYTES),
     ("krishiv.sql.binaryOutputStyle", &BINARY_OUTPUT_STYLE),
     ("krishiv.sql.mapKeyDedupPolicy", &MAP_KEY_DEDUP_POLICY),
+    ("krishiv.state.blockCacheBytes", &STATE_BLOCK_CACHE_BYTES),
     ("spark.sql.legacy.javaCharsets", &LEGACY_JAVA_CHARSETS),
     ("krishiv.advisor.spill.minBytes", &ADVISOR_SPILL_MIN_BYTES),
     ("krishiv.catalog.requestTimeout", &CATALOG_REQUEST_TIMEOUT),
@@ -467,6 +469,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.unionOutputPartitioning",
         &UNION_OUTPUT_PARTITIONING,
+    ),
+    (
+        "krishiv.state.maxInstancesPerWorker",
+        &STATE_MAX_INSTANCES_PER_WORKER,
     ),
     (
         "krishiv.statement.streamIdleTimeout",
