@@ -290,19 +290,16 @@ async fn a_no_paths_session_reads_and_writes_under_its_grants() {
             .await
             .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
     }
-    // The CTAS wrote exactly the rows 2 and 3, before the truncation empties the table.
-    assert_eq!(
-        rows(
-            &execute(
-                &run,
-                sql_root("SELECT * FROM u WHERE a IN (2, 3)"),
-                NO_PATHS
-            )
-            .await
-            .expect("u")
-        ),
-        2
-    );
+    // The CTAS wrote exactly the rows 2 and 3 (one each, not 2 twice), before the truncation
+    // empties the table.
+    for (value, want) in [(2, 1), (3, 1)] {
+        let sql = format!("SELECT * FROM u WHERE a = {value}");
+        assert_eq!(
+            rows(&execute(&run, sql_root(&sql), NO_PATHS).await.expect("u")),
+            want,
+            "{sql}"
+        );
+    }
     assert_eq!(
         rows(
             &execute(&run, sql_root("SELECT * FROM u"), NO_PATHS)
