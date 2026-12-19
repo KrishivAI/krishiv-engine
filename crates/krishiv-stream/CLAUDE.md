@@ -38,6 +38,9 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   `epoch_batched_adapts` (`krishiv.experimental.stream.adaptEpochs`); `store.rs` `CheckpointStore` (put-if-absent,
   read, list), `create` (R13: `Created | AlreadyExists | Unknown`; an "exists" read back with identical bytes is our
   own landed create), `MemoryCheckpointStore` with injected landed/lost/late puts.
+  `watermark.rs` `WatermarkTracker` (R6, R7): epoch-batched Spark's rule (per id `max - delay` over acks with rows,
+  only up, unseen = 0, global by `MultipleWatermarkPolicy`, record view = previous eviction / new global); continuous
+  the min over tasks neither `Idle` nor ended, monotone; `restore` seeds only the global (record vs manifest max).
 - `checkpoint_file.rs`: the file form of every checkpoint file (header line: kind, format version, length, CRC32C).
 - `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2); its JSON form lives only in the private `wire` module.
 
