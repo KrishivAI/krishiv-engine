@@ -235,7 +235,17 @@ impl DeltaMvTable {
             actions: crate::commit::actions::TableActions::default(),
             sink: Some(txn.clone()),
         };
-        let done = commit(&self.engine, snapshot, staged, w.retry).await?;
+        let done = match commit(&self.engine, snapshot, staged, w.retry).await {
+            Ok(done) => done,
+            Err(e) => {
+                // A known conflict landed nothing: the files are orphans. Any other
+                // error may hide a landed commit, so the files stay.
+                if is_conflict(&e) {
+                    delete_files(&self.engine, &written.paths).await;
+                }
+                return Err(e);
+            }
+        };
         if done.deduplicated {
             // The group landed in another attempt: these files are orphans.
             delete_files(&self.engine, &written.paths).await;

@@ -89,8 +89,10 @@ impl IcebergMvTable {
         change: &MvDelta,
     ) -> Result<DeltaAttempt, KrishivError> {
         let w = self.writer_for_merge()?;
-        let head = self.head_snapshot(&head)?;
+        let head_version = head;
+        let head = self.head_snapshot(&head_version)?;
         let base = self.committer.load(false).await?;
+        self.same_table(&head_version, &base)?;
         if head_id(&base, &self.ref_name)?.is_none() && head.is_some() {
             return Err(internal(format!(
                 "the MV MERGE into the Iceberg table {}: ref `{}` is gone",

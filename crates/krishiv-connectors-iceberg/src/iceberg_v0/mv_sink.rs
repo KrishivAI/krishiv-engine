@@ -249,6 +249,28 @@ impl IcebergMvTable {
         }
     }
 
+    /// `head` was taken at the table `base` is: a catalog that replaced the table between
+    /// the check and this write must not take the rows (CodeRabbit on #1402).
+    pub(super) fn same_table(
+        &self,
+        head: &TableVersion,
+        base: &TableMetadata,
+    ) -> Result<(), KrishivError> {
+        match head {
+            TableVersion::Iceberg { table_uuid, .. }
+                if !table_uuid.eq_ignore_ascii_case(&base.uuid().to_string()) =>
+            {
+                Err(internal(format!(
+                    "the MV write to the Iceberg table {}: the table at the location is \
+                     {}, not the {table_uuid} that was checked",
+                    self.committer.name(),
+                    base.uuid()
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
+
     async fn run_append(
         &self,
         commit: &MvCommit,
@@ -256,8 +278,10 @@ impl IcebergMvTable {
         rows: Vec<RecordBatch>,
     ) -> Result<TableVersion, KrishivError> {
         let w = self.writer()?;
-        let head = self.head_snapshot(&head)?;
+        let commit_head = head;
+        let head = self.head_snapshot(&commit_head)?;
         let base = self.committer.load(false).await?;
+        self.same_table(&commit_head, &base)?;
         // `check` read `head` moments ago; a later head is a commit after it, which the
         // validation below judges. A missing ref or an earlier head is a broken caller.
         if head_id(&base, &self.ref_name)?.is_none() && head.is_some() {

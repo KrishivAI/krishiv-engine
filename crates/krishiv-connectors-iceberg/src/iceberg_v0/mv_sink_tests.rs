@@ -325,6 +325,25 @@ fn a_table_opened_for_checks_only_refuses_to_write() {
 }
 
 #[test]
+fn an_append_checked_on_another_table_is_refused_before_any_file() {
+    let f = Fixture::new(ixn_schema());
+    let sink = f.sink("main");
+    let mut head = f.head("main");
+    let TableVersion::Iceberg { table_uuid, .. } = &mut head else {
+        panic!("not an Iceberg version");
+    };
+    *table_uuid = "00000000-0000-0000-0000-000000000000".to_owned();
+    let err = f
+        .env
+        .rt
+        .block_on(sink.append(&commit(own(), 1), head, vec![range(0, 1)]))
+        .unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::InternalError, "{err}");
+    assert!(parquet_files(&f.env, false).is_empty());
+    assert_eq!(f.catalog.metadata().snapshots().count(), 0);
+}
+
+#[test]
 fn a_failed_write_leaves_no_file_and_no_commit() {
     let f = Fixture::new(required_id_schema());
     let sink = f.sink("main");
