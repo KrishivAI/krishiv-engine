@@ -14,7 +14,7 @@ use parquet::arrow::ArrowWriter;
 use parquet::file::metadata::ParquetMetaDataReader;
 use parquet::file::properties::WriterProperties;
 
-use super::ScanGate;
+use super::{ScanGate, ScanTurn};
 use crate::parquet::ParquetFormat;
 use crate::{
     ByteRange, FileFormat, FileRef, FormatOptions, IoConfig, IoContext, IoScheduler, MetadataNeeds,
@@ -242,12 +242,12 @@ fn the_budget_makes_a_stream_wait_for_another_streams_unit() {
     });
 }
 
-/// A stream waiting for another stream's unit goes on once that stream is
-/// parked (its driver waits downstream, possibly for this very stream: an
-/// ordered result's turn), taking its share from the pool, and waits again
-/// for it once it is not. A parked stream with no share marks nothing.
+/// A parked share (its driver waits for an ordered result's turn) is passed
+/// only by a stream whose turn is on, which a turn coming on wakes; a stream
+/// whose turn is off waits for it as for any other share. A stream with no
+/// share has nothing to park.
 #[test]
-fn a_parked_share_is_not_waited_for() {
+fn a_parked_share_is_passed_only_by_the_stream_whose_turn_is_on() {
     let env = Env::new();
     let (file, shares) = env.file("parked.parquet", 10_000, 5_000);
     let req = env.request(&file);
@@ -256,30 +256,97 @@ fn a_parked_share_is_not_waited_for() {
         let gate = Arc::new(ScanGate::new(&pool, shares[0] * 3 / 2));
         let mut a = env.stream(&file, &req, &pool, &gate).await;
         a.next_batch().await.unwrap().unwrap();
-        let mut b = env.stream(&file, &req, &pool, &gate).await;
-        // Unparking a stream that was never parked changes nothing.
+        a.park(true);
+        let turn = Arc::new(ScanTurn::new());
+        let mut b = env
+            .stream(&file, &req, &pool, &gate)
+            .await
+            .with_turn(Some(Arc::clone(&turn)));
+        // Unparking a stream that holds no share changes nothing.
         b.park(false);
         let waiting = tokio::spawn(async move {
             let rows = b.next_batch().await.unwrap().unwrap().num_rows();
             (rows, b)
         });
         settle().await;
-        assert!(!waiting.is_finished(), "b waits for a's unit");
-        a.park(true);
+        assert!(
+            !waiting.is_finished(),
+            "b's turn is off: it waits for a's parked unit"
+        );
+        turn.set(true);
         let (rows, b) = waiting.await.unwrap();
         assert_eq!(rows, 4_096);
         assert_eq!((gate.active(), gate.bytes()), (2, shares[0] * 2));
         // The pool had room: nothing over-committed.
         assert_eq!(gate.overcommitted(), 0);
-        a.park(false);
-        // A third stream waits again while both shares are not parked.
+        // A stream with no turn waits for both, parked or not.
+        b.park(true);
         let mut c = env.stream(&file, &req, &pool, &gate).await;
         let third =
             tokio::spawn(async move { c.next_batch().await.unwrap().map(|x| x.num_rows()) });
         settle().await;
-        assert!(!third.is_finished(), "c waits for a's and b's units");
+        assert!(!third.is_finished(), "c waits for a's and b's parked units");
         drop((a, b));
         assert_eq!(third.await.unwrap(), Some(4_096));
+    });
+}
+
+/// Fable's chain (review of 99b75f33b): streams that each read a batch and
+/// are then parked, as drivers waiting for their turn are. Without a turn
+/// none passes a parked unit, so the gate holds one unit however many
+/// streams wait; the stream whose turn is on adds one more, and the next
+/// stream without a turn still waits.
+#[test]
+fn parked_streams_hold_one_unit_and_the_turn_one_more() {
+    let env = Env::new();
+    let (file, shares) = env.file("chain.parquet", 10_000, 5_000);
+    let req = env.request(&file);
+    env.rt.block_on(async {
+        let unit = shares[0];
+        let (_root, pool) = query_pool(Some(unit * 2));
+        let gate = Arc::new(ScanGate::new(&pool, unit * 3 / 2));
+        let mut a = env.stream(&file, &req, &pool, &gate).await;
+        a.next_batch().await.unwrap().unwrap();
+        a.park(true);
+        let mut waiting = Vec::new();
+        for _ in 0..15 {
+            let mut s = env.stream(&file, &req, &pool, &gate).await;
+            waiting.push(tokio::spawn(async move {
+                s.next_batch().await.unwrap().unwrap();
+                s.park(true);
+                s
+            }));
+        }
+        settle().await;
+        assert!(
+            waiting.iter().all(|t| !t.is_finished()),
+            "no stream passes a parked unit"
+        );
+        assert_eq!(
+            (gate.active(), gate.bytes(), gate.unreserved()),
+            (1, unit, 0)
+        );
+        let turn = Arc::new(ScanTurn::new());
+        let mut holder = env
+            .stream(&file, &req, &pool, &gate)
+            .await
+            .with_turn(Some(Arc::clone(&turn)));
+        turn.set(true);
+        holder.next_batch().await.unwrap().unwrap();
+        settle().await;
+        assert_eq!((gate.active(), gate.bytes()), (2, unit * 2));
+        assert!(
+            gate.peak_unreserved() <= unit,
+            "at most the turn's unit unreserved"
+        );
+        assert!(
+            waiting.iter().all(|t| !t.is_finished()),
+            "the others still wait"
+        );
+        drop((a, holder));
+        for t in waiting {
+            t.abort();
+        }
     });
 }
 
@@ -441,7 +508,7 @@ fn a_lone_stream_has_operators_spill_for_its_share() {
         let (root, pool) = full_pool(1 << 20, &sort);
         let gate = ScanGate::new(&pool, usize::MAX);
         let id = gate.stream_id();
-        assert_eq!(gate.acquire(id, 256 << 10).await.unwrap(), 0);
+        assert_eq!(gate.acquire(id, 256 << 10, None).await.unwrap(), 0);
         assert_eq!((gate.reserved(), gate.overcommitted()), (256 << 10, 0));
         assert_eq!(root.stats().aborts, 0);
         gate.shrink(id, 0);
@@ -471,7 +538,7 @@ fn a_cancelled_request_withdraws_its_claim() {
         let stream = gate.stream_id();
         let waited = tokio::time::timeout(
             std::time::Duration::from_millis(10),
-            gate.acquire(stream, 256 << 10),
+            gate.acquire(stream, 256 << 10, None),
         )
         .await;
         assert!(waited.is_err(), "the request was still waiting");

@@ -719,6 +719,9 @@ struct FileScanLocal {
     consumer: Arc<ConsumerHandle>,
     /// The query's scan decode gate.
     gate: Arc<krishiv_io::ScanGate>,
+    /// The driver's turn in an ordered result, handed to every stream it
+    /// opens ([`Source::set_turn`]).
+    turn: Option<Arc<krishiv_io::ScanTurn>>,
     /// The claimed morsel and its next piece.
     morsel: Option<(usize, usize)>,
     current: Option<Current>,
@@ -1399,7 +1402,8 @@ impl FileScanSource {
             self.scan_options,
         )
         .await?
-        .with_gate(Arc::clone(&local.gate));
+        .with_gate(Arc::clone(&local.gate))
+        .with_turn(local.turn.clone());
         if let Some(held) = &self.held {
             stream = stream.serving_from(Arc::clone(held));
         }
@@ -1877,6 +1881,7 @@ impl Source for FileScanSource {
                 .scan_stage(&g.request.dynamic, &self.mapped, ctx.partition()),
             consumer: Arc::clone(ctx.consumer().consumer()),
             gate: Arc::clone(ctx.query().scan_gate()),
+            turn: None,
             morsel: None,
             current: None,
             ahead: None,
@@ -1906,6 +1911,12 @@ impl Source for FileScanSource {
 
     fn reports_positions(&self) -> bool {
         true
+    }
+
+    fn set_turn(&self, local: &mut LocalState, turn: Arc<krishiv_io::ScanTurn>) {
+        if let Some(l) = local.downcast_mut::<FileScanLocal>() {
+            l.turn = Some(turn);
+        }
     }
 
     fn parked(&self, local: &LocalState, parked: bool) {

@@ -280,8 +280,11 @@ fn a_session_limit_bounds_the_footer_reads() {
 /// back whole instead of hanging (MEM-HANG, 2026-12-18): a driver ahead of
 /// the result's order waits for its turn while its scan holds a decode
 /// share, and the driver whose turn it is waits in the scan gate for that
-/// share. The waiting driver's share is parked, so admission no longer
-/// waits for it. Bounded: a hang fails within a minute.
+/// share. The waiting driver's share is parked and the turn holder passes
+/// it, so the wait ends; no other driver passes it, so the gate's bytes
+/// stay bounded (review of 99b75f33b): with 12 ordered drivers the scans'
+/// over-commit stays under a quarter of the limit and the reserved peak
+/// within the limit. Bounded: a hang fails within a minute.
 #[test]
 fn a_collected_result_larger_than_the_limit_does_not_hang() {
     let top = tempfile::tempdir().unwrap();
@@ -295,8 +298,19 @@ fn a_collected_result_larger_than_the_limit_does_not_hang() {
         );
         block_on(async { s.sql(&create).await?.collect().await }).unwrap();
     }
+    // Twelve drivers whatever the host has.
+    let executor = krishiv_exec::TokioExecutor::new(&krishiv_exec::ExecutorConfig {
+        compute_threads: 12,
+        io_threads: 2,
+        blocking_threads: 4,
+        io_blocking_threads: 2,
+        release_when_idle: true,
+    })
+    .unwrap();
     // About 30 MB of rows under a 32 MB limit: before the fix this hung.
+    let limit = 32_u64 << 20;
     let rt = EngineRuntime::builder()
+        .executor(executor)
         .config("krishiv.memory.limit", "32MB")
         .build()
         .unwrap();
@@ -304,11 +318,17 @@ fn a_collected_result_larger_than_the_limit_does_not_hang() {
     let q = format!("SELECT cast(s AS BINARY) c FROM parquet.`{dir}` WHERE id < {rows}");
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let r = block_on(async { s.sql(&q).await?.collect().await });
-        let _ = tx.send(r.map(|b| row_count(&b)).map_err(|e| e.to_string()));
+        let r = block_on(async { s.sql(&q).await?.collect_with_profile().await });
+        let _ = tx.send(
+            r.map(|(b, p)| (row_count(&b), p.metrics.memory))
+                .map_err(|e| e.to_string()),
+        );
     });
-    let got = rx
+    let (got, memory) = rx
         .recv_timeout(std::time::Duration::from_secs(60))
-        .expect("the query hung");
-    assert_eq!(got, Ok(rows));
+        .expect("the query hung")
+        .unwrap();
+    assert_eq!(got, rows);
+    assert!(memory.peak_reserved <= limit, "{memory:?}");
+    assert!(memory.scan_unreserved_peak <= limit / 4, "{memory:?}");
 }

@@ -571,7 +571,7 @@ impl Driver {
         let p = &run.pipeline;
         let (source_id, source) = &p.source;
         let source_ctx = Arc::new(ctx(*source_id, source.name()));
-        let source_local = source.local_state(&source_ctx, &run.source_global)?;
+        let mut source_local = source.local_state(&source_ctx, &run.source_global)?;
         let mut slots = Vec::with_capacity(p.operators.len() + 2);
         slots.push(Slot {
             ctx: source_ctx,
@@ -604,6 +604,9 @@ impl Driver {
             ),
         );
         let local = sink.local_state(&c, &run.sink_global)?;
+        if let Some(turn) = sink.scan_turn(&local) {
+            source.set_turn(&mut source_local, turn);
+        }
         slots.push(Slot {
             ctx: c,
             local: Some(local),
@@ -1110,10 +1113,23 @@ impl Driver {
                 SinkStatus::Finished => true,
                 SinkStatus::Blocked(space) => {
                     self.waiting = Some((k, Blocked::Sink, run.executor.now()));
+                    // Only a wait for another driver's turn parks the
+                    // source; a full channel or writer does not.
+                    let turn = self
+                        .slots
+                        .get_mut()
+                        .slot(k)?
+                        .local
+                        .as_ref()
+                        .is_some_and(|l| sink.waits_on_turn(l));
                     let source = &run.pipeline.source.1;
-                    source.parked(&self.source_local, true);
+                    if turn {
+                        source.parked(&self.source_local, true);
+                    }
                     let waited = pause(&run, Some((&self.owner, &self.slots)), space).await;
-                    source.parked(&self.source_local, false);
+                    if turn {
+                        source.parked(&self.source_local, false);
+                    }
                     self.end_wait();
                     waited?;
                     false

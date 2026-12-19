@@ -129,13 +129,21 @@ pub trait Source: Send + Sync {
         let _ = local;
         None
     }
-    /// The driver waits on its sink (`parked`), or goes on after that wait.
-    /// A source holding memory other drivers' sources may wait for (a file
-    /// scan's decode share, [`krishiv_io::ScanGate`]) lets them stop waiting
-    /// for it meanwhile: the sink may wait for one of those very drivers (an
-    /// ordered result's turn). Default: nothing.
+    /// The driver waits for an ordered result's turn ([`Sink::waits_on_turn`])
+    /// (`parked`), or goes on after that wait. A source holding memory other
+    /// drivers' sources may wait for (a file scan's decode share,
+    /// [`krishiv_io::ScanGate`]) lets the driver whose turn it is stop
+    /// waiting for it meanwhile: that driver may be the one this wait is for.
+    /// Default: nothing.
     fn parked(&self, local: &LocalState, parked: bool) {
         let _ = (local, parked);
+    }
+    /// The driver's turn in an ordered result ([`Sink::scan_turn`]), set
+    /// once before its first batch: a source that waits for memory other
+    /// drivers' sources hold passes their parked shares only while it is on.
+    /// Default: ignored.
+    fn set_turn(&self, local: &mut LocalState, turn: Arc<krishiv_io::ScanTurn>) {
+        let _ = (local, turn);
     }
     /// The runtime filters this source applies: the pipeline starts after
     /// the pipelines that publish them, where the dependencies allow it.
@@ -466,6 +474,21 @@ pub trait Sink: Send + Sync {
     /// Default: ignored.
     fn position(&self, local: &mut LocalState, global: &GlobalState, position: u64) {
         let _ = (local, global, position);
+    }
+    /// The flag that is on while this driver holds the smallest key of an
+    /// ordered result ([`expect_ordered`](Self::expect_ordered)), for its
+    /// source ([`Source::set_turn`]). Default: none.
+    fn scan_turn(&self, local: &LocalState) -> Option<Arc<krishiv_io::ScanTurn>> {
+        let _ = local;
+        None
+    }
+    /// Whether the last [`SinkStatus::Blocked`] this driver's `sink` returned
+    /// waits for another driver of the pipeline (an ordered result's turn),
+    /// so the driver parks its source ([`Source::parked`]); a full channel or
+    /// a writer's backlog does not. Default: `false`.
+    fn waits_on_turn(&self, local: &LocalState) -> bool {
+        let _ = local;
+        false
     }
     /// Runs once per pipeline run, on the last driver to combine. May exceed
     /// 1 ms (hash-table build, sort-run merge): chunk the work with yields

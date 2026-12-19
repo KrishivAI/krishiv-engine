@@ -17,10 +17,14 @@
 //!   what its memory allows. A stream with no other to wait for asks the
 //!   pool with spilling but no abort
 //!   ([`MemoryPool::reserve_without_abort`]), and if that cannot make room
-//!   it goes on without the bytes, counted as over-committed. A share whose
-//!   stream is *parked* (`ScanGate::park`: its driver waits on what is
-//!   downstream of the scan, such as an ordered result's turn, which may be
-//!   this very stream's) is not waited for, so a wait never closes a cycle.
+//!   it goes on without the bytes, counted as over-committed.
+//! - **Turns.** A stream whose driver waits for an ordered result's turn is
+//!   *parked* ([`ScanStream::park`](crate::ScanStream::park)): that turn
+//!   may belong to a driver waiting here for this very share. Only a stream
+//!   whose [`ScanTurn`] is on (its driver holds the result's smallest key)
+//!   stops waiting for parked shares, and a turn that comes on wakes it, so
+//!   a wait never closes a cycle. Every other stream waits for parked
+//!   shares as for any other: parking does not raise the bound below.
 //! - **Revocation.** The shares are a last-resort spill victim
 //!   ([`Spillable::last_resort`]): when spilling everything else cannot
 //!   fund a request, the arbitrator revokes them, at once and without I/O,
@@ -32,7 +36,10 @@
 //! Over-committed bytes are what the pool does not see. Admission keeps
 //! them to about the budget, or one unit when a single unit is larger (a
 //! stream that already holds a unit's bytes grows its share without
-//! waiting), and they are reported ([`ScanGate::overcommitted`]). The
+//! waiting), plus one unit for each stream whose turn is on while others
+//! are parked (one driver at a time, but for a fan-in member's drivers
+//! before their first morsel, which tie at the smallest key), and they are
+//! reported ([`ScanGate::overcommitted`]). The
 //! budget is a share of the query's limit rather than a per-driver
 //! constant, so it scales with the limit.
 
@@ -41,6 +48,36 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use krishiv_memory::{ConsumerId, MemoryError, MemoryPool, SpillTicket, Spillable};
+
+/// Whether a stream's driver holds an ordered result's turn (module docs,
+/// turns). The result's sink sets it; the gate reads it while the stream
+/// waits for a share, and is woken when it comes on.
+#[derive(Debug, Default)]
+pub struct ScanTurn {
+    on: std::sync::atomic::AtomicBool,
+    changed: tokio::sync::Notify,
+}
+
+impl ScanTurn {
+    /// A turn that is off.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the turn; one that comes on wakes the stream waiting with it.
+    pub fn set(&self, on: bool) {
+        if !self.on.swap(on, Ordering::AcqRel) && on {
+            self.changed.notify_waiters();
+        }
+    }
+
+    /// Whether the turn is on.
+    #[must_use]
+    pub fn is_on(&self) -> bool {
+        self.on.load(Ordering::Acquire)
+    }
+}
 
 /// One stream's share: reserved in the pool and over-committed bytes.
 #[derive(Debug, Default, Clone, Copy)]
@@ -103,12 +140,12 @@ impl State {
         self.shares.get(&id).copied().unwrap_or_default()
     }
 
-    /// Whether a stream other than `id` holds a share and is not parked:
-    /// one admission may wait for.
-    fn busy_other(&self, id: u64) -> bool {
+    /// Whether a stream other than `id` holds a share admission waits for:
+    /// any, or with `turn` on only one that is not parked (module docs).
+    fn busy_other(&self, id: u64, turn: bool) -> bool {
         self.shares
             .iter()
-            .any(|(&other, s)| other != id && s.active() && !s.parked)
+            .any(|(&other, s)| other != id && s.active() && !(turn && s.parked))
     }
 }
 
@@ -313,25 +350,37 @@ impl ScanGate {
         false
     }
 
-    /// Grows stream `id`'s share by `bytes` (module docs, admission), and
-    /// returns how many of them are over-committed.
+    /// Grows stream `id`'s share by `bytes` (module docs, admission and
+    /// turns), and returns how many of them are over-committed.
     ///
     /// # Errors
     /// [`MemoryError`] if the query was aborted.
-    pub(crate) async fn acquire(&self, id: u64, bytes: usize) -> Result<usize, MemoryError> {
+    pub(crate) async fn acquire(
+        &self,
+        id: u64,
+        bytes: usize,
+        turn: Option<&ScanTurn>,
+    ) -> Result<usize, MemoryError> {
         let inner = &self.inner;
         loop {
-            // Listen before looking, so a release in between still wakes us.
+            // Listen before looking, so a release or a turn that comes on in
+            // between still wakes us.
             let released = inner.released.notified();
             tokio::pin!(released);
             released.as_mut().enable();
+            let came = turn.map(|t| t.changed.notified());
+            tokio::pin!(came);
+            if let Some(c) = came.as_mut().as_pin_mut() {
+                c.enable();
+            }
             let claimed = {
                 let mut st = inner.state();
                 if Self::grant_now(inner, &mut st, id, bytes) {
                     return Ok(0);
                 }
                 let mut share = st.get(id);
-                if st.busy_other(id) && share.bytes() == 0 {
+                let on = turn.is_some_and(ScanTurn::is_on);
+                if st.busy_other(id, on) && share.bytes() == 0 {
                     false
                 } else {
                     // Active while it asks, so the other streams wait.
@@ -341,7 +390,17 @@ impl ScanGate {
                 }
             };
             if !claimed {
-                released.await;
+                // Whichever comes first: a share returned or the turn on.
+                std::future::poll_fn(|cx| {
+                    if released.as_mut().poll(cx).is_ready() {
+                        return std::task::Poll::Ready(());
+                    }
+                    match came.as_mut().as_pin_mut() {
+                        Some(c) => c.poll(cx),
+                        None => std::task::Poll::Pending,
+                    }
+                })
+                .await;
                 continue;
             }
             // Withdraws the claim if this future is dropped while it waits

@@ -41,6 +41,7 @@ use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
 use krishiv_types::batch::Batch;
 
+use krishiv_io::ScanTurn;
 use krishiv_memory::Reservation;
 
 use crate::context::{QueryContext, TaskContext};
@@ -235,6 +236,10 @@ struct Track {
     /// A reservation was refused: it waits until nothing it holds is left.
     short: bool,
     waker: Option<Waker>,
+    /// On while it holds the smallest live key: its scan then passes the
+    /// decode shares of drivers waiting for their turn
+    /// ([`krishiv_io::ScanGate`], turns).
+    turn: Arc<ScanTurn>,
 }
 
 impl Track {
@@ -304,7 +309,17 @@ impl Order {
                 }
             }
         }
+        self.mark_turns();
         wakers
+    }
+
+    /// Turns on the turn of each live driver at the smallest key, and off
+    /// every other.
+    fn mark_turns(&self) {
+        let min = self.min();
+        for t in self.drivers.values() {
+            t.turn.set(!t.ended && Some(t.bound()) == min);
+        }
     }
 }
 
@@ -356,6 +371,11 @@ struct ResultLocal {
     partition: u32,
     /// The runner registered this driver as ordered.
     ordered: bool,
+    /// Its track's turn, when ordered.
+    turn: Option<Arc<ScanTurn>>,
+    /// The last `Blocked` it returned waits for its turn
+    /// ([`Sink::waits_on_turn`]).
+    turn_wait: bool,
 }
 
 /// The root pipeline's sink.
@@ -470,9 +490,11 @@ impl Sink for ResultSink {
                     cap: usize::MAX,
                     short: false,
                     waker: None,
+                    turn: Arc::new(ScanTurn::new()),
                 },
             );
         }
+        order.mark_turns();
     }
 
     fn local_state(&self, ctx: &TaskContext, global: &GlobalState) -> Result<LocalState> {
@@ -486,15 +508,20 @@ impl Sink for ResultSink {
             .pool()
             .effective_limit()
             .map_or(usize::MAX, |l| (l / 4 / drivers).max(1));
-        let ordered = match order.drivers.get_mut(&partition) {
+        let (ordered, turn) = match order.drivers.get_mut(&partition) {
             Some(t) => {
                 t.memory = Some(ctx.consumer().reservation());
                 t.cap = cap;
-                true
+                (true, Some(Arc::clone(&t.turn)))
             }
-            None => false,
+            None => (false, None),
         };
-        Ok(Box::new(ResultLocal { partition, ordered }))
+        Ok(Box::new(ResultLocal {
+            partition,
+            ordered,
+            turn,
+            turn_wait: false,
+        }))
     }
 
     fn position(&self, local: &mut LocalState, global: &GlobalState, position: u64) {
@@ -513,7 +540,10 @@ impl Sink for ResultSink {
         local: &mut LocalState,
         global: &GlobalState,
     ) -> Result<SinkStatus> {
-        let l = result_local(local)?;
+        let l = local
+            .downcast_mut::<ResultLocal>()
+            .ok_or_else(|| internal("wrong local state for the result".to_owned()))?;
+        l.turn_wait = false;
         if !l.ordered {
             return Ok(self.sent(self.channel.send(input)));
         }
@@ -551,11 +581,20 @@ impl Sink for ResultSink {
             .or_default()
             .push_back((partition, input, bytes, reserved));
         drop(order);
+        l.turn_wait = wait;
         Ok(if wait {
             SinkStatus::Blocked(Box::pin(self.turn(Arc::clone(global), partition)))
         } else {
             SinkStatus::NeedMoreInput
         })
+    }
+
+    fn scan_turn(&self, local: &LocalState) -> Option<Arc<ScanTurn>> {
+        result_local(local).ok().and_then(|l| l.turn.clone())
+    }
+
+    fn waits_on_turn(&self, local: &LocalState) -> bool {
+        result_local(local).is_ok_and(|l| l.turn_wait)
     }
 
     fn combine(&self, local: LocalState, global: &GlobalState) -> Result<()> {
@@ -709,6 +748,72 @@ mod tests {
         assert_eq!(received(&sink), [30]);
         ok(sink.combine(l2, &g));
         assert!(received(&sink).is_empty());
+    }
+
+    /// The turn is on for the driver at the smallest key only (both before
+    /// their first morsel, where they tie), and follows the key as it
+    /// moves; a driver ahead of the order that must wait says its wait is
+    /// for its turn (MEM-HANG review: only that wait parks the scan), while
+    /// a full channel is not.
+    #[test]
+    fn the_turn_follows_the_smallest_key_and_only_a_turn_wait_parks() {
+        // Each driver may hold its half of a quarter of 64 bytes: one
+        // 8-byte batch.
+        let (sink, g, ctx) = setup(Some(64), 2);
+        sink.expect_ordered(&g, 0, 0..2);
+        let mut l0 = ok(sink.local_state(&ctx[0], &g));
+        let mut l1 = ok(sink.local_state(&ctx[1], &g));
+        let (t0, t1) = (sink.scan_turn(&l0), sink.scan_turn(&l1));
+        let on = || {
+            (
+                t0.as_ref().is_some_and(|t| t.is_on()),
+                t1.as_ref().is_some_and(|t| t.is_on()),
+            )
+        };
+        assert_eq!(
+            on(),
+            (true, true),
+            "before their first morsel both hold the smallest key"
+        );
+        sink.position(&mut l0, &g, 0);
+        sink.position(&mut l1, &g, 1);
+        assert_eq!(on(), (true, false));
+        let held = ok(sink.sink(batch(20), &mut l1, &g));
+        assert_eq!(status(&held), "blocked");
+        assert!(
+            sink.waits_on_turn(&l1),
+            "driver 1 waits for driver 0's turn"
+        );
+        assert_eq!(status(&ok(sink.sink(batch(10), &mut l0, &g))), "more");
+        assert!(!sink.waits_on_turn(&l0));
+        // Driver 0 moves past ordinal 1: driver 1's turn.
+        sink.position(&mut l0, &g, 2);
+        assert_eq!(on(), (false, true));
+        assert_eq!(received(&sink), [10, 20]);
+        ok(sink.combine(l1, &g));
+        assert_eq!(on(), (true, false), "an ended driver's turn is off");
+        ok(sink.combine(l0, &g));
+        assert_eq!(on(), (false, false));
+
+        // An unordered driver into a full channel is blocked, not on a turn.
+        let full = ResultSink {
+            channel: Channel::new(1),
+        };
+        let fg = ok(full.global_state(&ctx[0]));
+        let mut l = ok(full.local_state(&ctx[0], &fg));
+        assert!(full.scan_turn(&l).is_none());
+        let mut blocked = false;
+        for v in 0..4 {
+            if status(&ok(full.sink(batch(v), &mut l, &fg))) == "blocked" {
+                blocked = true;
+                break;
+            }
+        }
+        assert!(blocked, "a channel of one batch fills");
+        assert!(
+            !full.waits_on_turn(&l),
+            "a full channel does not park the scan"
+        );
     }
 
     /// A driver ahead of the order holds at most `ORDER_BATCHES` batches,
