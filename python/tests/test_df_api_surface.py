@@ -344,11 +344,29 @@ def test_orc_reads_and_unsupported_writers(spark: SparkSession, df, tmp_path) ->
     assert spark.read.orc(str(orc)).count() == 64
     assert spark.read.format("orc").load(str(orc)).count() == 64
     with pytest.raises(errors.UnsupportedOperationException, match="KRISHIV_UNSUPPORTED_FEATURE"):
-        df.write.xml(str(tmp_path / "x"))
-    with pytest.raises(errors.UnsupportedOperationException, match="KRISHIV_UNSUPPORTED_FEATURE"):
         df.write.clusterBy("a").parquet(str(tmp_path / "p"))
     with pytest.raises(errors.PySparkTypeError):
         df.write.clusterBy(1)
+
+
+def test_xml_writer_round_trips(spark: SparkSession, df, tmp_path) -> None:
+    out = str(tmp_path / "x")
+    df.write.xml(out, rowTag="row")
+    back = spark.read.option("rowTag", "row").xml(out)
+    assert sorted(back.collect()) == sorted(df.collect())
+    positional = str(tmp_path / "z")
+    df.limit(1).write.xml(positional, "row")
+    assert df.count() > 1
+    df.write.xml(positional, "row", "overwrite")
+    assert sorted(spark.read.option("rowTag", "row").xml(positional).collect()) == sorted(df.collect())
+    with pytest.raises(errors.AnalysisException, match="rowTag"):
+        df.write.xml(str(tmp_path / "y"))
+    # the reader takes PySpark's parameters: positional rowTag, a schema, and refuses an unknown keyword
+    assert sorted(spark.read.xml(positional, "row").collect()) == sorted(df.collect())
+    schema = df.schema
+    assert sorted(spark.read.xml(positional, rowTag="row", schema=schema).collect()) == sorted(df.collect())
+    with pytest.raises(TypeError):
+        spark.read.xml(positional, rowtag="row")  # ty: ignore[unknown-argument]
 
 
 # session (PY-035) ------------------------------------------------------------------------------------
