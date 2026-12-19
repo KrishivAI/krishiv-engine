@@ -46,6 +46,10 @@ pub(crate) struct ResultStore {
     closed: RwLock<bool>,
     /// Results whose removal failed `(id, bytes)`: their bytes stay counted until it succeeds.
     pending: Mutex<Vec<(String, u64)>>,
+    /// The lock on `<root>/.lock`, held while the store lives: a second process on the same root
+    /// would delete this one's kept results at its start-up. The OS frees it when the process
+    /// ends, so a restart can always clean up.
+    _root_lock: fs::File,
 }
 
 fn internal(what: &str, e: &dyn std::fmt::Display) -> KrishivError {
@@ -74,6 +78,25 @@ impl ResultStore {
     pub(crate) fn open(config: StoreConfig) -> io::Result<Self> {
         create_private_dir(&config.dir)?;
         check_private_root(&config.dir)?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "at start-up, before any query runs"
+        )]
+        let root_lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(config.dir.join(".lock"))?;
+        root_lock.try_lock().map_err(|e| match e {
+            fs::TryLockError::WouldBlock => io::Error::new(
+                io::ErrorKind::AddrInUse,
+                format!(
+                    "the statement result directory {} is in use by another process",
+                    config.dir.display()
+                ),
+            ),
+            fs::TryLockError::Error(e) => e,
+        })?;
         for entry in fs::read_dir(&config.dir)? {
             let entry = entry?;
             if entry.file_name().to_str().is_some_and(is_statement_dir)
@@ -91,6 +114,7 @@ impl ResultStore {
             used: AtomicU64::new(0),
             closed: RwLock::new(false),
             pending: Mutex::new(Vec::new()),
+            _root_lock: root_lock,
         })
     }
 
@@ -780,5 +804,27 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_second_store_on_a_live_root_is_refused_and_a_restart_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("results");
+        let open = || {
+            ResultStore::open(StoreConfig {
+                dir: root.clone(),
+                chunk_bytes: 1,
+                max_bytes: u64::MAX,
+            })
+        };
+        let first = open().unwrap();
+        let id = "b".repeat(32);
+        fs::create_dir_all(root.join(&id)).unwrap();
+        let e = open().unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AddrInUse);
+        assert!(root.join(&id).exists(), "the live store's result is kept");
+        drop(first);
+        let _again = open().unwrap();
+        assert!(!root.join(&id).exists(), "a restart cleans up");
     }
 }

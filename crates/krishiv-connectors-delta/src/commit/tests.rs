@@ -60,9 +60,14 @@ impl Env {
     }
 
     fn with_limits(limits: DeltaLimits) -> Self {
+        Self::of(&fixture(), limits)
+    }
+
+    /// A copy of the oracle table at `table`.
+    fn of(table: &Path, limits: DeltaLimits) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("t");
-        copy_dir(&fixture(), &dir);
+        copy_dir(table, &dir);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -299,6 +304,7 @@ fn staged(write_id: &str, adds: Vec<RecordBatch>, read_set: ReadSet) -> StagedCo
         read_set,
         user_metadata: None,
         sink: None,
+        actions: crate::commit::actions::TableActions::default(),
     }
 }
 
@@ -1165,6 +1171,8 @@ fn retry_limits_come_from_the_config() {
     assert_eq!(l.timeout, std::time::Duration::from_secs(5));
     assert_eq!(l.backoff_min, RetryLimits::default().backoff_min);
 }
+
+mod writer;
 
 #[test]
 fn vacuum_start_and_end_commit_with_no_actions() {

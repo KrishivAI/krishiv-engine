@@ -232,6 +232,7 @@ impl DeltaMvTable {
             dv_descriptors: std::collections::HashMap::new(),
             read_set: ReadSet::default(),
             user_metadata: None,
+            actions: crate::commit::actions::TableActions::default(),
             sink: Some(txn),
         };
         let done = commit(&self.engine, snapshot, staged, w.retry).await?;
@@ -383,6 +384,7 @@ impl DeltaMvTable {
                     ..ReadSet::default()
                 },
                 user_metadata: None,
+                actions: crate::commit::actions::TableActions::default(),
                 sink: Some(txn.clone()),
             };
             #[cfg(test)]

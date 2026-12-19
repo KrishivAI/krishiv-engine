@@ -178,6 +178,16 @@ fn request(
     for (k, v) in extra {
         request = request.header(*k, *v);
     }
+    if !extra.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
+        request = request.header(header::HOST, "localhost:15002");
+    }
+    if method != "GET"
+        && !extra
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+    {
+        request = request.header(header::CONTENT_TYPE, "application/json");
+    }
     if let Some(t) = token {
         request = request.header(header::AUTHORIZATION, format!("Bearer {t}"));
     }
@@ -368,6 +378,7 @@ async fn a_nested_variant_is_json_text_and_a_variant_timestamp_is_utc() {
         json!({"statement": "SELECT array(parse_json('{\"a\":1}'), parse_json('\"s\"')) AS a, \
                              map('k', parse_json('[1,2]')) AS m, \
                              to_variant_object(named_struct('t', timestamp'2024-01-02 03:04:05+00:00')) AS ts",
+               "settings": {"spark.sql.session.timeZone": "Asia/Kolkata"},
                "format": "json"}),
     )
     .await
@@ -918,6 +929,67 @@ async fn chunks_are_cut_and_json_is_refused_past_its_limit() {
     );
 }
 
+/// Cells are counted, not only list and map elements: 500 `NULL` columns x 3,000 rows is 1.5 M
+/// cells with almost no Arrow bytes (review of bebc22275, P1).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wide_null_answer_is_refused_as_json_and_served_as_arrow() {
+    let api = api();
+    let a = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": format!("SELECT {} FROM range(3000)", (0..500).map(|i| format!("NULL c{i}")).collect::<Vec<_>>().join(",")), "format": "json"}),
+    )
+    .await;
+    let s = a.json();
+    assert!(s["result"].is_null(), "{s}");
+    let id = s["statement_id"].as_str().expect("id").to_owned();
+    let j = call(
+        &api,
+        "GET",
+        &format!("{BASE}/{id}/result"),
+        Some(OPERATOR),
+        Some("application/json"),
+        None,
+    )
+    .await;
+    assert_eq!(j.status, StatusCode::NOT_ACCEPTABLE);
+}
+
+/// `chunk` past 0 serves Arrow only: JSON is the whole answer (review of bebc22275, P3 4).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chunk_past_zero_is_arrow_only() {
+    // A result that fits JSON and still has several chunks: only the chunk-0-only rule refuses chunk 1 as JSON.
+    let api = api_with(|c| c.chunk_bytes = 1);
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT id FROM range(10000)"}),
+    )
+    .await
+    .json();
+    let id = s["statement_id"].as_str().expect("id").to_owned();
+    let chunks = s["manifest"]["chunks"].as_array().expect("chunks").len();
+    assert!(chunks > 1, "a 1-byte chunk size cuts at every batch: {s}");
+    let get = |chunk: usize, accept: &'static str| {
+        let api = &api;
+        let url = format!("{BASE}/{id}/result?chunk={chunk}");
+        async move {
+            call(api, "GET", &url, Some(OPERATOR), Some(accept), None)
+                .await
+                .status
+        }
+    };
+    // The result fits JSON (10,000 rows), so chunk 0 offers it and a later chunk refuses it by its chunk.
+    assert_eq!(get(0, "application/json").await, StatusCode::OK);
+    assert_eq!(get(1, "application/json").await, StatusCode::BAD_REQUEST);
+    assert_eq!(get(1, "*/*").await, StatusCode::OK);
+    assert_eq!(
+        get(1, "application/vnd.apache.arrow.stream").await,
+        StatusCode::OK
+    );
+    assert_eq!(get(chunks + 99, "*/*").await, StatusCode::BAD_REQUEST);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn settings_and_schema_apply_to_the_statement() {
     let api = api();
@@ -1381,6 +1453,32 @@ async fn a_cancel_right_after_the_post_is_never_lost() {
     }
 }
 
+/// A `catalog` that names no catalog fails the statement; it never selects a namespace of the
+/// current catalog (an unkeyworded `USE default` would).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_catalog_that_does_not_exist_fails_and_is_not_read_as_a_namespace() {
+    let api = api();
+    for catalog in ["default", "nope"] {
+        let s = submit(
+            &api,
+            OPERATOR,
+            json!({"statement": "SELECT 1 AS a", "catalog": catalog, "wait_timeout": 30}),
+        )
+        .await
+        .json();
+        assert_eq!(s["state"], "failed", "{catalog}: {s}");
+        assert_eq!(s["error"]["error_class"], "CATALOG_NOT_FOUND", "{s}");
+    }
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT 1 AS a", "catalog": "spark_catalog", "format": "json"}),
+    )
+    .await
+    .json();
+    assert_eq!(s["result"]["rows"], json!([[1]]), "{s}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn shutdown_removes_every_kept_result() {
     let api = api();
@@ -1532,9 +1630,30 @@ async fn result_reads_past_the_bound_answer_429_until_one_ends() {
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(error_class(&r), "KRISHIV_STATEMENT_TOO_MANY_READS");
     assert_eq!(r.headers[header::RETRY_AFTER], "1");
-    // Another caller is not bound by this one's reads.
-    let other = call(&api, "GET", &path, Some(ADMIN), None, None).await;
-    assert_ne!(other.status, StatusCode::TOO_MANY_REQUESTS);
+    // Another caller is not bound by this one's reads: its own result reads while the first's
+    // body is still open.
+    let own = submit(
+        &api,
+        ADMIN,
+        json!({"statement": "SELECT 7 AS n", "format": "json"}),
+    )
+    .await
+    .json();
+    let own_path = format!(
+        "{BASE}/{}/result",
+        own["statement_id"].as_str().expect("id")
+    );
+    let other = call(
+        &api,
+        "GET",
+        &own_path,
+        Some(ADMIN),
+        Some("application/json"),
+        None,
+    )
+    .await;
+    assert_eq!(other.status, StatusCode::OK);
+    assert_eq!(other.json()["rows"], json!([[7]]));
     drop(held);
     let r = call(&api, "GET", &path, Some(OPERATOR), None, None).await;
     assert_eq!(r.status, StatusCode::OK);
@@ -1571,8 +1690,8 @@ async fn a_json_answer_holds_its_read_until_its_body_ends() {
         // A body read to its end frees it too, and is whole.
         let read = call(&api, "GET", path, Some(OPERATOR), accept, None).await;
         let body = read.json();
-        let rows = body.get("rows").unwrap_or(&body["result"]);
-        assert!(!rows.is_null(), "{path}: {body}");
+        let rows = body.get("rows").unwrap_or(&body["result"]["rows"]);
+        assert_eq!(rows, &json!([["0"], ["1"], ["2"]]), "{path}: {body}");
         let r = call(&api, "GET", &result, Some(OPERATOR), None, None).await;
         assert_eq!(r.status, StatusCode::OK, "{path}");
     }
@@ -1615,5 +1734,157 @@ async fn a_statement_past_the_read_bound_is_answered_without_its_rows() {
 
     drop(unread);
     let s = call(&api, "GET", &path, Some(OPERATOR), None, None).await;
-    assert!(!s.json()["result"].is_null());
+    assert_eq!(s.json()["result"]["rows"], json!([[1]]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cross_origin_form_post_is_415_and_runs_nothing() {
+    let api = api();
+    // What a page's `fetch` sends without a preflight: a CORS-simple type.
+    for content_type in [
+        "text/plain",
+        "application/x-www-form-urlencoded",
+        "multipart/form-data",
+    ] {
+        let a = call_with(
+            &api,
+            "POST",
+            BASE,
+            Some(OPERATOR),
+            None,
+            &[
+                ("content-type", content_type),
+                ("origin", "https://evil.example"),
+                ("sec-fetch-site", "cross-site"),
+            ],
+            Some(json!({"statement": "SELECT 1"})),
+        )
+        .await;
+        assert_eq!(
+            a.status,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "{content_type}"
+        );
+    }
+    // Neither does a cancel (no body) run on a simple type, nor a POST without any type.
+    let a = call_with(
+        &api,
+        "POST",
+        &format!("{BASE}/anything/cancel"),
+        Some(OPERATOR),
+        None,
+        &[("content-type", "text/plain")],
+        None,
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let mut raw = request("POST", BASE, Some(OPERATOR), None, &[], Body::from("{}"));
+    raw.headers_mut().remove(header::CONTENT_TYPE);
+    let a = api.router.clone().oneshot(raw).await.expect("answer");
+    assert_eq!(a.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    // JSON with a charset is still JSON.
+    let a = call_with(
+        &api,
+        "POST",
+        BASE,
+        Some(OPERATOR),
+        None,
+        &[("content-type", "application/json; charset=utf-8")],
+        Some(json!({"statement": "SELECT 1"})),
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::OK);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rebinding_host_is_421_on_a_loopback_listener() {
+    let api = api();
+    for host in [
+        "evil.example:8080",
+        "evil.example",
+        "127.0.0.1.evil.example",
+        "[::1",
+    ] {
+        let a = call_with(
+            &api,
+            "POST",
+            BASE,
+            Some(OPERATOR),
+            None,
+            &[("host", host)],
+            Some(json!({"statement": "SELECT 1"})),
+        )
+        .await;
+        assert_eq!(a.status, StatusCode::MISDIRECTED_REQUEST, "{host}");
+        // Every route has the check, reads included.
+        let a = call_with(
+            &api,
+            "GET",
+            &format!("{BASE}/x"),
+            Some(OPERATOR),
+            None,
+            &[("host", host)],
+            None,
+        )
+        .await;
+        assert_eq!(a.status, StatusCode::MISDIRECTED_REQUEST, "{host}");
+    }
+    for host in ["localhost:8080", "127.0.0.1", "[::1]:15002", "LOCALHOST"] {
+        let a = call_with(
+            &api,
+            "POST",
+            BASE,
+            Some(OPERATOR),
+            None,
+            &[("host", host)],
+            Some(json!({"statement": "SELECT 1"})),
+        )
+        .await;
+        assert_eq!(a.status, StatusCode::OK, "{host}");
+    }
+    // An allowed host passes; on a listener that is not loopback any Host does.
+    let allowed = api_with(|c| c.allowed_hosts = vec!["sql.example.com".to_owned()]);
+    let a = call_with(
+        &allowed,
+        "GET",
+        &format!("{BASE}/x"),
+        Some(OPERATOR),
+        None,
+        &[("host", "sql.example.com:443")],
+        None,
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::FORBIDDEN);
+    assert_eq!(error_class(&a), "KRISHIV_STATEMENT_ACCESS_DENIED");
+    let open = api_with(|c| c.loopback = false);
+    let a = call_with(
+        &open,
+        "GET",
+        &format!("{BASE}/x"),
+        Some(OPERATOR),
+        None,
+        &[("host", "anything.example")],
+        None,
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::FORBIDDEN);
+    assert_eq!(error_class(&a), "KRISHIV_STATEMENT_ACCESS_DENIED");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn error_message_parameters_are_redacted_like_the_message() {
+    let api = api();
+    let a = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT CAST('https://user:hunter2secret@host.example/x' AS INT)"}),
+    )
+    .await;
+    let text = String::from_utf8_lossy(&a.body);
+    // The error path ran: the statement failed with an error that carries parameters.
+    let s = a.json();
+    assert_eq!(s["state"], "failed", "{text}");
+    assert!(s["error"]["error_class"].is_string(), "{text}");
+    assert!(text.contains("message_parameters"), "{text}");
+    assert!(!text.contains("hunter2secret"), "{text}");
 }

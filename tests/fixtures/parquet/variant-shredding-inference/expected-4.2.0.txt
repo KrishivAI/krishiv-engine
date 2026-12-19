@@ -1,0 +1,76 @@
+flat	-	{a: bigint, b: string, c: boolean}
+root_long	-	bigint
+root_string	-	string
+root_null_only	-	variant
+all_sql_null	-	variant
+empty_object	-	variant
+empty_array	-	[variant]
+big_long	-	bigint
+long18	-	bigint
+long_and_big	-	bigint
+big_and_decimal	-	decimal(38,2)
+decimal_small	-	decimal(18,3)
+decimal_scales	-	decimal(18,3)
+decimal_long	-	decimal(18,2)
+decimal_scale0	-	bigint
+decimal_19	-	decimal(38,3)
+decimal_overflow	-	variant
+double	-	double
+double_long	-	variant
+float	-	float
+float_double	-	variant
+date	-	date
+timestamp	-	timestamp
+timestamp_ntz	-	timestamp_ntz
+timestamp_mixed	-	variant
+binary	-	binary
+null_and_string	-	string
+string_and_bool	-	variant
+field_at_10pct	-	{a: bigint, rare: bigint}
+field_below_10pct	-	{a: bigint}
+sql_null_not_counted	-	{a: bigint, rare: bigint}
+all_fields_rare	-	variant
+object_and_scalar	-	variant
+object_and_array	-	variant
+field_conflict	-	{a: variant, b: bigint}
+field_null	-	{a: bigint}
+field_only_null	-	{a: variant, b: bigint}
+field_empty_object	-	{a: variant, b: bigint}
+field_empty_array	-	{a: [variant], b: bigint}
+nested	-	{a: {x: bigint, y: {z: string}}, b: decimal(18,1)}
+nested_rare	-	{a: {x: bigint}}
+nested_parent_rare	-	{a: {x: bigint}, b: bigint}
+key_order	-	{10: bigint, 2: bigint, Z: bigint, _: bigint, a: bigint, é: bigint}
+key_order_utf16	-	{a: bigint, 𐀀: bigint, ａ: bigint}
+array_long	-	[bigint]
+array_mixed	-	[variant]
+array_scalar_object	-	[variant]
+array_object_scalar	-	[variant]
+array_objects	-	[{a: bigint, b: string}]
+array_objects_rare	-	[{a: bigint, r: bigint}]
+array_objects_rare_rows	-	[{a: bigint, r: bigint}]
+array_of_arrays	-	[[bigint]]
+array_of_arrays_mixed	-	[variant]
+array_of_array_and_object	-	[variant]
+array_of_nulls	-	[variant]
+array_empty_and_full	-	[string]
+array_rare_root	-	[bigint]
+array_rare_root_objects	-	[variant]
+array_field_rare_rows	-	{a: [bigint], b: bigint}
+array_field_below	-	{a: [bigint], b: bigint}
+array_in_array_field	-	[{t: [bigint]}]
+width_default_301	-	{k000: bigint, k001: bigint, k002: bigint, k003: bigint, k004: bigint, k005: bigint, k006: bigint, k007: bigint, k008: bigint, k009: bigint, k010: bigint, k011: bigint, k012: bigint, k013: bigint, k014: bigint, k015: bigint, k016: bigint, k017: bigint, k018: bigint, k019: bigint, k020: bigint, k021: bigint, k022: bigint, k023: bigint, k024: bigint, k025: bigint, k026: bigint, k027: bigint, k028: bigint, k029: bigint, k030: bigint, k031: bigint, k032: bigint, k033: bigint, k034: bigint, k035: bigint, k036: bigint, k037: bigint, k038: bigint, k039: bigint, k040: bigint, k041: bigint, k042: bigint, k043: bigint, k044: bigint, k045: bigint, k046: bigint, k047: bigint, k048: bigint, k049: bigint, k050: bigint, k051: bigint, k052: bigint, k053: bigint, k054: bigint, k055: bigint, k056: bigint, k057: bigint, k058: bigint, k059: bigint, k060: bigint, k061: bigint, k062: bigint, k063: bigint, k064: bigint, k065: bigint, k066: bigint, k067: bigint, k068: bigint, k069: bigint, k070: bigint, k071: bigint, k072: bigint, k073: bigint, k074: bigint, k075: bigint, k076: bigint, k077: bigint, k078: bigint, k079: bigint, k080: bigint, k081: bigint, k082: bigint, k083: bigint, k084: bigint, k085: bigint, k086: bigint, k087: bigint, k088: bigint, k089: bigint, k090: bigint, k091: bigint, k092: bigint, k093: bigint, k094: bigint, k095: bigint, k096: bigint, k097: bigint, k098: bigint, k099: bigint, k100: bigint, k101: bigint, k102: bigint, k103: bigint, k104: bigint, k105: bigint, k106: bigint, k107: bigint, k108: bigint, k109: bigint, k110: bigint, k111: bigint, k112: bigint, k113: bigint, k114: bigint, k115: bigint, k116: bigint, k117: bigint, k118: bigint, k119: bigint, k120: bigint, k121: bigint, k122: bigint, k123: bigint, k124: bigint, k125: bigint, k126: bigint, k127: bigint, k128: bigint, k129: bigint, k130: bigint, k131: bigint, k132: bigint, k133: bigint, k134: bigint, k135: bigint, k136: bigint, k137: bigint, k138: bigint, k139: bigint, k140: bigint, k141: bigint, k142: bigint, k143: bigint, k144: bigint, k145: bigint, k146: bigint, k147: bigint, k148: bigint, k149: variant}
+width_8	maxSchemaWidth=8	{a: bigint, b: bigint, c: bigint, d: variant}
+width_8_frequency	maxSchemaWidth=8	{a: bigint, b: bigint, c: bigint, d: variant}
+width_3	maxSchemaWidth=3	{a: bigint}
+width_2	maxSchemaWidth=2	{a: variant}
+width_1	maxSchemaWidth=1	variant
+width_array	maxSchemaWidth=5	{a: [bigint], b: variant}
+depth_0_scalar	maxSchemaDepth=0	bigint
+depth_0_object	maxSchemaDepth=0	variant
+depth_1	maxSchemaDepth=1	{a: bigint, b: variant, c: variant}
+depth_2	maxSchemaDepth=2	{a: bigint, b: {x: bigint, y: variant}, c: [variant]}
+depth_1_array	maxSchemaDepth=1	[bigint]
+depth_1_array_nested	maxSchemaDepth=1	[variant]
+sample_4096	-	{a: bigint}
+sample_4096_in	-	{a: variant}

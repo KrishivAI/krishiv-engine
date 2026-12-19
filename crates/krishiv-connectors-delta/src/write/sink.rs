@@ -1510,6 +1510,7 @@ impl DeltaWriteSink {
             read_set,
             user_metadata: self.options.user_metadata.clone(),
             sink: None,
+            actions: crate::commit::actions::TableActions::default(),
         };
         self.commit_staged(g, table, staged, written_paths)
             .await

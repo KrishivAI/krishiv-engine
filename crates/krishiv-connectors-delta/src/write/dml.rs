@@ -893,6 +893,7 @@ pub(super) async fn stage(
             read_set,
             user_metadata: plan.user_metadata.clone(),
             sink: None,
+            actions: crate::commit::actions::TableActions::default(),
         }));
     }
     let mut metrics: Vec<(String, u64)> = Vec::new();
@@ -1009,6 +1010,7 @@ pub(super) async fn stage(
         dv_updates,
         dv_descriptors,
         read_set,
+        actions: crate::commit::actions::TableActions::default(),
         user_metadata: plan.user_metadata.clone(),
         sink: None,
     }))

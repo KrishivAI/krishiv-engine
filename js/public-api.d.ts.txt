@@ -1,0 +1,1113 @@
+// ---- index.d.ts
+export { Session, SessionBuilder, Reader, Conf } from "./session.js";
+export { DataFrame, GroupedData, Column, col, lit, sum, avg, min, max, count } from "./dataframe.js";
+export type { Cols, Operand } from "./dataframe.js";
+export type { ColumnOrName } from "./functions/support.js";
+export { KrishivError } from "./errors.js";
+export type { Backend, ResultStream } from "./backend.js";
+export { toObjects, toRows, toColumns, toJSON, schemaToDDL, collectTable } from "./result.js";
+export type { Row, ObjectOptions } from "./result.js";
+export { parseRemoteUrl, RemoteBackend } from "./remote/flight.js";
+export type { RemoteOptions } from "./remote/flight.js";
+export * from "./functions/generated.js";
+// ---- dataframe.d.ts
+import type { Table, Schema, RecordBatch } from "apache-arrow";
+import type { Backend } from "./backend.js";
+import { type ObjectOptions, type Row } from "./result.js";
+/** What a comparison or arithmetic method takes: a column, or a value used as a literal. */
+export type Operand = Column | string | number | boolean | bigint | null;
+/** A SQL expression. Built with `col`, `lit` and the functions; combine with the methods. */
+export declare class Column {
+    readonly sql: string;
+    constructor(sql: string);
+    private bin;
+    eq(o: Operand): Column;
+    ne(o: Operand): Column;
+    gt(o: Operand): Column;
+    ge(o: Operand): Column;
+    lt(o: Operand): Column;
+    le(o: Operand): Column;
+    plus(o: Operand): Column;
+    minus(o: Operand): Column;
+    times(o: Operand): Column;
+    divide(o: Operand): Column;
+    and(o: Column): Column;
+    or(o: Column): Column;
+    not(): Column;
+    isNull(): Column;
+    isNotNull(): Column;
+    alias(name: string): Column;
+    asc(): Column;
+    desc(): Column;
+}
+/** A column by name: `a.b` is a nested name, a part in backticks is taken as written, `*` and `t.*` are stars. */
+export declare function col(name: string): Column;
+/**
+ * A literal. A safe integer (at most 2^53 - 1 in magnitude) is INT when it fits and BIGINT otherwise; any other
+ * number, `-0` and an integer beyond that range included, is DOUBLE, so pass a `bigint` for a larger BIGINT. A `Date` is a
+ * TIMESTAMP at that instant, bytes are BINARY and `null` is NULL. A string with a quote, a backslash or a
+ * control character, or a `${`, is sent as the cast of its UTF-8 bytes, which reads the same with
+ * `spark.sql.parser.escapedStringLiterals` on and off and is not rewritten by variable substitution. A lone
+ * surrogate is sent as U+FFFD. A value of any other type throws a `TypeError`; a `Date` outside the years 0001 to
+ * 9999 throws a `RangeError`.
+ */
+export declare function lit(v: Operand | Date | Uint8Array): Column;
+export declare const sum: (c: Column | string) => Column, avg: (c: Column | string) => Column, min: (c: Column | string) => Column, max: (c: Column | string) => Column;
+export declare const count: (c?: Column | string) => Column;
+export type Cols = (Column | string)[];
+/** A lazy query. Builds SQL text, so it runs on every backend; nothing runs until an action. */
+export declare class DataFrame {
+    private readonly backend;
+    private readonly text;
+    /** @internal use `Session.sql` or `Session.read` */
+    constructor(backend: Backend, text: string);
+    /** The SQL this DataFrame stands for. */
+    toSQL(): string;
+    private wrap;
+    select(...cols: Cols): DataFrame;
+    filter(cond: Column | string): DataFrame;
+    where(cond: Column | string): DataFrame;
+    orderBy(...cols: Cols): DataFrame;
+    limit(n: number): DataFrame;
+    distinct(): DataFrame;
+    withColumn(name: string, c: Column): DataFrame;
+    groupBy(...cols: Cols): GroupedData;
+    /** Join on a condition, or on shared column names (USING). */
+    join(other: DataFrame, on: Column | string[], how?: "inner" | "left" | "right" | "full" | "cross"): DataFrame;
+    /** @internal */ grouped(keys: string[], aggs: Column[]): DataFrame;
+    private run;
+    toArrow(): Promise<Table>;
+    collect(options?: ObjectOptions): Promise<Row[]>;
+    schema(): Promise<Schema>;
+    stream(): AsyncIterable<RecordBatch>;
+    count(): Promise<number>;
+    explain(): Promise<string>;
+    show(n?: number): Promise<string>;
+}
+export declare class GroupedData {
+    private readonly df;
+    private readonly keys;
+    /** @internal use `DataFrame.groupBy` */
+    constructor(df: DataFrame, keys: string[]);
+    agg(...aggs: Column[]): DataFrame;
+    count(): DataFrame;
+}
+// ---- functions/support.d.ts
+import { Column, lit, type Operand } from "../dataframe.js";
+/** A column, or a string naming one. */
+export type ColumnOrName = Column | string;
+export { lit };
+export declare function column(c: Column): Column;
+export declare function name(c: ColumnOrName): Column;
+/** An integer parameter: INT when it fits, else BIGINT. */
+export declare function int(v: Column | number | bigint): Column;
+/** A floating-point parameter: a DOUBLE literal, also for a whole number. */
+export declare function double(v: Column | number): Column;
+export declare function nameOrInt(v: ColumnOrName | number | bigint): Column;
+export declare function nameOrDouble(v: ColumnOrName | number): Column;
+export declare function options(o: Record<string, string>): Column;
+/** A random INT seed, as PySpark draws one for `count_min_sketch` when none is given. */
+export declare function randomSeed(): Column;
+export declare function call(fn: string, args: Column[]): Column;
+export type { Operand };
+// ---- functions/generated.d.ts
+export * from "./generated/aggregate.js";
+export * from "./generated/collection.js";
+export * from "./generated/datetime.js";
+export * from "./generated/math.js";
+export * from "./generated/string.js";
+export * from "./generated/formats.js";
+export * from "./generated/misc.js";
+// ---- functions/generated/aggregate.d.ts
+import type { Column, Operand } from "../../dataframe.js";
+import type { ColumnOrName } from "../support.js";
+/** Spark's `any_value`. */
+export declare function anyValue(col: ColumnOrName, ignoreNulls?: Column | boolean): Column;
+/** Spark's `approx_count_distinct`. */
+export declare function approxCountDistinct(col: ColumnOrName, rsd?: Column | number): Column;
+/** Spark's `approx_percentile`. */
+export declare function approxPercentile(col: ColumnOrName, percentage: Column | number, accuracy?: Column | number | bigint): Column;
+/** Spark's `array_agg`. */
+export declare function arrayAgg(col: ColumnOrName): Column;
+/** Spark's `bit_and`. */
+export declare function bitAnd(col: ColumnOrName): Column;
+/** Spark's `bit_or`. */
+export declare function bitOr(col: ColumnOrName): Column;
+/** Spark's `bit_xor`. */
+export declare function bitXor(col: ColumnOrName): Column;
+/** Spark's `bitmap_and_agg`. */
+export declare function bitmapAndAgg(col: ColumnOrName): Column;
+/** Spark's `bitmap_construct_agg`. */
+export declare function bitmapConstructAgg(col: ColumnOrName): Column;
+/** Spark's `bitmap_or_agg`. */
+export declare function bitmapOrAgg(col: ColumnOrName): Column;
+/** Spark's `bool_and`. */
+export declare function boolAnd(col: ColumnOrName): Column;
+/** Spark's `bool_or`. */
+export declare function boolOr(col: ColumnOrName): Column;
+/** Spark's `collect_list`. */
+export declare function collectList(col: ColumnOrName): Column;
+/** Spark's `collect_set`. */
+export declare function collectSet(col: ColumnOrName): Column;
+/** Spark's `corr`. */
+export declare function corr(col1: ColumnOrName, col2: ColumnOrName): Column;
+/** Spark's `count_if`. */
+export declare function countIf(col: ColumnOrName): Column;
+/** Spark's `count_min_sketch`. */
+export declare function countMinSketch(col: ColumnOrName, eps: Column | number, confidence: Column | number, seed?: Column | number | bigint): Column;
+/** Spark's `covar_pop`. */
+export declare function covarPop(col1: ColumnOrName, col2: ColumnOrName): Column;
+/** Spark's `covar_samp`. */
+export declare function covarSamp(col1: ColumnOrName, col2: ColumnOrName): Column;
+/** Spark's `cume_dist`. */
+export declare function cumeDist(): Column;
+/** Spark's `dense_rank`. */
+export declare function denseRank(): Column;
+/** Spark's `every`. */
+export declare function every(col: ColumnOrName): Column;
+/** Spark's `first`. */
+export declare function first(col: ColumnOrName, ignorenulls?: boolean): Column;
+/** Spark's `first_value`. */
+export declare function firstValue(col: ColumnOrName, ignoreNulls?: Column | boolean): Column;
+/** Spark's `grouping`. */
+export declare function grouping(col: ColumnOrName): Column;
+/** Spark's `grouping_id`. */
+export declare function groupingId(...cols: ColumnOrName[]): Column;
+/** Spark's `histogram_numeric`. */
+export declare function histogramNumeric(col: ColumnOrName, nBins: Column): Column;
+/** Spark's `hll_sketch_agg`. */
+export declare function hllSketchAgg(col: ColumnOrName, lgConfigK?: Column | number | bigint): Column;
+/** Spark's `hll_sketch_estimate`. */
+export declare function hllSketchEstimate(col: ColumnOrName): Column;
+/** Spark's `hll_union`. */
+export declare function hllUnion(col1: ColumnOrName, col2: ColumnOrName, allowDifferentLgConfigK?: boolean): Column;
+/** Spark's `hll_union_agg`. */
+export declare function hllUnionAgg(col: ColumnOrName, allowDifferentLgConfigK?: Column | boolean): Column;
+/** Spark's `kll_merge_agg_bigint`. */
+export declare function kllMergeAggBigint(col: ColumnOrName, k?: Column | number | bigint): Column;
+/** Spark's `kll_merge_agg_double`. */
+export declare function kllMergeAggDouble(col: ColumnOrName, k?: Column | number | bigint): Column;
+/** Spark's `kll_merge_agg_float`. */
+export declare function kllMergeAggFloat(col: ColumnOrName, k?: Column | number | bigint): Column;
+/** Spark's `kll_sketch_agg_bigint`. */
+export declare function kllSketchAggBigint(col: ColumnOrName, k?: Column | number | bigint): Column;
+/** Spark's `kll_sketch_agg_double`. */
+export declare function kllSketchAggDouble(col: ColumnOrName, k?: Column | number | bigint): Column;
+/** Spark's `kll_sketch_agg_float`. */
+export declare function kllSketchAggFloat(col: ColumnOrName, k?: Column | number | bigint): Column;
+/** Spark's `kll_sketch_get_n_bigint`. */
+export declare function kllSketchGetNBigint(col: ColumnOrName): Column;
+/** Spark's `kll_sketch_get_n_double`. */
+export declare function kllSketchGetNDouble(col: ColumnOrName): Column;
+/** Spark's `kll_sketch_get_n_float`. */
+export declare function kllSketchGetNFloat(col: ColumnOrName): Column;
+/** Spark's `kll_sketch_get_quantile_bigint`. */
+export declare function kllSketchGetQuantileBigint(sketch: ColumnOrName, rank: ColumnOrName): Column;
+/** Spark's `kll_sketch_get_quantile_double`. */
+export declare function kllSketchGetQuantileDouble(sketch: ColumnOrName, rank: ColumnOrName): Column;
+/** Spark's `kll_sketch_get_quantile_float`. */
+export declare function kllSketchGetQuantileFloat(sketch: ColumnOrName, rank: ColumnOrName): Column;
+/** Spark's `kll_sketch_get_rank_bigint`. */
+export declare function kllSketchGetRankBigint(sketch: ColumnOrName, quantile: ColumnOrName): Column;
+/** Spark's `kll_sketch_get_rank_double`. */
+export declare function kllSketchGetRankDouble(sketch: ColumnOrName, quantile: ColumnOrName): Column;
+/** Spark's `kll_sketch_get_rank_float`. */
+export declare function kllSketchGetRankFloat(sketch: ColumnOrName, quantile: ColumnOrName): Column;
+/** Spark's `kll_sketch_merge_bigint`. */
+export declare function kllSketchMergeBigint(left: ColumnOrName, right: ColumnOrName): Column;
+/** Spark's `kll_sketch_merge_double`. */
+export declare function kllSketchMergeDouble(left: ColumnOrName, right: ColumnOrName): Column;
+/** Spark's `kll_sketch_merge_float`. */
+export declare function kllSketchMergeFloat(left: ColumnOrName, right: ColumnOrName): Column;
+/** Spark's `kll_sketch_to_string_bigint`. */
+export declare function kllSketchToStringBigint(col: ColumnOrName): Column;
+/** Spark's `kll_sketch_to_string_double`. */
+export declare function kllSketchToStringDouble(col: ColumnOrName): Column;
+/** Spark's `kll_sketch_to_string_float`. */
+export declare function kllSketchToStringFloat(col: ColumnOrName): Column;
+/** Spark's `kurtosis`. */
+export declare function kurtosis(col: ColumnOrName): Column;
+/** Spark's `lag`. */
+export declare function lag(col: ColumnOrName, offset?: number | bigint, default_?: Operand): Column;
+/** Spark's `last`. */
+export declare function last(col: ColumnOrName, ignorenulls?: boolean): Column;
+/** Spark's `last_value`. */
+export declare function lastValue(col: ColumnOrName, ignoreNulls?: Column | boolean): Column;
+/** Spark's `lead`. */
+export declare function lead(col: ColumnOrName, offset?: number | bigint, default_?: Operand): Column;
+/** Spark's `listagg`. */
+export declare function listagg(col: ColumnOrName, delimiter?: Column | string): Column;
+/** Spark's `max_by`. */
+export declare function maxBy(col: ColumnOrName, ord: ColumnOrName, k?: number | bigint): Column;
+/** Spark's `avg`, PySpark's `mean`. */
+export declare function mean(col: ColumnOrName): Column;
+/** Spark's `median`. */
+export declare function median(col: ColumnOrName): Column;
+/** Spark's `min_by`. */
+export declare function minBy(col: ColumnOrName, ord: ColumnOrName, k?: number | bigint): Column;
+/** Spark's `mode`. */
+export declare function mode(col: ColumnOrName, deterministic?: boolean): Column;
+/** Spark's `nth_value`. */
+export declare function nthValue(col: ColumnOrName, offset: number | bigint, ignoreNulls?: boolean): Column;
+/** Spark's `ntile`. */
+export declare function ntile(n: number | bigint): Column;
+/** Spark's `percent_rank`. */
+export declare function percentRank(): Column;
+/** Spark's `percentile`. */
+export declare function percentile(col: ColumnOrName, percentage: Column | number, frequency?: Column | number | bigint): Column;
+/** Spark's `percentile_approx`. */
+export declare function percentileApprox(col: ColumnOrName, percentage: Column | number, accuracy?: Column | number | bigint): Column;
+/** Spark's `rank`. */
+export declare function rank(): Column;
+/** Spark's `regr_avgx`. */
+export declare function regrAvgx(y: ColumnOrName, x: ColumnOrName): Column;
+/** Spark's `regr_avgy`. */
+export declare function regrAvgy(y: ColumnOrName, x: ColumnOrName): Column;
+/** Spark's `regr_count`. */
+export declare function regrCount(y: ColumnOrName, x: ColumnOrName): Column;
+/** Spark's `regr_intercept`. */
+export declare function regrIntercept(y: ColumnOrName, x: ColumnOrName): Column;
+/** Spark's `regr_r2`. */
+export declare function regrR2(y: ColumnOrName, x: ColumnOrName): Column;
+/** Spark's `regr_slope`. */
+export declare function regrSlope(y: ColumnOrName, x: ColumnOrName): Column;
+/** Spark's `regr_sxx`. */
+export declare function regrSxx(y: ColumnOrName, x: ColumnOrName): Column;
+/** Spark's `regr_sxy`. */
+export declare function regrSxy(y: ColumnOrName, x: ColumnOrName): Column;
+/** Spark's `regr_syy`. */
+export declare function regrSyy(y: ColumnOrName, x: ColumnOrName): Column;
+/** Spark's `row_number`. */
+export declare function rowNumber(): Column;
+/** Spark's `skewness`. */
+export declare function skewness(col: ColumnOrName): Column;
+/** Spark's `some`. */
+export declare function some(col: ColumnOrName): Column;
+/** Spark's `std`. */
+export declare function std(col: ColumnOrName): Column;
+/** Spark's `stddev`. */
+export declare function stddev(col: ColumnOrName): Column;
+/** Spark's `stddev_pop`. */
+export declare function stddevPop(col: ColumnOrName): Column;
+/** Spark's `stddev_samp`. */
+export declare function stddevSamp(col: ColumnOrName): Column;
+/** Spark's `string_agg`. */
+export declare function stringAgg(col: ColumnOrName, delimiter?: Column | string): Column;
+/** Spark's `theta_difference`. */
+export declare function thetaDifference(col1: ColumnOrName, col2: ColumnOrName): Column;
+/** Spark's `theta_intersection`. */
+export declare function thetaIntersection(col1: ColumnOrName, col2: ColumnOrName): Column;
+/** Spark's `theta_intersection_agg`. */
+export declare function thetaIntersectionAgg(col: ColumnOrName): Column;
+/** Spark's `theta_sketch_agg`. */
+export declare function thetaSketchAgg(col: ColumnOrName, lgNomEntries?: Column | number | bigint): Column;
+/** Spark's `theta_sketch_estimate`. */
+export declare function thetaSketchEstimate(col: ColumnOrName): Column;
+/** Spark's `theta_union`. */
+export declare function thetaUnion(col1: ColumnOrName, col2: ColumnOrName, lgNomEntries?: Column | number | bigint): Column;
+/** Spark's `theta_union_agg`. */
+export declare function thetaUnionAgg(col: ColumnOrName, lgNomEntries?: Column | number | bigint): Column;
+/** Spark's `try_avg`. */
+export declare function tryAvg(col: ColumnOrName): Column;
+/** Spark's `try_sum`. */
+export declare function trySum(col: ColumnOrName): Column;
+/** Spark's `tuple_difference_double`. */
+export declare function tupleDifferenceDouble(col1: ColumnOrName, col2: ColumnOrName): Column;
+/** Spark's `tuple_difference_integer`. */
+export declare function tupleDifferenceInteger(col1: ColumnOrName, col2: ColumnOrName): Column;
+/** Spark's `tuple_difference_theta_double`. */
+export declare function tupleDifferenceThetaDouble(col1: ColumnOrName, col2: ColumnOrName): Column;
+/** Spark's `tuple_difference_theta_integer`. */
+export declare function tupleDifferenceThetaInteger(col1: ColumnOrName, col2: ColumnOrName): Column;
+/** Spark's `tuple_intersection_agg_double`. */
+export declare function tupleIntersectionAggDouble(col: ColumnOrName, mode?: Column | string): Column;
+/** Spark's `tuple_intersection_agg_integer`. */
+export declare function tupleIntersectionAggInteger(col: ColumnOrName, mode?: Column | string): Column;
+/** Spark's `tuple_intersection_double`. */
+export declare function tupleIntersectionDouble(col1: ColumnOrName, col2: ColumnOrName, mode?: Column | string): Column;
+/** Spark's `tuple_intersection_integer`. */
+export declare function tupleIntersectionInteger(col1: ColumnOrName, col2: ColumnOrName, mode?: Column | string): Column;
+/** Spark's `tuple_intersection_theta_double`. */
+export declare function tupleIntersectionThetaDouble(col1: ColumnOrName, col2: ColumnOrName, mode?: Column | string): Column;
+/** Spark's `tuple_intersection_theta_integer`. */
+export declare function tupleIntersectionThetaInteger(col1: ColumnOrName, col2: ColumnOrName, mode?: Column | string): Column;
+/** Spark's `tuple_sketch_agg_double`. */
+export declare function tupleSketchAggDouble(key: ColumnOrName, summary: ColumnOrName, lgNomEntries?: Column | number | bigint, mode?: Column | string): Column;
+/** Spark's `tuple_sketch_agg_integer`. */
+export declare function tupleSketchAggInteger(key: ColumnOrName, summary: ColumnOrName, lgNomEntries?: Column | number | bigint, mode?: Column | string): Column;
+/** Spark's `tuple_sketch_estimate_double`. */
+export declare function tupleSketchEstimateDouble(col: ColumnOrName): Column;
+/** Spark's `tuple_sketch_estimate_integer`. */
+export declare function tupleSketchEstimateInteger(col: ColumnOrName): Column;
+/** Spark's `tuple_sketch_summary_double`. */
+export declare function tupleSketchSummaryDouble(col: ColumnOrName, mode?: Column | string): Column;
+/** Spark's `tuple_sketch_summary_integer`. */
+export declare function tupleSketchSummaryInteger(col: ColumnOrName, mode?: Column | string): Column;
+/** Spark's `tuple_sketch_theta_double`. */
+export declare function tupleSketchThetaDouble(col: ColumnOrName): Column;
+/** Spark's `tuple_sketch_theta_integer`. */
+export declare function tupleSketchThetaInteger(col: ColumnOrName): Column;
+/** Spark's `tuple_union_agg_double`. */
+export declare function tupleUnionAggDouble(col: ColumnOrName, lgNomEntries?: Column | number | bigint, mode?: Column | string): Column;
+/** Spark's `tuple_union_agg_integer`. */
+export declare function tupleUnionAggInteger(col: ColumnOrName, lgNomEntries?: Column | number | bigint, mode?: Column | string): Column;
+/** Spark's `tuple_union_double`. */
+export declare function tupleUnionDouble(col1: ColumnOrName, col2: ColumnOrName, lgNomEntries?: Column | number | bigint, mode?: Column | string): Column;
+/** Spark's `tuple_union_integer`. */
+export declare function tupleUnionInteger(col1: ColumnOrName, col2: ColumnOrName, lgNomEntries?: Column | number | bigint, mode?: Column | string): Column;
+/** Spark's `tuple_union_theta_double`. */
+export declare function tupleUnionThetaDouble(col1: ColumnOrName, col2: ColumnOrName, lgNomEntries?: Column | number | bigint, mode?: Column | string): Column;
+/** Spark's `tuple_union_theta_integer`. */
+export declare function tupleUnionThetaInteger(col1: ColumnOrName, col2: ColumnOrName, lgNomEntries?: Column | number | bigint, mode?: Column | string): Column;
+/** Spark's `var_pop`. */
+export declare function varPop(col: ColumnOrName): Column;
+/** Spark's `var_samp`. */
+export declare function varSamp(col: ColumnOrName): Column;
+/** Spark's `variance`. */
+export declare function variance(col: ColumnOrName): Column;
+// ---- functions/generated/collection.d.ts
+import type { Column, Operand } from "../../dataframe.js";
+import type { ColumnOrName } from "../support.js";
+/** Spark's `array`. */
+export declare function array(...cols: ColumnOrName[]): Column;
+/** Spark's `array_append`. */
+export declare function arrayAppend(col: ColumnOrName, value: Operand): Column;
+/** Spark's `array_compact`. */
+export declare function arrayCompact(col: ColumnOrName): Column;
+/** Spark's `array_contains`. */
+export declare function arrayContains(col: ColumnOrName, value: Operand): Column;
+/** Spark's `array_distinct`. */
+export declare function arrayDistinct(col: ColumnOrName): Column;
+/** Spark's `array_except`. */
+export declare function arrayExcept(col1: ColumnOrName, col2: ColumnOrName): Column;
+/** Spark's `array_insert`. */
+export declare function arrayInsert(arr: ColumnOrName, pos: ColumnOrName | number | bigint, value: Operand): Column;
+/** Spark's `array_intersect`. */
+export declare function arrayIntersect(col1: ColumnOrName, col2: ColumnOrName): Column;
+/** Spark's `array_join`. */
+export declare function arrayJoin(col: ColumnOrName, delimiter: string, null_replacement?: string): Column;
+/** Spark's `array_max`. */
+export declare function arrayMax(col: ColumnOrName): Column;
+/** Spark's `array_min`. */
+export declare function arrayMin(col: ColumnOrName): Column;
+/** Spark's `array_position`. */
+export declare function arrayPosition(col: ColumnOrName, value: Operand): Column;
+/** Spark's `array_prepend`. */
+export declare function arrayPrepend(col: ColumnOrName, value: Operand): Column;
+/** Spark's `array_remove`. */
+export declare function arrayRemove(col: ColumnOrName, element: Operand): Column;
+/** Spark's `array_repeat`. */
+export declare function arrayRepeat(col: ColumnOrName, count: ColumnOrName | number | bigint): Column;
+/** Spark's `array_size`. */
+export declare function arraySize(col: ColumnOrName): Column;
+/** Spark's `array_union`. */
+export declare function arrayUnion(col1: ColumnOrName, col2: ColumnOrName): Column;
+/** Spark's `arrays_overlap`. */
+export declare function arraysOverlap(a1: ColumnOrName, a2: ColumnOrName): Column;
+/** Spark's `arrays_zip`. */
+export declare function arraysZip(...cols: ColumnOrName[]): Column;
+/** Spark's `cardinality`. */
+export declare function cardinality(col: ColumnOrName): Column;
+/** Spark's `map`, PySpark's `create_map`. */
+export declare function createMap(...cols: ColumnOrName[]): Column;
+/** Spark's `element_at`. */
+export declare function elementAt(col: ColumnOrName, extraction: Operand): Column;
+/** Spark's `explode`. */
+export declare function explode(col: ColumnOrName): Column;
+/** Spark's `explode_outer`. */
+export declare function explodeOuter(col: ColumnOrName): Column;
+/** Spark's `flatten`. */
+export declare function flatten(col: ColumnOrName): Column;
+/** Spark's `get`. */
+export declare function get(col: ColumnOrName, index: ColumnOrName | number | bigint): Column;
+/** Spark's `inline`. */
+export declare function inline(col: ColumnOrName): Column;
+/** Spark's `inline_outer`. */
+export declare function inlineOuter(col: ColumnOrName): Column;
+/** Spark's `map_concat`. */
+export declare function mapConcat(...cols: ColumnOrName[]): Column;
+/** Spark's `map_contains_key`. */
+export declare function mapContainsKey(col: ColumnOrName, value: Operand): Column;
+/** Spark's `map_entries`. */
+export declare function mapEntries(col: ColumnOrName): Column;
+/** Spark's `map_from_arrays`. */
+export declare function mapFromArrays(col1: ColumnOrName, col2: ColumnOrName): Column;
+/** Spark's `map_from_entries`. */
+export declare function mapFromEntries(col: ColumnOrName): Column;
+/** Spark's `map_keys`. */
+export declare function mapKeys(col: ColumnOrName): Column;
+/** Spark's `map_values`. */
+export declare function mapValues(col: ColumnOrName): Column;
+/** Spark's `named_struct`. */
+export declare function namedStruct(...cols: ColumnOrName[]): Column;
+/** Spark's `posexplode`. */
+export declare function posexplode(col: ColumnOrName): Column;
+/** Spark's `posexplode_outer`. */
+export declare function posexplodeOuter(col: ColumnOrName): Column;
+/** Spark's `reverse`. */
+export declare function reverse(col: ColumnOrName): Column;
+/** Spark's `sequence`. */
+export declare function sequence(start: ColumnOrName, stop: ColumnOrName, step?: ColumnOrName): Column;
+/** Spark's `shuffle`. */
+export declare function shuffle(col: ColumnOrName, seed?: Column | number | bigint): Column;
+/** Spark's `size`. */
+export declare function size(col: ColumnOrName): Column;
+/** Spark's `slice`. */
+export declare function slice(x: ColumnOrName, start: ColumnOrName | number | bigint, length: ColumnOrName | number | bigint): Column;
+/** Spark's `sort_array`. */
+export declare function sortArray(col: ColumnOrName, asc?: boolean): Column;
+/** Spark's `str_to_map`. */
+export declare function strToMap(text: ColumnOrName, pairDelim?: ColumnOrName, keyValueDelim?: ColumnOrName): Column;
+/** Spark's `struct`. */
+export declare function struct(...cols: ColumnOrName[]): Column;
+/** Spark's `try_element_at`. */
+export declare function tryElementAt(col: ColumnOrName, extraction: ColumnOrName): Column;
+// ---- functions/generated/datetime.d.ts
+import type { Column } from "../../dataframe.js";
+import type { ColumnOrName } from "../support.js";
+/** Spark's `add_months`. */
+export declare function addMonths(start: ColumnOrName, months: ColumnOrName | number | bigint): Column;
+/** Spark's `convert_timezone`. */
+export declare function convertTimezone(sourceTz: Column | undefined, targetTz: Column, sourceTs: ColumnOrName): Column;
+/** Spark's `curdate`. */
+export declare function curdate(): Column;
+/** Spark's `current_date`. */
+export declare function currentDate(): Column;
+/** Spark's `current_time`. */
+export declare function currentTime(precision?: number | bigint): Column;
+/** Spark's `current_timestamp`. */
+export declare function currentTimestamp(): Column;
+/** Spark's `current_timezone`. */
+export declare function currentTimezone(): Column;
+/** Spark's `date_add`. */
+export declare function dateAdd(start: ColumnOrName, days: ColumnOrName | number | bigint): Column;
+/** Spark's `date_diff`. */
+export declare function dateDiff(end: ColumnOrName, start: ColumnOrName): Column;
+/** Spark's `date_format`. */
+export declare function dateFormat(date: ColumnOrName, format: string): Column;
+/** Spark's `date_from_unix_date`. */
+export declare function dateFromUnixDate(days: ColumnOrName): Column;
+/** Spark's `date_part`. */
+export declare function datePart(field: Column, source: ColumnOrName): Column;
+/** Spark's `date_sub`. */
+export declare function dateSub(start: ColumnOrName, days: ColumnOrName | number | bigint): Column;
+/** Spark's `date_trunc`. */
+export declare function dateTrunc(format: string, timestamp: ColumnOrName): Column;
+/** Spark's `dateadd`. */
+export declare function dateadd(start: ColumnOrName, days: ColumnOrName | number | bigint): Column;
+/** Spark's `datediff`. */
+export declare function datediff(end: ColumnOrName, start: ColumnOrName): Column;
+/** Spark's `datepart`. */
+export declare function datepart(field: Column, source: ColumnOrName): Column;
+/** Spark's `day`. */
+export declare function day(col: ColumnOrName): Column;
+/** Spark's `dayname`. */
+export declare function dayname(col: ColumnOrName): Column;
+/** Spark's `dayofmonth`. */
+export declare function dayofmonth(col: ColumnOrName): Column;
+/** Spark's `dayofweek`. */
+export declare function dayofweek(col: ColumnOrName): Column;
+/** Spark's `dayofyear`. */
+export declare function dayofyear(col: ColumnOrName): Column;
+/** Spark's `extract`. */
+export declare function extract(field: Column, source: ColumnOrName): Column;
+/** Spark's `from_unixtime`. */
+export declare function fromUnixtime(timestamp: ColumnOrName, format?: string): Column;
+/** Spark's `from_utc_timestamp`. */
+export declare function fromUtcTimestamp(timestamp: ColumnOrName, tz: Column | string): Column;
+/** Spark's `hour`. */
+export declare function hour(col: ColumnOrName): Column;
+/** Spark's `last_day`. */
+export declare function lastDay(date: ColumnOrName): Column;
+/** Spark's `localtimestamp`. */
+export declare function localtimestamp(): Column;
+/** Spark's `make_date`. */
+export declare function makeDate(year: ColumnOrName, month: ColumnOrName, day: ColumnOrName): Column;
+/** Spark's `make_dt_interval`. */
+export declare function makeDtInterval(days?: ColumnOrName, hours?: ColumnOrName, mins?: ColumnOrName, secs?: ColumnOrName): Column;
+/** Spark's `make_interval`. */
+export declare function makeInterval(years?: ColumnOrName, months?: ColumnOrName, weeks?: ColumnOrName, days?: ColumnOrName, hours?: ColumnOrName, mins?: ColumnOrName, secs?: ColumnOrName): Column;
+/** Spark's `make_time`. */
+export declare function makeTime(hour: ColumnOrName, minute: ColumnOrName, second: ColumnOrName): Column;
+/** Spark's `make_timestamp`. */
+export declare function makeTimestamp(years: ColumnOrName, months: ColumnOrName, days: ColumnOrName, hours: ColumnOrName, mins: ColumnOrName, secs: ColumnOrName, timezone?: ColumnOrName): Column;
+/** Spark's `make_timestamp_ltz`. */
+export declare function makeTimestampLtz(years: ColumnOrName, months: ColumnOrName, days: ColumnOrName, hours: ColumnOrName, mins: ColumnOrName, secs: ColumnOrName, timezone?: ColumnOrName): Column;
+/** Spark's `make_timestamp_ntz`. */
+export declare function makeTimestampNtz(years: ColumnOrName, months: ColumnOrName, days: ColumnOrName, hours: ColumnOrName, mins: ColumnOrName, secs: ColumnOrName): Column;
+/** Spark's `make_ym_interval`. */
+export declare function makeYmInterval(years?: ColumnOrName, months?: ColumnOrName): Column;
+/** Spark's `minute`. */
+export declare function minute(col: ColumnOrName): Column;
+/** Spark's `month`. */
+export declare function month(col: ColumnOrName): Column;
+/** Spark's `monthname`. */
+export declare function monthname(col: ColumnOrName): Column;
+/** Spark's `months_between`. */
+export declare function monthsBetween(date1: ColumnOrName, date2: ColumnOrName, roundOff?: boolean): Column;
+/** Spark's `next_day`. */
+export declare function nextDay(date: ColumnOrName, dayOfWeek: string): Column;
+/** Spark's `now`. */
+export declare function now(): Column;
+/** Spark's `quarter`. */
+export declare function quarter(col: ColumnOrName): Column;
+/** Spark's `second`. */
+export declare function second(col: ColumnOrName): Column;
+/** Spark's `time_bucket`. */
+export declare function timeBucket(bucket_size: Column, ts: ColumnOrName, origin?: Column): Column;
+/** Spark's `time_diff`. */
+export declare function timeDiff(unit: ColumnOrName, start: ColumnOrName, end: ColumnOrName): Column;
+/** Spark's `time_from_micros`. */
+export declare function timeFromMicros(col: ColumnOrName): Column;
+/** Spark's `time_from_millis`. */
+export declare function timeFromMillis(col: ColumnOrName): Column;
+/** Spark's `time_from_seconds`. */
+export declare function timeFromSeconds(col: ColumnOrName): Column;
+/** Spark's `time_to_micros`. */
+export declare function timeToMicros(col: ColumnOrName): Column;
+/** Spark's `time_to_millis`. */
+export declare function timeToMillis(col: ColumnOrName): Column;
+/** Spark's `time_to_seconds`. */
+export declare function timeToSeconds(col: ColumnOrName): Column;
+/** Spark's `time_trunc`. */
+export declare function timeTrunc(unit: ColumnOrName, time: ColumnOrName): Column;
+/** Spark's `timestamp_micros`. */
+export declare function timestampMicros(col: ColumnOrName): Column;
+/** Spark's `timestamp_millis`. */
+export declare function timestampMillis(col: ColumnOrName): Column;
+/** Spark's `timestamp_seconds`. */
+export declare function timestampSeconds(col: ColumnOrName): Column;
+/** Spark's `to_date`. */
+export declare function toDate(col: ColumnOrName, format?: string): Column;
+/** Spark's `to_time`. */
+export declare function toTime(str: ColumnOrName, format?: ColumnOrName): Column;
+/** Spark's `to_timestamp`. */
+export declare function toTimestamp(col: ColumnOrName, format?: string): Column;
+/** Spark's `to_timestamp_ltz`. */
+export declare function toTimestampLtz(timestamp: ColumnOrName, format?: ColumnOrName): Column;
+/** Spark's `to_timestamp_ntz`. */
+export declare function toTimestampNtz(timestamp: ColumnOrName, format?: ColumnOrName): Column;
+/** Spark's `to_unix_timestamp`. */
+export declare function toUnixTimestamp(timestamp: ColumnOrName, format?: ColumnOrName): Column;
+/** Spark's `to_utc_timestamp`. */
+export declare function toUtcTimestamp(timestamp: ColumnOrName, tz: Column | string): Column;
+/** Spark's `trunc`. */
+export declare function trunc(date: ColumnOrName, format: string): Column;
+/** Spark's `try_make_interval`. */
+export declare function tryMakeInterval(years?: ColumnOrName, months?: ColumnOrName, weeks?: ColumnOrName, days?: ColumnOrName, hours?: ColumnOrName, mins?: ColumnOrName, secs?: ColumnOrName): Column;
+/** Spark's `try_make_timestamp`. */
+export declare function tryMakeTimestamp(years: ColumnOrName, months: ColumnOrName, days: ColumnOrName, hours: ColumnOrName, mins: ColumnOrName, secs: ColumnOrName, timezone?: ColumnOrName): Column;
+/** Spark's `try_make_timestamp_ltz`. */
+export declare function tryMakeTimestampLtz(years: ColumnOrName, months: ColumnOrName, days: ColumnOrName, hours: ColumnOrName, mins: ColumnOrName, secs: ColumnOrName, timezone?: ColumnOrName): Column;
+/** Spark's `try_make_timestamp_ntz`. */
+export declare function tryMakeTimestampNtz(years: ColumnOrName, months: ColumnOrName, days: ColumnOrName, hours: ColumnOrName, mins: ColumnOrName, secs: ColumnOrName): Column;
+/** Spark's `try_to_date`. */
+export declare function tryToDate(col: ColumnOrName, format?: string): Column;
+/** Spark's `try_to_time`. */
+export declare function tryToTime(str: ColumnOrName, format?: ColumnOrName): Column;
+/** Spark's `try_to_timestamp`. */
+export declare function tryToTimestamp(col: ColumnOrName, format?: ColumnOrName): Column;
+/** Spark's `unix_date`. */
+export declare function unixDate(col: ColumnOrName): Column;
+/** Spark's `unix_micros`. */
+export declare function unixMicros(col: ColumnOrName): Column;
+/** Spark's `unix_millis`. */
+export declare function unixMillis(col: ColumnOrName): Column;
+/** Spark's `unix_seconds`. */
+export declare function unixSeconds(col: ColumnOrName): Column;
+/** Spark's `weekday`. */
+export declare function weekday(col: ColumnOrName): Column;
+/** Spark's `weekofyear`. */
+export declare function weekofyear(col: ColumnOrName): Column;
+/** Spark's `year`. */
+export declare function year(col: ColumnOrName): Column;
+// ---- functions/generated/formats.d.ts
+import type { Column } from "../../dataframe.js";
+import type { ColumnOrName } from "../support.js";
+/** Spark's `from_csv`. */
+export declare function fromCsv(col: ColumnOrName, schema: Column | string, options?: Record<string, string>): Column;
+/** Spark's `from_json`. */
+export declare function fromJson(col: ColumnOrName, schema: Column | string, options?: Record<string, string>): Column;
+/** Spark's `from_xml`. */
+export declare function fromXml(col: ColumnOrName, schema: Column | string, options?: Record<string, string>): Column;
+/** Spark's `get_json_object`. */
+export declare function getJsonObject(col: ColumnOrName, path: string): Column;
+/** Spark's `is_valid_variant`. */
+export declare function isValidVariant(v: ColumnOrName): Column;
+/** Spark's `is_variant_null`. */
+export declare function isVariantNull(v: ColumnOrName): Column;
+/** Spark's `json_array_length`. */
+export declare function jsonArrayLength(col: ColumnOrName): Column;
+/** Spark's `json_object_keys`. */
+export declare function jsonObjectKeys(col: ColumnOrName): Column;
+/** Spark's `json_tuple`. */
+export declare function jsonTuple(col: ColumnOrName, ...fields: string[]): Column;
+/** Spark's `parse_json`. */
+export declare function parseJson(col: ColumnOrName): Column;
+/** Spark's `schema_of_csv`. */
+export declare function schemaOfCsv(csv: Column | string, options?: Record<string, string>): Column;
+/** Spark's `schema_of_json`. */
+export declare function schemaOfJson(json: Column | string, options?: Record<string, string>): Column;
+/** Spark's `schema_of_variant`. */
+export declare function schemaOfVariant(v: ColumnOrName): Column;
+/** Spark's `schema_of_xml`. */
+export declare function schemaOfXml(xml: Column | string, options?: Record<string, string>): Column;
+/** Spark's `to_csv`. */
+export declare function toCsv(col: ColumnOrName, options?: Record<string, string>): Column;
+/** Spark's `to_json`. */
+export declare function toJson(col: ColumnOrName, options?: Record<string, string>): Column;
+/** Spark's `to_variant_object`. */
+export declare function toVariantObject(col: ColumnOrName): Column;
+/** Spark's `to_xml`. */
+export declare function toXml(col: ColumnOrName, options?: Record<string, string>): Column;
+/** Spark's `try_parse_json`. */
+export declare function tryParseJson(col: ColumnOrName): Column;
+/** Spark's `try_variant_get`. */
+export declare function tryVariantGet(v: ColumnOrName, path: Column | string, targetType: string): Column;
+/** Spark's `variant_get`. */
+export declare function variantGet(v: ColumnOrName, path: Column | string, targetType: string): Column;
+// ---- functions/generated/math.d.ts
+import type { Column } from "../../dataframe.js";
+import type { ColumnOrName } from "../support.js";
+/** Spark's `abs`. */
+export declare function abs(col: ColumnOrName): Column;
+/** Spark's `acos`. */
+export declare function acos(col: ColumnOrName): Column;
+/** Spark's `acosh`. */
+export declare function acosh(col: ColumnOrName): Column;
+/** Spark's `asin`. */
+export declare function asin(col: ColumnOrName): Column;
+/** Spark's `asinh`. */
+export declare function asinh(col: ColumnOrName): Column;
+/** Spark's `atan`. */
+export declare function atan(col: ColumnOrName): Column;
+/** Spark's `atan2`. */
+export declare function atan2(col1: ColumnOrName | number, col2: ColumnOrName | number): Column;
+/** Spark's `atanh`. */
+export declare function atanh(col: ColumnOrName): Column;
+/** Spark's `bin`. */
+export declare function bin(col: ColumnOrName): Column;
+/** Spark's `bit_count`. */
+export declare function bitCount(col: ColumnOrName): Column;
+/** Spark's `bit_get`. */
+export declare function bitGet(col: ColumnOrName, pos: ColumnOrName): Column;
+/** Spark's `~`, PySpark's `bitwise_not`. */
+export declare function bitwiseNot(col: ColumnOrName): Column;
+/** Spark's `bround`. */
+export declare function bround(col: ColumnOrName, scale?: Column | number | bigint): Column;
+/** Spark's `cbrt`. */
+export declare function cbrt(col: ColumnOrName): Column;
+/** Spark's `ceil`. */
+export declare function ceil(col: ColumnOrName, scale?: Column | number | bigint): Column;
+/** Spark's `ceiling`. */
+export declare function ceiling(col: ColumnOrName, scale?: Column | number | bigint): Column;
+/** Spark's `conv`. */
+export declare function conv(col: ColumnOrName, fromBase: number | bigint, toBase: number | bigint): Column;
+/** Spark's `cos`. */
+export declare function cos(col: ColumnOrName): Column;
+/** Spark's `cosh`. */
+export declare function cosh(col: ColumnOrName): Column;
+/** Spark's `cot`. */
+export declare function cot(col: ColumnOrName): Column;
+/** Spark's `csc`. */
+export declare function csc(col: ColumnOrName): Column;
+/** Spark's `degrees`. */
+export declare function degrees(col: ColumnOrName): Column;
+/** Spark's `e`. */
+export declare function e(): Column;
+/** Spark's `exp`. */
+export declare function exp(col: ColumnOrName): Column;
+/** Spark's `expm1`. */
+export declare function expm1(col: ColumnOrName): Column;
+/** Spark's `factorial`. */
+export declare function factorial(col: ColumnOrName): Column;
+/** Spark's `floor`. */
+export declare function floor(col: ColumnOrName, scale?: Column | number | bigint): Column;
+/** Spark's `getbit`. */
+export declare function getbit(col: ColumnOrName, pos: ColumnOrName): Column;
+/** Spark's `greatest`. */
+export declare function greatest(...cols: ColumnOrName[]): Column;
+/** Spark's `hex`. */
+export declare function hex(col: ColumnOrName): Column;
+/** Spark's `hypot`. */
+export declare function hypot(col1: ColumnOrName | number, col2: ColumnOrName | number): Column;
+/** Spark's `least`. */
+export declare function least(...cols: ColumnOrName[]): Column;
+/** Spark's `ln`. */
+export declare function ln(col: ColumnOrName): Column;
+/** Spark's `log10`. */
+export declare function log10(col: ColumnOrName): Column;
+/** Spark's `log1p`. */
+export declare function log1p(col: ColumnOrName): Column;
+/** Spark's `log2`. */
+export declare function log2(col: ColumnOrName): Column;
+/** Spark's `negative`, PySpark's `negate`. */
+export declare function negate(col: ColumnOrName): Column;
+/** Spark's `negative`. */
+export declare function negative(col: ColumnOrName): Column;
+/** Spark's `pi`. */
+export declare function pi(): Column;
+/** Spark's `pmod`. */
+export declare function pmod(dividend: ColumnOrName | number, divisor: ColumnOrName | number): Column;
+/** Spark's `positive`. */
+export declare function positive(col: ColumnOrName): Column;
+/** Spark's `power`, PySpark's `pow`. */
+export declare function pow(col1: ColumnOrName | number, col2: ColumnOrName | number): Column;
+/** Spark's `power`. */
+export declare function power(col1: ColumnOrName | number, col2: ColumnOrName | number): Column;
+/** Spark's `radians`. */
+export declare function radians(col: ColumnOrName): Column;
+/** Spark's `rand`. */
+export declare function rand(seed?: number | bigint): Column;
+/** Spark's `randn`. */
+export declare function randn(seed?: number | bigint): Column;
+/** Spark's `random`. */
+export declare function random(seed?: number | bigint): Column;
+/** Spark's `rint`. */
+export declare function rint(col: ColumnOrName): Column;
+/** Spark's `round`. */
+export declare function round(col: ColumnOrName, scale?: Column | number | bigint): Column;
+/** Spark's `sec`. */
+export declare function sec(col: ColumnOrName): Column;
+/** Spark's `shiftleft`. */
+export declare function shiftleft(col: ColumnOrName, numBits: number | bigint): Column;
+/** Spark's `shiftright`. */
+export declare function shiftright(col: ColumnOrName, numBits: number | bigint): Column;
+/** Spark's `shiftrightunsigned`. */
+export declare function shiftrightunsigned(col: ColumnOrName, numBits: number | bigint): Column;
+/** Spark's `sign`. */
+export declare function sign(col: ColumnOrName): Column;
+/** Spark's `signum`. */
+export declare function signum(col: ColumnOrName): Column;
+/** Spark's `sin`. */
+export declare function sin(col: ColumnOrName): Column;
+/** Spark's `sinh`. */
+export declare function sinh(col: ColumnOrName): Column;
+/** Spark's `sqrt`. */
+export declare function sqrt(col: ColumnOrName): Column;
+/** Spark's `tan`. */
+export declare function tan(col: ColumnOrName): Column;
+/** Spark's `tanh`. */
+export declare function tanh(col: ColumnOrName): Column;
+/** Spark's `try_add`. */
+export declare function tryAdd(left: ColumnOrName, right: ColumnOrName): Column;
+/** Spark's `try_divide`. */
+export declare function tryDivide(left: ColumnOrName, right: ColumnOrName): Column;
+/** Spark's `try_mod`. */
+export declare function tryMod(left: ColumnOrName, right: ColumnOrName): Column;
+/** Spark's `try_multiply`. */
+export declare function tryMultiply(left: ColumnOrName, right: ColumnOrName): Column;
+/** Spark's `try_subtract`. */
+export declare function trySubtract(left: ColumnOrName, right: ColumnOrName): Column;
+/** Spark's `unhex`. */
+export declare function unhex(col: ColumnOrName): Column;
+/** Spark's `uniform`. */
+export declare function uniform(min: ColumnOrName | number, max: ColumnOrName | number, seed?: Column | number | bigint): Column;
+/** Spark's `width_bucket`. */
+export declare function widthBucket(v: ColumnOrName, min: ColumnOrName, max: ColumnOrName, numBucket: ColumnOrName | number | bigint): Column;
+// ---- functions/generated/misc.d.ts
+import type { Column } from "../../dataframe.js";
+import type { ColumnOrName } from "../support.js";
+/** Spark's `aes_decrypt`. */
+export declare function aesDecrypt(input: ColumnOrName, key: ColumnOrName, mode?: ColumnOrName, padding?: ColumnOrName, aad?: ColumnOrName): Column;
+/** Spark's `aes_encrypt`. */
+export declare function aesEncrypt(input: ColumnOrName, key: ColumnOrName, mode?: ColumnOrName, padding?: ColumnOrName, iv?: ColumnOrName, aad?: ColumnOrName): Column;
+/** Spark's `assert_true`. */
+export declare function assertTrue(col: ColumnOrName, errMsg?: Column | string): Column;
+/** Spark's `bitmap_bit_position`. */
+export declare function bitmapBitPosition(col: ColumnOrName): Column;
+/** Spark's `bitmap_bucket_number`. */
+export declare function bitmapBucketNumber(col: ColumnOrName): Column;
+/** Spark's `bitmap_count`. */
+export declare function bitmapCount(col: ColumnOrName): Column;
+/** Spark's `coalesce`. */
+export declare function coalesce(...cols: ColumnOrName[]): Column;
+/** Spark's `collect_union`. */
+export declare function collectUnion(col: ColumnOrName): Column;
+/** Spark's `counter_diff`. */
+export declare function counterDiff(value: ColumnOrName, startTime?: ColumnOrName): Column;
+/** Spark's `crc32`. */
+export declare function crc32(col: ColumnOrName): Column;
+/** Spark's `current_catalog`. */
+export declare function currentCatalog(): Column;
+/** Spark's `current_database`. */
+export declare function currentDatabase(): Column;
+/** Spark's `current_path`. */
+export declare function currentPath(): Column;
+/** Spark's `current_schema`. */
+export declare function currentSchema(): Column;
+/** Spark's `current_user`. */
+export declare function currentUser(): Column;
+/** Spark's `equal_null`. */
+export declare function equalNull(col1: ColumnOrName, col2: ColumnOrName): Column;
+/** Spark's `from_base32`. */
+export declare function fromBase32(col: ColumnOrName): Column;
+/** Spark's `hash`. */
+export declare function hash(...cols: ColumnOrName[]): Column;
+/** Spark's `hmac`. */
+export declare function hmac(key: ColumnOrName, message: ColumnOrName, algorithm?: ColumnOrName): Column;
+/** Spark's `ifnull`. */
+export declare function ifnull(col1: ColumnOrName, col2: ColumnOrName): Column;
+/** Spark's `ilike`. */
+export declare function ilike(str: ColumnOrName, pattern: ColumnOrName, escapeChar?: Column): Column;
+/** Spark's `input_file_block_length`. */
+export declare function inputFileBlockLength(): Column;
+/** Spark's `input_file_block_start`. */
+export declare function inputFileBlockStart(): Column;
+/** Spark's `input_file_name`. */
+export declare function inputFileName(): Column;
+/** Spark's `isnan`. */
+export declare function isnan(col: ColumnOrName): Column;
+/** Spark's `isnotnull`. */
+export declare function isnotnull(col: ColumnOrName): Column;
+/** Spark's `isnull`. */
+export declare function isnull(col: ColumnOrName): Column;
+/** Spark's `jaro_winkler_similarity`. */
+export declare function jaroWinklerSimilarity(left: ColumnOrName, right: ColumnOrName): Column;
+/** Spark's `like`. */
+export declare function like(str: ColumnOrName, pattern: ColumnOrName, escapeChar?: Column): Column;
+/** Spark's `md5`. */
+export declare function md5(col: ColumnOrName): Column;
+/** Spark's `monotonically_increasing_id`. */
+export declare function monotonicallyIncreasingId(): Column;
+/** Spark's `nanvl`. */
+export declare function nanvl(col1: ColumnOrName, col2: ColumnOrName): Column;
+/** Spark's `nullif`. */
+export declare function nullif(col1: ColumnOrName, col2: ColumnOrName): Column;
+/** Spark's `nullifzero`. */
+export declare function nullifzero(col: ColumnOrName): Column;
+/** Spark's `nvl`. */
+export declare function nvl(col1: ColumnOrName, col2: ColumnOrName): Column;
+/** Spark's `nvl2`. */
+export declare function nvl2(col1: ColumnOrName, col2: ColumnOrName, col3: ColumnOrName): Column;
+/** Spark's `raise_error`. */
+export declare function raiseError(errMsg: Column | string): Column;
+/** Spark's `regexp`. */
+export declare function regexp(str: ColumnOrName, regexp: ColumnOrName): Column;
+/** Spark's `regexp_like`. */
+export declare function regexpLike(str: ColumnOrName, regexp: ColumnOrName): Column;
+/** Spark's `rlike`. */
+export declare function rlike(str: ColumnOrName, regexp: ColumnOrName): Column;
+/** Spark's `session_user`. */
+export declare function sessionUser(): Column;
+/** Spark's `sha`. */
+export declare function sha(col: ColumnOrName): Column;
+/** Spark's `sha1`. */
+export declare function sha1(col: ColumnOrName): Column;
+/** Spark's `sha2`. */
+export declare function sha2(col: ColumnOrName, numBits: number | bigint): Column;
+/** Spark's `spark_partition_id`. */
+export declare function sparkPartitionId(): Column;
+/** Spark's `st_asbinary`. */
+export declare function stAsbinary(geo: ColumnOrName, endianness?: ColumnOrName): Column;
+/** Spark's `st_geogfromwkb`. */
+export declare function stGeogfromwkb(wkb: ColumnOrName): Column;
+/** Spark's `st_geomfromwkb`. */
+export declare function stGeomfromwkb(wkb: ColumnOrName, srid?: ColumnOrName | number | bigint): Column;
+/** Spark's `st_setsrid`. */
+export declare function stSetsrid(geo: ColumnOrName, srid: ColumnOrName | number | bigint): Column;
+/** Spark's `st_srid`. */
+export declare function stSrid(geo: ColumnOrName): Column;
+/** Spark's `timestampadd`, PySpark's `timestamp_add`. */
+export declare function timestampAdd(unit: string, quantity: ColumnOrName, ts: ColumnOrName): Column;
+/** Spark's `timestampdiff`, PySpark's `timestamp_diff`. */
+export declare function timestampDiff(unit: string, start: ColumnOrName, end: ColumnOrName): Column;
+/** Spark's `timestamp_nanos`. */
+export declare function timestampNanos(col: ColumnOrName): Column;
+/** Spark's `to_base32`. */
+export declare function toBase32(col: ColumnOrName): Column;
+/** Spark's `try_aes_decrypt`. */
+export declare function tryAesDecrypt(input: ColumnOrName, key: ColumnOrName, mode?: ColumnOrName, padding?: ColumnOrName, aad?: ColumnOrName): Column;
+/** Spark's `try_variant_array_append`. */
+export declare function tryVariantArrayAppend(v: ColumnOrName, path: Column | string, value: ColumnOrName): Column;
+/** Spark's `try_variant_insert`. */
+export declare function tryVariantInsert(v: ColumnOrName, path: Column | string, value: ColumnOrName): Column;
+/** Spark's `try_variant_set`. */
+export declare function tryVariantSet(v: ColumnOrName, path: Column | string, value: ColumnOrName, create_if_missing?: boolean): Column;
+/** Spark's `typeof`. */
+export declare function typeof_(col: ColumnOrName): Column;
+/** Spark's `unix_nanos`. */
+export declare function unixNanos(col: ColumnOrName): Column;
+/** Spark's `user`. */
+export declare function user(): Column;
+/** Spark's `uuid`. */
+export declare function uuid(seed?: Column | number | bigint): Column;
+/** Spark's `variant_array_append`. */
+export declare function variantArrayAppend(v: ColumnOrName, path: Column | string, value: ColumnOrName): Column;
+/** Spark's `variant_delete`. */
+export declare function variantDelete(v: ColumnOrName, ...paths: string[]): Column;
+/** Spark's `variant_insert`. */
+export declare function variantInsert(v: ColumnOrName, path: Column | string, value: ColumnOrName): Column;
+/** Spark's `variant_set`. */
+export declare function variantSet(v: ColumnOrName, path: Column | string, value: ColumnOrName, create_if_missing?: boolean): Column;
+/** Spark's `variant_strip_nulls`. */
+export declare function variantStripNulls(v: ColumnOrName, include_arrays?: boolean): Column;
+/** Spark's `vector_avg`. */
+export declare function vectorAvg(col: ColumnOrName): Column;
+/** Spark's `vector_cosine_similarity`. */
+export declare function vectorCosineSimilarity(left: ColumnOrName, right: ColumnOrName): Column;
+/** Spark's `vector_inner_product`. */
+export declare function vectorInnerProduct(left: ColumnOrName, right: ColumnOrName): Column;
+/** Spark's `vector_l2_distance`. */
+export declare function vectorL2Distance(left: ColumnOrName, right: ColumnOrName): Column;
+/** Spark's `vector_norm`. */
+export declare function vectorNorm(vector: ColumnOrName, degree?: ColumnOrName): Column;
+/** Spark's `vector_normalize`. */
+export declare function vectorNormalize(vector: ColumnOrName, degree?: ColumnOrName): Column;
+/** Spark's `vector_sum`. */
+export declare function vectorSum(col: ColumnOrName): Column;
+/** Spark's `version`. */
+export declare function version(): Column;
+/** Spark's `xxhash64`. */
+export declare function xxhash64(...cols: ColumnOrName[]): Column;
+/** Spark's `zeroifnull`. */
+export declare function zeroifnull(col: ColumnOrName): Column;
+// ---- functions/generated/string.d.ts
+import type { Column } from "../../dataframe.js";
+import type { ColumnOrName } from "../support.js";
+/** Spark's `ascii`. */
+export declare function ascii(col: ColumnOrName): Column;
+/** Spark's `base64`. */
+export declare function base64(col: ColumnOrName): Column;
+/** Spark's `bit_length`. */
+export declare function bitLength(col: ColumnOrName): Column;
+/** Spark's `btrim`. */
+export declare function btrim(str: ColumnOrName, trim?: ColumnOrName): Column;
+/** Spark's `char`. */
+export declare function char(col: ColumnOrName): Column;
+/** Spark's `char_length`. */
+export declare function charLength(str: ColumnOrName): Column;
+/** Spark's `character_length`. */
+export declare function characterLength(str: ColumnOrName): Column;
+/** Spark's `chr`. */
+export declare function chr(n: ColumnOrName): Column;
+/** Spark's `collation`. */
+export declare function collation(col: ColumnOrName): Column;
+/** Spark's `concat_ws`. */
+export declare function concatWs(sep: string, ...cols: ColumnOrName[]): Column;
+/** Spark's `contains`. */
+export declare function contains(left: ColumnOrName, right: ColumnOrName): Column;
+/** Spark's `decode`. */
+export declare function decode(col: ColumnOrName, charset: string): Column;
+/** Spark's `elt`. */
+export declare function elt(...inputs: ColumnOrName[]): Column;
+/** Spark's `encode`. */
+export declare function encode(col: ColumnOrName, charset: string): Column;
+/** Spark's `endswith`. */
+export declare function endswith(str: ColumnOrName, suffix: ColumnOrName): Column;
+/** Spark's `find_in_set`. */
+export declare function findInSet(str: ColumnOrName, str_array: ColumnOrName): Column;
+/** Spark's `format_number`. */
+export declare function formatNumber(col: ColumnOrName, d: number | bigint): Column;
+/** Spark's `format_string`. */
+export declare function formatString(format: string, ...cols: ColumnOrName[]): Column;
+/** Spark's `initcap`. */
+export declare function initcap(col: ColumnOrName): Column;
+/** Spark's `instr`. */
+export declare function instr(str: ColumnOrName, substr: Column | string, start?: Column | number | bigint, occurrence?: Column | number | bigint): Column;
+/** Spark's `is_valid_utf8`. */
+export declare function isValidUtf8(str: ColumnOrName): Column;
+/** Spark's `lcase`. */
+export declare function lcase(str: ColumnOrName): Column;
+/** Spark's `left`. */
+export declare function left(str: ColumnOrName, len: ColumnOrName): Column;
+/** Spark's `length`. */
+export declare function length(col: ColumnOrName): Column;
+/** Spark's `levenshtein`. */
+export declare function levenshtein(left: ColumnOrName, right: ColumnOrName, threshold?: Column | number | bigint): Column;
+/** Spark's `locate`. */
+export declare function locate(substr: string, str: ColumnOrName, pos?: number | bigint): Column;
+/** Spark's `lower`. */
+export declare function lower(col: ColumnOrName): Column;
+/** Spark's `lpad`. */
+export declare function lpad(col: ColumnOrName, len: Column | number | bigint, pad: Column | string): Column;
+/** Spark's `ltrim`. */
+export declare function ltrim(col: ColumnOrName, trim?: ColumnOrName): Column;
+/** Spark's `make_valid_utf8`. */
+export declare function makeValidUtf8(str: ColumnOrName): Column;
+/** Spark's `mask`. */
+export declare function mask(col: ColumnOrName, upperChar?: ColumnOrName, lowerChar?: ColumnOrName, digitChar?: ColumnOrName, otherChar?: ColumnOrName): Column;
+/** Spark's `octet_length`. */
+export declare function octetLength(col: ColumnOrName): Column;
+/** Spark's `overlay`. */
+export declare function overlay(src: ColumnOrName, replace: ColumnOrName, pos: ColumnOrName | number | bigint, len?: ColumnOrName | number | bigint): Column;
+/** Spark's `parse_url`. */
+export declare function parseUrl(url: ColumnOrName, partToExtract: ColumnOrName, key?: ColumnOrName): Column;
+/** Spark's `position`. */
+export declare function position(substr: ColumnOrName, str: ColumnOrName, start?: ColumnOrName): Column;
+/** Spark's `printf`. */
+export declare function printf(format: ColumnOrName, ...cols: ColumnOrName[]): Column;
+/** Spark's `quote`. */
+export declare function quote(col: ColumnOrName): Column;
+/** Spark's `randstr`. */
+export declare function randstr(length: Column | number | bigint, seed?: Column | number | bigint): Column;
+/** Spark's `regexp_count`. */
+export declare function regexpCount(str: ColumnOrName, regexp: ColumnOrName): Column;
+/** Spark's `regexp_extract`. */
+export declare function regexpExtract(str: ColumnOrName, pattern: string, idx: number | bigint): Column;
+/** Spark's `regexp_extract_all`. */
+export declare function regexpExtractAll(str: ColumnOrName, regexp: ColumnOrName, idx?: Column | number | bigint): Column;
+/** Spark's `regexp_instr`. */
+export declare function regexpInstr(str: ColumnOrName, regexp: ColumnOrName, idx?: Column | number | bigint): Column;
+/** Spark's `regexp_replace`. */
+export declare function regexpReplace(string: ColumnOrName, pattern: Column | string, replacement: Column | string): Column;
+/** Spark's `regexp_substr`. */
+export declare function regexpSubstr(str: ColumnOrName, regexp: ColumnOrName): Column;
+/** Spark's `repeat`. */
+export declare function repeat(col: ColumnOrName, n: ColumnOrName | number | bigint): Column;
+/** Spark's `replace`. */
+export declare function replace(src: ColumnOrName, search: ColumnOrName, replace?: ColumnOrName): Column;
+/** Spark's `right`. */
+export declare function right(str: ColumnOrName, len: ColumnOrName): Column;
+/** Spark's `rpad`. */
+export declare function rpad(col: ColumnOrName, len: Column | number | bigint, pad: Column | string): Column;
+/** Spark's `rtrim`. */
+export declare function rtrim(col: ColumnOrName, trim?: ColumnOrName): Column;
+/** Spark's `soundex`. */
+export declare function soundex(col: ColumnOrName): Column;
+/** Spark's `split`. */
+export declare function split(str: ColumnOrName, pattern: Column | string, limit?: Column | number | bigint): Column;
+/** Spark's `split_part`. */
+export declare function splitPart(src: ColumnOrName, delimiter: ColumnOrName, partNum: ColumnOrName): Column;
+/** Spark's `startswith`. */
+export declare function startswith(str: ColumnOrName, prefix: ColumnOrName): Column;
+/** Spark's `substr`. */
+export declare function substr(str: ColumnOrName, pos: ColumnOrName, len?: ColumnOrName): Column;
+/** Spark's `substring`. */
+export declare function substring(str: ColumnOrName, pos: ColumnOrName | number | bigint, len: ColumnOrName | number | bigint): Column;
+/** Spark's `substring_index`. */
+export declare function substringIndex(str: ColumnOrName, delim: string, count: number | bigint): Column;
+/** Spark's `to_binary`. */
+export declare function toBinary(col: ColumnOrName, format?: ColumnOrName): Column;
+/** Spark's `to_char`. */
+export declare function toChar(col: ColumnOrName, format: ColumnOrName): Column;
+/** Spark's `to_number`. */
+export declare function toNumber(col: ColumnOrName, format: ColumnOrName): Column;
+/** Spark's `to_varchar`. */
+export declare function toVarchar(col: ColumnOrName, format: ColumnOrName): Column;
+/** Spark's `translate`. */
+export declare function translate(srcCol: ColumnOrName, matching: string, replace: string): Column;
+/** Spark's `trim`. */
+export declare function trim(col: ColumnOrName, trim?: ColumnOrName): Column;
+/** Spark's `try_parse_url`. */
+export declare function tryParseUrl(url: ColumnOrName, partToExtract: ColumnOrName, key?: ColumnOrName): Column;
+/** Spark's `try_to_binary`. */
+export declare function tryToBinary(col: ColumnOrName, format?: ColumnOrName): Column;
+/** Spark's `try_to_number`. */
+export declare function tryToNumber(col: ColumnOrName, format: ColumnOrName): Column;
+/** Spark's `try_url_decode`. */
+export declare function tryUrlDecode(str: ColumnOrName): Column;
+/** Spark's `try_validate_utf8`. */
+export declare function tryValidateUtf8(str: ColumnOrName): Column;
+/** Spark's `ucase`. */
+export declare function ucase(str: ColumnOrName): Column;
+/** Spark's `unbase64`. */
+export declare function unbase64(col: ColumnOrName): Column;
+/** Spark's `upper`. */
+export declare function upper(col: ColumnOrName): Column;
+/** Spark's `url_decode`. */
+export declare function urlDecode(str: ColumnOrName): Column;
+/** Spark's `url_encode`. */
+export declare function urlEncode(str: ColumnOrName): Column;
+/** Spark's `validate_utf8`. */
+export declare function validateUtf8(str: ColumnOrName): Column;

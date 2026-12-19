@@ -450,7 +450,6 @@ pub(crate) struct Attempt {
 /// at a snapshot the metadata lacks; the base manifest list's read errors
 /// (`KRISHIV_CATALOG_LIMIT_EXCEEDED` past `max_metadata_bytes`); iceberg-rust's
 /// write failures.
-#[cfg(test)]
 pub(crate) async fn prepare_attempt(
     io: &FileIO,
     metadata: &TableMetadata,

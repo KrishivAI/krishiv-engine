@@ -313,8 +313,10 @@ pub(crate) fn b64url_decode(s: &str) -> Result<Vec<u8>, JoseError> {
 pub(crate) struct ClaimRules<'a> {
     /// The exact `iss`.
     pub(crate) issuer: &'a str,
-    /// A value `aud` must contain.
+    /// A value `aud` must contain, unless it contains `compute_audience`.
     pub(crate) audience: &'a str,
+    /// The audience of tokens bound to this compute (HQ-E11), accepted besides `audience`.
+    pub(crate) compute_audience: Option<&'a str>,
     /// The claim naming the principal (`sub` by default).
     pub(crate) principal_claim: &'a str,
     /// The claim holding the groups (`groups` by default): a string or an array of strings.
@@ -406,9 +408,10 @@ pub(crate) fn check_claims(
     if claims.opt_str("iss")? != Some(rules.issuer) {
         return Err(JoseError::Invalid("issuer"));
     }
+    let accepted = |a: &str| a == rules.audience || Some(a) == rules.compute_audience;
     let audience_ok = match claims.0.get("aud") {
-        Some(Value::String(a)) => a == rules.audience,
-        Some(Value::Array(list)) => list.iter().any(|a| a.as_str() == Some(rules.audience)),
+        Some(Value::String(a)) => accepted(a),
+        Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).any(accepted),
         _ => false,
     };
     if !audience_ok {

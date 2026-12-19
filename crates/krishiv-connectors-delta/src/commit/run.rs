@@ -18,6 +18,8 @@ use krishiv_common::error::{
     DeltaMaxCommitRetriesExceeded, InternalError, KrishivError, OperationCanceled,
 };
 
+use super::actions::{self, SchemaOp};
+use super::committer::KrishivCommitter;
 use super::conflict::{Checker, CurrentTxn, PartitionColumn};
 use super::winner::{self, FileAction, WinningCommit};
 use super::{Committed, ReadSet, RetryLimits, StagedCommit, StagedRemoves, WRITE_ID_TAG};
@@ -85,6 +87,9 @@ pub async fn commit(
     let started = Instant::now();
     let read_protocol = WriteProtocol::of(&snapshot);
     check_write(&staged.table, &read_protocol)?;
+    // Krishiv's own actions are checked once here, so a refusal leaves no commit, and again on
+    // each attempt's snapshot (see `attempt`).
+    let injected = actions::prepare(&snapshot, &staged)?;
     let partition_columns = partition_columns(&snapshot, &staged.table)?;
     // A file whose deletion vector is replaced is removed (and added again) as delta-spark's
     // `RemoveFile`/`AddFile` pair: the conflict checker sees it as a removed file.
@@ -97,8 +102,10 @@ pub async fn commit(
         .concat();
     let read_version = snapshot.version();
     // A sink's commit is conditional on the table it read (§3.2), never blind.
-    let blind_append =
-        removes.is_empty() && !staged.read_set.reads_table() && staged.sink.is_none();
+    let blind_append = removes.is_empty()
+        && !staged.read_set.reads_table()
+        && staged.sink.is_none()
+        && staged.actions.is_empty();
     let mut read_set = staged.read_set.clone();
     // Files read with no partition predicate and no whole-table read: as a whole-table read
     // (wider is safe; Delta's scans always register a predicate).
@@ -111,8 +118,8 @@ pub async fn commit(
         partition_columns,
         read_set,
         removes,
-        changes_metadata: false,
-        changes_protocol: false,
+        changes_metadata: injected.changes_metadata,
+        changes_protocol: injected.changes_protocol,
         domains: Vec::new(),
         blind_append,
         limits: *engine.limits(),
@@ -299,10 +306,18 @@ impl Prepared {
 }
 
 /// One attempt, on the log pool.
+///
+/// Krishiv's own actions ([`actions`]) are prepared again on the attempt's snapshot: a retry
+/// runs only after the conflict checker cleared every winner (a winner's `metaData` or
+/// `protocol` conflicts with ours, §3.4), so this changes nothing but keeps the closure and
+/// feature checks honest against the protocol the commit lands on. When anything is injected,
+/// the commit goes through [`KrishivCommitter`]; the kernel's post-commit snapshot is then stale
+/// for metadata and protocol (design note §2.3), so only `commits_since_checkpoint` is read
+/// from it. Never read a post-commit snapshot after an injected commit.
 fn attempt(e: &DeltaEngine, snapshot: SnapshotRef, p: &Prepared) -> Result<Outcome, KrishivError> {
     let table = p.staged.table.as_str();
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, table);
-    let txn = transaction(e, snapshot, p, Box::new(FileSystemCommitter::new()))?;
+    let txn = transaction(e, snapshot, p, None)?;
     Ok(match txn.commit(e) {
         Ok(CommitResult::Committed(c)) => Outcome::Committed {
             version: c.commit_version(),
@@ -335,23 +350,29 @@ pub(crate) fn commit_once(
         read_version,
         staged,
     };
-    let txn = transaction(e, snapshot, &p, committer)?;
+    let txn = transaction(e, snapshot, &p, Some(committer))?;
     txn.commit(e)
         .map(|_| ())
         .map_err(|err| from_kernel(&err, &p.staged.table))
 }
 
-/// One attempt's kernel transaction on `snapshot`, committed through `committer`.
+/// One attempt's kernel transaction on `snapshot`, committed through `committer` (when none,
+/// Krishiv's own actions pick the committer, see [`attempt`]).
 fn transaction(
     e: &DeltaEngine,
     snapshot: SnapshotRef,
     p: &Prepared,
-    committer: Box<dyn Committer>,
+    committer: Option<Box<dyn Committer>>,
 ) -> Result<Transaction, KrishivError> {
     let table = p.staged.table.as_str();
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, table);
+    let injected = actions::prepare(&snapshot, &p.staged)?;
     let mut builder = snapshot
-        .update_table(p.staged.operation.kernel(), p.engine_info.clone(), true)
+        .update_table(
+            p.staged.operation.kernel(),
+            p.engine_info.clone(),
+            p.staged.operation.data_change(),
+        )
         .with_commit_info(
             Box::new(KrishivEngineData::new(commit_info_row(p)?)),
             commit_info_schema(p.staged.user_metadata.is_some()),
@@ -365,6 +386,20 @@ fn transaction(
     if p.blind_append {
         builder = builder.with_blind_append();
     }
+    for op in &p.staged.actions.schema_ops {
+        builder = match op {
+            SchemaOp::AddColumn(field) => builder.add_column(field.clone()),
+            SchemaOp::AddColumnAt { parent, field } => {
+                builder.add_column_at(parent.clone(), field.clone())
+            }
+            SchemaOp::SetNullable(column) => builder.set_nullable(column.clone()),
+        };
+    }
+    let committer: Box<dyn delta_kernel::committer::Committer> = match committer {
+        Some(own) => own,
+        None if injected.writes_nothing() => Box::new(FileSystemCommitter::new()),
+        None => Box::new(KrishivCommitter::new(injected)),
+    };
     let mut txn = builder.build(e, committer).map_err(|err| kernel(&err))?;
     if let Some(key) = &p.staged.idempotency_key {
         txn = txn.with_transaction_id(super::idempotency_app_id(key), 1);
