@@ -15,7 +15,7 @@
 //! | 3 `Watermark` | forward | event time `i64` (µs), state `u8` (0 active, 1 paused, 2 idle) | empty |
 //! | 4 `EpochStart` | forward | epoch `u64`, batch timestamp `i64`, late-events watermark `i64`, eviction watermark `i64` | empty |
 //! | 5 `End` | forward | none | empty |
-//! | 16 `Credit` | reverse | granted bytes `u64` | empty |
+//! | 16 `Credit` | reverse | granted bytes `u64`; frames of the sender seen `u64`; empty `u8` (1: the input's queue was empty and the input unblocked, so an oversized row may follow if the sender sent no frame past those seen) | empty |
 //! | 32 `Hello` | both | none (`frame_version` is the side's highest) | empty |
 //!
 //! Each side opens with `Hello`; both then use [`negotiate`]'s version (the
@@ -72,8 +72,15 @@ pub enum WireEvent {
     },
     /// A control frame (every kind but `Data`), sender to receiver.
     Frame(StreamFrame),
-    /// New credit in bytes, receiver to sender.
-    Credit(u64),
+    /// A grant, receiver to sender.
+    Credit {
+        /// New credit in bytes.
+        bytes: u64,
+        /// Frames of the sender the receiver had queued.
+        seen: u64,
+        /// The queue was empty and the input unblocked.
+        empty: bool,
+    },
     /// The peer's highest frame version.
     Hello(u8),
 }
@@ -98,11 +105,14 @@ pub fn hello() -> WireMessage {
     control(vec![FRAME_VERSION, KIND_HELLO])
 }
 
-/// A credit grant of `bytes`.
+/// A grant of `bytes` of credit made after `seen` frames of the sender,
+/// `empty` when the input's queue was empty and the input unblocked.
 #[must_use]
-pub fn credit(bytes: u64) -> WireMessage {
+pub fn credit(bytes: u64, seen: u64, empty: bool) -> WireMessage {
     let mut meta = vec![FRAME_VERSION, KIND_CREDIT];
     meta.extend_from_slice(&bytes.to_le_bytes());
+    meta.extend_from_slice(&seen.to_le_bytes());
+    meta.push(u8::from(empty));
     control(meta)
 }
 
@@ -162,31 +172,74 @@ pub fn encode(frame: &StreamFrame) -> Result<WireMessage, FrameError> {
 /// # Errors
 /// [`FrameError::Body`] when Arrow IPC cannot encode the batch.
 pub fn encode_data(batch: &Batch, charge: u64, excess: u64) -> Result<WireMessage, FrameError> {
-    let data = batch.data();
-    let (flag, constant, rb) = match batch.weights() {
-        Weights::Const(w) => (0_u8, *w, data.clone()),
-        Weights::Column(col) => {
-            let mut fields: Vec<_> = data.schema().fields().iter().cloned().collect();
-            fields.push(Arc::new(Field::new(WEIGHT_COLUMN, DataType::Int64, false)));
-            let mut columns: Vec<ArrayRef> = data.columns().to_vec();
-            columns.push(Arc::new(col.clone()));
-            let schema = Arc::new(Schema::new_with_metadata(
-                fields,
-                data.schema().metadata().clone(),
-            ));
-            let opts = RecordBatchOptions::new().with_row_count(Some(data.num_rows()));
-            let rb = RecordBatch::try_new_with_options(schema, columns, &opts)
-                .map_err(|e| FrameError::Body(e.to_string()))?;
-            (1, 0, rb)
+    Ok(DataBody::new(batch)?.charged(charge, excess))
+}
+
+/// The encoded body of a `Data` message before its charge is set: a remote
+/// sender charges a frame the length of its body.
+#[derive(Debug)]
+pub struct DataBody {
+    flag: u8,
+    constant: i64,
+    body: Vec<u8>,
+}
+
+impl DataBody {
+    /// `batch` encoded.
+    ///
+    /// # Errors
+    /// [`FrameError::Body`] when Arrow IPC cannot encode the batch.
+    pub fn new(batch: &Batch) -> Result<Self, FrameError> {
+        let data = batch.data();
+        let (flag, constant, rb) = match batch.weights() {
+            Weights::Const(w) => (0_u8, *w, data.clone()),
+            Weights::Column(col) => {
+                let mut fields: Vec<_> = data.schema().fields().iter().cloned().collect();
+                fields.push(Arc::new(Field::new(WEIGHT_COLUMN, DataType::Int64, false)));
+                let mut columns: Vec<ArrayRef> = data.columns().to_vec();
+                columns.push(Arc::new(col.clone()));
+                let schema = Arc::new(Schema::new_with_metadata(
+                    fields,
+                    data.schema().metadata().clone(),
+                ));
+                let opts = RecordBatchOptions::new().with_row_count(Some(data.num_rows()));
+                let rb = RecordBatch::try_new_with_options(schema, columns, &opts)
+                    .map_err(|e| FrameError::Body(e.to_string()))?;
+                (1, 0, rb)
+            }
+        };
+        Ok(Self {
+            flag,
+            constant,
+            body: batch_body(&rb)?,
+        })
+    }
+
+    /// The body's length in bytes.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.body.len()
+    }
+
+    /// Whether the body is empty (it never is: Arrow IPC writes a schema).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.body.is_empty()
+    }
+
+    /// The message, charged `charge` bytes of credit and `excess` past it.
+    #[must_use]
+    pub fn charged(self, charge: u64, excess: u64) -> WireMessage {
+        let mut meta = vec![FRAME_VERSION, KIND_DATA, self.flag];
+        meta.extend_from_slice(&self.constant.to_le_bytes());
+        meta.extend_from_slice(&crc32c(&self.body).to_le_bytes());
+        meta.extend_from_slice(&charge.to_le_bytes());
+        meta.extend_from_slice(&excess.to_le_bytes());
+        WireMessage {
+            meta,
+            body: self.body,
         }
-    };
-    let body = batch_body(&rb)?;
-    let mut meta = vec![FRAME_VERSION, KIND_DATA, flag];
-    meta.extend_from_slice(&constant.to_le_bytes());
-    meta.extend_from_slice(&crc32c(&body).to_le_bytes());
-    meta.extend_from_slice(&charge.to_le_bytes());
-    meta.extend_from_slice(&excess.to_le_bytes());
-    Ok(WireMessage { meta, body })
+    }
 }
 
 /// The event of a message sent at frame version `version` (from [`negotiate`];
@@ -269,8 +322,14 @@ pub fn decode(version: u8, msg: &WireMessage) -> Result<WireEvent, FrameError> {
         }
         KIND_CREDIT => {
             let bytes = r.u64()?;
+            let seen = r.u64()?;
+            let empty = match r.u8()? {
+                0 => false,
+                1 => true,
+                e => return Err(FrameError::Body(format!("credit empty flag {e}"))),
+            };
             r.done(&msg.body)?;
-            WireEvent::Credit(bytes)
+            WireEvent::Credit { bytes, seen, empty }
         }
         k => return Err(FrameError::Kind(k)),
     };

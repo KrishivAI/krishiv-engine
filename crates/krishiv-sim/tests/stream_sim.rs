@@ -179,6 +179,7 @@ fn frames_cross_two_hosts_in_order_and_data_is_sliced_by_credit() {
     sim.client("send", async {
         let mut tx = connect("recv", 0, small()).await?;
         tx.send(barrier(1)).await?;
+        tx.send(epoch_start(2)).await?;
         tx.send(StreamFrame::Data(batch(0..1000))).await?;
         tx.send(StreamFrame::Watermark(WatermarkFrame {
             event_time_us: 5,
@@ -186,6 +187,7 @@ fn frames_cross_two_hosts_in_order_and_data_is_sliced_by_credit() {
         }))
         .await?;
         tx.send(barrier(2)).await?;
+        tx.send(epoch_start(3)).await?;
         tx.send(StreamFrame::Data(batch(1000..1010))).await?;
         tx.send(StreamFrame::End).await?;
         Ok(())
@@ -195,11 +197,11 @@ fn frames_cross_two_hosts_in_order_and_data_is_sliced_by_credit() {
     assert_eq!(seen.result, Some(Ok(())));
     assert!(seen.bridges.iter().all(Result::is_ok), "{:?}", seen.bridges);
     let f = &seen.frames;
-    assert_eq!(f.first().map(String::as_str), Some("barrier1"));
+    assert_eq!(&f[..2], ["barrier1", "start"]);
     let wm = f.iter().position(|k| k == "wm5").unwrap();
-    assert!(f[1..wm].iter().all(|k| k.starts_with("data")), "{f:?}");
-    assert!(wm >= 5, "1000 rows in at least 4 frames: {f:?}");
-    assert_eq!(&f[wm..], ["wm5", "barrier2", "data10", "end"]);
+    assert!(f[2..wm].iter().all(|k| k.starts_with("data")), "{f:?}");
+    assert!(wm >= 6, "1000 rows in at least 4 frames: {f:?}");
+    assert_eq!(&f[wm..], ["wm5", "barrier2", "start", "data10", "end"]);
     assert_eq!(seen.keys[&0], (0..1010).collect::<Vec<_>>());
 }
 
@@ -231,6 +233,7 @@ fn a_sender_gone_before_end_fails_the_receiver() {
     sim.client("send", async {
         let mut tx = connect("recv", 0, small()).await?;
         tx.send(barrier(1)).await?;
+        tx.send(epoch_start(2)).await?;
         tx.send(StreamFrame::Data(batch(0..10))).await?;
         // Dropped without `End`: the connection closes.
         drop(tx);
@@ -242,7 +245,7 @@ fn a_sender_gone_before_end_fails_the_receiver() {
     assert!(err.contains("ended without End"), "{err}");
     let bridged = seen.bridges[0].clone().unwrap_err();
     assert!(bridged.contains("closed before End"), "{bridged}");
-    assert_eq!(seen.frames, ["barrier1", "data10"]);
+    assert_eq!(seen.frames, ["barrier1", "start", "data10"]);
 }
 
 #[test]
@@ -256,6 +259,7 @@ fn a_crashed_sender_host_fails_the_receiver() {
         tx.send(barrier(1)).await?;
         let mut e = 2;
         loop {
+            tx.send(epoch_start(e)).await?;
             tx.send(StreamFrame::Data(batch(0..10))).await?;
             tx.send(barrier(e)).await?;
             e += 1;
@@ -437,7 +441,10 @@ async fn read_through(to: u32, inputs: u32, seen: Arc<Mutex<Seen>>) -> turmoil::
                 Ok(Some(f)) => {
                     let mut s = seen.lock().unwrap();
                     if let StreamFrame::Data(b) = &f {
-                        s.keys.entry(0).or_default().extend(keys_of(b));
+                        // Keyed by the barriers seen before: the epoch.
+                        let epoch = s.frames.iter().filter(|k| k.starts_with("barrier")).count();
+                        let epoch = u32::try_from(epoch).unwrap();
+                        s.keys.entry(epoch).or_default().extend(keys_of(b));
                     }
                     s.frames.push(kind(&f));
                 }
@@ -455,8 +462,8 @@ async fn read_through(to: u32, inputs: u32, seen: Arc<Mutex<Seen>>) -> turmoil::
 
 /// Two writer tasks into three reader tasks over simulated TCP: each reader
 /// sees one start per epoch, the merged watermark once, one aligned barrier
-/// (at most the epoch-1 data frames follow it), its key groups only,
-/// and one end.
+/// per epoch with exactly its key groups' rows of that epoch before it, and
+/// one end.
 #[test]
 fn two_writers_into_three_readers_align_over_the_remote_channel() {
     const WRITERS: u32 = 2;
@@ -511,17 +518,22 @@ fn two_writers_into_three_readers_align_over_the_remote_channel() {
         assert_eq!(f.iter().filter(|k| *k == "barrier0").count(), 1, "{f:?}");
         assert_eq!(f.last().map(String::as_str), Some("end"));
         assert_eq!(f.iter().filter(|k| *k == "end").count(), 1);
-        let b0 = f.iter().position(|k| k == "barrier0").unwrap();
-        let before: Vec<i64> = s.keys.values().flatten().copied().collect();
+        assert_eq!(f.iter().filter(|k| *k == "barrier1").count(), 1, "{f:?}");
+        // Exactly this task's epoch-0 keys before barrier 0, its epoch-1
+        // keys between the barriers, nothing after barrier 1.
         let owned = key_group_range(to, READERS);
-        assert!(
-            before.iter().all(|&k| owned.contains(&group_of(k))),
-            "task {to}"
-        );
-        // At most the epoch-1 data frames (one per writer) follow the barrier.
-        let after_rows = f[b0..].iter().filter(|k| k.starts_with("data")).count();
-        assert!(after_rows <= 2, "{f:?}");
-        all.extend(before);
+        let mine = |r: std::ops::Range<i64>| -> Vec<i64> {
+            r.filter(|&k| owned.contains(&group_of(k))).collect()
+        };
+        let sorted = |e: u32| -> Vec<i64> {
+            let mut k = s.keys.get(&e).cloned().unwrap_or_default();
+            k.sort_unstable();
+            k
+        };
+        assert_eq!(sorted(0), mine(0..200), "task {to} epoch 0");
+        assert_eq!(sorted(1), mine(1000..1200), "task {to} epoch 1");
+        assert!(!s.keys.contains_key(&2), "task {to}: rows after barrier 1");
+        all.extend(s.keys.values().flatten().copied());
     }
     all.sort_unstable();
     let want: Vec<i64> = (0..100)

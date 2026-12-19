@@ -8,13 +8,16 @@
 //!
 //! - **Ordering** (S0 §1.2, checked by every sender): frames of one input
 //!   arrive in send order; barrier epochs rise by one; watermarks never fall
-//!   (a smaller value is `INTERNAL_ERROR`); `End` is the last frame, and an
-//!   input whose sender is dropped without `End` fails the receiver.
+//!   (a smaller value is `INTERNAL_ERROR`); after `Barrier(e)` exactly one
+//!   `EpochStart(e+1)` comes before the next rows; `End` is the last frame,
+//!   and an input whose sender is dropped without `End` fails the receiver.
 //! - **Credit** (S0 §1.3). The receiver reserves, on its own [`Reservation`],
 //!   a floor of `min_input_bytes` per input plus a shared part of
 //!   `receiver_bytes`. An unblocked, non-ended input is granted its unused
 //!   floor plus an equal part of the *free* shared bytes, so granted plus
-//!   buffered bytes never exceed the reservation. A blocked input gets no new
+//!   buffered bytes never exceed the reservation. The shared credit one input
+//!   holds unused is capped at `receiver_bytes / (2 × inputs)`, so idle inputs
+//!   cannot keep the shared part from the active ones. A blocked input gets no new
 //!   credit but keeps what it holds: its sender may still spend an earlier
 //!   grant (on the next epoch's rows), never another input's floor.
 //! - **Slicing.** A sender slices `Data` to `min(max_frame_bytes, credit)`
@@ -34,7 +37,8 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
-use arrow_schema::SchemaRef;
+use arrow_array::{RecordBatch, RecordBatchOptions};
+use arrow_schema::{DataType, SchemaRef};
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
 use krishiv_memory::Reservation;
@@ -50,7 +54,7 @@ mod reader;
 mod route;
 mod writer;
 
-pub use bridge::BridgedInput;
+pub use bridge::{BridgedInput, Grant};
 pub use reader::StreamExchangeReader;
 pub use route::{route, stream_targets};
 pub use writer::StreamExchangeWriter;
@@ -110,6 +114,16 @@ pub enum InputState {
     /// Every input is idle: the value does not hold others back.
     Idle,
 }
+
+/// The most barriers one input of a receiver queues (S0 §1.3: control
+/// frames take no credit, so this bounds them). Per epoch an input queues
+/// at most one `EpochStart`, one `Watermark` and one `Barrier`, so the
+/// control queue holds at most `3 * MAX_QUEUED_BARRIERS + 1` frames. The
+/// epoch coordinator keeps at most this many epochs between their barrier
+/// request and their alignment (S2), so a sender past it is a bug:
+/// `INTERNAL_ERROR`, as Spark fails a continuous query whose epoch backlog
+/// passes `spark.sql.streaming.continuous.epochBacklogQueueSize`.
+pub const MAX_QUEUED_BARRIERS: usize = 64;
 
 /// The byte budgets of a stream channel (S0 §1.3; config keys land in S3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,7 +229,12 @@ struct Input {
     has_sender: bool,
     /// Ordering state of the sender.
     last_barrier: Option<EpochId>,
+    /// An `EpochStart` came after the last barrier: the epoch's rows may
+    /// follow (S0 §1.2 rule 5).
+    epoch_started: bool,
     last_watermark: Option<i64>,
+    /// Barriers in `queue` ([`MAX_QUEUED_BARRIERS`] at most).
+    queued_barriers: usize,
     /// Credit told to a remote sender and not yet spent (a bridged input,
     /// [`BridgedInput`]; always ≤ the grant).
     advertised: usize,
@@ -310,6 +329,8 @@ impl LocalStreamChannel {
             from,
             schema,
             config: self.config,
+            seen: 0,
+            told_empty: false,
         })
     }
 }
@@ -338,6 +359,16 @@ impl StreamChannel for LocalStreamChannel {
         inputs: Range<u32>,
         mut memory: Reservation,
     ) -> Result<Box<dyn StreamReceiver>> {
+        let shared = self.config.receiver_bytes / inputs.len().max(1).saturating_mul(2);
+        if self.config.min_input_bytes == 0 && shared == 0 {
+            return Err(internal(format!(
+                "stream edge {}: task {to} cannot give its {} inputs any credit \
+                 (min_input_bytes 0, receiver_bytes {})",
+                edge.0,
+                inputs.len(),
+                self.config.receiver_bytes
+            )));
+        }
         let port = self.port(edge, to);
         let floors = self.config.min_input_bytes.saturating_mul(inputs.len());
         memory
@@ -371,8 +402,18 @@ impl StreamChannel for LocalStreamChannel {
     }
 }
 
+/// The most shared credit one input may hold unused: half the shared part
+/// over the port's inputs. Credit an idle input holds is lost to the others
+/// until it sends, so the idle inputs together never hold more than half of
+/// the shared part; the rest stays for the rows the active ones buffer.
+fn unused_shared_cap(st: &PortState, config: &StreamChannelConfig) -> usize {
+    let inputs = st.range.as_ref().map_or(1, |r| r.len().max(1));
+    config.receiver_bytes / inputs.saturating_mul(2)
+}
+
 /// Grants every unblocked, non-ended input its unused floor plus an equal
-/// part of the free shared bytes, and wakes the senders that got credit.
+/// part of the free shared bytes, the unused shared credit it holds capped
+/// by [`unused_shared_cap`], and wakes the senders that got credit.
 fn regrant(st: &mut PortState, config: &StreamChannelConfig) {
     if st.range.is_none() {
         return;
@@ -385,16 +426,59 @@ fn regrant(st: &mut PortState, config: &StreamChannelConfig) {
         .filter(|i| !i.blocked && !i.sent_end)
         .count();
     let share = free.checked_div(open).unwrap_or(0);
+    let cap = unused_shared_cap(st, config);
     for input in st.inputs.values_mut().filter(|i| !i.blocked && !i.sent_end) {
         let floor = config.min_input_bytes.saturating_sub(input.floor_held);
         input.grant_floor += floor;
         input.floor_held += floor;
+        let share = share.min(cap.saturating_sub(input.grant_shared));
         input.grant_shared += share;
         input.shared_held += share;
         if floor + share > 0 {
             input.sender_wake.notify_one();
         }
     }
+}
+
+/// `batch` with the string and binary views it holds (also inside structs,
+/// lists and maps) copied out of the buffers they share, so what a frame
+/// holds, and what Arrow IPC writes of it, is its own values and not every
+/// buffer of the batch it was cut from: a filter or a slice of a view column
+/// keeps them all. A batch without view columns is returned as it is.
+///
+/// # Errors
+/// The compacted columns do not fit the schema (`INTERNAL_ERROR`).
+pub fn compact_batch(batch: &Batch) -> Result<Batch> {
+    fn has_views(t: &DataType) -> bool {
+        match t {
+            DataType::Utf8View | DataType::BinaryView => true,
+            DataType::Struct(fields) => fields.iter().any(|f| has_views(f.data_type())),
+            DataType::List(f)
+            | DataType::LargeList(f)
+            | DataType::FixedSizeList(f, _)
+            | DataType::Map(f, _) => has_views(f.data_type()),
+            _ => false,
+        }
+    }
+    let data = batch.data();
+    if !data
+        .schema()
+        .fields()
+        .iter()
+        .any(|f| has_views(f.data_type()))
+    {
+        return Ok(batch.clone());
+    }
+    let columns = data
+        .columns()
+        .iter()
+        .cloned()
+        .map(crate::aggregate::compact_views)
+        .collect();
+    let options = RecordBatchOptions::new().with_row_count(Some(data.num_rows()));
+    let compacted = RecordBatch::try_new_with_options(data.schema(), columns, &options)
+        .map_err(|e| internal(format!("stream batch compaction: {e}")))?;
+    Ok(Batch::with_weights(compacted, batch.weights().clone())?.with_split(batch.split()))
 }
 
 /// The estimated bytes of `rows` rows of `batch`.
@@ -431,6 +515,9 @@ pub fn next_slice(
     may_oversize: bool,
     config: &StreamChannelConfig,
 ) -> Option<Slice> {
+    if rest == 0 {
+        return None;
+    }
     let one = rows_bytes(batch, 1);
     let want = rows_bytes(batch, rest).min(config.min_input_bytes);
     if grant >= want.max(1) && one <= grant {
@@ -465,7 +552,7 @@ fn check_order(
     match frame {
         StreamFrame::Barrier(b) => {
             if let Some(last) = input.last_barrier
-                && b.epoch.0 != last.0.wrapping_add(1)
+                && last.0.checked_add(1) != Some(b.epoch.0)
             {
                 return Err(internal(format!(
                     "stream input {from}: barrier {} after barrier {}",
@@ -473,6 +560,31 @@ fn check_order(
                 )));
             }
             input.last_barrier = Some(b.epoch);
+            input.epoch_started = false;
+        }
+        StreamFrame::EpochStart(ctx) => {
+            if let Some(last) = input.last_barrier {
+                let next = last.0.checked_add(1);
+                if input.epoch_started || next != Some(ctx.epoch.0) {
+                    return Err(internal(format!(
+                        "stream input {from}: EpochStart({}) after barrier {}{}",
+                        ctx.epoch.0,
+                        last.0,
+                        if input.epoch_started {
+                            " and its EpochStart"
+                        } else {
+                            ""
+                        }
+                    )));
+                }
+            }
+            input.epoch_started = true;
+        }
+        StreamFrame::Data(_) if input.last_barrier.is_some() && !input.epoch_started => {
+            return Err(internal(format!(
+                "stream input {from}: rows after barrier {} before the next EpochStart",
+                input.last_barrier.map_or(0, |e| e.0)
+            )));
         }
         StreamFrame::Watermark(w) => {
             if input
@@ -491,7 +603,7 @@ fn check_order(
                 "stream input {from}: a batch with another schema"
             )));
         }
-        StreamFrame::Data(_) | StreamFrame::EpochStart(_) | StreamFrame::End => {}
+        StreamFrame::Data(_) | StreamFrame::End => {}
     }
     Ok(())
 }
@@ -511,7 +623,17 @@ fn push_control(
         )));
     }
     let input = st.inputs.entry(from).or_default();
+    let barrier = matches!(frame, StreamFrame::Barrier(_));
+    if barrier && input.queued_barriers >= MAX_QUEUED_BARRIERS {
+        return Err(internal(format!(
+            "stream input {from}: more than {MAX_QUEUED_BARRIERS} barriers queued \
+             (the receiver lags by more epochs than the coordinator allows)"
+        )));
+    }
     check_order(input, from, schema, &frame)?;
+    if barrier {
+        input.queued_barriers += 1;
+    }
     if matches!(frame, StreamFrame::Watermark(_)) {
         // Latest wins, never across a barrier.
         let since = input
@@ -673,14 +795,26 @@ impl LocalReceiver {
             let Some(input) = st.inputs.get_mut(&id) else {
                 continue;
             };
-            if input.blocked || input.received_end {
+            if input.received_end {
+                continue;
+            }
+            // A blocked input's queue waits for its unblock, which may never
+            // come once its sender failed: report the failure now.
+            if input.blocked {
+                if input.sender_gone && !input.sent_end {
+                    return Err(internal(format!(
+                        "stream input {id} ended without End (its sender is gone)"
+                    )));
+                }
                 continue;
             }
             if let Some(q) = input.queue.pop_front() {
                 input.floor_held -= q.floor;
                 input.shared_held -= q.shared;
-                if matches!(q.frame, StreamFrame::End) {
-                    input.received_end = true;
+                match q.frame {
+                    StreamFrame::End => input.received_end = true,
+                    StreamFrame::Barrier(_) => input.queued_barriers -= 1,
+                    _ => {}
                 }
                 if input.queue.is_empty() {
                     // An oversized row waits for an empty queue; a control
@@ -744,11 +878,20 @@ impl Drop for LocalReceiver {
         st.receiver_gone = true;
         // The port outlives the receiver (the channel keeps it): give the
         // floors, the shared part and any grown excess back now.
+        // The queued frames are detached under the lock and dropped outside
+        // it, so freeing their batches never runs while a sender waits on it.
         let memory = st.memory.take();
-        for input in st.inputs.values() {
+        let mut queued = Vec::new();
+        for input in st.inputs.values_mut() {
+            let q = std::mem::take(&mut input.queue);
+            input.queued_barriers = 0;
+            input.floor_held -= q.iter().map(|q| q.floor).sum::<usize>();
+            input.shared_held -= q.iter().map(|q| q.shared).sum::<usize>();
+            queued.push(q);
             input.sender_wake.notify_one();
         }
         drop(st);
+        drop(queued);
         drop(memory);
     }
 }

@@ -24,6 +24,14 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
     /// makes the query at-most-once for this source).
     fn replayable(&self) -> bool;
 
+    /// Whether the built source may drop rows on its own, with its options as given (Kafka with
+    /// `failOnDataLoss = false`, files with `ignoreMissingFiles` or `ignoreCorruptFiles`): the
+    /// query's effective delivery then cannot be better than at-most-once for this source
+    /// (design 0.4-S9 §1). Default: no.
+    fn may_lose(&self) -> bool {
+        false
+    }
+
     /// The current splits, re-listed for each epoch record.
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>>;
 
@@ -126,4 +134,93 @@ pub trait SplitReader: Send {
 
     /// The offset after the last row returned.
     fn position(&self) -> SourceOffset;
+}
+
+#[cfg(test)]
+mod tests {
+    use arrow_schema::Schema;
+    use futures::future::pending;
+    use krishiv_common::error::InternalError;
+
+    use super::*;
+
+    /// A source that answers only what the loss signal needs (its futures never resolve), with
+    /// `$extra` items added to its impl.
+    macro_rules! source {
+        ($name:ident { $($extra:item)* }) => {
+            #[derive(Debug)]
+            struct $name;
+
+            impl StreamSource for $name {
+                $($extra)*
+                fn id(&self) -> SourceId {
+                    SourceId(0)
+                }
+                fn schema(&self) -> SchemaRef {
+                    Arc::new(Schema::empty())
+                }
+                fn replayable(&self) -> bool {
+                    true
+                }
+                fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>> {
+                    Box::pin(pending())
+                }
+                fn initial_offset(&self, _: SplitId, _: bool) -> BoxFuture<'_, Result<SourceOffset>> {
+                    Box::pin(pending())
+                }
+                fn latest_offset<'a>(
+                    &'a self,
+                    _: &'a BTreeMap<SplitId, SourceOffset>,
+                    _: &'a ReadLimit,
+                ) -> BoxFuture<'a, Result<BTreeMap<SplitId, SourceOffset>>> {
+                    Box::pin(pending())
+                }
+                fn read_units(
+                    &self,
+                    _: SplitId,
+                    _: SourceOffset,
+                    _: Option<SourceOffset>,
+                ) -> BoxFuture<'_, Result<Vec<ReadUnit>>> {
+                    Box::pin(pending())
+                }
+                fn reader(&self, _: ReadUnit) -> BoxFuture<'_, Result<Box<dyn SplitReader>>> {
+                    Box::pin(pending())
+                }
+                fn combine_positions(
+                    &self,
+                    _: SplitId,
+                    _: &[(ReadUnit, SourceOffset)],
+                ) -> Result<SourceOffset> {
+                    Err(InternalError {
+                        message: "not used".into(),
+                    }
+                    .into())
+                }
+                fn committed<'a>(
+                    &'a self,
+                    _: &'a BTreeMap<SplitId, SourceOffset>,
+                ) -> BoxFuture<'a, Result<()>> {
+                    Box::pin(pending())
+                }
+                fn committed_is_destructive(&self) -> bool {
+                    false
+                }
+            }
+        };
+    }
+
+    source!(Strict {});
+    source!(Tolerant {
+        fn may_lose(&self) -> bool {
+            true
+        }
+    });
+
+    /// Design 0.4-S9 §1: the built source says whether its options let it drop rows; a source
+    /// that does not say does not.
+    #[test]
+    fn a_source_may_lose_rows_only_when_it_says_so() {
+        let sources: [&dyn StreamSource; 2] = [&Strict, &Tolerant];
+        assert_eq!(sources.map(StreamSource::may_lose), [false, true]);
+    }
 }

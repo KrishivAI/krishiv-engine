@@ -76,6 +76,9 @@ pub enum Delivery {
     AtLeastOnceBatch,
     /// At least once, written as rows arrive (Kafka at-least-once, `foreach`, console, memory).
     AtLeastOnceRow,
+    /// Duplicates are written, but the final state per key is right (a keyed Kafka sink, an
+    /// upsert): meets an `idempotent` or `at_least_once` request (ADR 0016), not `exactly_once`.
+    Idempotent,
 }
 
 impl Delivery {
@@ -161,6 +164,7 @@ mod tests {
         assert!(!StreamCommitOutcome::SkippedEmpty.advances_mark());
         assert!(Delivery::ExactlyOnce.allowed_in_continuous());
         assert!(Delivery::AtLeastOnceRow.allowed_in_continuous());
+        assert!(Delivery::Idempotent.allowed_in_continuous());
         assert!(!Delivery::AtLeastOnceBatch.allowed_in_continuous());
     }
 
