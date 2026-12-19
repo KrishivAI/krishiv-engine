@@ -1939,7 +1939,7 @@ They live here (L1) so that krishiv-exec (exchange frames), krishiv-stream (epoc
 and krishiv-state (state backends) share them without depending on each other: the `EpochStart`
 exchange frame carries an [`EpochContext`], and krishiv-stream depends on krishiv-exec.
 
-These types are internal to the engine (ADR 0026): no stability promise. File formats that
+These types are internal to the engine: no stability promise. File formats that
 hold them (epoch records, manifests) are defined and versioned by krishiv-stream.
 
 ```rust

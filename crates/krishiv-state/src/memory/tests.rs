@@ -98,8 +98,30 @@ fn later_op_in_an_epoch_wins() {
     let hi = group_start(g(2));
     h.delete_range(KeyRef(&lo), KeyRef(&hi));
     h.put(k.clone(), b("c"));
+    // A delete after a put of one epoch removes it, a range delete too.
+    let deleted = encode_key(g(3), b"d");
+    h.put(deleted.clone(), b("x"));
+    h.delete(deleted.clone());
+    let ranged = encode_key(g(4), b"r");
+    h.put(ranged.clone(), b("y"));
+    let (lo4, hi4) = (group_start(g(4)), group_start(g(5)));
+    h.delete_range(KeyRef(&lo4), KeyRef(&hi4));
     commit(&mut *h, 1);
     assert_eq!(get(&*h, &k, 1), Some(b("c")));
+    assert_eq!(get(&*h, &deleted, 1), None);
+    assert_eq!(get(&*h, &ranged, 1), None);
+    // Committed earlier, deleted and put again in one epoch: the put wins;
+    // deleted after the put: gone.
+    h.put(deleted.clone(), b("x2"));
+    commit(&mut *h, 2);
+    h.delete(deleted.clone());
+    h.put(deleted.clone(), b("x3"));
+    h.put(ranged.clone(), b("y3"));
+    h.delete_range(KeyRef(&lo4), KeyRef(&hi4));
+    commit(&mut *h, 3);
+    assert_eq!(get(&*h, &deleted, 3), Some(b("x3")));
+    assert_eq!(get(&*h, &ranged, 3), None);
+    assert_eq!(get(&*h, &deleted, 2), Some(b("x2")));
 }
 
 #[test]
@@ -253,4 +275,71 @@ fn ranges_of_one_namespace_are_independent() {
     // Reopening range 0..2 empty leaves 2..4 alone.
     let _a = open(&be, &n, 0..2, None);
     assert_eq!(get(&*c, &kc, 1), Some(b("c")));
+}
+
+#[test]
+fn a_newer_open_of_overlapping_groups_fences_the_older_handle() {
+    let be = MemoryBackend::new();
+    let n = ns("agg");
+    let mut old = open(&be, &n, 0..16, None);
+    let k = encode_key(g(1), b"k");
+    old.put(k.clone(), b("v"));
+    let snap = commit(&mut *old, 1);
+    old.put(k.clone(), b("v2"));
+    commit(&mut *old, 2);
+    // Another namespace's and a disjoint range's opens leave it live.
+    let _other = open(&be, &ns("other"), 0..16, None);
+    let _disjoint = open(&be, &n, 16..32, None);
+    assert_eq!(get(&*old, &k, 2), Some(b("v2")));
+    // A restore of epoch 1 over 8..24 overlaps: the old handle is fenced.
+    let restored = open(&be, &n, 8..24, None);
+    let mut new = open(&be, &n, 0..16, Some(&snap));
+    let err = block_on(old.multi_get(&[KeyRef(&k)], EpochId(2))).unwrap_err();
+    assert!(err.to_string().contains("fenced"), "{err}");
+    let err = block_on(
+        old.scan_range(KeyRef(&k), KeyRef(&group_start(g(2))), EpochId(2))
+            .try_collect::<Vec<_>>(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("fenced"), "{err}");
+    old.put(k.clone(), b("zombie"));
+    let err = block_on(old.commit_epoch(EpochId(3))).unwrap_err();
+    assert!(err.to_string().contains("fenced"), "{err}");
+    drop(old);
+    // The new handle sees epoch 1; the fenced one wrote nothing.
+    assert_eq!(get(&*new, &k, 3), Some(b("v")));
+    new.put(k.clone(), b("v3"));
+    commit(&mut *new, 2);
+    assert_eq!(get(&*new, &k, 2), Some(b("v3")));
+    drop(restored);
+}
+
+#[test]
+fn a_range_delete_outside_the_groups_fails_the_commit() {
+    let be = MemoryBackend::new();
+    let n = ns("agg");
+    // The start of the next group is a valid exclusive bound.
+    let mut h = open(&be, &n, 2..4, None);
+    h.delete_range(KeyRef(&group_start(g(3))), KeyRef(&group_start(g(4))));
+    commit(&mut *h, 1);
+    // A start below the range, or an end past the next group's start, fails
+    // every later commit.
+    for (lo, hi) in [
+        (group_start(g(1)), group_start(g(3))),
+        (group_start(g(3)), encode_key(g(4), b"x")),
+        (group_start(g(3)), group_start(g(5))),
+    ] {
+        let mut h = open(&be, &n, 2..4, None);
+        h.delete_range(KeyRef(&lo), KeyRef(&hi));
+        let err = block_on(h.commit_epoch(EpochId(1))).unwrap_err();
+        assert!(err.to_string().contains("range delete"), "{err}");
+        let again = block_on(h.commit_epoch(EpochId(2))).unwrap_err();
+        assert!(again.to_string().contains("range delete"), "{again}");
+    }
+    // The last group of all: its end is no key group, its 2-byte start bound.
+    let last = KEY_GROUPS - 1;
+    let mut h = open(&be, &n, last..KEY_GROUPS, None);
+    let end = u16::try_from(KEY_GROUPS).unwrap().to_be_bytes();
+    h.delete_range(KeyRef(&group_start(g(last))), KeyRef(&end));
+    commit(&mut *h, 1);
 }

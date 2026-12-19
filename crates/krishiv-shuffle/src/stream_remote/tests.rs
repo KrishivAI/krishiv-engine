@@ -115,6 +115,23 @@ async fn drain(rx: &mut Box<dyn StreamReceiver>, max_rows: usize) -> Result<Vec<
     Ok(out)
 }
 
+/// [`drain`], plus the rows received, as one batch of `schema`.
+async fn drain_rows(
+    rx: &mut Box<dyn StreamReceiver>,
+    max_rows: usize,
+    schema: &SchemaRef,
+) -> Result<(Vec<String>, RecordBatch)> {
+    let (mut out, mut rows) = (Vec::new(), Vec::new());
+    while let Some((_, f)) = rx.recv().await? {
+        if let StreamFrame::Data(b) = &f {
+            assert!(b.num_rows() <= max_rows, "{} rows", b.num_rows());
+            rows.push(b.clone());
+        }
+        out.push(kind(&f));
+    }
+    Ok((out, Batch::concat(schema, &rows)?.data().clone()))
+}
+
 fn barrier(e: u64) -> StreamFrame {
     StreamFrame::Barrier(BarrierFrame {
         epoch: EpochId(e),
@@ -409,11 +426,20 @@ fn a_slice_of_a_view_column_sends_and_is_charged_only_its_own_bytes() {
         tx.send(StreamFrame::Data(view_batch(64, 1000))).await?;
         tx.send(StreamFrame::End).await
     };
-    let (sent, bridged, got) =
-        block_on(join3(send, bridge(input, btx, brx, 0), drain(&mut rx, 64)));
+    let (sent, bridged, got) = block_on(join3(
+        send,
+        bridge(input, btx, brx, 0),
+        drain_rows(&mut rx, 64, &view_schema()),
+    ));
     sent.unwrap();
     bridged.unwrap();
-    assert_eq!(got.unwrap().last().map(String::as_str), Some("end"));
+    let (got, rows) = got.unwrap();
+    assert_eq!(got.last().map(String::as_str), Some("end"));
+    assert_eq!(
+        &rows,
+        view_batch(64, 1000).data(),
+        "the values arrive as sent"
+    );
     let log = log.lock().unwrap();
     assert!(log.data.len() >= 4, "{:?}", log.data);
     let total: usize = log.data.iter().map(|d| d.0).sum();
@@ -454,6 +480,39 @@ fn a_body_larger_than_its_charge_fails_the_input() {
 }
 
 #[test]
+fn max_frame_bytes_bounds_the_encoded_body_with_ample_credit() {
+    // Credit far above the frame budget: only `max_frame_bytes` cuts.
+    let config = StreamChannelConfig {
+        min_input_bytes: 64 << 10,
+        receiver_bytes: 1 << 20,
+        max_frame_bytes: 2048,
+    };
+    let ch = LocalStreamChannel::new(config);
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let input = ch.bridged_input(EDGE, 0, 0, schema()).unwrap();
+    let ((stx, srx), (btx, brx)) = wire();
+    let log = Arc::new(Mutex::new(Log::default()));
+    let stx: Box<dyn WireTx> = Box::new(Tap(stx, Arc::clone(&log)));
+    let send = async {
+        let mut tx = RemoteSender::connect(stx, srx, 0, config).await?;
+        tx.send(StreamFrame::Data(batch(1000))).await?;
+        tx.send(StreamFrame::End).await
+    };
+    let (sent, bridged, got) = block_on(join3(
+        send,
+        bridge(input, btx, brx, 0),
+        drain_rows(&mut rx, 1000, &schema()),
+    ));
+    sent.unwrap();
+    bridged.unwrap();
+    assert_eq!(&got.unwrap().1, batch(1000).data());
+    let log = log.lock().unwrap();
+    assert!(log.data.len() >= 4, "{:?}", log.data);
+    assert!(log.data.iter().all(|d| d.0 <= 2048), "{:?}", log.data);
+}
+
+#[test]
 fn a_bigint_stream_never_sends_a_row_as_oversized() {
     let ch = LocalStreamChannel::new(small());
     let (_root, mem) = memory(64 << 20);
@@ -472,11 +531,13 @@ fn a_bigint_stream_never_sends_a_row_as_oversized() {
     let (sent, bridged, got) = block_on(join3(
         send,
         bridge(input, btx, brx, 0),
-        drain(&mut rx, 1000),
+        drain_rows(&mut rx, 1000, &schema()),
     ));
     sent.unwrap();
     bridged.unwrap();
-    got.unwrap();
+    let (_, rows) = got.unwrap();
+    let sent = vec![batch(1000); 10];
+    assert_eq!(&rows, Batch::concat(&schema(), &sent).unwrap().data());
     let log = log.lock().unwrap();
     assert!(log.data.len() >= 20, "{}", log.data.len());
     // A row smaller than the floor waits for credit, never goes oversized.

@@ -273,12 +273,18 @@ impl RemoteSender {
                 };
                 let body = DataBody::new(&part).map_err(|e| wire_error(self.from, &e))?;
                 let len = body.len();
-                let (charge, excess) = if len <= self.credit {
+                // `max_frame_bytes` bounds the encoded body, which is what
+                // crosses the wire, not only `next_slice`'s estimate; one
+                // row above it still goes alone, as it does locally.
+                let limit = self.credit.min(self.config.max_frame_bytes);
+                let (charge, excess) = if len <= limit {
                     (len, 0)
                 } else if rows > 1 {
-                    // `len > credit`, so this is fewer rows.
-                    rows = (rows.saturating_mul(self.credit) / len).clamp(1, rows - 1);
+                    // `len > limit`, so this is fewer rows.
+                    rows = (rows.saturating_mul(limit) / len).clamp(1, rows - 1);
                     continue;
+                } else if len <= self.credit {
+                    (len, 0)
                 } else if len > self.config.min_input_bytes && self.credit > 0 && self.may_oversize
                 {
                     (self.credit, len - self.credit)

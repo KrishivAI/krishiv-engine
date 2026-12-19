@@ -523,6 +523,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &LEGACY_CODING_ERROR_ACTION,
     ),
     (
+        "krishiv.statement.allowedOriginsFile",
+        &STATEMENT_ALLOWED_ORIGINS_FILE,
+    ),
+    (
         "krishiv.statement.maxActivePerCaller",
         &STATEMENT_MAX_ACTIVE_PER_CALLER,
     ),
