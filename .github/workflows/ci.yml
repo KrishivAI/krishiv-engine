@@ -69,6 +69,8 @@ jobs:
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
       python: ${{ steps.python.outputs.python }}
+      # Manifest, lock, publish script or this workflow changed: a pull request then also runs release-dry-run.
+      manifests: ${{ steps.python.outputs.manifests }}
       js: ${{ steps.js.outputs.js }}
       # Tier 1 (owner 2026-12-05, three CI tiers): a pull request tests only the crates it changes and their
       # dependents. `packages` is `-p a -p b`, empty for the whole workspace (merge queue, nightly, or a change
@@ -132,6 +134,12 @@ jobs:
             python=false
           fi
           echo "python=$python" >> "$GITHUB_OUTPUT"
+          manifests=true
+          if [ "$EVENT" = "pull_request" ] && ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
+            | grep -qE '(^|/)Cargo\.(toml|lock)$|^\.github/scripts/publish-dry-run\.sh$|^\.github/workflows/ci\.yml$|^rust-toolchain\.toml$'; then
+            manifests=false
+          fi
+          echo "manifests=$manifests" >> "$GITHUB_OUTPUT"
           echo "wheel targets: $python"
       # The test scope of a pull request: the changed crates and every crate that depends on them
       # (`cargo xtask coverage-scope --tests`). A path that can affect every crate (the root manifest, the lock file,
@@ -1063,8 +1071,9 @@ jobs:
   # script runs on a scratch copy (see its header and RELEASING.md).
   release-dry-run:
     needs: changes
-    # Tier 3 (owner 2026-12-05): nightly and release branches only.
-    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    # Owner 2026-12-19: also in the merge queue (main-push.yml found a broken publish order only after the merge), and on a
+    # pull request only when a manifest, the lock file, the script or this workflow changed (`changes.manifests`).
+    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.manifests == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1592,13 +1601,25 @@ jobs:
       actions: read
     uses: $/.github/workflows/wheels.yml
 
+  # Owner 2026-12-19: the Arm wheels (abi3, cp314t) also in the merge queue, only when the wheels can change
+  # (`changes.python`: krishiv-python, python/, Cargo.toml/lock, wheels.yml, ...). The other targets stay nightly.
+  wheels-aarch64:
+    needs: changes
+    if: needs.changes.outputs.python == 'true' && github.event_name == 'merge_group'
+    permissions:
+      contents: read
+      actions: read
+    uses: $/.github/workflows/wheels.yml
+    with:
+      aarch64_only: true
+
   # Required-check summary for the `wheels` matrix: a skipped matrix job reports
   # under an unexpanded name, so the legs themselves cannot be required. This job
   # always reports and passes when the wheels passed or were skipped (no Rust change).
   # It covers building, testing and measuring the wheels; their size is gated by
   # the `wheel-sizes` job below (label-aware), which is required too.
   wheels-ok:
-    needs: [changes, wheels, wheels-targets]
+    needs: [changes, wheels, wheels-targets, wheels-aarch64]
     if: always() && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1613,6 +1634,7 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           RESULT: ${{ needs.wheels.result }}
           TARGETS: ${{ needs.wheels-targets.result }}
+          ARM: ${{ needs.wheels-aarch64.result }}
           EVENT: ${{ github.event_name }}
           RUST: ${{ needs.changes.outputs.rust }}
           PYTHON: ${{ needs.changes.outputs.python }}
@@ -1630,6 +1652,12 @@ jobs:
           case "$TARGETS" in
             success) ;;
             skipped) [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ] || [ "$PYTHON" != true ] || exit 1 ;;
+            *) exit 1 ;;
+          esac
+          # The Arm wheels run only in the merge queue with a Python change; a skip anywhere else is a pass.
+          case "$ARM" in
+            success) ;;
+            skipped) [ "$EVENT" != merge_group ] || [ "$PYTHON" != true ] || exit 1 ;;
             *) exit 1 ;;
           esac
 
