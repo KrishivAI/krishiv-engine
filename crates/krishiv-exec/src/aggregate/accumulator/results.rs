@@ -313,7 +313,7 @@ pub(crate) fn narrow(it: impl Iterator<Item = Option<i128>>, t: &DataType) -> Re
 /// keep every buffer of that batch alive, and the reservation would count
 /// them once per group. Nested structs and arrays are compacted field by field; other
 /// types already own what `take` copied.
-pub(super) fn compact_views(a: ArrayRef) -> ArrayRef {
+pub(crate) fn compact_views(a: ArrayRef) -> ArrayRef {
     match a.data_type() {
         DataType::Utf8View => Arc::new(a.as_string_view().gc()),
         DataType::BinaryView => Arc::new(a.as_binary_view().gc()),

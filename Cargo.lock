@@ -3125,6 +3125,7 @@ dependencies = [
  "krishiv-connectors-iceberg",
  "krishiv-exec",
  "krishiv-io",
+ "krishiv-optimizer",
  "krishiv-plan",
  "krishiv-session",
  "krishiv-sql",
@@ -3226,9 +3227,11 @@ name = "krishiv-connect-server"
 version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
+ "arrow-cast 60.2.0",
  "arrow-ipc 60.2.0",
  "arrow-schema 60.2.0",
  "aws-lc-rs",
+ "axum",
  "bytes",
  "futures",
  "getrandom 0.4.3",
@@ -3290,6 +3293,7 @@ dependencies = [
  "krishiv-common",
  "krishiv-exec",
  "krishiv-io",
+ "krishiv-kernels",
  "krishiv-memory",
  "krishiv-optimizer",
  "krishiv-plan",
@@ -3443,6 +3447,7 @@ dependencies = [
  "arrow-schema 60.2.0",
  "arrow-select 60.2.0",
  "async-trait",
+ "brotli-decompressor 6.0.1",
  "bytes",
  "bzip2",
  "chrono",
@@ -3458,6 +3463,7 @@ dependencies = [
  "loom",
  "lz4_flex 0.14.0",
  "memchr",
+ "num-traits",
  "object_store",
  "parquet 60.2.0",
  "proptest",
@@ -3465,6 +3471,7 @@ dependencies = [
  "serde_json",
  "snap",
  "tempfile",
+ "thiserror",
  "tokio",
  "tracing",
  "twox-hash",
@@ -3767,14 +3774,18 @@ name = "krishiv-shuffle"
 version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
+ "arrow-flight",
  "arrow-ipc 60.2.0",
  "arrow-schema 60.2.0",
  "futures",
  "krishiv-common",
  "krishiv-exec",
  "krishiv-memory",
+ "krishiv-types",
  "tempfile",
  "thiserror",
+ "tokio",
+ "tonic",
 ]
 
 [[package]]
@@ -3787,6 +3798,7 @@ dependencies = [
  "krishiv-common",
  "krishiv-exec",
  "krishiv-io",
+ "krishiv-kernels",
  "krishiv-memory",
  "krishiv-optimizer",
  "krishiv-plan",
@@ -3822,6 +3834,13 @@ dependencies = [
 [[package]]
 name = "krishiv-state"
 version = "0.3.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "krishiv-common",
+ "krishiv-kernels",
+ "krishiv-types",
+]
 
 [[package]]
 name = "krishiv-store"
@@ -3842,6 +3861,17 @@ dependencies = [
 [[package]]
 name = "krishiv-stream"
 version = "0.3.0"
+dependencies = [
+ "arrow-schema 60.2.0",
+ "futures",
+ "krishiv-common",
+ "krishiv-exec",
+ "krishiv-state",
+ "krishiv-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "krishiv-testkit"
@@ -3903,11 +3933,13 @@ dependencies = [
  "futures",
  "krishiv-common",
  "krishiv-exec",
+ "krishiv-io",
  "krishiv-plan",
  "krishiv-session",
  "krishiv-types",
  "krishiv-udf-sandbox",
  "rustix",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

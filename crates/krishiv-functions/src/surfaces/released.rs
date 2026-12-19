@@ -82,20 +82,81 @@ pub(crate) fn current() -> Result<Names, String> {
     let mut names = Names::new();
     names.insert(
         "python".into(),
-        signatures(&py.pyi, "def ").into_iter().collect(),
+        unique("python", signatures(&py.pyi, "def "))?,
     );
-    let rust: BTreeMap<String, String> = rust_files()?
-        .files
-        .iter()
-        .flat_map(|(_, t)| signatures(t, "pub fn "))
-        .collect();
-    names.insert("rust".into(), rust);
-    let js: BTreeMap<String, String> = super::js::generate_for_registry()?
-        .iter()
-        .flat_map(|(_, t)| signatures(t, "export function "))
-        .collect();
-    names.insert("js".into(), js);
+    let rust = rust_files()?;
+    names.insert(
+        "rust".into(),
+        unique(
+            "rust",
+            rust.files
+                .iter()
+                .flat_map(|(_, t)| signatures(t, "pub fn ")),
+        )?,
+    );
+    let js = super::js::generate_for_registry()?;
+    names.insert(
+        "js".into(),
+        unique(
+            "js",
+            js.iter()
+                .flat_map(|(_, t)| signatures(t, "export function ")),
+        )?,
+    );
     Ok(names)
+}
+
+/// The builders as a map; a name twice (an overload, or the same function in two files) is an error, since
+/// the record keeps one signature per name.
+pub(crate) fn unique(
+    surface: &str,
+    pairs: impl IntoIterator<Item = (String, String)>,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut out = BTreeMap::new();
+    for (name, sig) in pairs {
+        if out.insert(name.clone(), sig).is_some() {
+            return Err(format!(
+                "{surface}: `{name}` is generated twice; released-names.json keeps one signature per name"
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// The `(major, minor)` of a `x.y.z` version.
+fn minor_line(version: &str) -> Option<(&str, &str)> {
+    let mut parts = version.split('.');
+    Some((parts.next()?, parts.next()?))
+}
+
+/// Why writing `now` as `version` over a file at `old_release` must be refused: a released builder gone
+/// without an ADR, and (for a patch release of the same 0.y line) a changed signature (design D7: signatures
+/// change only in a 0.y.0).
+pub(crate) fn write_problems(
+    old_release: &str,
+    old: &Names,
+    removed: &Names,
+    now: &Names,
+    version: &str,
+) -> Vec<String> {
+    let mut out = problems(old, removed, now, false);
+    let patch = old_release != version
+        && minor_line(old_release).is_some()
+        && minor_line(old_release) == minor_line(version);
+    if patch {
+        for (surface, names) in old {
+            for (name, sig) in names {
+                if let Some(now_sig) = now.get(surface).and_then(|l| l.get(name))
+                    && now_sig != sig
+                {
+                    out.push(format!(
+                        "{surface}: `{name}` changed signature in the patch release {version}: was `{sig}`, now `{now_sig}`"
+                    ));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The text of the file for `names`: sorted, one entry per line.
@@ -244,6 +305,39 @@ mod tests {
     }
 
     #[test]
+    fn writing_refuses_a_drop_and_a_patch_signature_change() {
+        let old = names(&[("rust", "abs", "(c: Column) -> Column")]);
+        let none = Names::new();
+        // A drop is refused in any release.
+        assert_eq!(
+            write_problems("0.3.2", &old, &none, &none, "0.4.0").len(),
+            1
+        );
+        // A changed signature: fine in a new 0.y.0, refused in a patch of the same line.
+        let changed = names(&[("rust", "abs", "(c: Column, n: Column) -> Column")]);
+        assert!(write_problems("0.3.2", &old, &none, &changed, "0.4.0").is_empty());
+        let refused = write_problems("0.3.2", &old, &none, &changed, "0.3.3");
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(refused[0].contains("patch release"));
+        // An addition is always fine.
+        let more = names(&[
+            ("rust", "abs", "(c: Column) -> Column"),
+            ("rust", "ascii", "(c: Column) -> Column"),
+        ]);
+        assert!(write_problems("0.3.2", &old, &none, &more, "0.3.3").is_empty());
+    }
+
+    #[test]
+    fn a_name_generated_twice_is_refused() {
+        let twice = [
+            ("f".to_owned(), "(a)".to_owned()),
+            ("f".to_owned(), "(b)".to_owned()),
+        ];
+        assert!(unique("js", twice).is_err());
+        assert!(unique("js", [("f".to_owned(), "(a)".to_owned())]).is_ok());
+    }
+
+    #[test]
     fn the_file_round_trips() {
         let n = names(&[("python", "abs", "(col) -> Column")]);
         let (release, surfaces, removed) = parse(&render(&n, "0.4.0")).expect("parses");
@@ -276,6 +370,9 @@ mod tests {
     fn released_names_match_the_tree() {
         let now = current().expect("generates");
         if let Ok(version) = std::env::var("KRISHIV_WRITE_RELEASED_NAMES") {
+            let (old_release, old, removed) = read(&root()).expect("released-names.json");
+            let refused = write_problems(&old_release, &old, &removed, &now, &version);
+            assert!(refused.is_empty(), "refusing to write: {refused:#?}");
             std::fs::write(root().join(PATH), render(&now, &version)).expect("writes");
             return;
         }

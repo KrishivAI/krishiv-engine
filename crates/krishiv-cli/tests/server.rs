@@ -840,6 +840,73 @@ fn an_unreachable_access_service_is_named_on_standard_error() {
     let _ = server.child.wait();
 }
 
+/// The line `krishiv server` prints on standard error when it refuses Python UDFs, from a server started with
+/// `python` as its only interpreter and the logs off.
+#[cfg(target_os = "linux")]
+fn udf_refusal_line(dir: &std::path::Path, python: &std::path::Path) -> String {
+    let conf = [format!(
+        "krishiv.python.worker.executables={}",
+        python.display()
+    )];
+    let mut server = start_with(dir, &conf);
+    let stderr = server.child.stderr.take().expect("stderr");
+    let (found, line) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lines = BufReader::new(stderr).lines().map_while(Result::ok);
+        if let Some(l) = lines.find(|l| l.starts_with("krishiv server: Python UDFs are refused: "))
+        {
+            let _ = found.send(l);
+        }
+    });
+    line.recv_timeout(Duration::from_secs(60))
+        .expect("the refusal line on standard error")
+}
+
+#[cfg(target_os = "linux")]
+fn executable_script(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}
+
+/// Triage 2026-12-11 row 6: a server whose interpreter lacks the packages says so on standard error, with the
+/// logs off: the class the client gets, and for the operator the interpreter's path and the missing packages.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_server_without_a_usable_python_says_so_on_stderr() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let record =
+        r#"{"version": [3, 12, 1], "prefixes": [], "path": [], "pyspark": null, "pyarrow": null}"#;
+    let python = executable_script(
+        dir.path(),
+        "python-without-pyspark",
+        &format!("echo '{record}'"),
+    );
+    let line = udf_refusal_line(dir.path(), &python);
+    assert!(
+        line.contains("KRISHIV_PYTHON_WORKER_MODULE_MISSING"),
+        "{line}"
+    );
+    assert!(
+        line.contains("python-without-pyspark: missing pyspark and pyarrow"),
+        "{line}"
+    );
+}
+
+/// An interpreter that cannot be inspected at all is `KRISHIV_PYTHON_WORKER_UNAVAILABLE`, again with its path
+/// and the reason on the line.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_server_whose_python_does_not_run_says_so_on_stderr() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let python = executable_script(dir.path(), "python-that-fails", "exit 3");
+    let line = udf_refusal_line(dir.path(), &python);
+    assert!(line.contains("KRISHIV_PYTHON_WORKER_UNAVAILABLE"), "{line}");
+    assert!(line.contains("python-that-fails"), "{line}");
+}
+
 /// Code health I-1 through the console's editor on what `krishiv server` builds (its sessions come
 /// from the server-mode runtime too): a statement's `${env:..}` stays as written.
 #[cfg(all(unix, feature = "ui"))]

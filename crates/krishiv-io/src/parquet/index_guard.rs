@@ -14,7 +14,7 @@
 
 use std::ops::Range;
 
-use parquet::basic::Type as PhysicalType;
+use parquet::basic::{Compression, Type as PhysicalType};
 use parquet::file::metadata::ColumnChunkMetaData;
 use parquet::file::page_index::column_index::ColumnIndexMetaData;
 use parquet::file::page_index::index_reader::{decode_column_index, decode_offset_index};
@@ -258,7 +258,7 @@ pub(super) fn bloom_header(bytes: &[u8], declared: &Range<u64>) -> R<(u64, usize
 /// pages are `pages`: with an offset index attached, a pushed range may
 /// hold some pages of a chunk and not all (design section 4.4). The
 /// dictionary page, which lies before the first data page, is checked when
-/// the bytes hold it whole.
+/// the bytes hold it whole. `codec` is the chunk's.
 ///
 /// # Errors
 /// [`Rejected`] for a header that fails the page-header walk.
@@ -267,6 +267,7 @@ pub(super) fn sparse_pages(
     start: u64,
     chunk_start: u64,
     pages: &[PageLocation],
+    codec: Compression,
 ) -> R<()> {
     let end = start + bytes.len() as u64;
     let walk = |from: u64, to: u64| -> R<()> {
@@ -276,7 +277,7 @@ pub(super) fn sparse_pages(
         let lo = usize::try_from(from - start).map_err(|_| Rejected::new("offset overflow"))?;
         let hi = usize::try_from(to - start).map_err(|_| Rejected::new("offset overflow"))?;
         if let Some(slice) = bytes.get(lo..hi) {
-            thrift_guard::check_pages(slice)?;
+            thrift_guard::check_pages(slice, codec)?;
         }
         Ok(())
     };

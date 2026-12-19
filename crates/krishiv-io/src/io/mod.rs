@@ -367,6 +367,10 @@ pub struct IoCounters {
     pub bytes_written: AtomicU64,
     /// Files written to completion (a single put or a completed upload).
     pub files_written: AtomicU64,
+    /// Written files whose VARIANT shredding schema was inferred from fewer
+    /// rows than Spark samples, because the writer's memory reservation was
+    /// refused (`variant_inference_early`).
+    pub variant_inference_early: AtomicU64,
     /// Retried attempts.
     pub retries: AtomicU64,
     /// Speculative tail reads.

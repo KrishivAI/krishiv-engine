@@ -79,6 +79,7 @@ impl DataFrameReader {
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// ```
     pub fn option(mut self, key: &str, value: &str) -> Self {
+        self.options.retain(|k, _| !k.eq_ignore_ascii_case(key));
         self.options
             .insert(key.to_owned(), OptionValue::from_user(key, value));
         self
