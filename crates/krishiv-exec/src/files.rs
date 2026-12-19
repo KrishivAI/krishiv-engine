@@ -709,7 +709,7 @@ impl FileReads {
             });
         }
         let inferred_from: &[FileRef] = all_files.as_deref().unwrap_or(&files);
-        if inferred_from.is_empty() {
+        if inferred_from.is_empty() && !format.capabilities(&options).fixed_schema {
             return Err(UnableToInferSchema {
                 format: display_name(format.name()),
             }
