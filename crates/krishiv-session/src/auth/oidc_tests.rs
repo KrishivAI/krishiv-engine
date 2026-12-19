@@ -735,3 +735,95 @@ fn oidc_keeps_the_token_and_its_exchange_claims() {
     let ok = auth(&server, &token(&rs_header("k1"), &c, rs256(rsa()))).expect("valid");
     assert_eq!(ok.credential.expect("kept").claims().groups, None);
 }
+
+/// `token` with `aud` set to `aud`, presented on `surface`.
+fn auth_aud(
+    server: &ServerAuth,
+    aud: Value,
+    surface: Surface,
+) -> Result<Authenticated, AuthFailure> {
+    let mut c = claims();
+    c["aud"] = aud;
+    let bearer = token(&rs_header("k1"), &c, rs256(rsa()));
+    let creds = Credentials::new(peer(), surface).with_bearer(&bearer);
+    block_on(server.authenticate(&creds))
+}
+
+#[test]
+fn the_compute_audience_is_accepted_on_every_listener() {
+    // HQ-E11: `krishiv:cmp:<krishiv.compute.id>` besides the configured audience.
+    let source = Source::new(vec![Ok(jwks(&[rsa_jwk(rsa(), "k1")]))]);
+    let server = server(&source, &[("krishiv.compute.id", "ws1/c1")]);
+    for surface in Surface::ALL {
+        for aud in [
+            json!("krishiv:cmp:ws1/c1"),
+            json!(["other", "krishiv:cmp:ws1/c1"]),
+            json!(AUDIENCE),
+        ] {
+            assert!(
+                auth_aud(&server, aud.clone(), surface).is_ok(),
+                "{surface:?} {aud}"
+            );
+        }
+        // Another compute's audience, or the prefix alone, is refused.
+        for aud in [
+            json!("krishiv:cmp:ws1/c2"),
+            json!("krishiv:cmp:ws1/c1/x"),
+            json!("krishiv:cmp:"),
+        ] {
+            assert_eq!(
+                auth_aud(&server, aud.clone(), surface).unwrap_err(),
+                AuthFailure::Invalid,
+                "{surface:?} {aud}"
+            );
+        }
+    }
+}
+
+#[test]
+fn without_a_compute_id_a_compute_audience_is_refused_everywhere() {
+    // The review's test (p2-t8-router edb10bd04 finding 2): no id, no derived audience; an
+    // empty id is no id.
+    let source = Source::new(vec![Ok(jwks(&[rsa_jwk(rsa(), "k1")]))]);
+    for extra in [&[][..], &[("krishiv.compute.id", "  ")][..]] {
+        let server = server(&source, extra);
+        for surface in Surface::ALL {
+            for aud in [json!("krishiv:cmp:ws1/c1"), json!("krishiv:cmp:")] {
+                assert_eq!(
+                    auth_aud(&server, aud.clone(), surface).unwrap_err(),
+                    AuthFailure::Invalid,
+                    "{surface:?} {aud} {extra:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_compute_audience_is_never_configured() {
+    for (key, value) in [
+        ("krishiv.auth.oidc.audience", "krishiv:cmp:ws1/c1"),
+        (
+            "krishiv.auth.impersonation.assertion.audience",
+            "krishiv:cmp:ws1/c1",
+        ),
+    ] {
+        let mut pairs = vec![
+            ("krishiv.auth.oidc.issuer", ISSUER),
+            ("krishiv.auth.oidc.audience", AUDIENCE),
+        ];
+        if key.starts_with("krishiv.auth.impersonation") {
+            pairs.extend([
+                ("krishiv.auth.impersonation.signedAssertion", "true"),
+                ("krishiv.auth.impersonation.assertion.issuer", ISSUER),
+            ]);
+        }
+        pairs.push((key, value));
+        let err = AuthConfig::from_settings(pairs).expect_err(key).to_string();
+        assert!(err.contains(key) && err.contains("krishiv:cmp:"), "{err}");
+    }
+    // A compute id alone turns nothing on.
+    let config = AuthConfig::from_settings([("krishiv.compute.id", "ws1/c1")]).expect("valid");
+    assert!(!config.oidc.is_on());
+    assert_eq!(config.oidc.compute_audience(), Some("krishiv:cmp:ws1/c1"));
+}

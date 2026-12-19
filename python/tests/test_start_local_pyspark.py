@@ -216,8 +216,7 @@ def test_leaving_the_with_block_without_spark_stop_exits_promptly(tmp_path: Any,
     assert ("left True True" if second else "left True") in done.stdout.splitlines(), done.stdout
 
 
-def test_python_table_functions_are_refused_as_unsupported(server: Any) -> None:
-    from pyspark.errors import PySparkException
+def test_python_table_functions_run(server: Any) -> None:
     from pyspark.sql.functions import lit, udtf
 
     class Pair:
@@ -227,9 +226,9 @@ def test_python_table_functions_are_refused_as_unsupported(server: Any) -> None:
     spark = _remote(server.url)
     try:
         pair: Any = udtf(Pair, returnType="a int, b int")
-        for run in (lambda: spark.udtf.register("pair", pair), lambda: pair(lit(1)).collect()):
-            with pytest.raises(PySparkException, match=r"KRISHIV_UNSUPPORTED_FEATURE.*UDTF"):
-                run()
+        assert [tuple(r) for r in pair(lit(1)).collect()] == [(1, 2)]
+        spark.udtf.register("pair", pair)
+        assert [tuple(r) for r in spark.sql("SELECT * FROM pair(2)").collect()] == [(2, 3)]
     finally:
         spark.stop()
 
