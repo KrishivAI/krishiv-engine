@@ -131,6 +131,39 @@ impl WindowSpec {
         self
     }
 
+    /// The frame bound `UNBOUNDED PRECEDING` (PySpark's `Window.unboundedPreceding`).
+    ///
+    /// ```
+    /// # use krishiv_session::WindowSpec;
+    /// let w = WindowSpec::new().rows_between(WindowSpec::unbounded_preceding(), 0);
+    /// ```
+    #[must_use]
+    pub const fn unbounded_preceding() -> i64 {
+        i64::MIN
+    }
+
+    /// The frame bound `UNBOUNDED FOLLOWING` (PySpark's `Window.unboundedFollowing`).
+    ///
+    /// ```
+    /// # use krishiv_session::WindowSpec;
+    /// let w = WindowSpec::new().rows_between(0, WindowSpec::unbounded_following());
+    /// ```
+    #[must_use]
+    pub const fn unbounded_following() -> i64 {
+        i64::MAX
+    }
+
+    /// The frame bound `CURRENT ROW` (PySpark's `Window.currentRow`).
+    ///
+    /// ```
+    /// # use krishiv_session::WindowSpec;
+    /// let w = WindowSpec::new().range_between(WindowSpec::current_row(), 1);
+    /// ```
+    #[must_use]
+    pub const fn current_row() -> i64 {
+        0
+    }
+
     /// The plan window: partitioning and ordering expressions with the
     /// frame, as SQL lowering builds them.
     pub(crate) fn into_plan(self) -> PlanWindowSpec {

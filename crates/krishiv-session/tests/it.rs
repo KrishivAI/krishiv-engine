@@ -158,6 +158,8 @@ mod csv_from_to;
 mod current_time;
 #[path = "current_time_name.rs"]
 mod current_time_name;
+#[path = "dataframe_methods.rs"]
+mod dataframe_methods;
 #[path = "dataframe_pivot.rs"]
 mod dataframe_pivot;
 #[path = "dataframe_transforms.rs"]
