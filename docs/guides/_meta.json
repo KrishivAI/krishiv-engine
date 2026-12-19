@@ -22,6 +22,7 @@
   "lakehouse-tables": "Iceberg and Delta tables, and catalogs",
   "access-control": "Access control",
   "flight-sql": "Arrow Flight SQL",
+  "mcp": "Query your data from an AI agent (MCP)",
   "dbt": "Use dbt with Krishiv",
   "metric-views": "Metric views",
   "time-types": "The TIME type",

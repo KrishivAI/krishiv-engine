@@ -1,0 +1,13 @@
+[
+ "describe_table",
+ "explain",
+ "explain_analyze",
+ "get_query_profile",
+ "list_catalogs",
+ "list_tables",
+ "query_history",
+ "run_query",
+ "search_tables",
+ "server_status",
+ "sql_reference"
+]

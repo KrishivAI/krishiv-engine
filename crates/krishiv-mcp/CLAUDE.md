@@ -13,7 +13,8 @@ Paths are relative to this crate.
 - `src/gate.rs` the read gate: one statement of class `Read` (`KRISHIV_MCP_STATEMENT_NOT_ALLOWED`), `SetupLock` (tables are registered, then only `Select` is allowed through `ReadOnlyPolicy`), root check
 - `structuredContent` (`structured_result` in `src/tools.rs`): every tool that runs SQL (`run_query`, `explain*`, `get_query_profile`, `describe_table` as `{schema, sample}`) returns `query_id`, `columns` (name, Spark type), `rows` (cells as the text table prints them, `null` for SQL NULL, a cell over the cap cut with `…` as the text cuts it, same rows as the text), `status` (`complete|truncated|row_cap|time_cap|cancelled`), `rows_shown`, `rows_total`, `total_exact` (false on a stopped read: `rows_total` is then a lower bound), `hash`, `elapsed_ms`, `tables`; `describe_table` is always `{schema, sample}` (`schema` null for a `system` table, `sample` null for 0 rows); errors and the scan-estimate gate answer carry text only
 - `tests/tools.rs` results, caps, the negative suite, statelessness; `tests/stdio_conformance.rs` protocol handshake
-- Not done (design P2-T095): `count_total`, `krishiv.mcp.serve()` in Python, OTel audit records; `list_catalogs`, `list_tables`, `search_tables`, `query_history`, `sql_reference` answer in the agent text only (no `structuredContent`).
+- Metadata tools answer in `structuredContent` too: `list_catalogs` `{catalogs}`, `query_history` `{queries}`, `sql_reference` `{functions}`; `list_tables` and `search_tables` are query results plus `not_served` (`name`, `reason`). `run_query` with `count_total` reads to the end within the time cap and keeps the first and last rows (`render_counted` in krishiv-session).
+- Not done (design P2-T095): `krishiv.mcp.serve()` in Python, OTel audit records.
 
 ## Invariants
 - Read-only by default; no write tools without auth (ADR 0025).
