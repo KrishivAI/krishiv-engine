@@ -298,14 +298,6 @@ const ROWS: &[Row] = &[
             ("wheel", "the MCP server is a CLI command"),
             ("wheel-cp314t", "the MCP server is a CLI command"),
             (
-                "cli-release",
-                "`mcp` is not in `RELEASE_FEATURES` yet; `cargo install krishiv-cli --features mcp`",
-            ),
-            (
-                "docker",
-                "`mcp` is not in the image's `KRISHIV_FEATURES` yet",
-            ),
-            (
                 "cargo-install",
                 "the CLI's default features have no `mcp`; `cargo install krishiv-cli --features mcp`",
             ),
