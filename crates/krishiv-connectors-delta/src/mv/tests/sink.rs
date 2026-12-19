@@ -227,7 +227,7 @@ fn the_same_group_landing_first_makes_the_append_a_duplicate() {
         .block_on(sink.append(&group(3), v(head), vec![batch(&[1])]))
         .unwrap();
     assert_eq!(made, v(latest));
-    assert_eq!(env.head(), latest, "no commit was made");
+    assert!(!env.has_commit(latest + 1), "no commit was made");
     assert_eq!(env.data_files(), 0, "the duplicate's files are deleted");
 }
 

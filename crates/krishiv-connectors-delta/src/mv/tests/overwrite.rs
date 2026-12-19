@@ -122,6 +122,22 @@ fn a_replayed_overwrite_is_a_no_op() {
 }
 
 #[test]
+fn a_replay_names_the_commit_that_carries_the_mark_not_a_later_foreign_one() {
+    let mut env = Env::new();
+    let version = committed(&env.overwrite(1, vec![batch(&[1])]));
+    env.sync();
+    let foreign = env.commit(&[info("WRITE", &json!({})), add("f.parquet", true)]);
+    assert!(foreign > version);
+    env.sync();
+    assert_eq!(
+        env.overwrite(1, vec![batch(&[1])]),
+        SinkCommit::NoOp {
+            version: v(version)
+        }
+    );
+}
+
+#[test]
 fn the_sinks_own_group_landing_during_an_overwrite_is_removed_on_the_retry() {
     let mut env = Env::new();
     let head = env.head();
@@ -169,7 +185,8 @@ fn another_table_id_is_refused_before_anything_is_written() {
         vec![batch(&[1])],
     );
     assert_eq!(refused(&c), MetadataChange::TableReplaced);
-    assert_eq!((env.head(), env.data_files()), (head, 0));
+    assert!(!env.has_commit(head + 1), "no commit was made");
+    assert_eq!(env.data_files(), 0);
 }
 
 #[test]

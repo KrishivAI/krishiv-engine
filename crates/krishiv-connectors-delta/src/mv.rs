@@ -199,12 +199,20 @@ impl DeltaMvTable {
             if ours {
                 continue;
             }
-            let head = delta(head_version.unwrap_or(version));
             let writer = commit
                 .txns
                 .iter()
                 .filter_map(|(id, _)| SinkMark::from_delta_app_id(id))
                 .find(|m| m != own);
+            if change.is_none() && !commit.data_change {
+                continue;
+            }
+            // The latest commit file, when the kernel could not load the head.
+            let head = match head_version {
+                Some(h) => h,
+                None => self.last_commit_from(version).await?,
+            };
+            let head = delta(head);
             if let Some(change) = change {
                 return Ok(TableCheck::MetadataChanged {
                     head,
@@ -243,6 +251,27 @@ impl DeltaMvTable {
             version = next;
         }
         Ok(version)
+    }
+
+    /// The version of the newest commit at or below `head` whose `txn` for `app` is at `epoch`
+    /// or above: the commit that carries the mark a replay found, as `newest_own_commit` names
+    /// it. `head` when no retained commit does.
+    pub(crate) async fn marked_version(&self, app: &str, epoch: i64, head: u64) -> u64 {
+        let mut version = Some(head);
+        while let Some(v) = version {
+            let Ok(Some(commit)) = self.read(v).await else {
+                break;
+            };
+            if commit
+                .txns
+                .iter()
+                .any(|(id, txn)| id == app && txn.is_some_and(|t| t >= epoch))
+            {
+                return v;
+            }
+            version = v.checked_sub(1);
+        }
+        head
     }
 
     async fn run_newest_own(&self, own: &SinkMark) -> Result<Option<OwnCommit>, KrishivError> {

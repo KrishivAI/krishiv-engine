@@ -211,6 +211,11 @@ impl Env {
         self.next - 1
     }
 
+    /// Whether the log on disk has a commit file at `version` (the cached `head` is not read).
+    fn has_commit(&self, version: u64) -> bool {
+        self.log.join(format!("{version:020}.json")).exists()
+    }
+
     /// A foreign metadata-only commit with `fields` and `config`.
     fn alter(&mut self, fields: &Value, partitions: &[&str], config: &Value) -> u64 {
         self.commit(&[

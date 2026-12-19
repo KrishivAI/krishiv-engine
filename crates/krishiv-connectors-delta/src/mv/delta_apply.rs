@@ -167,12 +167,15 @@ impl DeltaMvTable {
                 return Err(e);
             }
         };
-        staged.sink = Some(txn);
+        staged.sink = Some(txn.clone());
         match commit(&self.engine, snapshot, staged, w.retry).await {
             Ok(done) if done.deduplicated => {
                 delete_files(&self.engine, &files).await;
+                let marked = self
+                    .marked_version(&txn.app_id, txn.version, done.version)
+                    .await;
                 Ok(DeltaAttempt::Done(SinkCommit::NoOp {
-                    version: delta(done.version),
+                    version: delta(marked),
                 }))
             }
             Ok(done) => Ok(DeltaAttempt::Done(SinkCommit::Committed {

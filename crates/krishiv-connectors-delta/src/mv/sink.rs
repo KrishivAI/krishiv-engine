@@ -233,12 +233,16 @@ impl DeltaMvTable {
             read_set: ReadSet::default(),
             user_metadata: None,
             actions: crate::commit::actions::TableActions::default(),
-            sink: Some(txn),
+            sink: Some(txn.clone()),
         };
         let done = commit(&self.engine, snapshot, staged, w.retry).await?;
         if done.deduplicated {
             // The group landed in another attempt: these files are orphans.
             delete_files(&self.engine, &written.paths).await;
+            let marked = self
+                .marked_version(&txn.app_id, txn.version, done.version)
+                .await;
+            return Ok(delta(marked));
         }
         Ok(delta(done.version))
     }
@@ -286,7 +290,12 @@ impl DeltaMvTable {
             let head = delta(snapshot.version());
             if or_discard!(self.holds_mark(&snapshot, &txn).await) {
                 discard(&self.engine, files.take()).await;
-                return Ok(SinkCommit::NoOp { version: head });
+                let marked = self
+                    .marked_version(&txn.app_id, txn.version, snapshot.version())
+                    .await;
+                return Ok(SinkCommit::NoOp {
+                    version: delta(marked),
+                });
             }
             let refused = refused_head(&state, table_id);
             let allowed = check_write(&name, &WriteProtocol::of(&snapshot));
@@ -395,8 +404,11 @@ impl DeltaMvTable {
                 None => match commit(&self.engine, snapshot, staged, w.retry).await {
                     Ok(done) if done.deduplicated => {
                         delete_files(&self.engine, &written.paths).await;
+                        let marked = self
+                            .marked_version(&txn.app_id, txn.version, done.version)
+                            .await;
                         return Ok(SinkCommit::NoOp {
-                            version: delta(done.version),
+                            version: delta(marked),
                         });
                     }
                     Ok(done) => {
@@ -499,7 +511,7 @@ impl DeltaMvTable {
             .map_err(|e| internal(format!("the MV's revert metadata: {e}")))?;
         // §2.4's deletion vectors, and `timestamp_ntz` columns, need their table features.
         let mut needed = vec!["deletionVectors".to_owned()];
-        if q.to_string().contains("\"timestamp_ntz\"") {
+        if uses_timestamp_ntz(q) {
             needed.push("timestampNtz".to_owned());
         }
         let new = ProtocolSummary::new(3, 7, Some(needed.clone()), Some(needed));
@@ -511,7 +523,29 @@ impl DeltaMvTable {
             snapshot.version(),
             head_ict,
             RevertActions { protocol, metadata },
+            *self.engine.limits(),
         ))
+    }
+}
+
+/// Whether a type node of the schema `ty` (a struct, array element, map key or value, at any
+/// depth) is `timestamp_ntz`; a field *named* `timestamp_ntz` does not count.
+fn uses_timestamp_ntz(ty: &Value) -> bool {
+    match ty {
+        Value::String(name) => name == "timestamp_ntz",
+        Value::Object(node) => {
+            node.get("fields")
+                .and_then(Value::as_array)
+                .is_some_and(|fields| {
+                    fields
+                        .iter()
+                        .any(|f| f.get("type").is_some_and(uses_timestamp_ntz))
+                })
+                || ["elementType", "keyType", "valueType"]
+                    .iter()
+                    .any(|k| node.get(*k).is_some_and(uses_timestamp_ntz))
+        }
+        _ => false,
     }
 }
 
@@ -722,5 +756,24 @@ impl MvSink for DeltaMvTable {
         delta: &'a MvDelta,
     ) -> BoxFuture<'a, krishiv_exec::Result<DeltaAttempt>> {
         self.apply_boxed(commit, head, delta)
+    }
+}
+
+#[cfg(test)]
+mod ntz_tests {
+    use serde_json::json;
+
+    use super::uses_timestamp_ntz;
+
+    #[test]
+    fn only_a_type_node_makes_timestamp_ntz() {
+        let named = json!({"type":"struct","fields":[{"name":"timestamp_ntz","type":"long"}]});
+        assert!(!uses_timestamp_ntz(&named));
+        let top = json!({"type":"struct","fields":[{"name":"t","type":"timestamp_ntz"}]});
+        assert!(uses_timestamp_ntz(&top));
+        let nested = json!({"type":"struct","fields":[{"name":"a","type":
+            {"type":"array","elementType":{"type":"map","keyType":"string","valueType":
+                {"type":"struct","fields":[{"name":"x","type":"timestamp_ntz"}]}}}}]});
+        assert!(uses_timestamp_ntz(&nested));
     }
 }

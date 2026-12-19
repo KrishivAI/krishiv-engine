@@ -31,10 +31,10 @@ use serde_json::{Map, Value};
 use url::Url;
 
 use super::replace::{action_name, commit_url, log_url};
-use crate::engine::DeltaEngine;
 use crate::engine::json::KrishivJsonHandler;
 use crate::engine::json::encode;
 use crate::engine::storage::KrishivStorageHandler;
+use crate::engine::{DeltaEngine, DeltaLimits};
 
 /// The new metadata lines a revert writes at `head + 1`.
 #[derive(Debug, Clone)]
@@ -74,6 +74,8 @@ pub(crate) struct RevertState {
     /// The head's in-commit timestamp, on a table that has them.
     head_ict: Option<i64>,
     actions: RevertActions,
+    /// The metadata size limit a commit file the readers would refuse is checked against.
+    limits: DeltaLimits,
     landed: AtomicBool,
     lost: AtomicBool,
 }
@@ -86,12 +88,14 @@ impl RevertState {
         head: u64,
         head_ict: Option<i64>,
         actions: RevertActions,
+        limits: DeltaLimits,
     ) -> Arc<Self> {
         Arc::new(Self {
             root,
             head,
             head_ict,
             actions,
+            limits,
             landed: AtomicBool::new(false),
             lost: AtomicBool::new(false),
         })
@@ -162,6 +166,9 @@ impl Committer for RevertCommitter {
         text.extend(encode(Box::new(rest.into_iter().map(Ok)))?);
         let path = commit_url(&state.root, state.head + 1)?;
         let size = text.len() as u64;
+        // A commit file the reader would refuse is never written.
+        crate::engine::json::check_size(&state.limits, path.as_str(), size)
+            .map_err(crate::error::to_kernel)?;
         #[cfg(test)]
         let hooked = test_hooks::at(&state.root, state.head + 1, &text);
         #[cfg(test)]
@@ -290,6 +297,7 @@ impl StorageHandler for WithCommit {
         let listed = self
             .inner
             .list_from_with_cancellation(path, cancellation_token)?;
+        self.inner.check_cancelled()?;
         let p = &self.pending;
         if !path.as_str().starts_with(p.log.as_str()) {
             return Ok(listed);
@@ -317,6 +325,7 @@ impl StorageHandler for WithCommit {
         files: Vec<FileSlice>,
         cancellation_token: Option<CancellationTokenRef>,
     ) -> KernelResult<KernelResultIteratorStatic<Bytes>> {
+        self.inner.check_cancelled()?;
         let p = &self.pending;
         if !files.iter().any(|(u, _)| *u == p.meta.location) {
             return self

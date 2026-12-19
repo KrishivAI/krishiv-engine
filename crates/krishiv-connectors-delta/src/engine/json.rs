@@ -432,6 +432,7 @@ impl KrishivJsonHandler {
         bytes: &[u8],
         schema: &SchemaRef,
     ) -> KernelResult<Vec<Box<dyn EngineData>>> {
+        self.shared.check_cancelled()?;
         let limits = &self.shared.limits;
         check_size(limits, name, bytes.len() as u64).map_err(to_kernel)?;
         check_depth(limits, name, bytes).map_err(to_kernel)?;
