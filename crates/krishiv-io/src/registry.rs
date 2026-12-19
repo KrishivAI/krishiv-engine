@@ -66,7 +66,8 @@ impl FormatRegistry {
     }
 
     /// The built-in formats (Parquet, CSV, Avro, JSON, text and ORC, which
-    /// reads but does not write): the only formats a session sees, so no
+    /// reads but does not write) and MCAP, a Krishiv extension that is
+    /// read-only and in preview: the only formats a session sees, so no
     /// other format becomes user-visible by accident.
     #[must_use]
     pub fn with_defaults() -> Self {
@@ -79,6 +80,8 @@ impl FormatRegistry {
         let _ = r.register(Arc::new(crate::avro::AvroFormat));
         let _ = r.register(Arc::new(crate::json::JsonFormat));
         let _ = r.register(Arc::new(crate::text_format::TextFormat));
+        // Not a Spark source: a Krishiv extension, read-only, in preview.
+        let _ = r.register(Arc::new(crate::mcap::McapFormat));
         let _ = r.register(Arc::new(crate::orc::OrcFormat));
         r
     }
@@ -196,6 +199,9 @@ mod tests {
     #[test]
     fn defaults_register_the_built_in_formats() {
         let r = FormatRegistry::with_defaults();
-        assert_eq!(r.names(), ["avro", "csv", "json", "orc", "parquet", "text"]);
+        assert_eq!(
+            r.names(),
+            ["avro", "csv", "json", "mcap", "orc", "parquet", "text"]
+        );
     }
 }
