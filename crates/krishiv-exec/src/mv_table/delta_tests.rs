@@ -376,3 +376,25 @@ async fn lost_races_are_bounded() {
     assert!(e.message().contains("lost"), "{e}");
     assert_eq!(t.calls().len(), 2 * n);
 }
+
+#[tokio::test]
+async fn the_formats_retry_budget_bounds_lost_races() {
+    let n = 3;
+    let t = Script::new(
+        vec![None; n],
+        (0..n)
+            .map(|i| TableCheck::Clean {
+                head: v(4 + i as u64),
+            })
+            .collect(),
+        (0..n).map(|_| race()).collect(),
+    );
+    let c = commit(2).with_max_attempts(n as u64);
+    assert_eq!(c.max_attempts(), n);
+    let e = commit_delta(&t, &c, v(3), "t", &change())
+        .await
+        .unwrap_err();
+    assert!(e.message().contains("lost"), "{e}");
+    assert_eq!(t.calls().len(), 2 * n);
+    assert_eq!(commit(2).with_max_attempts(0).max_attempts(), 1);
+}

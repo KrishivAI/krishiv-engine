@@ -23,8 +23,8 @@ use super::{MvCommit, MvSink, SinkCommit, TableCheck, TableVersion, mark_check};
 use crate::Result;
 use crate::error::internal;
 
-/// How many times [`commit_delta`] resolves and sends its commit against a new head after a
-/// lost race (§3.2 step 5) before it gives up with the race's error.
+/// The default of how many times [`commit_delta`] resolves and sends its commit against a new
+/// head after a lost race (§3.2 step 5) before it gives up with the race's error.
 pub const MAX_DELTA_ATTEMPTS: usize = 10;
 
 /// The counts an MV MERGE reports (Krishiv's mapping onto delta-spark's `MERGE` metrics, design
@@ -372,7 +372,8 @@ pub enum DeltaAttempt {
 /// and appends nothing; `check(checked)`; then the format's attempt on the checked head. On a
 /// lost race the mark check runs again (another process may have committed this group), then
 /// `check(checked)` again (never `check(head)`): a clean answer starts the next attempt on its
-/// head, at most [`MAX_DELTA_ATTEMPTS`] attempts.
+/// head, at most [`MvCommit::max_attempts`] attempts ([`MAX_DELTA_ATTEMPTS`] unless the caller set
+/// the format's budget).
 ///
 /// The keyed checks that need no lake I/O ran when `delta` was built ([`MvDelta::new`]).
 ///
@@ -404,7 +405,7 @@ pub async fn commit_delta<S: MvSink + ?Sized>(
         attempt += 1;
         match sink.apply_delta(commit, head, delta).await? {
             DeltaAttempt::Done(done) => return Ok(done),
-            DeltaAttempt::LostRace(e) if attempt >= MAX_DELTA_ATTEMPTS => return Err(e),
+            DeltaAttempt::LostRace(e) if attempt >= commit.max_attempts() => return Err(e),
             DeltaAttempt::LostRace(_) => {}
         }
     }

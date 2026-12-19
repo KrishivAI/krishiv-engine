@@ -363,6 +363,7 @@ pub struct MvCommit {
     mark: SinkMark,
     epoch: u64,
     source_versions: BTreeMap<String, String>,
+    max_attempts: usize,
 }
 
 impl MvCommit {
@@ -373,7 +374,23 @@ impl MvCommit {
             mark,
             epoch,
             source_versions,
+            max_attempts: MAX_DELTA_ATTEMPTS,
         }
+    }
+
+    /// Sets how many attempts [`commit_delta`] makes after lost races (at least 1): the commit
+    /// protocol's retry budget of the table's format (Delta: `krishiv.delta.maxCommitAttempts`),
+    /// which the caller above the format crates reads. Default [`MAX_DELTA_ATTEMPTS`].
+    #[must_use]
+    pub fn with_max_attempts(mut self, attempts: u64) -> Self {
+        self.max_attempts = usize::try_from(attempts).unwrap_or(usize::MAX).max(1);
+        self
+    }
+
+    /// The attempt bound of [`commit_delta`].
+    #[must_use]
+    pub fn max_attempts(&self) -> usize {
+        self.max_attempts
     }
 
     /// The mark.
