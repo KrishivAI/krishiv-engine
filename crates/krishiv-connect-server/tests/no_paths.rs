@@ -285,12 +285,35 @@ async fn a_no_paths_session_reads_and_writes_under_its_grants() {
         "CREATE TABLE t (a INT) USING parquet",
         "INSERT INTO t VALUES (1), (2), (3)",
         "CREATE TABLE u USING parquet AS SELECT a FROM t WHERE a > 1",
-        "TRUNCATE TABLE u",
     ] {
         execute(&run, sql_command(sql), NO_PATHS)
             .await
             .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
     }
+    // The CTAS wrote exactly the rows 2 and 3, before the truncation empties the table.
+    assert_eq!(
+        rows(
+            &execute(
+                &run,
+                sql_root("SELECT * FROM u WHERE a IN (2, 3)"),
+                NO_PATHS
+            )
+            .await
+            .expect("u")
+        ),
+        2
+    );
+    assert_eq!(
+        rows(
+            &execute(&run, sql_root("SELECT * FROM u"), NO_PATHS)
+                .await
+                .expect("u")
+        ),
+        2
+    );
+    execute(&run, sql_command("TRUNCATE TABLE u"), NO_PATHS)
+        .await
+        .expect("truncate");
     assert_eq!(
         rows(
             &execute(&run, sql_root("SELECT * FROM t"), NO_PATHS)

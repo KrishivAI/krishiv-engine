@@ -24,6 +24,20 @@ fn rows(s: &Session, sql: &str) -> usize {
         .sum()
 }
 
+/// The first column of `sql` as text, in the order given.
+fn column(s: &Session, sql: &str) -> Vec<String> {
+    run(s, sql)
+        .unwrap_or_else(|e| panic!("{sql}: {e}"))
+        .iter()
+        .flat_map(|b| {
+            let a = b.column(0);
+            (0..a.len())
+                .map(|i| arrow_cast::display::array_value_to_string(a, i).unwrap())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 fn refused(s: &Session, sql: &str) -> String {
     let e = run(s, sql).err().unwrap_or_else(|| panic!("{sql}: ran"));
     assert_eq!(e.error_class().name(), MODE, "{sql}: {e}");
@@ -122,7 +136,13 @@ fn only_the_sessions_own_position_may_change() {
     ] {
         refused(&s, sql);
     }
-    assert!(s.conf().set("my.app.flag", "on").is_err());
+    for e in [
+        s.conf().set("my.app.flag", "on").unwrap_err(),
+        s.conf().unset("spark.sql.shuffle.partitions").unwrap_err(),
+    ] {
+        assert_eq!(e.error_class().name(), MODE, "{e}");
+        assert!(e.to_string().contains("no-paths"), "names the mode: {e}");
+    }
     assert_eq!(s.conf().get("my.app.flag"), None);
 }
 
@@ -332,6 +352,11 @@ fn data_frame_and_ingest_writes_to_managed_tables_run() {
             .await
             .unwrap();
     });
+    assert_eq!(
+        column(&s, "SELECT a FROM t"),
+        ["5"],
+        "insert_into wrote its row"
+    );
     assert_eq!(rows(&s, "SELECT * FROM sat"), 2);
     assert_eq!(rows(&s, "SELECT * FROM v2"), 1);
     assert_eq!(rows(&s, "SELECT * FROM ing"), 1);
@@ -382,17 +407,32 @@ fn partition_statements_on_a_managed_table_run() {
         "CREATE TABLE pt (a INT, p INT) USING parquet PARTITIONED BY (p)",
     )
     .unwrap();
+    let partitions = |s: &Session| {
+        let mut names = column(s, "SHOW PARTITIONS pt");
+        names.sort();
+        names
+    };
     run(&s, "ALTER TABLE pt ADD PARTITION (p = 1)").unwrap();
+    assert_eq!(partitions(&s), ["p=1"]);
     run(&s, "INSERT INTO pt PARTITION (p = 1) VALUES (10)").unwrap();
+    assert_eq!(column(&s, "SELECT a FROM pt"), ["10"]);
     run(&s, "ALTER TABLE pt ADD PARTITION (p = 2)").unwrap();
+    assert_eq!(partitions(&s), ["p=1", "p=2"]);
     run(
         &s,
         "ALTER TABLE pt PARTITION (p = 2) RENAME TO PARTITION (p = 3)",
     )
     .unwrap();
+    assert_eq!(partitions(&s), ["p=1", "p=3"]);
     run(&s, "TRUNCATE TABLE pt PARTITION (p = 1)").unwrap();
+    assert!(column(&s, "SELECT a FROM pt").is_empty(), "truncated");
+    assert_eq!(partitions(&s), ["p=1", "p=3"], "the partition itself stays");
     run(&s, "ALTER TABLE pt DROP PARTITION (p = 3)").unwrap();
+    assert_eq!(partitions(&s), ["p=1"]);
+    // A partition directory the catalog does not know yet, which REPAIR registers.
+    std::fs::create_dir_all(dir.path().join("pt").join("p=7")).unwrap();
     run(&s, "MSCK REPAIR TABLE pt").unwrap();
+    assert_eq!(partitions(&s), ["p=1", "p=7"]);
     refused(
         &s,
         &format!("ALTER TABLE pt ADD PARTITION (p = 9) LOCATION '{p}/pt/p=9'"),
@@ -410,6 +450,11 @@ fn creating_an_empty_managed_delta_table_runs() {
     let (dir, _base, s) = sessions();
     run(&s, "CREATE TABLE d (a INT) USING delta").unwrap();
     run(&s, "CREATE OR REPLACE TABLE d (a INT, b INT) USING delta").unwrap();
+    assert_eq!(
+        column(&s, "DESCRIBE TABLE d"),
+        ["a", "b"],
+        "the replacement's schema"
+    );
     assert_eq!(rows(&s, "SELECT * FROM d"), 0);
     let at = dir.path().join("dloc");
     refused(
@@ -447,13 +492,33 @@ fn the_system_tables_hold_only_the_callers_own_rows() {
     assert_eq!(rows(&ana, "SELECT 'literal of ana' AS a"), 1);
     assert_eq!(rows(&ben, "SELECT 'literal of ben' AS a"), 1);
 
-    let operators = "SELECT q.principal FROM system.operators o \
-                     JOIN system.queries q ON o.query_id = q.query_id";
     for (s, base, other) in [(&ana, &ana_base, "ben"), (&ben, &ben_base, "ana")] {
+        // The operators of the other's queries, by id from the unrestricted control: they must
+        // not be listed for the caller, whatever `system.queries` shows it.
+        let ids = column(
+            base,
+            &format!(
+                "SELECT o.query_id FROM system.operators o \
+                 JOIN system.queries q ON o.query_id = q.query_id WHERE q.principal = '{other}'"
+            ),
+        );
+        assert!(!ids.is_empty(), "the control lists {other}'s operators");
+        let list = ids
+            .iter()
+            .map(|i| format!("'{i}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert_eq!(
+            rows(
+                s,
+                &format!("SELECT query_id FROM system.operators WHERE query_id IN ({list})")
+            ),
+            0,
+            "operators of {other}"
+        );
         for from in [
             "SELECT principal FROM system.queries",
             "SELECT principal FROM system.sessions",
-            operators,
         ] {
             let of = |who: &str| format!("SELECT * FROM ({from}) WHERE principal = '{who}'");
             let own = if other == "ben" { "ana" } else { "ben" };
@@ -465,7 +530,11 @@ fn the_system_tables_hold_only_the_callers_own_rows() {
             run(s, &format!("INSERT INTO seen {from}")).unwrap();
             let copied = format!("SELECT * FROM seen WHERE who = '{other}'");
             assert_eq!(rows(s, &copied), 0, "{from}: a write copies {other}");
-            assert!(rows(s, "SELECT * FROM seen") > 0, "{from}: copied nothing");
+            assert_eq!(
+                column(s, "SELECT DISTINCT who FROM seen"),
+                [own],
+                "{from}: a write copies the caller's own principal, no NULL"
+            );
         }
         let text = format!(
             "SELECT * FROM system.queries WHERE query_text LIKE '%literal of {other}%' \
@@ -474,4 +543,40 @@ fn the_system_tables_hold_only_the_callers_own_rows() {
         assert!(rows(base, &text) > 0);
         assert_eq!(rows(s, &text), 0);
     }
+}
+
+/// A partition value with a character the engine escapes in a directory name (`[`, `]`) still
+/// makes its default directory inside the table, which the engine's own question may reach.
+#[test]
+fn a_partition_value_the_engine_escapes_still_runs() {
+    let (_dir, _base, s) = sessions();
+    run(
+        &s,
+        "CREATE TABLE ep (a INT, p STRING) USING parquet PARTITIONED BY (p)",
+    )
+    .unwrap();
+    run(&s, "ALTER TABLE ep ADD PARTITION (p = 'a[b]')").unwrap();
+    run(&s, "INSERT INTO ep PARTITION (p = 'c{d}') VALUES (1)").unwrap();
+    assert_eq!(column(&s, "SELECT p FROM ep"), ["c{d}"]);
+    let mut names = column(&s, "SHOW PARTITIONS ep");
+    names.sort();
+    assert_eq!(names, ["p=a%5Bb%5D", "p=c%7Bd}"]);
+}
+
+/// A source provider is the caller's code: a no-paths session refuses it as it refuses a
+/// read-only one, with its own class.
+#[test]
+fn a_source_provider_is_refused() {
+    let (_dir, _base, s) = sessions();
+    let schema = Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+        "a",
+        arrow_schema::DataType::Int32,
+        true,
+    )]));
+    let source: krishiv_session::BatchSource = Arc::new(|| Ok(vec![]));
+    let e = s
+        .put_source_provider("x", "label", schema, source, None)
+        .expect_err("refused");
+    assert_eq!(e.error_class().name(), MODE, "{e}");
+    assert!(e.to_string().contains("no-paths"), "{e}");
 }

@@ -28,7 +28,7 @@ pub(super) fn refusal_provider(mode: SessionMode) -> &'static str {
 pub(super) const WATCHES_OTHERS: [Privilege; 2] = [Privilege::Monitor, Privilege::Operate];
 
 /// `KRISHIV_SESSION_MODE_NOT_ALLOWED`: what a restricted session of `mode` refuses, by name.
-pub(super) fn mode_not_allowed(mode: SessionMode, what: String) -> KrishivError {
+pub(crate) fn mode_not_allowed(mode: SessionMode, what: String) -> KrishivError {
     krishiv_common::error::KrishivSessionModeNotAllowed {
         mode: mode.name().to_owned(),
         what,
@@ -40,7 +40,11 @@ pub(super) fn mode_not_allowed(mode: SessionMode, what: String) -> KrishivError 
 /// `e`) is told as: a path, client code or one of [`WATCHES_OTHERS`] is `KRISHIV_SESSION_MODE_NOT_ALLOWED`; any other denial is the inner
 /// policy's, the principal's grants, and stays as it is.
 pub(super) fn no_paths_refusal(securable: &str, privilege: &str, e: KrishivError) -> KrishivError {
-    if securable.starts_with("path '") {
+    if securable.starts_with("path '") && crate::grants::ManagedDirs.covers_display(securable) {
+        // The engine's own question about a managed table's directory, which the principal's
+        // grants denied: the denial is theirs, not the mode's.
+        e
+    } else if securable.starts_with("path '") {
         mode_not_allowed(SessionMode::NoPaths, "a read or write by path".to_owned())
     } else if securable == udf_securable() {
         mode_not_allowed(SessionMode::NoPaths, "client code".to_owned())
@@ -152,5 +156,37 @@ mod tests {
             told(Privilege::Modify).error_class().name(),
             "KRISHIV_INSUFFICIENT_PERMISSIONS"
         );
+    }
+
+    #[tokio::test]
+    async fn a_grant_denied_on_the_directory_the_engine_works_in_stays_the_grants_denial() {
+        let principal = Principal::new("ana", PrincipalKind::User);
+        let path = |text: &str| {
+            Securable::Path(krishiv_common::secret::OptionValue::from_user(
+                "path",
+                text.to_owned(),
+            ))
+        };
+        let told = |at: &Securable| {
+            let e = insufficient_permissions(&principal, at, Privilege::Modify);
+            no_paths_refusal(&at.to_string(), &Privilege::Modify.to_string(), e)
+        };
+        let own = path("/wh/n/part-0");
+        // A path the user wrote is the mode's refusal; the engine's own question is not.
+        assert_eq!(
+            told(&own).error_class().name(),
+            "KRISHIV_SESSION_MODE_NOT_ALLOWED"
+        );
+        crate::grants::engine_dir(true, std::path::Path::new("/wh/n"), async {
+            assert_eq!(
+                told(&own).error_class().name(),
+                "KRISHIV_INSUFFICIENT_PERMISSIONS"
+            );
+            assert_eq!(
+                told(&path("/wh/other/part-0")).error_class().name(),
+                "KRISHIV_SESSION_MODE_NOT_ALLOWED"
+            );
+        })
+        .await;
     }
 }

@@ -137,7 +137,8 @@ impl Session {
     ///
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE` for a column type Spark has no equivalent of;
-    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` in a read-only session; `INTERNAL_ERROR` for a name that is
+    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` in a read-only session and `KRISHIV_SESSION_MODE_NOT_ALLOWED` in a
+    /// no-paths one; `INTERNAL_ERROR` for a name that is
     /// not a derived one.
     pub fn put_source_provider(
         &self,
@@ -147,7 +148,9 @@ impl Session {
         source: BatchSource,
         planner: Option<Arc<dyn SourcePlanner>>,
     ) -> Result<SourceGuard, KrishivError> {
-        if self.state.mode.reads_only() {
+        // Every restricted session: the source is the caller's code, which a no-paths session
+        // refuses as it refuses a read-only one (as `register_planned_source`).
+        if self.state.mode.restricted() {
             return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
         }
         if !is_python_source_name(name) {
