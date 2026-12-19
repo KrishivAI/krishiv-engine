@@ -525,6 +525,14 @@ annotated file), and a read that asks for anything but a `variant` over an annot
 - In the `_LEGACY_ERROR_TEMP_3071` message, a read-schema field missing from the file whose type is a variant is left out
   of the printed group; Spark prints it as its Parquet form.
 
+## Bytes of a shredded `VARIANT` read back
+
+A variant read from a shredded Parquet file (plain Parquet, Delta or Iceberg) is rebuilt from `value` and
+`typed_value` with a new metadata dictionary, and integers at their smallest width. It is the same value as Spark's
+(the same `to_json`, the same types), but its bytes can differ: Spark keeps the file's dictionary, so the field ids
+differ where the order of keys does. The bytes show only where a client sees them, such as PySpark's `VariantVal`
+(`value`, `metadata`).
+
 ## Temporary views whose names differ only in case
 
 With `spark.sql.caseSensitive=true`, `Foo` and `foo` are two temporary views, as in Spark. One query that reads
