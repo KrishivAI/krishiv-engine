@@ -58,7 +58,7 @@ Vectorised compute kernels (SIMD) with Spark semantics, Spark-observable Murmur3
   (XXH64, seed 42; `hashInt`/`hashLong` written out), `md5`/`sha1`/`sha2`/`crc32` (`hash/digest.rs`; CRC table in-house, digests from
   RustCrypto). `hash`/`xxhash64` take any number of columns of any type and chain per row (NULL leaves the hash unchanged; arrays hash
   their elements, structs their fields, maps each key then value). A column is resolved to a `Col` plan once, rows only match on the variant. The
-  analyzer's MAP rejection (`DATATYPE_MISMATCH.HASH_MAP_TYPE` without `spark.sql.legacy.allowHashOnMapType`) is the caller's check.
+  analyzer's MAP rejection (`DATATYPE_MISMATCH.HASH_MAP_TYPE` without `spark.sql.legacy.allowHashOnMapType`) is made by `krishiv-functions` `registry/hashing.rs` at analysis.
   A calendar interval (the `krishiv_types::calendar` struct carrier) hashes microseconds, then months, and skips days, as Spark's
   codegen path does before 4.3; `hash_interpreted`/`xxhash64_interpreted` hash the days between the two (the `hash`/`xxhash64`
   functions under the 4.3 profile, and `approx_count_distinct` on every version). Unsupported types (dictionary, 256-bit decimal, time of day, a raw month-day-nano interval) are `KRISHIV_UNSUPPORTED_FEATURE`.

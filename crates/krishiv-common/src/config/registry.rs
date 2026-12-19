@@ -276,6 +276,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SPILL_DIR,
     &WORKLOAD_RESOURCE_GROUPS_FILE,
     &CONNECT_PYTHON_FUNCTIONS_CATALOG,
+    &STATEMENT_ALLOWED_ORIGINS_FILE,
     &SPILL_MAX_BYTES,
     &SPILL_COMPRESSION,
     &SPILL_ZSTD_LEVEL,
@@ -635,10 +636,12 @@ pub static MEMORY_LIMIT: ConfigEntry = ConfigEntry {
           (so 512 MiB in a 1 GiB container, about 1.39 GiB in 2 GiB, 80% from about 4.4 GiB), \
           or 2 GiB where that cannot be determined. A value above that effective limit is not \
           honoured (the kernel would kill the process before the engine spills): the default is \
-          used instead, with a warning. A value at or just under the effective limit is honoured \
-          but leaves no room for the memory the process uses \
-          outside the pool (allocator overhead, memory used without a reservation), so the \
-          kernel can still kill the process: leave headroom, as the default does.",
+          used instead, with a warning. A value at or under the effective limit that leaves \
+          less than 384 MiB under it once the eighth and 64 MiB the process may hold beyond \
+          the pool (allocator overhead, memory used without a reservation) are added is \
+          lowered to the largest value that leaves it, but never under half of the effective \
+          limit, with a warning: a limit equal to a container's memory cap becomes about \
+          1.39 GiB in 2 GiB and 4.94 GiB in 6 GiB, instead of an OOM kill.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.1.0",
@@ -784,7 +787,7 @@ pub static COMPUTE_ID: ConfigEntry = ConfigEntry {
     key: "krishiv.compute.id",
     value_type: ValueType::String,
     default: None,
-    doc: "The compute (cluster or warehouse) this engine runtime bills to. Every usage record in the query events carries it as `compute_id`. Unset, it is the host name.",
+    doc: "The compute (cluster or warehouse) this engine runtime bills to. Every usage record in the query events carries it as `compute_id`. Unset, it is the host name. With OIDC on, a set id also makes every listener accept tokens whose audience is `krishiv:cmp:<id>` (tokens bound to this compute); unset or empty, no such audience is accepted.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.3.0",

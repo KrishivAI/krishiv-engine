@@ -160,10 +160,14 @@ async fn start(
     // name (an unkeyworded `USE ns` would pick that catalog).
     let target = match (&request.catalog, &request.schema) {
         (Some(c), Some(n)) => Some(format!("{}.{}", quote(c), quote(n))),
-        (Some(c), None) => Some(quote(c)),
+        // A catalog alone is `Catalog::set_current_catalog`, below: an unkeyworded `USE name`
+        // would pick a namespace of the current catalog when no catalog has the name.
+        (Some(_) | None, None) => None,
         (None, Some(n)) => Some(format!("NAMESPACE {}", quote(n))),
-        (None, None) => None,
     };
+    if let (Some(c), None) = (&request.catalog, &request.schema) {
+        guarded(record, client, s.catalog().set_current_catalog(c)).await?;
+    }
     if let Some(target) = target {
         let text = format!("USE {target}");
         guarded(record, client, s.sql_boxed(&text)).await?;

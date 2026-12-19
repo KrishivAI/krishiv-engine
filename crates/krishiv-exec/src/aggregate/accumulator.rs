@@ -1743,6 +1743,7 @@ mod struct_extremum_tests;
 
 mod results;
 mod rows;
+pub(crate) use results::compact_views;
 use results::*;
 pub(crate) use results::{decimal_unscaled_in, narrow};
 

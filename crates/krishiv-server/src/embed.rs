@@ -10,6 +10,8 @@
 
 use std::time::Duration;
 
+pub use krishiv_common::origin::is_origin;
+
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -205,61 +207,12 @@ pub fn parse_origins(list: &str) -> Result<Vec<String>, String> {
             ));
         }
         // The browser reports an origin without its default port, so the theme check compares without it.
-        let o = o
-            .strip_suffix(":443")
-            .filter(|_| o.starts_with("https://"))
-            .or_else(|| o.strip_suffix(":80").filter(|_| o.starts_with("http://")))
-            .unwrap_or(o);
+        let o = krishiv_common::origin::without_default_port(o);
         if !out.iter().any(|x| x == o) {
             out.push(o.to_owned());
         }
     }
     Ok(out)
-}
-
-/// Whether `o` is `http://` or `https://` plus a host name or bracketed IPv6 address and an optional port
-/// (1 to 65535, written without a leading zero, so the textual default-port check sees every form of it).
-#[must_use]
-pub fn is_origin(o: &str) -> bool {
-    let Some(rest) = o
-        .strip_prefix("https://")
-        .or_else(|| o.strip_prefix("http://"))
-    else {
-        return false;
-    };
-    let (host, port) = if rest.starts_with('[') {
-        match rest.find(']') {
-            Some(end) => (&rest[..=end], &rest[end + 1..]),
-            None => return false,
-        }
-    } else {
-        match rest.find(':') {
-            Some(i) => (&rest[..i], &rest[i..]),
-            None => (rest, ""),
-        }
-    };
-    let host_ok = if host.starts_with('[') {
-        host.len() > 2
-            && host.contains(':')
-            && host[1..host.len() - 1]
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
-    } else {
-        !host.is_empty()
-            && !host.starts_with(['.', '-'])
-            && !host.contains("..")
-            && host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-    };
-    let port_ok = port.is_empty()
-        || port.strip_prefix(':').is_some_and(|p| {
-            p.len() <= 5
-                && !p.starts_with('0')
-                && p.bytes().all(|b| b.is_ascii_digit())
-                && p.parse::<u32>().is_ok_and(|n| (1..=65535).contains(&n))
-        });
-    host_ok && port_ok
 }
 
 /// The theme tokens an embedding console may set: colours of the brand `--k-*` custom properties.
