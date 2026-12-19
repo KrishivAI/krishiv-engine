@@ -247,3 +247,9 @@ fn the_event_config_keys_shape_the_file_sink_and_the_usage_record() {
     assert!(text.contains("cfg-compute"), "{text}");
     assert!(text.contains("\"kind\":\"finished\""), "{text}");
 }
+
+#[test]
+fn the_compute_id_of_a_usage_record_is_trimmed_like_the_oidc_audience() {
+    let (rt, _sink) = runtime(&[("krishiv.compute.id", "  wh-1 \n")]);
+    assert_eq!(rt.compute_id(), "wh-1");
+}

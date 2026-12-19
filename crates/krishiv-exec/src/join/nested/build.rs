@@ -1,25 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The nested-loop join's build sink: collects the build rows, spills them
 //! under memory pressure, and at finalize numbers them for the build-match
-//! bitmap ([`Ready`]).
+//! bitmap ([`Ready`]). The rows of drivers that ended stay spillable until
+//! then (`combined.rs`).
+
+mod combined;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
-use krishiv_memory::{Reservation, SpillFile, SpillScope, SpillSignal};
+use krishiv_memory::{
+    ConsumerHandle, Reservation, SpillFile, SpillScope, SpillSignal, SpillWriter,
+};
 use krishiv_types::batch::Batch;
 
 use super::{Marks, Shared, unit_weights};
-use crate::context::TaskContext;
+use crate::context::{QueryContext, TaskContext};
 use crate::error::{Result, internal};
 use crate::operator::{GlobalState, LocalState, Sink, SinkStatus};
 use crate::operators::{global_ref, local_mut, owned_rows};
 use crate::output_spill::{is_refusal, refused};
-use crate::sync::{Mutex, lock};
+use crate::sync::{Event, Mutex, lock};
 
 /// A spill writer's working memory, lent from the rows it writes: more than
 /// one bounded slice needs ([`SPILL_SCRATCH`](crate::join::grace::SPILL_SCRATCH)).
@@ -35,9 +40,34 @@ enum Segment {
     File(Arc<SpillFile>),
 }
 
+/// The bytes the in-memory segments hold.
+fn held(segments: &[Segment]) -> usize {
+    segments
+        .iter()
+        .map(|s| match s {
+            Segment::Memory { reservation, .. } => reservation.size(),
+            Segment::File(_) => 0,
+        })
+        .sum()
+}
+
+/// What the drivers that ended collected.
+#[derive(Default)]
+struct Collect {
+    segments: Vec<Segment>,
+    /// `finalize` has begun: the combined rows' hook frees nothing.
+    finalizing: bool,
+    /// The combined rows' hook is writing them (`finalize` waits).
+    hook_writing: bool,
+}
+
 /// The build's shared state.
 pub(super) struct BuildGlobal {
-    collect: Mutex<Vec<Segment>>,
+    collect: Mutex<Collect>,
+    /// The combined rows' own consumer and spill hook (with a spill scope).
+    combined: Option<combined::Combined>,
+    /// The combined rows' hook finished a write.
+    changed: Event,
     ready: OnceLock<Arc<Ready>>,
 }
 
@@ -129,49 +159,73 @@ pub(super) async fn write(
     // little before `release_credit` below). Not before the top-up: two
     // drivers topping up would each wait for the other's rows.
     let _writing = ctx.consumer().consumer().spilling();
+    let consumer = ctx.consumer().consumer();
+    let (lent, writer) = lend(consumer, scope, schema, reservation);
+    let written = match writer {
+        Ok(writer) => {
+            ctx.run_blocking(write_job(Arc::clone(ctx.query()), writer, batches))
+                .await
+        }
+        Err(e) => Err(e),
+    };
+    settle(consumer, reservation, lent, written)
+}
+
+/// Lends a spill writer its working memory from `reservation` (held by
+/// `consumer`, as its credit, which the writer draws) and opens the writer.
+/// Returns the bytes lent too: [`settle`] gives them back or frees them,
+/// also when the open failed.
+fn lend(
+    consumer: &Arc<ConsumerHandle>,
+    scope: &SpillScope,
+    schema: SchemaRef,
+    reservation: &mut Reservation,
+) -> (usize, Result<SpillWriter>) {
+    let lent = reservation.size().min(SCRATCH_BYTES);
     reservation.shrink_to_credit(lent);
     // The scratch returns to credit when dropped, so a refused write can
     // always take back what was lent.
-    let scratch = ctx
-        .consumer()
+    let scratch = consumer
         .reservation()
         .for_spill_scratch()
         .releasing_to_credit();
-    let restore = |reservation: &mut Reservation| {
+    let writer = scope.writer(schema, scratch).map_err(KrishivError::from);
+    (lent, writer)
+}
+
+/// The blocking part of a write: every batch, in slices of a bounded size.
+fn write_job(
+    query: Arc<QueryContext>,
+    mut writer: SpillWriter,
+    batches: Vec<RecordBatch>,
+) -> impl FnOnce() -> Result<SpillFile> + Send + 'static {
+    move || {
+        for b in batches {
+            query.check_cancelled()?;
+            crate::join::grace::write_sliced(&mut writer, &Batch::new(b))?;
+        }
+        writer.finish().map_err(KrishivError::from)
+    }
+}
+
+/// Ends a write that [`lend`] began: releases the rows' bytes once they are
+/// in the file, or gives `reservation` back the `lent` ones.
+fn settle(
+    consumer: &ConsumerHandle,
+    reservation: &mut Reservation,
+    lent: usize,
+    written: Result<SpillFile>,
+) -> Result<SpillFile> {
+    if written.is_ok() {
+        consumer.release_credit();
+        let rest = reservation.size();
+        reservation.shrink(rest);
+    } else {
         // Nothing was freed: the lent bytes go back, from credit only.
         let _ = reservation.try_grow(lent);
-        ctx.consumer().consumer().release_credit();
-    };
-    let writer = match scope.writer(schema, scratch) {
-        Ok(w) => w,
-        Err(e) => {
-            restore(reservation);
-            return Err(KrishivError::from(e));
-        }
-    };
-    let query = Arc::clone(ctx.query());
-    let written = ctx
-        .run_blocking(move || {
-            let mut writer = writer;
-            for b in batches {
-                query.check_cancelled()?;
-                crate::join::grace::write_sliced(&mut writer, &Batch::new(b))?;
-            }
-            writer.finish().map_err(KrishivError::from)
-        })
-        .await;
-    match written {
-        Ok(file) => {
-            ctx.consumer().consumer().release_credit();
-            let rest = reservation.size();
-            reservation.shrink(rest);
-            Ok(file)
-        }
-        Err(e) => {
-            restore(reservation);
-            Err(e)
-        }
+        consumer.release_credit();
     }
+    written
 }
 
 /// The most scratch one write of `batches` in [`write_sliced`] slices takes:
@@ -192,15 +246,10 @@ fn write_scratch(batches: &[RecordBatch]) -> usize {
 }
 
 /// Takes every in-memory segment out of `segments` as one: their batches in
-/// order and one reservation, on `ctx`'s consumer, holding all their bytes
-/// (moved through the consumer's credit, never through the pool). `None`
-/// when no segment is in memory.
-///
-/// The credit is this call's alone: the finalizing driver's consumer has no
-/// other user at finalize (its local state was combined) and nothing awaits
-/// between giving the credit and drawing it.
+/// order and one reservation, on `consumer`, holding all their bytes (moved
+/// without touching the pool). `None` when no segment is in memory.
 fn merged_memory(
-    ctx: &TaskContext,
+    consumer: &Arc<ConsumerHandle>,
     segments: &mut Vec<Segment>,
 ) -> Result<Option<(Vec<RecordBatch>, Reservation)>> {
     let mut merged: Option<(Vec<RecordBatch>, Reservation)> = None;
@@ -212,19 +261,16 @@ fn merged_memory(
                 batches,
                 mut reservation,
             } => {
-                if reservation.consumer() != ctx.consumer().id() {
+                if reservation.consumer() != consumer.id() {
                     reservation
-                        .transfer_to(ctx.consumer().consumer())
+                        .transfer_to(consumer)
                         .map_err(KrishivError::from)?;
                 }
                 match &mut merged {
                     None => merged = Some((batches, reservation)),
                     Some((all, held)) => {
                         all.extend(batches);
-                        let bytes = reservation.size();
-                        reservation.shrink_to_credit(bytes);
-                        // From the credit just added: no pool grant.
-                        held.try_grow(bytes).map_err(KrishivError::from)?;
+                        held.absorb(reservation).map_err(KrishivError::from)?;
                     }
                 }
             }
@@ -248,9 +294,13 @@ impl Sink for BuildSink {
         "NestedLoopJoinBuild"
     }
 
-    fn global_state(&self, _ctx: &TaskContext) -> Result<GlobalState> {
-        Ok(Arc::new(BuildGlobal {
-            collect: Mutex::new(Vec::new()),
+    fn global_state(&self, ctx: &TaskContext) -> Result<GlobalState> {
+        let spilling = self.0.spec.spill.is_some();
+        Ok(Arc::new_cyclic(|me: &Weak<BuildGlobal>| BuildGlobal {
+            collect: Mutex::new(Collect::default()),
+            combined: spilling
+                .then(|| combined::Combined::register(ctx, Weak::clone(me), Arc::clone(&self.0))),
+            changed: Event::default(),
             ready: OnceLock::new(),
         }))
     }
@@ -297,19 +347,31 @@ impl Sink for BuildSink {
         let BuildLocal {
             segments,
             batches,
-            reservation,
+            mut reservation,
             signal,
         } = *l;
-        signal.set_spillable_bytes(0);
         let g = global_ref::<BuildGlobal>(global, "NestedLoopJoinBuild")?;
         let mut collect = lock(&g.collect);
-        collect.extend(segments);
+        collect.segments.extend(segments);
         if !batches.is_empty() {
-            collect.push(Segment::Memory {
+            // This driver ends: its rows go to the combined rows' consumer,
+            // whose hook any arbitration round can ask.
+            if let Some(c) = &g.combined {
+                reservation
+                    .transfer_to(&c.consumer)
+                    .map_err(KrishivError::from)?;
+            }
+            collect.segments.push(Segment::Memory {
                 batches,
                 reservation,
             });
         }
+        // Offered there before they stop being offered here: a round that
+        // plans in between finds them.
+        if let Some(c) = &g.combined {
+            c.hook.set_spillable_bytes(held(&collect.segments));
+        }
+        signal.set_spillable_bytes(0);
         Ok(())
     }
 
@@ -320,13 +382,33 @@ impl Sink for BuildSink {
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             let g = global_ref::<BuildGlobal>(global, "NestedLoopJoinBuild")?;
-            let mut segments = std::mem::take(&mut *lock(&g.collect));
+            let mut segments = loop {
+                let written = g.changed.listen();
+                {
+                    let mut collect = lock(&g.collect);
+                    // The hook's file joins the segments when its write ends.
+                    if !collect.hook_writing {
+                        collect.finalizing = true;
+                        if let Some(c) = &g.combined {
+                            c.hook.set_spillable_bytes(0);
+                        }
+                        break std::mem::take(&mut collect.segments);
+                    }
+                }
+                written.await;
+            };
+            // A failed hook write lost the rows it took: the query failed,
+            // and no result may be read without them.
+            ctx.query().check_cancelled()?;
             // Once part of the build is on disk, so is the rest: batches kept
             // in memory would stay reserved through the whole flush phase,
-            // beside every driver's chunk and spill readers.
+            // beside every driver's chunk and spill readers. One exception:
+            // rows whose write is refused on a full pool stay in memory (see
+            // the refusal arm below, #1243).
             if let Some(scope) = &self.0.spec.spill
                 && segments.iter().any(|s| matches!(s, Segment::File(_)))
-                && let Some((batches, mut reservation)) = merged_memory(ctx, &mut segments)?
+                && let Some((batches, mut reservation)) =
+                    merged_memory(ctx.consumer().consumer(), &mut segments)?
             {
                 // One write of every in-memory segment: their rows together
                 // lend its scratch. Written one by one, a small segment

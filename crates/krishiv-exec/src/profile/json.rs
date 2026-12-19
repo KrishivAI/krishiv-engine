@@ -53,10 +53,7 @@ impl QueryProfile {
                 "busy_ns": ns(d.busy),
                 "hash_probe_share": m.hash_probe_share(),
                 "scan_reads_in_flight_mean": m.scan_reads_in_flight_mean(),
-                "memory": {
-                    "limit_bytes": m.memory.limit,
-                    "peak_reserved_bytes": m.memory.peak_reserved,
-                },
+                "memory": memory_json(&m.memory),
             },
             "pipelines": m.pipelines.iter().map(|(id, p)| json!({
                 "id": id,
@@ -522,6 +519,25 @@ fn operator_of(v: &Value) -> R<(OperatorId, OperatorEntry)> {
     ))
 }
 
+/// The query's memory; the scan decode members only when not 0.
+fn memory_json(m: &QueryMemory) -> Value {
+    let mut v = json!({
+        "limit_bytes": m.limit,
+        "peak_reserved_bytes": m.peak_reserved,
+    });
+    if let Some(o) = v.as_object_mut() {
+        for (key, n) in [
+            ("scan_unreserved_peak_bytes", m.scan_unreserved_peak),
+            ("scan_revoked_bytes", m.scan_revoked),
+        ] {
+            if n > 0 {
+                o.insert(key.to_owned(), n.into());
+            }
+        }
+    }
+    v
+}
+
 /// The query's memory (added within v1: absent in earlier documents).
 fn memory_of(q: &Map<String, Value>) -> R<QueryMemory> {
     let Some(v) = q.get("memory") else {
@@ -531,6 +547,8 @@ fn memory_of(q: &Map<String, Value>) -> R<QueryMemory> {
     Ok(QueryMemory {
         limit: opt_u64(m, "limit_bytes")?,
         peak_reserved: u64_of(m, "peak_reserved_bytes")?,
+        scan_unreserved_peak: opt_u64(m, "scan_unreserved_peak_bytes")?.unwrap_or(0),
+        scan_revoked: opt_u64(m, "scan_revoked_bytes")?.unwrap_or(0),
     })
 }
 
