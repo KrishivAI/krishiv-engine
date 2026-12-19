@@ -233,7 +233,7 @@ fn documented_divergence(m: &Mismatch, ev: &mut dyn Evaluator) -> bool {
 
 /// Whether `m` is Spark evaluating the repeated first argument of `NULLIF` ahead of a short circuit.
 /// Spark rewrites `nullif(a, b)` to `if(a = b, null, a)` with `a` as a common expression that it
-/// computes for every row before the enclosing `AND`/`BETWEEN` decides anything (Spark 4.2.0,
+/// computes for every row before the enclosing `AND`/`OR`/`BETWEEN` decides anything (Spark 4.2.0,
 /// 2026-12-16: `(false AND nullif(m % m, m % i) = 0)` raises `REMAINDER_BY_ZERO` on the row where
 /// `m` is 0, while `(false AND (m % m) = 0)` is `false`). The engine evaluates lazily and answers
 /// rows. Only that shape is skipped: Spark raised, the engine answered rows, and the first argument
@@ -244,6 +244,11 @@ fn nullif_hoisted_error(m: &Mismatch, ev: &mut dyn Evaluator) -> bool {
     let (Expect::Error(class), Expect::Rows { .. }) = (&m.spark, &m.got) else {
         return false;
     };
+    // The hoist only matters under a short circuit: a bare `nullif(m % m, 1)` raises in both engines.
+    let upper = m.sql.to_ascii_uppercase();
+    if !(upper.contains(" AND ") || upper.contains(" OR ") || upper.contains(" BETWEEN ")) {
+        return false;
+    }
     nullif_first_args(&m.sql)
         .iter()
         .any(|a| matches!(ev.eval(a, m.ansi), Expect::Error(c) if &c == class))
@@ -329,6 +334,9 @@ mod nullif_tests {
             "nullif(CAST(x AS INT), 1) + CAST(y AS INT)",
             "CAST_OVERFLOW",
         );
+        assert!(!nullif_hoisted_error(&m, &mut Fake));
+        // No enclosing AND/BETWEEN: the engine answering rows where Spark raises is a real bug.
+        let m = mismatch("nullif(m % m, 1)", "REMAINDER_BY_ZERO");
         assert!(!nullif_hoisted_error(&m, &mut Fake));
         // The argument raises, but Spark reported another class.
         let m = mismatch("(false AND nullif(m % m, 1) = 0)", "CAST_OVERFLOW");
