@@ -25,10 +25,12 @@ pub mod error;
 mod fixture_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod write_tests;
 
 pub use crate::auth::delegated::{DelegationLimits, RestCaller, SubjectToken};
 pub use catalog::{UnityCatalog, UnityFormat, UnityTable};
-pub use client::UnityClient;
+pub use client::{UcNewTable, UcWriteError, UnityClient};
 pub use config::{DEFAULT_SCOPE, RestAuth, UnityConfig, UnityLimits};
 pub use credentials::{UcCredential, UcOperation, UcTemporaryCredentials};
 pub use error::{UnityError, UnityLimit};

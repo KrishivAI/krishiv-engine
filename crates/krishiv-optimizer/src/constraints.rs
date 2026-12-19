@@ -773,7 +773,13 @@ impl Memo {
                 // as the expressions they name: CSE runs last, so a second optimization must
                 // see the conjuncts the first one saw (`(c + 1) = c` is no column equality,
                 // though `cse_0 = c` would be one).
-                let defs = match &input.node {
+                // Filters stacked over the projection (join ordering stacks them)
+                // read it the same way.
+                let mut below = input;
+                while let PlanNode::Filter { input, .. } = &below.node {
+                    below = input;
+                }
+                let defs = match &below.node {
                     PlanNode::Project { exprs, .. } => cse_defs(exprs),
                     _ => AttrMap::default(),
                 };

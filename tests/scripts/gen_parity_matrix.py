@@ -231,6 +231,8 @@ def js_api(src: pathlib.Path) -> tuple[set[str], dict[str, set[str]]]:
                 pattern = r"  (?:static )?(?:readonly )?(?:async )?\*?(?:get )?(\w+)(?:[(<]|: )"
                 if (m := re.match(pattern, line)) and m.group(1) != "constructor":
                     classes[current].add(m.group(1))
+    for file in sorted((src / "functions/generated").glob("*.ts")):
+        functions.update(re.findall(r"^export function (\w+)", file.read_text(encoding="utf-8"), re.M))
     return functions, classes
 
 

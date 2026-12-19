@@ -303,10 +303,12 @@ impl Expander<'_> {
             }
             return Ok(plan);
         }
-        // Only this walk writes the temporary-table part: a read that arrives holding it is no table.
+        // Only the session writes these parts: a read that arrives holding one is no table.
         if let PlanNode::Read(ReadSource::Table { name, .. }) = &plan.node
             && name.iter().any(|p| {
-                p == krishiv_plan::TEMPORARY_TABLE_PART || p == krishiv_plan::VIEW_CATALOG_PART
+                p == krishiv_plan::TEMPORARY_TABLE_PART
+                    || p == krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE
+                    || p == krishiv_plan::VIEW_CATALOG_PART
             })
         {
             return Err(TableOrViewNotFound {
@@ -421,11 +423,18 @@ impl Expander<'_> {
                     }
                     .into());
                 }
+                #[cfg(feature = "delta")]
+                let definition = match self.stored {
+                    Some(s) => crate::delta::rewrite_table_changes(definition, &s.parser)?,
+                    None => Arc::clone(definition),
+                };
+                #[cfg(not(feature = "delta"))]
+                let definition = Arc::clone(definition);
                 self.path.push(key);
                 // A view's definitions are its own: outer `WITH` names do not
                 // reach into it.
                 let outer = std::mem::replace(&mut self.binding, binding.clone());
-                let input = self.go(Arc::clone(definition), &mut Vec::new());
+                let input = self.go(definition, &mut Vec::new());
                 self.binding = outer;
                 self.path.pop();
                 let input = input?;
@@ -821,6 +830,9 @@ impl Expander<'_> {
             stored.cte_precedence,
             self.case_sensitive,
         )?;
+        // Its `table_changes` calls are the reads they stand for before they are qualified.
+        #[cfg(feature = "delta")]
+        let text = crate::delta::rewrite_table_changes(&text, &parser)?;
         let name = vec![
             CATALOG.to_owned(),
             namespace.to_owned(),
