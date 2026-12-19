@@ -419,6 +419,11 @@ impl KrishivJsonHandler {
         Self { shared }
     }
 
+    /// Fails with the kernel's `Cancelled` once the query is cancelled.
+    pub(crate) fn check_cancelled(&self) -> KernelResult<()> {
+        self.shared.check_cancelled()
+    }
+
     fn storage(&self) -> KrishivStorageHandler {
         KrishivStorageHandler::new(Arc::clone(&self.shared))
     }

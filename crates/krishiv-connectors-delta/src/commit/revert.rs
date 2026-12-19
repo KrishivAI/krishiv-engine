@@ -356,6 +356,7 @@ impl StorageHandler for WithCommit {
     }
 
     fn head(&self, path: &Url) -> KernelResult<FileMeta> {
+        self.inner.check_cancelled()?;
         if *path == self.pending.meta.location {
             return Ok(self.pending.meta.clone());
         }
@@ -389,6 +390,7 @@ impl JsonHandler for VirtualJson {
         physical_schema: SchemaRef,
         predicate: Option<PredicateRef>,
     ) -> KernelResult<FileDataReadResultIterator> {
+        self.inner.check_cancelled()?;
         let at = &self.pending.meta.location;
         if !files.iter().any(|f| f.location == *at) {
             return self
