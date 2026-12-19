@@ -98,6 +98,9 @@ impl Session {
             }
             .into());
         }
+        if crate::python_sources::is_python_source_name(&target.name) {
+            return Err(crate::catalog::reserved_temp_view_name(&target.name));
+        }
         let case_sensitive = env.analysis.conf.case_sensitive;
         match self
             .state
@@ -105,8 +108,8 @@ impl Session {
             .rename_table(&name.name, &target.name, case_sensitive)
         {
             TempRename::Renamed => {
-                self.state.cache.forget_table(&name.name);
-                self.state.cache.forget_table(&target.name);
+                self.state.cache.forget_view(&name.name, case_sensitive);
+                self.state.cache.forget_view(&target.name, case_sensitive);
                 self.empty_frame().await
             }
             TempRename::Missing => Err(name.not_found(self.search_path())),

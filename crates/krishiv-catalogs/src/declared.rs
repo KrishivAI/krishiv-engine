@@ -395,6 +395,8 @@ mod sql_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "unity-session"))]
+mod unity_ddl_tests;
+#[cfg(all(test, feature = "unity-session"))]
 mod unity_iceberg_tests;
 #[cfg(all(test, feature = "unity-session"))]
 mod unity_read_tests;

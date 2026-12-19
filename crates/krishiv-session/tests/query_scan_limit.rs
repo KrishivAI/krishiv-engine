@@ -219,3 +219,75 @@ fn two_overlapping_collects_of_one_frame_have_a_limit_each() {
         assert_eq!(got.unwrap_or_else(|e| panic!("{e}")), expected);
     }
 }
+
+/// Runs `text` in a new session of `s`'s runtime limited to `limit`.
+fn run_limited(
+    s: &Session,
+    limit: &str,
+    text: &str,
+) -> Result<Vec<arrow_array::RecordBatch>, krishiv_common::error::KrishivError> {
+    let limited = s.new_session();
+    limited.conf().set("krishiv.query.maxScanBytes", limit)?;
+    block_on(async { limited.sql(text).await?.collect().await })
+}
+
+#[test]
+fn files_read_whole_while_planning_count_toward_the_scan_limit() {
+    // Each file is smaller than the footer read (64 KiB), so planning reads it whole and the scan
+    // asks the store for nothing.
+    let dir = tempfile::tempdir().unwrap();
+    let s = Session::new().unwrap();
+    let path = dir.path().join("t").to_str().unwrap().to_owned();
+    for i in 0..24_i64 {
+        let df = block_on(s.sql(&format!(
+            "SELECT id, sha2(cast(id AS STRING), 256) AS h FROM range({}, {}, 1, 1)",
+            i * 500,
+            (i + 1) * 500
+        )))
+        .unwrap();
+        block_on(df.write().format("parquet").mode("append").save(&path)).unwrap();
+    }
+    let sizes: Vec<u64> = std::fs::read_dir(&path)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.path().extension().is_some_and(|x| x == "parquet"))
+        .map(|e| e.metadata().unwrap().len())
+        .collect();
+    assert!(
+        sizes.len() == 24 && sizes.iter().all(|n| *n < 64 << 10),
+        "{sizes:?}"
+    );
+    let total: u64 = sizes.iter().sum();
+    assert!(total > 512 << 10, "only {total} bytes");
+    let text = format!("SELECT count(*), max(h) FROM parquet.`{path}`");
+    // Cold (this query's planning reads the files) and from the metadata cache.
+    for run in ["cold", "hot"] {
+        let e = run_limited(&s, "256k", &text).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_QUERY_SCAN_LIMIT",
+            "{run}: {e}"
+        );
+        // The files' own size is enough: nothing is counted twice.
+        run_limited(&s, &total.to_string(), &text).unwrap_or_else(|e| panic!("{run}: {e}"));
+    }
+}
+
+#[test]
+fn a_column_sampled_while_planning_counts_toward_the_scan_limit() {
+    // Planning samples the distinct values of `h` (the filter compares it) and keeps its chunk
+    // for the scan, which then reads no other column.
+    let dir = tempfile::tempdir().unwrap();
+    let s = Session::new().unwrap();
+    let path = dir.path().join("t").to_str().unwrap().to_owned();
+    let df =
+        block_on(s.sql("SELECT id, sha2(cast(id AS STRING), 256) AS h FROM range(0, 20000, 1, 1)"))
+            .unwrap();
+    block_on(df.write().format("parquet").save(&path)).unwrap();
+    let hash = "5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9";
+    let text = format!("SELECT count(*) FROM parquet.`{path}` WHERE h = '{hash}'");
+    let e = run_limited(&s, "256k", &text).unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_QUERY_SCAN_LIMIT", "{e}");
+    let rows = run_limited(&s, "8m", &text).unwrap();
+    assert_eq!(rows[0].column(0).as_primitive::<Int64Type>().value(0), 1);
+}

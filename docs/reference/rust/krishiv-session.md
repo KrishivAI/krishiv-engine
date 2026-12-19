@@ -255,6 +255,7 @@ pub enum Surface {
     Metrics,
     Ui,
     FlightSql,
+    Statement,
 }
 ```
 
@@ -280,6 +281,10 @@ The web UI and its `/api/internal` routes.
 
 The Arrow Flight SQL service (on the Spark Connect listener).
 
+###### `Statement`
+
+The SQL statement API (`/api/sql/v1/`, on the Spark Connect listener).
+
 ##### Implementations
 
 ###### Methods
@@ -292,7 +297,7 @@ The Arrow Flight SQL service (on the Spark Connect listener).
 - ```rust
   pub fn as_str(self: Self) -> &'static str { /* ... */ }
   ```
-  The label value: `connect`, `admin`, `metrics`, `ui` or `flight-sql`.
+  The label value: `connect`, `admin`, `metrics`, `ui`, `flight-sql` or `statement`.
 
 ###### Trait Implementations
 
@@ -3555,6 +3560,27 @@ This trait is implemented for the following types:
 
 - `ServerIdentity`
 
+#### Trait `CallerWrite`
+
+The write half of a declared catalog (UC-8), with the caller of each call: the part of
+[`CatalogWrite`] a caller-aware catalog offers. `alter_*` and `rename_table` are not here: the
+declared catalog refuses them by name.
+
+```rust
+pub trait CallerWrite: Send + Sync {
+    /* Associated items */
+}
+```
+
+##### Required Items
+
+###### Required Methods
+
+- `create_namespace`: As [`CatalogWrite::create_namespace`], for `caller`.
+- `drop_namespace`: As [`CatalogWrite::drop_namespace`], for `caller`.
+- `create_table`: As [`CatalogWrite::create_table`], for `caller`.
+- `drop_table`: As [`CatalogWrite::drop_table`], for `caller`.
+
 #### Trait `CallerCatalog`
 
 A built declared catalog: the analyzer's `Catalog` with the caller of each call (§3.2).
@@ -3572,6 +3598,12 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
 - `load_table`: As `Catalog::load_table`, for `caller`.
 
 ##### Provided Methods
+
+- ```rust
+  fn as_write(self: &Self) -> Option<&dyn CallerWrite> { /* ... */ }
+  ```
+  The write half, when the catalog has one (a declared Unity catalog with `option.write`).
+  The default is read-only.
 
 - ```rust
   fn as_soft_delete(self: &Self) -> Option<&dyn CallerSoftDelete> { /* ... */ }
@@ -4181,7 +4213,7 @@ Fields:
 
 | Name | Type | Documentation |
 |------|------|---------------|
-| `reason` | `Option<String>` | Why: `user`, `timeout`, `admin`, `quota`, `drain`, `client_gone` or `scan_limit`; `None`<br>when unknown. |
+| `reason` | `Option<String>` | Why: `user`, `timeout`, `admin`, `quota`, `drain`, `client_gone`, `scan_limit` or `result_limit`; `None`<br>when unknown. |
 | `usage` | `UsageRecord` | What it used before it ended. |
 
 ##### Implementations
@@ -8946,6 +8978,24 @@ pub use profile::VERBOSE_FORMAT;
 
 ```rust
 pub use profile::VERBOSE_VERSION;
+```
+
+### Re-export `PythonSourceIdentity`
+
+```rust
+pub use python_sources::PythonSourceIdentity;
+```
+
+### Re-export `SourceGuard`
+
+```rust
+pub use python_sources::SourceGuard;
+```
+
+### Re-export `SourceLoad`
+
+```rust
+pub use python_sources::SourceLoad;
 ```
 
 ### Re-export `ANONYMOUS_VERSION_BIT`

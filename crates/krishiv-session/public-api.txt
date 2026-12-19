@@ -380,6 +380,7 @@ pub krishiv_session::auth::Surface::Admin
 pub krishiv_session::auth::Surface::Connect
 pub krishiv_session::auth::Surface::FlightSql
 pub krishiv_session::auth::Surface::Metrics
+pub krishiv_session::auth::Surface::Statement
 pub krishiv_session::auth::Surface::Ui
 impl krishiv_session::auth::Surface
 pub const krishiv_session::auth::Surface::ALL: [Self; 5]
@@ -2160,6 +2161,7 @@ pub krishiv_session::CancelReason::Admin
 pub krishiv_session::CancelReason::ClientGone
 pub krishiv_session::CancelReason::Drain
 pub krishiv_session::CancelReason::Quota
+pub krishiv_session::CancelReason::ResultLimit
 pub krishiv_session::CancelReason::ScanLimit
 pub krishiv_session::CancelReason::Timeout
 pub krishiv_session::CancelReason::User
@@ -2265,6 +2267,18 @@ impl core::fmt::Debug for krishiv_session::JoinType
 pub fn krishiv_session::JoinType::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for krishiv_session::JoinType
 impl core::marker::StructuralPartialEq for krishiv_session::JoinType
+pub enum krishiv_session::SourceLoad
+pub krishiv_session::SourceLoad::Counter(u64)
+pub krishiv_session::SourceLoad::Plan(i64)
+impl core::clone::Clone for krishiv_session::SourceLoad
+pub fn krishiv_session::SourceLoad::clone(&self) -> krishiv_session::SourceLoad
+impl core::cmp::Eq for krishiv_session::SourceLoad
+impl core::cmp::PartialEq for krishiv_session::SourceLoad
+pub fn krishiv_session::SourceLoad::eq(&self, &krishiv_session::SourceLoad) -> bool
+impl core::fmt::Debug for krishiv_session::SourceLoad
+pub fn krishiv_session::SourceLoad::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::SourceLoad
+impl core::marker::StructuralPartialEq for krishiv_session::SourceLoad
 pub enum krishiv_session::SparkConfValue
 pub krishiv_session::SparkConfValue::Invalid
 pub krishiv_session::SparkConfValue::Invalid::conf_name: alloc::string::String
@@ -2289,6 +2303,7 @@ pub krishiv_session::Transport::Connect
 pub krishiv_session::Transport::Embedded
 pub krishiv_session::Transport::FlightSql
 pub krishiv_session::Transport::Mcp
+pub krishiv_session::Transport::Statement
 pub krishiv_session::Transport::Ui
 impl core::clone::Clone for krishiv_session::Transport
 pub fn krishiv_session::Transport::clone(&self) -> krishiv_session::Transport
@@ -2782,6 +2797,18 @@ pub krishiv_session::PlannedRead::pushed: alloc::vec::Vec<bool>
 pub krishiv_session::PlannedRead::read: krishiv_session::BatchSource
 impl core::fmt::Debug for krishiv_session::PlannedRead
 pub fn krishiv_session::PlannedRead::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct krishiv_session::PythonSourceIdentity<'a>
+pub krishiv_session::PythonSourceIdentity::class_digest: &'a [u8]
+pub krishiv_session::PythonSourceIdentity::options: &'a [(alloc::string::String, alloc::string::String)]
+pub krishiv_session::PythonSourceIdentity::registration: &'a str
+pub krishiv_session::PythonSourceIdentity::user_schema: core::option::Option<&'a str>
+impl krishiv_session::PythonSourceIdentity<'_>
+pub fn krishiv_session::PythonSourceIdentity<'_>::table_name(&self, krishiv_session::SourceLoad) -> alloc::string::String
+impl<'a> core::clone::Clone for krishiv_session::PythonSourceIdentity<'a>
+pub fn krishiv_session::PythonSourceIdentity<'a>::clone(&self) -> krishiv_session::PythonSourceIdentity<'a>
+impl<'a> core::fmt::Debug for krishiv_session::PythonSourceIdentity<'a>
+pub fn krishiv_session::PythonSourceIdentity<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Copy for krishiv_session::PythonSourceIdentity<'a>
 pub struct krishiv_session::PythonUdfDef
 pub krishiv_session::PythonUdfDef::deterministic: bool
 pub krishiv_session::PythonUdfDef::eval_type: krishiv_plan::function::PythonEvalType
@@ -3054,6 +3081,8 @@ pub async fn krishiv_session::Session::estimate_sql(&self, &str) -> core::result
 impl krishiv_session::Session
 pub async fn krishiv_session::Session::ingest(&self, krishiv_session::IngestTarget, arrow_schema::schema::SchemaRef, impl futures_core::stream::Stream<Item = core::result::Result<arrow_array::record_batch::RecordBatch, krishiv_common::error::KrishivError>> + core::marker::Send + 'static) -> core::result::Result<u64, krishiv_common::error::KrishivError>
 impl krishiv_session::Session
+pub fn krishiv_session::Session::put_source_provider(&self, &str, &str, arrow_schema::schema::SchemaRef, krishiv_session::BatchSource, core::option::Option<alloc::sync::Arc<dyn krishiv_session::SourcePlanner>>) -> core::result::Result<krishiv_session::SourceGuard, krishiv_common::error::KrishivError>
+impl krishiv_session::Session
 pub fn krishiv_session::Session::python_udtf_frame(&self, &krishiv_session::PythonUdtfDef, u32, alloc::vec::Vec<krishiv_session::Column>) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
 pub fn krishiv_session::Session::register_python_udf(&self, krishiv_session::PythonUdfDef) -> krishiv_session::PythonUdfEntry
 pub fn krishiv_session::Session::register_python_udtf(&self, krishiv_session::PythonUdtfDef) -> core::result::Result<krishiv_session::PythonUdtfEntry, krishiv_common::error::KrishivError>
@@ -3125,6 +3154,11 @@ pub fn krishiv_session::SessionInfo::eq(&self, &krishiv_session::SessionInfo) ->
 impl core::fmt::Debug for krishiv_session::SessionInfo
 pub fn krishiv_session::SessionInfo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::SessionInfo
+pub struct krishiv_session::SourceGuard
+impl core::fmt::Debug for krishiv_session::SourceGuard
+pub fn krishiv_session::SourceGuard::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::ops::drop::Drop for krishiv_session::SourceGuard
+pub fn krishiv_session::SourceGuard::drop(&mut self)
 pub struct krishiv_session::StageWatch(_)
 impl krishiv_session::StageWatch
 pub fn krishiv_session::StageWatch::ended(&self) -> bool

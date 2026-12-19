@@ -93,7 +93,7 @@ pub use consumer::{ConsumerHandle, Finishing, GrantCredit, SpillStats, SpillWrit
 pub use error::MemoryError;
 pub use limit::{
     DEFAULT_LIMIT_PERCENT, FALLBACK_LIMIT, MIN_HEADROOM, default_limit, effective_memory_limit,
-    explicit_limit,
+    explicit_limit, fitted_limit,
 };
 pub use pool::{
     ArbitrationStats, DEFAULT_PRIORITY, DEFAULT_SPILL_SCRATCH_RESERVE, MAX_PRIORITY, MemoryConfig,

@@ -15,6 +15,9 @@ impl Session {
         original: &str,
         ids: &[krishiv_sql::ast::Span],
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_create_table(t, original).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         #[cfg(feature = "delta")]
         if let Some(path) = self.delta_path_target(t, &env)? {
@@ -627,13 +630,6 @@ impl Session {
                     "bucketBy",
                 ));
             }
-            // The kernel's create writes no `description`, where delta-spark writes the comment.
-            if table.comment.is_some() {
-                return Err(super::delta::delta_write_refused(
-                    quoted(&table.namespace, &table.name),
-                    "CREATE TABLE ... COMMENT on a new Delta table",
-                ));
-            }
             // Version 0 of a new Delta table with the rows (design section 4.1, "CTAS").
             drop(pre.take());
             let source =
@@ -675,6 +671,7 @@ impl Session {
                     name,
                     partition_by,
                     properties,
+                    description: table.comment.clone(),
                     or_create: r.or_create,
                     managed: table.managed,
                 },
@@ -683,6 +680,7 @@ impl Session {
                     name,
                     partition_by,
                     properties,
+                    description: table.comment.clone(),
                 },
             };
             self.write_delta(
@@ -865,6 +863,9 @@ impl Session {
 
     /// `DROP TABLE [IF EXISTS] name [PURGE]`.
     pub(crate) async fn exec_drop_table(&self, d: &DropTable) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_drop_table(d).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = self.table_or_session_view(&d.name, &env)?;
         self.drop_named_table(&name, &env, d.if_exists).await?;
@@ -902,10 +903,14 @@ impl Session {
         if_exists: bool,
     ) -> Result<bool, KrishivError> {
         // `DROP TABLE` on a permanent view is refused as Spark's `DropTableCommand` does.
-        if self.temp_entry_of(name, env) {
+        if self.drops_temp_entry(name, env) {
             // A temporary view shadows a table of the same bare name, and `DROP TABLE` drops it, as in Spark.
-            self.state.catalog.drop_table(&name.name);
-            self.state.cache.invalidate_table(&name.name);
+            self.state
+                .catalog
+                .drop_table(&name.name, env.analysis.conf.case_sensitive);
+            self.state
+                .cache
+                .forget_view(&name.name, env.analysis.conf.case_sensitive);
         } else if name.session_view {
             // The view the statement named is gone since: as a missing one.
             if !if_exists {

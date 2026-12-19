@@ -655,7 +655,7 @@ impl EngineRuntime {
         &self,
         index: u64,
         query: &Arc<QueryContext>,
-        limit: Option<std::time::Duration>,
+        limit: Option<crate::cancel::TimeLimit>,
     ) -> Attached {
         let attached = {
             let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1000,7 +1000,7 @@ impl EngineRuntime {
         let bus = crate::events::EventBus::new(
             config
                 .get(&c::COMPUTE_ID)
-                .and_then(|v| v.as_str().map(str::to_owned))
+                .and_then(|v| v.as_str().map(|id| id.trim().to_owned()))
                 .filter(|id| !id.is_empty())
                 .unwrap_or_else(crate::events::host_name),
             config
