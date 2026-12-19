@@ -195,6 +195,8 @@ fn a_foreign_append_racing_the_commit_fails_it() {
         ErrorClass::DeltaConcurrentAppendWithoutHint,
         "{err}"
     );
+    // A known conflict landed nothing: the staged file is deleted.
+    assert_eq!(env.data_files(), 0);
 }
 
 #[test]
