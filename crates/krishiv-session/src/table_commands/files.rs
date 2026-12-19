@@ -228,9 +228,12 @@ impl Session {
         let location = &location;
         // Asked about the location as written (`..` folded): the policy gets it resolved, the caller's
         // denial names it as written. It resolves to the directory checked above, or nothing is deleted.
-        let checked = self
-            .authorize_path(location, &[Privilege::Modify], StatementClass::Write)
-            .await?;
+        let checked = crate::grants::engine_dir(
+            table.managed,
+            location,
+            self.authorize_path(location, &[Privilege::Modify], StatementClass::Write),
+        )
+        .await?;
         if !crate::access::same_place(&checked.path, &canonical) {
             return Err(internal(format!(
                 "refusing to delete {}: it changed while it was checked",

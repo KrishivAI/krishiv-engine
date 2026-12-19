@@ -893,7 +893,7 @@ pub(crate) async fn load_persisted_udfs(entry: &SessionEntry) {
     let session = entry.session();
     // A read-only session runs no client code (ON-E1), so it loads none and asks nothing: asking
     // would write a `krishiv::audit` refusal for a request that was not refused.
-    if session.is_read_only() {
+    if session.is_restricted() {
         entry.python().skip_load();
         return;
     }
