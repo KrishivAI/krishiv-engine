@@ -1238,6 +1238,89 @@ fn collect_metrics_without_an_input_is_refused() {
     );
 }
 
+// ---- lateral joins (relation 44) ---------------------------------------------------------------
+
+fn lateral_of(kind: i32, condition: Option<Expression>) -> Relation {
+    relation(RelType::LateralJoin(Box::new(pb::LateralJoin {
+        left: boxed(read_table("l")),
+        right: boxed(read_table("r")),
+        join_condition: condition,
+        join_type: kind,
+    })))
+}
+
+/// `DataFrame.lateralJoin` (Spark v4.3.0 `transformLateralJoin`): inner and cross are an inner lateral join,
+/// left outer a left one, the condition kept; the IR SQL's `JOIN LATERAL` lowers to.
+#[test]
+fn a_lateral_join_is_the_join_sql_lateral_lowers_to() {
+    let on = || Some(func("==", vec![attr("a"), attr("b")]));
+    for (kind, want, condition) in [
+        (join::JoinType::Inner, JoinKind::LateralInner, on()),
+        (join::JoinType::Cross, JoinKind::LateralInner, None),
+        (join::JoinType::LeftOuter, JoinKind::LateralLeft, None),
+    ] {
+        let has_condition = condition.is_some();
+        let PlanNode::Join {
+            left,
+            right,
+            kind: got,
+            condition,
+        } = node(&lateral_of(kind as i32, condition))
+        else {
+            panic!("{kind:?}: not a join");
+        };
+        assert_eq!(got, want, "{kind:?}");
+        // Each side is the read of its table, in the order the client sent them.
+        assert_eq!(left.node, node(&read_table("l")), "{kind:?}: left");
+        assert_eq!(right.node, node(&read_table("r")), "{kind:?}: right");
+        // The condition is the one an ordinary join of the same expression gets, never a placeholder.
+        let expected = if has_condition {
+            let PlanNode::Join { condition, .. } =
+                node(&join_of(join::JoinType::Inner as i32, on(), &[]))
+            else {
+                panic!("an ordinary join");
+            };
+            assert!(matches!(condition, JoinCondition::On(_)), "{kind:?}");
+            condition
+        } else {
+            JoinCondition::None
+        };
+        assert_eq!(condition, expected, "{kind:?}");
+    }
+}
+
+#[test]
+fn other_lateral_join_types_and_missing_sides_are_refused() {
+    for (kind, name) in [
+        (join::JoinType::RightOuter, "RIGHT OUTER"),
+        (join::JoinType::FullOuter, "FULL OUTER"),
+        (join::JoinType::LeftSemi, "LEFT SEMI"),
+        (join::JoinType::LeftAnti, "LEFT ANTI"),
+    ] {
+        let r = lateral_of(kind as i32, None);
+        assert_eq!(code(&r), ErrorClass::InvalidLateralJoinType, "{kind:?}");
+        assert!(message(&r).contains(name), "{kind:?}: {}", message(&r));
+    }
+    assert_eq!(
+        code(&lateral_of(0, None)),
+        ErrorClass::ConnectInvalidPlanInvalidEnum
+    );
+    assert_eq!(
+        code(&lateral_of(42, None)),
+        ErrorClass::ConnectInvalidPlanInvalidEnum
+    );
+    let one_sided = relation(RelType::LateralJoin(Box::new(pb::LateralJoin {
+        left: boxed(read_table("l")),
+        right: None,
+        join_condition: None,
+        join_type: join::JoinType::Inner as i32,
+    })));
+    assert_eq!(
+        code(&one_sided),
+        ErrorClass::ConnectInvalidPlanAssertionFailure
+    );
+}
+
 // ---- group 3-5 arms: sample, deduplicate, hint, repartition, unpivot ---------------------------
 
 #[test]

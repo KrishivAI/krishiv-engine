@@ -60,9 +60,14 @@ impl Env {
     }
 
     fn with_limits(limits: DeltaLimits) -> Self {
+        Self::of(&fixture(), limits)
+    }
+
+    /// A copy of the oracle table at `table`.
+    fn of(table: &Path, limits: DeltaLimits) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("t");
-        copy_dir(&fixture(), &dir);
+        copy_dir(table, &dir);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -298,6 +303,7 @@ fn staged(write_id: &str, adds: Vec<RecordBatch>, read_set: ReadSet) -> StagedCo
         dv_descriptors: std::collections::HashMap::new(),
         read_set,
         user_metadata: None,
+        actions: crate::commit::actions::TableActions::default(),
     }
 }
 
@@ -1163,6 +1169,70 @@ fn retry_limits_come_from_the_config() {
     assert_eq!(l.max_attempts, 7);
     assert_eq!(l.timeout, std::time::Duration::from_secs(5));
     assert_eq!(l.backoff_min, RetryLimits::default().backoff_min);
+}
+
+mod writer;
+
+#[test]
+fn vacuum_start_and_end_commit_with_no_actions() {
+    use crate::vacuum::{StartInfo, end, start};
+    let env = Env::new();
+    let s = env.snapshot();
+    let info = StartInfo {
+        retention_check: true,
+        default_retention_ms: 604_800_000,
+        specified_retention_ms: None,
+        files_to_delete: 0,
+        size_to_delete: 0,
+    };
+    let c = env.commit(&s, start("t", "v1", &info)).unwrap();
+    assert_eq!(c.version, 2);
+    // A concurrent append between the two: both are blind, neither conflicts.
+    let s2 = env.snapshot();
+    env.commit(
+        &s2,
+        staged(
+            "w1",
+            vec![add("x/1.parquet", Some("x"))],
+            ReadSet::default(),
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        env.commit(&s2, end("t", "v1", Some((3, 4))))
+            .unwrap()
+            .version,
+        4
+    );
+    let s4 = env.snapshot();
+    assert_eq!(env.commit(&s4, end("t", "v2", None)).unwrap().version, 5);
+    let info = |v| {
+        let log = env.log(v);
+        assert_eq!(log.len(), 1, "only commitInfo at version {v}");
+        log[0]["commitInfo"].clone()
+    };
+    let st = info(2);
+    assert_eq!(st["operation"], "VACUUM START");
+    assert_eq!(st["operationParameters"]["retentionCheckEnabled"], "true");
+    assert_eq!(
+        st["operationParameters"]["defaultRetentionMillis"],
+        "604800000"
+    );
+    assert!(
+        st["operationParameters"]
+            .get("specifiedRetentionMillis")
+            .is_none()
+    );
+    assert_eq!(st["operationMetrics"]["numFilesToDelete"], "0");
+    assert_eq!(st["operationMetrics"]["sizeOfDataToDelete"], "0");
+    let done = info(4);
+    assert_eq!(done["operation"], "VACUUM END");
+    assert_eq!(done["operationParameters"]["status"], "COMPLETED");
+    assert_eq!(done["operationMetrics"]["numDeletedFiles"], "3");
+    assert_eq!(done["operationMetrics"]["numVacuumedDirectories"], "4");
+    let failed = info(5);
+    assert_eq!(failed["operationParameters"]["status"], "FAILED");
+    assert!(failed.get("operationMetrics").is_none());
 }
 
 /// A metadata-only commit of the table at `snapshot`: its own metaData with `description` set.

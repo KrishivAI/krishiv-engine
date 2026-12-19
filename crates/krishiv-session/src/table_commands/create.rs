@@ -15,6 +15,9 @@ impl Session {
         original: &str,
         ids: &[krishiv_sql::ast::Span],
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_create_table(t, original).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         #[cfg(feature = "delta")]
         if let Some(path) = self.delta_path_target(t, &env)? {
@@ -860,6 +863,9 @@ impl Session {
 
     /// `DROP TABLE [IF EXISTS] name [PURGE]`.
     pub(crate) async fn exec_drop_table(&self, d: &DropTable) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_drop_table(d).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = self.table_or_session_view(&d.name, &env)?;
         self.drop_named_table(&name, &env, d.if_exists).await?;
@@ -897,7 +903,7 @@ impl Session {
         if_exists: bool,
     ) -> Result<bool, KrishivError> {
         // `DROP TABLE` on a permanent view is refused as Spark's `DropTableCommand` does.
-        if self.temp_entry_of(name, env) {
+        if self.drops_temp_entry(name, env) {
             // A temporary view shadows a table of the same bare name, and `DROP TABLE` drops it, as in Spark.
             self.state
                 .catalog

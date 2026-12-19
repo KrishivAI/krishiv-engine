@@ -60,6 +60,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.io.text.timeNanos", &IO_TEXT_TIME_NANOS),
     ("krishiv.spill.compression", &SPILL_COMPRESSION),
     ("krishiv.sql.timestampType", &SQL_TIMESTAMP_TYPE),
+    ("krishiv.statement.enabled", &STATEMENT_ENABLED),
     ("krishiv.ui.allowedOrigins", &UI_ALLOWED_ORIGINS),
     ("krishiv.catalog.maxColumns", &CATALOG_MAX_COLUMNS),
     ("krishiv.deterministicOrder", &DETERMINISTIC_ORDER),
@@ -72,6 +73,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.io.footerReadBytes", &IO_FOOTER_READ_BYTES),
     ("krishiv.io.json.surrogates", &IO_JSON_SURROGATES),
     ("krishiv.io.maxRequestBytes", &IO_MAX_REQUEST_BYTES),
+    ("krishiv.ivm.lateRetraction", &IVM_LATE_RETRACTION),
     ("krishiv.optimizer.joinCost", &JOIN_COST),
     ("krishiv.python.udf.threads", &PYTHON_UDF_THREADS),
     ("krishiv.query.maxScanBytes", &QUERY_MAX_SCAN_BYTES),
@@ -91,6 +93,8 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.resultCache.enabled", &RESULT_CACHE_ENABLED),
     ("krishiv.server.allowedHosts", &SERVER_ALLOWED_HOSTS),
     ("krishiv.session.memoryLimit", &SESSION_MEMORY_LIMIT),
+    ("krishiv.statement.resultDir", &STATEMENT_RESULT_DIR),
+    ("krishiv.statement.resultTtl", &STATEMENT_RESULT_TTL),
     ("spark.sql.binaryOutputStyle", &BINARY_OUTPUT_STYLE),
     ("spark.sql.mapKeyDedupPolicy", &MAP_KEY_DEDUP_POLICY),
     ("krishiv.advisor.skew.minRows", &ADVISOR_SKEW_MIN_ROWS),
@@ -107,6 +111,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.resultCache.maxBytes", &RESULT_CACHE_MAX_BYTES),
     ("krishiv.sql.session.timeZone", &SESSION_TIME_ZONE),
     ("krishiv.sql.timeType.enabled", &TIME_TYPE),
+    ("krishiv.statement.chunkBytes", &STATEMENT_CHUNK_BYTES),
     ("krishiv.write.idempotencyKey", &WRITE_IDEMPOTENCY_KEY),
     ("spark.sql.shuffle.partitions", &SHUFFLE_PARTITIONS_HINT),
     ("krishiv.access.external.token", &ACCESS_EXTERNAL_TOKEN),
@@ -155,6 +160,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &MEMORY_SPILL_WAIT_TIMEOUT,
     ),
     ("krishiv.sql.legacy.javaCharsets", &LEGACY_JAVA_CHARSETS),
+    (
+        "krishiv.statement.maxStoreBytes",
+        &STATEMENT_MAX_STORE_BYTES,
+    ),
     ("krishiv.system.queries.capacity", &SYSTEM_QUERIES_CAPACITY),
     ("spark.connect.grpc.binding.port", &CONNECT_PORT),
     ("spark.sql.files.maxPartitionNum", &FILES_MAX_PARTITION_NUM),
@@ -456,6 +465,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &UNION_OUTPUT_PARTITIONING,
     ),
     (
+        "krishiv.statement.streamIdleTimeout",
+        &STATEMENT_STREAM_IDLE_TIMEOUT,
+    ),
+    (
         "spark.sql.pyspark.plotting.max_rows",
         &PYSPARK_PLOTTING_MAX_ROWS,
     ),
@@ -506,6 +519,14 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.legacy.codingErrorAction",
         &LEGACY_CODING_ERROR_ACTION,
+    ),
+    (
+        "krishiv.statement.allowedOriginsFile",
+        &STATEMENT_ALLOWED_ORIGINS_FILE,
+    ),
+    (
+        "krishiv.statement.maxActivePerCaller",
+        &STATEMENT_MAX_ACTIVE_PER_CALLER,
     ),
     (
         "krishiv.workload.resourceGroups.file",
@@ -640,6 +661,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &BUCKETING_MAX_BUCKETS,
     ),
     (
+        "spark.sql.variant.inferShreddingSchema",
+        &IO_PARQUET_VARIANT_INFER,
+    ),
+    (
         "krishiv.connect.artifacts.maxTotalBytes",
         &CONNECT_ARTIFACTS_MAX_TOTAL_BYTES,
     ),
@@ -772,6 +797,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &PARTITION_OVERWRITE_MODE,
     ),
     (
+        "spark.sql.variant.writeShredding.enabled",
+        &IO_PARQUET_VARIANT_SHRED,
+    ),
+    (
         "krishiv.experimental.unalignedCheckpoints",
         &EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
     ),
@@ -830,6 +859,14 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "spark.sql.execution.arrow.useLargeVarTypes",
         &ARROW_USE_LARGE_VAR_TYPES,
+    ),
+    (
+        "spark.sql.variant.shredding.maxSchemaDepth",
+        &IO_PARQUET_VARIANT_MAX_DEPTH,
+    ),
+    (
+        "spark.sql.variant.shredding.maxSchemaWidth",
+        &IO_PARQUET_VARIANT_MAX_WIDTH,
     ),
     (
         "krishiv.connect.execute.abandonedTombstones",
@@ -916,6 +953,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &LOCAL_RELATION_CHUNK_SIZE_BYTES,
     ),
     (
+        "spark.sql.variant.forceShreddingSchemaForTest",
+        &IO_PARQUET_VARIANT_FORCED,
+    ),
+    (
         "krishiv.io.parquet.variant.annotateLogicalType",
         &IO_PARQUET_VARIANT_ANNOTATE,
     ),
@@ -938,6 +979,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.connect.execute.senderMaxStreamDuration",
         &CONNECT_EXECUTE_SENDER_MAX_STREAM_DURATION,
+    ),
+    (
+        "krishiv.io.parquet.variant.inferShreddingSchema",
+        &IO_PARQUET_VARIANT_INFER,
     ),
     (
         "krishiv.sql.execution.pandas.structHandlingMode",
@@ -968,6 +1013,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &CATALOG_DELEGATION_MAX_EXCHANGES_PER_MINUTE,
     ),
     (
+        "krishiv.io.parquet.variant.writeShredding.enabled",
+        &IO_PARQUET_VARIANT_SHRED,
+    ),
+    (
         "krishiv.sql.execution.pandas.inferPandasDictAsMap",
         &PANDAS_INFER_DICT_AS_MAP,
     ),
@@ -988,12 +1037,24 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &PYSPARK_INFER_NESTED_DICT_AS_STRUCT,
     ),
     (
+        "krishiv.io.parquet.variant.shredding.maxSchemaDepth",
+        &IO_PARQUET_VARIANT_MAX_DEPTH,
+    ),
+    (
+        "krishiv.io.parquet.variant.shredding.maxSchemaWidth",
+        &IO_PARQUET_VARIANT_MAX_WIDTH,
+    ),
+    (
         "krishiv.sql.pyspark.inferNestedDictAsStruct.enabled",
         &PYSPARK_INFER_NESTED_DICT_AS_STRUCT,
     ),
     (
         "spark.sql.legacy.skipTypeValidationOnAlterPartition",
         &LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION,
+    ),
+    (
+        "krishiv.io.parquet.variant.shredding.fieldStatistics",
+        &IO_PARQUET_VARIANT_FIELD_STATISTICS,
     ),
     (
         "spark.sql.execution.pandas.convertToArrowArraySafely",
@@ -1014,6 +1075,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "spark.sql.session.localRelationBatchOfChunksSizeBytes",
         &LOCAL_RELATION_BATCH_OF_CHUNKS_SIZE_BYTES,
+    ),
+    (
+        "krishiv.io.parquet.variant.forceShreddingSchemaForTest",
+        &IO_PARQUET_VARIANT_FORCED,
     ),
     (
         "krishiv.sql.execution.pandas.convertToArrowArraySafely",

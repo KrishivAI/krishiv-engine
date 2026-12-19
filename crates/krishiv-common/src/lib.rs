@@ -6,11 +6,13 @@
 pub use principal::{Principal, PrincipalKey, PrincipalKind};
 pub use sketch::SketchRef;
 
+pub mod checksum;
 pub mod config;
 pub mod cpu;
 pub mod error;
 pub mod experimental;
 pub mod names;
+pub mod origin;
 pub mod principal;
 pub mod redact;
 pub mod secret;

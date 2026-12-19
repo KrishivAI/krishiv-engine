@@ -13,7 +13,7 @@ use std::sync::Arc;
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{AggregatePlan, PhysNode, PhysicalPlan, ProjectItemPlan};
-use krishiv_plan::{AttrId, Expr, Literal, ReadSource};
+use krishiv_plan::{AttrId, Expr, Literal, ReadSource, TableVersionSpec, TimeTravel};
 use krishiv_plan_codec::proto as pb;
 use krishiv_plan_codec::{
     CodecError, FORMAT_VERSION, Feature, FeatureKind, Limits, MIN_READER_VERSION,
@@ -66,12 +66,19 @@ variants!(
     WriteFiles,
     Exchange,
     ExchangeSource,
+    StreamExchange,
+    StreamExchangeSource,
     SharedRead,
     LateFetch,
     UnionLoop,
     LoopRef,
     Sample,
     TableWrite,
+    StreamDeltaScan,
+    StreamDeltaJoin,
+    StreamIncAggregate,
+    StreamDistinct,
+    StreamRecomputeGroups,
 );
 
 fn variant_of(node: &PhysNode) -> Variant {
@@ -107,10 +114,17 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::WriteFiles { .. } => Variant::WriteFiles,
         PhysNode::Exchange(_) => Variant::Exchange,
         PhysNode::ExchangeSource { .. } => Variant::ExchangeSource,
+        PhysNode::StreamExchange(_) => Variant::StreamExchange,
+        PhysNode::StreamExchangeSource { .. } => Variant::StreamExchangeSource,
         PhysNode::SharedRead { .. } => Variant::SharedRead,
         PhysNode::LateFetch { .. } => Variant::LateFetch,
         PhysNode::Sample { .. } => Variant::Sample,
         PhysNode::TableWrite { .. } => Variant::TableWrite,
+        PhysNode::StreamDeltaScan(_) => Variant::StreamDeltaScan,
+        PhysNode::StreamDeltaJoin(_) => Variant::StreamDeltaJoin,
+        PhysNode::StreamIncAggregate(_) => Variant::StreamIncAggregate,
+        PhysNode::StreamDistinct(_) => Variant::StreamDistinct,
+        PhysNode::StreamRecomputeGroups(_) => Variant::StreamRecomputeGroups,
     }
 }
 
@@ -347,6 +361,7 @@ fn a_deep_expression_is_not_encoded_recursively() {
 fn scan_with(options: BTreeMap<String, OptionValue>) -> PhysicalPlan {
     let mut scan = inventory::table_scan();
     scan.scan.source = ReadSource::Table {
+        time_travel: None,
         name: vec!["t".to_owned()],
         options,
     };
@@ -525,6 +540,37 @@ fn a_write_without_a_write_plan_is_the_baseline() {
         }
     }
     assert_eq!(round_trip(&plan), plan);
+}
+
+#[test]
+fn a_scan_with_a_time_travel_clause_does_not_encode() {
+    // Review 909a1de2c finding 4: no codec feature carries the clause yet, so a worker must never get the
+    // scan without it (it would read the current version).
+    let travel = || TimeTravel::Spec(TableVersionSpec::Version("1".to_owned()));
+    let table = {
+        let mut scan = inventory::table_scan();
+        scan.scan.source = scan.scan.source.clone().with_time_travel(travel());
+        plan_of(PhysNode::Scan(scan))
+    };
+    let files = {
+        let mut scan = inventory::table_scan();
+        scan.scan.source = ReadSource::files(
+            "parquet",
+            vec![OptionValue::from_user("path", "/data/t")],
+            BTreeMap::new(),
+        )
+        .with_time_travel(travel());
+        plan_of(PhysNode::Scan(scan))
+    };
+    for plan in [table, files] {
+        let err = encode(&plan).unwrap_err();
+        assert!(
+            matches!(&err, CodecError::Unsupported(m) if m.contains("time travel")),
+            "{err:?}"
+        );
+    }
+    // Without the clause both encode.
+    assert!(encode(&scan_with(BTreeMap::new())).is_ok());
 }
 
 #[test]
@@ -714,6 +760,12 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "range"
             | "observe"
             | "tail"
+            | "ivm_delta_scan"
+            | "ivm_delta_scan_whole_table"
+            | "ivm_delta_join"
+            | "ivm_inc_aggregate"
+            | "ivm_recompute_groups"
+            | "ivm_distinct"
             | "aggregate_collects"
             | "aggregate_vectors"
             | "aggregate_mode_regr_bit_listagg"
@@ -746,7 +798,8 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
                 || n.starts_with("variant_")
                 || n.starts_with("udt_")
                 || n.starts_with("calendar_")
-                || n.starts_with("vector_carrier") =>
+                || n.starts_with("vector_carrier")
+                || n.starts_with("stream_exchange") =>
             {
                 6
             }

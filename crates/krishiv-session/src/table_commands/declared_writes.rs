@@ -520,6 +520,7 @@ impl Session {
         }
         let scan = Scan {
             source: ReadSource::Table {
+                time_travel: None,
                 name,
                 options: BTreeMap::new(),
             },
