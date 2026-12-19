@@ -537,11 +537,6 @@ impl Stall {
         }
     }
 
-    /// How long the compactor's visible state has not changed.
-    fn quiet(&self) -> std::time::Duration {
-        self.since.elapsed()
-    }
-
     /// Records the compactor's visible state; panics with `what` once it has not changed for
     /// [`Self::LIMIT`].
     fn check(&mut self, m: &::slatedb::VersionedManifest, what: &str) {
@@ -601,13 +596,12 @@ async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
             .unwrap_or_else(|e| panic!("{e}"));
     }
     // The cold state sits in compacted runs of the first instance, none in L0, before the first
-    // restart. A compactor that runs between the commits above can leave one small L0 file beside
-    // a run four times its size, which `merges_small_runs` never merges; a pass that still sees
-    // L0 files for 2 s without compaction progress commits a few warm rows (key group 1), at most
-    // three times, so that file gets a similar-sized partner.
+    // restart. SlateDB's size-tiered scheduler compacts L0 files only two or more at a time, all
+    // it sees at once: a compaction that started before the last commit landed leaves that
+    // commit's file alone in L0, where it stays. No other write happens in this loop, so one L0
+    // file is a state no running compaction changes; then a commit of a few warm rows (key group 1)
+    // gives it a partner, and the next compaction takes both.
     let mut stall = Stall::new();
-    let mut partners = 0;
-    let mut last_partner = tokio::time::Instant::now();
     let mut epoch = 5;
     let mut first = h
         .commit_epoch(EpochId(epoch))
@@ -626,10 +620,7 @@ async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
                 m.compacted().len()
             ),
         );
-        let two_s = std::time::Duration::from_secs(2);
-        if partners < 3 && stall.quiet() > two_s && last_partner.elapsed() > two_s {
-            partners += 1;
-            last_partner = tokio::time::Instant::now();
+        if m.l0().len() == 1 {
             epoch += 1;
             for i in 0..8_u32 {
                 h.put(
