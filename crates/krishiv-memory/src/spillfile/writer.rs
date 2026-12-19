@@ -155,6 +155,13 @@ impl SpillWriter {
 
     /// Appends one batch, weights included.
     ///
+    /// A writer on a spill-scratch reservation
+    /// ([`Reservation::for_spill_scratch`]) refused its frame's memory while
+    /// other frame writes of its manager hold memory waits for one of them to
+    /// end and asks again: the pools' scratch floor is shared by every spill
+    /// under them, and each frame write returns its part when the frame is
+    /// written (issue #1373).
+    ///
     /// A [`SpillError::Memory`] refusal is not fatal: nothing was written, so
     /// the driver can wait for memory and call again with the same batch.
     /// After any other error the writer is finished: its temp file is already
@@ -177,29 +184,70 @@ impl SpillWriter {
         // holds): `decoded` below (the reader's bound, kept in the frame
         // header) counts a sliced list's whole child, which is not written.
         let written = u64::try_from(Self::frame_bytes(batch)).unwrap_or(u64::MAX);
-        self.reservation.try_grow(copy)?;
+        loop {
+            let seen = self.scope.manager().frames_ended();
+            let (result, mine) = self.write_frame(batch, copy, written);
+            match result {
+                Err(SpillError::Memory(e)) => {
+                    // Spill scratch is shared by every spill under the
+                    // pool: while other frame writes hold it, wait for one
+                    // to give it back and ask again (this try's own end
+                    // does not count).
+                    if !self.reservation.is_spill_scratch()
+                        || !self
+                            .scope
+                            .manager()
+                            .wait_for_frame(seen + mine, &self.scope)?
+                    {
+                        return Err(SpillError::Memory(e));
+                    }
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// One try of [`write`](Self::write): the frame's memory reserved
+    /// (a refusal keeps none), then the frame written; with the number of
+    /// frame ends (0 or 1) the try counted.
+    fn write_frame(
+        &mut self,
+        batch: &Batch,
+        copy: usize,
+        written: u64,
+    ) -> (Result<(), SpillError>, u64) {
+        if let Err(e) = self.reservation.try_grow(copy) {
+            return (Err(e.into()), 0);
+        }
+        let scope = Arc::clone(&self.scope);
+        scope.manager().frame_begin();
+        let result = self.write_reserved(batch, copy, written);
+        self.reservation.shrink(copy);
+        scope.manager().frame_end();
+        (result, 1)
+    }
+
+    /// The frame written with its copy's `copy` bytes reserved: the
+    /// encoding scratch reserved too, for the write only.
+    fn write_reserved(
+        &mut self,
+        batch: &Batch,
+        copy: usize,
+        written: u64,
+    ) -> Result<(), SpillError> {
         let compacted = if copy == 0 {
             None
         } else {
-            match self.guarded(|w| compact_batch(batch).map_err(|e| encode_error(&w.tmp, &e))) {
-                Ok(b) => Some(b),
-                Err(e) => {
-                    self.reservation.shrink(copy);
-                    return Err(e);
-                }
-            }
+            Some(self.guarded(|w| compact_batch(batch).map_err(|e| encode_error(&w.tmp, &e)))?)
         };
         let batch = compacted.as_ref().unwrap_or(batch);
         let decoded = decoded_bytes(batch);
         let compressed = self.scope.manager().codec() != SpillCodec::None;
         let scratch = scratch_bytes(batch, written, compressed);
-        if let Err(e) = self.reservation.try_grow(scratch) {
-            self.reservation.shrink(copy);
-            return Err(e.into());
-        }
+        self.reservation.try_grow(scratch)?;
         let result = self.guarded(|w| w.write_inner(batch, decoded));
         drop(compacted);
-        self.reservation.shrink(scratch.saturating_add(copy));
+        self.reservation.shrink(scratch);
         result
     }
 

@@ -29,7 +29,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arrow_ipc::writer::{IpcWriteContext, IpcWriteOptions};
@@ -205,12 +205,88 @@ pub(crate) struct ManagerInner {
     /// write running).
     contexts: Mutex<Vec<(IpcWriteContext, ContextUse)>>,
     pub(crate) keep: usize,
+    /// Frame writes holding their memory, and how many ended: a write
+    /// refused spill scratch waits for one of them to end
+    /// ([`ManagerInner::wait_for_frame`]).
+    frames: Mutex<Frames>,
+    /// Signalled when a frame write ends.
+    frame_ended: Condvar,
     /// Holds the advisory lock; released by the kernel when dropped or when
     /// the process dies.
     _lock: File,
 }
 
+/// The frame writes of a manager that hold their memory.
+#[derive(Debug, Default)]
+struct Frames {
+    /// Writes holding memory now.
+    active: usize,
+    /// Writes that held memory and ended.
+    ended: u64,
+}
+
+/// How long a write refused spill scratch sleeps between cancellation
+/// checks while it waits for another frame write to end.
+const FRAME_WAIT_TICK: Duration = Duration::from_millis(20);
+
 impl ManagerInner {
+    /// The count of ended frame writes, taken before a write asks for its
+    /// memory, so a refusal can tell whether a write ended since.
+    pub(crate) fn frames_ended(&self) -> u64 {
+        self.frames
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ended
+    }
+
+    /// A frame write now holds its memory. It never waits for another
+    /// write before [`frame_end`](Self::frame_end), so a write waiting in
+    /// [`wait_for_frame`](Self::wait_for_frame) always wakes.
+    pub(crate) fn frame_begin(&self) {
+        self.frames
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .active += 1;
+    }
+
+    /// A frame write gave its memory back.
+    pub(crate) fn frame_end(&self) {
+        {
+            let mut f = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
+            f.active = f.active.saturating_sub(1);
+            f.ended += 1;
+        }
+        self.frame_ended.notify_all();
+    }
+
+    /// After a write was refused its spill scratch: whether to ask again.
+    /// True at once if a frame write ended since `seen` (it gave memory
+    /// back); false if none holds memory (waiting would not help: the
+    /// refusal stands); otherwise waits until one ends. The pools' spill
+    /// scratch floor is shared by the spills under them, so concurrent
+    /// writes can hold it all for a moment; each holder gives it back when
+    /// its frame is written, without waiting on another write.
+    ///
+    /// # Errors
+    /// [`SpillError::Cancelled`] if `scope` is cancelled while waiting.
+    pub(crate) fn wait_for_frame(&self, seen: u64, scope: &ScopeInner) -> Result<bool, SpillError> {
+        let mut f = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if f.ended != seen {
+                return Ok(true);
+            }
+            if f.active == 0 {
+                return Ok(false);
+            }
+            scope.check_cancelled()?;
+            f = self
+                .frame_ended
+                .wait_timeout(f, FRAME_WAIT_TICK)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
     /// Charges `bytes` against the cap, or refuses without charging.
     pub(crate) fn try_charge(&self, bytes: u64) -> Result<(), SpillError> {
         let mut used = self.used.load(Ordering::Acquire);
@@ -417,6 +493,8 @@ impl SpillManager {
                     stale_removed,
                     contexts: Mutex::new(Vec::new()),
                     keep: std::thread::available_parallelism().map_or(8, usize::from),
+                    frames: Mutex::new(Frames::default()),
+                    frame_ended: Condvar::new(),
                     _lock: lock,
                 }),
             });

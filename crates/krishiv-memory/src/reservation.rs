@@ -93,6 +93,12 @@ impl Reservation {
         self
     }
 
+    /// Whether growth may take the pools' spill-scratch floors
+    /// ([`for_spill_scratch`](Self::for_spill_scratch)).
+    pub(crate) fn is_spill_scratch(&self) -> bool {
+        self.scratch
+    }
+
     /// Makes `try_grow` take what credit does not cover with
     /// [`MemoryPool::try_reserve_unguarded`], outside the resident-set
     /// guard's cut. For growth whose refusal fails the query rather than
