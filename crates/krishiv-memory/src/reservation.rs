@@ -99,6 +99,12 @@ impl Reservation {
         self.scratch
     }
 
+    /// How long a spill write refused its scratch waits for other writes
+    /// to give the floor back ([`MemoryPool::spill_wait_timeout`]).
+    pub(crate) fn spill_wait_timeout(&self) -> std::time::Duration {
+        self.pool.spill_wait_timeout()
+    }
+
     /// Makes `try_grow` take what credit does not cover with
     /// [`MemoryPool::try_reserve_unguarded`], outside the resident-set
     /// guard's cut. For growth whose refusal fails the query rather than

@@ -155,12 +155,14 @@ impl SpillWriter {
 
     /// Appends one batch, weights included.
     ///
-    /// A writer on a spill-scratch reservation
-    /// ([`Reservation::for_spill_scratch`]) refused its frame's memory while
-    /// other frame writes of its manager hold memory waits for one of them to
-    /// end and asks again: the pools' scratch floor is shared by every spill
-    /// under them, and each frame write returns its part when the frame is
-    /// written (issue #1373).
+    /// The frame's memory (the copy of its view columns and its encoding
+    /// scratch) is asked for in one grant, so a writer holds all it needs or
+    /// nothing. A writer on a spill-scratch reservation
+    /// ([`Reservation::for_spill_scratch`]) refused it while other frame
+    /// writes of its manager hold memory waits for one of them to end and
+    /// asks again, for at most `krishiv.memory.spillWaitTimeout`: the pools'
+    /// scratch floor is shared by every spill under them, and each frame
+    /// write returns its part when the frame is written (issue #1373).
     ///
     /// A [`SpillError::Memory`] refusal is not fatal: nothing was written, so
     /// the driver can wait for memory and call again with the same batch.
@@ -184,54 +186,54 @@ impl SpillWriter {
         // holds): `decoded` below (the reader's bound, kept in the frame
         // header) counts a sliced list's whole child, which is not written.
         let written = u64::try_from(Self::frame_bytes(batch)).unwrap_or(u64::MAX);
-        loop {
-            let seen = self.scope.manager().frames_ended();
-            match self.write_frame(batch, copy, written) {
-                Err(SpillError::Memory(e)) => {
-                    // Spill scratch is shared by every spill under the
-                    // pool: while other frame writes hold it, wait for one
-                    // to give it back and ask again. A refused try is not a
-                    // frame write, so refused writers never wake each other.
-                    if !self.reservation.is_spill_scratch()
-                        || !self.scope.manager().wait_for_frame(seen, &self.scope)?
-                    {
-                        return Err(SpillError::Memory(e));
-                    }
-                }
-                other => return other,
-            }
-        }
-    }
-
-    /// One try of [`write`](Self::write): the frame's memory reserved (the
-    /// copy, then the encoding scratch; a refusal keeps none and is no frame
-    /// write), then the frame written as a frame write of the manager.
-    fn write_frame(&mut self, batch: &Batch, copy: usize, written: u64) -> Result<(), SpillError> {
-        self.reservation.try_grow(copy)?;
+        let compressed = self.scope.manager().codec() != SpillCodec::None;
+        // The scratch of a batch to compact is bounded before the copy is
+        // made, as `write_bytes` bounds it, and cut to the measure after.
+        let scratch = if copy == 0 {
+            scratch_bytes(batch, written, compressed)
+        } else {
+            compressed_scratch(batch, written, compressed, Largest::Frame)
+        };
+        let mut held = copy.saturating_add(scratch);
+        let wait = self
+            .reservation
+            .is_spill_scratch()
+            .then(|| self.reservation.spill_wait_timeout());
+        let reservation = &mut self.reservation;
+        self.scope
+            .manager()
+            .frame_grant(&self.scope, wait, || reservation.try_grow(held))??;
+        // Counted as a frame write since the grant; ends when dropped, also
+        // on unwind, after the memory is back.
+        let frame = FrameWrite(Arc::clone(&self.scope));
         let compacted = if copy == 0 {
             None
         } else {
             match self.guarded(|w| compact_batch(batch).map_err(|e| encode_error(&w.tmp, &e))) {
                 Ok(b) => Some(b),
                 Err(e) => {
-                    self.reservation.shrink(copy);
+                    self.reservation.shrink(held);
+                    drop(frame);
                     return Err(e);
                 }
             }
         };
         let batch = compacted.as_ref().unwrap_or(batch);
-        let decoded = decoded_bytes(batch);
-        let compressed = self.scope.manager().codec() != SpillCodec::None;
-        let scratch = scratch_bytes(batch, written, compressed);
-        if let Err(e) = self.reservation.try_grow(scratch) {
-            self.reservation.shrink(copy);
-            return Err(e.into());
+        if copy > 0 {
+            let exact = copy.saturating_add(scratch_bytes(batch, written, compressed));
+            if exact < held {
+                self.reservation.shrink(held - exact);
+            } else if let Err(e) = self.reservation.try_grow(exact - held) {
+                self.reservation.shrink(held);
+                drop(frame);
+                return Err(e.into());
+            }
+            held = exact;
         }
-        // Ends the frame write when dropped, also on unwind.
-        let frame = FrameWrite::begin(Arc::clone(&self.scope));
+        let decoded = decoded_bytes(batch);
         let result = self.guarded(|w| w.write_inner(batch, decoded));
         drop(compacted);
-        self.reservation.shrink(scratch.saturating_add(copy));
+        self.reservation.shrink(held);
         drop(frame);
         result
     }
@@ -901,16 +903,9 @@ mod write_stream_tests {
 }
 
 /// A frame write of a manager holding its memory
-/// ([`ManagerInner::frame_begin`](super::dir::ManagerInner::frame_begin)),
+/// ([`ManagerInner::frame_grant`](super::dir::ManagerInner::frame_grant)),
 /// ended when dropped, so a panic in the write cannot leave it counted.
 struct FrameWrite(Arc<ScopeInner>);
-
-impl FrameWrite {
-    fn begin(scope: Arc<ScopeInner>) -> Self {
-        scope.manager().frame_begin();
-        Self(scope)
-    }
-}
 
 impl Drop for FrameWrite {
     fn drop(&mut self) {

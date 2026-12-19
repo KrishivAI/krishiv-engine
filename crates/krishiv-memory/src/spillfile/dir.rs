@@ -30,7 +30,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arrow_ipc::writer::{IpcWriteContext, IpcWriteOptions};
 use arrow_schema::{ArrowError, SchemaRef};
@@ -207,7 +207,7 @@ pub(crate) struct ManagerInner {
     pub(crate) keep: usize,
     /// Frame writes holding their memory, and how many ended: a write
     /// refused spill scratch waits for one of them to end
-    /// ([`ManagerInner::wait_for_frame`]).
+    /// ([`ManagerInner::frame_grant`]).
     frames: Mutex<Frames>,
     /// Signalled when a frame write ends.
     frame_ended: Condvar,
@@ -230,18 +230,67 @@ struct Frames {
 const FRAME_WAIT_TICK: Duration = Duration::from_millis(20);
 
 impl ManagerInner {
-    /// The count of ended frame writes, taken before a write asks for its
-    /// memory, so a refusal can tell whether a write ended since.
-    pub(crate) fn frames_ended(&self) -> u64 {
-        self.frames
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .ended
+    /// Gives a frame write its memory: `grant` asks for it while the frames
+    /// lock is held, and a granted write counts as active before the lock is
+    /// released, so a write refused meanwhile always sees it (it holds
+    /// memory now, or it has ended). The caller ends the write with
+    /// [`frame_end`](Self::frame_end) once its memory is back.
+    ///
+    /// A refusal with `wait` set (a spill-scratch reservation: the pools'
+    /// floor is shared by every spill under them) waits while other frame
+    /// writes hold memory, and asks again each time one ends; each holder
+    /// gives its memory back when its frame is written, without waiting on
+    /// another write. The refusal stands when no frame write holds memory
+    /// (nothing would give it back: lent credit, another reservation's
+    /// scratch) and once `wait` has passed since the first refusal: frame
+    /// writes are counted per manager, not per pool, so writes of other
+    /// queries on this manager keep the count up while the floor stays held.
+    ///
+    /// Returns `Ok(Err(refusal))` when the refusal stands.
+    ///
+    /// # Errors
+    /// [`SpillError::Cancelled`] if `scope` is cancelled while waiting.
+    pub(crate) fn frame_grant<E>(
+        &self,
+        scope: &ScopeInner,
+        wait: Option<Duration>,
+        mut grant: impl FnMut() -> Result<(), E>,
+    ) -> Result<Result<(), E>, SpillError> {
+        let mut f = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut deadline = None;
+        loop {
+            scope.check_cancelled()?;
+            let refused = match grant() {
+                Ok(()) => {
+                    f.active += 1;
+                    return Ok(Ok(()));
+                }
+                Err(e) => e,
+            };
+            let Some(wait) = wait.filter(|_| f.active > 0) else {
+                return Ok(Err(refused));
+            };
+            let deadline = *deadline.get_or_insert_with(|| Instant::now() + wait);
+            // Until a frame write ends (`active > 0` holds until then).
+            let seen = f.ended;
+            while f.ended == seen {
+                scope.check_cancelled()?;
+                let now = Instant::now();
+                if now >= deadline {
+                    return Ok(Err(refused));
+                }
+                f = self
+                    .frame_ended
+                    .wait_timeout(f, FRAME_WAIT_TICK.min(deadline - now))
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+        }
     }
 
-    /// A frame write now holds its memory. It never waits for another
-    /// write before [`frame_end`](Self::frame_end), so a write waiting in
-    /// [`wait_for_frame`](Self::wait_for_frame) always wakes.
+    /// A frame write holds memory now, as after a granted
+    /// [`frame_grant`](Self::frame_grant).
+    #[cfg(test)]
     pub(crate) fn frame_begin(&self) {
         self.frames
             .lock()
@@ -253,48 +302,11 @@ impl ManagerInner {
     pub(crate) fn frame_end(&self) {
         {
             let mut f = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
+            debug_assert!(f.active > 0, "a frame write ends that never began");
             f.active = f.active.saturating_sub(1);
             f.ended += 1;
         }
         self.frame_ended.notify_all();
-    }
-
-    /// After a write was refused its spill scratch: whether to ask again.
-    /// True at once if a frame write ended since `seen` (it gave memory
-    /// back); false if none holds memory (waiting would not help: the
-    /// refusal stands); otherwise waits until one ends. The pools' spill
-    /// scratch floor is shared by the spills under them, so concurrent
-    /// writes can hold it all for a moment; each holder gives it back when
-    /// its frame is written, without waiting on another write. Only a try
-    /// that got all its memory is a frame write, so refused writers never
-    /// wake each other.
-    ///
-    /// The count is the manager's, the floor the pool's: a frame write of
-    /// another query on this manager also wakes the waiter (one more try),
-    /// and writers on other managers (the relation cache, a `MERGE` spool)
-    /// are not counted, so a refusal under their scratch stands. A writer
-    /// whose memory is lent credit returns it when the credit is released,
-    /// not at its frame end; a waiter woken before then is refused again
-    /// and fails as before once no frame write is left.
-    ///
-    /// # Errors
-    /// [`SpillError::Cancelled`] if `scope` is cancelled while waiting.
-    pub(crate) fn wait_for_frame(&self, seen: u64, scope: &ScopeInner) -> Result<bool, SpillError> {
-        let mut f = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
-        loop {
-            if f.ended != seen {
-                return Ok(true);
-            }
-            if f.active == 0 {
-                return Ok(false);
-            }
-            scope.check_cancelled()?;
-            f = self
-                .frame_ended
-                .wait_timeout(f, FRAME_WAIT_TICK)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
-        }
     }
 
     /// Charges `bytes` against the cap, or refuses without charging.
