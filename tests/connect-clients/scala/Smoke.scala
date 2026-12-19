@@ -81,13 +81,48 @@ object Smoke {
     }
   )
 
+  // DataFrame relation checks (IE-7a): plans built from API calls (local relation, filter, project,
+  // aggregate, join, sort, limit, union, distinct, temp view), the relations a SQL string never
+  // sends. The server must answer them as it answers the same query in SQL. Mirrors go/relations.go.
+  def relationChecks(spark: SparkSession): Seq[Res] = {
+    import org.apache.spark.sql.functions.{col, sum, upper}
+    import spark.implicits._
+    val data = Seq((1L, "a"), (2L, "b"), (3L, "a"))
+    def flat(df: => org.apache.spark.sql.DataFrame): List[String] =
+      df.collect().map(r => (0 until r.length).map(i => render(r.get(i))).mkString("[", " ", "]")).toList
+    def want(name: String, exp: String*)(df: => org.apache.spark.sql.DataFrame): Res =
+      timed("rel_" + name) {
+        val got = flat(df)
+        if (got == exp.toList) ("pass", "") else ("fail", s"rows: want ${exp.toList}, got $got")
+      }
+    Seq(
+      want("local_relation_collect", "[1 a]", "[2 b]", "[3 a]")(data.toDF("i", "s")),
+      want("filter_select", "[B]", "[A]")(
+        data.toDF("i", "s").filter(col("i") > 1L).select(upper(col("s")).as("u"))),
+      want("group_by_agg", "[a 4]", "[b 2]")(
+        data.toDF("i", "s").groupBy("s").agg(sum("i").as("t")).orderBy(col("s").asc)),
+      want("order_by_limit", "[3 a]", "[2 b]")(data.toDF("i", "s").orderBy(col("i").desc).limit(2)),
+      want("inner_join", "[2 b 2 x]", "[3 a 3 y]")(
+        data.toDF("i", "s").join(Seq((2L, "x"), (3L, "y")).toDF("j", "t"), col("i") === col("j"))
+          .orderBy(col("i").asc)),
+      want("union_distinct", "[a]", "[b]") {
+        val u = data.toDF("i", "s").select("s")
+        u.union(u).distinct().orderBy(col("s").asc)
+      },
+      want("temp_view_round_trip", "[3]") {
+        data.toDF("i", "s").createOrReplaceTempView("i5_view")
+        spark.sql("SELECT count(*) FROM i5_view")
+      }
+    )
+  }
+
   def main(args: Array[String]): Unit = {
     val Seq(remote, queriesFile, outFile) = args.toSeq
     val queries = ujson.read(Files.readString(Paths.get(queriesFile))).arr
     val results = Try(SparkSession.builder().remote(remote).getOrCreate()) match {
       case Failure(e) => Seq(Res("connect", "error", firstLine(e.toString), 0))
       case Success(spark) =>
-        try queries.map(q => timed(q("name").str)(runQuery(spark, q))).toSeq ++ apiChecks(spark)
+        try queries.map(q => timed(q("name").str)(runQuery(spark, q))).toSeq ++ apiChecks(spark) ++ relationChecks(spark)
         finally Try(spark.close())
     }
     val out = ujson.Obj(
