@@ -191,6 +191,59 @@ fn storable(namespace: &[String]) -> bool {
     !namespace.is_empty() && namespace.iter().all(|l| !l.is_empty() && !l.contains('.'))
 }
 
+/// Passes the file that `file` is, not the path it was opened by, through `policy`: on Linux its real path
+/// from `/proc/self/fd`; elsewhere the file the path names now must be the open one (same device and inode).
+pub(super) fn check_opened(
+    catalog: &str,
+    file: &std::fs::File,
+    path: &Path,
+    relation: &str,
+    policy: &dyn LocationPolicy,
+) -> Result<(), KrishivError> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let real = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()));
+        let uri = real.map(|p| format!("file://{}", p.display()));
+        let uri = uri.map_err(|e| KrishivCatalogFailure {
+            catalog: quoted(catalog),
+            relation_name: relation.to_owned(),
+            reason: format!("its metadata file cannot be identified ({})", e.kind()),
+        })?;
+        let _ = path;
+        check_location(catalog, relation, &uri, policy)
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        check_location(
+            catalog,
+            relation,
+            &format!("file://{}", path.display()),
+            policy,
+        )?;
+        let same = match (file.metadata(), std::fs::metadata(path)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        };
+        if same {
+            Ok(())
+        } else {
+            Err(KrishivCatalogFailure {
+                catalog: quoted(catalog),
+                relation_name: relation.to_owned(),
+                reason: "its metadata file changed while it was opened".to_owned(),
+            }
+            .into())
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (file, path, relation, policy);
+        Ok(())
+    }
+}
+
 impl Inner {
     fn relation(&self, namespace: &[String], name: &str) -> String {
         std::iter::once(self.name.as_str())
@@ -275,11 +328,13 @@ impl Inner {
             .into()
         };
         let mut bytes = Vec::new();
-        std::fs::File::open(path)
-            .and_then(|f| {
-                f.take(self.max_metadata_bytes.saturating_add(1))
-                    .read_to_end(&mut bytes)
-            })
+        let file = std::fs::File::open(path)
+            .map_err(|e| failure(format!("its metadata file cannot be read ({})", e.kind())))?;
+        // The check above looked at the path; a link swapped since could make the open land elsewhere. Check
+        // the file that is open, and read that one (#1324).
+        check_opened(&self.name, &file, path, relation, &*self.policy)?;
+        file.take(self.max_metadata_bytes.saturating_add(1))
+            .read_to_end(&mut bytes)
             .map_err(|e| failure(format!("its metadata file cannot be read ({})", e.kind())))?;
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > self.max_metadata_bytes {
             return Err(KrishivCatalogLimitExceeded {

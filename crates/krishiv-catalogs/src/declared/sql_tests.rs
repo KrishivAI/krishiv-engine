@@ -518,3 +518,35 @@ fn a_missing_directory_fails_the_call_and_the_next_call_tries_again() {
         Some(Vec::new())
     );
 }
+
+/// A policy that records the locations it is asked about and passes them all.
+struct Recording(std::sync::Mutex<Vec<String>>);
+
+impl crate::location::LocationPolicy for Recording {
+    fn check(&self, location: &str) -> Result<(), crate::location::LocationRule> {
+        self.0.lock().unwrap().push(location.to_owned());
+        Ok(())
+    }
+}
+
+/// #1324: the check after the open is on the file that is open, whatever the path names by then.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_metadata_check_follows_the_open_file_not_the_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = std::fs::canonicalize(dir.path()).unwrap();
+    let inside = dir.join("inside.json");
+    let outside = dir.join("outside.json");
+    std::fs::write(&inside, "{}").unwrap();
+    std::fs::write(&outside, "{}").unwrap();
+    let link = dir.join("link.json");
+    std::os::unix::fs::symlink(&inside, &link).unwrap();
+    let file = std::fs::File::open(&link).unwrap();
+    // The link is retargeted after the open, as an attacker would.
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let policy = Recording(std::sync::Mutex::new(Vec::new()));
+    super::sql::check_opened("lake", &file, &link, "t", &policy).unwrap();
+    let seen = policy.0.lock().unwrap().clone();
+    assert_eq!(seen, vec![format!("file://{}", inside.display())]);
+}
