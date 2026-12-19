@@ -224,6 +224,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.sql.cteRecursionRowLimit", &CTE_RECURSION_ROW_LIMIT),
     ("krishiv.sql.files.commitProtocol", &FILES_COMMIT_PROTOCOL),
     (
+        "krishiv.statement.maxResultBytes",
+        &STATEMENT_MAX_RESULT_BYTES,
+    ),
+    (
         "krishiv.ui.embed.hideAttribution",
         &UI_EMBED_HIDE_ATTRIBUTION,
     ),
