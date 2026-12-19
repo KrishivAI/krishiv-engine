@@ -593,6 +593,9 @@ async fn stream_out(
     let mut w =
         StreamWriter::try_new(Vec::new(), &shaped).map_err(|e| internal("stream schema", &e))?;
     let bytes = std::mem::take(w.get_mut());
+    // The schema message and the end-of-stream message count against the limit as the batches do.
+    sent = sent.saturating_add(bytes.len() as u64);
+    super::store::check_result_size(sent, max_result_bytes)?;
     send(record, tx, bytes, idle_timeout).await?;
     if let Some(began) = began.take() {
         let _ = began.send(StreamStart::Body);
@@ -609,6 +612,8 @@ async fn stream_out(
     }
     w.finish().map_err(|e| internal("stream end", &e))?;
     let bytes = std::mem::take(w.get_mut());
+    sent = sent.saturating_add(bytes.len() as u64);
+    super::store::check_result_size(sent, max_result_bytes)?;
     send(record, tx, bytes, idle_timeout).await?;
     drop(session);
     Ok(())

@@ -1745,11 +1745,25 @@ async fn bad_parameters_are_refused_and_unbound_markers_fail_the_statement() {
     let s = submit(
         &api,
         OPERATOR,
+        json!({"statement": "SELECT ?, ?", "parameters": [1]}),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "failed", "{s}");
+    assert_eq!(s["error"]["error_class"], "UNBOUND_SQL_PARAMETER");
+    // A named marker beside a positional one is Spark's mixed-parameters error.
+    let s = submit(
+        &api,
+        OPERATOR,
         json!({"statement": "SELECT ?, :a", "parameters": [1]}),
     )
     .await
     .json();
     assert_eq!(s["state"], "failed", "{s}");
+    assert_eq!(
+        s["error"]["error_class"],
+        "INVALID_QUERY_MIXED_QUERY_PARAMETERS"
+    );
 }
 
 async fn submit_keyed(api: &Api, token: &str, key: &str, body: Value) -> Answer {
@@ -1807,13 +1821,17 @@ async fn a_repeated_idempotency_key_answers_with_the_first_statement() {
     assert_eq!(again.json()["result"], first_rows, "nothing ran again");
     // Another key, or no key, is a new statement.
     let other = submit_keyed(&api, OPERATOR, "key-2", body.clone()).await;
+    assert_eq!(other.status, 200, "{}", other.json());
+    assert!(other.json()["statement_id"].is_string(), "{}", other.json());
     assert_ne!(other.json()["statement_id"], first_id);
-    assert_ne!(
-        submit(&api, OPERATOR, body.clone()).await.json()["statement_id"],
-        first_id
-    );
+    let unkeyed = submit(&api, OPERATOR, body.clone()).await;
+    assert_eq!(unkeyed.status, 200, "{}", unkeyed.json());
+    assert!(unkeyed.json()["statement_id"].is_string());
+    assert_ne!(unkeyed.json()["statement_id"], first_id);
     // The key belongs to its caller.
     let admin = submit_keyed(&api, ADMIN, "key-1", body).await;
+    assert_eq!(admin.status, 200, "{}", admin.json());
+    assert!(admin.json()["statement_id"].is_string(), "{}", admin.json());
     assert_ne!(admin.json()["statement_id"], first_id);
     assert!(admin.headers.get("idempotent-replayed").is_none());
 }
@@ -1900,6 +1918,25 @@ async fn a_result_past_the_statement_limit_fails_whether_kept_or_streamed() {
     .await
     .json();
     assert_eq!(ok["state"], "succeeded", "{ok}");
+    assert_eq!(ok["result"], json!({"rows": [[1]]}), "{ok}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_streamed_schema_counts_against_the_statement_limit() {
+    // One row is a few bytes of batch, but the schema message alone is past 16 bytes.
+    let api = api_with(|c| c.max_result_bytes = 16);
+    let response = stream_response(&api, "SELECT 1 AS a_column_with_a_long_enough_name").await;
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await;
+    // Refused before the first byte or cut after it: either way the limit's class is the answer.
+    let text = body.map_or_else(
+        |_| String::new(),
+        |b| String::from_utf8_lossy(&b).into_owned(),
+    );
+    assert!(
+        text.contains("KRISHIV_STATEMENT_RESULT_TOO_LARGE"),
+        "{status} {text}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1907,13 +1944,28 @@ async fn a_replay_honours_on_wait_timeout_cancel_when_the_first_request_is_gone(
     let api = api();
     let body = json!({"statement": SLOW, "wait_timeout": 1, "on_wait_timeout": "cancel"});
     // The first request's connection drops while it waits: its handler, and its cancel, are gone.
-    let first = tokio::time::timeout(
-        Duration::from_millis(300),
-        submit_keyed(&api, OPERATOR, "retry", body.clone()),
-    )
-    .await;
-    assert!(first.is_err(), "the first request was still waiting");
-    let again = submit_keyed(&api, OPERATOR, "retry", body).await.json();
+    // It is dropped once its statement is running (its session is open: that comes before the
+    // statement is admitted, so the wait below also covers the admission), not after a guessed delay.
+    {
+        let first = submit_keyed(&api, OPERATOR, "retry", body.clone());
+        tokio::pin!(first);
+        let running = async {
+            while api.manager.counts().live == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+        tokio::select! {
+            _ = &mut first => panic!("the first request answered before it was dropped"),
+            () = running => {}
+        }
+    }
+    let again = submit_keyed(&api, OPERATOR, "retry", body).await;
+    assert_eq!(
+        again.headers["idempotent-replayed"], "true",
+        "a replay, not a new statement"
+    );
+    let again = again.json();
     assert_eq!(again["state"], "cancelled", "{again}");
 }
 
