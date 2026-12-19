@@ -41,6 +41,7 @@ mod server;
 mod spill;
 mod sql_session;
 mod statement;
+mod stream;
 mod ui_embed;
 pub use access::{
     ACCESS_EXTERNAL_ENDPOINT, ACCESS_EXTERNAL_SECURABLES, ACCESS_EXTERNAL_TIMEOUT,
@@ -118,6 +119,11 @@ pub use statement::{
     STATEMENT_CHUNK_BYTES, STATEMENT_ENABLED, STATEMENT_MAX_ACTIVE_PER_CALLER,
     STATEMENT_MAX_RESULT_BYTES, STATEMENT_MAX_STORE_BYTES, STATEMENT_RESULT_DIR,
     STATEMENT_RESULT_TTL, STATEMENT_STREAM_IDLE_TIMEOUT,
+};
+pub use stream::{
+    EXPERIMENTAL_STREAM_ADAPT_EPOCHS, EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
+    STREAM_MAX_EPOCH_INTERVAL, STREAM_MAX_FRAME_BYTES, STREAM_MIN_INPUT_BYTES,
+    STREAM_RECEIVER_BYTES,
 };
 pub use ui_embed::{
     UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS, UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL,
@@ -284,6 +290,11 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SPILL_DROP_BEHIND_BYTES,
     &EXPERIMENTAL_IVM,
     &EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
+    &STREAM_MIN_INPUT_BYTES,
+    &STREAM_RECEIVER_BYTES,
+    &STREAM_MAX_FRAME_BYTES,
+    &STREAM_MAX_EPOCH_INTERVAL,
+    &EXPERIMENTAL_STREAM_ADAPT_EPOCHS,
     &RUNTIME_FILTER_BLOOM_AT_SCALE,
     &RUNTIME_FILTER_BLOOM_MEMORY_TIER,
     &RUNTIME_FILTER_EQUATED_SITES,
@@ -1086,18 +1097,6 @@ pub static EXPERIMENTAL_IVM: ConfigEntry = ConfigEntry {
     doc: "Experimental: incremental maintenance of materialized views.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
-    version_added: "0.1.0",
-    spark_alias: None,
-};
-
-/// Experimental: unaligned streaming checkpoints.
-pub static EXPERIMENTAL_UNALIGNED_CHECKPOINTS: ConfigEntry = ConfigEntry {
-    key: "krishiv.experimental.unalignedCheckpoints",
-    value_type: ValueType::Bool,
-    default: Some(ConfigValue::Bool(false)),
-    doc: "Experimental: allow unaligned checkpoints under sustained backpressure.",
-    scope: Scope::Cluster,
-    settable_by: SettableBy::Startup,
     version_added: "0.1.0",
     spark_alias: None,
 };

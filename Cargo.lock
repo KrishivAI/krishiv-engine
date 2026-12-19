@@ -3806,6 +3806,7 @@ dependencies = [
  "krishiv-scheduler",
  "krishiv-shuffle",
  "krishiv-sql",
+ "krishiv-stream",
  "krishiv-types",
  "krishiv-udf-sdk",
  "object_store",
@@ -3862,15 +3863,18 @@ dependencies = [
 name = "krishiv-stream"
 version = "0.3.0"
 dependencies = [
+ "arrow-array 60.2.0",
  "arrow-schema 60.2.0",
  "futures",
  "krishiv-common",
  "krishiv-exec",
+ "krishiv-memory",
  "krishiv-state",
  "krishiv-types",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]
