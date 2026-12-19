@@ -298,7 +298,9 @@ impl DeltaMvTable {
                     .map_err(|e| internal(format!("partitionBy as JSON: {e}")))
             );
             let head = delta(snapshot.version());
-            if or_discard!(self.holds_mark(&snapshot, &txn).await) {
+            // Another table's mark is not this table's replay: the id is checked first, the
+            // constraint refusals stay after the replay shortcut.
+            if state.id == table_id && or_discard!(self.holds_mark(&snapshot, &txn).await) {
                 discard(&self.engine, files.take()).await;
                 let marked = self
                     .marked_version(&txn.app_id, txn.version, snapshot.version())

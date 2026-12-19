@@ -190,6 +190,28 @@ fn another_table_id_is_refused_before_anything_is_written() {
 }
 
 #[test]
+fn a_replacement_table_holding_the_epoch_is_refused_not_replayed() {
+    let mut env = Env::new();
+    committed(&env.overwrite(1, vec![batch(&[1])]));
+    env.sync();
+    let next = env.head() + 1;
+    // The sink itself, past `commit_overwrite`'s own mark check.
+    let sink = env.sink();
+    let c = env
+        .rt
+        .block_on(krishiv_exec::mv_table::MvSink::overwrite(
+            &sink,
+            &group(1),
+            "8f0b4c1e-0000-4000-8000-0000000000ff",
+            q(),
+            vec![batch(&[1])],
+        ))
+        .unwrap();
+    assert_eq!(refused(&c), MetadataChange::TableReplaced);
+    assert!(!env.has_commit(next), "no commit was made");
+}
+
+#[test]
 fn constraints_are_refused_a_check_before_a_not_null() {
     let mut env = Env::new();
     env.alter(

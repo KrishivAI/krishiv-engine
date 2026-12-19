@@ -193,6 +193,60 @@ fn converting_q_against_its_own_schema_keeps_every_id_and_doc() {
 }
 
 #[test]
+fn list_and_map_children_keep_their_docs_while_their_type_stays() {
+    let head = schema(vec![
+        NestedField::optional(
+            1,
+            "l",
+            Type::List(ListType::new(
+                NestedField::list_element(2, prim(PrimitiveType::Long), false)
+                    .with_doc("elem")
+                    .into(),
+            )),
+        ),
+        NestedField::optional(
+            3,
+            "m",
+            Type::Map(MapType::new(
+                NestedField::map_key_element(4, prim(PrimitiveType::String))
+                    .with_doc("key")
+                    .into(),
+                NestedField::map_value_element(5, prim(PrimitiveType::Long), false)
+                    .with_doc("val")
+                    .into(),
+            )),
+        ),
+    ]);
+    let q = q(&[
+        (
+            "l",
+            DataType::Array(Arc::new(ArrayType::new(DataType::Long, false))),
+            true,
+        ),
+        (
+            "m",
+            DataType::Map(Arc::new(SparkMap::new(
+                DataType::String,
+                DataType::Long,
+                false,
+            ))),
+            true,
+        ),
+        ("added", DataType::Integer, true),
+    ]);
+    let got = mv_schema(&q, &head, 5).unwrap();
+    let Type::List(l) = &*got.as_struct().field_by_name("l").unwrap().field_type else {
+        panic!("l is a list");
+    };
+    assert_eq!(l.element_field.doc.as_deref(), Some("elem"));
+    let Type::Map(m) = &*got.as_struct().field_by_name("m").unwrap().field_type else {
+        panic!("m is a map");
+    };
+    assert_eq!(m.key_field.doc.as_deref(), Some("key"));
+    assert_eq!(m.value_field.doc.as_deref(), Some("val"));
+}
+
+#[test]
 fn same_columns_compares_names_order_and_types_only() {
     let base = head();
     // Other ids, no docs, other nullability: equal.

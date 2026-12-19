@@ -385,6 +385,17 @@ fn mv_struct(
     Ok(iceberg::spec::StructType::new(out))
 }
 
+/// `field` with the head child's doc when the child keeps its type (as `mv_struct` does).
+fn with_kept_doc(field: NestedField, head: Option<&std::sync::Arc<NestedField>>) -> NestedField {
+    match head.filter(|h| same_type(&h.field_type, &field.field_type)) {
+        Some(h) => match h.doc.clone() {
+            Some(doc) => field.with_doc(doc),
+            None => field,
+        },
+        None => field,
+    }
+}
+
 fn mv_type(t: &DataType, head: Option<&Type>, ids: &mut FreshIds) -> Result<Type, KrishivError> {
     let p = |p: PrimitiveType| Ok(Type::Primitive(p));
     match t {
@@ -416,9 +427,8 @@ fn mv_type(t: &DataType, head: Option<&Type>, ids: &mut FreshIds) -> Result<Type
             };
             let ty = mv_type(a.element_type(), h.map(|h| h.field_type.as_ref()), ids)?;
             let id = ids.id_for(h.map(AsRef::as_ref), &ty)?;
-            Ok(Type::List(iceberg::spec::ListType::new(
-                NestedField::list_element(id, ty, false).into(),
-            )))
+            let element = with_kept_doc(NestedField::list_element(id, ty, false), h);
+            Ok(Type::List(iceberg::spec::ListType::new(element.into())))
         }
         DataType::Map(m) => {
             let (hk, hv) = match head {
@@ -429,9 +439,12 @@ fn mv_type(t: &DataType, head: Option<&Type>, ids: &mut FreshIds) -> Result<Type
             let key_id = ids.id_for(hk.map(AsRef::as_ref), &key)?;
             let value = mv_type(m.value_type(), hv.map(|h| h.field_type.as_ref()), ids)?;
             let value_id = ids.id_for(hv.map(AsRef::as_ref), &value)?;
+            let key_field = with_kept_doc(NestedField::map_key_element(key_id, key), hk);
+            let value_field =
+                with_kept_doc(NestedField::map_value_element(value_id, value, false), hv);
             Ok(Type::Map(iceberg::spec::MapType::new(
-                NestedField::map_key_element(key_id, key).into(),
-                NestedField::map_value_element(value_id, value, false).into(),
+                key_field.into(),
+                value_field.into(),
             )))
         }
         other => Err(unsupported(format!(
