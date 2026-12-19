@@ -107,7 +107,7 @@ def exceptions() -> dict[tuple[str, str], str]:
 
 def _session():
     """The page's `spark`: the session the docs assume (`krishiv.session()`), made before the page's first block."""
-    import krishiv
+    import krishiv  # ty: ignore[unresolved-import]  # the wheel under test, not the python/ env
 
     return krishiv.session()
 
