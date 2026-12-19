@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! [`StreamTask`]: the long-running loop of one streaming task (S3, ADR 0015 §6). It reads a frame,
-//! hands it to its [`FrameStep`], and sends what the step produced before it reads again, so a
+//! hands it to its [`FrameStep`], and sends each output the step produces before it asks for the
+//! next and before it reads again, so a
 //! slow receiver's missing credit stops the loop's reads, which stops its senders' credit in turn:
 //! backpressure reaches the sources through the await chain, with no buffer of its own.
 //!
@@ -18,8 +19,9 @@
 //! query's cancellation error at its next await, and dropping the task (or the `run` future)
 //! drops its reader and writer, which release their credit reservations.
 //!
-//! **Cancel safety.** A pending output send is never dropped except when the task itself is
-//! cancelled, and a task whose `run` was dropped mid-send refuses to run again: a `Data` send
+//! **Cancel safety.** A pending output send, and a pending step or ack future, is never dropped
+//! except when the task itself is cancelled, and a task whose `run` was dropped between a frame's
+//! `accept` and its last output refuses to run again: a `Data` send
 //! hands over its slices (and routed parts) across awaits, so a dropped send would deliver part
 //! of a batch and lose the rest. The loop therefore races a send only
 //! against the query's cancellation, which ends the task; the receivers then see their sender gone
@@ -29,13 +31,22 @@
 //! order, so one slow downstream task stalls the others, and that time is the whole task's
 //! *backpressured* time (as in Flink; skew shows up as backpressure).
 //!
-//! **Memory.** The receivers' credit reservations bound what is queued between tasks. What a task
-//! holds while it waits for credit (the step's output, up to a whole routed batch) is charged to
-//! its in-flight reservation ([`StreamTask::with_in_flight`]) until each frame is sent, so the
-//! memory pool sees it and the bound is real: credit plus one output per task. The whole output is
-//! grown at once before the first send, through the pool's arbitration: an output it cannot make
-//! room for fails the task with a memory error (`UNABLE_TO_ACQUIRE_MEMORY`); the task does not
-//! wait for downstream credit to free memory first.
+//! **Memory.** The receivers' credit reservations bound what is queued between tasks. The step
+//! hands the loop one output at a time ([`FrameStep::next_output`]), and is asked for the next only
+//! after the last was sent, so an emit larger than memory stays stepped. The output the task holds
+//! while it waits for credit (up to a whole routed batch) is charged to its in-flight reservation
+//! ([`StreamTask::with_in_flight`]) until it is sent, so the memory pool sees it and the bound is
+//! real: credit plus one output per task. The output is grown through the pool's arbitration
+//! before its send: an output it cannot make room for fails the task with a memory error
+//! (`UNABLE_TO_ACQUIRE_MEMORY`); the task does not wait for downstream credit to free memory first.
+//!
+//! **Acks** (S2 §2, S0 §2.2). At a barrier the loop reads the input's positions
+//! ([`FrameInput::barrier_positions`], a source task's cut) and hands them to the step with the
+//! frame. After a `Barrier` went out on the output, the loop takes the step's ack
+//! ([`FrameStep::take_ack`]) and hands it to the task's [`AckSink`] as [`AckKind::Barrier`]; after
+//! an `End` went out, as [`AckKind::Ended`] (the ended task's last ack, S2 R15), so the rows after
+//! its last barrier reach a manifest. A step that returns an ack in a task without a sink is an
+//! `INTERNAL_ERROR`: the ack would be lost.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -46,16 +57,31 @@ use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::stream::{StreamExchangeReader, StreamExchangeWriter, StreamFrame};
 use krishiv_exec::{OperatorId, OperatorMetrics, QueryContext};
 use krishiv_memory::{Clock, Reservation};
-use krishiv_types::batch::Batch;
+use krishiv_types::stream::{SourceOffset, SourceSplit};
+
+use crate::ack::BarrierAck;
+use crate::source::ReadUnit;
+
+/// Per read unit, a source's position at a barrier.
+pub type SourcePositions = Vec<(SourceSplit, ReadUnit, SourceOffset)>;
 
 /// Where a task's frames come from: the merged, aligned input of a stream exchange, or (S2) a
 /// source's epoch driver.
 pub trait FrameInput: Send {
-    /// The next frame; `None` once the input is finished (after its `End`).
+    /// The next frame with the index of the input it came from (the aligner's index over every
+    /// edge of the task; 0 for an input with one); `None` once the input is finished (after its
+    /// `End`).
     ///
     /// # Errors
     /// The input's error (a protocol violation, a lost sender, a source failure).
-    fn next(&mut self) -> BoxFuture<'_, Result<Option<StreamFrame>, KrishivError>>;
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<(usize, StreamFrame)>, KrishivError>>;
+
+    /// Called right after `next` returned a `Barrier`: per read unit, the input's position, which
+    /// covers exactly the rows it returned before the barrier (a source task's cut). Empty for an
+    /// input that reads no source.
+    fn barrier_positions(&self) -> SourcePositions {
+        Vec::new()
+    }
 }
 
 /// Where a task's frames go: the next stage's stream exchange, or (S6) a sink.
@@ -67,50 +93,91 @@ pub trait FrameOutput: Send {
     fn send(&mut self, frame: StreamFrame) -> BoxFuture<'_, Result<(), KrishivError>>;
 }
 
-/// What a task does with each frame: the seam S2's barrier step and the stateful operators
-/// (S0 §3.2) plug into. Sync and bounded, as batch operators are: the loop does the waiting.
-pub trait FrameStep: Send {
-    /// Rows: pushes the frames to send onto `out`.
-    ///
-    /// # Errors
-    /// The operator's error; it ends the task.
-    fn on_data(&mut self, batch: Batch, out: &mut Vec<StreamFrame>) -> Result<(), KrishivError>;
+/// What the loop hands a step with a frame.
+#[derive(Debug, Clone, Copy)]
+pub struct StepInput<'a> {
+    /// At a barrier: the input's [`barrier_positions`](FrameInput::barrier_positions) (for an
+    /// epoch-batched source task, the ends of the epoch's units). Empty for every other frame.
+    pub source_positions: &'a [(SourceSplit, ReadUnit, SourceOffset)],
+}
 
-    /// A control frame (`EpochStart`, `Barrier`, `Watermark`, `End`): pushes the frames to send
-    /// onto `out`. A step that drops `End` keeps the task running until its input ends.
+/// What a task does with each frame: the seam S2's barrier step and the stateful operators
+/// (S0 §3.2) plug into (S2 §2). The loop calls [`accept`](Self::accept) with a frame, then
+/// [`next_output`](Self::next_output) until it returns `None`, sending each output before it asks
+/// for the next. A step's future is dropped only when the task is cancelled.
+pub trait FrameStep: Send {
+    /// Takes `frame`, read from input `input`.
     ///
     /// # Errors
     /// The operator's error; it ends the task.
-    fn on_control(
-        &mut self,
+    fn accept<'a>(
+        &'a mut self,
+        input: usize,
         frame: StreamFrame,
-        out: &mut Vec<StreamFrame>,
-    ) -> Result<(), KrishivError>;
+        at: &'a StepInput<'a>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>>;
+
+    /// The next output for the frame accepted last; `None` when there is none left. Asked again
+    /// only after the previous output was sent, so one output is in flight per task. A step that
+    /// never passes on `End` keeps the task running until its input ends.
+    ///
+    /// # Errors
+    /// The operator's error; it ends the task.
+    fn next_output(&mut self) -> BoxFuture<'_, Result<Option<StreamFrame>, KrishivError>>;
+
+    /// After a `Barrier` (or an `End`) the step returned was sent: the ack of that barrier (or the
+    /// ended task's last ack), if it has one.
+    fn take_ack(&mut self) -> Option<BarrierAck>;
+}
+
+/// Which frame an ack follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AckKind {
+    /// A `Barrier(e)`: the task's ack of epoch `e`.
+    Barrier,
+    /// The task's `End`: its last ack (S2 R15), taken after the `End` went out.
+    Ended,
+}
+
+/// Where a task's acks go: S2's epoch coordinator.
+pub trait AckSink: Send {
+    /// Hands `ack` over.
+    ///
+    /// # Errors
+    /// The coordinator is gone; it ends the task.
+    fn ack(&self, ack: BarrierAck, kind: AckKind) -> BoxFuture<'_, Result<(), KrishivError>>;
 }
 
 /// A step that forwards every frame unchanged (a stateless stage before S2's barrier step).
-#[derive(Debug, Default, Clone, Copy)]
-pub struct PassThrough;
+#[derive(Debug, Default, Clone)]
+pub struct PassThrough {
+    pending: Option<StreamFrame>,
+}
 
 impl FrameStep for PassThrough {
-    fn on_data(&mut self, batch: Batch, out: &mut Vec<StreamFrame>) -> Result<(), KrishivError> {
-        out.push(StreamFrame::Data(batch));
-        Ok(())
+    fn accept<'a>(
+        &'a mut self,
+        _input: usize,
+        frame: StreamFrame,
+        _at: &'a StepInput<'a>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        self.pending = Some(frame);
+        Box::pin(std::future::ready(Ok(())))
     }
 
-    fn on_control(
-        &mut self,
-        frame: StreamFrame,
-        out: &mut Vec<StreamFrame>,
-    ) -> Result<(), KrishivError> {
-        out.push(frame);
-        Ok(())
+    fn next_output(&mut self) -> BoxFuture<'_, Result<Option<StreamFrame>, KrishivError>> {
+        Box::pin(std::future::ready(Ok(self.pending.take())))
+    }
+
+    fn take_ack(&mut self) -> Option<BarrierAck> {
+        None
     }
 }
 
 impl FrameInput for StreamExchangeReader {
-    fn next(&mut self) -> BoxFuture<'_, Result<Option<StreamFrame>, KrishivError>> {
-        Box::pin(self.recv())
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<(usize, StreamFrame)>, KrishivError>> {
+        // One merged, aligned input until S2 part A moves the aligner into the task (R4).
+        Box::pin(async move { Ok(self.recv().await?.map(|frame| (0, frame))) })
     }
 }
 
@@ -202,8 +269,11 @@ pub struct StreamTask<I, S, O> {
     clock: Arc<dyn Clock>,
     meter: Arc<TaskMeter>,
     in_flight: Option<Reservation>,
+    acks: Option<Box<dyn AckSink>>,
     operator: Option<(OperatorId, OperatorMetrics)>,
-    /// Set while a send is under way and after any error: a `run` dropped mid-send (or one that
+    /// Set from a frame's `accept` until its last output and ack went, and after any error: a
+    /// `run` dropped in between (or one that failed) may leave part of the step's output unsent,
+    /// so the task must not read on and let a `Barrier` follow a partly sent batch. Set while a send is under way and after any error: a `run` dropped mid-send (or one that
     /// failed) leaves part of the step's output unsent, so the task must not read on and let a
     /// `Barrier` follow a partly sent batch.
     poisoned: bool,
@@ -228,6 +298,7 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
             clock,
             meter: Arc::default(),
             in_flight: None,
+            acks: None,
             operator: None,
             poisoned: false,
         }
@@ -238,6 +309,13 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
     #[must_use]
     pub fn with_in_flight(mut self, reservation: Reservation) -> Self {
         self.in_flight = Some(reservation);
+        self
+    }
+
+    /// The same task, handing its step's acks to `sink` (see the module docs).
+    #[must_use]
+    pub fn with_acks(mut self, sink: Box<dyn AckSink>) -> Self {
+        self.acks = Some(sink);
         self
     }
 
@@ -290,17 +368,15 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
     }
 
     async fn run_frames(&mut self, query: &QueryContext) -> Result<TaskTimes, KrishivError> {
-        let mut out = Vec::new();
         loop {
             query.check_cancelled()?;
             let t0 = self.clock.now();
-            let frame = cancellable(query, self.input.next()).await?;
+            let next = cancellable(query, self.input.next()).await?;
             let t1 = self.clock.now();
             add(&self.meter.idle_ns, nanos(t0, t1));
-            let Some(frame) = frame else {
+            let Some((input, frame)) = next else {
                 return Ok(self.meter.read());
             };
-            let mut ended = false;
             if let Some((rows, bytes)) = rows_and_bytes(&frame) {
                 add(&self.meter.rows_in, rows);
                 add(&self.meter.bytes_in, bytes);
@@ -310,22 +386,22 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
                 }
             }
             let barrier = matches!(frame, StreamFrame::Barrier(_));
-            let stepped = match frame {
-                StreamFrame::Data(batch) => self.step.on_data(batch, &mut out),
-                control => self.step.on_control(control, &mut out),
+            let positions = if barrier {
+                self.input.barrier_positions()
+            } else {
+                Vec::new()
             };
-            let t2 = self.clock.now();
-            add(&self.meter.busy_ns, nanos(t1, t2));
-            if let Some((_, m)) = self.operator.as_mut() {
-                m.compute_time += Duration::from_nanos(nanos(t1, t2));
-            }
-            if barrier {
-                add(&self.meter.barrier_ns, nanos(t1, t2));
-            }
-            stepped?;
-            let sent = self.send_all(query, &mut out, &mut ended).await;
-            add(&self.meter.backpressured_ns, nanos(t2, self.clock.now()));
-            sent?;
+            // Cleared only once the frame's last output and ack went: a future dropped in
+            // between leaves it set.
+            self.poisoned = true;
+            let at = StepInput {
+                source_positions: &positions,
+            };
+            let accepted = cancellable(query, self.step.accept(input, frame, &at)).await;
+            self.busy(t1, self.clock.now(), barrier);
+            accepted?;
+            let ended = self.drain(query, barrier).await?;
+            self.poisoned = false;
             if ended {
                 return Ok(self.meter.read());
             }
@@ -334,61 +410,94 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
 }
 
 impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
-    /// Sends `out` in order, holding its unsent batches in the in-flight reservation.
-    async fn send_all(
+    fn busy(&mut self, from: Instant, to: Instant, barrier: bool) {
+        let ns = nanos(from, to);
+        add(&self.meter.busy_ns, ns);
+        if barrier {
+            add(&self.meter.barrier_ns, ns);
+        }
+        if let Some((_, m)) = self.operator.as_mut() {
+            m.compute_time += Duration::from_nanos(ns);
+        }
+    }
+
+    /// Asks the step for its outputs one at a time and sends each before asking again; hands the
+    /// step's ack over after each `Barrier` and `End`. Returns whether an `End` went out.
+    async fn drain(&mut self, query: &QueryContext, barrier: bool) -> Result<bool, KrishivError> {
+        let mut ended = false;
+        loop {
+            let t0 = self.clock.now();
+            let next = cancellable(query, self.step.next_output()).await;
+            let t1 = self.clock.now();
+            self.busy(t0, t1, barrier);
+            let Some(frame) = next? else {
+                return Ok(ended);
+            };
+            let kind = match frame {
+                StreamFrame::Barrier(_) => Some(AckKind::Barrier),
+                StreamFrame::End => Some(AckKind::Ended),
+                _ => None,
+            };
+            ended |= kind == Some(AckKind::Ended);
+            let sent = self.send_one(query, frame).await;
+            let sent = match (sent, kind) {
+                (Ok(()), Some(kind)) => self.hand_ack(query, kind).await,
+                (sent, _) => sent,
+            };
+            add(&self.meter.backpressured_ns, nanos(t1, self.clock.now()));
+            sent?;
+        }
+    }
+
+    /// Hands the step's ack, if any, to the sink as `kind`.
+    async fn hand_ack(&mut self, query: &QueryContext, kind: AckKind) -> Result<(), KrishivError> {
+        let Some(ack) = self.step.take_ack() else {
+            return Ok(());
+        };
+        let Some(sink) = self.acks.as_ref() else {
+            return Err(InternalError {
+                message: format!(
+                    "stream task: the step returned an ack of epoch {} ({kind:?}) but the task \
+                     has no ack sink",
+                    ack.epoch.0
+                ),
+            }
+            .into());
+        };
+        cancellable(query, sink.ack(ack, kind)).await
+    }
+
+    /// Sends one output, holding its batch in the in-flight reservation until it went.
+    async fn send_one(
         &mut self,
         query: &QueryContext,
-        out: &mut Vec<StreamFrame>,
-        ended: &mut bool,
+        frame: StreamFrame,
     ) -> Result<(), KrishivError> {
-        // Cleared only once every frame went: a future dropped in between leaves it set.
-        self.poisoned = true;
-        let mut held: usize = out
-            .iter()
-            .filter_map(rows_and_bytes)
-            .map(|(_, bytes)| usize::try_from(bytes).unwrap_or(usize::MAX))
-            .fold(0, usize::saturating_add);
+        let counted = rows_and_bytes(&frame);
+        let held = counted.map_or(0, |(_, bytes)| usize::try_from(bytes).unwrap_or(usize::MAX));
         self.meter.held_bytes.store(held as u64, Ordering::Relaxed);
         if let Some(reservation) = self.in_flight.as_mut()
             && held > 0
         {
             let grow = async { reservation.grow(held).await.map_err(KrishivError::from) };
             if let Err(e) = cancellable(query, Box::pin(grow)).await {
-                out.clear();
                 self.meter.held_bytes.store(0, Ordering::Relaxed);
                 return Err(e);
             }
         }
-        let mut sent = Ok(());
-        for frame in out.drain(..) {
-            *ended |= matches!(frame, StreamFrame::End);
-            let counted = rows_and_bytes(&frame);
-            if sent.is_err() {
-                continue;
-            }
-            sent = cancellable(query, self.output.send(frame)).await;
-            if let (Ok(()), Some((rows, bytes))) = (&sent, counted) {
-                add(&self.meter.rows_out, rows);
-                add(&self.meter.bytes_out, bytes);
-                if let Some((_, m)) = self.operator.as_mut() {
-                    m.rows_out += rows;
-                    m.batches_out += 1;
-                }
-                let bytes = usize::try_from(bytes).unwrap_or(usize::MAX).min(held);
-                held -= bytes;
-                self.meter.held_bytes.store(held as u64, Ordering::Relaxed);
-                if let Some(reservation) = self.in_flight.as_mut() {
-                    reservation.shrink(bytes);
-                }
+        let sent = cancellable(query, self.output.send(frame)).await;
+        if let (Ok(()), Some((rows, bytes))) = (&sent, counted) {
+            add(&self.meter.rows_out, rows);
+            add(&self.meter.bytes_out, bytes);
+            if let Some((_, m)) = self.operator.as_mut() {
+                m.rows_out += rows;
+                m.batches_out += 1;
             }
         }
         if let Some(reservation) = self.in_flight.as_mut() {
             reservation.shrink(held);
         }
         self.meter.held_bytes.store(0, Ordering::Relaxed);
-        if sent.is_ok() {
-            self.poisoned = false;
-        }
         sent
     }
 }

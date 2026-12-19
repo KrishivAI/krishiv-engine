@@ -96,14 +96,14 @@ struct Generator {
 }
 
 impl FrameInput for Generator {
-    fn next(&mut self) -> BoxFuture<'_, Result<Option<StreamFrame>, KrishivError>> {
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<(usize, StreamFrame)>, KrishivError>> {
         let frame = if self.next < FRAMES {
             self.next += 1;
             StreamFrame::Data(batch((self.next - 1) * ROWS))
         } else {
             StreamFrame::End
         };
-        Box::pin(async move { Ok(Some(frame)) })
+        Box::pin(async move { Ok(Some((0, frame))) })
     }
 }
 
@@ -224,7 +224,7 @@ fn a_fast_source_slows_to_a_slow_sink_and_its_time_is_backpressured() {
         let id = held.register("in-flight", None);
         let mut task = StreamTask::new(
             Generator { next: 0 },
-            PassThrough,
+            PassThrough::default(),
             output,
             Arc::new(TokioClock),
         )
@@ -309,7 +309,7 @@ fn cancelling_a_stalled_source_ends_it_and_the_sink_frees_its_memory() {
         let output = Remote(connect("sink").await?);
         let mut task = StreamTask::new(
             Generator { next: 0 },
-            PassThrough,
+            PassThrough::default(),
             output,
             Arc::new(TokioClock),
         );

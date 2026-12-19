@@ -24,10 +24,11 @@ use futures::future::{BoxFuture, Either, select};
 use krishiv_common::error::KrishivError;
 use krishiv_exec::exchange::stream::StreamFrame;
 use krishiv_memory::Clock;
-use krishiv_types::stream::SourceOffset;
+use krishiv_types::stream::{SourceOffset, SourceSplit};
 
 use super::FrameInput;
-use crate::source::{SplitEvent, SplitReader};
+use super::run::SourcePositions;
+use crate::source::{ReadUnit, SplitEvent, SplitReader};
 
 /// How long a source input waits after its reader reports [`SplitEvent::Idle`] before it asks
 /// again (unless a control frame comes first).
@@ -42,6 +43,7 @@ pub struct SourceInput<R, C> {
     idle_backoff: Duration,
     reader_done: bool,
     watermark_hint_us: Option<i64>,
+    unit: Option<(SourceSplit, ReadUnit)>,
 }
 
 impl<R, C> std::fmt::Debug for SourceInput<R, C> {
@@ -64,6 +66,7 @@ impl<R: SplitReader, C: FrameInput> SourceInput<R, C> {
             idle_backoff: DEFAULT_IDLE_BACKOFF,
             reader_done: false,
             watermark_hint_us: None,
+            unit: None,
         }
     }
 
@@ -71,6 +74,14 @@ impl<R: SplitReader, C: FrameInput> SourceInput<R, C> {
     #[must_use]
     pub fn with_idle_backoff(mut self, backoff: Duration) -> Self {
         self.idle_backoff = backoff;
+        self
+    }
+
+    /// The same input, reading `unit` of `split`: its barriers report the reader's position for
+    /// that unit ([`FrameInput::barrier_positions`]).
+    #[must_use]
+    pub fn with_unit(mut self, split: SourceSplit, unit: ReadUnit) -> Self {
+        self.unit = Some((split, unit));
         self
     }
 
@@ -93,12 +104,12 @@ impl<R: SplitReader, C: FrameInput> SourceInput<R, C> {
     async fn next_frame(&mut self) -> Result<Option<StreamFrame>, KrishivError> {
         loop {
             if self.reader_done {
-                return self.control.next().await;
+                return control_frame(self.control.next().await);
             }
             // The control input is polled first, so a pending barrier is not starved by a
             // reader that always has rows.
             let event = match select(self.control.next(), self.reader.next()).await {
-                Either::Left((control, _)) => return control,
+                Either::Left((control, _)) => return control_frame(control),
                 Either::Right((event, _)) => event?,
             };
             match event {
@@ -109,7 +120,7 @@ impl<R: SplitReader, C: FrameInput> SourceInput<R, C> {
                     let deadline = self.clock.now() + self.idle_backoff;
                     let sleep = self.clock.sleep_until(deadline)?;
                     if let Either::Left((control, _)) = select(self.control.next(), sleep).await {
-                        return control;
+                        return control_frame(control);
                     }
                 }
             }
@@ -117,8 +128,22 @@ impl<R: SplitReader, C: FrameInput> SourceInput<R, C> {
     }
 }
 
+/// A control input's frame, without its input index (a source task has one input).
+fn control_frame(
+    next: Result<Option<(usize, StreamFrame)>, KrishivError>,
+) -> Result<Option<StreamFrame>, KrishivError> {
+    next.map(|frame| frame.map(|(_, frame)| frame))
+}
+
 impl<R: SplitReader, C: FrameInput> FrameInput for SourceInput<R, C> {
-    fn next(&mut self) -> BoxFuture<'_, Result<Option<StreamFrame>, KrishivError>> {
-        Box::pin(self.next_frame())
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<(usize, StreamFrame)>, KrishivError>> {
+        Box::pin(async move { Ok(self.next_frame().await?.map(|frame| (0, frame))) })
+    }
+
+    fn barrier_positions(&self) -> SourcePositions {
+        self.unit
+            .iter()
+            .map(|(split, unit)| (split.clone(), unit.clone(), self.reader.position()))
+            .collect()
     }
 }

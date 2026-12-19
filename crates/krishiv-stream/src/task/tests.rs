@@ -18,9 +18,12 @@ use krishiv_exec::physical::{PhysNode, StreamExchangePlan};
 use krishiv_exec::{ExecConfig, OperatorId, QueryContext, QueryId, WorkloadClass};
 use krishiv_memory::{Clock, MemoryConfig, MemoryError, MemoryPool, Reservation, TreePool};
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{EdgeId, EpochId, SourceOffset};
+use krishiv_types::stream::{
+    EdgeId, EpochId, SourceId, SourceOffset, SourceSplit, SplitId, TaskId,
+};
 
-use crate::source::{SplitEvent, SplitReader};
+use crate::BarrierAck;
+use crate::source::{ReadUnit, SplitEvent, SplitReader};
 
 use super::*;
 
@@ -101,11 +104,11 @@ impl ListInput {
 }
 
 impl FrameInput for ListInput {
-    fn next(&mut self) -> BoxFuture<'_, Result<Option<StreamFrame>, KrishivError>> {
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<(usize, StreamFrame)>, KrishivError>> {
         if let Some((clock, cost)) = &self.clock {
             clock.advance(*cost);
         }
-        let frame = self.frames.pop_front();
+        let frame = self.frames.pop_front().map(|f| (0, f));
         Box::pin(async move { Ok(frame) })
     }
 }
@@ -127,28 +130,45 @@ impl FrameOutput for ListOutput {
     }
 }
 
-/// Doubles every data frame; each call moves the clock by `cost` ns.
+/// Doubles every data frame; each accept moves the clock by `cost` ns.
 struct Doubler {
     clock: Arc<ManualClock>,
     cost: u64,
+    out: VecDeque<StreamFrame>,
+}
+
+impl Doubler {
+    fn new(clock: Arc<ManualClock>, cost: u64) -> Self {
+        Self {
+            clock,
+            cost,
+            out: VecDeque::new(),
+        }
+    }
 }
 
 impl FrameStep for Doubler {
-    fn on_data(&mut self, batch: Batch, out: &mut Vec<StreamFrame>) -> Result<(), KrishivError> {
+    fn accept<'a>(
+        &'a mut self,
+        _: usize,
+        frame: StreamFrame,
+        _: &'a StepInput<'a>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
         self.clock.advance(self.cost);
-        out.push(StreamFrame::Data(batch.clone()));
-        out.push(StreamFrame::Data(batch));
-        Ok(())
+        if let StreamFrame::Data(batch) = &frame {
+            self.out.push_back(StreamFrame::Data(batch.clone()));
+        }
+        self.out.push_back(frame);
+        Box::pin(async { Ok(()) })
     }
 
-    fn on_control(
-        &mut self,
-        frame: StreamFrame,
-        out: &mut Vec<StreamFrame>,
-    ) -> Result<(), KrishivError> {
-        self.clock.advance(self.cost);
-        out.push(frame);
-        Ok(())
+    fn next_output(&mut self) -> BoxFuture<'_, Result<Option<StreamFrame>, KrishivError>> {
+        let next = self.out.pop_front();
+        Box::pin(async move { Ok(next) })
+    }
+
+    fn take_ack(&mut self) -> Option<BarrierAck> {
+        None
     }
 }
 
@@ -175,7 +195,7 @@ async fn pass_through_forwards_in_order_and_stops_at_end() {
     ]);
     let mut task = StreamTask::new(
         input,
-        PassThrough,
+        PassThrough::default(),
         ListOutput::default(),
         ManualClock::new(),
     );
@@ -192,7 +212,7 @@ async fn pass_through_forwards_in_order_and_stops_at_end() {
 async fn an_input_that_finishes_without_end_ends_the_task() {
     let mut task = StreamTask::new(
         ListInput::new([StreamFrame::Data(batch(2))]),
-        PassThrough,
+        PassThrough::default(),
         ListOutput::default(),
         ManualClock::new(),
     );
@@ -214,10 +234,7 @@ async fn each_wait_is_timed_as_idle_busy_or_backpressured() {
         sent: Vec::new(),
         clock: Some((Arc::clone(&clock), 7)),
     };
-    let step = Doubler {
-        clock: Arc::clone(&clock),
-        cost: 100,
-    };
+    let step = Doubler::new(Arc::clone(&clock), 100);
     let mut task = StreamTask::new(input, step, output, Arc::clone(&clock) as Arc<dyn Clock>);
     let meter = task.meter();
     let times = task.run(&query(pool(1 << 20))).await.unwrap();
@@ -245,10 +262,7 @@ async fn an_operator_task_reports_its_busy_time_as_compute_time_once() {
         sent: Vec::new(),
         clock: Some((Arc::clone(&clock), 7)),
     };
-    let step = Doubler {
-        clock: Arc::clone(&clock),
-        cost: 100,
-    };
+    let step = Doubler::new(Arc::clone(&clock), 100);
     let query = query(pool(1 << 20));
     let mut task = StreamTask::new(input, step, output, Arc::clone(&clock) as Arc<dyn Clock>)
         .for_operator(OperatorId(7));
@@ -272,7 +286,7 @@ async fn a_task_without_an_operator_reports_no_operator_metrics() {
     let query = query(pool(1 << 20));
     let mut task = StreamTask::new(
         ListInput::new([StreamFrame::Data(batch(2)), StreamFrame::End]),
-        PassThrough,
+        PassThrough::default(),
         ListOutput::default(),
         ManualClock::new(),
     );
@@ -280,23 +294,38 @@ async fn a_task_without_an_operator_reports_no_operator_metrics() {
     assert!(query.metrics().operators.is_empty());
 }
 
-struct Failing;
+/// Fails on rows; forwards control frames.
+#[derive(Default)]
+struct Failing {
+    out: Option<StreamFrame>,
+}
 
 impl FrameStep for Failing {
-    fn on_data(&mut self, _: Batch, _: &mut Vec<StreamFrame>) -> Result<(), KrishivError> {
-        Err(InternalError {
-            message: "step failed".to_owned(),
+    fn accept<'a>(
+        &'a mut self,
+        _: usize,
+        frame: StreamFrame,
+        _: &'a StepInput<'a>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        if matches!(frame, StreamFrame::Data(_)) {
+            return Box::pin(async {
+                Err(InternalError {
+                    message: "step failed".to_owned(),
+                }
+                .into())
+            });
         }
-        .into())
+        self.out = Some(frame);
+        Box::pin(async { Ok(()) })
     }
 
-    fn on_control(
-        &mut self,
-        f: StreamFrame,
-        out: &mut Vec<StreamFrame>,
-    ) -> Result<(), KrishivError> {
-        out.push(f);
-        Ok(())
+    fn next_output(&mut self) -> BoxFuture<'_, Result<Option<StreamFrame>, KrishivError>> {
+        let next = self.out.take();
+        Box::pin(async move { Ok(next) })
+    }
+
+    fn take_ack(&mut self) -> Option<BarrierAck> {
+        None
     }
 }
 
@@ -304,7 +333,7 @@ impl FrameStep for Failing {
 async fn a_step_error_ends_the_task_and_sends_nothing_more() {
     let mut task = StreamTask::new(
         ListInput::new([StreamFrame::Data(batch(1)), StreamFrame::End]),
-        Failing,
+        Failing::default(),
         ListOutput::default(),
         ManualClock::new(),
     );
@@ -318,7 +347,7 @@ async fn an_operator_task_that_fails_still_reports_what_it_read() {
     let query = query(pool(1 << 20));
     let mut task = StreamTask::new(
         ListInput::new([StreamFrame::Data(batch(3)), StreamFrame::End]),
-        Failing,
+        Failing::default(),
         ListOutput::default(),
         ManualClock::new(),
     )
@@ -367,7 +396,7 @@ async fn a_receiver_that_reads_nothing_stops_the_task_and_cancel_frees_it() {
     let frames: Vec<_> = (0..200).map(|_| StreamFrame::Data(batch(16))).collect();
     let mut task = StreamTask::new(
         ListInput::new(frames),
-        PassThrough,
+        PassThrough::default(),
         writer,
         Arc::new(krishiv_exec::TokioClock),
     );
@@ -421,13 +450,13 @@ async fn rows_pass_a_chain_of_tasks_under_backpressure() {
     let clock: Arc<dyn Clock> = Arc::new(krishiv_exec::TokioClock);
     let mut source = StreamTask::new(
         ListInput::new(frames),
-        PassThrough,
+        PassThrough::default(),
         StreamExchangeWriter::open(&a, &plan(), 0, 1).unwrap(),
         Arc::clone(&clock),
     );
     let mut mid = StreamTask::new(
         mid_in,
-        PassThrough,
+        PassThrough::default(),
         StreamExchangeWriter::open(&b, &plan_b, 0, 1).unwrap(),
         clock,
     );
@@ -517,14 +546,14 @@ impl TimedControl {
 }
 
 impl FrameInput for TimedControl {
-    fn next(&mut self) -> BoxFuture<'_, Result<Option<StreamFrame>, KrishivError>> {
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<(usize, StreamFrame)>, KrishivError>> {
         let start = *self.start.get_or_insert_with(tokio::time::Instant::now);
         Box::pin(async move {
             let Some((at, _)) = self.frames.front() else {
                 return futures::future::pending().await;
             };
             tokio::time::sleep_until(start + *at).await;
-            Ok(self.frames.pop_front().map(|(_, f)| f))
+            Ok(self.frames.pop_front().map(|(_, f)| (0, f)))
         })
     }
 }
@@ -552,7 +581,7 @@ async fn a_barrier_comes_through_a_busy_reader_with_an_exact_cut() {
     let mut returned = 0u64;
     let mut cut = None;
     loop {
-        match input.next().await.unwrap().unwrap() {
+        match input.next().await.unwrap().unwrap().1 {
             StreamFrame::Data(b) => returned += b.num_rows() as u64,
             StreamFrame::Barrier(_) => {
                 cut = Some(rows_at(&input.position()));
@@ -581,7 +610,7 @@ async fn an_idle_source_backs_off_and_its_wait_is_idle_time() {
     let control = TimedControl::new([(1_000, barrier(1)), (1_000, StreamFrame::End)]);
     let clock: Arc<dyn Clock> = Arc::new(krishiv_exec::TokioClock);
     let input = SourceInput::new(reader, control, Arc::clone(&clock));
-    let mut task = StreamTask::new(input, PassThrough, ListOutput::default(), clock);
+    let mut task = StreamTask::new(input, PassThrough::default(), ListOutput::default(), clock);
     let times = task.run(&query(pool(1 << 20))).await.unwrap();
     let polls = polls.load(Ordering::Relaxed);
     let most = 1_000 / u64::try_from(DEFAULT_IDLE_BACKOFF.as_millis()).unwrap() + 2;
@@ -598,7 +627,7 @@ async fn a_finished_reader_leaves_the_control_input() {
     let clock: Arc<dyn Clock> = Arc::new(krishiv_exec::TokioClock);
     let input =
         SourceInput::new(reader, control, Arc::clone(&clock)).with_idle_backoff(Duration::ZERO);
-    let mut task = StreamTask::new(input, PassThrough, ListOutput::default(), clock);
+    let mut task = StreamTask::new(input, PassThrough::default(), ListOutput::default(), clock);
     task.run(&query(pool(1 << 20))).await.unwrap();
     let (input, _, output) = task.into_parts();
     assert!(input.reader_done());
@@ -627,7 +656,7 @@ async fn cancel_during_a_sliced_send_fails_the_receivers_epoch() {
     let frames = [StreamFrame::Data(big), barrier(1), StreamFrame::End];
     let mut task = StreamTask::new(
         ListInput::new(frames),
-        PassThrough,
+        PassThrough::default(),
         writer,
         Arc::new(krishiv_exec::TokioClock),
     )
@@ -681,7 +710,7 @@ async fn a_task_whose_run_was_dropped_mid_send_refuses_to_run_again() {
     let frames = [StreamFrame::Data(batch(4096)), barrier(1), StreamFrame::End];
     let mut task = StreamTask::new(
         ListInput::new(frames),
-        PassThrough,
+        PassThrough::default(),
         writer,
         Arc::new(krishiv_exec::TokioClock),
     );
@@ -740,7 +769,7 @@ async fn a_row_larger_than_the_floor_goes_through_a_task_as_oversized() {
     ];
     let mut task = StreamTask::new(
         ListInput::new(frames),
-        PassThrough,
+        PassThrough::default(),
         writer,
         Arc::new(krishiv_exec::TokioClock),
     );
@@ -758,4 +787,363 @@ async fn a_row_larger_than_the_floor_goes_through_a_task_as_oversized() {
     .expect("no deadlock");
     ran.unwrap();
     assert_eq!(kinds(&got), ["data1", "data1", "barrier1", "end"]);
+}
+
+// ---- The S2 §2 seam: stepped emits, acks, the ended ack, cancel ----
+
+fn ack(epoch: u64, source_positions: SourcePositions) -> BarrierAck {
+    BarrierAck {
+        epoch: EpochId(epoch),
+        generation: 0,
+        task: TaskId {
+            fragment: 0,
+            partition: 0,
+        },
+        source_positions,
+        event_time: Vec::new(),
+        watermarks: Vec::new(),
+        split_watermarks: Vec::new(),
+        state: Vec::new(),
+        prepared: Vec::new(),
+        rows_in: 0,
+        rows_out: 0,
+    }
+}
+
+/// Keeps the acks it is handed.
+#[derive(Default, Clone)]
+struct Acks(Arc<std::sync::Mutex<Vec<(BarrierAck, AckKind)>>>);
+
+impl Acks {
+    fn taken(&self) -> Vec<(BarrierAck, AckKind)> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl AckSink for Acks {
+    fn ack(&self, ack: BarrierAck, kind: AckKind) -> BoxFuture<'_, Result<(), KrishivError>> {
+        self.0.lock().unwrap().push((ack, kind));
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// Forwards every frame and acks every `Barrier` with the positions it was handed, and `End`
+/// with the epoch it was in (the S2 barrier step's shape). At `End` it first emits `emit`
+/// batches of `rows`, one per `next_output`, as a window close would.
+#[derive(Default)]
+struct Acking {
+    out: VecDeque<StreamFrame>,
+    emit: usize,
+    rows: i64,
+    epoch: u64,
+    ack: Option<BarrierAck>,
+    ack_at_end: bool,
+    ending: bool,
+}
+
+impl FrameStep for Acking {
+    fn accept<'a>(
+        &'a mut self,
+        _: usize,
+        frame: StreamFrame,
+        at: &'a StepInput<'a>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        match &frame {
+            StreamFrame::Barrier(b) => {
+                self.epoch = b.epoch.0;
+                self.ack = Some(ack(b.epoch.0, at.source_positions.to_vec()));
+            }
+            StreamFrame::End => {
+                self.ending = self.ack_at_end;
+                if self.ack_at_end {
+                    self.ack = Some(ack(self.epoch + 1, Vec::new()));
+                }
+            }
+            _ => {}
+        }
+        if !matches!(frame, StreamFrame::End) {
+            self.out.push_back(frame);
+        }
+        Box::pin(async { Ok(()) })
+    }
+
+    fn next_output(&mut self) -> BoxFuture<'_, Result<Option<StreamFrame>, KrishivError>> {
+        let next = if let Some(f) = self.out.pop_front() {
+            Some(f)
+        } else if self.emit > 0 && self.ending {
+            // Built only when asked for: the step never holds more than one.
+            self.emit -= 1;
+            Some(StreamFrame::Data(batch(self.rows)))
+        } else if self.ending {
+            self.ending = false;
+            Some(StreamFrame::End)
+        } else {
+            None
+        };
+        Box::pin(async move { Ok(next) })
+    }
+
+    fn take_ack(&mut self) -> Option<BarrierAck> {
+        self.ack.take()
+    }
+}
+
+/// An emit whose outputs together are far larger than the task's memory limit runs within it:
+/// one output is in flight at a time, charged until it is sent (S2 §2, review r2 F1).
+#[tokio::test]
+async fn a_stepped_emit_larger_than_the_memory_limit_runs_within_it() {
+    let one = batch(1024).data().get_array_memory_size();
+    let root = pool(one * 3);
+    let q = query(Arc::clone(&root));
+    let step = Acking {
+        emit: 64,
+        rows: 1024,
+        ack_at_end: true,
+        ..Acking::default()
+    };
+    let acks = Acks::default();
+    let mut task = StreamTask::new(
+        ListInput::new([barrier(1), StreamFrame::End]),
+        step,
+        ListOutput::default(),
+        Arc::new(krishiv_exec::TokioClock),
+    )
+    .with_in_flight(reservation(&root, "task"))
+    .with_acks(Box::new(acks.clone()));
+    let times = task.run(&q).await.unwrap();
+    assert_eq!(
+        times.rows_out,
+        64 * 1024,
+        "64 outputs of {one} bytes under a limit of 3"
+    );
+    let sent = task.into_parts().2.sent;
+    assert_eq!(sent.len(), 66);
+    assert!(matches!(sent.last(), Some(StreamFrame::End)));
+    assert_eq!(root.reserved(), 0);
+    let kinds: Vec<_> = acks.taken().iter().map(|(a, k)| (a.epoch.0, *k)).collect();
+    assert_eq!(kinds, [(1, AckKind::Barrier), (2, AckKind::Ended)]);
+}
+
+/// A source task's barrier ack holds the reader's position at the barrier: exactly the rows
+/// sent before it, all of which went out before the ack did.
+#[tokio::test(start_paused = true)]
+async fn a_barrier_ack_holds_the_source_positions_at_its_cut() {
+    let reader = TickReader::new(Duration::from_millis(3), u64::MAX);
+    let control = TimedControl::new([(10, barrier(1)), (20, StreamFrame::End)]);
+    let clock: Arc<dyn Clock> = Arc::new(krishiv_exec::TokioClock);
+    let split = SourceSplit {
+        source: SourceId(4),
+        split: SplitId("p0".into()),
+    };
+    let unit = ReadUnit {
+        split: split.split.clone(),
+        index: 0,
+        version: 1,
+        descriptor: Arc::from(&b"p0"[..]),
+    };
+    let input = SourceInput::new(reader, control, Arc::clone(&clock))
+        .with_unit(split.clone(), unit.clone());
+    let acks = Acks::default();
+    let mut task = StreamTask::new(
+        input,
+        Acking {
+            ack_at_end: true,
+            ..Acking::default()
+        },
+        ListOutput::default(),
+        clock,
+    )
+    .with_acks(Box::new(acks.clone()));
+    task.run(&query(pool(1 << 20))).await.unwrap();
+    let sent = task.into_parts().2.sent;
+    let before: usize = sent
+        .iter()
+        .take_while(|f| !matches!(f, StreamFrame::Barrier(_)))
+        .map(|f| match f {
+            StreamFrame::Data(b) => b.num_rows(),
+            _ => 0,
+        })
+        .sum();
+    let taken = acks.taken();
+    assert_eq!(taken.len(), 2, "{taken:?}");
+    let (barrier_ack, kind) = &taken[0];
+    assert_eq!(*kind, AckKind::Barrier);
+    assert_eq!(barrier_ack.source_positions.len(), 1);
+    let (s, u, at) = &barrier_ack.source_positions[0];
+    assert_eq!((s, u), (&split, &unit));
+    assert_eq!(rows_at(at), before as u64);
+    assert_eq!(
+        before, 3,
+        "rows at 3, 6 and 9 ms come before the 10 ms barrier"
+    );
+    let (ended, kind) = &taken[1];
+    assert_eq!((ended.epoch.0, *kind), (2, AckKind::Ended));
+    assert!(
+        ended.source_positions.is_empty(),
+        "only a barrier carries positions"
+    );
+}
+
+/// R15: the ended task's last ack is taken after `End` went out and is handed over as `Ended`;
+/// a stateless step (no ack) at a barrier hands nothing over.
+#[tokio::test]
+async fn an_ack_at_end_is_delivered_as_ended() {
+    let acks = Acks::default();
+    let mut task = StreamTask::new(
+        ListInput::new([StreamFrame::Data(batch(2)), StreamFrame::End]),
+        Acking {
+            ack_at_end: true,
+            epoch: 6,
+            ..Acking::default()
+        },
+        ListOutput::default(),
+        ManualClock::new(),
+    )
+    .with_acks(Box::new(acks.clone()));
+    task.run(&query(pool(1 << 20))).await.unwrap();
+    let taken: Vec<_> = acks.taken().iter().map(|(a, k)| (a.epoch.0, *k)).collect();
+    assert_eq!(taken, [(7, AckKind::Ended)]);
+
+    let quiet = Acks::default();
+    let mut task = StreamTask::new(
+        ListInput::new([barrier(1), StreamFrame::End]),
+        PassThrough::default(),
+        ListOutput::default(),
+        ManualClock::new(),
+    )
+    .with_acks(Box::new(quiet.clone()));
+    task.run(&query(pool(1 << 20))).await.unwrap();
+    assert!(quiet.taken().is_empty());
+}
+
+/// A step that returns an ack in a task without an ack sink fails the task: the ack would be
+/// lost, and with it the epoch's positions.
+#[tokio::test]
+async fn an_ack_without_a_sink_is_an_internal_error() {
+    let mut task = StreamTask::new(
+        ListInput::new([barrier(3), StreamFrame::End]),
+        Acking::default(),
+        ListOutput::default(),
+        ManualClock::new(),
+    );
+    let e = task.run(&query(pool(1 << 20))).await.unwrap_err();
+    assert_eq!(e.error_class().name(), "INTERNAL_ERROR", "{e}");
+    assert!(e.to_string().contains("epoch 3 (Barrier)"), "{e}");
+    assert!(e.to_string().contains("no ack sink"), "{e}");
+}
+
+/// Counts how often `next_output` started, finished and was dropped unfinished; each output
+/// takes `slow` on tokio's clock, and the second one never finishes when `stall`.
+#[derive(Default)]
+struct Slow {
+    pending: Option<StreamFrame>,
+    calls: u32,
+    stall: bool,
+    started: Arc<AtomicU64>,
+    finished: Arc<AtomicU64>,
+    dropped: Arc<AtomicU64>,
+}
+
+/// Adds one to its counter when dropped before `done` was set.
+struct DropGuard(Arc<AtomicU64>, bool);
+
+impl Drop for DropGuard {
+    fn drop(&mut self) {
+        if !self.1 {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+impl FrameStep for Slow {
+    fn accept<'a>(
+        &'a mut self,
+        _: usize,
+        frame: StreamFrame,
+        _: &'a StepInput<'a>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        self.pending = Some(frame);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn next_output(&mut self) -> BoxFuture<'_, Result<Option<StreamFrame>, KrishivError>> {
+        self.started.fetch_add(1, Ordering::Relaxed);
+        self.calls += 1;
+        let stall = self.stall && self.calls == 2;
+        Box::pin(async move {
+            let mut guard = DropGuard(Arc::clone(&self.dropped), false);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            if stall {
+                futures::future::pending::<()>().await;
+            }
+            guard.1 = true;
+            self.finished.fetch_add(1, Ordering::Relaxed);
+            Ok(self.pending.take())
+        })
+    }
+
+    fn take_ack(&mut self) -> Option<BarrierAck> {
+        None
+    }
+}
+
+/// A step's future is dropped only when the task is cancelled: a slow `next_output` runs to its
+/// end every time, and a cancel during one drops it and fails the task.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_during_next_output_drops_it_and_nothing_else_does() {
+    let step = Slow::default();
+    let (started, finished, dropped) = (
+        Arc::clone(&step.started),
+        Arc::clone(&step.finished),
+        Arc::clone(&step.dropped),
+    );
+    let mut task = StreamTask::new(
+        ListInput::new([StreamFrame::Data(batch(1)), barrier(1), StreamFrame::End]),
+        step,
+        ListOutput::default(),
+        Arc::new(krishiv_exec::TokioClock),
+    );
+    task.run(&query(pool(1 << 20))).await.unwrap();
+    let calls = started.load(Ordering::Relaxed);
+    assert_eq!(calls, 6, "two calls a frame: the output, then None");
+    assert_eq!(finished.load(Ordering::Relaxed), calls);
+    assert_eq!(dropped.load(Ordering::Relaxed), 0);
+
+    let step = Slow {
+        stall: true,
+        ..Slow::default()
+    };
+    let dropped = Arc::clone(&step.dropped);
+    let q = query(pool(1 << 20));
+    let mut task = StreamTask::new(
+        ListInput::new([StreamFrame::Data(batch(1)), StreamFrame::End]),
+        step,
+        ListOutput::default(),
+        Arc::new(krishiv_exec::TokioClock),
+    );
+    let (ran, ()) = tokio::join!(task.run(&q), async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            dropped.load(Ordering::Relaxed),
+            0,
+            "still waiting in the step"
+        );
+        q.cancel();
+    });
+    let e = ran.unwrap_err();
+    assert_eq!(
+        e.error_class().name(),
+        q.cancellation().error_class().name()
+    );
+    assert_eq!(dropped.load(Ordering::Relaxed), 1);
+    let again = task.run(&q).await.unwrap_err();
+    assert!(
+        again.to_string().contains("the task is finished"),
+        "{again}"
+    );
+    assert_eq!(
+        task.into_parts().2.sent.len(),
+        1,
+        "only the first output went"
+    );
 }

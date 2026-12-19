@@ -9,5 +9,8 @@ mod source;
 mod tests;
 
 pub use config::channel_config;
-pub use run::{FrameInput, FrameOutput, FrameStep, PassThrough, StreamTask, TaskMeter, TaskTimes};
+pub use run::{
+    AckKind, AckSink, FrameInput, FrameOutput, FrameStep, PassThrough, SourcePositions, StepInput,
+    StreamTask, TaskMeter, TaskTimes,
+};
 pub use source::{DEFAULT_IDLE_BACKOFF, SourceInput};
