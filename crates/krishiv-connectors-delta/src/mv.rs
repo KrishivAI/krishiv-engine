@@ -13,7 +13,7 @@
 //! commits (a `txn` with its `appId`) are never foreign; a commit with another Krishiv mark names
 //! that mark as its writer.
 //!
-//! The allow-list ([`classify`]) narrows the commit protocol's §7.2 list for MV tables: every
+//! The allow-list (`classify`) narrows the commit protocol's §7.2 list for MV tables: every
 //! schema change is `Schema` (a column comment is not), a column made non-nullable is a
 //! `NOT NULL` constraint, a new or changed `delta.constraints.*` a `CHECK` constraint,
 //! `delta.columnMapping.mode` column mapping, partition columns partitioning,
@@ -566,8 +566,8 @@ fn tightened(before: &Value, after: &Value, path: &str) -> Option<String> {
                 if nullable(o, "nullable") && !nullable(n, "nullable") {
                     return Some(at);
                 }
-                if let (Some(ot), Some(nt)) = (o.get("type"), n.get("type"))
-                    && let Some(found) = tightened(ot, nt, &at)
+                if let (Some(old_ty), Some(new_ty)) = (o.get("type"), n.get("type"))
+                    && let Some(found) = tightened(old_ty, new_ty, &at)
                 {
                     return Some(found);
                 }
