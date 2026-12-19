@@ -3730,6 +3730,7 @@ dependencies = [
  "quick-xml",
  "regex-automata",
  "regex-syntax",
+ "serde_json",
 ]
 
 [[package]]
