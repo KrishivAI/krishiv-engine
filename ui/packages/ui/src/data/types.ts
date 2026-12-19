@@ -154,6 +154,12 @@ export interface Stream {
   state_size_bytes?: number | null;
   late_rows_dropped: number;
   error?: string | null;
+  /** How far the newest committed output is behind now, in milliseconds. */
+  freshness_ms?: number | null;
+  /** The share of the backfill that is done, 0 to 1; absent for a stream that is not backfilling. */
+  backfill_ratio?: number | null;
+  /** The state advisor's suggestion, when it has one. */
+  state_hint?: string | null;
 }
 
 /** One row of `system.resource_groups`; a group's counters include its subgroups'. */

@@ -77,6 +77,7 @@
     { key: "state", label: "State" },
     { key: "lag", label: "Lag", num: true },
     { key: "watermark", label: "Watermark lag", num: true },
+    { key: "freshness", label: "Freshness", num: true },
     { key: "throughput", label: "Throughput" },
     { key: "checkpoint", label: "Checkpoint", wrap: true },
     { key: "pressure", label: "Backpressure", num: true },
@@ -105,12 +106,16 @@
         <div class="text-xs text-muted-foreground">{guarantee(s.delivery_guarantee)}</div>
       {:else if c.key === "state"}
         <Badge variant={variant(s.state)}>{s.state}</Badge>
+        {#if s.backfill_ratio !== null && s.backfill_ratio !== undefined}
+          <div class="text-xs text-muted-foreground">backfill {Math.floor(s.backfill_ratio * 100)}%</div>
+        {/if}
         {#if s.error}<div class="text-xs break-words text-error">{s.error}</div>{/if}
         {#if s.last_progress_at && (s.state === "running" || s.state === "starting")}
           <div class="text-xs text-muted-foreground">progress {elapsed(s.last_progress_at, now)} ago</div>
         {/if}
       {:else if c.key === "lag"}{count(s.source_lag)}
       {:else if c.key === "watermark"}{ms(s.watermark_lag_ms)}
+      {:else if c.key === "freshness"}{ms(s.freshness_ms)}
       {:else if c.key === "throughput"}
         <span class="mono">{rate(s.input_rows_per_sec)}</span>
         {#if points(rates[s.stream_id])}
@@ -130,7 +135,9 @@
         <span class={`mono rounded px-1.5 py-0.5 ${heatClass[heat(s.backpressure_ratio)]}`} data-heat={heat(s.backpressure_ratio)}>
           {s.backpressure_ratio === null || s.backpressure_ratio === undefined ? "–" : `${Math.round(s.backpressure_ratio * 100)}%`}
         </span>
-      {:else if c.key === "state_size"}{bytes(s.state_size_bytes)}
+      {:else if c.key === "state_size"}
+        {bytes(s.state_size_bytes)}
+        {#if s.state_hint}<div class="text-xs break-words text-warning">{s.state_hint}</div>{/if}
       {:else}{count(s.late_rows_dropped)}
       {/if}
     {/snippet}
