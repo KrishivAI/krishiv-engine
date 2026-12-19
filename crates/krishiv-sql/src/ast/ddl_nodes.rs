@@ -917,6 +917,53 @@ pub enum AlterTableAction {
     },
     /// `RECOVER PARTITIONS`.
     RecoverPartitions,
+    /// `CREATE [OR REPLACE] BRANCH|TAG ..` or `REPLACE BRANCH|TAG ..` (Iceberg's extension grammar).
+    CreateRef(RefDef),
+    /// `DROP BRANCH|TAG [IF EXISTS] name`.
+    DropRef {
+        /// A tag (else a branch).
+        tag: bool,
+        /// The ref's name.
+        name: Ident,
+        /// `IF EXISTS`.
+        if_exists: bool,
+        /// Source text.
+        span: Span,
+    },
+}
+
+/// How a `CREATE`/`REPLACE BRANCH|TAG` treats a ref that exists or does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RefMode {
+    /// `CREATE`.
+    Create,
+    /// `CREATE .. IF NOT EXISTS`.
+    IfNotExists,
+    /// `REPLACE`.
+    Replace,
+    /// `CREATE OR REPLACE`.
+    CreateOrReplace,
+}
+
+/// A `CREATE`/`REPLACE BRANCH|TAG` clause list.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RefDef {
+    /// A tag (else a branch).
+    pub tag: bool,
+    /// How an existing or missing ref is treated.
+    pub mode: RefMode,
+    /// The ref's name.
+    pub name: Ident,
+    /// `AS OF VERSION <snapshot id>`.
+    pub as_of: Option<i64>,
+    /// `RETAIN <n> <unit>`, in milliseconds.
+    pub retain_ms: Option<i64>,
+    /// `WITH SNAPSHOT RETENTION <n> SNAPSHOTS`.
+    pub min_snapshots: Option<i32>,
+    /// `WITH SNAPSHOT RETENTION .. <n> <unit>`, in milliseconds.
+    pub max_snapshot_age_ms: Option<i64>,
+    /// Source text.
+    pub span: Span,
 }
 
 /// The change of a legacy `ALTER TABLE ... CHANGE [COLUMN]` action.
