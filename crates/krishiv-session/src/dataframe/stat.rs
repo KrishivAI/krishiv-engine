@@ -5,7 +5,7 @@
 use arrow_array::cast::AsArray as _;
 use arrow_array::types::Float64Type;
 use krishiv_common::error::{
-    InternalError, InvalidParameterValueString, KrishivError, KrishivUnsupportedFeature,
+    InternalError, KrishivError, KrishivInvalidSampleFraction, KrishivUnsupportedFeature,
     LegacyErrorTemp1324,
 };
 use krishiv_plan::{Expr, Literal};
@@ -167,7 +167,7 @@ impl DataFrame {
     /// ```
     ///
     /// # Errors
-    /// A fraction outside `[0, 1]` is `INVALID_PARAMETER_VALUE.STRING` (Spark's `require` failure; Connect
+    /// A fraction outside `[0, 1]` is `KRISHIV_INVALID_SAMPLE_FRACTION` (Spark's bare `require` failure; Connect
     /// answers `CONNECT_INVALID_PLAN.ASSERTION_FAILURE`).
     pub fn sample_by(
         &self,
@@ -177,10 +177,8 @@ impl DataFrame {
     ) -> Result<Self, KrishivError> {
         let fractions: Vec<(Column, f64)> = fractions.into_iter().collect();
         if let Some((_, f)) = fractions.iter().find(|(_, f)| !(0.0..=1.0).contains(f)) {
-            return Err(InvalidParameterValueString {
-                parameter: "fractions".to_owned(),
-                function_name: "sample_by".to_owned(),
-                invalid_value: format!("Fractions must be in [0, 1], but got {f}"),
+            return Err(KrishivInvalidSampleFraction {
+                fraction: f.to_string(),
             }
             .into());
         }

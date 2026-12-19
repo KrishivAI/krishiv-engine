@@ -399,7 +399,7 @@ fn sample_by_keeps_the_listed_strata() {
     let none = t.sample_by(&col("id"), Vec::new(), None).unwrap();
     same(&none, "SELECT * FROM t WHERE false");
     let e = t.sample_by(&col("id"), [(lit(2), 1.5)], None).unwrap_err();
-    assert_eq!(e.error_class().name(), "INVALID_PARAMETER_VALUE.STRING");
+    assert_eq!(e.error_class().name(), "KRISHIV_INVALID_SAMPLE_FRACTION");
 }
 
 #[test]
