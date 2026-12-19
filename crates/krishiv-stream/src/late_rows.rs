@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Late data is never silent (0.4 S5 step C, NEW-LD).
+//!
+//! Every stateful operator counts the rows [`late_split`](crate::late::late_split) drops and acks
+//! the count per operator in [`BarrierAck::late_rows`](crate::BarrierAck::late_rows). The
+//! coordinator folds the acks of an epoch into a [`LateRowsTally`]: per operator and in total
+//! (`system.streams.late_rows_dropped`), and a [`LateRowsAlert`] for every epoch that dropped any.
+//! The counts come only from acks, so nothing here assumes one process.
+//!
+//! What happens to the rows is [`LateRowsPolicy`], from `krishiv.stream.lateRows`: `drop` (Spark's
+//! behaviour) or `side_output`, which also writes them, with [`side_output_rows`], to the table
+//! [`side_output_table`] names beside the query's target. `auto` (the default) is `side_output`
+//! for pipelines and incremental views and `drop` for Spark-API queries, so a Spark-API query
+//! diverges from Spark only when the key is set explicitly (ADR 0008).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use arrow_array::{ArrayRef, Int64Array, RecordBatch};
+use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use krishiv_common::config::{ConfigValue, STREAM_LATE_ROWS};
+use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_common::names::column_already_exists;
+use krishiv_types::batch::Batch;
+use krishiv_types::stream::EpochId;
+
+use crate::propagate::StatefulOpId;
+
+/// The columns [`side_output_rows`] appends, in order: the epoch, the operator and the late-event
+/// watermark the rows were late against (microseconds).
+pub const SIDE_OUTPUT_COLUMNS: [&str; 3] = ["_epoch", "_operator", "_watermark_us"];
+
+/// The suffix of the side-output table's name.
+pub const SIDE_OUTPUT_SUFFIX: &str = "__late";
+
+/// Which surface started the query; it decides what `auto` means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuerySurface {
+    /// A Spark-API query (Spark Connect or PySpark `writeStream`): Spark's drop by default.
+    SparkApi,
+    /// A Krishiv pipeline or incremental view: the side output by default.
+    Pipeline,
+}
+
+/// What a stateful operator does with a late row besides counting it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LateRowsPolicy {
+    /// Drop the row (Spark).
+    Drop,
+    /// Also write it to the side-output table.
+    SideOutput,
+}
+
+impl LateRowsPolicy {
+    /// The policy of a query started from `surface` with the run's fixed confs `conf`.
+    ///
+    /// # Errors
+    /// `KRISHIV_INVALID_CONFIG_VALUE` when `krishiv.stream.lateRows` holds a value that is not `auto`,
+    /// `drop` or `side_output` (case-insensitive).
+    pub fn resolve(
+        conf: &BTreeMap<String, String>,
+        surface: QuerySurface,
+    ) -> Result<Self, KrishivError> {
+        let value = match conf.get(STREAM_LATE_ROWS.key) {
+            Some(raw) => STREAM_LATE_ROWS.parse(STREAM_LATE_ROWS.key, raw)?,
+            None => STREAM_LATE_ROWS
+                .default
+                .clone()
+                .unwrap_or(ConfigValue::String("auto".into())),
+        };
+        Ok(match value.as_str() {
+            Some("drop") => Self::Drop,
+            Some("side_output") => Self::SideOutput,
+            _ => match surface {
+                QuerySurface::SparkApi => Self::Drop,
+                QuerySurface::Pipeline => Self::SideOutput,
+            },
+        })
+    }
+}
+
+/// The side-output table of `target`: `<target>__late`, in the target's schema.
+#[must_use]
+pub fn side_output_table(target: &str) -> String {
+    format!("{target}{SIDE_OUTPUT_SUFFIX}")
+}
+
+/// The side-output table's schema: `input`'s columns, then [`SIDE_OUTPUT_COLUMNS`] (`Int64`,
+/// not null). The planner calls it when it creates the table.
+///
+/// # Errors
+/// `COLUMN_ALREADY_EXISTS` when `input` already has one of the added names (compared
+/// case-insensitively, as Spark's default resolution).
+pub fn side_output_schema(input: &Schema) -> Result<SchemaRef, KrishivError> {
+    for name in SIDE_OUTPUT_COLUMNS {
+        if input
+            .fields()
+            .iter()
+            .any(|f| f.name().eq_ignore_ascii_case(name))
+        {
+            return Err(column_already_exists(name));
+        }
+    }
+    let mut fields: Vec<Arc<Field>> = input.fields().iter().cloned().collect();
+    fields.extend(
+        SIDE_OUTPUT_COLUMNS
+            .iter()
+            .map(|name| Arc::new(Field::new(*name, DataType::Int64, false))),
+    );
+    Ok(Arc::new(Schema::new_with_metadata(
+        fields,
+        input.metadata().clone(),
+    )))
+}
+
+/// The side-output rows for `late` (the late rows of one `process` call of `operator` in
+/// `epoch`): its columns and weights, with [`SIDE_OUTPUT_COLUMNS`] appended.
+///
+/// # Errors
+/// `COLUMN_ALREADY_EXISTS` as [`side_output_schema`]; `INTERNAL_ERROR` when the epoch does not
+/// fit an `Int64`.
+pub fn side_output_rows(
+    late: Batch,
+    epoch: EpochId,
+    operator: StatefulOpId,
+    watermark_us: i64,
+) -> Result<Batch, KrishivError> {
+    let schema = side_output_schema(late.schema().as_ref())?;
+    let epoch = i64::try_from(epoch.0)
+        .map_err(|_| internal(&format!("epoch {} does not fit an Int64", epoch.0)))?;
+    let (data, weights) = late.into_parts();
+    let rows = data.num_rows();
+    let mut columns: Vec<ArrayRef> = data.columns().to_vec();
+    for value in [epoch, i64::from(operator), watermark_us] {
+        columns.push(Arc::new(Int64Array::from_value(value, rows)));
+    }
+    let data = RecordBatch::try_new(schema, columns).map_err(|e| internal(&e.to_string()))?;
+    Batch::with_weights(data, weights)
+}
+
+fn internal(what: &str) -> KrishivError {
+    InternalError {
+        message: format!("late-row side output: {what}"),
+    }
+    .into()
+}
+
+/// One epoch's late rows, when it dropped any: the alert event (S5 design, step C).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LateRowsAlert {
+    /// The epoch.
+    pub epoch: EpochId,
+    /// The rows each operator dropped in the epoch (only operators that dropped any).
+    pub per_operator: BTreeMap<StatefulOpId, u64>,
+    /// All rows dropped in the epoch.
+    pub total: u64,
+}
+
+/// The coordinator's late-row counts of one query run: the acks of each open epoch, and the
+/// totals of the epochs it ended.
+#[derive(Debug, Clone, Default)]
+pub struct LateRowsTally {
+    open: BTreeMap<EpochId, BTreeMap<StatefulOpId, u64>>,
+    totals: BTreeMap<StatefulOpId, u64>,
+}
+
+impl LateRowsTally {
+    /// An empty tally.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds one ack's per-operator counts (`BarrierAck::late_rows`) to `epoch`. The coordinator
+    /// calls it once per accepted ack (acks of another generation are dropped before).
+    pub fn record(&mut self, epoch: EpochId, late_rows: &[(StatefulOpId, u64)]) {
+        let open = self.open.entry(epoch).or_default();
+        for &(op, n) in late_rows {
+            if n > 0 {
+                let c = open.entry(op).or_default();
+                *c = c.saturating_add(n);
+            }
+        }
+    }
+
+    /// Ends `epoch` (all its acks are in): adds its counts to the totals and returns the alert
+    /// when it dropped any row. An epoch is ended once; ending it again returns `None`.
+    pub fn end_epoch(&mut self, epoch: EpochId) -> Option<LateRowsAlert> {
+        let per_operator = self.open.remove(&epoch)?;
+        if per_operator.is_empty() {
+            return None;
+        }
+        let mut total = 0u64;
+        for (&op, &n) in &per_operator {
+            let t = self.totals.entry(op).or_default();
+            *t = t.saturating_add(n);
+            total = total.saturating_add(n);
+        }
+        Some(LateRowsAlert {
+            epoch,
+            per_operator,
+            total,
+        })
+    }
+
+    /// Drops the counts of an epoch that will not end (a restore abandons it): its rows are
+    /// replayed and counted again.
+    pub fn abandon_epoch(&mut self, epoch: EpochId) {
+        self.open.remove(&epoch);
+    }
+
+    /// Rows `op` dropped in the ended epochs.
+    #[must_use]
+    pub fn operator_total(&self, op: StatefulOpId) -> u64 {
+        self.totals.get(&op).copied().unwrap_or(0)
+    }
+
+    /// Rows dropped in the ended epochs, per operator (operators that dropped any).
+    #[must_use]
+    pub fn per_operator(&self) -> &BTreeMap<StatefulOpId, u64> {
+        &self.totals
+    }
+
+    /// All rows dropped in the ended epochs (`system.streams.late_rows_dropped`).
+    #[must_use]
+    pub fn total(&self) -> u64 {
+        self.totals.values().fold(0, |a, &n| a.saturating_add(n))
+    }
+}
+
+#[cfg(test)]
+mod tests;

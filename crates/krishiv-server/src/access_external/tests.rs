@@ -166,13 +166,16 @@ async fn serve(mode: Mode, token: Option<&str>) -> Service {
         .channel()
         .unwrap();
     let token = token.map(|t| format!("Bearer {t}").try_into().unwrap());
+    // Only `Slow` tests the deadline (its reply waits 2 s). Every other mode answers at once, so
+    // its deadline is far above any scheduling delay: on a loaded host (the pre-push hook runs the
+    // workspace in parallel) a 500 ms deadline failed the first call closed and the test saw one
+    // call fewer, or an untrusted version.
+    let deadline = match mode {
+        Mode::Slow => Duration::from_millis(500),
+        _ => Duration::from_secs(30),
+    };
     Service {
-        access: ExternalAccess::over(
-            AccessPolicyClient::new(channel),
-            Duration::from_millis(500),
-            token,
-            false,
-        ),
+        access: ExternalAccess::over(AccessPolicyClient::new(channel), deadline, token, false),
         requests,
         _server: server,
     }

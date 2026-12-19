@@ -12,17 +12,32 @@
 pub mod ack;
 pub mod checkpoint_file;
 pub mod context;
+pub mod delivery;
+pub mod late;
+pub mod late_rows;
 pub mod manifest;
 pub mod operator;
+pub mod output_mode;
+pub mod propagate;
 pub mod sink;
 pub mod source;
+pub mod watermark;
 
 pub use ack::{BarrierAck, EventTimeStats};
 pub use context::StreamTaskContext;
+pub use delivery::{DeliveryMode, SINK_DELIVERY_OPTION, effective_delivery, requested_delivery};
+pub use late::{EventTimeColumn, LateFiltered, LateSplit, late_filter, late_split};
+pub use late_rows::{
+    LateRowsAlert, LateRowsPolicy, LateRowsTally, QuerySurface, side_output_rows,
+    side_output_schema, side_output_table,
+};
 pub use manifest::{MANIFEST_FORMAT_VERSION, Manifest, SinkGroup, SinkManifest};
 pub use operator::{EmitStep, EmitTrigger, StreamStateOp};
+pub use output_mode::{JoinKind, OutputMode, ShapeNode, check_streaming};
+pub use propagate::{OutputWatermark, PropNode, StatefulOpId, operator_views};
 pub use sink::{
     Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter,
     TxnPayload,
 };
 pub use source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
+pub use watermark::{START_WATERMARK_US, WatermarkPolicy, WatermarkTracker, floor_to_ms};
