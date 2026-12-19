@@ -1,0 +1,11 @@
+pub mod krishiv_format_vortex
+pub struct krishiv_format_vortex::VortexMetadata
+impl krishiv_format_vortex::VortexMetadata
+pub fn krishiv_format_vortex::VortexMetadata::rows(&self) -> u64
+impl core::fmt::Debug for krishiv_format_vortex::VortexMetadata
+pub fn krishiv_format_vortex::VortexMetadata::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl krishiv_io::format::FileMetadata for krishiv_format_vortex::VortexMetadata
+pub fn krishiv_format_vortex::VortexMetadata::heap_size(&self) -> usize
+pub fn krishiv_format_vortex::VortexMetadata::schema(&self) -> arrow_schema::schema::SchemaRef
+pub fn krishiv_format_vortex::VortexMetadata::statistics(&self) -> krishiv_io::stats::FileStatistics
+pub async fn krishiv_format_vortex::read_metadata(&krishiv_io::io::IoContext, &krishiv_io::io::FileRef) -> krishiv_io::error::FormatResult<alloc::sync::Arc<krishiv_format_vortex::VortexMetadata>>

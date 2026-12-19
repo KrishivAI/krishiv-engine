@@ -1,0 +1,55 @@
+[package]
+name = "krishiv-format-vortex"
+description = "The Vortex file format for Krishiv"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+# Not on crates.io until a crate that is depends on it (the `vortex` feature, bundle V1); it then joins
+# `publish-crates.txt` in dependency order.
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Off by default (owner 2026-12-17, option B): Linux builds of `vortex-io` compile `custom-labels` (C++17 compiler and
+# libclang). Default workspace builds, hooks and CI jobs leave Vortex out; CI's `vortex` job builds the feature.
+# `vortex-edition` and `vortex-io` serve only the tests, but dev-dependencies cannot be optional, so they sit here.
+vortex = [
+  "dep:arrow-schema",
+  "dep:bytes",
+  "dep:krishiv-io",
+  "dep:tracing",
+  "dep:vortex-arrow",
+  "dep:vortex-buffer",
+  "dep:vortex-edition",
+  "dep:vortex-file",
+  "dep:vortex-io",
+  "dep:vortex-layout",
+  "dep:vortex-session",
+  "dep:vortex-temporal",
+]
+
+[dependencies]
+arrow-schema = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
+krishiv-io = { path = "../krishiv-io", version = "=0.3.0", optional = true }
+tracing = { workspace = true, features = ["std"], optional = true }
+vortex-arrow = { workspace = true, optional = true }
+vortex-buffer = { workspace = true, optional = true }
+vortex-edition = { workspace = true, optional = true }
+vortex-file = { workspace = true, optional = true }
+vortex-io = { workspace = true, optional = true }
+vortex-layout = { workspace = true, optional = true }
+vortex-session = { workspace = true, optional = true }
+vortex-temporal = { workspace = true, optional = true }
+
+[dev-dependencies]
+arrow-array.workspace = true
+object_store.workspace = true
+tokio = { workspace = true, features = ["rt", "time"] }

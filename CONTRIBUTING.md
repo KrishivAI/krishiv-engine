@@ -8,10 +8,16 @@ materialized-view engine. It is **pre-alpha** and under active construction, so 
 
 ```text
 git clone https://github.com/KrishivAI/krishiv-engine && cd krishiv-engine
-cargo xtask doctor           # checks toolchain, uv/Python, Docker, disk; names a fix for anything missing
+cargo xtask doctor           # checks toolchain, uv/Python, Docker, disk (and C++/libclang for `vortex`); names a fix for anything missing
 cargo xtask setup --install  # installs git hooks, then runs the user-level fixes (rustup, cargo install, uv)
 cargo nextest run --workspace --locked --no-tests=pass
 ```
+
+Default builds need no C++ compiler. The Vortex format crate is behind its `vortex` feature, off by default; on Linux
+a build with it (`--features krishiv-format-vortex/vortex`, or `--all-features`) also needs a C++17 compiler and libclang,
+because Vortex's `vortex-io` depends on `custom-labels`, which compiles C++ and runs bindgen. On Debian or Ubuntu:
+`sudo apt install g++ libclang-dev`; elsewhere set `LIBCLANG_PATH` to the directory that holds `libclang.so`. CI's
+`vortex` job builds and tests that feature.
 
 `cargo xtask setup` without `--install` only prints the fixes. xtask never runs `sudo`; commands that need it
 (for example `sysctl kernel.perf_event_paranoid=1` for benchmark counters) are printed for you to run. Running

@@ -143,6 +143,10 @@ deny = [
     # through Krishiv's own StorageFactory over krishiv-io, never iceberg-storage-opendal.
     { crate = "opendal", reason = "iceberg file access goes through krishiv-io (P3 lakehouse §5.1)" },
     { crate = "iceberg-storage-opendal", reason = "iceberg file access goes through krishiv-io (P3 lakehouse §5.1)" },
+    # Vortex enters only through `krishiv-format-vortex`, crate by crate at one pin (V1 design note D2): never the
+    # facade, which brings Vortex's own runtime and object_store wiring, nor its DataFusion integration.
+    { crate = "vortex", reason = "named vortex-* crates only, never the facade (V1 note D2)" },
+    { crate = "vortex-datafusion", reason = "pulls in DataFusion (ADR 0002; V1 note D2)" },
     # Single-version crates (deny duplicates).
     { crate = "tokio", deny-multiple-versions = true },
     { crate = "prost", deny-multiple-versions = true },
@@ -166,6 +170,8 @@ deny = [
     # object_store is Krishiv's version to coordinate with delta_kernel (ADR 0028
     # update 2026-10-17): pinned to =0.14.2 in Cargo.toml, never two versions.
     { crate = "object_store", deny-multiple-versions = true },
+    # One jiff: its bundled tzdb gives Spark-observable results (ADR 0028); Vortex needs 1.x (V1 note D8).
+    { crate = "jiff", deny-multiple-versions = true },
 ]
 
 # EXCEPTION (ADR 0029 update 2026-11-13, ADR 0028; design/P3-lakehouse.md §5.2):
