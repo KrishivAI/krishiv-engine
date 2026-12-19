@@ -65,7 +65,7 @@ impl StreamExchangeReader {
     /// A protocol violation or the channel's error.
     pub async fn recv(&mut self) -> Result<Option<StreamFrame>> {
         loop {
-            if let Some(frame) = self.aligner.pop() {
+            if let Some((_, frame)) = self.aligner.pop() {
                 return Ok(Some(frame));
             }
             if self.aligner.finished() {

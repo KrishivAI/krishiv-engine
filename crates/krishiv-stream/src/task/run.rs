@@ -182,7 +182,7 @@ impl FrameStep for PassThrough {
 
 impl FrameInput for StreamExchangeReader {
     fn next(&mut self) -> BoxFuture<'_, Result<Option<(usize, StreamFrame)>, KrishivError>> {
-        // One merged, aligned input until S2 part A moves the aligner into the task (R4).
+        // One edge, already aligned; a task with several reads them through `TaskAligner` (R4).
         Box::pin(async move { Ok(self.recv().await?.map(|frame| (0, frame))) })
     }
 }

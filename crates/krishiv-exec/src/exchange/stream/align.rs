@@ -62,7 +62,8 @@ pub struct EpochAligner {
     /// Names the owner in errors, e.g. `stream exchange`.
     what: &'static str,
     inputs: Vec<InputView>,
-    out: VecDeque<StreamFrame>,
+    /// The merged frames, each with the input whose frame produced it.
+    out: VecDeque<(usize, StreamFrame)>,
     /// The barrier being aligned: its epoch and kind (every input sends the same kind).
     pending: Option<BarrierFrame>,
     last_barrier: Option<EpochId>,
@@ -110,8 +111,11 @@ impl EpochAligner {
         self.inputs.len()
     }
 
-    /// The next merged frame, if one is queued.
-    pub fn pop(&mut self) -> Option<StreamFrame> {
+    /// The next merged frame, if one is queued, with the input whose frame produced it: a
+    /// `Data` frame's own input; for a merged control frame the input whose frame completed it
+    /// (the last to align, the first `EpochStart`, the watermark that changed the merge, the
+    /// last `End`).
+    pub fn pop(&mut self) -> Option<(usize, StreamFrame)> {
         self.out.pop_front()
     }
 
@@ -127,6 +131,12 @@ impl EpochAligner {
         self.inputs
             .get(input)
             .is_some_and(|v| v.aligned && !v.ended)
+    }
+
+    /// Input `input` sent its `End`: the owner must not deliver its frames.
+    #[must_use]
+    pub fn has_ended(&self, input: usize) -> bool {
+        self.inputs.get(input).is_some_and(|v| v.ended)
     }
 
     /// Ends the aligned barrier's block once the owner ran its barrier step: returns the inputs
@@ -172,12 +182,12 @@ impl EpochAligner {
             )));
         }
         match frame {
-            StreamFrame::Data(batch) => self.out.push_back(StreamFrame::Data(batch)),
+            StreamFrame::Data(batch) => self.out.push_back((input, StreamFrame::Data(batch))),
             StreamFrame::EpochStart(ctx) => {
                 self.inputs[input].open = true;
                 if self.started.is_none_or(|e| ctx.epoch > e) {
                     self.started = Some(ctx.epoch);
-                    self.out.push_back(StreamFrame::EpochStart(ctx));
+                    self.out.push_back((input, StreamFrame::EpochStart(ctx)));
                 }
             }
             StreamFrame::Watermark(w) => {
@@ -189,24 +199,24 @@ impl EpochAligner {
                 }
                 self.inputs[input].wm = w.event_time_us;
                 self.inputs[input].state = w.state;
-                self.merge_watermark();
+                self.merge_watermark(input);
             }
             StreamFrame::Barrier(b) => {
                 self.check_barrier(input, b)?;
                 self.inputs[input].aligned = true;
                 self.inputs[input].open = false;
-                self.try_align();
+                self.try_align(input);
                 return Ok(Step::Block);
             }
             StreamFrame::End => {
                 self.inputs[input].ended = true;
                 let all_ended = self.inputs.iter().all(|v| v.ended);
                 if self.emitted_wm.is_some() && !all_ended {
-                    self.merge_watermark();
+                    self.merge_watermark(input);
                 }
-                self.try_align();
+                self.try_align(input);
                 if all_ended {
-                    self.out.push_back(StreamFrame::End);
+                    self.out.push_back((input, StreamFrame::End));
                     self.finished = true;
                 }
             }
@@ -246,18 +256,18 @@ impl EpochAligner {
     }
 
     /// Queues the pending barrier once every input that has not ended has delivered it.
-    fn try_align(&mut self) {
+    fn try_align(&mut self, input: usize) {
         let Some(b) = self.pending else { return };
         if self.inputs.iter().all(|v| v.ended || v.aligned) && !self.inputs.iter().all(|v| v.ended)
         {
             self.pending = None;
             self.last_barrier = Some(b.epoch);
             self.release_pending = true;
-            self.out.push_back(StreamFrame::Barrier(b));
+            self.out.push_back((input, StreamFrame::Barrier(b)));
         }
     }
 
-    fn merge_watermark(&mut self) {
+    fn merge_watermark(&mut self, input: usize) {
         let counted: Vec<_> = self
             .inputs
             .iter()
@@ -279,10 +289,13 @@ impl EpochAligner {
         let now = (self.forwarded_wm, state);
         if self.emitted_wm != Some(now) {
             self.emitted_wm = Some(now);
-            self.out.push_back(StreamFrame::Watermark(WatermarkFrame {
-                event_time_us: now.0,
-                state,
-            }));
+            self.out.push_back((
+                input,
+                StreamFrame::Watermark(WatermarkFrame {
+                    event_time_us: now.0,
+                    state,
+                }),
+            ));
         }
     }
 }

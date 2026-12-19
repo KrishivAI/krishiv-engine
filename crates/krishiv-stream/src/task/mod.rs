@@ -2,12 +2,14 @@
 //! The long-running streaming task (S3): its loop, its times and its channel budget from the
 //! run's confs.
 
+mod align;
 mod config;
 mod run;
 mod source;
 #[cfg(test)]
 mod tests;
 
+pub use align::TaskAligner;
 pub use config::channel_config;
 pub use run::{
     AckKind, AckSink, FrameInput, FrameOutput, FrameStep, PassThrough, SourcePositions, StepInput,

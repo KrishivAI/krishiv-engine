@@ -28,7 +28,7 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   cancellation; `TaskMeter` times reads as idle, the step as busy and sends as backpressured on the executor's
   `Clock`, ST-8(a), with the barrier step's share and a held-bytes gauge; a pending send is raced only against
   cancellation, never dropped otherwise; `with_in_flight` charges the unsent output to a reservation; `for_operator` also counts the step's busy time, rows and batches as an operator's `OperatorMetrics` (`compute_time`), merged once into the query's metrics when `run` returns (`QueryContext::merge_operator_metrics`);
-  `PassThrough` until S2's barrier step), `source.rs` `SourceInput` (a source task's input: the `SplitReader`
+  `PassThrough` until S2's barrier step), `align.rs` `TaskAligner` (S2 R4: a task's edges, each a merged `FrameInput`, under one krishiv-exec `EpochAligner`; a blocked or ended edge is not polled, the others race with `select_all`, so an edge's `next` must be cancel-safe; a `Data` frame carries its edge index), `source.rs` `SourceInput` (a source task's input: the `SplitReader`
   raced against a control input for barriers, `Idle` backs off on the clock, `position()` is the barrier's cut, `with_unit` makes it the unit's `barrier_positions`), `config.rs` `channel_config` (the channel budget from
   the run's confs, `krishiv.stream.*`), `tests.rs`.
 - `coordinator/` (S2, S3-B): `adapt.rs` the adaptive epoch policy, pure (`EpochSizer`: doubles while the bottleneck's

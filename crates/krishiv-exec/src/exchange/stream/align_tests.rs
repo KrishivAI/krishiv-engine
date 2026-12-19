@@ -43,7 +43,7 @@ fn data() -> StreamFrame {
 /// A short name of each queued frame, in order.
 fn drain(a: &mut EpochAligner) -> Vec<String> {
     std::iter::from_fn(|| a.pop())
-        .map(|f| match f {
+        .map(|(_, f)| match f {
             StreamFrame::Data(_) => "data".to_owned(),
             StreamFrame::EpochStart(c) => format!("start{}", c.epoch.0),
             StreamFrame::Barrier(b) => format!("barrier{}", b.epoch.0),
@@ -191,6 +191,21 @@ fn r5_merge_cases() {
     assert_eq!(drain(&mut a), ["wm9000:Idle"]);
 }
 
+/// Each merged frame names its input: data its own, a control frame the input that completed it.
+#[test]
+fn popped_frames_name_their_input() {
+    let k = BarrierKind::EpochOnly;
+    let mut a = EpochAligner::new("test", 2).unwrap();
+    a.accept(1, start(0)).unwrap();
+    a.accept(0, start(0)).unwrap();
+    a.accept(0, data()).unwrap();
+    a.accept(1, data()).unwrap();
+    a.accept(1, barrier(0, k)).unwrap();
+    a.accept(0, barrier(0, k)).unwrap();
+    let got: Vec<_> = std::iter::from_fn(|| a.pop()).map(|(i, _)| i).collect();
+    assert_eq!(got, [1, 0, 1, 0]);
+}
+
 proptest! {
     /// T3: whatever the inputs send (each input's own watermarks never fall, states any), the
     /// merged value never regresses, and a frame is queued only when value or state changed.
@@ -209,7 +224,7 @@ proptest! {
             last[input] += rise * 1000;
             let state = match state { 0 => InputState::Active, 1 => InputState::Paused, _ => InputState::Idle };
             a.accept(input, wm(last[input], state)).map_err(|e| TestCaseError::fail(e.to_string()))?;
-            while let Some(f) = a.pop() {
+            while let Some((_, f)) = a.pop() {
                 let StreamFrame::Watermark(w) = f else {
                     return Err(TestCaseError::fail("only watermarks expected"));
                 };
