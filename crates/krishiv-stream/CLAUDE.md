@@ -35,7 +35,9 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   per-epoch work is over half the interval and a task is backpressured, halves back after 3 calm epochs under a tenth;
   integer shares so replays agree), `CheckpointTimer` (a checkpoint barrier once `krishiv.checkpointInterval` has
   passed, S0 §2.4 as amended), `epoch_ceiling` (`krishiv.stream.maxEpochInterval`, at most the checkpoint interval),
-  `epoch_batched_adapts` (`krishiv.experimental.stream.adaptEpochs`); `store.rs` `CheckpointStore` (put-if-absent,
+  `epoch_batched_adapts` (`krishiv.experimental.stream.adaptEpochs`); `cadence.rs` `Cadence::from_conf` (S2 §4.3: the run's
+  intervals and bounds from its fixed confs; epoch-batched uses its trigger and checkpoints every barrier),
+  `BarrierKinds` (each barrier's kind), `CommitGroups` (`commitEveryCheckpoints` per lake commit); `store.rs` `CheckpointStore` (put-if-absent,
   read, list), `create` (R13: `Created | AlreadyExists | Unknown`; an "exists" read back with identical bytes is our
   own landed create), `MemoryCheckpointStore` with injected landed/lost/late puts.
   `watermark.rs` `WatermarkTracker` (R6, R7): epoch-batched Spark's rule (per id `max - delay` over acks with rows,
