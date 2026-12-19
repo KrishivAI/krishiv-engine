@@ -455,7 +455,7 @@ impl CallerCatalog for UnityDeclared {
             let [schema] = namespace else {
                 return Ok(None);
             };
-            // The trait carries no name form, so the listing folds as `reload_table` does and as a case-insensitive
+            // The trait carries no name form, so the listing folds as `refresh` does and as a case-insensitive
             // session's table loads do (review thread on `list_tables`).
             let (who, schema) = (rest_caller(caller), folded(schema, false));
             let relation = format!("{}.{}", quoted(&self.name), quoted(&schema));
