@@ -1,9 +1,9 @@
 # Spark Connect client smoke runs (Go and Scala)
 
-Report-only smoke runs of two Apache Spark Connect clients against `krishiv server`:
+Smoke runs of two Apache Spark Connect clients against `krishiv server`:
 the Go client (`github.com/apache/spark-connect-go/v40`) and the Scala client
 (`org.apache.spark:spark-connect-client-jvm_2.13`). They show which client-side calls work
-against Krishiv today; they gate nothing (P3 plan rows PR-39 / PR-40, "report-only smoke runs").
+against Krishiv today; `run.sh` itself stays report-only, but the CI job fails on any Go or Scala check that does not pass (`report.py --strict`; P3 plan rows PR-39 / PR-40, IE-7a).
 The Python client is covered by the Connect goldens and the Python suites; the Apache Rust client
 is a separate CI test.
 
