@@ -37,7 +37,12 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   passed, S0 §2.4 as amended), `epoch_ceiling` (`krishiv.stream.maxEpochInterval`, at most the checkpoint interval),
   `epoch_batched_adapts` (`krishiv.experimental.stream.adaptEpochs`); `cadence.rs` `Cadence::from_conf` (S2 §4.3: the run's
   intervals and bounds from its fixed confs; epoch-batched uses its trigger and checkpoints every barrier),
-  `BarrierKinds` (each barrier's kind), `CommitGroups` (`commitEveryCheckpoints` per lake commit); `store.rs` `CheckpointStore` (put-if-absent,
+  `BarrierKinds` (each barrier's kind), `CommitGroups` (`commitEveryCheckpoints` per lake commit); `epoch.rs` `EpochTracker`
+  (R11, R15, pure: `Open → Injected → Aligned → Durable → Committed` in epoch order; acks keyed (generation, epoch,
+  task): another generation or an equal repeat dropped and counted, a different repeat `INTERNAL_ERROR` until the epoch
+  is forgotten; `may_inject`: `maxInFlightCheckpoints` over checkpoint epochs not yet durable and `MAX_QUEUED_BARRIERS`
+  over epochs not aligned; an `Ended` ack is the task's ack of its epoch, later epochs stop waiting for it, its txns go
+  into the first checkpoint from that epoch on; `restart` keeps the durable epochs and the ends they hold); `store.rs` `CheckpointStore` (put-if-absent,
   read, list), `create` (R13: `Created | AlreadyExists | Unknown`; an "exists" read back with identical bytes is our
   own landed create), `MemoryCheckpointStore` with injected landed/lost/late puts.
   `watermark.rs` `WatermarkTracker` (R6, R7): epoch-batched Spark's rule (per id `max - delay` over acks with rows,
