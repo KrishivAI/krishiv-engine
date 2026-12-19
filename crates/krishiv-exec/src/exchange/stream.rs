@@ -115,6 +115,16 @@ pub enum InputState {
     Idle,
 }
 
+/// The most barriers one input of a receiver queues (S0 §1.3: control
+/// frames take no credit, so this bounds them). Per epoch an input queues
+/// at most one `EpochStart`, one `Watermark` and one `Barrier`, so the
+/// control queue holds at most `3 * MAX_QUEUED_BARRIERS + 1` frames. The
+/// epoch coordinator keeps at most this many epochs between their barrier
+/// request and their alignment (S2), so a sender past it is a bug:
+/// `INTERNAL_ERROR`, as Spark fails a continuous query whose epoch backlog
+/// passes `spark.sql.streaming.continuous.epochBacklogQueueSize`.
+pub const MAX_QUEUED_BARRIERS: usize = 64;
+
 /// The byte budgets of a stream channel (S0 §1.3; config keys land in S3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamChannelConfig {
@@ -223,6 +233,8 @@ struct Input {
     /// follow (S0 §1.2 rule 5).
     epoch_started: bool,
     last_watermark: Option<i64>,
+    /// Barriers in `queue` ([`MAX_QUEUED_BARRIERS`] at most).
+    queued_barriers: usize,
     /// Credit told to a remote sender and not yet spent (a bridged input,
     /// [`BridgedInput`]; always ≤ the grant).
     advertised: usize,
@@ -347,6 +359,16 @@ impl StreamChannel for LocalStreamChannel {
         inputs: Range<u32>,
         mut memory: Reservation,
     ) -> Result<Box<dyn StreamReceiver>> {
+        let shared = self.config.receiver_bytes / inputs.len().max(1).saturating_mul(2);
+        if self.config.min_input_bytes == 0 && shared == 0 {
+            return Err(internal(format!(
+                "stream edge {}: task {to} cannot give its {} inputs any credit \
+                 (min_input_bytes 0, receiver_bytes {})",
+                edge.0,
+                inputs.len(),
+                self.config.receiver_bytes
+            )));
+        }
         let port = self.port(edge, to);
         let floors = self.config.min_input_bytes.saturating_mul(inputs.len());
         memory
@@ -493,6 +515,9 @@ pub fn next_slice(
     may_oversize: bool,
     config: &StreamChannelConfig,
 ) -> Option<Slice> {
+    if rest == 0 {
+        return None;
+    }
     let one = rows_bytes(batch, 1);
     let want = rows_bytes(batch, rest).min(config.min_input_bytes);
     if grant >= want.max(1) && one <= grant {
@@ -527,7 +552,7 @@ fn check_order(
     match frame {
         StreamFrame::Barrier(b) => {
             if let Some(last) = input.last_barrier
-                && b.epoch.0 != last.0.wrapping_add(1)
+                && last.0.checked_add(1) != Some(b.epoch.0)
             {
                 return Err(internal(format!(
                     "stream input {from}: barrier {} after barrier {}",
@@ -539,8 +564,8 @@ fn check_order(
         }
         StreamFrame::EpochStart(ctx) => {
             if let Some(last) = input.last_barrier {
-                let next = last.0.wrapping_add(1);
-                if input.epoch_started || ctx.epoch.0 != next {
+                let next = last.0.checked_add(1);
+                if input.epoch_started || next != Some(ctx.epoch.0) {
                     return Err(internal(format!(
                         "stream input {from}: EpochStart({}) after barrier {}{}",
                         ctx.epoch.0,
@@ -598,7 +623,17 @@ fn push_control(
         )));
     }
     let input = st.inputs.entry(from).or_default();
+    let barrier = matches!(frame, StreamFrame::Barrier(_));
+    if barrier && input.queued_barriers >= MAX_QUEUED_BARRIERS {
+        return Err(internal(format!(
+            "stream input {from}: more than {MAX_QUEUED_BARRIERS} barriers queued \
+             (the receiver lags by more epochs than the coordinator allows)"
+        )));
+    }
     check_order(input, from, schema, &frame)?;
+    if barrier {
+        input.queued_barriers += 1;
+    }
     if matches!(frame, StreamFrame::Watermark(_)) {
         // Latest wins, never across a barrier.
         let since = input
@@ -760,14 +795,26 @@ impl LocalReceiver {
             let Some(input) = st.inputs.get_mut(&id) else {
                 continue;
             };
-            if input.blocked || input.received_end {
+            if input.received_end {
+                continue;
+            }
+            // A blocked input's queue waits for its unblock, which may never
+            // come once its sender failed: report the failure now.
+            if input.blocked {
+                if input.sender_gone && !input.sent_end {
+                    return Err(internal(format!(
+                        "stream input {id} ended without End (its sender is gone)"
+                    )));
+                }
                 continue;
             }
             if let Some(q) = input.queue.pop_front() {
                 input.floor_held -= q.floor;
                 input.shared_held -= q.shared;
-                if matches!(q.frame, StreamFrame::End) {
-                    input.received_end = true;
+                match q.frame {
+                    StreamFrame::End => input.received_end = true,
+                    StreamFrame::Barrier(_) => input.queued_barriers -= 1,
+                    _ => {}
                 }
                 if input.queue.is_empty() {
                     // An oversized row waits for an empty queue; a control
@@ -831,11 +878,20 @@ impl Drop for LocalReceiver {
         st.receiver_gone = true;
         // The port outlives the receiver (the channel keeps it): give the
         // floors, the shared part and any grown excess back now.
+        // The queued frames are detached under the lock and dropped outside
+        // it, so freeing their batches never runs while a sender waits on it.
         let memory = st.memory.take();
-        for input in st.inputs.values() {
+        let mut queued = Vec::new();
+        for input in st.inputs.values_mut() {
+            let q = std::mem::take(&mut input.queue);
+            input.queued_barriers = 0;
+            input.floor_held -= q.iter().map(|q| q.floor).sum::<usize>();
+            input.shared_held -= q.iter().map(|q| q.shared).sum::<usize>();
+            queued.push(q);
             input.sender_wake.notify_one();
         }
         drop(st);
+        drop(queued);
         drop(memory);
     }
 }

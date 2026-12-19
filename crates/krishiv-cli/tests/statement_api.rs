@@ -102,6 +102,30 @@ fn kept(dir: &Path) -> Vec<String> {
 }
 
 #[cfg(unix)]
+fn signal(server: &Running, name: &str) {
+    let status = Command::new("kill")
+        .args([name, &server.child.id().to_string()])
+        .status()
+        .expect("kill");
+    assert!(status.success());
+}
+
+/// SIGTERM, then a clean exit.
+#[cfg(unix)]
+fn stop(server: &mut Running) {
+    signal(server, "-TERM");
+    let start = Instant::now();
+    let exit = loop {
+        if let Some(exit) = server.child.try_wait().expect("wait") {
+            break exit;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "no exit");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(exit.code(), Some(0), "clean exit");
+}
+
+#[cfg(unix)]
 #[test]
 fn a_statement_runs_over_http1_and_its_kept_result_goes_at_stop() {
     let spill = tempfile::tempdir().expect("tempdir");
@@ -118,20 +142,7 @@ fn a_statement_runs_over_http1_and_its_kept_result_goes_at_stop() {
     let dir = results_dir(spill.path(), &server);
     assert_eq!(kept(&dir).len(), 1, "one kept result in {}", dir.display());
 
-    let status = Command::new("kill")
-        .args(["-TERM", &server.child.id().to_string()])
-        .status()
-        .expect("kill");
-    assert!(status.success());
-    let start = Instant::now();
-    let exit = loop {
-        if let Some(exit) = server.child.try_wait().expect("wait") {
-            break exit;
-        }
-        assert!(start.elapsed() < Duration::from_secs(20), "no exit");
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    assert_eq!(exit.code(), Some(0), "clean exit");
+    stop(&mut server);
     assert!(kept(&dir).is_empty(), "results left: {:?}", kept(&dir));
 }
 
@@ -149,4 +160,67 @@ fn a_disabled_statement_api_is_not_served() {
     assert!(!answer.starts_with("HTTP/1.1 200"), "{answer}");
     assert!(!answer.contains("statement_id"), "{answer}");
     assert!(!results_dir(spill.path(), &server).exists());
+}
+
+/// HQ-E3 on the served routes: a preflight from an origin in the file is answered without a token,
+/// one from any other origin gets no `Access-Control-*` header. SIGHUP reads the file again, and a
+/// bad file leaves the last good list.
+#[cfg(unix)]
+#[test]
+fn a_listed_origin_may_call_the_statement_routes() {
+    let spill = tempfile::tempdir().expect("tempdir");
+    let origins = spill.path().join("origins");
+    std::fs::write(&origins, "https://console.example.com\n").expect("write origins");
+    let conf = format!("krishiv.statement.allowedOriginsFile={}", origins.display());
+    let mut server = start(spill.path(), &[&conf]);
+    let connect = server.connect.clone();
+    let preflight = |path: &str, origin: &str| {
+        let mut s = TcpStream::connect(&connect).expect("connect");
+        s.set_read_timeout(Some(Duration::from_secs(30)))
+            .expect("timeout");
+        write!(
+            s,
+            "OPTIONS {path} HTTP/1.1\r\nHost: localhost\r\nOrigin: {origin}\r\n\
+             Access-Control-Request-Method: POST\r\nConnection: close\r\n\r\n"
+        )
+        .expect("write");
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out.to_ascii_lowercase()
+    };
+    let statements = "/api/sql/v1/statements";
+    let listed = preflight(statements, "https://console.example.com");
+    assert!(listed.starts_with("http/1.1 204"), "{listed}");
+    assert!(
+        listed.contains("access-control-allow-origin: https://console.example.com"),
+        "{listed}"
+    );
+    let other = preflight(statements, "https://other.example.com");
+    assert!(!other.contains("access-control-"), "{other}");
+    let grpc = preflight(
+        "/spark.connect.SparkConnectService/ExecutePlan",
+        "https://console.example.com",
+    );
+    assert!(!grpc.contains("access-control-"), "{grpc}");
+
+    let allows_other = || {
+        preflight(statements, "https://other.example.com")
+            .contains("access-control-allow-origin: https://other.example.com")
+    };
+    std::fs::write(&origins, "https://other.example.com\n").expect("write origins");
+    signal(&server, "-HUP");
+    let start = Instant::now();
+    while !allows_other() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "no reload after SIGHUP"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::fs::write(&origins, "not an origin\n").expect("write origins");
+    signal(&server, "-HUP");
+    // Time for the failed reload to run; the old list serves before and after it.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(allows_other(), "a bad file replaced the list");
+    stop(&mut server);
 }

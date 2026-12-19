@@ -28,7 +28,20 @@ pub const MEMORY_FORMAT_VERSION: u16 = 1;
 /// A key's versions, oldest first; `None` is a delete.
 type Versions = Vec<(EpochId, Option<Bytes>)>;
 type Table = BTreeMap<Bytes, Versions>;
-type Store = Arc<Mutex<HashMap<StateNamespace, Table>>>;
+type Store = Arc<Mutex<Shared>>;
+
+/// The tables and the open handles of a backend.
+#[derive(Debug, Default)]
+struct Shared {
+    tables: HashMap<StateNamespace, Table>,
+    /// Per namespace, the live handles: open id and key groups. A newer open
+    /// of overlapping groups fences the older handle (its reads and commits
+    /// fail), as a new writer fences the old one in a durable backend: the
+    /// open forgets the versions it did not restore, which the older handle
+    /// may still have read or committed over.
+    live: HashMap<StateNamespace, Vec<(u64, Range<u32>)>>,
+    next_open: u64,
+}
 
 /// The in-memory state backend. Clones share one store.
 #[derive(Debug, Clone, Default)]
@@ -44,7 +57,7 @@ impl MemoryBackend {
     }
 }
 
-fn lock(store: &Store) -> Result<MutexGuard<'_, HashMap<StateNamespace, Table>>> {
+fn lock(store: &Store) -> Result<MutexGuard<'_, Shared>> {
     store
         .lock()
         .map_err(|_| internal("memory state store lock poisoned".to_owned()))
@@ -120,7 +133,12 @@ impl StateBackend for MemoryBackend {
             }
             let committed = from.map(|s| check_snapshot(ns, &groups, s)).transpose()?;
             let mut store = lock(&self.store)?;
-            let table = store.entry(ns.clone()).or_default();
+            let id = store.next_open;
+            store.next_open += 1;
+            let live = store.live.entry(ns.clone()).or_default();
+            live.retain(|(_, g)| g.start >= groups.end || groups.start >= g.end);
+            live.push((id, groups.clone()));
+            let table = store.tables.entry(ns.clone()).or_default();
             // Forget what this range wrote after the snapshot (an attempt that never reached the
             // manifest), or everything when starting empty.
             table.retain(|k, versions| {
@@ -133,6 +151,7 @@ impl StateBackend for MemoryBackend {
             drop(store);
             Ok(Box::new(MemoryHandle {
                 store: Arc::clone(&self.store),
+                id,
                 ns: ns.clone(),
                 groups,
                 committed,
@@ -166,6 +185,8 @@ impl Op {
 #[derive(Debug)]
 struct MemoryHandle {
     store: Store,
+    /// This open, among the namespace's live handles.
+    id: u64,
     ns: StateNamespace,
     groups: Range<u32>,
     /// The last committed epoch (reads see no later one).
@@ -196,6 +217,22 @@ fn write(table: &mut Table, key: Bytes, epoch: EpochId, value: Option<Bytes>) {
 }
 
 impl MemoryHandle {
+    /// The store, locked, once this handle is checked to be live.
+    fn live_store(&self) -> Result<MutexGuard<'_, Shared>> {
+        let store = lock(&self.store)?;
+        let live = store
+            .live
+            .get(&self.ns)
+            .is_some_and(|l| l.iter().any(|(id, _)| *id == self.id));
+        if !live {
+            return Err(internal(format!(
+                "state {:?} key groups {:?}: a newer open of these key groups fenced this handle",
+                self.ns, self.groups
+            )));
+        }
+        Ok(store)
+    }
+
     /// The epoch reads see: `at`, capped at the last commit; `None` before the first.
     fn read_epoch(&self, at: EpochId) -> Option<EpochId> {
         self.committed.map(|c| c.min(at))
@@ -205,6 +242,22 @@ impl MemoryHandle {
         if self.invalid.is_none() && !in_groups(key, &self.groups) {
             self.invalid = Some(format!(
                 "state write of a key outside key groups {:?} of {:?}",
+                self.groups, self.ns
+            ));
+        }
+    }
+
+    /// A range delete must stay in the handle's key groups: `from` in them,
+    /// `to` in them or the start of the next group (an exclusive bound).
+    fn check_range(&mut self, from: &[u8], to: &[u8]) {
+        if self.invalid.is_some() || from >= to {
+            return;
+        }
+        let next = u16::try_from(self.groups.end).map(u16::to_be_bytes);
+        let to_ok = in_groups(to, &self.groups) || next.is_ok_and(|n| to == n);
+        if !in_groups(from, &self.groups) || !to_ok {
+            self.invalid = Some(format!(
+                "state range delete [{from:?}, {to:?}) outside key groups {:?} of {:?}",
                 self.groups, self.ns
             ));
         }
@@ -222,11 +275,11 @@ impl MemoryHandle {
                 k.0, self.groups
             )));
         }
+        let store = self.live_store()?;
         let Some(at) = self.read_epoch(at) else {
             return Ok(vec![None; keys.len()]);
         };
-        let store = lock(&self.store)?;
-        let table = store.get(&self.ns);
+        let table = store.tables.get(&self.ns);
         Ok(keys
             .iter()
             .map(|k| {
@@ -239,14 +292,14 @@ impl MemoryHandle {
     }
 
     fn scan_all(&self, from: &[u8], to: &[u8], at: EpochId) -> Result<Vec<(Bytes, Bytes)>> {
+        let store = self.live_store()?;
         let Some(at) = self.read_epoch(at) else {
             return Ok(Vec::new());
         };
         if from >= to {
             return Ok(Vec::new());
         }
-        let store = lock(&self.store)?;
-        let Some(table) = store.get(&self.ns) else {
+        let Some(table) = store.tables.get(&self.ns) else {
             return Ok(Vec::new());
         };
         Ok(table
@@ -272,8 +325,9 @@ impl MemoryHandle {
             .chain(self.buffer.drain(..))
             .collect();
         self.buffered = 0;
-        let mut store = lock(&self.store)?;
-        let table = store.entry(self.ns.clone()).or_default();
+        // A fenced handle fails here; its drained writes are never committed.
+        let mut store = self.live_store()?;
+        let table = store.tables.entry(self.ns.clone()).or_default();
         for op in ops {
             match op {
                 Op::Put(k, v) => write(table, k, epoch, Some(v)),
@@ -341,6 +395,7 @@ impl StateHandle for MemoryHandle {
     }
 
     fn delete_range(&mut self, from: KeyRef<'_>, to: KeyRef<'_>) {
+        self.check_range(from.0, to.0);
         self.push(Op::DeleteRange(
             Bytes::copy_from_slice(from.0),
             Bytes::copy_from_slice(to.0),
@@ -359,6 +414,16 @@ impl StateHandle for MemoryHandle {
 
     fn commit_epoch(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<StateSnapshot>> {
         future::ready(self.commit(epoch)).boxed()
+    }
+}
+
+impl Drop for MemoryHandle {
+    fn drop(&mut self) {
+        if let Ok(mut store) = self.store.lock()
+            && let Some(live) = store.live.get_mut(&self.ns)
+        {
+            live.retain(|(id, _)| *id != self.id);
+        }
     }
 }
 
