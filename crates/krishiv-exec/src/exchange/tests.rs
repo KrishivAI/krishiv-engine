@@ -611,6 +611,7 @@ fn sink_under_a_pool_of(
     use crate::operator::Sink as _;
     use crate::values::{LocalValues, Producer, ValueId, ValueService as _};
     use krishiv_io::{ColumnPath, FilterId};
+    use krishiv_memory::MemoryPool as _;
     let b = batch(100);
     let sparse: Vec<i64> = (0..100).map(|i| (i % 37) * 1000).collect();
     let b = RecordBatch::try_new(
@@ -618,7 +619,7 @@ fn sink_under_a_pool_of(
         vec![Arc::new(Int64Array::from(sparse)), Arc::clone(b.column(1))],
     )
     .unwrap();
-    let (_root, ctx) = sink_ctx_quantum(Some(limit), 1);
+    let (root, ctx) = sink_ctx_quantum(Some(limit), 1);
     let values = Arc::new(
         LocalValues::with_producers([(ValueId::Filter(FilterId(1)), 1)].into_iter().collect())
             .unwrap(),
@@ -643,7 +644,14 @@ fn sink_under_a_pool_of(
     );
     let global = sink.global_state(&ctx).unwrap();
     let mut local = sink.local_state(&ctx, &global).unwrap();
-    sink.sink(krishiv_types::batch::Batch::new(b), &mut local, &global)
+    let r = sink.sink(krishiv_types::batch::Batch::new(b), &mut local, &global);
+    // Query end releases everything, a failed sink too.
+    drop(local);
+    drop(global);
+    drop(sink);
+    drop(ctx);
+    assert_eq!(root.reserved(), 0, "the pool holds bytes after the sink");
+    r
 }
 
 #[test]

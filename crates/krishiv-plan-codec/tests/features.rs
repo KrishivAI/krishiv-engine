@@ -3948,3 +3948,44 @@ fn text_scans_and_writes_under_legacy_list_the_feature() {
     assert!(!lists(files("json"), inventory::env()));
     assert!(!lists(write("csv"), inventory::env()));
 }
+
+/// The scan of a change feed is encoded whole, so a pushed variant extraction or a Spark DPP mark on it lists
+/// its feature, and a reader without the feature refuses the plan (it would return the variant column itself,
+/// or read the partitions the filter prunes).
+#[test]
+fn a_change_feed_scan_lists_the_variant_and_dpp_features() {
+    let base = cases()
+        .into_iter()
+        .find(|(n, _)| n == "ivm_delta_scan")
+        .unwrap()
+        .1;
+    let PhysNode::StreamDeltaScan(plan) = base.root().clone() else {
+        panic!("not a change feed");
+    };
+    let mut variant = plan.clone();
+    variant.scan.scan.variant_requests = vec![krishiv_io::VariantRequest {
+        column: krishiv_io::ColumnPath::new("v"),
+        fields: Vec::new(),
+    }];
+    let mut dpp = plan;
+    dpp.scan.runtime_filters[0].spark_dpp = true;
+    for (feature, kind, scan) in [
+        ("variant_scan_request", Feature::VariantScanRequest, variant),
+        ("spark_dpp_filter", Feature::SparkDppFilter, dpp),
+    ] {
+        let bytes = encode(&plan_of(PhysNode::StreamDeltaScan(scan))).unwrap();
+        let m = pb::PhysicalPlan::decode(bytes.as_slice()).unwrap();
+        assert!(
+            m.features.iter().any(|f| f == feature),
+            "{feature}: {:?}",
+            m.features
+        );
+        let older = ReaderFeatures::only(Feature::ALL.iter().copied().filter(|f| *f != kind));
+        assert_eq!(
+            decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+            CodecError::UnsupportedFeatures {
+                missing: vec![feature.to_owned()]
+            },
+        );
+    }
+}
