@@ -208,6 +208,9 @@ mod cpu_check {
 #[cfg(any(test, all(target_os = "linux", target_env = "gnu")))]
 mod container;
 
+mod fit;
+pub use fit::pool_limit;
+
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod init {
     use std::ffi::{CStr, c_char, c_int};
@@ -308,10 +311,12 @@ mod init {
             (a, b) => a.or(b),
         };
         // The decision follows the limit the pool will have
-        // (`krishiv_memory::explicit_limit`). With no limit given, or one
-        // above the container's that the pool does not honour, that is the
-        // default `krishiv.memory.limit`, a share of the container's memory,
-        // read here without allocating (QA2-12: in a 2 GiB cgroup mimalloc's
+        // (`krishiv_memory::explicit_limit`, repeated in `fit.rs`): a given
+        // limit lowered to leave the guard its headroom under the
+        // container's memory (#1346: a 4 GiB limit in a 4 GiB cgroup is a
+        // 3.17 GiB pool, not generous), or, with no limit given or one
+        // above the container's, the default `krishiv.memory.limit`, a
+        // share of the container's memory, read here without allocating (QA2-12: in a 2 GiB cgroup mimalloc's
         // defaults held the process 250-300 MiB above what these options do,
         // and filled the cgroup). Where the container's memory cannot be
         // read, a given limit is honoured and the default is the 2 GiB
@@ -319,9 +324,7 @@ mod init {
         let effective = || super::container::effective_limit(&mut read_file);
         let generous = match given {
             Some(limit) if !is_generous(limit) => false,
-            Some(limit) => {
-                effective().is_none_or(|e| limit <= e || super::container::default_is_generous(e))
-            }
+            Some(limit) => effective().is_none_or(|e| is_generous(super::pool_limit(limit, e))),
             None => effective().is_some_and(super::container::default_is_generous),
         };
         // The mapped blocks of `remap` follow mimalloc's huge-page switch:

@@ -344,6 +344,31 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_IVM_LATE_RETRACTION" : {
+    "message" : [
+      "An incremental refresh retracted a row that operator <operatorId> does not hold in its state <stateName>: the source removed or updated a row the materialized view never saw. Set \"krishiv.ivm.lateRetraction\" to \"full_refresh\" to recompute instead, or run REFRESH MATERIALIZED VIEW ... FULL."
+    ],
+    "sqlState" : "22000"
+  },
+  "KRISHIV_IVM_STATE_CORRUPT" : {
+    "message" : [
+      "The incremental state <stateName> of operator <operatorId> (key group <keyGroup>) cannot be read: <reason>. It is corrupt or was written by a newer build. Run REFRESH MATERIALIZED VIEW ... FULL to rebuild the state."
+    ],
+    "sqlState" : "XX001",
+    "audience" : "operator"
+  },
+  "KRISHIV_IVM_STATE_KEY_TOO_LARGE" : {
+    "message" : [
+      "An incremental refresh needs a state key of <size> bytes in the state <stateName> of operator <operatorId>, over the limit of <limit> bytes: the key holds the whole row the operator keeps, so a row this wide cannot be maintained incrementally. Remove the wide columns from the materialized view's query, or refresh it with REFRESH MATERIALIZED VIEW ... FULL."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_IVM_WEIGHT_OVERFLOW" : {
+    "message" : [
+      "An incremental refresh computed a row weight past the 64-bit range in the state <stateName> of operator <operatorId>: the multiplicity of equal rows, or of their join pairs, is too large to maintain incrementally. Refresh the materialized view with REFRESH MATERIALIZED VIEW ... FULL, or remove the duplicate rows from its query."
+    ],
+    "sqlState" : "22003"
+  },
   "KRISHIV_JOIN_PARTITION_TOO_LARGE" : {
     "message" : [
       "A hash join partition with <buildRows> build rows still does not fit in memory after <depth> rounds of repartitioning: its build side is skewed on very few join keys. Increase \"krishiv.memory.limit\", or rewrite the query so the skewed keys are joined separately."
@@ -379,6 +404,18 @@
       "A read-only session runs read statements only; this statement is of class <statementClass>."
     ],
     "sqlState" : "42501"
+  },
+  "KRISHIV_MV_INCREMENTAL_REFRESH_FAILED" : {
+    "message" : [
+      "The materialized view <mvName> is declared INCREMENTAL ALWAYS, but this refresh cannot run incrementally: <reason>. Run REFRESH MATERIALIZED VIEW <mvName> FULL to recompute it."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_MV_NOT_INCREMENTALIZABLE" : {
+    "message" : [
+      "The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER."
+    ],
+    "sqlState" : "0A000"
   },
   "KRISHIV_NATIVE_ENGINE_UNAVAILABLE" : {
     "message" : [
@@ -419,7 +456,7 @@
   },
   "KRISHIV_PYTHON_DATA_SOURCE_LIMIT" : {
     "message" : [
-      "The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of this embedded read path, which holds a source's rows in memory when a scan runs. Read less of it per query (narrow the source's options or split it into smaller sources)."
+      "The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of a read, whose rows are held in memory. Read less of it per query (narrow the source's options or split it into smaller sources)."
     ],
     "sqlState" : "53400"
   },
@@ -452,6 +489,13 @@
       "Python UDFs cannot run on this server: no interpreter for UDF workers has <modules> installed. Install pyspark-client (Spark 4.0 and later) or pyspark (3.5), of the clients' version, and pyarrow in an interpreter listed in \"krishiv.python.worker.executables\"."
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_PYTHON_WORKER_UNAVAILABLE" : {
+    "message" : [
+      "This server has no Python interpreter that can run Python UDFs: <reason>. Have an administrator install \"pyspark-client\" (of the clients' PySpark version), \"pyarrow\" and \"pandas\" for a Python 3.11 or later on the server, list that interpreter in \"krishiv.python.worker.executables\" and restart the server."
+    ],
+    "sqlState" : "0A000",
+    "audience" : "operator"
   },
   "KRISHIV_QUERY_ABORTED_OUT_OF_MEMORY" : {
     "message" : [
@@ -497,7 +541,7 @@
   },
   "KRISHIV_RESERVED_TEMP_VIEW_NAME" : {
     "message" : [
-      "The temporary view name <relationName> is reserved: names starting with <prefix> (in any letter case) are reserved for internal snapshots. Choose a different name."
+      "The temporary view name <relationName> is reserved: names starting with <prefix> (in any letter case) are reserved for internal use. Choose a different name."
     ],
     "sqlState" : "42602"
   },
@@ -584,9 +628,93 @@
     "sqlState" : "58030",
     "audience" : "operator"
   },
+  "KRISHIV_STATEMENT_ACCESS_DENIED" : {
+    "message" : [
+      "The statement <statementId> does not exist or belongs to another caller."
+    ],
+    "sqlState" : "42501"
+  },
+  "KRISHIV_STATEMENT_EXPIRED" : {
+    "message" : [
+      "The result of statement <statementId> is no longer kept (\"krishiv.statement.resultTtl\"). Run the statement again."
+    ],
+    "sqlState" : "24000"
+  },
+  "KRISHIV_STATEMENT_INVALID_REQUEST" : {
+    "message" : [
+      "The statement request is invalid: <reason>."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STATEMENT_NOT_FINISHED" : {
+    "message" : [
+      "The statement <statementId> is <state>; its result can be read once it has succeeded."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_STATEMENT_RESULT_TOO_LARGE" : {
+    "message" : [
+      "The result of the statement passed the limit of <limitBytes> bytes (\"<limitKey>\"). Write large results with INSERT INTO or an export instead."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STATEMENT_RESULT_TOO_LARGE_FOR_JSON" : {
+    "message" : [
+      "The result has <rows> rows and <bytes> bytes; JSON serves at most <maxRows> rows and <maxBytes> bytes. Ask for application/vnd.apache.arrow.stream."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STATEMENT_TOO_LARGE" : {
+    "message" : [
+      "The statement text is <bytes> bytes long, over the limit of <limit> bytes."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STATEMENT_TOO_MANY" : {
+    "message" : [
+      "The caller has <active> statements pending or running, the limit of \"krishiv.statement.maxActivePerCaller\". Retry when one has finished."
+    ],
+    "sqlState" : "53400"
+  },
+  "KRISHIV_STATEMENT_TOO_MANY_READS" : {
+    "message" : [
+      "The caller has <reads> result reads of the statement API in progress, the most served at once. Retry when one has been read."
+    ],
+    "sqlState" : "53400"
+  },
+  "KRISHIV_STATEMENT_UNAUTHENTICATED" : {
+    "message" : [
+      "The statement API needs a valid bearer token: <reason>."
+    ],
+    "sqlState" : "28000"
+  },
+  "KRISHIV_STATEMENT_UNAVAILABLE" : {
+    "message" : [
+      "The statement API cannot serve the request now: <reason>. Retry later."
+    ],
+    "sqlState" : "08001"
+  },
+  "KRISHIV_STATEMENT_UNSUPPORTED_FORMAT" : {
+    "message" : [
+      "The statement API cannot answer in <format>: <reason>."
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE" : {
     "message" : [
       "requirement failed: Percentiles must be in the range [0, 1]"
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_SUBSTITUTION_LIMIT" : {
+    "message" : [
+      "The <what> of a ${..} substitution exceeds <limit>."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE" : {
+    "message" : [
+      "requirement failed: Circular reference in <text>: <reference>"
     ],
     "sqlState" : "22023"
   },

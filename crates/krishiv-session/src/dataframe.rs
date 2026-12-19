@@ -112,10 +112,12 @@ impl StorageLevel {
         replication: 2,
         ..Self::DISK_ONLY
     };
-    /// `OFF_HEAP`: accepted as `MEMORY_ONLY`.
+    /// `OFF_HEAP`: Spark's disk, memory and off-heap level, serialized; accepted as
+    /// `MEMORY_AND_DISK`.
     pub const OFF_HEAP: Self = Self {
         use_off_heap: true,
-        ..Self::MEMORY_ONLY
+        deserialized: false,
+        ..Self::MEMORY_AND_DISK
     };
 }
 
@@ -430,7 +432,7 @@ impl DataFrame {
         let mut lowered = Vec::new();
         for text in exprs {
             let text = if let Some(with) = &substitute_with {
-                std::borrow::Cow::Owned(with(text.as_ref()))
+                std::borrow::Cow::Owned(with(text.as_ref())?)
             } else {
                 std::borrow::Cow::Borrowed(text.as_ref())
             };
@@ -486,7 +488,7 @@ impl DataFrame {
     /// for constructs the IR lacks.
     pub fn filter_expr(&self, condition: &str) -> Result<Self, KrishivError> {
         let predicate = krishiv_sql::parse_and_lower_named_expression(
-            &self.session.substituted(condition),
+            &self.session.substituted(condition)?,
             &self.session.parser_options(),
             DF_SOURCE,
         )
@@ -1216,6 +1218,23 @@ impl DataFrame {
         self.pin_substituted(a, &a.analyzed, sub)
     }
 
+    /// [`cache_substituted`](Self::cache_substituted) as `EXPLAIN` shows it, the registered
+    /// caches without data included. The plan is not for execution.
+    pub(crate) fn cache_shown(
+        &self,
+        a: &Arc<Analysis>,
+    ) -> Result<(Option<AnalyzedPlan>, SnapshotLease), KrishivError> {
+        let stats = krishiv_exec::planner::ProviderStatistics(
+            Arc::clone(&a.env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
+        );
+        let sub = self
+            .session
+            .state
+            .cache
+            .substitute_shown(&a.analyzed, &stats);
+        self.pin_substituted(a, &a.analyzed, sub)
+    }
+
     /// [`cache_substituted`](Self::cache_substituted) of the nodes below the root of `analyzed`,
     /// a subplan of `a`'s: what a cached plan itself reads from the cache.
     pub(crate) fn cache_substituted_below(
@@ -1315,8 +1334,9 @@ impl DataFrame {
                     cap: a.env.cache_cap,
                     claim,
                     tables: {
-                        let mut tables = crate::cache::read_tables(a.analyzed.plan.root());
-                        tables.extend(crate::cache::unresolved_tables(&self.plan));
+                        let cased = a.env.analysis.conf.case_sensitive;
+                        let mut tables = crate::cache::read_tables(a.analyzed.plan.root(), cased);
+                        tables.extend(crate::cache::unresolved_tables(&self.plan, cased));
                         tables.sort();
                         tables.dedup();
                         tables
@@ -1393,10 +1413,12 @@ impl DataFrame {
     /// [`persist`](Self::persist) under the name `CACHE TABLE` or `catalog.cacheTable` was given.
     pub(crate) fn persist_as(&self, level: StorageLevel, label: Option<&str>) -> Self {
         if self.invalid.is_none() {
+            let case_sensitive = self.session.query_env().analysis.conf.case_sensitive;
             self.session.state.cache.request(
                 Arc::clone(&self.plan),
                 self.keep.clone(),
                 level,
+                case_sensitive,
                 label.map(Arc::from),
             );
         }
