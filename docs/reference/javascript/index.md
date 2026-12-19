@@ -181,7 +181,12 @@ constructor(message: string, opts?: { errorClass?: string; sqlState?: string; me
 parquet(path: string): DataFrame
 csv(path: string): DataFrame
 json(path: string): DataFrame
+orc(path: string): DataFrame
+text(path: string): DataFrame
+table(name: string): DataFrame
 ```
+
+- `table`: A table or view by name, as `SELECT * FROM <name>` (a dotted name is quoted part by part).
 
 ### `RemoteBackend`
 

@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { tableFromArrays } from "apache-arrow";
 import type { Backend, ResultStream } from "../src/backend.js";
-import { Column, DataFrame, Window, col, lit, max, sum, when } from "../src/index.js";
+import { Column, DataFrame, Reader, Window, col, lit, max, sum, when } from "../src/index.js";
 
 function recorder() {
   const sql: string[] = [];
@@ -141,5 +141,18 @@ describe("DataFrame", () => {
     for await (const r of df.toLocalIterator()) seen.push(r);
     expect(seen).toHaveLength(4);
     expect(df.isStreaming).toBe(false);
+  });
+});
+
+describe("Reader", () => {
+  it.each<[string, (r: Reader) => DataFrame, string]>([
+    ["orc", (r) => r.orc("/d/x.orc"), "SELECT * FROM orc.`/d/x.orc`"],
+    ["text", (r) => r.text("/d/x`y.txt"), "SELECT * FROM text.`/d/x``y.txt`"],
+    ["table", (r) => r.table("t"), "SELECT * FROM `t`"],
+    ["table, qualified", (r) => r.table("db.t"), "SELECT * FROM `db`.`t`"],
+  ])("%s renders its SQL", async (_n, make, sql) => {
+    const { sql: seen, backend } = recorder();
+    await make(new Reader(backend)).collect();
+    expect(seen).toEqual([sql]);
   });
 });
