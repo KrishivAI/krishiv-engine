@@ -457,4 +457,9 @@ fn grouped_numeric_aggregates_refuse_what_is_not_numeric() {
     let all = block_on(block_on(g.sum(Vec::<&str>::new())).unwrap().schema()).unwrap();
     let names: Vec<&str> = all.fields().iter().map(|f| f.name().as_str()).collect();
     assert_eq!(names, ["id", "sum(id)", "sum(x)"]);
+    // A missing name is refused in order, before a later non-numeric one (Spark resolves in order).
+    let e = block_on(g.sum(["nope", "name"])).unwrap_err();
+    assert_eq!(e.error_class().name(), "UNRESOLVED_COLUMN.WITH_SUGGESTION");
+    let e = block_on(g.sum(["nope"])).unwrap_err();
+    assert_eq!(e.error_class().name(), "UNRESOLVED_COLUMN.WITH_SUGGESTION");
 }

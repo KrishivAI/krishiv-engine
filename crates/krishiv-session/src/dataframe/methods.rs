@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use arrow_array::RecordBatch;
-use krishiv_common::error::{KrishivError, LegacyErrorTemp1323};
+use krishiv_common::error::{KrishivError, LegacyErrorTemp1323, UnresolvedColumnWithSuggestion};
 use krishiv_plan::{ColumnNamesOp, Expr, Literal, PlanNode};
 
 use super::{DataFrame, GroupedData};
@@ -406,7 +406,7 @@ impl DataFrame {
 
 impl GroupedData {
     /// `name` over each of `cols`, or over every numeric column of the input when `cols` is
-    /// empty, as Spark's `aggregateNumericColumns`: a named column that is not numeric is refused.
+    /// empty, as Spark's `aggregateNumericColumns`: a named column that is not numeric, or is missing, is refused.
     async fn aggregate_each(
         &self,
         name: &str,
@@ -428,13 +428,29 @@ impl GroupedData {
                 .fields()
                 .iter()
                 .find(|f| f.name().eq_ignore_ascii_case(n));
-            if let Some(field) = field
-                && !numeric(field)
-            {
-                return Err(LegacyErrorTemp1323 {
-                    col_name: n.clone(),
+            match field {
+                Some(field) if !numeric(field) => {
+                    return Err(LegacyErrorTemp1323 {
+                        col_name: n.clone(),
+                    }
+                    .into());
                 }
-                .into());
+                Some(_) => {}
+                None => {
+                    // Spark resolves each name in order, so a missing one is refused here.
+                    let proposal = schema
+                        .fields()
+                        .iter()
+                        .take(5)
+                        .map(|f| format!("`{}`", f.name()))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Err(UnresolvedColumnWithSuggestion {
+                        object_name: format!("`{n}`"),
+                        proposal,
+                    }
+                    .into());
+                }
             }
         }
         Ok(self.agg(
