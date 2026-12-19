@@ -207,8 +207,18 @@ impl Env {
             .unwrap()
     }
 
+    /// The newest commit file on disk (read from the log, not the cached `next`, so a commit
+    /// the code under test made without this fixture is seen).
     fn head(&self) -> u64 {
-        self.next - 1
+        std::fs::read_dir(&self.log)
+            .unwrap()
+            .filter_map(|e| {
+                let name = e.unwrap().file_name().into_string().unwrap();
+                let digits = name.strip_suffix(".json")?;
+                (digits.len() == 20).then(|| digits.parse::<u64>().unwrap())
+            })
+            .max()
+            .unwrap()
     }
 
     /// Whether the log on disk has a commit file at `version` (the cached `head` is not read).
