@@ -342,6 +342,8 @@ fn a_foreign_add_column_taking_q_s_fresh_ids_is_retried_on_the_new_head() {
     let y = m.current_schema().field_by_name("y").map(|f| f.id);
     assert_eq!(y, Some(last + 2), "y follows the foreign z");
     assert!(m.current_schema().field_by_name("z").is_none());
+    // The rows read back through the mapped ids: `y` holds Q's 3, not a null from the foreign `z`.
+    assert_eq!(f.sql("SELECT id, x, y FROM t ORDER BY id"), ["1|2|3"]);
     // Every id is used once in the table's schemas.
     for s in m.schemas_iter() {
         let z = s.field_by_name("z").map(|f| f.id);

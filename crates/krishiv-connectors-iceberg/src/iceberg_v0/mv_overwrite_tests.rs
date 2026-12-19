@@ -70,7 +70,7 @@ impl Fixture {
     }
 
     /// `sql` over the table as it is now.
-    fn sql(&self, sql: &str) -> Vec<String> {
+    pub(super) fn sql(&self, sql: &str) -> Vec<String> {
         let table = self
             .env
             .rt
