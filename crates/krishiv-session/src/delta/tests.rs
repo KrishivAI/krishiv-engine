@@ -318,3 +318,59 @@ fn a_declared_schema_on_a_delta_read_is_refused_by_name() {
     );
     assert!(e.to_string().contains("user-specified schema"), "{e}");
 }
+
+/// A range option read from a secret is refused by name, whichever of the four it is.
+#[test]
+fn a_secret_range_option_is_refused_by_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, _land) = two_commits(tmp.path());
+    for key in [
+        "startingVersion",
+        "startingTimestamp",
+        "endingVersion",
+        "endingTimestamp",
+    ] {
+        let mut source = read(&dir.to_string_lossy());
+        let ReadSource::Files { options, .. } = &mut source else {
+            unreachable!("a read of files");
+        };
+        options.insert(
+            "readChangeFeed".to_owned(),
+            OptionValue::from_user("readChangeFeed", "true"),
+        );
+        options.insert(
+            "startingVersion".to_owned(),
+            OptionValue::from_user("startingVersion", "0"),
+        );
+        options.insert(key.to_owned(), OptionValue::reference("scope", "key"));
+        let df = crate::dataframe::DataFrame::new(
+            Session::new().unwrap(),
+            Arc::new(krishiv_plan::LogicalPlan::new(
+                krishiv_plan::PlanNode::Read(source),
+            )),
+        );
+        let e = block_on(df.collect()).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            krishiv_common::error::ErrorClass::KrishivUnsupportedFeature,
+            "{key}: {e}"
+        );
+        assert!(e.to_string().contains("from a secret"), "{key}: {e}");
+    }
+}
+
+/// `readChangeFeed` itself is refused by name from a secret or when it is no boolean.
+#[test]
+fn a_change_feed_switch_that_is_no_plain_boolean_is_refused() {
+    for (value, shown) in [
+        (OptionValue::reference("scope", "key"), "from a secret"),
+        (
+            OptionValue::from_user("readChangeFeed", "yes"),
+            "not true or false",
+        ),
+    ] {
+        let options = std::collections::BTreeMap::from([("readChangeFeed".to_owned(), value)]);
+        let e = super::reads::reads_change_feed(&options).unwrap_err();
+        assert!(e.to_string().contains(shown), "{e}");
+    }
+}
