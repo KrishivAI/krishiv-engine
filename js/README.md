@@ -35,6 +35,17 @@ import { col, concatWs, upper } from "@krishivai/krishiv";
 const label = concatWs("-", upper("city"), col("zip")).alias("label");
 ```
 
+The higher-order functions take an arrow function of one to three parameters, as PySpark's lambdas do
+(`transform`, `filter`, `exists`, `forall`, `aggregate`, `reduce`, `zipWith`, `mapFilter`, `mapZipWith`,
+`transformKeys`, `transformValues`, `arraySort`). Each parameter is a `Column`; the function returns one:
+
+```ts
+import { exists, transform } from "@krishivai/krishiv";
+
+transform("prices", (p) => p.times(2)); // transform(prices, x -> x * 2)
+exists("tags", (t) => t.eq("sale"));
+```
+
 ## Results
 
 - `df.toArrow()` an Apache Arrow `Table`; `df.stream()` the record batches as they arrive.
