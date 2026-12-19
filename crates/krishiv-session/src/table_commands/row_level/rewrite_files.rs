@@ -163,11 +163,28 @@ impl Session {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(if parts.is_empty() {
+        let filter = if parts.is_empty() {
             PushdownExpr::Constant(true)
         } else {
             PushdownExpr::And(parts)
-        })
+        };
+        // Columns resolve case-insensitively (`ID` is `id`): name them as the table does.
+        let table_names: Vec<String> = analysis
+            .analyzed
+            .output
+            .iter()
+            .map(|c| c.name.clone())
+            .collect();
+        Ok(filter.map_columns(&|path| {
+            let mut path = path.clone();
+            if let Some((first, n)) = path.0.first_mut().and_then(|first| {
+                let n = table_names.iter().find(|n| n.eq_ignore_ascii_case(first))?;
+                Some((first, n))
+            }) {
+                first.clone_from(n);
+            }
+            path
+        }))
     }
 
     /// The row-level table of `quoted` and its columns, read at the table's current snapshot.

@@ -182,7 +182,7 @@ fn every_recorded_rewrite_is_sparks() {
         .map(|v| v.as_str().unwrap())
         .collect();
     let cases = golden["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 72);
+    assert_eq!(cases.len(), 75);
     let mut wrong = Vec::new();
     for case in cases {
         let name = case["name"].as_str().unwrap();

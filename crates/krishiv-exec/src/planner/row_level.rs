@@ -276,6 +276,7 @@ pub(super) fn bound_columns(e: &Expr, out: &mut Vec<krishiv_plan::BoundColumn>) 
                 bound_columns(a, out);
             }
         }
+        ExprNode::Cast { expr, .. } => bound_columns(expr, out),
         _ => {}
     }
 }
