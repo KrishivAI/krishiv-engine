@@ -56,6 +56,7 @@ fn sample() -> Manifest {
             ],
         )]),
         watermarks: BTreeMap::from([(WatermarkId(0), -5_000_000)]),
+        global_watermark_ms: -5_000,
         split_watermarks: BTreeMap::from([
             (split(0, "topic-0"), (7, InputState::Active)),
             (split(1, "log"), (i64::MIN, InputState::Idle)),

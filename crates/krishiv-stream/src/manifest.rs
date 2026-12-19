@@ -38,6 +38,9 @@ pub struct Manifest {
     pub state: BTreeMap<StateOperatorId, Vec<StateSnapshot>>,
     /// The global value per watermark operator, microseconds.
     pub watermarks: BTreeMap<WatermarkId, i64>,
+    /// The global watermark after the epoch, milliseconds (`i64::MIN`: none yet). A start seeds the
+    /// global with the max of this and the newest record's eviction value (S2 R7).
+    pub global_watermark_ms: i64,
     /// The assigners' per-split values (restore seeds them).
     pub split_watermarks: BTreeMap<SourceSplit, (i64, InputState)>,
     /// Splits that reached `End`, per source (kept for the life of the checkpoint).
@@ -158,6 +161,7 @@ mod wire {
         source_offsets: Vec<SplitOffsetJson>,
         state: Vec<OperatorStateJson>,
         watermarks: Vec<WatermarkJson>,
+        global_watermark_ms: i64,
         split_watermarks: Vec<SplitWatermarkJson>,
         ended_splits: Vec<EndedJson>,
         key_group_hash: u32,
@@ -466,6 +470,7 @@ mod wire {
                         value_us: *v,
                     })
                     .collect(),
+                global_watermark_ms: m.global_watermark_ms,
                 split_watermarks: m
                     .split_watermarks
                     .iter()
@@ -586,6 +591,7 @@ mod wire {
                         .into_iter()
                         .map(|w| Ok((WatermarkId(w.id), w.value_us))),
                 )?,
+                global_watermark_ms: self.global_watermark_ms,
                 split_watermarks: unique(
                     "split_watermarks",
                     self.split_watermarks.into_iter().map(|w| {

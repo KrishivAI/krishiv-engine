@@ -19,7 +19,8 @@ use krishiv_exec::{ExecConfig, OperatorId, QueryContext, QueryId, WorkloadClass}
 use krishiv_memory::{Clock, MemoryConfig, MemoryError, MemoryPool, Reservation, TreePool};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{
-    EdgeId, EpochId, SourceId, SourceOffset, SourceSplit, SplitId, TaskId,
+    EdgeId, EpochContext, EpochId, SourceId, SourceOffset, SourceSplit, SplitId, TaskId,
+    WatermarkView,
 };
 
 use crate::BarrierAck;
@@ -445,7 +446,8 @@ async fn rows_pass_a_chain_of_tasks_under_backpressure() {
     let mid_in = StreamExchangeReader::open(&a, EDGE, 0, 0..1, reservation(&root, "a")).unwrap();
     let mut sink_in =
         StreamExchangeReader::open(&b, EdgeId(4), 0, 0..1, reservation(&root, "b")).unwrap();
-    let mut frames: Vec<_> = (0..50).map(|_| StreamFrame::Data(batch(16))).collect();
+    let mut frames = vec![epoch_start(0)];
+    frames.extend((0..50).map(|_| StreamFrame::Data(batch(16))));
     frames.push(StreamFrame::End);
     let clock: Arc<dyn Clock> = Arc::new(krishiv_exec::TokioClock);
     let mut source = StreamTask::new(
@@ -558,6 +560,15 @@ impl FrameInput for TimedControl {
     }
 }
 
+/// `EpochStart(epoch)`: a reader refuses rows before it (S2 R4).
+fn epoch_start(epoch: u64) -> StreamFrame {
+    StreamFrame::EpochStart(Arc::new(EpochContext {
+        epoch: EpochId(epoch),
+        batch_timestamp_us: 0,
+        watermark: WatermarkView::default(),
+    }))
+}
+
 fn barrier(epoch: u64) -> StreamFrame {
     StreamFrame::Barrier(BarrierFrame {
         epoch: EpochId(epoch),
@@ -653,7 +664,12 @@ async fn cancel_during_a_sliced_send_fails_the_receivers_epoch() {
         big_bytes > 4 * 4096,
         "{big_bytes}: the batch needs several slices"
     );
-    let frames = [StreamFrame::Data(big), barrier(1), StreamFrame::End];
+    let frames = [
+        epoch_start(1),
+        StreamFrame::Data(big),
+        barrier(1),
+        StreamFrame::End,
+    ];
     let mut task = StreamTask::new(
         ListInput::new(frames),
         PassThrough::default(),
@@ -686,6 +702,7 @@ async fn cancel_during_a_sliced_send_fails_the_receivers_epoch() {
     let e = loop {
         match reader.recv().await {
             Ok(Some(StreamFrame::Data(b))) => rows += b.num_rows(),
+            Ok(Some(StreamFrame::EpochStart(_))) => {}
             Ok(Some(other)) => panic!("only slices of the batch went: {other:?}"),
             Ok(None) => panic!("the input must not finish cleanly"),
             Err(e) => break e,
@@ -707,7 +724,12 @@ async fn a_task_whose_run_was_dropped_mid_send_refuses_to_run_again() {
     let mut reader =
         StreamExchangeReader::open(&channel, EDGE, 0, 0..1, reservation(&root, "r")).unwrap();
     let writer = StreamExchangeWriter::open(&channel, &plan(), 0, 1).unwrap();
-    let frames = [StreamFrame::Data(batch(4096)), barrier(1), StreamFrame::End];
+    let frames = [
+        epoch_start(1),
+        StreamFrame::Data(batch(4096)),
+        barrier(1),
+        StreamFrame::End,
+    ];
     let mut task = StreamTask::new(
         ListInput::new(frames),
         PassThrough::default(),
@@ -726,7 +748,7 @@ async fn a_task_whose_run_was_dropped_mid_send_refuses_to_run_again() {
     drop(task);
     let e = loop {
         match reader.recv().await {
-            Ok(Some(StreamFrame::Data(_))) => {}
+            Ok(Some(StreamFrame::Data(_) | StreamFrame::EpochStart(_))) => {}
             Ok(Some(other)) => panic!("no barrier after a partial batch: {other:?}"),
             Ok(None) => panic!("the input must not finish cleanly"),
             Err(e) => break e,
@@ -762,6 +784,7 @@ async fn a_row_larger_than_the_floor_goes_through_a_task_as_oversized() {
         .unwrap(),
     );
     let frames = [
+        epoch_start(1),
         StreamFrame::Data(big.clone()),
         StreamFrame::Data(big),
         barrier(1),
@@ -786,7 +809,7 @@ async fn a_row_larger_than_the_floor_goes_through_a_task_as_oversized() {
     .await
     .expect("no deadlock");
     ran.unwrap();
-    assert_eq!(kinds(&got), ["data1", "data1", "barrier1", "end"]);
+    assert_eq!(kinds(&got), ["start1", "data1", "data1", "barrier1", "end"]);
 }
 
 // ---- The S2 §2 seam: stepped emits, acks, the ended ack, cancel ----
@@ -803,6 +826,8 @@ fn ack(epoch: u64, source_positions: SourcePositions) -> BarrierAck {
         event_time: Vec::new(),
         watermarks: Vec::new(),
         split_watermarks: Vec::new(),
+        ended_splits: Vec::new(),
+        new_splits: Vec::new(),
         state: Vec::new(),
         prepared: Vec::new(),
         rows_in: 0,

@@ -28,10 +28,7 @@ use std::ops::Range;
 use krishiv_memory::Reservation;
 use krishiv_types::stream::{EdgeId, EpochId};
 
-use super::{
-    BarrierFrame, BarrierKind, InputState, StreamChannel, StreamFrame, StreamReceiver,
-    WatermarkFrame,
-};
+use super::{BarrierFrame, InputState, StreamChannel, StreamFrame, StreamReceiver, WatermarkFrame};
 use crate::error::{Result, internal};
 
 /// What the reader knows of one input.
@@ -40,6 +37,9 @@ struct InputView {
     ended: bool,
     /// The input delivered the barrier now being aligned.
     aligned: bool,
+    /// The input sent its `EpochStart` and no barrier since: only then may it send data and
+    /// watermarks (S2 R4).
+    open: bool,
     /// The last watermark value and state it sent.
     wm: i64,
     state: InputState,
@@ -51,7 +51,7 @@ pub struct StreamExchangeReader {
     first: u32,
     inputs: Vec<InputView>,
     out: VecDeque<StreamFrame>,
-    /// The barrier being aligned: epoch and the strongest kind seen.
+    /// The barrier being aligned: its epoch and kind (every input sends the same kind).
     pending: Option<BarrierFrame>,
     last_barrier: Option<EpochId>,
     unblock_pending: bool,
@@ -93,6 +93,7 @@ impl StreamExchangeReader {
         let view = InputView {
             ended: false,
             aligned: false,
+            open: false,
             wm: i64::MIN,
             state: InputState::Active,
         };
@@ -159,9 +160,16 @@ impl StreamExchangeReader {
                 "stream exchange: frame of input {input} after its End"
             )));
         }
+        if matches!(frame, StreamFrame::Data(_) | StreamFrame::Watermark(_)) && !self.inputs[i].open
+        {
+            return Err(internal(format!(
+                "stream exchange: a data or watermark frame of input {input} before its EpochStart"
+            )));
+        }
         match frame {
             StreamFrame::Data(batch) => self.out.push_back(StreamFrame::Data(batch)),
             StreamFrame::EpochStart(ctx) => {
+                self.inputs[i].open = true;
                 if self.started.is_none_or(|e| ctx.epoch > e) {
                     self.started = Some(ctx.epoch);
                     self.out.push_back(StreamFrame::EpochStart(ctx));
@@ -187,8 +195,11 @@ impl StreamExchangeReader {
                             b.epoch.0, p.epoch.0
                         )));
                     }
-                    if b.kind == BarrierKind::Checkpoint {
-                        p.kind = BarrierKind::Checkpoint;
+                    if p.kind != b.kind {
+                        return Err(internal(format!(
+                            "stream exchange: barrier {} of input {input} is {:?}, another input's is {:?}",
+                            b.epoch.0, b.kind, p.kind
+                        )));
                     }
                 } else {
                     if let Some(last) = self.last_barrier
@@ -202,6 +213,7 @@ impl StreamExchangeReader {
                     self.pending = Some(b);
                 }
                 self.inputs[i].aligned = true;
+                self.inputs[i].open = false;
                 self.rx.block(input);
                 self.try_align();
             }
