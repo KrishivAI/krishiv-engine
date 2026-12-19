@@ -56,14 +56,7 @@ fn a_foreign_append_after_the_sinks_read_conflicts() {
     let s = env.snapshot();
     env.write_commit(s.version() + 1, &other_append("o.parquet", "y"));
     let (c, m) = class(env.commit(&s, sink_commit("w", "a.parquet", 1)));
-    assert!(
-        matches!(
-            c,
-            ErrorClass::DeltaConcurrentAppendWithPartitionHint
-                | ErrorClass::DeltaConcurrentAppendWithoutHint
-        ),
-        "{c:?}: {m}"
-    );
+    assert_eq!(c, ErrorClass::DeltaConcurrentAppendWithPartitionHint, "{m}");
     assert_eq!(env.latest(), s.version() + 1, "nothing committed");
 }
 
@@ -139,6 +132,6 @@ fn the_sinks_own_earlier_group_conflicts_with_an_overwrite() {
     env.commit(&s, sink_commit("w1", "a.parquet", 1)).unwrap();
     let mut overwrite = sink_commit("w2", "b.parquet", 2);
     overwrite.read_set.whole_table = true;
-    let err = env.commit(&s, overwrite).unwrap_err();
-    assert!(err.to_string().contains("DELTA_CONCURRENT_APPEND"), "{err}");
+    let (c, m) = class(env.commit(&s, overwrite));
+    assert_eq!(c, ErrorClass::DeltaConcurrentAppendWithPartitionHint, "{m}");
 }
