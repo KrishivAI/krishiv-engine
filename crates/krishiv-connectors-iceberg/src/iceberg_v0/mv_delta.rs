@@ -47,7 +47,7 @@ use arrow_schema::{DataType, Schema};
 use futures::{FutureExt as _, StreamExt as _};
 use iceberg::spec::TableMetadata;
 use krishiv_common::config::Config;
-use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_common::error::{ErrorClass, KrishivError, KrishivIcebergCommitConflict};
 use krishiv_exec::mv_table::{DeltaAttempt, MvCommit, MvDelta, SinkCommit, TableVersion};
 use krishiv_exec::{
     ExecConfig, ExecNode, Executor, PipelineBuilder, QueryContext, QueryId, QueryRunner,
@@ -104,6 +104,26 @@ impl IcebergMvTable {
                 "the MV MERGE into the Iceberg table {}: ref `{}` is gone",
                 self.committer.name(),
                 self.ref_name
+            )));
+        }
+        if let Some(id) = head
+            && base.snapshot_by_id(id).is_none()
+        {
+            // The catalog answered refs only and the branch moved off the checked head, so
+            // the head is not in the answer: a commit landed after `check` (CodeRabbit, #1402).
+            return Ok(DeltaAttempt::LostRace(KrishivError::from(
+                KrishivIcebergCommitConflict {
+                    table: self.committer.name(),
+                    snapshot_id: id.to_string(),
+                    conflicting_snapshot_id: "unknown".to_owned(),
+                    check: "checked head".to_owned(),
+                    message: format!(
+                        "the MV MERGE into the Iceberg table {}: the checked head {id} is no \
+                         longer in the table's refs",
+                        self.committer.name()
+                    ),
+                    files: "no file was written".to_owned(),
+                },
             )));
         }
         let Some(head_id) = head else {

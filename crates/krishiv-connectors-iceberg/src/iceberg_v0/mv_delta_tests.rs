@@ -600,3 +600,32 @@ fn a_merge_checked_on_another_table_is_a_lost_race_before_any_file() {
     assert!(parquet_files(&f.env, false).is_empty());
     assert_eq!(f.catalog.metadata().snapshots().count(), 0);
 }
+
+#[test]
+fn a_checked_head_missing_from_the_reload_is_a_lost_race() {
+    let f = Fixture::new(ixn_schema());
+    let sink = mv_sink(&f, "main");
+    let mut head = seeded(&f, &sink, &[(0, "n0"), (1, "n1")]);
+    let TableVersion::Iceberg { snapshot_id, .. } = &mut head else {
+        panic!("not an Iceberg version");
+    };
+    // A refs-only answer after a concurrent append omits the snapshot `check` read.
+    *snapshot_id = Some(i64::MAX - 7);
+    let out = f
+        .env
+        .rt
+        .block_on(sink.apply_delta(&commit(own(), 2), head, &keyed(&[(1, "n1", -1)])))
+        .unwrap();
+    let DeltaAttempt::LostRace(e) = out else {
+        panic!("not a lost race: {out:?}");
+    };
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivIcebergCommitConflict,
+        "{e}"
+    );
+    assert_eq!(
+        read_back(&f.env, &f.catalog),
+        rendered(&[(0, "n0"), (1, "n1")])
+    );
+}
