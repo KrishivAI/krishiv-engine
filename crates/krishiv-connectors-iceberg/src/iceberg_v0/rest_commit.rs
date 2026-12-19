@@ -123,7 +123,7 @@ fn shortened(text: &str) -> String {
 }
 
 /// The snapshot id and write key a request carries (its `add-snapshot`).
-fn request_ids(updates: &[TableUpdate]) -> (String, String) {
+pub(crate) fn request_ids(updates: &[TableUpdate]) -> (String, String) {
     updates
         .iter()
         .find_map(|u| match u {

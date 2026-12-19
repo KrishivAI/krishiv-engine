@@ -15,6 +15,7 @@ use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_types::StructType;
 
 use super::commit::{CommitClock, CommitTable};
+use super::metastore_commit::MetastoreCommit;
 use super::rest_commit::RestCommitTable;
 use super::scan;
 use super::storage::{Registered, StorageRegistration, from_iceberg};
@@ -23,6 +24,7 @@ use crate::plan::deletes::DeleteIndex;
 use crate::plan::{
     ManifestFilter, PruneOptions, ScanPlan, TableSnapshot, VersionSpec, WriterMetrics,
 };
+use crate::pointer_store::PointerStore;
 use crate::rest_commit::RestCommitTransport;
 use krishiv_common::config::{
     CATALOG_MAX_METADATA_BYTES, Config, ConfigValue, ICEBERG_MANIFEST_CACHE_BYTES,
@@ -278,6 +280,21 @@ impl IcebergTable {
     pub fn with_rest_commit(self, transport: Arc<dyn RestCommitTransport>) -> Self {
         let ident = self.table.identifier().clone();
         self.with_committer(Arc::new(RestCommitTable::new(transport, ident)))
+    }
+
+    /// The same table committing through a metastore catalog's pointer (`store`,
+    /// [`crate::pointer_store`]; design note `0.4-hms-glue.md` §3): each commit reads the
+    /// metadata file the pointer names, writes the next one itself and asks the store to move
+    /// the pointer, so providers opened over it write as over [`Self::with_rest_commit`].
+    #[must_use]
+    pub fn with_pointer_store(self, store: Arc<dyn PointerStore>) -> Self {
+        let commit = MetastoreCommit::new(
+            store,
+            self.table.file_io().clone(),
+            self.registered.clone(),
+            self.max_metadata_bytes,
+        );
+        self.with_committer(Arc::new(commit))
     }
 
     /// What a maintenance procedure commits and deletes through: the catalog's commit endpoint,

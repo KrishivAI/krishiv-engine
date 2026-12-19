@@ -882,6 +882,27 @@ pub(crate) async fn expire(
     .into())
 }
 
+/// The JSON of a gzip metadata file (`*.gz.metadata.json`, found by its magic number as
+/// iceberg-rust's `TableMetadata::read_from` does), at most `max_bytes` of it; `None` for a plain
+/// file.
+fn gunzipped(bytes: &[u8], max_bytes: u64) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read as _;
+    if !bytes.starts_with(&[0x1f, 0x8b]) {
+        return Ok(None);
+    }
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(bytes)
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(|e| format!("does not decompress: {e}"))?;
+    if out.len() as u64 > max_bytes {
+        return Err(format!(
+            "decompresses past krishiv.catalog.maxMetadataBytes ({max_bytes} bytes)"
+        ));
+    }
+    Ok(Some(out))
+}
+
 /// The table with every snapshot, checked against the metadata file its answer names (design
 /// §4, review 2 F2): a catalog that left a snapshot out (a server ignoring `snapshots=all`, a
 /// staged WAP snapshot) would have its files deleted. The file's snapshot ids must equal the
@@ -928,7 +949,8 @@ pub(crate) async fn checked_load_located(
     let bytes = read_capped(io, "metadata file", &location, None, max_bytes)
         .await
         .map_err(|e| refused(&location, &e.to_string()))?;
-    let file: TableMetadata = serde_json::from_slice(&bytes)
+    let json = gunzipped(&bytes, max_bytes).map_err(|e| refused(&location, &e))?;
+    let file: TableMetadata = serde_json::from_slice(json.as_deref().unwrap_or(&bytes))
         .map_err(|e| refused(&location, &format!("does not parse: {e}")))?;
     let ids =
         |m: &TableMetadata| -> HashSet<i64> { m.snapshots().map(|s| s.snapshot_id()).collect() };
