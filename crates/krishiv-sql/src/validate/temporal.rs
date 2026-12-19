@@ -18,10 +18,38 @@ use krishiv_common::error::{
 use super::{Checker, R, at};
 use crate::ast::{
     Expr, ExprKind, Join, JoinKind, RelationExt, Select, TableFactor, TableFactorKind,
-    TemporalClause, TemporalKind,
+    TemporalClause, TemporalFault, TemporalKind,
 };
+use crate::error;
 
 impl Checker<'_> {
+    /// A time travel clause: its value, the parser's recorded fault, then a column reference.
+    pub(super) fn temporal_clause(&self, t: &TemporalClause) -> R {
+        self.expr(&t.value)?;
+        match &t.fault {
+            Some(TemporalFault::AtSyntaxDisabled(span)) => {
+                return Err(error::time_travel_at_syntax(*span));
+            }
+            Some(TemporalFault::InvalidAtTimestamp(digits, span)) => {
+                return Err(error::invalid_time_travel_timestamp_format(
+                    digits.clone(),
+                    *span,
+                ));
+            }
+            Some(TemporalFault::Multiple(span)) => {
+                let mut e = error::multiple_time_travel_spec(*span);
+                if !self.opts.spark_4_3 {
+                    e.error = e
+                        .error
+                        .in_release(krishiv_common::error::SparkRelease::V4_2);
+                }
+                return Err(e);
+            }
+            None => {}
+        }
+        self.time_travel_columns(t)
+    }
+
     /// `_LEGACY_ERROR_TEMP_0056` for a timestamp clause that refers to a column.
     pub(super) fn time_travel_columns(&self, t: &TemporalClause) -> R {
         if t.kind == TemporalKind::Timestamp && refers_to_column(&t.value) {
