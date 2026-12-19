@@ -4,6 +4,7 @@
 //! commit's mark and vectors, replays and lost races; and the `MERGE` metrics against
 //! delta-spark 4.4.1's (`tests/fixtures/delta-4.4.1/dvs/DVS.json`, scenario `unpartitioned`).
 
+use object_store::path::Path as ObjPath;
 use std::path::Path;
 
 use arrow_array::cast::AsArray;
@@ -590,4 +591,65 @@ fn mv_merge_metrics_match_delta_spark() {
         want_rows.sort_by_key(key);
         assert_eq!(got_rows, want_rows, "step {step}: rows");
     }
+}
+
+/// Two files on disk in the table's directory, as store paths.
+fn guard_files(env: &Env, names: [&str; 2]) -> (Vec<std::path::PathBuf>, Vec<ObjPath>) {
+    let dir = env.log.parent().unwrap();
+    let on_disk: Vec<_> = names.iter().map(|n| dir.join(n)).collect();
+    for f in &on_disk {
+        std::fs::write(f, b"x").unwrap();
+    }
+    let paths = on_disk
+        .iter()
+        .map(|f| ObjPath::from_absolute_path(f).unwrap())
+        .collect();
+    (on_disk, paths)
+}
+
+fn guard(env: &Env, paths: Vec<ObjPath>) -> super::super::delta_apply::FileGuard {
+    super::super::delta_apply::FileGuard {
+        engine: env.mv.engine.clone(),
+        paths,
+        dv_files: Arc::new(std::sync::Mutex::new(Vec::new())),
+        armed: true,
+    }
+}
+
+#[test]
+fn a_dropped_armed_guard_deletes_its_data_and_dv_files() {
+    let env = Env::new();
+    let (files, mut paths) = guard_files(&env, ["g1.parquet", "g2.bin"]);
+    let dv = paths.pop().unwrap();
+    let g = guard(&env, paths);
+    g.dv_files.lock().unwrap().push(dv);
+    drop(g);
+    for _ in 0..200 {
+        if files.iter().all(|f| !f.exists()) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("the dropped guard left a file: {files:?}");
+}
+
+#[test]
+fn a_guard_that_took_its_files_leaves_them_for_the_commit() {
+    let env = Env::new();
+    let (files, paths) = guard_files(&env, ["t1.parquet", "t2.parquet"]);
+    let mut g = guard(&env, paths.clone());
+    assert_eq!(g.take(), paths);
+    drop(g);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(files.iter().all(|f| f.exists()), "{files:?}");
+}
+
+#[test]
+fn delete_now_removes_the_files_and_disarms_the_drop() {
+    let env = Env::new();
+    let (files, paths) = guard_files(&env, ["d1.parquet", "d2.parquet"]);
+    let mut g = guard(&env, paths);
+    env.rt.block_on(g.delete_now());
+    assert!(files.iter().all(|f| !f.exists()), "{files:?}");
+    assert!(!g.armed);
 }

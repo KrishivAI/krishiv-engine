@@ -368,11 +368,11 @@ impl DeltaMvTable {
 
 /// The files one attempt wrote before its commit starts: deleted in the background when the
 /// attempt's future is dropped (a cancelled query), unless `take` disarmed it at the commit.
-struct FileGuard {
-    engine: DeltaEngine,
-    paths: Vec<Path>,
-    dv_files: Arc<Mutex<Vec<Path>>>,
-    armed: bool,
+pub(super) struct FileGuard {
+    pub(super) engine: DeltaEngine,
+    pub(super) paths: Vec<Path>,
+    pub(super) dv_files: Arc<Mutex<Vec<Path>>>,
+    pub(super) armed: bool,
 }
 
 impl FileGuard {
@@ -389,14 +389,14 @@ impl FileGuard {
     }
 
     /// Deletes the files now (the attempt failed before its commit).
-    async fn delete_now(&mut self) {
+    pub(super) async fn delete_now(&mut self) {
         let files = self.all();
         delete_files(&self.engine, &files).await;
         self.armed = false;
     }
 
     /// Hands the files to the commit, whose outcome may be a landed commit: no cleanup on drop.
-    fn take(&mut self) -> Vec<Path> {
+    pub(super) fn take(&mut self) -> Vec<Path> {
         self.armed = false;
         self.all()
     }
