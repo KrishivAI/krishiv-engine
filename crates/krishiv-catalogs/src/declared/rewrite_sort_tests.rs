@@ -246,6 +246,12 @@ fn every_recorded_rewrite_is_sparks() {
                 shown(f["sort_order_id"].as_i64().unwrap(), ids, ordered)
             })
             .collect();
+        // Row identity first, before ties are made equal below.
+        let mut got_ids: Vec<_> = files.iter().flat_map(|(_, ids)| ids.clone()).collect();
+        let mut want_ids: Vec<_> = want.iter().flat_map(|(_, ids)| ids.clone()).collect();
+        got_ids.sort_unstable();
+        want_ids.sort_unstable();
+        assert_eq!(got_ids, want_ids, "{name}: the rows differ");
         if name.starts_with("order.double") {
             // -0.0 and 0.0 (ids 3 and null) are one key value.
             for (_, ids) in files.iter_mut().chain(&mut want) {
@@ -304,6 +310,16 @@ fn the_files_of_a_sorted_group_do_not_overlap() {
         row["added_data_files_count"],
         i64::try_from(files.len()).unwrap()
     );
+    let mut got: Vec<_> = files.iter().flat_map(|f| f.rows.iter().copied()).collect();
+    let mut expected: Vec<_> = [0_i64, 11]
+        .iter()
+        .flat_map(|from| {
+            (0..20_000_i64).map(move |i| Some(i32::try_from((i * 7919 + from) % 40_009).unwrap()))
+        })
+        .collect();
+    got.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(got, expected, "the rows differ from the inserts");
     let mut ranges = Vec::new();
     for f in &files {
         assert!(f.rows.is_sorted(), "{} is not sorted", f.location);

@@ -532,7 +532,9 @@ pub fn live_files(metadata: &serde_json::Value) -> Result<Vec<LiveFile>, Krishiv
     for file in list.entries() {
         let manifest = iceberg::spec::Manifest::parse_avro(&read(&file.manifest_path)?)
             .map_err(from_iceberg)?;
-        for entry in manifest.entries().iter().filter(|e| e.is_alive()) {
+        for entry in manifest.entries().iter().filter(|e| {
+            e.is_alive() && e.data_file().content_type() == iceberg::spec::DataContentType::Data
+        }) {
             let location = entry.data_file().file_path().to_owned();
             let batches = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(
                 bytes::Bytes::from(read(&location)?),

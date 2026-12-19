@@ -178,7 +178,11 @@ impl Session {
         Ok(filter.map_columns(&|path| {
             let mut path = path.clone();
             if let Some((first, n)) = path.0.first_mut().and_then(|first| {
-                let n = table_names.iter().find(|n| n.eq_ignore_ascii_case(first))?;
+                // An exact name wins: with `spark.sql.caseSensitive` a table may hold `id` and `ID`.
+                let n = table_names
+                    .iter()
+                    .find(|n| n.as_str() == first.as_str())
+                    .or_else(|| table_names.iter().find(|n| n.eq_ignore_ascii_case(first)))?;
                 Some((first, n))
             }) {
                 first.clone_from(n);
@@ -291,6 +295,17 @@ impl Session {
         } else {
             group.cluster.iter().chain(&order.keys).collect()
         };
+        if let Some(clash) =
+            (0..keys.len()).find(|i| columns.iter().any(|c| c.name == key_name(*i)))
+        {
+            return Err(KrishivUnsupportedFeature {
+                feature: format!(
+                    "rewrite_data_files with a sort order on a table that has a column named {}",
+                    key_name(clash)
+                ),
+            }
+            .into());
+        }
         let mut computed = Vec::new();
         for (i, key) in keys.iter().enumerate() {
             if let (Some(transform), Some(source)) = (&key.transform, key.column.first()) {
