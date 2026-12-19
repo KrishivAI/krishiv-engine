@@ -687,3 +687,48 @@ async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn misuse_is_refused_and_the_handle_reports_its_buffer() {
+    let b = backend();
+    let shown = format!("{b:?}");
+    assert!(shown.starts_with("SlateDbBackend"), "{shown}");
+    assert!(shown.contains("q1"), "{shown}");
+    let ns = ns();
+    let bad = b.open(&ns, 0..KEY_GROUPS + 1, None).await.err();
+    assert!(
+        bad.as_ref()
+            .is_some_and(|e| e.to_string().contains("invalid key-group range")),
+        "{bad:?}"
+    );
+    let mut h = b
+        .open(&ns, 0..16, None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(h.buffered_bytes(), 0);
+    h.put(key(1, "a"), Bytes::from_static(b"1"));
+    assert!(h.buffered_bytes() > 0);
+    let s1 = h
+        .commit_epoch(EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(h.buffered_bytes(), 0);
+    let outside = key(20, "z");
+    let read = h.multi_get(&[KeyRef(&outside)], EpochId(1)).await.err();
+    assert!(
+        read.as_ref()
+            .is_some_and(|e| e.to_string().contains("outside key groups")),
+        "{read:?}"
+    );
+    let again = h.commit_epoch(EpochId(1)).await.err();
+    assert!(
+        again
+            .as_ref()
+            .is_some_and(|e| e.to_string().contains("after epoch 1")),
+        "{again:?}"
+    );
+    assert!(SlateDbBackend::ancestry_depth(&s1).is_some());
+    let mut other = s1.clone();
+    other.backend = Arc::from("memory");
+    assert_eq!(SlateDbBackend::ancestry_depth(&other), None);
+}
