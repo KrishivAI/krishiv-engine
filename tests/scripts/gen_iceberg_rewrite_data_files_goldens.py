@@ -423,8 +423,8 @@ goldens[t] = sc(
     t,
     [
         create(t, FLAT),
-        f"ALTER TABLE cat.ns.{t} WRITE ORDERED BY v DESC NULLS LAST, id",
         scrambled(t),
+        f"ALTER TABLE cat.ns.{t} WRITE ORDERED BY v DESC NULLS LAST, id",
     ],
     [f"{CALL}(table => 'ns.{t}', strategy => 'sort', {ALL})"],
 )
@@ -435,8 +435,8 @@ goldens[t] = sc(
     t,
     [
         create(t, FLAT),
-        f"ALTER TABLE cat.ns.{t} WRITE ORDERED BY v DESC NULLS LAST, id",
         scrambled(t),
+        f"ALTER TABLE cat.ns.{t} WRITE ORDERED BY v DESC NULLS LAST, id",
     ],
     [f"{CALL}(table => 'ns.{t}', {ALL})"],
 )
