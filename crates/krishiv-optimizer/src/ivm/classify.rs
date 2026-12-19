@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use krishiv_kernels::hash::routing;
 use krishiv_plan::ivm::reason::{
-    NonIncrementalOp, OperatorAnnotation, RecomputeCause, RefreshReason, Retention,
+    NonIncrementalOp, OperatorAnnotation, RecomputeCause, RefreshReason, RefreshReasons, Retention,
 };
 use krishiv_plan::{
     Builtin, Expr, ExprNode, FunctionId, FunctionKind, Grouping, JoinCondition, JoinKind,
@@ -60,6 +60,15 @@ pub fn classify(plan: &Plan) -> Classification {
     }
 }
 
+/// Every refresh-level reason `plan` has, primary first (ADR 0018 precedence), for `EXPLAIN INCREMENTAL`; empty
+/// exactly when [`classify`] says the plan refreshes incrementally. [`classify`] gives the first of them.
+#[must_use]
+pub fn refresh_reasons(plan: &Plan) -> RefreshReasons {
+    let mut walk = Walk::default();
+    walk.run(plan.root());
+    RefreshReasons::new(walk.all)
+}
+
 /// A plan node to visit, with the conjuncts of the filters and inner-join conditions directly
 /// above it (a comma join's `WHERE` equality makes it an equi-join).
 struct Pending<'a> {
@@ -70,6 +79,8 @@ struct Pending<'a> {
 #[derive(Default)]
 struct Walk<'a> {
     reason: Option<(u8, RefreshReason)>,
+    /// Every reason found, in walk order.
+    all: Vec<RefreshReason>,
     annotations: Vec<AnnotatedNode>,
     seen: AddrSet<LogicalPlan>,
     next: usize,
@@ -94,6 +105,9 @@ impl<'a> Walk<'a> {
 
     fn found(&mut self, reason: RefreshReason) {
         let rank = reason.precedence();
+        if !self.all.contains(&reason) {
+            self.all.push(reason.clone());
+        }
         if self.reason.as_ref().is_none_or(|(best, _)| rank < *best) {
             self.reason = Some((rank, reason));
         }
