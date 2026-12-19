@@ -357,6 +357,21 @@ pub struct FrequentItem<T> {
     pub estimate: i64,
 }
 
+/// Spark's `calMaxMapSize(maxItemsTracked)` as a power of two: the least `lg` with
+/// `2^lg >= ceil(max_items / 0.75)` (`max_items` in `1..=1000000`; anything below 1 gives 0).
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "Spark's math.ceil(log2(...)).toInt over a small positive value"
+)]
+pub fn lg_max_map_size(max_items: i32) -> u32 {
+    if max_items < 1 {
+        return 0;
+    }
+    (f64::from(max_items) / LOAD_FACTOR).ceil().log2().ceil() as u32
+}
+
 /// `frequencies.ItemsSketch<T>`.
 #[derive(Debug, Clone)]
 pub struct ItemsSketch<T> {
@@ -388,6 +403,12 @@ impl<T: JavaItem> ItemsSketch<T> {
             sample_size: SAMPLE_SIZE.min(max_map_cap),
             map,
         }
+    }
+
+    /// How many distinct items the sketch holds.
+    #[must_use]
+    pub fn num_active(&self) -> usize {
+        self.map.num_active
     }
 
     /// Whether the sketch holds no item.
@@ -702,14 +723,8 @@ mod tests {
         b.to_bytes().iter().map(|x| format!("{x:02X}")).collect()
     }
 
-    /// `calMaxMapSize` as a power of two.
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "Spark's math.ceil(log2(...)).toInt over a small positive value"
-    )]
     fn lg_for(max_items: u32) -> u32 {
-        (f64::from(max_items) / 0.75).ceil().log2().ceil() as u32
+        lg_max_map_size(i32::try_from(max_items).unwrap_or(i32::MAX))
     }
 
     fn round_trips<T: ItemSerDe + std::fmt::Debug>(hex: &str, ctx: T::Context) {

@@ -64,6 +64,11 @@
 //! once it received a row.
 
 mod accumulator;
+#[expect(
+    dead_code,
+    reason = "wired into AggregateFunction by the next commit of this branch (I2 step 5b), which removes this"
+)]
+mod approx_top_k;
 mod bitmap;
 mod chained;
 mod chunks;
