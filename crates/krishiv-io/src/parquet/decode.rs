@@ -111,7 +111,16 @@ fn put_offset_index(
 /// decompressed page per column and one output batch (`BATCH_ROWS` rows at
 /// the row group's average uncompressed row width). The sizes come from the
 /// footer (untrusted): saturating, and only ever an estimate to reserve.
-fn decode_bytes(rg: &parquet::file::metadata::RowGroupMetaData, leaves: &[usize]) -> usize {
+///
+/// `converts` is whether `finish` builds a second copy of the batch's variant
+/// data (pushed extractions, the widened or whole-variant conversions): the
+/// output is bounded by the input's bytes per row plus the output's slots, so
+/// the estimate holds one more batch.
+pub(super) fn decode_bytes(
+    rg: &parquet::file::metadata::RowGroupMetaData,
+    leaves: &[usize],
+    converts: bool,
+) -> usize {
     let mut pages = 0u64;
     let mut uncompressed = 0u64;
     for c in leaves.iter().filter_map(|&l| rg.columns().get(l)) {
@@ -122,7 +131,8 @@ fn decode_bytes(rg: &parquet::file::metadata::RowGroupMetaData, leaves: &[usize]
     let rows = u64::try_from(rg.num_rows()).unwrap_or(0).max(1);
     let batch_rows = (BATCH_ROWS as u64).min(rows);
     let batch = (uncompressed / rows).saturating_mul(batch_rows);
-    usize::try_from(pages.saturating_add(batch)).unwrap_or(usize::MAX)
+    let converted = if converts { batch } else { 0 };
+    usize::try_from(pages.saturating_add(batch).saturating_add(converted)).unwrap_or(usize::MAX)
 }
 
 /// See the module docs.
@@ -331,6 +341,7 @@ impl ParquetDecoder {
         };
         let (mask, leaves) = projection_mask(meta, &req.projection, &variant_leaves);
         let mask_kept = mask.clone();
+        let converts = !req.variant_requests.is_empty() || !meta.variants.roots.is_empty();
         let mut planned = Vec::with_capacity(units.units.len());
         let mut chunk_ranges: Vec<(Range<u64>, Compression)> = Vec::new();
         let mut pruned = 0u64;
@@ -374,7 +385,7 @@ impl ParquetDecoder {
                 chunks,
                 bytes: u.bytes.end - u.bytes.start,
                 chunk_bytes: usize::try_from(chunk_bytes).unwrap_or(usize::MAX),
-                decode: decode_bytes(rg, &leaves),
+                decode: decode_bytes(rg, &leaves, converts),
             });
         }
         let selections = planned
