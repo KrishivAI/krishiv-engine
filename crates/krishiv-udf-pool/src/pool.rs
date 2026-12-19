@@ -18,7 +18,8 @@ use krishiv_common::config::{
     UDF_SANDBOX,
 };
 use krishiv_common::error::{
-    InternalError, KrishivError, KrishivPythonWorkerLimit, OperationCanceled,
+    InternalError, KrishivError, KrishivPythonWorkerLimit, KrishivPythonWorkerUnavailable,
+    OperationCanceled,
 };
 use krishiv_udf_sandbox::{Capabilities, Limits, SandboxSpec, probe};
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
@@ -333,6 +334,41 @@ impl PoolMonitor {
     pub fn snapshot(&self) -> Option<PoolSnapshot> {
         self.inner.upgrade().map(|inner| inner.snapshot())
     }
+
+    /// [`Pool::refusal`] without waiting: `Pending` while the interpreters are still inspected; `Ready(None)`
+    /// when the pool runs workers, and once it is gone. For the server's start-up notice, which must not hold
+    /// the pool while Python imports its libraries. It registers no waker: poll it on a timer.
+    pub fn refusal(&self) -> std::task::Poll<Option<KrishivError>> {
+        use std::task::Poll;
+        let Some(inner) = self.inner.upgrade() else {
+            return Poll::Ready(None);
+        };
+        inner
+            .inspection
+            .get()
+            .map_or(Poll::Pending, |found| Poll::Ready(found.refusal.clone()))
+    }
+
+    /// [`Self::refusal`] for the operator: the refusal's text, then each interpreter not used with its path
+    /// and why (a client's error names the missing packages, never a path). `None` when the pool runs workers.
+    pub fn operator_refusal(&self) -> std::task::Poll<Option<String>> {
+        use std::task::Poll;
+        let Some(inner) = self.inner.upgrade() else {
+            return Poll::Ready(None);
+        };
+        inner.inspection.get().map_or(Poll::Pending, |found| {
+            Poll::Ready(found.refusal.as_ref().map(|refusal| {
+                if found.rejected.is_empty() {
+                    refusal.to_string()
+                } else {
+                    format!(
+                        "{refusal} (interpreters not used: {})",
+                        found.rejected.join("; ")
+                    )
+                }
+            }))
+        })
+    }
 }
 
 /// The worker pool of one server. Cheap to clone; workers stop when the last clone is dropped.
@@ -581,9 +617,10 @@ impl Pool {
             return Err(refused.clone());
         }
         let Some((index, interpreter)) = choose(&inspected.interpreters, python_ver) else {
-            return Err(internal(
-                "no usable Python interpreter for UDF workers".to_owned(),
-            ));
+            return Err(KrishivPythonWorkerUnavailable {
+                reason: "no interpreter to choose".to_owned(),
+            }
+            .into());
         };
         let key = Key {
             owner: owner.clone(),
@@ -1329,7 +1366,7 @@ mod tests {
         std::fs::write(&release, b"").expect("release");
         let why = call.join().expect("call").expect_err("refused").to_string();
         assert!(
-            why.contains("no usable Python interpreter") && why.contains("broken"),
+            why.contains("KRISHIV_PYTHON_WORKER_UNAVAILABLE") && why.contains("broken"),
             "{why}"
         );
         assert!(pool.interpreters().is_empty());

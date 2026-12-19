@@ -1493,6 +1493,7 @@ impl DeltaWriteSink {
             dv_descriptors: HashMap::new(),
             read_set,
             user_metadata: self.options.user_metadata.clone(),
+            actions: crate::commit::actions::TableActions::default(),
         };
         self.commit_staged(g, table, staged, written_paths)
             .await

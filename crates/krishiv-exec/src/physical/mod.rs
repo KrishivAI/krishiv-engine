@@ -43,9 +43,11 @@
 //!   that runs a fragment (design P2-T171, I5). On one worker each exchange
 //!   is lowered into the operators around it ([`instantiate`]).
 
+mod children;
 pub(crate) mod data;
 mod instantiate;
 pub mod splits;
+mod stream;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -84,6 +86,10 @@ pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
 pub use splits::{
     ScanSplits, SplitFileRef, assign_batch_splits, assign_file_splits, deal_ranges, files_of,
     partitions_of, plan_file_partitions,
+};
+pub use stream::{
+    DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan,
+    StreamDistinctPlan,
 };
 
 use crate::aggregate::{AggregateExpr, AggregateOutput};
@@ -763,6 +769,16 @@ pub enum PhysNode {
         /// The attribute id of each of its output columns here.
         layout: Vec<AttrId>,
     },
+    /// A source's change feed between two versions (`ivm_v1`).
+    StreamDeltaScan(Box<StreamDeltaScanPlan>),
+    /// The n-way delta join on one key tuple (`ivm_v1`).
+    StreamDeltaJoin(StreamDeltaJoinPlan),
+    /// An incremental aggregate of invertible accumulators (`ivm_v1`).
+    StreamIncAggregate(StreamAggregatePlan),
+    /// Weight counts per distinct row (`ivm_v1`).
+    StreamDistinct(StreamDistinctPlan),
+    /// An aggregate recomputed per touched group from its stored input (`ivm_v1`).
+    StreamRecomputeGroups(StreamAggregatePlan),
 }
 
 /// The bounds on a [`PhysNode::UnionLoop`], decided at planning from the
@@ -1353,6 +1369,11 @@ plan_data!(enum PhysNode {
     SharedRead { id, layout },
     UnionLoop { id, anchor, recursive, layout, nullable, limits },
     LoopRef { id, layout },
+    StreamDeltaScan(plan),
+    StreamDeltaJoin(plan),
+    StreamIncAggregate(plan),
+    StreamDistinct(plan),
+    StreamRecomputeGroups(plan),
 });
 plan_data!(struct PythonCallPlan { call, output });
 plan_data!(struct PythonRelationPlan { udf, sides, output });
@@ -1411,131 +1432,6 @@ plan_data!(struct SortMergeJoinPlan {
 });
 plan_data!(struct NestedLoopPlan { probe, build, join_type, residual });
 plan_data!(struct PhysicalPlan { root, shared, schema, explain, warnings, env, guarded });
-
-impl PhysNode {
-    /// The plans this node reads: its inputs, then the subqueries it runs
-    /// first.
-    pub fn children(&self) -> Vec<&PhysNode> {
-        match self {
-            Self::Scan(_)
-            | Self::OneRow
-            | Self::Range(_)
-            | Self::SharedRead { .. }
-            | Self::ExchangeSource { .. }
-            | Self::LoopRef { .. } => Vec::new(),
-            Self::Filter {
-                input, subqueries, ..
-            }
-            | Self::Project {
-                input, subqueries, ..
-            }
-            | Self::Expand {
-                input, subqueries, ..
-            }
-            | Self::ReplicateRows {
-                input, subqueries, ..
-            }
-            | Self::Generate {
-                input, subqueries, ..
-            } => std::iter::once(input.as_ref())
-                .chain(subqueries.iter().map(|s| &s.plan))
-                .collect(),
-            Self::Limit { input, .. }
-            | Self::Tail { input, .. }
-            | Self::Sample { input, .. }
-            | Self::Sort { input, .. }
-            | Self::TopN { input, .. }
-            | Self::LateFetch { input, .. }
-            | Self::Window { input, .. }
-            | Self::WindowGroupLimit { input, .. }
-            | Self::Aggregate { input, .. }
-            | Self::PythonEval { input, .. }
-            | Self::CollectMetrics { input, .. }
-            | Self::PythonMap { input, .. }
-            | Self::PythonGroupMap { input, .. }
-            | Self::PythonCoGroupMap { input, .. }
-            | Self::PythonUdtf { input, .. }
-            | Self::PythonAggregate { input, .. }
-            | Self::WriteFiles { input, .. }
-            | Self::TableWrite { input, .. } => vec![input.as_ref()],
-            Self::Exchange(e) => vec![e.input.as_ref()],
-            Self::HashJoin(j) => vec![j.probe.as_ref(), j.build.as_ref()],
-            Self::SortMergeJoin(j) => vec![j.probe.as_ref(), j.build.as_ref()],
-            Self::NestedLoopJoin(j) => vec![j.probe.as_ref(), j.build.as_ref()],
-            Self::Union { inputs } => inputs.iter().collect(),
-            Self::UnionLoop {
-                anchor, recursive, ..
-            } => vec![anchor.as_ref(), recursive.as_ref()],
-        }
-    }
-
-    /// The plan of an observation's metrics (`CollectMetrics`): plain data
-    /// that is not a child (it reads no relation), listed for the codec and
-    /// the feature scan.
-    #[must_use]
-    #[doc(hidden)]
-    pub fn measure(&self) -> Option<&PhysNode> {
-        match self {
-            Self::CollectMetrics { measure, .. } => Some(measure),
-            _ => None,
-        }
-    }
-
-    /// [`Self::children`], mutable.
-    pub fn children_mut(&mut self) -> Vec<&mut PhysNode> {
-        match self {
-            Self::Scan(_)
-            | Self::OneRow
-            | Self::Range(_)
-            | Self::SharedRead { .. }
-            | Self::ExchangeSource { .. }
-            | Self::LoopRef { .. } => Vec::new(),
-            Self::Filter {
-                input, subqueries, ..
-            }
-            | Self::Project {
-                input, subqueries, ..
-            }
-            | Self::Expand {
-                input, subqueries, ..
-            }
-            | Self::ReplicateRows {
-                input, subqueries, ..
-            }
-            | Self::Generate {
-                input, subqueries, ..
-            } => std::iter::once(input.as_mut())
-                .chain(subqueries.iter_mut().map(|s| &mut s.plan))
-                .collect(),
-            Self::Limit { input, .. }
-            | Self::Tail { input, .. }
-            | Self::Sample { input, .. }
-            | Self::Sort { input, .. }
-            | Self::TopN { input, .. }
-            | Self::LateFetch { input, .. }
-            | Self::Window { input, .. }
-            | Self::WindowGroupLimit { input, .. }
-            | Self::Aggregate { input, .. }
-            | Self::PythonEval { input, .. }
-            | Self::CollectMetrics { input, .. }
-            | Self::PythonMap { input, .. }
-            | Self::PythonGroupMap { input, .. }
-            | Self::PythonCoGroupMap { input, .. }
-            | Self::PythonUdtf { input, .. }
-            | Self::PythonAggregate { input, .. }
-            | Self::WriteFiles { input, .. }
-            | Self::TableWrite { input, .. } => vec![input.as_mut()],
-            Self::Exchange(e) => vec![e.input.as_mut()],
-            Self::HashJoin(j) => vec![j.probe.as_mut(), j.build.as_mut()],
-            Self::SortMergeJoin(j) => vec![j.probe.as_mut(), j.build.as_mut()],
-            Self::NestedLoopJoin(j) => vec![j.probe.as_mut(), j.build.as_mut()],
-            Self::Union { inputs } => inputs.iter_mut().collect(),
-            Self::UnionLoop {
-                anchor, recursive, ..
-            } => vec![anchor.as_mut(), recursive.as_mut()],
-        }
-    }
-}
 
 /// One call of a [`PhysNode::PythonEval`]: the resolved Python UDF call
 /// (a `FunctionId::PythonUdf` function over expressions of the input) and
