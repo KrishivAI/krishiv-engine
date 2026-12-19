@@ -265,7 +265,17 @@ impl ManagerInner {
     /// refusal stands); otherwise waits until one ends. The pools' spill
     /// scratch floor is shared by the spills under them, so concurrent
     /// writes can hold it all for a moment; each holder gives it back when
-    /// its frame is written, without waiting on another write.
+    /// its frame is written, without waiting on another write. Only a try
+    /// that got all its memory is a frame write, so refused writers never
+    /// wake each other.
+    ///
+    /// The count is the manager's, the floor the pool's: a frame write of
+    /// another query on this manager also wakes the waiter (one more try),
+    /// and writers on other managers (the relation cache, a `MERGE` spool)
+    /// are not counted, so a refusal under their scratch stands. A writer
+    /// whose memory is lent credit returns it when the credit is released,
+    /// not at its frame end; a waiter woken before then is refused again
+    /// and fails as before once no frame write is left.
     ///
     /// # Errors
     /// [`SpillError::Cancelled`] if `scope` is cancelled while waiting.

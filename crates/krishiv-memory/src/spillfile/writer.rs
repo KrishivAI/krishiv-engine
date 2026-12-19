@@ -186,18 +186,14 @@ impl SpillWriter {
         let written = u64::try_from(Self::frame_bytes(batch)).unwrap_or(u64::MAX);
         loop {
             let seen = self.scope.manager().frames_ended();
-            let (result, mine) = self.write_frame(batch, copy, written);
-            match result {
+            match self.write_frame(batch, copy, written) {
                 Err(SpillError::Memory(e)) => {
                     // Spill scratch is shared by every spill under the
                     // pool: while other frame writes hold it, wait for one
-                    // to give it back and ask again (this try's own end
-                    // does not count).
+                    // to give it back and ask again. A refused try is not a
+                    // frame write, so refused writers never wake each other.
                     if !self.reservation.is_spill_scratch()
-                        || !self
-                            .scope
-                            .manager()
-                            .wait_for_frame(seen + mine, &self.scope)?
+                        || !self.scope.manager().wait_for_frame(seen, &self.scope)?
                     {
                         return Err(SpillError::Memory(e));
                     }
@@ -207,47 +203,36 @@ impl SpillWriter {
         }
     }
 
-    /// One try of [`write`](Self::write): the frame's memory reserved
-    /// (a refusal keeps none), then the frame written; with the number of
-    /// frame ends (0 or 1) the try counted.
-    fn write_frame(
-        &mut self,
-        batch: &Batch,
-        copy: usize,
-        written: u64,
-    ) -> (Result<(), SpillError>, u64) {
-        if let Err(e) = self.reservation.try_grow(copy) {
-            return (Err(e.into()), 0);
-        }
-        let scope = Arc::clone(&self.scope);
-        scope.manager().frame_begin();
-        let result = self.write_reserved(batch, copy, written);
-        self.reservation.shrink(copy);
-        scope.manager().frame_end();
-        (result, 1)
-    }
-
-    /// The frame written with its copy's `copy` bytes reserved: the
-    /// encoding scratch reserved too, for the write only.
-    fn write_reserved(
-        &mut self,
-        batch: &Batch,
-        copy: usize,
-        written: u64,
-    ) -> Result<(), SpillError> {
+    /// One try of [`write`](Self::write): the frame's memory reserved (the
+    /// copy, then the encoding scratch; a refusal keeps none and is no frame
+    /// write), then the frame written as a frame write of the manager.
+    fn write_frame(&mut self, batch: &Batch, copy: usize, written: u64) -> Result<(), SpillError> {
+        self.reservation.try_grow(copy)?;
         let compacted = if copy == 0 {
             None
         } else {
-            Some(self.guarded(|w| compact_batch(batch).map_err(|e| encode_error(&w.tmp, &e)))?)
+            match self.guarded(|w| compact_batch(batch).map_err(|e| encode_error(&w.tmp, &e))) {
+                Ok(b) => Some(b),
+                Err(e) => {
+                    self.reservation.shrink(copy);
+                    return Err(e);
+                }
+            }
         };
         let batch = compacted.as_ref().unwrap_or(batch);
         let decoded = decoded_bytes(batch);
         let compressed = self.scope.manager().codec() != SpillCodec::None;
         let scratch = scratch_bytes(batch, written, compressed);
-        self.reservation.try_grow(scratch)?;
+        if let Err(e) = self.reservation.try_grow(scratch) {
+            self.reservation.shrink(copy);
+            return Err(e.into());
+        }
+        // Ends the frame write when dropped, also on unwind.
+        let frame = FrameWrite::begin(Arc::clone(&self.scope));
         let result = self.guarded(|w| w.write_inner(batch, decoded));
         drop(compacted);
-        self.reservation.shrink(scratch);
+        self.reservation.shrink(scratch.saturating_add(copy));
+        drop(frame);
         result
     }
 
@@ -912,6 +897,24 @@ mod write_stream_tests {
             }
         }
         Ok(())
+    }
+}
+
+/// A frame write of a manager holding its memory
+/// ([`ManagerInner::frame_begin`](super::dir::ManagerInner::frame_begin)),
+/// ended when dropped, so a panic in the write cannot leave it counted.
+struct FrameWrite(Arc<ScopeInner>);
+
+impl FrameWrite {
+    fn begin(scope: Arc<ScopeInner>) -> Self {
+        scope.manager().frame_begin();
+        Self(scope)
+    }
+}
+
+impl Drop for FrameWrite {
+    fn drop(&mut self) {
+        self.0.manager().frame_end();
     }
 }
 

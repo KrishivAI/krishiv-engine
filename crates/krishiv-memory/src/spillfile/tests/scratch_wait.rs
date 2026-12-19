@@ -124,3 +124,37 @@ fn a_cancel_ends_the_wait() {
     manager.inner().frame_end();
     other.shrink(FLOOR);
 }
+
+/// Writers refused while nothing that is a frame write holds the floor
+/// fail at once, however many there are: a refused try is no frame write,
+/// so they never keep each other waiting or retrying.
+#[test]
+fn refused_writers_do_not_keep_each_other_retrying() {
+    let (_dir, _manager, scope, _) = env(SpillCodec::Lz4);
+    let full = Full::new();
+    let mut other = full.scratch();
+    other.try_grow(FLOOR).unwrap();
+    let started = std::time::Instant::now();
+    thread::scope(|s| {
+        let writers: Vec<_> = (0..8)
+            .map(|_| {
+                let mut w = scope.writer(schema_i64(), full.scratch()).unwrap();
+                s.spawn(move || {
+                    let b = batch();
+                    (0..50).map(|_| w.write(&b)).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        for h in writers {
+            for r in h.join().unwrap() {
+                assert_eq!(class(&r.unwrap_err()), ErrorClass::UnableToAcquireMemory);
+            }
+        }
+    });
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "refusals return at once: {:?}",
+        started.elapsed()
+    );
+    other.shrink(FLOOR);
+}
