@@ -1110,7 +1110,7 @@ fn global_of(global: &GlobalState) -> Result<&WriteGlobal, KrishivError> {
 }
 
 /// How a write failed after its files were written.
-pub(super) enum Failure {
+pub(crate) enum Failure {
     /// Before its commit, or its commit surely did not land: the files are deleted.
     NotCommitted(KrishivError),
     /// The commit may have landed: the files stay.
@@ -1118,7 +1118,7 @@ pub(super) enum Failure {
 }
 
 impl Failure {
-    pub(super) fn into_error(self) -> KrishivError {
+    pub(crate) fn into_error(self) -> KrishivError {
         match self {
             Self::NotCommitted(e) | Self::Unknown(e) => e,
         }

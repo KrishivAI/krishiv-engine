@@ -37,6 +37,7 @@ use crate::engine::DeltaEngine;
 use crate::error::from_kernel;
 use crate::features::snapshot_error;
 
+mod delta_apply;
 mod revert;
 mod sink;
 pub use self::sink::MvWriter;

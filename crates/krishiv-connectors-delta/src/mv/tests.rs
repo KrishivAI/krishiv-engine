@@ -115,10 +115,28 @@ impl Env {
     /// A table at version 0 as the MV's first refresh creates it, then the MV's own commit 1
     /// (epoch 0).
     fn new() -> Self {
+        let mut env = Self::bare();
+        env.own_commit(0);
+        env
+    }
+
+    /// A table at version 0 as the MV's first refresh creates it, no file yet.
+    fn bare() -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("t");
+        std::fs::create_dir_all(dir.join("_delta_log")).unwrap();
+        let mut env = Self::over(tmp, &dir);
+        env.commit(&[
+            info("CREATE TABLE", &json!({})),
+            protocol(&["deletionVectors"]),
+            metadata(TABLE_ID, &base_fields(), &[], &mv_config()),
+        ]);
+        env
+    }
+
+    /// The table at `dir` (inside `tmp`), as it is.
+    fn over(tmp: tempfile::TempDir, dir: &std::path::Path) -> Self {
         let log = dir.join("_delta_log");
-        std::fs::create_dir_all(&log).unwrap();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -133,7 +151,7 @@ impl Env {
         let engine = DeltaEngine::new(
             sched.context().with_memory(Arc::clone(&process)),
             id,
-            Url::from_directory_path(&dir).unwrap(),
+            Url::from_directory_path(dir).unwrap(),
             rt.handle().clone(),
             DeltaLimits::default(),
             Arc::new(CancellationToken::new()),
@@ -148,13 +166,15 @@ impl Env {
             pool: process,
             next: 0,
         };
-        env.commit(&[
-            info("CREATE TABLE", &json!({})),
-            protocol(&["deletionVectors"]),
-            metadata(TABLE_ID, &base_fields(), &[], &mv_config()),
-        ]);
-        env.own_commit(0);
+        env.sync_next();
         env
+    }
+
+    /// `next` past the last commit file.
+    fn sync_next(&mut self) {
+        while self.log.join(format!("{:020}.json", self.next)).exists() {
+            self.next += 1;
+        }
     }
 
     /// Writes the next commit file; returns its version.
@@ -566,6 +586,7 @@ fn newest_own_commit_finds_the_mark_its_version_and_tags() {
     );
 }
 
+mod delta_apply;
 mod overwrite;
 mod race;
 mod revert;

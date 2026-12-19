@@ -53,8 +53,8 @@ use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::mv_table::{
-    ConstraintChange, DELTA_MV_SOURCE_VERSIONS, MetadataChange, MvCommit, MvSink, SinkCommit,
-    TableCheck, TableVersion,
+    ConstraintChange, DELTA_MV_SOURCE_VERSIONS, DeltaAttempt, MetadataChange, MvCommit, MvDelta,
+    MvSink, SinkCommit, TableCheck, TableVersion,
 };
 use krishiv_memory::{ConsumerHandle, MemoryPool};
 use serde_json::Value;
@@ -79,8 +79,8 @@ use crate::write::sink::{select_removes, snapshot_plan};
 #[derive(Clone)]
 #[expect(missing_debug_implementations, reason = "MemoryPool is not Debug")]
 pub struct MvWriter {
-    pool: Arc<dyn MemoryPool>,
-    retry: RetryLimits,
+    pub(super) pool: Arc<dyn MemoryPool>,
+    pub(super) retry: RetryLimits,
     retention: Option<String>,
 }
 
@@ -113,7 +113,7 @@ impl DeltaMvTable {
         self
     }
 
-    fn writer(&self) -> Result<&MvWriter, KrishivError> {
+    pub(super) fn writer(&self) -> Result<&MvWriter, KrishivError> {
         self.writer.as_ref().ok_or_else(|| {
             internal(format!(
                 "the MV table {} was opened for checks only",
@@ -149,7 +149,7 @@ impl DeltaMvTable {
     }
 
     /// The write plan of `snapshot`: its schema, partition columns and column mapping.
-    async fn plan_on(
+    pub(super) async fn plan_on(
         &self,
         engine: &DeltaEngine,
         snapshot: &SnapshotRef,
@@ -168,7 +168,7 @@ impl DeltaMvTable {
     }
 
     /// `rows` written as data files under `plan`; a failure deletes what was written.
-    async fn write_rows(
+    pub(super) async fn write_rows(
         engine: &DeltaEngine,
         w: &MvWriter,
         plan: &Plan,
@@ -581,7 +581,7 @@ async fn discard(engine: &crate::engine::DeltaEngine, files: Option<(WriteKey, W
 }
 
 /// The sink's `txn` and tags for `commit_of`.
-fn sink_txn(commit_of: &MvCommit) -> Result<SinkTxn, KrishivError> {
+pub(super) fn sink_txn(commit_of: &MvCommit) -> Result<SinkTxn, KrishivError> {
     let version = i64::try_from(commit_of.epoch()).map_err(|_| {
         internal(format!(
             "the MV epoch {} does not fit a Delta txn version",
@@ -608,7 +608,7 @@ fn output_metrics(written: &Written) -> Vec<(String, Option<String>)> {
 
 /// Whether `e` is the commit loop's answer to a lost race (Delta's concurrent-modification
 /// classes): the attempt did not land.
-fn is_conflict(e: &KrishivError) -> bool {
+pub(super) fn is_conflict(e: &KrishivError) -> bool {
     matches!(
         e.error_class(),
         ErrorClass::DeltaConcurrentAppendWithoutHint
@@ -712,5 +712,14 @@ impl MvSink for DeltaMvTable {
         rows: Vec<RecordBatch>,
     ) -> BoxFuture<'a, krishiv_exec::Result<SinkCommit>> {
         self.run_overwrite(commit, table_id, schema, rows).boxed()
+    }
+
+    fn apply_delta<'a>(
+        &'a self,
+        commit: &'a MvCommit,
+        head: TableVersion,
+        delta: &'a MvDelta,
+    ) -> BoxFuture<'a, krishiv_exec::Result<DeltaAttempt>> {
+        self.apply_boxed(commit, head, delta)
     }
 }
