@@ -20,6 +20,13 @@ pub(super) fn refusal_provider(mode: SessionMode) -> &'static str {
     }
 }
 
+/// The privileges over other principals' work that a no-paths session refuses whatever role the
+/// principal holds: `Monitor` (everybody's rows in `system.queries`, with their statement texts,
+/// `system.sessions` and `system.operators`) and `Operate` (stopping them). A role that may write
+/// holds both, so without this a caller that only writes its own tables would read everybody's
+/// statements. The `system` tables then hold the caller's own rows, as in a read-only session.
+pub(super) const WATCHES_OTHERS: [Privilege; 2] = [Privilege::Monitor, Privilege::Operate];
+
 /// `KRISHIV_SESSION_MODE_NOT_ALLOWED`: what a restricted session of `mode` refuses, by name.
 pub(super) fn mode_not_allowed(mode: SessionMode, what: String) -> KrishivError {
     krishiv_common::error::KrishivSessionModeNotAllowed {
@@ -29,14 +36,19 @@ pub(super) fn mode_not_allowed(mode: SessionMode, what: String) -> KrishivError 
     .into()
 }
 
-/// What a no-paths session's own refusal of `securable` (its text in the denial `e`) is told as:
-/// a path or client code is `KRISHIV_SESSION_MODE_NOT_ALLOWED`; any other denial is the inner
+/// What a no-paths session's own refusal of `privilege` on `securable` (their texts in the denial
+/// `e`) is told as: a path, client code or one of [`WATCHES_OTHERS`] is `KRISHIV_SESSION_MODE_NOT_ALLOWED`; any other denial is the inner
 /// policy's, the principal's grants, and stays as it is.
-pub(super) fn no_paths_refusal(securable: &str, e: KrishivError) -> KrishivError {
+pub(super) fn no_paths_refusal(securable: &str, privilege: &str, e: KrishivError) -> KrishivError {
     if securable.starts_with("path '") {
         mode_not_allowed(SessionMode::NoPaths, "a read or write by path".to_owned())
     } else if securable == udf_securable() {
         mode_not_allowed(SessionMode::NoPaths, "client code".to_owned())
+    } else if WATCHES_OTHERS.iter().any(|p| p.to_string() == privilege) {
+        mode_not_allowed(
+            SessionMode::NoPaths,
+            format!("what needs the privilege {privilege}"),
+        )
     } else {
         e
     }
@@ -71,7 +83,7 @@ impl ReadOnlyPolicy {
     /// The policy of a no-paths session (WR-1): `inner` decides everything, so the principal's
     /// grants apply and nothing is widened, except that every question about a path and every one
     /// about client code (`System("udf")`) is refused, as a read-only session refuses the path
-    /// ([`Self::for_session`]).
+    /// ([`Self::for_session`]), and so is each of [`WATCHES_OTHERS`].
     #[must_use]
     pub(crate) fn for_no_paths_session(
         inner: Arc<dyn AccessPolicy>,
@@ -89,6 +101,7 @@ impl ReadOnlyPolicy {
     /// Whether `securable` and `privilege` are refused by this policy's own rule.
     pub(super) fn refuses(&self, securable: &Securable, privilege: Privilege) -> bool {
         (self.reads_only && !READ_ONLY_PRIVILEGES.contains(&privilege))
+            || (!self.reads_only && WATCHES_OTHERS.contains(&privilege))
             || (self.refuse_paths
                 && matches!(securable, Securable::Path(_))
                 // A read by path is never the engine's own question, even inside a table the
@@ -97,5 +110,47 @@ impl ReadOnlyPolicy {
                     || !self.managed.as_ref().is_some_and(|m| m.covers(securable))))
             || (self.refuse_client_code
                 && matches!(securable, Securable::System(n) if n == crate::auth::SYSTEM_UDF))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use krishiv_plan::analyzer::{AllowAll, Principal, PrincipalKind, insufficient_permissions};
+
+    use super::*;
+
+    #[test]
+    fn the_role_never_gives_a_no_paths_session_monitor_or_operate() {
+        let inner: Arc<dyn AccessPolicy> = Arc::new(AllowAll);
+        let managed = Arc::new(crate::grants::ManagedDirs);
+        let no_paths = ReadOnlyPolicy::for_no_paths_session(Arc::clone(&inner), managed);
+        let system = Securable::System(crate::system::SYSTEM.to_owned());
+        for privilege in WATCHES_OTHERS {
+            assert!(no_paths.refuses(&system, privilege), "{privilege}");
+        }
+        for privilege in [Privilege::Select, Privilege::Browse, Privilege::Modify] {
+            assert!(!no_paths.refuses(&system, privilege), "{privilege}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_the_privilege_and_the_mode() {
+        let principal = Principal::new("ana", PrincipalKind::User);
+        let system = Securable::System(crate::system::SYSTEM.to_owned());
+        let told = |privilege: Privilege| {
+            let e = insufficient_permissions(&principal, &system, privilege);
+            no_paths_refusal(&system.to_string(), &privilege.to_string(), e)
+        };
+        let monitor = told(Privilege::Monitor);
+        assert_eq!(
+            monitor.error_class().name(),
+            "KRISHIV_SESSION_MODE_NOT_ALLOWED"
+        );
+        assert!(monitor.to_string().contains("MONITOR"), "{monitor}");
+        // The grants' own refusal stays what it is.
+        assert_eq!(
+            told(Privilege::Modify).error_class().name(),
+            "KRISHIV_INSUFFICIENT_PERMISSIONS"
+        );
     }
 }

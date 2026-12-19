@@ -76,6 +76,8 @@ every request. The server then gives it a session that runs `SELECT`, `INSERT`, 
   `load` and `save`, `ADD FILE`), also a path inside the directory of the table the statement writes;
 - a write to an external table, whose files are at a path outside the warehouse (reading it follows the grants);
 - client code (Python UDFs, artifacts);
+- the privileges `MONITOR` and `OPERATE`, whatever the caller's role: `system.queries`, `system.sessions` and
+  `system.operators` hold the caller's own rows only;
 - every change of the session itself, such as `SET`, temporary views and variables, `CACHE TABLE`; the one exception is
   `USE`, which moves only the session's own current catalog and namespace.
 

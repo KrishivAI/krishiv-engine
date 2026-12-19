@@ -421,3 +421,57 @@ fn creating_an_empty_managed_delta_table_runs() {
     );
     assert!(!at.exists());
 }
+
+/// An admin holds `MONITOR`, and writing needs a role that holds it. In a no-paths session that
+/// role still shows nobody else's work: not a statement's text, not a session, not an operator, and
+/// not through a write either.
+#[test]
+fn the_system_tables_hold_only_the_callers_own_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = EngineRuntime::builder()
+        .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    let admin = |name: &str| {
+        Session::builder()
+            .runtime(Arc::clone(&rt))
+            .principal(Principal::new(name, PrincipalKind::User))
+            .access_policy(Arc::new(AllowAll))
+            .build()
+            .unwrap()
+    };
+    let (ana_base, ben_base) = (admin("ana"), admin("ben"));
+    let no_paths = |s: &Session| s.new_no_paths_session_with_profile(s.spark_profile());
+    let (ana, ben) = (no_paths(&ana_base), no_paths(&ben_base));
+    run(&ana_base, "CREATE TABLE seen (who STRING) USING parquet").unwrap();
+    assert_eq!(rows(&ana, "SELECT 'literal of ana' AS a"), 1);
+    assert_eq!(rows(&ben, "SELECT 'literal of ben' AS a"), 1);
+
+    let operators = "SELECT q.principal FROM system.operators o \
+                     JOIN system.queries q ON o.query_id = q.query_id";
+    for (s, base, other) in [(&ana, &ana_base, "ben"), (&ben, &ben_base, "ana")] {
+        for from in [
+            "SELECT principal FROM system.queries",
+            "SELECT principal FROM system.sessions",
+            operators,
+        ] {
+            let of = |who: &str| format!("SELECT * FROM ({from}) WHERE principal = '{who}'");
+            let own = if other == "ben" { "ana" } else { "ben" };
+            // The control: the same admin sees the other's rows without the mode.
+            assert!(rows(base, &of(other)) > 0, "{from}: the control is empty");
+            assert_eq!(rows(s, &of(other)), 0, "{from}: shows {other}");
+            assert!(rows(s, &of(own)) > 0, "{from}: hides the caller's own");
+            run(s, "TRUNCATE TABLE seen").unwrap();
+            run(s, &format!("INSERT INTO seen {from}")).unwrap();
+            let copied = format!("SELECT * FROM seen WHERE who = '{other}'");
+            assert_eq!(rows(s, &copied), 0, "{from}: a write copies {other}");
+            assert!(rows(s, "SELECT * FROM seen") > 0, "{from}: copied nothing");
+        }
+        let text = format!(
+            "SELECT * FROM system.queries WHERE query_text LIKE '%literal of {other}%' \
+             AND principal = '{other}'"
+        );
+        assert!(rows(base, &text) > 0);
+        assert_eq!(rows(s, &text), 0);
+    }
+}
