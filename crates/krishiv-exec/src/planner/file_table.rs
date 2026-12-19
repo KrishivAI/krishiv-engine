@@ -18,6 +18,10 @@ use krishiv_optimizer::{ColumnStats, StatSource, TableStats};
 use krishiv_plan::Literal;
 use krishiv_types::DecimalType;
 
+use super::footer_summary::FooterSummary;
+use super::metadata_answer::{
+    AnswerMode, MetadataAggregate, MetadataAnswer, MetadataQuestion, PartitionFold,
+};
 use super::table::TableProvider;
 use crate::error::Result;
 use crate::operators::{FileScan, PathRoots, ScanPushdown};
@@ -58,6 +62,9 @@ pub struct FileTable {
     table: SchemaRef,
     /// Each file's row count from its footer, in listing order.
     file_rows: Vec<Option<u64>>,
+    /// The exact counts and bounds of its data columns, when it was opened under
+    /// `krishiv.optimizer.metadataAnswers = all`.
+    summary: Option<Arc<FooterSummary>>,
     /// The names of the columns read from the directories, not the files.
     partition_columns: Vec<String>,
     /// The session's scan settings, for the samples' reads.
@@ -121,6 +128,9 @@ impl FileTable {
         let mut units = Some(0_u64);
         let mut file_rows = Vec::with_capacity(files.len());
         let mut kept = Vec::with_capacity(files.len());
+        let mut summary = (format.name() == "parquet"
+            && AnswerMode::of(config) == Some(AnswerMode::All))
+        .then(|| FooterSummary::new(&table));
         // The scan reads the same footers: keep them for it, or a table
         // whose footers outgrow the metadata cache reads them twice.
         let mut pins = io.metadata_pins();
@@ -141,6 +151,9 @@ impl FileTable {
             kept.push(meta.is_some());
             let Some(meta) = meta else { return };
             pins.pin(&meta);
+            if let Some(summary) = &mut summary {
+                summary.file(&table, meta.as_ref());
+            }
             let s = meta.statistics();
             known &= s.rows.exact().is_some();
             file_rows.push(s.rows.exact().copied());
@@ -192,6 +205,7 @@ impl FileTable {
             io,
             table,
             file_rows,
+            summary: summary.map(Arc::new),
             partition_columns: Vec::new(),
             scan_options,
             sampled: Arc::default(),
@@ -227,6 +241,53 @@ impl TableProvider for FileTable {
             }
         }
         Some(stats)
+    }
+
+    /// Parquet only: the footers' row counts and the directories' partition values; with `all` and
+    /// without a filter, the data columns' counts and bounds too.
+    fn answer(&self, question: &MetadataQuestion) -> Option<MetadataAnswer> {
+        if self.scan.format().name() != "parquet"
+            || self.scan_options.ignore_corrupt_files
+            || self.scan_options.ignore_missing_files
+            || self.file_rows.len() != self.files().len()
+            || !question.filters_files(|c| self.is_partition_column(c))
+        {
+            return None;
+        }
+        // It covers every file, so under a filter data columns have no answer.
+        let summary = match (question.mode, &question.filter) {
+            (AnswerMode::All, None) => self.summary.as_deref(),
+            _ => None,
+        };
+        // The values of data columns, from the summary; the other aggregates are folded below.
+        let mut values = Vec::with_capacity(question.aggregates.len());
+        let mut folded = Vec::new();
+        for a in &question.aggregates {
+            if a.column().is_none_or(|c| self.is_partition_column(c)) {
+                folded.push(a.clone());
+                values.push(None);
+                continue;
+            }
+            values.push(Some(match a {
+                MetadataAggregate::Rows => return None,
+                MetadataAggregate::Count(c) => summary?.count(c)?,
+                MetadataAggregate::Min(c, t) => summary?.bounds(c, t)?.0,
+                MetadataAggregate::Max(c, t) => summary?.bounds(c, t)?.1,
+            }));
+        }
+        let mut fold = PartitionFold::new(&folded);
+        for (file, rows) in self.files().iter().zip(&self.file_rows) {
+            let texts = krishiv_io::file_values(&file.path, self.partition_columns.len()).ok()?;
+            let value = |name: &str| {
+                let at = self.partition_columns.iter().position(|c| c == name)?;
+                let field = self.table.field_with_name(name).ok()?;
+                krishiv_io::constant_column(field, texts.get(at)?.as_deref(), 1).ok()
+            };
+            if question.keeps(value)? {
+                fold.file((*rows)?, value)?;
+            }
+        }
+        fold.finish().complete(values)
     }
 
     fn scan_units(&self) -> Option<u64> {

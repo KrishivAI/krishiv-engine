@@ -237,7 +237,7 @@ impl DataFrameWriter {
                     let a = df.action_analysis().await?;
                     geo_gate::check(&a.analyzed.output, &target.format)?;
                     // A write reads the cache like any other action.
-                    let (physical, fill) = df.physical_cached(&a).await?;
+                    let (physical, fill) = df.physical_cached(&a, false).await?;
                     let _lease = fill.into_lease();
                     // `coalesce(1)` / `repartition(1)`: one task writes, so one file.
                     let physical = if a.analyzed.single_partition {

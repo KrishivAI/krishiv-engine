@@ -301,6 +301,8 @@ pub struct MemoryScan {
     /// Something that lives as long as the batches do (a memory reservation); shared by every scan
     /// derived from this one.
     guard: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    /// Its name in metrics: `MemoryScan`, or what [`Self::named`] gave it.
+    name: &'static str,
     /// The bytes a source read to make these batches (a Python data source), charged to the read
     /// budget of each query that scans them (`krishiv.query.maxScanBytes`); shared by every scan
     /// derived from this one. `None` for an in-memory table, which reads nothing from storage.
@@ -404,8 +406,17 @@ impl MemoryScan {
             rows_read: AtomicU64::new(0),
             runtime: super::RuntimeFilters::default(),
             guard: None,
+            name: "MemoryScan",
             read_charge: None,
         })
+    }
+
+    /// This scan, under `name` in metrics: a source of rows that are no table's, whose name must not
+    /// end in `Scan` (the query totals count the rows of every source named so).
+    #[must_use]
+    pub(crate) fn named(mut self, name: &'static str) -> Self {
+        self.name = name;
+        self
     }
 
     /// This scan, keeping `guard` alive for as long as it (or a scan derived from it) lives: the
@@ -451,6 +462,7 @@ impl MemoryScan {
             rows_read: AtomicU64::new(0),
             runtime: pushdowns.dynamic,
             guard: self.guard.clone(),
+            name: self.name,
             read_charge: self.read_charge.clone(),
         })
     }
@@ -634,6 +646,7 @@ impl ScanPushdown for MemoryScan {
             rows_read: AtomicU64::new(0),
             runtime: self.runtime.clone(),
             guard: None,
+            name: self.name,
             // Batches given here, not read from the scan's source.
             read_charge: None,
         }))
@@ -650,7 +663,7 @@ impl ScanPushdown for MemoryScan {
 
 impl Source for MemoryScan {
     fn name(&self) -> &'static str {
-        "MemoryScan"
+        self.name
     }
 
     fn schema(&self) -> SchemaRef {

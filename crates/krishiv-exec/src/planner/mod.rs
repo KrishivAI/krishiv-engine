@@ -35,9 +35,11 @@ pub(crate) mod eval;
 mod explain;
 mod file_table;
 mod finalize;
+mod footer_summary;
 mod join;
 mod key_count;
 mod late_fetch;
+mod metadata_answer;
 mod ndv_sample;
 pub(crate) mod nodes;
 mod observe;
@@ -71,6 +73,9 @@ pub(crate) use build::concat_schemas;
 pub use explain::{ExplainNode, FilterGap, FilterGapReason, InputFacts, NodeFacts};
 pub use file_table::FileTable;
 pub use key_count::{KeyOptions, KeyOutcome, KeyResult, KeyUnknown};
+pub use metadata_answer::{
+    AnswerMode, MetadataAggregate, MetadataAnswer, MetadataQuestion, PartitionFilter, PartitionFold,
+};
 pub use ndv_sample::{SampleOptions, SampleOutcome, SampleResult};
 pub use row_level::{
     CardinalityRule, MERGE_ON_READ_OPTION, REWRITE_GROUP_OPTION, REWRITE_WRITE_MAX_OPTION,
@@ -142,6 +147,10 @@ pub struct PlanningContext {
     /// run and for inspected plans (`EXPLAIN` asks the source once, as Spark's does); off only for
     /// `physical_counted` and `physical_probe`, which run no user code.
     pub decisions: bool,
+    /// Whether `count`, `min` and `max` may be answered from table metadata
+    /// (`krishiv.optimizer.metadataAnswers`). Off unless the caller only reads: a statement that writes
+    /// scans, so its commit's conflict check knows what it read.
+    pub metadata_answers: bool,
 }
 
 impl PlanningContext {
@@ -157,6 +166,7 @@ impl PlanningContext {
             inspect: false,
             spark_version: krishiv_kernels::SparkVersion::default(),
             decisions: true,
+            metadata_answers: false,
         }
     }
 
@@ -178,6 +188,13 @@ impl PlanningContext {
     #[must_use]
     pub fn with_decisions(mut self, decisions: bool) -> Self {
         self.decisions = decisions;
+        self
+    }
+
+    /// The same context answering aggregates from table metadata, as the configuration says, when `answers`.
+    #[must_use]
+    pub fn with_metadata_answers(mut self, answers: bool) -> Self {
+        self.metadata_answers = answers;
         self
     }
 

@@ -16,6 +16,7 @@ use krishiv_types::batch::Batch;
 use crate::error::Result;
 use crate::operator::Sink;
 use crate::operators::{MemoryScan, ScanPushdown, SpilledScan};
+use crate::planner::metadata_answer::{MetadataAnswer, MetadataQuestion};
 use crate::planner::row_level::{RowLevelOperation, RowLevelTable};
 use crate::planner::write::{TableCapabilities, WriteRequest};
 
@@ -33,6 +34,14 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
     /// Row count and column statistics, when known (Parquet footers,
     /// table-format metadata); the optimizer orders joins by them.
     fn statistics(&self) -> Option<TableStats> {
+        None
+    }
+
+    /// The answer to `question` from what the table holds since it was opened, for exactly the files a
+    /// scan would read: no I/O, and `None` (scan) whenever the metadata does not prove the values
+    /// or the answer could not be worked out.
+    fn answer(&self, question: &MetadataQuestion) -> Option<MetadataAnswer> {
+        let _ = question;
         None
     }
 

@@ -147,6 +147,11 @@ impl Planner<'_> {
             };
             return self.python_aggregate(input, keys, aggregates);
         }
+        if matches!(grouping, Grouping::GroupBy(keys) if keys.is_empty())
+            && let Some(answered) = self.metadata_answer(input, aggregates)?
+        {
+            return Ok(answered);
+        }
         if let Grouping::GroupBy(keys) = grouping {
             self.request_moves(node, input, aggregates, true, keys.clone());
         }

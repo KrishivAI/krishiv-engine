@@ -1109,7 +1109,9 @@ fn task_specs_refuse_a_disk_cached_scan_and_accept_a_memory_one() {
         assert_eq!(rt.block_on(cached.count()).unwrap(), 3);
         let derived = cached.filter(crate::functions::col("id").gt(crate::functions::lit(1)));
         let analysis = rt.block_on(derived.analysis()).unwrap();
-        let (physical, fill) = rt.block_on(derived.physical_cached(&analysis)).unwrap();
+        let (physical, fill) = rt
+            .block_on(derived.physical_cached(&analysis, true))
+            .unwrap();
         let specs = analysis.env.catalog.task_specs(&physical, 1, 1);
         if on_disk {
             let error = specs.unwrap_err();

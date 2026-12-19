@@ -28,7 +28,7 @@ use delta_kernel::SnapshotRef;
 use krishiv_common::config::{Config, ConfigValue, DELTA_SNAPSHOT_CACHE_MAX_BYTES};
 use krishiv_io::StoreId;
 
-use super::ScanUnit;
+use super::{ScanUnit, Summary};
 
 /// The tables a cache holds by default.
 pub const DEFAULT_CAPACITY: usize = 256;
@@ -87,13 +87,18 @@ pub(crate) struct CommitStamp {
 pub(crate) struct Cached {
     pub(crate) snapshot: SnapshotRef,
     pub(crate) units: Option<Arc<[ScanUnit]>>,
+    /// The exact counts and bounds of those files' statistics, when the query that listed them
+    /// asked for them (`krishiv.optimizer.metadataAnswers`).
+    pub(crate) summary: Option<Arc<Summary>>,
     pub(crate) last: CommitStamp,
 }
 
 impl Cached {
     /// Its estimated bytes.
     fn bytes(&self) -> u64 {
-        ENTRY_BYTES.saturating_add(self.units.as_deref().map_or(0, listing_bytes))
+        ENTRY_BYTES
+            .saturating_add(self.units.as_deref().map_or(0, listing_bytes))
+            .saturating_add(self.summary.as_deref().map_or(0, Summary::bytes))
     }
 }
 
@@ -263,6 +268,7 @@ impl SnapshotCache {
         let mut bytes = cached.bytes();
         if bytes > self.max_bytes {
             cached.units = None;
+            cached.summary = None;
             bytes = cached.bytes();
         }
         if bytes > self.max_bytes {
