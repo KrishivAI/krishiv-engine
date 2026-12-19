@@ -604,6 +604,8 @@ mod sql_path;
 mod sql_query;
 #[path = "statement_info.rs"]
 mod statement_info;
+#[path = "stream_join_temporal_goldens.rs"]
+mod stream_join_temporal_goldens;
 #[path = "string_function_goldens.rs"]
 mod string_function_goldens;
 #[path = "struct_array_order_by.rs"]
