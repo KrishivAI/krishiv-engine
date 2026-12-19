@@ -3,7 +3,9 @@
 //! write them (`ParquetOutputWriterWithVariantShredding`).
 //!
 //! A file's first rows are held back until there are 4,096 of them or they
-//! hold 64 MiB, the file closes, or memory pressure flushes the encoder. The
+//! hold 64 MiB (the row that takes the sum past it is the last one sampled,
+//! as in Spark; the rest of its batch is written at once), the file closes,
+//! or memory pressure flushes the encoder. The
 //! shredding schema of every variant column is inferred from them, and the
 //! whole file is written with it. Only variants at the top level or inside
 //! structs are shredded, as in Spark. A flush before the sample is full
@@ -56,6 +58,8 @@ pub(super) struct Shredding {
     forced: Option<ShreddedType>,
     paths: Vec<Path>,
     state: State,
+    /// Spark's `maxBufferSize`; a field so a test can shrink it.
+    sample_bytes: usize,
 }
 
 enum State {
@@ -73,6 +77,7 @@ enum State {
 }
 
 /// What the encoder does with a batch.
+#[derive(Debug)]
 pub(super) enum Step {
     /// Nothing yet: the batch is part of the sample.
     Held,
@@ -81,6 +86,98 @@ pub(super) enum Step {
     Start(SchemaRef, Vec<RecordBatch>),
     /// Write this batch.
     Write(RecordBatch),
+}
+
+/// The size of row `i` as Spark's `UnsafeRow` holds it: a null bitset, a
+/// word per column and each variable-length value padded to 8 bytes. It
+/// counts the row's own data, not the capacity of the buffers it lives in.
+fn row_bytes(batch: &RecordBatch, i: usize) -> usize {
+    let fixed = batch.num_columns().div_ceil(64) * 8 + batch.num_columns() * 8;
+    batch
+        .columns()
+        .iter()
+        .fold(fixed, |n, c| n.saturating_add(value_bytes(c.as_ref(), i)))
+}
+
+/// The variable-length part of value `i` of `a`, rounded up to 8 bytes. A
+/// map is not counted (Spark's `UnsafeMapData`: 8 bytes, a key array and a
+/// value array), so a table with map columns is cut a little late.
+fn value_bytes(a: &dyn Array, i: usize) -> usize {
+    if a.is_null(i) {
+        // Spark's `rowWriter.write(i, (Decimal) null, p, s)` still grows the
+        // row by 16 bytes for a decimal above 18 digits (an array's null
+        // element adds nothing: the list arm skips it).
+        return usize::from(matches!(a.data_type(), DataType::Decimal128(p, _) if *p > 18)) * 16;
+    }
+    match a.data_type() {
+        DataType::Utf8 => pad(a.as_string::<i32>().value(i).len()),
+        DataType::LargeUtf8 => pad(a.as_string::<i64>().value(i).len()),
+        DataType::Utf8View => pad(a.as_string_view().value(i).len()),
+        DataType::Binary => pad(a.as_binary::<i32>().value(i).len()),
+        DataType::LargeBinary => pad(a.as_binary::<i64>().value(i).len()),
+        DataType::BinaryView => pad(a.as_binary_view().value(i).len()),
+        // Spark's `UnsafeWriter.write(int, VariantVal)`: a 4-byte length, then
+        // the value and the metadata, rounded up to 8 bytes.
+        t if is_variant_struct(t) => {
+            let s = a.as_struct();
+            let raw: usize = s.columns().iter().map(|c| raw_len(c.as_ref(), i)).sum();
+            pad(4 + raw)
+        }
+        DataType::Struct(_) => {
+            let s = a.as_struct();
+            let fixed = s.num_columns().div_ceil(64) * 8 + s.num_columns() * 8;
+            s.columns()
+                .iter()
+                .fold(fixed, |n, c| n.saturating_add(value_bytes(c.as_ref(), i)))
+        }
+        DataType::List(_) => {
+            // `UnsafeArrayData`: an 8-byte count, a null bitset of whole
+            // words, a slot per element (its width, 8 for a variable-length
+            // one) rounded to a word, then the variable-length data.
+            let l = a.as_list::<i32>();
+            let v = l.value(i);
+            let n = v.len();
+            // Spark's slot is the type's `defaultSize`: 1 for a boolean, 8
+            // for a decimal that fits a long (more, held after it, above).
+            let slot = match v.data_type() {
+                DataType::Boolean => 1,
+                DataType::Decimal128(..) | DataType::Decimal256(..) => 8,
+                t => t.primitive_width().unwrap_or(8),
+            };
+            let data = (0..n)
+                .filter(|&j| v.is_valid(j))
+                .fold(0, |m, j| m + value_bytes(v.as_ref(), j));
+            8 + n.div_ceil(64) * 8 + pad(slot * n) + data
+        }
+        // A decimal above 18 digits keeps its 16 bytes after the slot.
+        DataType::Decimal128(p, _) if *p > 18 => 16,
+        _ => 0,
+    }
+}
+
+/// The unpadded length of a binary value (0 for anything else).
+fn raw_len(a: &dyn Array, i: usize) -> usize {
+    if a.is_null(i) {
+        return 0;
+    }
+    match a.data_type() {
+        DataType::Binary => a.as_binary::<i32>().value(i).len(),
+        DataType::LargeBinary => a.as_binary::<i64>().value(i).len(),
+        DataType::BinaryView => a.as_binary_view().value(i).len(),
+        _ => 0,
+    }
+}
+
+/// `n` rounded up to 8 bytes.
+fn pad(n: usize) -> usize {
+    n.div_ceil(8) * 8
+}
+
+#[cfg(test)]
+impl Step {
+    fn is_held(&self) -> bool {
+        matches!(self, Self::Held)
+    }
 }
 
 fn failed(e: impl std::fmt::Display) -> FormatError {
@@ -126,6 +223,7 @@ impl Shredding {
                 rows: 0,
                 bytes: 0,
             },
+            sample_bytes: SAMPLE_BYTES,
         }))
     }
 
@@ -140,12 +238,30 @@ impl Shredding {
                 rows,
                 bytes,
             } => {
-                batches.push(batch.clone());
-                *rows += batch.num_rows();
-                *bytes = bytes.saturating_add(batch.get_array_memory_size());
-                if self.forced.is_some() || *rows >= SAMPLE_ROWS || *bytes > SAMPLE_BYTES {
+                if self.forced.is_some() {
+                    batches.push(batch.clone());
+                    *rows += batch.num_rows();
                     let schema = batch.schema();
-                    self.choose(&schema)
+                    return self.choose(&schema, &[]);
+                }
+                // Spark adds each row to the sample and stops after the one
+                // that makes 4,096 rows or takes the sum past 64 MiB.
+                let mut take = 0;
+                let mut closed = false;
+                while take < batch.num_rows() {
+                    *bytes = bytes.saturating_add(row_bytes(batch, take));
+                    take += 1;
+                    if *rows + take >= SAMPLE_ROWS || *bytes > self.sample_bytes {
+                        closed = true;
+                        break;
+                    }
+                }
+                batches.push(batch.slice(0, take));
+                *rows += take;
+                if closed {
+                    let rest = batch.slice(take, batch.num_rows() - take);
+                    let schema = batch.schema();
+                    self.choose(&schema, &[rest])
                 } else {
                     Ok(Step::Held)
                 }
@@ -157,7 +273,7 @@ impl Shredding {
     /// they are written. `schema` is the unshredded schema of the file.
     pub(super) fn start(&mut self, schema: &SchemaRef) -> FormatResult<Option<Step>> {
         match self.state {
-            State::Sampling { .. } => self.choose(schema).map(Some),
+            State::Sampling { .. } => self.choose(schema, &[]).map(Some),
             State::Chosen { .. } => Ok(None),
         }
     }
@@ -175,7 +291,9 @@ impl Shredding {
         }
     }
 
-    fn choose(&mut self, schema: &SchemaRef) -> FormatResult<Step> {
+    /// Ends the sample: infers the schema from the rows held and shreds them,
+    /// then `after`, the rows of the last batch past the sample.
+    fn choose(&mut self, schema: &SchemaRef, after: &[RecordBatch]) -> FormatResult<Step> {
         let State::Sampling { batches, .. } = &mut self.state else {
             return Ok(Step::Held);
         };
@@ -195,6 +313,7 @@ impl Shredding {
         let shredded = Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()));
         let written = batches
             .iter()
+            .chain(after.iter().filter(|b| b.num_rows() > 0))
             .map(|b| apply(b, &self.paths, &types, &shredded))
             .collect::<FormatResult<_>>()?;
         self.state = State::Chosen {
@@ -319,3 +438,6 @@ fn apply(
 ) -> FormatResult<RecordBatch> {
     RecordBatch::try_new(Arc::clone(schema), replaced(batch, paths, types)?).map_err(failed)
 }
+
+#[cfg(test)]
+mod tests;

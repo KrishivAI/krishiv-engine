@@ -461,6 +461,10 @@ fn schema_of(v: &VariantRef<'_>, depth: i64) -> Result<Sampled, KrishivError> {
                     sampled: schema_of(&v.field_at(i)?, depth.saturating_sub(1))?,
                 });
             }
+            // The variant format stores an object's fields sorted by key without
+            // repeats, so this sort keeps the stored order. Spark raises
+            // MALFORMED_VARIANT on bytes that are not; `VariantRef` does not check
+            // that here, so such bytes are sorted, not refused.
             fields.sort_by(|a, b| by_name(&a.name, &b.name));
             Sampled::Object(fields)
         }

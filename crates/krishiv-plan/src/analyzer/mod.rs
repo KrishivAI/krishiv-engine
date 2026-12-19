@@ -147,6 +147,7 @@ mod suggest;
 pub mod table_functions;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+mod time_travel;
 mod unexecutable;
 mod unpivot;
 mod up_cast;
@@ -195,6 +196,7 @@ pub use table_change::{
     AlterInput, AlterRules, AlteredTable, CatalogCapabilities, ColumnPosition, NamespaceChange,
     TableChange, TypeWidening, apply_changes,
 };
+pub use time_travel::timestamp_micros;
 pub use up_cast::can_up_cast;
 pub use variables::{LocalFrame, SessionVariable, VariableSnapshot, VariableValue, variable_name};
 pub use view_ctes::{inline_view_ctes, unscoped_read};

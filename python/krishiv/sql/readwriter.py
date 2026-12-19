@@ -175,8 +175,8 @@ class DataFrameReader:
         return self._session.table(tableName)
 
     def orc(self, path: str | list[str], **options: object) -> DataFrame:
-        """Not supported: the engine reads no ORC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
-        raise unsupported_feature("reading the orc format")
+        """Reads ORC file(s) at ``path``."""
+        return self.load(path, format="orc", **options)
 
     def xml(self, path: str | list[str], **options: object) -> DataFrame:
         """Not supported: the engine reads no XML (``KRISHIV_UNSUPPORTED_FEATURE``)."""
