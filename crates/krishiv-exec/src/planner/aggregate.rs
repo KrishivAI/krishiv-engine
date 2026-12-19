@@ -623,6 +623,11 @@ pub(super) fn check_constants(f: &ResolvedFunction) -> Result<()> {
         krishiv_functions::sketch::theta::check_lg_nom(i32::try_from(v).unwrap_or(i32::MAX), name)?;
     }
     if matches!(f.id, FunctionId::Registry { .. })
+        && matches!(f.id.name(), "approx_top_k" | "approx_top_k_accumulate")
+    {
+        top_k_sizes(f)?;
+    }
+    if matches!(f.id, FunctionId::Registry { .. })
         && f.id.name() == "count_min_sketch"
         && let (Some(eps), Some(confidence)) = (
             f.args.get(1).and_then(|a| double_literal(a)),
@@ -635,6 +640,62 @@ pub(super) fn check_constants(f: &ResolvedFunction) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// An `INT` literal: `Some(Some(v))`, `Some(None)` for a NULL, `None` for anything else.
+fn int_or_null(e: &Expr) -> Option<Option<i32>> {
+    match &e.node {
+        ExprNode::Literal(Literal::Integer(v)) => Some(Some(*v)),
+        ExprNode::Literal(Literal::Null(_)) => Some(None),
+        _ => None,
+    }
+}
+
+/// The `k` (`approx_top_k` only) and `maxItemsTracked` of an `approx_top_k` or `approx_top_k_accumulate` call (the
+/// analyzer wrote the omitted ones), checked as Spark checks them when it builds the first buffer: `checkK`
+/// (`APPROX_TOP_K_NULL_ARG`, `APPROX_TOP_K_NON_POSITIVE_ARG`), then `checkMaxItemsTracked` (`APPROX_TOP_K_NULL_ARG`,
+/// `..._EXCEEDS_LIMIT`, `APPROX_TOP_K_NON_POSITIVE_ARG`, `..._LESS_THAN_K`). `Ok(None)` for a size that is not a
+/// literal (the analyzer refused it).
+fn top_k_sizes(f: &ResolvedFunction) -> Result<Option<(Option<i32>, i32)>> {
+    use krishiv_functions::registry::approx_top_k::{check_max_items_tracked, non_positive};
+    let null = |arg: &str| -> krishiv_common::error::KrishivError {
+        krishiv_common::error::ApproxTopKNullArg {
+            arg_name: format!("`{arg}`"),
+        }
+        .into()
+    };
+    let agg = f.id.name() == "approx_top_k";
+    let k = if agg {
+        let Some(k) = f.args.get(1).and_then(|e| int_or_null(e)) else {
+            return Ok(None);
+        };
+        let k = k.ok_or_else(|| null("k"))?;
+        if k <= 0 {
+            return Err(non_positive("k", i64::from(k)));
+        }
+        Some(k)
+    } else {
+        None
+    };
+    let Some(max) = f
+        .args
+        .get(if agg { 2 } else { 1 })
+        .and_then(|e| int_or_null(e))
+    else {
+        return Ok(None);
+    };
+    let max = max.ok_or_else(|| null("maxItemsTracked"))?;
+    check_max_items_tracked(i64::from(max))?;
+    if let Some(k) = k
+        && max < k
+    {
+        return Err(krishiv_common::error::ApproxTopKMaxItemsTrackedLessThanK {
+            max_items_tracked: max.to_string(),
+            k: k.to_string(),
+        }
+        .into());
+    }
+    Ok(Some((k, max)))
 }
 
 /// The value of a `double` literal.
@@ -842,6 +903,32 @@ pub(super) fn lower(f: &ResolvedFunction) -> Option<Lowered> {
                 AggregateFunction::KllMergeAgg {
                     ty: kll_type(f.id.name())?,
                     k: kll_k(f)?,
+                },
+                vec![Arc::clone(&f.args[0])],
+            )
+        }
+        "approx_top_k" if f.args.len() == 3 => {
+            let (Some(k), max) = top_k_sizes(f).ok()?? else {
+                return None;
+            };
+            (
+                AggregateFunction::ApproxTopK { k, max },
+                vec![Arc::clone(&f.args[0])],
+            )
+        }
+        "approx_top_k_accumulate" if f.args.len() == 2 => {
+            let (_, max) = top_k_sizes(f).ok()??;
+            (
+                AggregateFunction::ApproxTopKAccumulate { max },
+                vec![Arc::clone(&f.args[0])],
+            )
+        }
+        "approx_top_k_combine" if f.args.len() == 2 => {
+            let max = int_or_null(&f.args[1])??;
+            (
+                AggregateFunction::ApproxTopKCombine {
+                    max: (max != krishiv_functions::registry::approx_top_k::VOID_MAX_ITEMS_TRACKED)
+                        .then_some(max),
                 },
                 vec![Arc::clone(&f.args[0])],
             )

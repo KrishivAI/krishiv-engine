@@ -123,6 +123,7 @@ macro_rules! registry {
 registry! {
     (aggregate_filter, AggregateFilter, POST_MIGRATION_READER_VERSION, Semantic, "An aggregate's `FILTER (WHERE ...)` mask column."),
     (any_value_by_aggregates, AnyValueByAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The `any_value`, `max_by` and `min_by` aggregates."),
+    (approx_top_k_aggregates, ApproxTopKAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The `approx_top_k` aggregates (`approx_top_k` with its folded k and maxItemsTracked; `approx_top_k_accumulate` and `approx_top_k_combine` with their folded maxItemsTracked, -1 for a combine without one): a frequent-items sketch per group."),
     (as_of_join, AsOfJoin, POST_MIGRATION_READER_VERSION, Semantic, "A sort-merge join's as-of match (`SortMergeJoinPlan.as_of`, Spark 4.3's `ASOF JOIN`): each left row with the nearest right row of its keys by the as-of columns; without it the join would return every matching pair."),
     (as_of_join_local_check, AsOfJoinLocalCheck, POST_MIGRATION_READER_VERSION, Semantic, "A Connect as-of join (`AsOfMergeSpec::distance_on_every_pair`) on TIMESTAMP values in a session time zone whose local time runs backwards (`AsOfMergeSpec::local_zone`): the merge raises on a match an instant beyond a DST fallback could undercut, as Spark 4.3.0's `min_by` ranks by local date-times. A reader without it would return the nearest instant there, which is not Spark's row."),
     (as_of_join_local_descent, AsOfJoinLocalDescent, POST_MIGRATION_READER_VERSION, Semantic, "A forward as-of join on TIMESTAMP values in a session time zone whose local time runs backwards (`AsOfMergeSpec::local_zone`): a left row moves on from its first passing right row while the next passing row's local date-time is strictly smaller, as Spark 4.3.0's forward scan ranks by `R - L` over local date-times. A reader without it would take the first passing row."),
@@ -829,6 +830,9 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             | AggregateFunction::ThetaUnionAgg { .. }
             | AggregateFunction::ThetaIntersectionAgg => Some(Feature::ThetaSketchAggregates),
             AggregateFunction::CountMinSketch { .. } => Some(Feature::CountMinSketchAggregate),
+            AggregateFunction::ApproxTopK { .. }
+            | AggregateFunction::ApproxTopKAccumulate { .. }
+            | AggregateFunction::ApproxTopKCombine { .. } => Some(Feature::ApproxTopKAggregates),
             AggregateFunction::Udf(_) => Some(Feature::RustUdaf),
         },
         // Built-ins and registry functions travel by name; only a

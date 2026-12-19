@@ -1028,6 +1028,15 @@ enum AggregateFunction {
   // `count_min_sketch(x, eps, confidence, seed)`: its folded shape and seed are `count_min_*`.
   // feature: count_min_sketch_aggregate
   AGGREGATE_FUNCTION_COUNT_MIN_SKETCH = 70;
+  // `approx_top_k(x, k, maxItemsTracked)`: its folded sizes are `top_k` and `top_k_max_items`.
+  // feature: approx_top_k_aggregates
+  AGGREGATE_FUNCTION_APPROX_TOP_K = 71;
+  // `approx_top_k_accumulate(x, maxItemsTracked)`: its folded size is `top_k_max_items`.
+  // feature: approx_top_k_aggregates
+  AGGREGATE_FUNCTION_APPROX_TOP_K_ACCUMULATE = 72;
+  // `approx_top_k_combine(state, maxItemsTracked)`: its folded size is `top_k_max_items`, -1 when not given.
+  // feature: approx_top_k_aggregates
+  AGGREGATE_FUNCTION_APPROX_TOP_K_COMBINE = 73;
 }
 
 enum AggregateInput {
@@ -1091,6 +1100,11 @@ message AggregateExpr {
   uint32 count_min_width = 21;
   // feature: count_min_sketch_aggregate (`count_min_sketch` only: the seed of the row hashes).
   int32 count_min_seed = 22;
+  // feature: approx_top_k_aggregates (`approx_top_k` only: how many items the result keeps, at least 1).
+  int32 top_k = 23;
+  // feature: approx_top_k_aggregates (the approx_top_k family only: `maxItemsTracked`, 1 to 1000000; -1 for a
+  // combine without one).
+  int32 top_k_max_items = 24;
 }
 
 // The call of a session aggregate UDF: its implementation by name and

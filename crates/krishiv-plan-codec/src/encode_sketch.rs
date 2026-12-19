@@ -23,6 +23,11 @@ fn kll(
     }
 }
 
+/// Whether `max` is a `maxItemsTracked` Spark accepts (1 to 1000000).
+pub(crate) fn top_k_max_fits(max: i32) -> bool {
+    (1..=krishiv_exec::aggregate::MAX_ITEMS_TRACKED_LIMIT).contains(&max)
+}
+
 /// The mode of a Tuple aggregate on the wire.
 pub(crate) fn mode_code(m: Mode) -> u32 {
     match m {
@@ -50,6 +55,27 @@ pub(crate) fn count_min_expr(
     }
 }
 
+/// An `approx_top_k` family call with its folded sizes (`top_k` 0 for the accumulate and combine aggregates; a
+/// combine without a size is -1).
+pub(crate) fn top_k_expr(a: &AggregateExpr, nested: &Cell<bool>) -> pb::AggregateExpr {
+    use pb::AggregateFunction as P;
+    let (function, top_k, max) = match &a.function {
+        AggregateFunction::ApproxTopK { k, max } => (P::ApproxTopK, *k, *max),
+        AggregateFunction::ApproxTopKAccumulate { max } => (P::ApproxTopKAccumulate, 0, *max),
+        AggregateFunction::ApproxTopKCombine { max } => (
+            P::ApproxTopKCombine,
+            0,
+            max.unwrap_or(krishiv_exec::aggregate::VOID_MAX_ITEMS_TRACKED),
+        ),
+        _ => (P::Unspecified, 0, 0),
+    };
+    pb::AggregateExpr {
+        top_k,
+        top_k_max_items: max,
+        ..crate::encode::percentile_expr(function, &[], false, false, 0, false, 0, a, nested)
+    }
+}
+
 /// Whether a sketch aggregate's folded parameter is out of range (the encoder refuses it).
 pub(crate) fn bad_parameter(function: &AggregateFunction) -> bool {
     match function {
@@ -59,6 +85,9 @@ pub(crate) fn bad_parameter(function: &AggregateFunction) -> bool {
         }
         AggregateFunction::KllSketchAgg { k, .. }
         | AggregateFunction::KllMergeAgg { k: Some(k), .. } => !(8..=65_535).contains(k),
+        AggregateFunction::ApproxTopK { k, max } => *k < 1 || !top_k_max_fits(*max) || max < k,
+        AggregateFunction::ApproxTopKAccumulate { max }
+        | AggregateFunction::ApproxTopKCombine { max: Some(max) } => !top_k_max_fits(*max),
         AggregateFunction::ThetaSketchAgg { lg_nom }
         | AggregateFunction::ThetaUnionAgg { lg_nom }
         | AggregateFunction::TupleSketchAgg { lg_nom, .. }

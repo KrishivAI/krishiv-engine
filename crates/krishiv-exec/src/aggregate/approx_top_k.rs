@@ -128,6 +128,21 @@ impl Kind {
     }
 }
 
+/// Whether the sketch counts items of Arrow type `t`.
+pub(crate) fn item_supported(t: &DataType) -> bool {
+    Kind::of(t).is_some()
+}
+
+/// The Arrow type of `rule(item)`, a registry type rule over the item type (`result_type` or `state_type`).
+pub(crate) fn typed(
+    item: &DataType,
+    rule: fn(krishiv_types::DataType) -> krishiv_types::DataType,
+) -> Result<DataType> {
+    let t = krishiv_types::DataType::from_arrow(item)
+        .map_err(|e| internal(format!("approx_top_k over items of type {item:?}: {e}")))?;
+    Ok(rule(t).to_arrow())
+}
+
 /// Spark's `dataTypeToDDL` of the item type: `StructField("item", t, nullable = false).toDDL`, and for every string
 /// type `item string not null`.
 fn item_ddl(t: &DataType) -> Option<String> {
@@ -528,10 +543,6 @@ impl AnyGroups {
             Kind::Str => Self::Str(g(kind, lg)),
             Kind::Decimal(..) => Self::Decimal(g(kind, lg)),
         }
-    }
-
-    fn len(&self) -> usize {
-        each_kind!(self, g => g.groups.len())
     }
 }
 

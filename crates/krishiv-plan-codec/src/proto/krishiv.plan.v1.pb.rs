@@ -1174,6 +1174,13 @@ pub struct AggregateExpr {
     /// feature: count_min_sketch_aggregate (`count_min_sketch` only: the seed of the row hashes).
     #[prost(int32, tag = "22")]
     pub count_min_seed: i32,
+    /// feature: approx_top_k_aggregates (`approx_top_k` only: how many items the result keeps, at least 1).
+    #[prost(int32, tag = "23")]
+    pub top_k: i32,
+    /// feature: approx_top_k_aggregates (the approx_top_k family only: `maxItemsTracked`, 1 to 1000000; -1 for a
+    /// combine without one).
+    #[prost(int32, tag = "24")]
+    pub top_k_max_items: i32,
 }
 /// The call of a session aggregate UDF: its implementation by name and
 /// version, and the columns the planner fixed for it. A worker must hold
@@ -2732,6 +2739,15 @@ pub enum AggregateFunction {
     /// `count_min_sketch(x, eps, confidence, seed)`: its folded shape and seed are `count_min_*`.
     /// feature: count_min_sketch_aggregate
     CountMinSketch = 70,
+    /// `approx_top_k(x, k, maxItemsTracked)`: its folded sizes are `top_k` and `top_k_max_items`.
+    /// feature: approx_top_k_aggregates
+    ApproxTopK = 71,
+    /// `approx_top_k_accumulate(x, maxItemsTracked)`: its folded size is `top_k_max_items`.
+    /// feature: approx_top_k_aggregates
+    ApproxTopKAccumulate = 72,
+    /// `approx_top_k_combine(state, maxItemsTracked)`: its folded size is `top_k_max_items`, -1 when not given.
+    /// feature: approx_top_k_aggregates
+    ApproxTopKCombine = 73,
 }
 impl AggregateFunction {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -2815,6 +2831,9 @@ impl AggregateFunction {
                 "AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_INTEGER"
             }
             Self::CountMinSketch => "AGGREGATE_FUNCTION_COUNT_MIN_SKETCH",
+            Self::ApproxTopK => "AGGREGATE_FUNCTION_APPROX_TOP_K",
+            Self::ApproxTopKAccumulate => "AGGREGATE_FUNCTION_APPROX_TOP_K_ACCUMULATE",
+            Self::ApproxTopKCombine => "AGGREGATE_FUNCTION_APPROX_TOP_K_COMBINE",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -2905,6 +2924,11 @@ impl AggregateFunction {
                 Some(Self::TupleIntersectionAggInteger)
             }
             "AGGREGATE_FUNCTION_COUNT_MIN_SKETCH" => Some(Self::CountMinSketch),
+            "AGGREGATE_FUNCTION_APPROX_TOP_K" => Some(Self::ApproxTopK),
+            "AGGREGATE_FUNCTION_APPROX_TOP_K_ACCUMULATE" => {
+                Some(Self::ApproxTopKAccumulate)
+            }
+            "AGGREGATE_FUNCTION_APPROX_TOP_K_COMBINE" => Some(Self::ApproxTopKCombine),
             _ => None,
         }
     }

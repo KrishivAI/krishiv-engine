@@ -64,10 +64,6 @@
 //! once it received a row.
 
 mod accumulator;
-#[expect(
-    dead_code,
-    reason = "wired into AggregateFunction by the next commit of this branch (I2 step 5b), which removes this"
-)]
 mod approx_top_k;
 mod bitmap;
 mod chained;
@@ -93,6 +89,10 @@ mod quantile;
 mod rowtable;
 mod sink;
 mod table;
+/// `maxItemsTracked`'s limit, and the size of an `approx_top_k_combine` without one.
+pub use krishiv_functions::registry::approx_top_k::{
+    MAX_ITEMS_TRACKED_LIMIT, VOID_MAX_ITEMS_TRACKED,
+};
 pub use krishiv_functions::sketch::kll::KllType;
 pub use krishiv_functions::sketch::tuple::Mode as TupleMode;
 mod theta_sketch;
@@ -425,6 +425,26 @@ pub enum AggregateFunction {
         /// The sketch's `k` when given.
         k: Option<u16>,
     },
+    /// `approx_top_k(expr, k, maxItemsTracked)` (Spark 4.1): the `k` most frequent items (NULL counts as an item) with
+    /// their estimated counts, `array<struct<item, count: bigint>>`, never NULL. The sizes were checked when planned.
+    ApproxTopK {
+        /// How many items the result keeps.
+        k: i32,
+        /// `maxItemsTracked`.
+        max: i32,
+    },
+    /// `approx_top_k_accumulate(expr, maxItemsTracked)` (Spark 4.1): the sketch of the items (NULL included) as
+    /// `struct<sketch, maxItemsTracked, itemDataType, itemDataTypeDDL>`, never NULL.
+    ApproxTopKAccumulate {
+        /// `maxItemsTracked`.
+        max: i32,
+    },
+    /// `approx_top_k_combine(state[, maxItemsTracked])` (Spark 4.1): the merge of the non-NULL sketch states, of the
+    /// state type. Without a size every state must carry the first one's size and item type.
+    ApproxTopKCombine {
+        /// `maxItemsTracked`, if given.
+        max: Option<i32>,
+    },
     /// `tuple_sketch_agg_{double,integer}(key, summary[, lgNomEntries[, mode]])` (Spark 4.2): a compact Tuple sketch
     /// of the keys, their summaries folded as `mode` says; `binary`, never NULL. A row with a NULL key or summary
     /// is skipped.
@@ -753,6 +773,22 @@ impl AggregateExpr {
             (F::PercentileApprox { array, .. }, t) if accumulator::quantile_supported(t, true) => {
                 quantile_approx_result(t, *array)?
             }
+            // `approx_top_k`: `array<struct<item, count>>`; the accumulate and combine aggregates: the state struct of
+            // the item type (a combine's from its input state's `itemDataType`).
+            (F::ApproxTopK { .. }, t) if approx_top_k::item_supported(t) => {
+                approx_top_k::typed(t, krishiv_functions::registry::approx_top_k::result_type)?
+            }
+            (F::ApproxTopKAccumulate { .. }, t) if approx_top_k::item_supported(t) => {
+                approx_top_k::typed(t, krishiv_functions::registry::approx_top_k::state_type)?
+            }
+            (F::ApproxTopKCombine { .. }, t)
+                if approx_top_k::ApproxTopKAcc::state_item(t)
+                    .is_some_and(approx_top_k::item_supported) =>
+            {
+                let item = approx_top_k::ApproxTopKAcc::state_item(t)
+                    .ok_or_else(|| internal("approx_top_k_combine without a state".to_owned()))?;
+                approx_top_k::typed(item, krishiv_functions::registry::approx_top_k::state_type)?
+            }
             // `histogram_numeric`: `array<struct<x: input type, y: double>>`.
             (F::HistogramNumeric { .. }, t) if histogram::histogram_supported(t) => {
                 histogram_result(t)?
@@ -999,6 +1035,9 @@ impl AggregateExpr {
                 | F::CountMinSketch { .. }
                 | F::KllSketchAgg { .. }
                 | F::KllMergeAgg { .. }
+                | F::ApproxTopK { .. }
+                | F::ApproxTopKAccumulate { .. }
+                | F::ApproxTopKCombine { .. }
                 | F::TupleSketchAgg { .. }
                 | F::TupleUnionAgg { .. }
                 | F::TupleIntersectionAgg { .. },
@@ -1078,6 +1117,10 @@ pub fn is_order_sensitive(f: &AggregateFunction) -> bool {
             | F::ModeMin
             | F::ModeMax
             | F::ListAgg { .. }
+            // The approx_top_k sketches place items in their map by arrival (bytes and tie order).
+            | F::ApproxTopK { .. }
+            | F::ApproxTopKAccumulate { .. }
+            | F::ApproxTopKCombine { .. }
             // The pick keeps the earliest (or latest) partition's row, and
             // `max_by`/`min_by` break ties by arrival: a biggest-first merge
             // would make the answer depend on table sizes, and on whether the
@@ -1111,6 +1154,10 @@ fn shows_input_order(a: &AggregateExpr) -> bool {
             | AggregateFunction::AnyValue { .. }
             | AggregateFunction::CollectList
             | AggregateFunction::ListAgg { .. }
+            // The sketch's map places items by arrival, which its bytes and the order of tied counts show.
+            | AggregateFunction::ApproxTopK { .. }
+            | AggregateFunction::ApproxTopKAccumulate { .. }
+            | AggregateFunction::ApproxTopKCombine { .. }
     )
 }
 

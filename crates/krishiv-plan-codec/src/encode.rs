@@ -1468,6 +1468,11 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
         AggregateFunction::CountMinSketch { depth, width, seed } => {
             return Ok(count_min_expr(*depth, *width, *seed, a, nested));
         }
+        AggregateFunction::ApproxTopK { .. }
+        | AggregateFunction::ApproxTopKAccumulate { .. }
+        | AggregateFunction::ApproxTopKCombine { .. } => {
+            return Ok(crate::encode_sketch::top_k_expr(a, nested));
+        }
         AggregateFunction::StddevSamp => (pb::AggregateFunction::StddevSamp, false),
         AggregateFunction::StddevPop => (pb::AggregateFunction::StddevPop, false),
         AggregateFunction::VarSamp => (pb::AggregateFunction::VarSamp, false),
