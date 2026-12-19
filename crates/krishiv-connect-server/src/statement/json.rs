@@ -35,8 +35,9 @@ pub(crate) const MAX_JSON_ROWS: u64 = 10_000;
 /// The most Arrow bytes a result answered as JSON may take (HQ8, LR14: 10 MB).
 pub(crate) const MAX_JSON_BYTES: u64 = 10 * 1024 * 1024;
 
-/// The most cells, struct fields, list and map elements one JSON answer may hold. Rows and Arrow bytes alone do not
-/// bound it: a list of `NULL`s (`array_repeat(NULL, n)`) has a child with no buffers.
+/// The most cells, struct fields, list and map elements one JSON answer may hold, each byte of a struct field name
+/// counting as one more (every row clones its names). Rows and Arrow bytes alone do not bound it: a list of `NULL`s
+/// (`array_repeat(NULL, n)`) has a child with no buffers, and a struct's names are in the schema, once.
 pub(crate) const MAX_JSON_ELEMENTS: u64 = 1_000_000;
 
 thread_local! {
@@ -354,7 +355,8 @@ fn cell(column: &ArrayRef, row: usize, spark: Option<&SparkType>) -> Result<Valu
                 }
                 _ => vec![None; fields.len()],
             };
-            if !spend(fields.len()) {
+            let name_bytes: usize = fields.iter().map(|f| f.name().len()).sum();
+            if !spend(fields.len().saturating_add(name_bytes)) {
                 return Err(internal(&"the answer holds too many struct fields"));
             }
             let mut values = Vec::with_capacity(fields.len());
@@ -540,6 +542,28 @@ mod tests {
             .map(|_| Arc::new(NullArray::new(1)) as ArrayRef)
             .collect();
         let st = StructArray::new(fields, children, None);
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "s",
+            st.data_type().clone(),
+            true,
+        )]));
+        let batch = RecordBatch::try_new(schema, vec![Arc::new(st)]).unwrap();
+        assert!(matches!(
+            rows(&[batch], &[None]),
+            Err(RowsError::TooManyElements)
+        ));
+    }
+
+    #[test]
+    fn a_long_struct_field_name_is_charged_once_per_row() {
+        use arrow_array::Int32Array;
+        use arrow_schema::{Field, Fields, Schema};
+        // One field with a 100,000-byte name over 11 rows: 1.1 million bytes of names to clone.
+        let rows_n = 11;
+        let name = "n".repeat(100_000);
+        let fields: Fields = vec![Field::new(name, DataType::Int32, false)].into();
+        let child: ArrayRef = Arc::new(Int32Array::from(vec![1; rows_n]));
+        let st = StructArray::new(fields, vec![child], None);
         let schema = Arc::new(Schema::new(vec![Field::new(
             "s",
             st.data_type().clone(),
