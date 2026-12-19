@@ -516,6 +516,26 @@ fn every_fixed_width_type_hashes_its_own_bytes() {
     assert_eq!(h_of(&[&fixed]), want(&le(8)));
 }
 
+/// A rescale 3 -> 8 moves a global aggregate's state (key group [`EMPTY_KEY_GROUP`]) to one task, the
+/// one `partition_of(FOLD_INIT, n)` routes the key-less rows to, and with 8 tasks that is not task 0
+/// (design 0.4-S0 §5 routing, r19/r20): the owner of the group's range and the router agree at both
+/// parallelisms, so no group is written by two tasks.
+#[test]
+fn a_rescale_from_3_to_8_keeps_the_empty_key_group_with_one_owner() {
+    for n in [3_u32, 8] {
+        let owner = partition_of(FOLD_INIT, n);
+        let owners: Vec<u32> = (0..n)
+            .filter(|&p| key_group_range(p, n).contains(&EMPTY_KEY_GROUP))
+            .collect();
+        assert_eq!(owners, vec![owner], "n = {n}");
+    }
+    assert_ne!(
+        partition_of(FOLD_INIT, 8),
+        0,
+        "8 tasks: the owner is not task 0"
+    );
+}
+
 /// The seeded XXH64 entry points (HyperLogLog++ hashes with seed 42) agree with the Spark-pinned
 /// `xxhash64` kernel, which hashes a column's values with the same seed (mutation run 42472191782
 /// missed every constant replacement of the three).

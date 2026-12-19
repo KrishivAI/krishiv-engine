@@ -347,6 +347,22 @@ SQLSTATE `42P01`.
 Couldn't load table <table> in catalog <catalog>.
 ~~~
 
+## KRISHIV_ICEBERG_REFS_COMMIT_FAILED
+
+SQLSTATE `40001`.
+
+~~~text
+The change of the ref <ref> of the Iceberg table <table> was not applied in any of <attempts> requests: other commits moved the ref each time. Nothing was changed. Raising "commit.retry.num-retries" or "commit.retry.total-timeout-ms" on the table allows more attempts.
+~~~
+
+## KRISHIV_ICEBERG_REFS_COMMIT_STATE_UNKNOWN
+
+SQLSTATE `40003`.
+
+~~~text
+The change of the ref <ref> of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's refs before running it again.
+~~~
+
 ## KRISHIV_IDEMPOTENCY_KEY_REUSED
 
 SQLSTATE `22023`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -921,6 +937,22 @@ SQLSTATE `22023`.
 
 ~~~text
 requirement failed: Percentiles must be in the range [0, 1]
+~~~
+
+## KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: Circular reference in <text>: <reference>
+~~~
+
+## KRISHIV_SUBSTITUTION_LIMIT
+
+SQLSTATE `54000`.
+
+~~~text
+The <what> of a ${..} substitution exceeds <limit>.
 ~~~
 
 ## KRISHIV_TIME_TRAVEL_NOT_FOUND

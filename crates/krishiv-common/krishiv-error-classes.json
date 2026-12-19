@@ -265,6 +265,18 @@
     ],
     "sqlState" : "42P01"
   },
+  "KRISHIV_ICEBERG_REFS_COMMIT_FAILED" : {
+    "message" : [
+      "The change of the ref <ref> of the Iceberg table <table> was not applied in any of <attempts> requests: other commits moved the ref each time. Nothing was changed. Raising \"commit.retry.num-retries\" or \"commit.retry.total-timeout-ms\" on the table allows more attempts."
+    ],
+    "sqlState" : "40001"
+  },
+  "KRISHIV_ICEBERG_REFS_COMMIT_STATE_UNKNOWN" : {
+    "message" : [
+      "The change of the ref <ref> of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's refs before running it again."
+    ],
+    "sqlState" : "40003"
+  },
   "KRISHIV_IDEMPOTENCY_KEY_REUSED" : {
     "message" : [
       "The request id <requestId> was already used for another request. Send a new request id for a different request."
@@ -703,6 +715,18 @@
   "KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE" : {
     "message" : [
       "requirement failed: Percentiles must be in the range [0, 1]"
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_SUBSTITUTION_LIMIT" : {
+    "message" : [
+      "The <what> of a ${..} substitution exceeds <limit>."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE" : {
+    "message" : [
+      "requirement failed: Circular reference in <text>: <reference>"
     ],
     "sqlState" : "22023"
   },
