@@ -152,6 +152,23 @@ func apiChecks(ctx context.Context, spark sql.SparkSession) []result {
 			}
 			return "pass", ""
 		}},
+		{"config_unset_and_get_with_default", func() (string, string) {
+			cfg := spark.Config()
+			if err := cfg.Set(ctx, "i5.go", "x"); err != nil {
+				return "error", firstLine(err.Error())
+			}
+			if err := cfg.Unset(ctx, "i5.go"); err != nil {
+				return "error", firstLine(err.Error())
+			}
+			got, err := cfg.GetWithDefault(ctx, "i5.go", "dflt")
+			if err != nil {
+				return "error", firstLine(err.Error())
+			}
+			if got != "dflt" {
+				return "fail", "after unset: " + got
+			}
+			return "pass", ""
+		}},
 		{"values_collect", func() (string, string) {
 			df, err := spark.Sql(ctx, "SELECT * FROM VALUES (1, 'a'), (2, 'b') AS t(i, s)")
 			if err != nil {

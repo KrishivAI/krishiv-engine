@@ -53,6 +53,10 @@ project, group-by aggregate, sort and limit, inner join, union and distinct, and
 build plans from DataFrame calls, so the server sees `LocalRelation`, `Filter`, `Aggregate`, `Join` and the other
 relations a SQL string never sends (IE-7a). They pass on Krishiv today.
 
+Both clients also run config RPC checks beyond set/get: Go `api_config_unset_and_get_with_default`; Scala `rpc_config_get_option`,
+`rpc_config_unset`, `rpc_config_get_all`, `rpc_config_is_modifiable` and `rpc_add_artifact_jar_refused` (Krishiv runs no JVM, so
+`AddArtifacts` of a jar must fail with `KRISHIV_UNSUPPORTED_FEATURE` and leave the session usable). The Go client has no artifact API.
+
 To add a check, add an entry to `queries.json` (`rows`, or `error` for a failing statement); both
 clients pick it up. Keep values to integers, strings and booleans (cast anything else to a string in
 the query) so the two clients' renderings agree.

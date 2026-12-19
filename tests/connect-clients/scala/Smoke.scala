@@ -116,13 +116,57 @@ object Smoke {
     )
   }
 
+  // Config and artifact RPC checks (IE-7a): the ConfigRequest operations beyond set/get (getOption,
+  // getAll, unset, isModifiable) and the artifact upload path (AddArtifacts) a SQL string never uses.
+  def rpcChecks(spark: SparkSession): Seq[Res] = Seq(
+    timed("rpc_config_get_option") {
+      spark.conf.set("i5.probe", "on")
+      val some = spark.conf.getOption("i5.probe")
+      val none = spark.conf.getOption("i5.never_set")
+      if (some.contains("on") && none.isEmpty) ("pass", "") else ("fail", s"getOption: $some / $none")
+    },
+    timed("rpc_config_unset") {
+      spark.conf.set("i5.unset", "x")
+      spark.conf.unset("i5.unset")
+      val after = spark.conf.getOption("i5.unset")
+      if (after.isEmpty) ("pass", "") else ("fail", s"after unset: $after")
+    },
+    timed("rpc_config_get_all") {
+      spark.conf.set("i5.all.a", "1")
+      spark.conf.set("i5.all.b", "2")
+      val all = spark.conf.getAll.filter(_._1.startsWith("i5.all.")).toMap
+      if (all == Map("i5.all.a" -> "1", "i5.all.b" -> "2")) ("pass", "")
+      else ("fail", s"getAll: $all")
+    },
+    timed("rpc_config_is_modifiable") {
+      val m = spark.conf.isModifiable("spark.sql.shuffle.partitions")
+      if (m) ("pass", "") else ("fail", "spark.sql.shuffle.partitions reported not modifiable")
+    },
+    timed("rpc_add_artifact_jar_refused") {
+      val f = java.nio.file.Files.createTempFile("i5-artifact", ".jar")
+      val jar = new java.util.jar.JarOutputStream(java.nio.file.Files.newOutputStream(f))
+      jar.putNextEntry(new java.util.zip.ZipEntry("i5.txt"))
+      jar.write("hello".getBytes("UTF-8"))
+      jar.closeEntry()
+      jar.close()
+      // Krishiv runs no JVM, so a jar is refused on purpose: the refusal must carry its error class
+      // and leave the session usable.
+      val refused = Try(spark.addArtifact(f.toString)) match {
+        case Failure(e) if e.toString.contains("KRISHIV_UNSUPPORTED_FEATURE") => true
+        case _ => false
+      }
+      val n = spark.sql("SELECT 1").count()
+      if (refused && n == 1L) ("pass", "") else ("fail", s"refused=$refused, count after: $n")
+    }
+  )
+
   def main(args: Array[String]): Unit = {
     val Seq(remote, queriesFile, outFile) = args.toSeq
     val queries = ujson.read(Files.readString(Paths.get(queriesFile))).arr
     val results = Try(SparkSession.builder().remote(remote).getOrCreate()) match {
       case Failure(e) => Seq(Res("connect", "error", firstLine(e.toString), 0))
       case Success(spark) =>
-        try queries.map(q => timed(q("name").str)(runQuery(spark, q))).toSeq ++ apiChecks(spark) ++ relationChecks(spark)
+        try queries.map(q => timed(q("name").str)(runQuery(spark, q))).toSeq ++ apiChecks(spark) ++ relationChecks(spark) ++ rpcChecks(spark)
         finally Try(spark.close())
     }
     val out = ujson.Obj(
