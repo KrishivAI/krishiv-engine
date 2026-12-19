@@ -958,10 +958,19 @@ async fn a_wide_null_answer_is_refused_as_json_and_served_as_arrow() {
 /// `chunk` past 0 serves Arrow only: JSON is the whole answer (review of bebc22275, P3 4).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chunk_past_zero_is_arrow_only() {
-    let api = api();
-    let s = submit(&api, OPERATOR, json!({"statement": "SELECT 1 AS one"})).await;
-    let id = s.json()["statement_id"].as_str().expect("id").to_owned();
-    let get = |chunk: u32, accept: &'static str| {
+    // A result of several chunks, so chunk 1 exists and only the content type refuses it.
+    let api = api_with(|c| c.chunk_bytes = 1);
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT id FROM range(20000)"}),
+    )
+    .await
+    .json();
+    let id = s["statement_id"].as_str().expect("id").to_owned();
+    let chunks = s["manifest"]["chunks"].as_array().expect("chunks").len();
+    assert!(chunks > 1, "a 1-byte chunk size cuts at every batch: {s}");
+    let get = |chunk: usize, accept: &'static str| {
         let api = &api;
         let url = format!("{BASE}/{id}/result?chunk={chunk}");
         async move {
@@ -970,9 +979,14 @@ async fn a_chunk_past_zero_is_arrow_only() {
                 .status
         }
     };
-    assert_eq!(get(1, "application/json").await, StatusCode::BAD_REQUEST);
-    assert_eq!(get(1, "*/*").await, StatusCode::BAD_REQUEST);
-    assert_eq!(get(99, "application/json").await, StatusCode::BAD_REQUEST);
+    // JSON is the whole answer of a one-chunk result only: here it is not acceptable at all.
+    assert_eq!(get(1, "application/json").await, StatusCode::NOT_ACCEPTABLE);
+    assert_eq!(get(1, "*/*").await, StatusCode::OK);
+    assert_eq!(
+        get(1, "application/vnd.apache.arrow.stream").await,
+        StatusCode::OK
+    );
+    assert_eq!(get(chunks + 99, "*/*").await, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test(flavor = "multi_thread")]
