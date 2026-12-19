@@ -383,7 +383,7 @@ impl Session {
     }
 
     /// [`Self::new_session_with_profile`] whose policy is this session's wrapped in
-    /// [`crate::ReadOnlyPolicy::for_no_paths_session`] for the new session's life (WR-1, the Connect
+    /// `ReadOnlyPolicy::for_no_paths_session` for the new session's life (WR-1, the Connect
     /// header `x-krishiv-no-paths`): the session runs `READ`, `WRITE` and `DDL` statements under the
     /// principal's grants and reads and writes no path. From a read-only session the new one only
     /// reads: the stricter mode wins.
@@ -416,7 +416,7 @@ impl Session {
     }
 
     /// [`Self::new_session_as_with_profile`] for a caller that asked for a no-paths session (WR-1):
-    /// `policy` is wrapped in [`crate::ReadOnlyPolicy::for_no_paths_session`]. A read-only base
+    /// `policy` is wrapped in `ReadOnlyPolicy::for_no_paths_session`. A read-only base
     /// gives a read-only session.
     #[must_use]
     pub fn new_no_paths_session_as_with_profile(
