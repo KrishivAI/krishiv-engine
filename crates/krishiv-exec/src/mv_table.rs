@@ -21,6 +21,11 @@ use crate::Result;
 use crate::error::internal;
 pub use crate::planner::TableVersion;
 
+mod delta;
+pub use self::delta::{
+    DeltaAttempt, DeltaCounts, KeyEncoder, MAX_DELTA_ATTEMPTS, MvDelta, commit_delta,
+};
+
 /// Iceberg snapshot-summary key holding the writing query's id (commit protocol D-8).
 pub const ICEBERG_QUERY_ID: &str = "krishiv.query-id";
 /// Iceberg snapshot-summary key holding the writing sink's id.
@@ -426,8 +431,8 @@ pub enum SinkCommit {
 }
 
 /// The format half of an MV sink (design §3.1): the writes, each one commit carrying the
-/// mark, the epoch and the source versions. The conditions of §3.2 are [`commit_append`]'s
-/// and [`commit_overwrite`]'s, shared by both formats.
+/// mark, the epoch and the source versions. The conditions of §3.2 are [`commit_append`]'s,
+/// [`commit_overwrite`]'s and [`commit_delta`]'s, shared by both formats.
 ///
 /// Built over each format's write path until the commit protocol's `TableCommitter`
 /// (D-12) lands, then re-seated on it.
@@ -456,6 +461,25 @@ pub trait MvSink: MvTable {
         schema: SchemaRef,
         rows: Vec<RecordBatch>,
     ) -> BoxFuture<'a, Result<SinkCommit>>;
+
+    /// One attempt of an incremental MERGE on `head`, the version `check` read (§2.2-§2.3,
+    /// §3.2 step 4): `delta`'s retractions resolved to positions at `head` (fewer matches than
+    /// retractions, or a keyed pure insert over a present key, is
+    /// `KRISHIV_MV_TABLE_STATE_MISMATCH`), deleted and its inserts appended in one commit
+    /// carrying the mark. A conflict with a commit after `head` that the format cannot rebase
+    /// over is [`DeltaAttempt::LostRace`]; [`commit_delta`] then checks again.
+    ///
+    /// The default refuses (`KRISHIV_UNSUPPORTED_FEATURE`): a format without position deletes
+    /// yet.
+    fn apply_delta<'a>(
+        &'a self,
+        commit: &'a MvCommit,
+        head: TableVersion,
+        delta: &'a MvDelta,
+    ) -> BoxFuture<'a, Result<DeltaAttempt>> {
+        let _ = (commit, head, delta);
+        self::delta::unsupported("this format's")
+    }
 }
 
 /// The mark check of §3.2 step 1 (commit protocol D-8): `NoOp` when the newest commit
