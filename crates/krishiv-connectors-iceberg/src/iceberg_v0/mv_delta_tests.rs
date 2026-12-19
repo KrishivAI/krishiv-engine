@@ -1,0 +1,576 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Tests of the Iceberg MV sink's incremental MERGE (`mv_delta.rs`, design `0.4-M3-lake-mvs.md`
+//! §2.2-§2.4, §3.2) through krishiv-exec's `commit_delta`, on `mv_sink_tests`' fixture: a keyed
+//! change deletes by position and appends in one row-delta snapshot carrying the mark (operation
+//! `overwrite`, `delete` or `append` as Java's `BaseRowDelta`), a bag change deletes the first
+//! copies in (file path, position) order, the state mismatches write nothing, a replay is a
+//! `NoOp`, a foreign append in the window is a lost race that the next check reports, a v3
+//! table gets DVs and its inserts the lineage columns, a non-main ref takes the commit, an
+//! attempt onto a ref without a snapshot appends.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use arrow_array::{ArrayRef, Int32Array, Int64Array, RecordBatch};
+use iceberg::spec::{DataFileFormat, Operation};
+use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_exec::mv_table::{
+    DeltaAttempt, MvCommit, MvDelta, MvSink as _, MvTable as _, SinkCommit, TableCheck,
+    TableVersion, commit_delta,
+};
+use krishiv_exec::planner::RowLevelOperation;
+use krishiv_exec::{Executor, ExecutorConfig, TokioExecutor};
+use krishiv_types::batch::{Batch, Weights};
+
+use super::mor_tests::{Mor, delete_entries, upgrade};
+use super::mv::IcebergMvTable;
+use super::mv_sink_tests::{Fixture, commit, files_settled_at, foreign, own, snapshot_of, summary};
+use super::provider_tests::ixn_schema;
+use super::sink_tests::{input_schema, parquet_files, provider, read_back};
+
+const MV: &str = "cat.db.mv";
+
+/// Rows `(id, name)` of `input_schema` (`x = id % 3`).
+fn named(rows: &[(i64, &str)]) -> RecordBatch {
+    let names: Vec<String> = rows.iter().map(|r| r.1.to_owned()).collect();
+    let names: ArrayRef = match krishiv_types::DataType::String.to_arrow() {
+        arrow_schema::DataType::Utf8View => Arc::new(arrow_array::StringViewArray::from(names)),
+        _ => Arc::new(arrow_array::StringArray::from(names)),
+    };
+    RecordBatch::try_new(
+        input_schema(),
+        vec![
+            Arc::new(Int64Array::from(
+                rows.iter().map(|r| r.0).collect::<Vec<_>>(),
+            )),
+            Arc::new(Int32Array::from(
+                rows.iter().map(|r| (r.0 % 3) as i32).collect::<Vec<_>>(),
+            )),
+            names,
+        ],
+    )
+    .unwrap()
+}
+
+/// M1's weighted rows `(id, name, weight)`.
+fn change(rows: &[(i64, &str, i64)]) -> Batch {
+    let data = named(&rows.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>());
+    Batch::with_weights(
+        data,
+        Weights::Column(Int64Array::from(
+            rows.iter().map(|r| r.2).collect::<Vec<_>>(),
+        )),
+    )
+    .unwrap()
+}
+
+fn keyed(rows: &[(i64, &str, i64)]) -> MvDelta {
+    MvDelta::new(MV, Some(vec![0]), vec![change(rows)]).unwrap()
+}
+
+fn bag(rows: &[(i64, &str, i64)]) -> MvDelta {
+    MvDelta::new(MV, None, vec![change(rows)]).unwrap()
+}
+
+/// `id|x|name` of `(id, name)` rows, sorted by id as `read_back` is.
+fn rendered(rows: &[(i64, &str)]) -> Vec<String> {
+    let mut rows = rows.to_vec();
+    rows.sort_by_key(|r| r.0);
+    rows.iter()
+        .map(|(i, n)| format!("{i}|{}|{n}", i % 3))
+        .collect()
+}
+
+fn executor() -> Arc<dyn Executor> {
+    TokioExecutor::new(&ExecutorConfig {
+        compute_threads: 2,
+        blocking_threads: 2,
+        ..ExecutorConfig::default()
+    })
+    .unwrap()
+}
+
+/// The fixture's MV sink on `ref_name`, reading with its own executor.
+fn mv_sink(f: &Fixture, ref_name: &str) -> IcebergMvTable {
+    f.sink(ref_name).with_executor(executor())
+}
+
+fn apply(
+    f: &Fixture,
+    sink: &IcebergMvTable,
+    commit: &MvCommit,
+    checked: TableVersion,
+    delta: &MvDelta,
+) -> Result<SinkCommit, KrishivError> {
+    let uuid = f.uuid();
+    f.env
+        .rt
+        .block_on(commit_delta(sink, commit, checked, &uuid, delta))
+}
+
+fn committed(out: Result<SinkCommit, KrishivError>) -> TableVersion {
+    match out {
+        Ok(SinkCommit::Committed { version }) => version,
+        other => panic!("not committed: {other:?}"),
+    }
+}
+
+/// A table seeded with `rows` by the sink's epoch 1, and that version.
+fn seeded(f: &Fixture, sink: &IcebergMvTable, rows: &[(i64, &str)]) -> TableVersion {
+    f.append(sink, &commit(own(), 1), vec![named(rows)])
+        .unwrap()
+}
+
+fn operation(f: &Fixture, v: &TableVersion) -> Operation {
+    let m = f.catalog.metadata();
+    m.snapshot_by_id(snapshot_of(v))
+        .unwrap()
+        .summary()
+        .operation
+        .clone()
+}
+
+fn summary_of(f: &Fixture, v: &TableVersion, key: &str) -> Option<String> {
+    summary(&f.catalog.metadata(), snapshot_of(v), key)
+}
+
+#[test]
+fn a_keyed_change_deletes_by_position_and_appends_in_one_row_delta() {
+    let f = Fixture::new(ixn_schema());
+    let sink = mv_sink(&f, "main");
+    let first = seeded(
+        &f,
+        &sink,
+        &[(0, "n0"), (1, "n1"), (2, "n2"), (3, "n3"), (4, "n4")],
+    );
+
+    // Key 1 updated, key 3 deleted, key 7 inserted.
+    let delta = keyed(&[(1, "n1", -1), (1, "u1", 1), (3, "n3", -1), (7, "n7", 1)]);
+    let version = committed(apply(&f, &sink, &commit(own(), 2), first.clone(), &delta));
+
+    assert_eq!(version, f.head("main"));
+    let m = f.catalog.metadata();
+    let snap = m.snapshot_by_id(snapshot_of(&version)).unwrap();
+    assert_eq!(snap.parent_snapshot_id(), Some(snapshot_of(&first)));
+    assert_eq!(snap.summary().operation, Operation::Overwrite);
+    let [query, sink_id, epoch] = own().iceberg_summary(2);
+    for (k, v) in [query, sink_id, epoch] {
+        assert_eq!(
+            summary_of(&f, &version, k).as_deref(),
+            Some(v.as_str()),
+            "{k}"
+        );
+    }
+    assert_eq!(
+        summary_of(&f, &version, "krishiv.mv.source-versions").as_deref(),
+        Some(r#"{"db.src":"v2"}"#)
+    );
+    // Java's row-delta summary: one position delete file of two positions, one data file of
+    // two rows.
+    for (k, v) in [
+        ("added-data-files", "1"),
+        ("added-records", "2"),
+        ("added-delete-files", "1"),
+        ("added-position-delete-files", "1"),
+        ("added-position-deletes", "2"),
+        ("total-records", "7"),
+        ("total-position-deletes", "2"),
+    ] {
+        assert_eq!(summary_of(&f, &version, k).as_deref(), Some(v), "{k}");
+    }
+    let deletes = delete_entries(&f.env, &m);
+    assert_eq!(deletes.len(), 1);
+    assert_eq!(deletes[0].format, DataFileFormat::Parquet);
+    assert_eq!(deletes[0].records, 2);
+    assert_eq!(
+        read_back(&f.env, &f.catalog),
+        rendered(&[(0, "n0"), (1, "u1"), (2, "n2"), (4, "n4"), (7, "n7")])
+    );
+    // The commit is the sink's own: the next check from it is clean.
+    let check = f
+        .env
+        .rt
+        .block_on(sink.check(version, &own(), &f.uuid()))
+        .unwrap();
+    assert!(check.is_clean(), "{check:?}");
+    assert_eq!(f.pool.reserved(), 0);
+}
+
+#[test]
+fn a_delete_only_change_is_a_delete_snapshot_and_an_insert_only_one_an_append() {
+    let f = Fixture::new(ixn_schema());
+    let sink = mv_sink(&f, "main");
+    let first = seeded(&f, &sink, &[(0, "n0"), (1, "n1"), (2, "n2")]);
+
+    let deleted = committed(apply(
+        &f,
+        &sink,
+        &commit(own(), 2),
+        first,
+        &keyed(&[(0, "n0", -1), (2, "n2", -1)]),
+    ));
+    assert_eq!(operation(&f, &deleted), Operation::Delete);
+    assert_eq!(read_back(&f.env, &f.catalog), rendered(&[(1, "n1")]));
+
+    let appended = committed(apply(
+        &f,
+        &sink,
+        &commit(own(), 3),
+        deleted,
+        &keyed(&[(5, "n5", 1)]),
+    ));
+    assert_eq!(operation(&f, &appended), Operation::Append);
+    assert_eq!(
+        summary_of(&f, &appended, "krishiv.epoch").as_deref(),
+        Some("3")
+    );
+    assert_eq!(
+        read_back(&f.env, &f.catalog),
+        rendered(&[(1, "n1"), (5, "n5")])
+    );
+}
+
+#[test]
+fn an_attempt_onto_a_ref_without_a_snapshot_appends() {
+    // `check` refuses a version without a snapshot (an MV's first refresh is a full refresh),
+    // so the attempt is driven directly: inserts append, a retraction has no row.
+    let f = Fixture::new(ixn_schema());
+    let sink = mv_sink(&f, "main");
+    let out = f
+        .env
+        .rt
+        .block_on(sink.apply_delta(
+            &commit(own(), 1),
+            f.head("main"),
+            &keyed(&[(1, "n1", 1), (2, "n2", 1)]),
+        ))
+        .unwrap();
+    let DeltaAttempt::Done(SinkCommit::Committed { version }) = out else {
+        panic!("not committed: {out:?}");
+    };
+    assert_eq!(operation(&f, &version), Operation::Append);
+    assert_eq!(
+        summary_of(&f, &version, "krishiv.epoch").as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        read_back(&f.env, &f.catalog),
+        rendered(&[(1, "n1"), (2, "n2")])
+    );
+
+    let g = Fixture::new(ixn_schema());
+    let s = mv_sink(&g, "main");
+    let err = g
+        .env
+        .rt
+        .block_on(s.apply_delta(&commit(own(), 1), g.head("main"), &keyed(&[(1, "n1", -1)])))
+        .unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivMvTableStateMismatch,
+        "{err}"
+    );
+    assert_eq!(g.catalog.metadata().snapshots().count(), 0);
+}
+
+/// The live row ids `(data file path, position)` of rows with `id = <id>`, sorted.
+fn copies(f: &Fixture, id: i64) -> Vec<(String, i64)> {
+    let mor = Mor::over(
+        &f.env,
+        provider(&f.env, &f.catalog.location(), &f.catalog),
+        RowLevelOperation::Delete,
+    );
+    let mut out: Vec<(String, i64)> = mor
+        .ids(&format!("id = {id}"))
+        .into_iter()
+        .map(|(file, pos)| {
+            let (entry, _) = mor.p.touched(&[file]).unwrap().pop().unwrap();
+            (entry.file.path.clone(), pos)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_bag_change_deletes_the_first_copies_in_path_and_position_order() {
+    let f = Fixture::new(ixn_schema());
+    let sink = mv_sink(&f, "main");
+    // Two files, each holding two copies of (2, n2) around other rows.
+    let first = f
+        .append(
+            &sink,
+            &commit(own(), 1),
+            vec![named(&[(5, "n5"), (2, "n2"), (6, "n6"), (2, "n2")])],
+        )
+        .unwrap();
+    let second = f
+        .append(
+            &sink,
+            &commit(own(), 2),
+            vec![named(&[(2, "n2"), (7, "n7"), (2, "n2")])],
+        )
+        .unwrap();
+    let before = copies(&f, 2);
+    assert_eq!(before.len(), 4);
+    let _ = first;
+
+    let version = committed(apply(
+        &f,
+        &sink,
+        &commit(own(), 3),
+        second,
+        &bag(&[(2, "n2", -3), (8, "n8", 2)]),
+    ));
+    let after = copies(&f, 2);
+    // The first three in (path, position) order are gone; the last stays.
+    assert_eq!(after, before[3..].to_vec());
+    assert_eq!(
+        summary_of(&f, &version, "added-position-deletes").as_deref(),
+        Some("3")
+    );
+    assert_eq!(
+        read_back(&f.env, &f.catalog),
+        rendered(&[
+            (2, "n2"),
+            (5, "n5"),
+            (6, "n6"),
+            (7, "n7"),
+            (8, "n8"),
+            (8, "n8")
+        ])
+    );
+}
+
+#[test]
+fn a_mismatch_writes_nothing() {
+    let f = Fixture::new(ixn_schema());
+    let sink = mv_sink(&f, "main");
+    let first = seeded(&f, &sink, &[(0, "n0"), (1, "n1")]);
+    let files = parquet_files(&f.env, false).len();
+    let snapshots = f.catalog.metadata().snapshots().count();
+    for (delta, reason) in [
+        // A retraction of a key the table does not hold.
+        (keyed(&[(9, "n9", -1)]), "no row"),
+        // A retraction of a stored row with other values is another row in a bag.
+        (bag(&[(1, "other", -1)]), "bag values"),
+        // More copies than the table holds.
+        (bag(&[(1, "n1", -2)]), "bag copies"),
+        // A keyed insert of a key the table holds, without its retraction.
+        (keyed(&[(1, "u1", 1)]), "fresh key present"),
+    ] {
+        let err = apply(&f, &sink, &commit(own(), 2), first.clone(), &delta).unwrap_err();
+        assert_eq!(
+            err.error_class(),
+            ErrorClass::KrishivMvTableStateMismatch,
+            "{reason}: {err}"
+        );
+    }
+    assert_eq!(f.catalog.metadata().snapshots().count(), snapshots);
+    assert_eq!(files_settled_at(&f, files), files);
+    assert_eq!(
+        read_back(&f.env, &f.catalog),
+        rendered(&[(0, "n0"), (1, "n1")])
+    );
+    assert_eq!(f.pool.reserved(), 0);
+}
+
+#[test]
+fn a_replay_is_a_noop() {
+    let f = Fixture::new(ixn_schema());
+    let sink = mv_sink(&f, "main");
+    let first = seeded(&f, &sink, &[(0, "n0"), (1, "n1")]);
+    let delta = keyed(&[(0, "n0", -1), (0, "u0", 1)]);
+    let version = committed(apply(&f, &sink, &commit(own(), 2), first.clone(), &delta));
+    let snapshots = f.catalog.metadata().snapshots().count();
+
+    let again = apply(&f, &sink, &commit(own(), 2), first, &delta).unwrap();
+    assert_eq!(again, SinkCommit::NoOp { version });
+    assert_eq!(f.catalog.metadata().snapshots().count(), snapshots);
+    assert_eq!(
+        read_back(&f.env, &f.catalog),
+        rendered(&[(0, "u0"), (1, "n1")])
+    );
+}
+
+#[test]
+fn a_foreign_append_in_the_window_loses_the_race_and_the_next_check_reports_it() {
+    let f = Fixture::new(ixn_schema());
+    let sink = mv_sink(&f, "main");
+    let first = seeded(&f, &sink, &[(0, "n0"), (1, "n1")]);
+    let other = f.sink("main");
+    let landed = super::mv_race_tests::staged(&f, || {
+        f.append(&other, &commit(foreign(), 1), vec![named(&[(10, "n10")])])
+            .unwrap();
+    });
+    let theirs = landed.0.current_snapshot_id().unwrap();
+    let files = parquet_files(&f.env, false).len();
+    let fired = super::mv_race_tests::in_the_window(&f.catalog, landed);
+
+    let out = apply(
+        &f,
+        &sink,
+        &commit(own(), 2),
+        first,
+        &keyed(&[(0, "n0", -1), (5, "n5", 1)]),
+    )
+    .unwrap();
+    assert!(
+        fired.load(Ordering::SeqCst),
+        "the append landed in the window"
+    );
+    let SinkCommit::NotClean(TableCheck::ModifiedExternally { writer, .. }) = out else {
+        panic!("not ModifiedExternally: {out:?}");
+    };
+    assert_eq!(writer, Some(foreign()));
+    assert_eq!(f.catalog.metadata().current_snapshot_id(), Some(theirs));
+    // The lost attempt's data and delete files are gone (the foreign append's file, written
+    // before the window, stays).
+    assert_eq!(files_settled_at(&f, files), files);
+    assert_eq!(f.pool.reserved(), 0);
+}
+
+#[test]
+fn a_v3_table_gets_dvs_and_its_inserts_lineage() {
+    let f = Fixture::new(ixn_schema());
+    upgrade(&f.env, &f.catalog);
+    let sink = mv_sink(&f, "main");
+    let first = seeded(&f, &sink, &[(0, "n0"), (1, "n1"), (2, "n2")]);
+    let version = committed(apply(
+        &f,
+        &sink,
+        &commit(own(), 2),
+        first,
+        &keyed(&[(1, "n1", -1), (1, "u1", 1)]),
+    ));
+    assert_eq!(operation(&f, &version), Operation::Overwrite);
+    let m = f.catalog.metadata();
+    let deletes = delete_entries(&f.env, &m);
+    assert_eq!(deletes.len(), 1);
+    assert_eq!(deletes[0].format, DataFileFormat::Puffin);
+    assert_eq!(summary_of(&f, &version, "added-dvs").as_deref(), Some("1"));
+    assert_eq!(
+        read_back(&f.env, &f.catalog),
+        rendered(&[(0, "n0"), (1, "u1"), (2, "n2")])
+    );
+    // Row lineage: the inserted row got a fresh row id after the seeded rows'.
+    assert!(m.next_row_id() >= 4, "next-row-id {}", m.next_row_id());
+}
+
+#[test]
+fn a_non_main_ref_takes_the_row_delta_and_main_stays() {
+    let f = Fixture::new(ixn_schema());
+    let sink = mv_sink(&f, "mv");
+    let first = seeded(&f, &sink, &[(0, "n0"), (1, "n1")]);
+    let main = f.sink("main");
+    let on_main = f
+        .append(&main, &commit(foreign(), 1), vec![named(&[(9, "n9")])])
+        .unwrap();
+    let version = committed(apply(
+        &f,
+        &sink,
+        &commit(own(), 2),
+        first.clone(),
+        &keyed(&[(0, "n0", -1), (4, "n4", 1)]),
+    ));
+    assert_eq!(version, f.head("mv"));
+    assert_eq!(f.head("main"), on_main);
+    let m = f.catalog.metadata();
+    assert_eq!(
+        m.snapshot_by_id(snapshot_of(&version))
+            .unwrap()
+            .parent_snapshot_id(),
+        Some(snapshot_of(&first))
+    );
+    assert_eq!(read_back(&f.env, &f.catalog), rendered(&[(9, "n9")]));
+}
+
+#[test]
+fn a_sink_without_an_executor_refuses_to_resolve() {
+    let f = Fixture::new(ixn_schema());
+    let plain = f.sink("main");
+    let first = seeded(&f, &plain, &[(0, "n0")]);
+    let err = apply(
+        &f,
+        &plain,
+        &commit(own(), 2),
+        first,
+        &keyed(&[(0, "n0", -1)]),
+    )
+    .unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::InternalError, "{err}");
+}
+
+/// An earlier group of the sink's own mark lands after the head the positions were resolved
+/// at (an unknown outcome landing late, §4.1): the attempt is a lost race, and through
+/// `commit_delta` the positions are resolved again on the new head.
+fn an_own_group_in_the_window_is_a_lost_race(v3: bool) {
+    let f = Fixture::new(ixn_schema());
+    if v3 {
+        upgrade(&f.env, &f.catalog);
+    }
+    let sink = mv_sink(&f, "main");
+    let first = seeded(&f, &sink, &[(0, "n0"), (1, "n1"), (2, "n2")]);
+    let landed = super::mv_race_tests::staged(&f, || {
+        // The earlier group (epoch 2) deletes row 1 and the later one (epoch 3) retracts row 0.
+        committed(apply(
+            &f,
+            &sink,
+            &commit(own(), 2),
+            first.clone(),
+            &keyed(&[(1, "n1", -1)]),
+        ));
+    });
+    let fired = super::mv_race_tests::in_the_window(&f.catalog, landed);
+    let attempt = f.env.rt.block_on(sink.apply_delta(
+        &commit(own(), 3),
+        first.clone(),
+        &keyed(&[(0, "n0", -1)]),
+    ));
+    assert!(fired.load(Ordering::SeqCst), "the own group landed");
+    assert!(
+        matches!(attempt, Ok(DeltaAttempt::LostRace(_))),
+        "not a lost race: {attempt:?}"
+    );
+
+    // Through `commit_delta` both groups' rows are gone.
+    let out = apply(
+        &f,
+        &sink,
+        &commit(own(), 3),
+        first,
+        &keyed(&[(0, "n0", -1)]),
+    );
+    committed(out);
+    assert_eq!(read_back(&f.env, &f.catalog), rendered(&[(2, "n2")]));
+    assert_eq!(f.pool.reserved(), 0);
+}
+
+#[test]
+fn an_own_group_in_the_window_is_a_lost_race_v2() {
+    an_own_group_in_the_window_is_a_lost_race(false);
+}
+
+#[test]
+fn an_own_group_in_the_window_is_a_lost_race_v3() {
+    an_own_group_in_the_window_is_a_lost_race(true);
+}
+
+#[test]
+fn a_key_out_of_schema_order_is_matched_by_its_columns() {
+    // Key (name, id): the identity columns are read in key order, not schema order.
+    let f = Fixture::new(ixn_schema());
+    let sink = mv_sink(&f, "main");
+    let first = seeded(&f, &sink, &[(0, "n0"), (1, "n1"), (2, "n2")]);
+    let delta = MvDelta::new(
+        MV,
+        Some(vec![2, 0]),
+        vec![change(&[(1, "n1", -1), (1, "u1", 1)])],
+    )
+    .unwrap();
+    committed(apply(&f, &sink, &commit(own(), 2), first, &delta));
+    assert_eq!(
+        read_back(&f.env, &f.catalog),
+        rendered(&[(0, "n0"), (1, "u1"), (2, "n2")])
+    );
+}

@@ -74,6 +74,7 @@ use super::types::arrow_schema;
 use arrow_array::RecordBatch;
 use iceberg::spec::{DataFile, FormatVersion, TableMetadata};
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_exec::mv_table::SinkMark;
 use krishiv_exec::planner::RowLevelOperation;
 use krishiv_io::PushdownExpr;
 use krishiv_memory::{ConsumerHandle, Reservation};
@@ -155,6 +156,26 @@ pub(crate) struct MergeOnReadWrite {
     dvs: bool,
     clock: Arc<dyn CommitClock>,
     created_by: String,
+    /// An MV sink's row delta (`mv_delta.rs`): its ref, mark and validation.
+    mv: Option<MvRowDelta>,
+}
+
+/// How an MV sink's incremental MERGE commits its row delta (design `0.4-M3-lake-mvs.md`
+/// §2.4, §3.2 step 6): on the MV's ref, the summary carrying the mark, validated from the head
+/// `check` read with the sink's "data-changing and not ours" filter on top of the row delta's
+/// own checks (the referenced files still live, no concurrent DV).
+#[derive(Debug, Clone)]
+pub(crate) struct MvRowDelta {
+    /// The ref committed to.
+    pub(crate) branch: String,
+    /// The mark's query id (`krishiv.query-id`).
+    pub(crate) query_id: String,
+    /// The other `krishiv.*` summary entries: sink id, epoch, source versions.
+    pub(crate) extra: Vec<(&'static str, String)>,
+    /// The sink's mark and the epoch committed ([`Validation::own_mark`]).
+    pub(crate) own_mark: (SinkMark, u64),
+    /// The head `check` read: validation starts there on every attempt.
+    pub(crate) start: Option<i64>,
 }
 
 impl std::fmt::Debug for MergeOnReadWrite {
@@ -183,6 +204,42 @@ impl MergeOnReadWrite {
         write_id: Option<String>,
         idempotency_key: Option<String>,
     ) -> Result<Arc<Self>, KrishivError> {
+        Self::create(provider, op, read_filter, write_id, idempotency_key).map(Arc::new)
+    }
+
+    /// An MV sink's row delta over `provider` (pinned at the head `check` read, its write
+    /// target the metadata loaded for the commit), committed as `mv` says. Isolation is
+    /// serializable whatever the table's properties: any foreign data change conflicts.
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    pub(crate) fn for_mv(
+        provider: &IcebergTableProvider,
+        mv: MvRowDelta,
+    ) -> Result<Arc<Self>, KrishivError> {
+        let mut w = Self::create(provider, RowLevelOperation::Merge, None, None, None)?;
+        w.isolation = Isolation::Serializable;
+        w.mv = Some(mv);
+        Ok(Arc::new(w))
+    }
+
+    /// This write's `krishiv.write-id`.
+    pub(crate) fn write_id(&self) -> &str {
+        &self.write_id
+    }
+
+    /// Whether the table writes DVs (format v3), so inserted rows carry the lineage columns.
+    pub(crate) fn writes_dvs(&self) -> bool {
+        self.dvs
+    }
+
+    fn create(
+        provider: &IcebergTableProvider,
+        op: RowLevelOperation,
+        read_filter: Option<PushdownExpr>,
+        write_id: Option<String>,
+        idempotency_key: Option<String>,
+    ) -> Result<Self, KrishivError> {
         let target = Arc::clone(provider.write_target().ok_or_else(|| {
             unsupported(
                 "a merge-on-read change of an Iceberg table not opened for writing at its \
@@ -204,7 +261,7 @@ impl MergeOnReadWrite {
         let filter_text = read_filter
             .as_ref()
             .map_or_else(|| "true".to_owned(), |f| format!("{f:?}"));
-        Ok(Arc::new(Self {
+        Ok(Self {
             provider: provider.clone(),
             dvs: version == FormatVersion::V3,
             target,
@@ -216,7 +273,8 @@ impl MergeOnReadWrite {
             idempotency_key,
             clock,
             created_by: created_by(),
-        }))
+            mv: None,
+        })
     }
 
     /// Fails on a NULL in a required column of the replacement rows of an `UPDATE`.
@@ -360,12 +418,16 @@ impl MergeOnReadWrite {
             ignore_missing_deletes: !row_change,
             ..Removals::default()
         });
+        let mv = self.mv.as_ref();
         let validation = Validation {
             checks: Checks {
                 added_data_files: true,
                 added_delete_files: row_change,
                 added_dvs: true,
                 removed_data_files: true,
+                // An MV sink: any data file removed after the head (`mv_sink.rs`'s
+                // `data_changed_since`).
+                deleted_data_files: mv.is_some(),
                 ..Checks::default()
             },
             isolation: self.isolation,
@@ -375,6 +437,9 @@ impl MergeOnReadWrite {
             references_skip_deletes: !row_change,
             dvs_for,
             max_intervening: t.max_intervening,
+            start: mv.map(|m| m.start),
+            own_mark: mv.map(|m| m.own_mark.clone()),
+            own_conflicts: mv.is_some(),
             ..Validation::none()
         };
         // From here the commit loop owns cleanup (design note §7.4).
@@ -384,11 +449,13 @@ impl MergeOnReadWrite {
             clock: self.clock.as_ref(),
             max_metadata_bytes: t.max_metadata_bytes,
         };
+        let extra: Vec<(&str, String)> = mv.map_or_else(Vec::new, |m| m.extra.clone());
         let ids = WriteIds {
-            branch: BRANCH,
+            branch: mv.map_or(BRANCH, |m| m.branch.as_str()),
             write_id: &self.write_id,
-            query_id,
+            query_id: mv.map_or(query_id, |m| Some(m.query_id.as_str())),
             idempotency_key: self.idempotency_key.as_deref(),
+            extra: &extra,
         };
         let outcome =
             commit_validated(t.committer.as_ref(), cx, base, &mut new, ids, &validation).await;

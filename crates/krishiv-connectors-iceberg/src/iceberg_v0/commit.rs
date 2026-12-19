@@ -309,6 +309,7 @@ pub(crate) async fn commit_validated(
         s0_version: base.format_version(),
         s0_uuid: base.uuid().to_string(),
         position_delete_file: new.position_delete_file.clone(),
+        schema_last_column_id: new.schema_last_column_id,
         s0: validation
             .start
             .unwrap_or_else(|| branch_head(base, ids.branch).flatten()),
@@ -440,6 +441,9 @@ struct Loop<'a> {
     /// A position delete file (not a DV) the write adds: a rebase onto a v3
     /// table is refused (a row delta, PR-36c).
     position_delete_file: Option<String>,
+    /// [`NewManifests::schema_last_column_id`]: a rebase onto a base whose last column id is
+    /// another is refused.
+    schema_last_column_id: Option<i32>,
     /// The branch's head when the write started (S0; `None`: no snapshot).
     s0: Option<i64>,
     /// What every rebase validates (`validate.rs`).
@@ -676,9 +680,10 @@ impl Loop<'_> {
     /// `snapshots=all` load holds the branch's ancestry and every other
     /// snapshot), deterministically: the snapshot of this write's id when it
     /// carries this write's key, else the lowest id carrying the key (a
-    /// replayed write, R:S1). Nothing in a replaced table (another UUID than
+    /// replayed write, R:S1); an MV sink's replay by [`Validation::replay_in`]. Nothing in a replaced table (another UUID than
     /// S0's): a replacement carrying this write's key or id is not this
-    /// table, and [`Self::check_rebase`] refuses it next.
+    /// table, and [`Self::check_rebase`] refuses it next. An MV sink's key
+    /// is its mark at its epoch or above ([`Validation::own_mark`]).
     ///
     /// # Errors
     /// `KRISHIV_ICEBERG_COMMIT_CONFLICT` when this write's snapshot id is
@@ -697,16 +702,21 @@ impl Loop<'_> {
                     .ids
                     .idempotency_key
                     .is_some_and(|k| props.get(IDEMPOTENCY_KEY_PROP).is_some_and(|v| v == k))
+                // An MV sink's group at its epoch or above, landed by a replay (§3.2 step 5).
+                || self.validation.is_own_at_or_above(props)
         };
         let by_id = m.snapshot_by_id(self.snapshot_id).map(AsRef::as_ref);
         if let Some(s) = by_id.filter(|s| ours(s)) {
             return Ok(Some(s));
         }
-        let by_key = m
-            .snapshots()
-            .map(AsRef::as_ref)
-            .filter(|s| ours(s))
-            .min_by_key(|s| s.snapshot_id());
+        // An MV sink's replay first (its epoch before a later one, design §3.2 step 5), else
+        // the lowest id carrying this write's key.
+        let by_key = self.validation.replay_in(m).or_else(|| {
+            m.snapshots()
+                .map(AsRef::as_ref)
+                .filter(|s| ours(s))
+                .min_by_key(|s| s.snapshot_id())
+        });
         match (by_key, by_id) {
             (Some(s), _) => Ok(Some(s)),
             (None, None) => Ok(None),
@@ -781,6 +791,31 @@ impl Loop<'_> {
             Some((
                 "format version",
                 format!("Must use DVs for position deletes in V{}: {path}", to as u8),
+            ))
+        } else if let Some(path) = self
+            .validation
+            .no_required_fields
+            .then(|| super::types::required_field(m.current_schema()))
+            .flatten()
+        {
+            Some((
+                "required field",
+                format!(
+                    "the field {path} was made required after the write started; the MV table \
+                     keeps every field optional."
+                ),
+            ))
+        } else if let Some(built) = self
+            .schema_last_column_id
+            .filter(|built| *built != m.last_column_id())
+        {
+            Some((
+                "last column id",
+                format!(
+                    "the table's last column id is {} after the write started; the schema it \
+                     replaces the table's with assigned fresh field ids after {built}.",
+                    m.last_column_id()
+                ),
             ))
         } else if from != to && !(from == FormatVersion::V2 && to == FormatVersion::V3) {
             Some((
