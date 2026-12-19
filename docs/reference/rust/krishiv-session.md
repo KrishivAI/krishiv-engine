@@ -5572,6 +5572,27 @@ let call = call_function("transform", [col("xs"), plus_one]);
 pub fn lambda<S: Into<String>>(params: impl IntoIterator<Item = S>, body: crate::Column) -> crate::Column { /* ... */ }
 ```
 
+#### Function `when`
+
+**Attributes:**
+
+- `MustUse { reason: None }`
+
+Starts a `CASE WHEN`: `value` where `condition` is true, as PySpark's `functions.when`.
+More branches come from [`Column::when`], the default from [`Column::otherwise`].
+
+```
+fn example() -> Result<(), krishiv_common::error::KrishivError> {
+    use krishiv_session::functions::{col, lit, when};
+    let size = when(col("a").gt(lit(10)), lit("big")).otherwise(lit("small"))?;
+    Ok(())
+}
+```
+
+```rust
+pub fn when(condition: crate::Column, value: crate::Column) -> crate::Column { /* ... */ }
+```
+
 #### Function `lit_null`
 
 **Attributes:**
