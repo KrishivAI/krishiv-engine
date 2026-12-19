@@ -78,8 +78,14 @@ impl ArrayBatchDecoder for StructArrayDecoder {
             .collect::<Result<Vec<_>>>()?;
 
         let null_buffer = present;
-        let array = StructArray::try_new(self.fields.clone(), child_arrays, null_buffer)
-            .context(ArrowSnafu)?;
+        // Krishiv: with the length, a struct with no fields keeps its rows.
+        let array = StructArray::try_new_with_length(
+            self.fields.clone(),
+            child_arrays,
+            null_buffer,
+            batch_size,
+        )
+        .context(ArrowSnafu)?;
         let array = Arc::new(array);
         Ok(array)
     }

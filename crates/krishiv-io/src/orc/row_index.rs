@@ -278,17 +278,13 @@ pub(crate) fn parse_stripe_row_indexes(
     let bloom_filters = parse_bloom_filters(stripe_stream_map, columns)?;
     for (column_id, filters) in bloom_filters {
         if let Some(row_group_index) = row_indexes.get_mut(&column_id) {
-            let entry_count = row_group_index.num_row_groups();
-            assert_eq!(
-                entry_count,
-                filters.len(),
-                "Bloom filter count mismatch: expected {} but got {} for column {}",
-                entry_count,
-                filters.len(),
-                column_id
-            );
+            // Krishiv: a Bloom index whose group count differs from the row index cannot be
+            // matched to its groups; the column keeps no filters (pruning keeps every group).
+            if row_group_index.num_row_groups() != filters.len() {
+                continue;
+            }
             for (entry, bloom) in row_group_index.entries_mut().zip(filters) {
-                entry.bloom_filter = Some(bloom);
+                entry.bloom_filter = bloom;
             }
         }
     }
@@ -296,11 +292,15 @@ pub(crate) fn parse_stripe_row_indexes(
     Ok(StripeRowIndex::new(row_indexes, total_rows, rows_per_group))
 }
 
-/// Parse Bloom filter indexes for the provided columns (if present)
+/// Parse Bloom filter indexes for the provided columns (if present).
+///
+/// Krishiv: one slot per row group, `None` where a group's filter cannot be used, so a later
+/// filter keeps its group position. A string column uses only `BLOOM_FILTER_UTF8`: a legacy
+/// `BLOOM_FILTER` may hash strings in the writer's default charset, while probes hash UTF-8.
 fn parse_bloom_filters(
     stripe_stream_map: &crate::orc::stripe::StreamMap,
     columns: &[crate::orc::column::Column],
-) -> Result<HashMap<usize, Vec<BloomFilter>>> {
+) -> Result<HashMap<usize, Vec<Option<BloomFilter>>>> {
     use crate::orc::error::ResultExt;
     use crate::orc::error::{DecodeProtoSnafu, IoSnafu};
     use crate::orc::proto::stream::Kind;
@@ -311,9 +311,12 @@ fn parse_bloom_filters(
     for column in columns {
         let column_id = column.column_id();
 
-        let bloom_stream = stripe_stream_map
-            .get_opt(column, Kind::BloomFilter)
-            .or_else(|| stripe_stream_map.get_opt(column, Kind::BloomFilterUtf8));
+        let utf8 = stripe_stream_map.get_opt(column, Kind::BloomFilterUtf8);
+        let bloom_stream = if utf8.is_some() || is_string_type(column.data_type()) {
+            utf8
+        } else {
+            stripe_stream_map.get_opt(column, Kind::BloomFilter)
+        };
 
         if let Some(mut decompressor) = bloom_stream {
             let mut buffer = Vec::new();
@@ -322,10 +325,10 @@ fn parse_bloom_filters(
             let proto_bloom_index =
                 proto::BloomFilterIndex::decode(buffer.as_slice()).context(DecodeProtoSnafu)?;
 
-            let filters: Vec<BloomFilter> = proto_bloom_index
+            let filters: Vec<Option<BloomFilter>> = proto_bloom_index
                 .bloom_filter
                 .iter()
-                .filter_map(BloomFilter::try_from_proto)
+                .map(BloomFilter::try_from_proto)
                 .collect();
 
             bloom_indexes.insert(column_id as usize, filters);
@@ -333,6 +336,15 @@ fn parse_bloom_filters(
     }
 
     Ok(bloom_indexes)
+}
+
+/// Whether a column holds strings (its Bloom filters hash text).
+fn is_string_type(data_type: &crate::orc::schema::DataType) -> bool {
+    use crate::orc::schema::DataType;
+    matches!(
+        data_type,
+        DataType::String { .. } | DataType::Varchar { .. } | DataType::Char { .. }
+    )
 }
 
 #[cfg(test)]
