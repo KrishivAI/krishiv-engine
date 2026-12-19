@@ -4,7 +4,16 @@
 use super::charset::decode;
 use super::options::{Mode, root_for_tests};
 use super::records::split_records;
+use crate::error::{FormatError, FormatResult};
 use crate::text::Charset;
+
+/// The failure of a decode that must be `Corrupt`, with its text.
+fn corrupt(r: FormatResult<String>) -> String {
+    match r {
+        Err(FormatError::Corrupt(m)) => m,
+        other => panic!("expected FormatError::Corrupt, got {other:?}"),
+    }
+}
 
 fn texts(text: &str, tag: &str, local: bool) -> Vec<(String, bool)> {
     split_records(text, tag, local)
@@ -59,7 +68,7 @@ fn the_charset_follows_the_mark_then_the_declaration() {
     ]
     .concat();
     assert!(decode(latin, Charset::Utf8).unwrap().ends_with("é</r>"));
-    assert!(decode(b"<r>\xE9</r>".to_vec(), Charset::Utf8).is_err());
+    assert!(corrupt(decode(b"<r>\xE9</r>".to_vec(), Charset::Utf8)).contains("not valid UTF-8"));
     assert_eq!(
         decode(b"<r>\xE9</r>".to_vec(), Charset::Latin1).unwrap(),
         "<r>é</r>"
@@ -77,7 +86,10 @@ fn a_root_tag_splits_into_a_name_and_attributes() {
             ("x".to_owned(), "y z".to_owned())
         ]
     );
-    assert!(root_for_tests("books foo=bar").is_err());
+    match root_for_tests("books foo=bar") {
+        Err(FormatError::Other(e)) => assert!(e.to_string().contains("rootTag"), "{e}"),
+        other => panic!("expected an invalid rootTag option, got {other:?}"),
+    }
     assert_eq!(Mode::Permissive, Mode::Permissive);
 }
 
@@ -206,14 +218,22 @@ fn malformed_utf_16_and_utf_32_are_errors() {
         &[0xFEFF, 0xD800, 0x61],
         &[0xFEFF, 0xD800],
     ] {
-        assert!(decode(utf16(bad), Charset::Utf8).is_err(), "{bad:x?}");
+        assert!(
+            corrupt(decode(utf16(bad), Charset::Utf8)).contains("not valid UTF-16 or UTF-32"),
+            "{bad:x?}"
+        );
     }
     let mut odd = utf16(&[0xFEFF, 0x61]);
     odd.push(0x61);
-    assert!(decode(odd, Charset::Utf8).is_err());
-    assert!(decode(utf16(&[0xD800]), Charset::Utf16Le).is_err());
-    assert!(decode(utf32(&[0x0011_0000]), Charset::Utf32).is_err());
-    assert!(decode(vec![0, 0, 0], Charset::Utf32).is_err());
+    assert!(corrupt(decode(odd, Charset::Utf8)).contains("not valid UTF-16 or UTF-32"));
+    assert!(
+        corrupt(decode(utf16(&[0xD800]), Charset::Utf16Le)).contains("not valid UTF-16 or UTF-32")
+    );
+    assert!(
+        corrupt(decode(utf32(&[0x0011_0000]), Charset::Utf32))
+            .contains("not valid UTF-16 or UTF-32")
+    );
+    assert!(corrupt(decode(vec![0, 0, 0], Charset::Utf32)).contains("not valid UTF-16 or UTF-32"));
     // U+FFFD written in the file, and a surrogate pair, are text.
     assert_eq!(
         decode(utf16(&[0xFEFF, 0xFFFD, 0xD834, 0xDD1E]), Charset::Utf8).unwrap(),
@@ -223,4 +243,13 @@ fn malformed_utf_16_and_utf_32_are_errors() {
         decode(utf32(&[0xFFFD]), Charset::Utf32).unwrap(),
         "\u{FFFD}"
     );
+}
+
+#[test]
+fn a_utf16_file_without_a_mark_is_read_by_its_wide_declaration() {
+    let text = "<?xml version='1.0' encoding='UTF-16LE'?><r>é</r>";
+    let le: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    assert_eq!(decode(le, Charset::Utf8).unwrap(), text);
+    let be: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    assert_eq!(decode(be, Charset::Utf8).unwrap(), text);
 }

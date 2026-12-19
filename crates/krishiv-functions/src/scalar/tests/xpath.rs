@@ -634,3 +634,22 @@ fn the_copy_bound_holds_for_the_conversion_of_the_result() {
     assert!(text_of(&doc(9 << 20), path).is_err());
     assert!(run_case("xpath_double", Some(&doc(9 << 20)), path).is_err());
 }
+
+#[test]
+fn a_notation_attribute_type_is_declared_not_refused() {
+    let doc = "<!DOCTYPE a [<!NOTATION gif SYSTEM 'g'><!NOTATION png SYSTEM 'p'>\
+               <!ATTLIST a fmt NOTATION (gif|png) 'gif'>]><a/>";
+    assert_eq!(text_of(doc, "string(/a/@fmt)").unwrap(), "gif");
+}
+
+#[test]
+fn a_string_literal_in_a_predicate_is_charged_to_the_copy_bound() {
+    // 4,000 elements x a 512 KiB literal (under the 1 MiB path bound) copies 2 GiB, past the 1 GiB bound.
+    let lit = "x".repeat(1 << 19);
+    let doc = format!("<r>{}</r>", "<a/>".repeat(4000));
+    assert_eq!(text_of(&doc, "count(//a['x'])").unwrap(), "4000");
+    assert_eq!(
+        text_of(&doc, &format!("count(//a['{lit}'])")).unwrap_err(),
+        ErrorClass::KrishivXpathFailed
+    );
+}

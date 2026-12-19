@@ -102,6 +102,8 @@ struct Opts {
     time_type: bool,
     /// `schema_of_xml`: infer decimals for numbers with a fraction.
     prefers_decimal: bool,
+    /// `schema_of_xml`: field names match exactly (`spark.sql.caseSensitive`), not without regard to case.
+    case_sensitive: bool,
     /// `schema_of_xml`: ignore attributes (an element with attributes and a text is its text).
     exclude_attribute: bool,
     /// `schema_of_xml`: element and attribute names lose their namespace prefix (`ns:a` is `a`).
@@ -128,6 +130,7 @@ impl Opts {
             infer_schema: true,
             time_type: false,
             prefers_decimal: false,
+            case_sensitive: false,
             exclude_attribute: false,
             ignore_namespace: false,
             validate_name: true,
@@ -194,6 +197,10 @@ impl Opts {
                 // function does not read, or change nothing it writes.
                 "declaration" | "encoding" => {}
                 "inferschema" => o.infer_schema = option_get_bool("inferSchema", v)?,
+                // `spark.sql.caseSensitive`, which Spark passes to `XmlInferSchema` as a constructor argument.
+                "spark.sql.casesensitive" => {
+                    o.case_sensitive = option_get_bool("spark.sql.caseSensitive", v)?;
+                }
                 "prefersdecimal" => {
                     o.prefers_decimal = option_to_boolean("XML", "prefersDecimal", v)?;
                 }
@@ -1700,5 +1707,57 @@ mod tests {
         let ddl =
             infer_rows_ddl(["<r><A>1</A></r>", "<r><a>2.5</a></r>"], &[], false, "_c").unwrap();
         assert_eq!(ddl, "STRUCT<A: DOUBLE>");
+    }
+
+    fn infer_one(text: &str, opts: &[(&str, &str)]) -> String {
+        let opts: Vec<(String, String)> = opts
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let row = format!("<r><a>{text}</a></r>");
+        infer_rows_ddl([row.as_str()], &opts, false, "_c").unwrap()
+    }
+
+    /// Spark 4.2.0 `XmlInferSchema.isDouble`: a digit or `.` first, no d/D/f/F last, overflow is infinity.
+    #[test]
+    fn the_double_ladder_is_sparks() {
+        for (text, ddl) in [
+            ("1d", "STRING"),
+            ("1.5F", "STRING"),
+            ("Infinity", "STRING"),
+            ("-Infinity", "STRING"),
+            ("NaN", "STRING"),
+            ("1e309", "DOUBLE"),
+            ("1.5", "DOUBLE"),
+            (".5", "DOUBLE"),
+        ] {
+            assert_eq!(infer_one(text, &[]), format!("STRUCT<a: {ddl}>"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_decimal_with_an_exponent_keeps_its_digits_under_prefers_decimal() {
+        let o = [("prefersDecimal", "true")];
+        assert_eq!(
+            infer_one("9007199254740993.0e0", &o),
+            "STRUCT<a: DECIMAL(17,1)>"
+        );
+        assert_eq!(infer_one("1.25e1", &o), "STRUCT<a: DECIMAL(3,1)>");
+        // A negative scale is no decimal: a double.
+        assert_eq!(infer_one("1E+3", &o), "STRUCT<a: DOUBLE>");
+    }
+
+    #[test]
+    fn case_sensitive_names_stay_apart() {
+        let rows = ["<r><A>1</A><a>2</a></r>"];
+        let on = [("spark.sql.caseSensitive".to_owned(), "true".to_owned())];
+        assert_eq!(
+            infer_rows_ddl(rows, &on, false, "_c").unwrap(),
+            "STRUCT<A: BIGINT, a: BIGINT>"
+        );
+        assert_eq!(
+            infer_rows_ddl(rows, &[], false, "_c").unwrap(),
+            "STRUCT<A: ARRAY<BIGINT>>"
+        );
     }
 }

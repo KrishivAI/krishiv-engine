@@ -297,7 +297,13 @@ impl Dtd {
             while let Some(attr) = t.word() {
                 let attr = attr.to_owned();
                 let ty = t.word().ok_or("An ATTLIST attribute has no type.")?;
-                if ty.starts_with('(') && !ty.contains(')') {
+                // `NOTATION (a|b)`: the enumeration follows the keyword.
+                let group = if ty == "NOTATION" {
+                    t.word().ok_or("An ATTLIST NOTATION type has no names.")?
+                } else {
+                    ty
+                };
+                if group.starts_with('(') && !group.contains(')') {
                     while t.word().is_some_and(|w| !w.contains(')')) {}
                 }
                 match t.word() {

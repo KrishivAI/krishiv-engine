@@ -1008,5 +1008,5 @@ The feature <feature> is not supported by Krishiv yet.
 SQLSTATE `22018`.
 
 ~~~text
-The XPath function <function> failed: <reason>.
+The XPath function <function> failed: <reason>
 ~~~

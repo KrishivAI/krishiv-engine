@@ -770,7 +770,7 @@
   },
   "KRISHIV_XPATH_FAILED" : {
     "message" : [
-      "The XPath function <function> failed: <reason>."
+      "The XPath function <function> failed: <reason>"
     ],
     "sqlState" : "22018"
   }

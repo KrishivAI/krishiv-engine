@@ -185,7 +185,13 @@ impl<'a> Eval<'a> {
     fn eval(&mut self, e: &Expr, cx: Ctx) -> Res<Val> {
         match e {
             Expr::Num(n) => Ok(Val::Num(*n)),
-            Expr::Str(s) => Ok(Val::Str(s.clone())),
+            Expr::Str(s) => {
+                // The literal is copied on every evaluation: charge it, so a predicate over millions of nodes is bounded.
+                self.copied
+                    .set(self.copied.get().saturating_add(s.len().saturating_add(1)));
+                self.check_bounds()?;
+                Ok(Val::Str(s.clone()))
+            }
             Expr::Neg(a) => {
                 let v = self.eval(a, cx)?;
                 Ok(Val::Num(-self.to_num(&v)))

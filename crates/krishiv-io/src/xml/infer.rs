@@ -48,12 +48,16 @@ fn infer_leaf(raw: &str, o: &Opts) -> T {
     {
         return T::Long;
     }
-    // Java's double parser trims; text read untrimmed that has spaces is not a number.
-    let numeric = (text.trim() == text)
-        .then(|| krishiv_kernels::text::java_parse_double(text))
-        .flatten()
-        .filter(|d| d.is_finite());
-    if numeric.is_some() && !text.eq_ignore_ascii_case("nan") {
+    // Spark's `isDouble`: after the sign the text starts with a digit or `.` (so `NaN` and `Infinity` are strings) and
+    // does not end in d, D, f or F; an overflowing `1e309` is a double (infinity). Java's parser trims, so text read
+    // untrimmed that has spaces is not a number.
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let double_shape = unsigned.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+        && !unsigned.ends_with(['d', 'D', 'f', 'F']);
+    if double_shape
+        && text.trim() == text
+        && krishiv_kernels::text::java_parse_double(text).is_some()
+    {
         if o.prefers_decimal
             && let Some((p, sc)) = decimal_shape(text)
         {
@@ -108,22 +112,37 @@ fn is_time(text: &str, o: &Opts) -> bool {
     }
 }
 
-/// `(precision, scale)` of a plain decimal text (`1.5`, `-.25`, an integer beyond `long`), else `None`.
+/// `(precision, scale)` of a decimal text (`1.5`, `-.25`, `9007199254740993.0e0`, an integer beyond `long`), else
+/// `None`: Java's `BigDecimal` of the text, whose exponent moves the point (precision never below the scale; a
+/// negative scale is not a decimal here, as in Spark's `DecimalType(max(precision, scale), scale)` over `1E+3`).
 fn decimal_shape(text: &str) -> Option<(u32, u32)> {
     let body = text.strip_prefix(['+', '-']).unwrap_or(text);
-    let (int, frac) = body.split_once('.').unwrap_or((body, ""));
-    if !int.bytes().all(|b| b.is_ascii_digit()) || !frac.bytes().all(|b| b.is_ascii_digit()) {
+    let (mantissa, exp) = match body.split_once(['e', 'E']) {
+        Some((m, e)) => (m, e.parse::<i64>().ok()?),
+        None => (body, 0),
+    };
+    let (int, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if !int.bytes().all(|b| b.is_ascii_digit())
+        || !frac.bytes().all(|b| b.is_ascii_digit())
+        || (int.is_empty() && frac.is_empty())
+    {
         return None;
     }
-    let scale = u32::try_from(frac.len()).ok()?;
+    let scale = i64::try_from(frac.len()).ok()?.checked_sub(exp)?;
     let unscaled = format!("{int}{frac}");
-    let significant = unscaled.trim_start_matches('0').len().max(1);
-    let precision = u32::try_from(significant).ok()?.max(scale);
-    (precision <= 38).then_some((precision, scale))
+    let significant = i64::try_from(unscaled.trim_start_matches('0').len().max(1)).ok()?;
+    if scale < 0 {
+        return None;
+    }
+    let precision = significant.max(scale);
+    if precision > 38 {
+        return None;
+    }
+    Some((u32::try_from(precision).ok()?, u32::try_from(scale).ok()?))
 }
 
 /// The type both `a` and `b` can be read as.
-fn merge(a: T, b: T, tag: &str) -> T {
+fn merge(a: T, b: T, tag: &str, cs: bool) -> T {
     match (a, b) {
         (T::Null, x) | (x, T::Null) => x,
         (x, y) if x == y => x,
@@ -133,14 +152,12 @@ fn merge(a: T, b: T, tag: &str) -> T {
         (T::Decimal(p1, s1), T::Decimal(p2, s2)) => widen_decimal(p1, s1, p2, s2),
         (T::Decimal(p, s), T::Long) | (T::Long, T::Decimal(p, s)) => widen_decimal(p, s, 20, 0),
         (T::Date, T::Timestamp) | (T::Timestamp, T::Date) => T::Timestamp,
-        (T::Array(x), T::Array(y)) => T::Array(Box::new(merge(*x, *y, tag))),
-        (T::Array(x), y) | (y, T::Array(x)) => T::Array(Box::new(merge(*x, y, tag))),
-        (T::Struct(x), T::Struct(y)) => T::Struct(merge_fields(x, y.fields, tag)),
+        (T::Array(x), T::Array(y)) => T::Array(Box::new(merge(*x, *y, tag, cs))),
+        (T::Array(x), y) | (y, T::Array(x)) => T::Array(Box::new(merge(*x, y, tag, cs))),
+        (T::Struct(x), T::Struct(y)) => T::Struct(merge_fields(x, y.fields, tag, cs)),
         // An element with attributes or children meets one that is a bare value: the value joins the struct as its value tag.
-        (T::Struct(x), y) | (y, T::Struct(x))
-            if x.index.contains_key(&tag.to_ascii_lowercase()) =>
-        {
-            T::Struct(merge_fields(x, vec![(tag.to_owned(), y)], tag))
+        (T::Struct(x), y) | (y, T::Struct(x)) if x.index.contains_key(&name_key(tag, cs)) => {
+            T::Struct(merge_fields(x, vec![(tag.to_owned(), y)], tag, cs))
         }
         _ => T::Str,
     }
@@ -157,15 +174,24 @@ fn widen_decimal(p1: u32, s1: u32, p2: u32, s2: u32) -> T {
     }
 }
 
-/// The union of two field lists; names match without regard to case and the
+/// The key two names match by: the name itself under `spark.sql.caseSensitive`, else lower-cased.
+fn name_key(name: &str, case_sensitive: bool) -> String {
+    if case_sensitive {
+        name.to_owned()
+    } else {
+        name.to_ascii_lowercase()
+    }
+}
+
+/// The union of two field lists; names match without regard to case (unless `cs`) and the
 /// first spelling stays.
-fn merge_fields(mut a: Rec, b: Vec<(String, T)>, tag: &str) -> Rec {
+fn merge_fields(mut a: Rec, b: Vec<(String, T)>, tag: &str, cs: bool) -> Rec {
     for (name, t) in b {
-        let key = name.to_ascii_lowercase();
+        let key = name_key(&name, cs);
         match a.index.get(&key) {
             Some(&i) => {
                 let old = std::mem::replace(&mut a.fields[i].1, T::Null);
-                a.fields[i].1 = merge(old, t, tag);
+                a.fields[i].1 = merge(old, t, tag, cs);
             }
             None => {
                 a.index.insert(key, a.fields.len());
@@ -200,6 +226,7 @@ fn infer_elem(e: &Elem, o: &Opts, root: bool) -> T {
                 infer_leaf(v, o),
             )],
             &o.value_tag,
+            o.case_sensitive,
         );
     }
     if !text_blank {
@@ -207,6 +234,7 @@ fn infer_elem(e: &Elem, o: &Opts, root: bool) -> T {
             fields,
             vec![(o.value_tag.clone(), infer_leaf(&e.text, o))],
             &o.value_tag,
+            o.case_sensitive,
         );
     }
     let mut seen: Vec<(String, T, usize)> = Vec::new();
@@ -215,11 +243,11 @@ fn infer_elem(e: &Elem, o: &Opts, root: bool) -> T {
     for c in &e.children {
         let t = infer_elem(c, o, false);
         let name = local(&c.name);
-        let key = name.to_ascii_lowercase();
+        let key = name_key(&name, o.case_sensitive);
         match index.get(&key) {
             Some(&i) => {
                 let old = std::mem::replace(&mut seen[i].1, T::Null);
-                seen[i].1 = merge(old, t, &o.value_tag);
+                seen[i].1 = merge(old, t, &o.value_tag, o.case_sensitive);
                 seen[i].2 += 1;
             }
             None => {
@@ -230,7 +258,7 @@ fn infer_elem(e: &Elem, o: &Opts, root: bool) -> T {
     }
     for (name, t, n) in seen {
         let t = if n > 1 { T::Array(Box::new(t)) } else { t };
-        fields = merge_fields(fields, vec![(name, t)], &o.value_tag);
+        fields = merge_fields(fields, vec![(name, t)], &o.value_tag, o.case_sensitive);
     }
     T::Struct(fields)
 }
@@ -335,7 +363,7 @@ impl InferAcc {
         };
         let t = infer_elem(&root, &self.opts, true);
         self.merged = Some(match self.merged.take() {
-            Some(m) => merge(m, t, &self.opts.value_tag),
+            Some(m) => merge(m, t, &self.opts.value_tag, self.opts.case_sensitive),
             None => t,
         });
         true
@@ -361,9 +389,10 @@ impl InferAcc {
                 Rec::default(),
                 vec![(self.corrupt_column.clone(), T::Str)],
                 &self.opts.value_tag,
+                self.opts.case_sensitive,
             ));
             self.merged = Some(match self.merged.take() {
-                Some(m) => merge(m, extra, &self.opts.value_tag),
+                Some(m) => merge(m, extra, &self.opts.value_tag, self.opts.case_sensitive),
                 None => extra,
             });
         }

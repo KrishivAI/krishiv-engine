@@ -74,6 +74,15 @@ fn wide_is_valid(bytes: &[u8], charset: Charset) -> bool {
 pub(crate) fn decode(bytes: Vec<u8>, fallback: Charset) -> FormatResult<String> {
     let charset = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         Charset::Utf8
+    // No mark, but the NULs of a wide `<?xml`: the declaration cannot be read as ASCII-compatible text.
+    } else if bytes.starts_with(&[b'<', 0, 0, 0]) {
+        Charset::Utf32Le
+    } else if bytes.starts_with(&[0, 0, 0, b'<']) {
+        Charset::Utf32Be
+    } else if bytes.starts_with(&[b'<', 0, b'?', 0]) {
+        Charset::Utf16Le
+    } else if bytes.starts_with(&[0, b'<', 0, b'?']) {
+        Charset::Utf16Be
     // Before UTF-16: the little-endian UTF-32 mark starts with the UTF-16 one.
     } else if bytes.starts_with(&[0xFF, 0xFE, 0, 0]) || bytes.starts_with(&[0, 0, 0xFE, 0xFF]) {
         Charset::Utf32

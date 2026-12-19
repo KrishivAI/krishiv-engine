@@ -1372,7 +1372,7 @@ or read a file. A limit is always an error, never a shortened result.
   nodes exceed 16 MiB.
 - A path longer than 1 MiB, nested deeper than 100 levels, or with more than 256 operators or 4,096 location steps.
 - An evaluation that visits more than 50 million nodes, builds more than 1 GiB of string-values, or compares a
-  node-set whose string-values exceed 64 MiB with another node-set.
+  node-set with a right-hand node-set whose string-values exceed 64 MiB.
 - A batch whose results pass Arrow's 2 GiB offset limit.
 
 ## A killed write leaves finished files that a Spark reader counts
