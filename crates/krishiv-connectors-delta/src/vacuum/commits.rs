@@ -112,6 +112,7 @@ fn marker(
         dv_updates: Vec::new(),
         dv_descriptors: HashMap::new(),
         read_set: ReadSet::default(),
+        actions: crate::commit::actions::TableActions::default(),
         user_metadata: None,
     }
 }

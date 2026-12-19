@@ -38,7 +38,7 @@ const KEYWORDS: &[&str] = &[
 ];
 
 /// The output files, by module, with the Spark doc groups each takes (the rest goes to `misc`).
-const MODULES: &[(&str, &str, &[&str])] = &[
+pub(super) const MODULES: &[(&str, &str, &[&str])] = &[
     (
         "aggregate",
         "aggregate, sketch and window functions",
@@ -99,7 +99,7 @@ pub(crate) struct Generated {
 }
 
 /// The module of the registry function `name`.
-fn module_of(groups: &BTreeMap<&str, &str>, name: &str) -> &'static str {
+pub(super) fn module_of(groups: &BTreeMap<&str, &str>, name: &str) -> &'static str {
     let group = groups.get(name).copied().unwrap_or("");
     MODULES
         .iter()
@@ -108,7 +108,7 @@ fn module_of(groups: &BTreeMap<&str, &str>, name: &str) -> &'static str {
 }
 
 /// `name` -> Spark doc group, from `spark-function-docs.jsonl`.
-fn doc_groups() -> BTreeMap<&'static str, &'static str> {
+pub(super) fn doc_groups() -> BTreeMap<&'static str, &'static str> {
     fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
         let tag = format!("\"{key}\": \"");
         let start = line.find(&tag)? + tag.len();

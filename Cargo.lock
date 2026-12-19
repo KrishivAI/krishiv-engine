@@ -3125,6 +3125,7 @@ dependencies = [
  "krishiv-connectors-iceberg",
  "krishiv-exec",
  "krishiv-io",
+ "krishiv-optimizer",
  "krishiv-plan",
  "krishiv-session",
  "krishiv-sql",
@@ -3433,6 +3434,7 @@ dependencies = [
  "quick-xml",
  "regex-automata",
  "regex-syntax",
+ "serde_json",
 ]
 
 [[package]]
