@@ -38,6 +38,8 @@ const EXCLUDED_PREFIXES: &[&str] = &[
     ".github/ci-fixtures/",
     // The Python wrappers generated from the function registry (`.py` and `.pyi`).
     "python/krishiv/sql/_generated_functions.",
+    // The JS/TS builders generated from the same registry (`@generated` header; a surfaces test diffs them).
+    "js/src/functions/generated/",
     // PySpark 4.2.0's conversion modules, vendored unchanged but for their imports (P2-T059 unit
     // 2c, NOTICE; ruff and ty skip them too). Krishiv's own `_udf` modules (`worker.py`,
     // `types.py`, `__init__.py`) count.

@@ -184,6 +184,8 @@ type FetchRequest = Option<oneshot::Sender<()>>;
 pub(crate) struct Oidc {
     issuer: String,
     audience: String,
+    /// `krishiv:cmp:<krishiv.compute.id>`, accepted besides `audience` (HQ-E11).
+    compute_audience: Option<String>,
     algorithms: Vec<Alg>,
     principal_claim: String,
     role_claim: String,
@@ -254,6 +256,7 @@ impl Oidc {
         Ok(Self {
             issuer: issuer.clone(),
             audience: audience.clone(),
+            compute_audience: config.compute_audience().map(str::to_owned),
             algorithms: config.algorithms.clone(),
             principal_claim: config.principal_claim.clone(),
             role_claim: config.role_claim.clone(),
@@ -305,6 +308,7 @@ impl Oidc {
         let rules = ClaimRules {
             issuer: &self.issuer,
             audience: &self.audience,
+            compute_audience: self.compute_audience.as_deref(),
             principal_claim: &self.principal_claim,
             role_claim: &self.role_claim,
             skew_secs: self.skew_secs,
