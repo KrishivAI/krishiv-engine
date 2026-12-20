@@ -169,3 +169,72 @@ fn a_partitioned_bucketed_writer_short_of_memory_rolls_within_its_partition_and_
     assert_eq!(pool.reserved(), 2 << 20, "only the hog's memory is left");
     drop(hold);
 }
+
+/// Writes 2,000 VARIANT rows of about 1 KiB, fewer than the shredding
+/// sample, with a pool of `limit` bytes of which another consumer holds `held`.
+/// Returns the rows written and the early inferences counted.
+fn write_variants_with(limit: usize, held: usize) -> (u64, u64) {
+    use krishiv_kernels::variant::VariantColumnBuilder;
+    let env = Env::memory();
+    let w = env
+        .begin("variants", SaveMode::ErrorIfExists, "u")
+        .unwrap()
+        .unwrap();
+    let pool: Arc<dyn krishiv_memory::MemoryPool> =
+        krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig {
+            limit: Some(limit),
+            ..krishiv_memory::MemoryConfig::default()
+        });
+    let hog = pool.register("hog", None);
+    let mut hold = krishiv_memory::Reservation::new(Arc::clone(&pool), hog);
+    hold.try_grow(held).unwrap();
+    let id = pool.register("write", None);
+    // A variant short string is one header byte and up to 63 bytes; this is
+    // a long one: header 0x40, then a four-byte length.
+    let mut value = vec![0x40];
+    value.extend_from_slice(&1024_u32.to_le_bytes());
+    value.extend_from_slice(&[b'x'; 1024]);
+    let batches: Vec<RecordBatch> = (0..4)
+        .map(|_| {
+            let mut column = VariantColumnBuilder::with_capacity(500);
+            for _ in 0..500 {
+                column.append(&[0x01, 0x00, 0x00], &value);
+            }
+            let column = column.finish().unwrap();
+            let field = Field::new("v", column.data_type().clone(), true);
+            RecordBatch::try_new(Arc::new(Schema::new(vec![field])), vec![column]).unwrap()
+        })
+        .collect();
+    let schema = batches[0].schema();
+    let early = || crate::io::IoCounters::get(&env.io.counters().variant_inference_early);
+    let before = early();
+    let files = env.rt.block_on(async {
+        let mut writer = FileWriter::new(
+            &env.io,
+            Arc::new(ParquetFormat),
+            &schema,
+            FormatOptions::defaults(ParquetFormat.options()),
+            w.write_options(0),
+            krishiv_memory::Reservation::new(Arc::clone(&pool), id),
+        )
+        .unwrap();
+        for b in &batches {
+            writer.write(b).await.unwrap();
+        }
+        writer.finish().await.unwrap()
+    });
+    assert_eq!(pool.reserved(), held, "the writer returned its memory");
+    (files.iter().map(|f| f.rows).sum(), early() - before)
+}
+
+#[test]
+fn a_refused_sample_reservation_infers_early_and_counts_it() {
+    let (rows, early) = write_variants_with(4 << 20, 3 << 20);
+    assert_eq!(rows, 2000);
+    assert!(early > 0);
+}
+
+#[test]
+fn a_sample_that_fits_is_not_an_early_inference() {
+    assert_eq!(write_variants_with(256 << 20, 0), (2000, 0));
+}

@@ -70,6 +70,7 @@ mod decode_aggregate;
 mod decode_asof;
 mod decode_bucket;
 mod decode_counts;
+mod decode_scan;
 mod decode_sketch;
 mod decode_stream;
 mod decode_tail;

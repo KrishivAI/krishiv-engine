@@ -168,6 +168,15 @@ fn the_header_lists_exactly_the_features_in_use() {
         ["binary_output_style"]
     );
     assert_eq!(message("spark_version").features, ["spark_version"]);
+    assert_eq!(message("stream_exchange").features, ["stream_exchange"]);
+    assert_eq!(
+        message("stream_exchange_global").features,
+        ["stream_exchange"]
+    );
+    assert_eq!(
+        message("stream_exchange_source").features,
+        ["stream_exchange"]
+    );
     assert_eq!(message("second_offsets").features, ["second_offsets"]);
     // Dropping the seconds is what a reader without the feature does, so it lists none.
     assert!(message("no_second_offsets").features.is_empty());
@@ -859,6 +868,19 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
             missing: vec!["second_offsets".to_owned()]
         }
     );
+    // A reader without `stream_exchange` refuses a stream plan's exchange
+    // and its source (batch instantiation would refuse them anyway).
+    for name in ["stream_exchange", "stream_exchange_source"] {
+        let bytes = encode(&cases().into_iter().find(|(n, _)| n == name).unwrap().1).unwrap();
+        let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+        assert_eq!(
+            err,
+            CodecError::UnsupportedFeatures {
+                missing: vec!["stream_exchange".to_owned()]
+            },
+            "{name}"
+        );
+    }
     // A reader without `partial_aggregate` refuses states computed below a
     // join.
     let bytes = encode(
@@ -3947,4 +3969,45 @@ fn text_scans_and_writes_under_legacy_list_the_feature() {
     assert!(!lists(PhysNode::OneRow, legacy()));
     assert!(!lists(files("json"), inventory::env()));
     assert!(!lists(write("csv"), inventory::env()));
+}
+
+/// The scan of a change feed is encoded whole, so a pushed variant extraction or a Spark DPP mark on it lists
+/// its feature, and a reader without the feature refuses the plan (it would return the variant column itself,
+/// or read the partitions the filter prunes).
+#[test]
+fn a_change_feed_scan_lists_the_variant_and_dpp_features() {
+    let base = cases()
+        .into_iter()
+        .find(|(n, _)| n == "ivm_delta_scan")
+        .unwrap()
+        .1;
+    let PhysNode::StreamDeltaScan(plan) = base.root().clone() else {
+        panic!("not a change feed");
+    };
+    let mut variant = plan.clone();
+    variant.scan.scan.variant_requests = vec![krishiv_io::VariantRequest {
+        column: krishiv_io::ColumnPath::new("v"),
+        fields: Vec::new(),
+    }];
+    let mut dpp = plan;
+    dpp.scan.runtime_filters[0].spark_dpp = true;
+    for (feature, kind, scan) in [
+        ("variant_scan_request", Feature::VariantScanRequest, variant),
+        ("spark_dpp_filter", Feature::SparkDppFilter, dpp),
+    ] {
+        let bytes = encode(&plan_of(PhysNode::StreamDeltaScan(scan))).unwrap();
+        let m = pb::PhysicalPlan::decode(bytes.as_slice()).unwrap();
+        assert!(
+            m.features.iter().any(|f| f == feature),
+            "{feature}: {:?}",
+            m.features
+        );
+        let older = ReaderFeatures::only(Feature::ALL.iter().copied().filter(|f| *f != kind));
+        assert_eq!(
+            decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+            CodecError::UnsupportedFeatures {
+                missing: vec![feature.to_owned()]
+            },
+        );
+    }
 }

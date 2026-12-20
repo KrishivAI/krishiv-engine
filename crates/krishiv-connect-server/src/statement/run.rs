@@ -20,6 +20,7 @@ use arrow_schema::{DataType as ArrowType, Schema, SchemaRef};
 use bytes::Bytes;
 use futures::StreamExt as _;
 use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_plan::SqlArgs;
 use krishiv_session::auth::Authenticated;
 use krishiv_session::{QueryOptions, RecordBatchStream, Session, Transport};
 use krishiv_types::DataType as SparkType;
@@ -160,21 +161,27 @@ async fn start(
     // name (an unkeyworded `USE ns` would pick that catalog).
     let target = match (&request.catalog, &request.schema) {
         (Some(c), Some(n)) => Some(format!("{}.{}", quote(c), quote(n))),
-        (Some(c), None) => Some(quote(c)),
+        // A catalog alone is `Catalog::set_current_catalog`, below: an unkeyworded `USE name`
+        // would pick a namespace of the current catalog when no catalog has the name.
+        (Some(_) | None, None) => None,
         (None, Some(n)) => Some(format!("NAMESPACE {}", quote(n))),
-        (None, None) => None,
     };
+    if let (Some(c), None) = (&request.catalog, &request.schema) {
+        guarded(record, client, s.catalog().set_current_catalog(c)).await?;
+    }
     if let Some(target) = target {
         let text = format!("USE {target}");
         guarded(record, client, s.sql_boxed(&text)).await?;
     }
     let options = QueryOptions::new().tags(request.tags.iter().cloned());
-    let frame = guarded(
-        record,
-        client,
-        s.sql_with_boxed(&request.statement, options),
-    )
-    .await?;
+    // The values are written into the text as literals (Spark Connect's parameterised
+    // `SqlCommand`); the client's text never holds a value.
+    let text = if matches!(request.args, SqlArgs::None) {
+        request.statement.clone()
+    } else {
+        s.bind_sql_args(&request.statement, &request.args)?
+    };
+    let frame = guarded(record, client, s.sql_with_boxed(&text, options)).await?;
     let schema = guarded(record, client, frame.schema()).await?;
     let columns = schema
         .fields()
@@ -516,7 +523,15 @@ pub(super) fn run_stream(
         // `Body` only once the schema message is in the channel: a statement that ends before it
         // (cancelled, failed) is answered with its statement object, not an empty Arrow body.
         let mut began = Some(began_tx);
-        let outcome = stream_out(&record, started, &tx, idle_timeout, &mut began).await;
+        let outcome = stream_out(
+            &record,
+            started,
+            &tx,
+            idle_timeout,
+            &mut began,
+            inner.config.max_result_bytes,
+        )
+        .await;
         match outcome {
             Ok(()) => {
                 complete.store(true, Ordering::Release);
@@ -563,7 +578,9 @@ async fn stream_out(
     tx: &BodySender,
     idle_timeout: Duration,
     began: &mut Option<oneshot::Sender<StreamStart>>,
+    max_result_bytes: u64,
 ) -> Result<(), KrishivError> {
+    let mut sent: u64 = 0;
     let Started {
         session,
         schema,
@@ -576,6 +593,9 @@ async fn stream_out(
     let mut w =
         StreamWriter::try_new(Vec::new(), &shaped).map_err(|e| internal("stream schema", &e))?;
     let bytes = std::mem::take(w.get_mut());
+    // The schema message and the end-of-stream message count against the limit as the batches do.
+    sent = sent.saturating_add(bytes.len() as u64);
+    super::store::check_result_size(sent, max_result_bytes)?;
     send(record, tx, bytes, idle_timeout).await?;
     if let Some(began) = began.take() {
         let _ = began.send(StreamStart::Body);
@@ -584,10 +604,16 @@ async fn stream_out(
         let batch = shaped_batch(&batch?, &shaped, time_zone.as_ref())?;
         w.write(&batch).map_err(|e| internal("stream batch", &e))?;
         let bytes = std::mem::take(w.get_mut());
+        sent = sent.saturating_add(bytes.len() as u64);
+        // Returning the error ends the body without its completion flag, which the client reads as
+        // a cut-short stream.
+        super::store::check_result_size(sent, max_result_bytes)?;
         send(record, tx, bytes, idle_timeout).await?;
     }
     w.finish().map_err(|e| internal("stream end", &e))?;
     let bytes = std::mem::take(w.get_mut());
+    sent = sent.saturating_add(bytes.len() as u64);
+    super::store::check_result_size(sent, max_result_bytes)?;
     send(record, tx, bytes, idle_timeout).await?;
     drop(session);
     Ok(())

@@ -33,9 +33,10 @@
 //! - a residual `value` next to a scalar or array `typed_value` is parsed
 //!   here (Spark ignores it), so malformed residual bytes raise here.
 //!
-//! **Writing** is unshredded, as Spark 4.2 writes by default: the group
-//! `{metadata, value}` (both required binary) annotated `VARIANT(1)` at any
-//! depth ([`annotate`]); the footer's Spark schema says `variant` too. With
+//! **Writing** shreds variants at the top level and inside structs from
+//! the 4.1 profile on (`write/shred.rs`), and writes the unshredded group
+//! `{metadata, value}` otherwise. Either group is annotated `VARIANT(1)` at
+//! any depth ([`annotate`]); the footer's Spark schema says `variant` too. With
 //! `spark.sql.parquet.variant.annotateLogicalType.enabled` off (the 4.0
 //! profile's default: Spark 4.0.0 writes no annotation and fails reading
 //! one) the group is written plain and only the footer types it.

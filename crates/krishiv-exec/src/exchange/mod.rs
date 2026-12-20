@@ -828,5 +828,7 @@ impl Source for ExchangeRead {
     }
 }
 
+pub mod stream;
+
 #[cfg(test)]
 mod tests;
