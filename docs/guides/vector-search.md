@@ -39,6 +39,7 @@ vectors of a pair must have the same number of elements, or the call fails.
 
 Order by a distance and take the first rows. A table with an `embedding ARRAY<FLOAT>` column:
 
+<!-- no-run: placeholder query: needs the reader's own table and embeddings -->
 ```sql
 SELECT id, title,
        vector_cosine_similarity(embedding, array(0.12F, -0.40F, 0.33F /* ... one value per dimension */)) AS score
@@ -53,6 +54,7 @@ For the Euclidean distance, order by `vector_l2_distance(...)` ascending.
 The query vector, written as `array(...)` of literals, is folded to one literal before the scan, so the vector is not
 rebuilt for each row. From Python, pass the same literal:
 
+<!-- no-run: continues the docs table of block 2 -->
 ```python
 query = [0.12, -0.40, 0.33]  # your embedding
 literal = "array(" + ", ".join(f"{x}F" for x in query) + ")"
@@ -69,6 +71,7 @@ million vectors an exact scan is often fast enough, and it returns the true near
 
 `vector_avg` and `vector_sum` are aggregates, so they work with `GROUP BY`. A centroid per label:
 
+<!-- no-run: continues the docs table of block 2 -->
 ```sql
 SELECT label, vector_avg(embedding) AS centroid
 FROM docs

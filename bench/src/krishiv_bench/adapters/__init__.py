@@ -50,6 +50,10 @@ def make_engine(name: str, **kw) -> Engine:
         from .spark_local import SailEngine
 
         return SailEngine(**kw)
+    if name == "quixote":
+        from .quixote_engine import QuixoteEngine
+
+        return QuixoteEngine(**kw)
     if name == "clickhouse":
         from .clickhouse import ClickHouseEngine
 
@@ -68,6 +72,7 @@ ENGINES = [
     "datafusion",
     "spark-local",
     "sail",
+    "quixote",
     "clickhouse",
 ]
 __all__ = ["ENGINES", "CpuReading", "Dataset", "Engine", "Measure", "Query", "make_engine"]

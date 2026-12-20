@@ -402,6 +402,10 @@ impl MemoryPool for NoAbortPool {
         self.0.try_reserve_scratch(id, bytes)
     }
 
+    fn spill_wait_timeout(&self) -> std::time::Duration {
+        self.0.spill_wait_timeout()
+    }
+
     fn try_reserve_unguarded(&self, id: ConsumerId, bytes: usize) -> Result<(), MemoryError> {
         self.0.try_reserve_unguarded(id, bytes)
     }
