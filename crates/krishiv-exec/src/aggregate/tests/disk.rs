@@ -944,6 +944,30 @@ async fn a_64_wide_level_0_needs_no_wait_or_split_where_8_does() {
     }
 }
 
+/// Partitions that fit alone but not all beside each other are mostly not
+/// split: a task starts beside others only where its input is expected to
+/// fit too. The tasks started before the first one ended are admitted by
+/// free memory alone and may still split: 3 or 4 of the 16 partitions here.
+/// Admitted that way throughout, 11 to 15 split.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parts_that_fit_alone_are_not_split_for_want_of_each_others_memory() {
+    let (s, b) = wide_input(800_000, 20_000);
+    for layout in [false, true] {
+        let (_m, scope) = spill_dir();
+        let mut sp = spec(&s, vec![0], wide_aggs(&s));
+        sp.spill = Some(scope);
+        let agg = HashAggregate::new(sp).unwrap().with_spill_bits(4);
+        let got = disk_by_hand(&agg, &s, &b, four_threads(), 5 << 20, layout).await;
+        assert_eq!(got.rows.len(), 20_000, "layout {layout}");
+        assert!(
+            got.rows.iter().all(|r| without_list(r).ends_with("|40")),
+            "layout {layout}"
+        );
+        let splits = agg.metrics().repartitions;
+        assert!(splits <= 8, "layout {layout}: {splits} splits");
+    }
+}
+
 /// Every level-0 run is 64 partitions wide at 6 bits (drivers' spills and
 /// the spill of the tables left at the end; 40,000 groups fill every
 /// partition, so the disk phase has 64 tasks). The rows are the unspilled ones, and equal those of an

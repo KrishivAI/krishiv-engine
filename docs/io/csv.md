@@ -6,6 +6,7 @@ description: "Read and write CSV files: header, separators, quoting, null and em
 
 **Source (read): yes. Sink (write): yes.** Batch only. Every wheel, binary and image.
 
+<!-- no-run: needs the reader's own trips.csv -->
 ```python
 df = spark.read.csv("trips.csv", header=True, inferSchema=True)
 df.write.mode("overwrite").option("header", True).option("nullValue", "NA").csv("out/")

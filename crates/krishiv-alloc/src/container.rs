@@ -30,12 +30,11 @@ const V1_UNLIMITED_FROM: u64 = 1 << 62;
 /// cannot be opened or read.
 pub(crate) type Read<'a> = &'a mut dyn FnMut(&CStr, &mut [u8]) -> Option<usize>;
 
-/// The default `krishiv.memory.limit` is 80% of the effective limit at most
-/// (`krishiv_memory`'s `share_of`; less only below about 4.4 GiB), and
-/// exactly 80% from there up, so it is generous ([`crate::is_generous`])
-/// exactly when 80% of the effective limit is.
+/// Whether the default `krishiv.memory.limit` under an effective limit of
+/// `effective` bytes ([`crate::fit`]'s `default_share`: 80% of it, less only
+/// below about 4.4 GiB) is generous ([`crate::is_generous`]).
 pub(crate) fn default_is_generous(effective: u64) -> bool {
-    crate::is_generous(effective / 100 * 80)
+    crate::is_generous(crate::fit::default_share(effective))
 }
 
 /// The memory this process may use, `None` if neither a cgroup limit nor

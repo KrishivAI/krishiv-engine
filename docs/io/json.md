@@ -8,6 +8,7 @@ description: "Read and write JSON Lines files: schema inference, corrupt records
 
 `spark.read.json` reads one JSON value per line (JSON Lines); `multiLine` reads a file holding one value or an array of them. A write produces JSON Lines.
 
+<!-- no-run: needs the reader's own events.jsonl -->
 ```python
 df = spark.read.option("allowSingleQuotes", "true").json("events.jsonl")
 df.write.mode("overwrite").option("compression", "gzip").json("out/")

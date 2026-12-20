@@ -22,7 +22,7 @@ How it runs here:
 * `read` may yield tuples, `Row` objects, lists or `pyarrow.RecordBatch` objects; they are cast to
   the declared schema.
 * A write runs as one task over every row of the DataFrame, then `commit` (or `abort` when the task
-  failed, with `None` for the failed task's message).
+  failed, with `None` for the failed task's message). A `commit` that raises is followed by `abort`.
 * Filter pushdown: `spark.sql.python.filterPushdown.enabled` is off by default, as in Spark 4.3.0; a
   reader that overrides `pushFilters` then fails with `DATA_SOURCE_PUSHDOWN_DISABLED`. With the
   switch on, `pushFilters` is **not called** yet (the engine applies every filter itself); the pushdown

@@ -66,6 +66,8 @@ struct State {
     active: usize,
     /// Bytes of all shares.
     bytes: usize,
+    /// Over-committed bytes of all shares.
+    over: usize,
 }
 
 impl State {
@@ -76,6 +78,10 @@ impl State {
             .bytes
             .saturating_sub(old.bytes())
             .saturating_add(share.bytes());
+        self.over = self
+            .over
+            .saturating_sub(old.over)
+            .saturating_add(share.over);
         match (old.active(), share.active()) {
             (false, true) => self.active += 1,
             (true, false) => self.active -= 1,
@@ -109,6 +115,8 @@ struct Inner {
     released: tokio::sync::Notify,
     overcommitted: AtomicU64,
     revoked: AtomicU64,
+    /// The most over-committed bytes held at once.
+    peak_over: AtomicUsize,
 }
 
 impl Inner {
@@ -138,6 +146,7 @@ impl Inner {
         st.set(id, share);
         let reserved = st.shares.values().map(|s| s.reserved).sum();
         self.reserved.store(reserved, Ordering::Release);
+        self.peak_over.fetch_max(st.over, Ordering::Relaxed);
         if share.bytes() < old.bytes() || (old.active() && !share.active()) {
             self.released.notify_waiters();
         }
@@ -252,6 +261,7 @@ impl ScanGate {
                 released: tokio::sync::Notify::new(),
                 overcommitted: AtomicU64::new(0),
                 revoked: AtomicU64::new(0),
+                peak_over: AtomicUsize::new(0),
             }
         });
         Self {
@@ -402,6 +412,20 @@ impl ScanGate {
     #[must_use]
     pub fn revoked(&self) -> u64 {
         self.inner.revoked.load(Ordering::Relaxed)
+    }
+
+    /// Over-committed bytes held now: in use by decoders, not reserved in
+    /// the pool.
+    #[must_use]
+    pub fn unreserved(&self) -> usize {
+        self.inner.state().over
+    }
+
+    /// The most over-committed bytes held at once so far: the most the
+    /// decoders used beyond what the pool saw.
+    #[must_use]
+    pub fn peak_unreserved(&self) -> usize {
+        self.inner.peak_over.load(Ordering::Relaxed)
     }
 }
 

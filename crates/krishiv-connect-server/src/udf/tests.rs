@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use krishiv_common::error::{
     ErrorClass, KrishivError, KrishivUdfNotAvailable, KrishivUnsupportedFeature,
 };
-use krishiv_connect::translate::{PythonUdf, UdfHost as _};
+use krishiv_connect::translate::{PythonUdf, PythonUdtf, UdfHost as _};
 use krishiv_exec::python_eval::{PreparedUdf, UdfCallSpec, UdfRuntime};
 use krishiv_plan::PythonEvalType;
 use krishiv_session::{ANONYMOUS_VERSION_BIT, Session};
@@ -968,5 +968,284 @@ async fn the_sql_hook_persists_checks_and_removes_over_the_same_catalog() {
     assert!(
         !super::SqlPersist(bare).exists(&s, "f").await.unwrap(),
         "no catalog: no stored function"
+    );
+}
+
+fn udtf(name: &str, command: &[u8], return_type: Option<DataType>) -> PythonUdtf {
+    PythonUdtf {
+        name: name.to_owned(),
+        deterministic: false,
+        eval_type: 301,
+        plan_eval_type: PythonEvalType::ArrowTableUdf,
+        return_type,
+        command: command.to_vec(),
+        python_ver: "3.12".to_owned(),
+    }
+}
+
+fn row() -> Option<DataType> {
+    krishiv_types::parse_data_type("struct<a: bigint>").ok()
+}
+
+#[test]
+fn register_table_function_registers_the_udtf_and_its_payload_by_its_lower_case_name() {
+    let host = Host::default();
+    let log = Arc::clone(&host.0);
+    let host: Arc<dyn UdfHost> = Arc::new(host);
+    let s = session();
+    let python = SessionPython::new(Some(&host), "alice", None, true, &s);
+    python
+        .register_udtf(&s, &udtf("Repeat", b"r", row()))
+        .unwrap_or_else(|e| panic!("{e}"));
+    python
+        .register_udtf(&s, &udtf("Repeat", b"r2", None))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        log.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .registered,
+        [(0, "repeat".to_owned(), 1), (0, "repeat".to_owned(), 2)]
+    );
+    // Without a pool, refused before anything is registered.
+    let none = SessionPython::new(None, "alice", None, true, &s);
+    let e = none
+        .register_udtf(&s, &udtf("x", b"x", row()))
+        .expect_err("no pool");
+    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+}
+
+/// Scalar and table functions are two namespaces: the payload list holds both, and only the scalar one is
+/// stored or holds a stored function's name.
+#[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#[tokio::test] blocks on its own runtime"
+)]
+async fn a_table_function_is_never_persisted_nor_hides_a_stored_function_of_its_name() {
+    let host: Arc<dyn UdfHost> = Arc::new(Host::default());
+    let store = Arc::new(MemStore::default());
+    let s = session();
+    let python = with_store(&host, &store, None, &s);
+    python
+        .register_udtf(&s, &udtf("f", b"table", row()))
+        .unwrap();
+    let e = python.persist(&s, "f", false).await.expect_err("no UDF");
+    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    python.register(&s, udf("f", b"scalar")).unwrap();
+    // The table function registered last is still not the scalar one.
+    python
+        .register_udtf(&s, &udtf("f", b"table2", row()))
+        .unwrap();
+    python.persist(&s, "f", false).await.unwrap();
+    assert_eq!(store.rows.lock().unwrap()[0].2.command, b"scalar");
+
+    let later = session();
+    let python = with_store(&host, &store, None, &later);
+    python
+        .register_udtf(&later, &udtf("f", b"table", row()))
+        .unwrap();
+    python.load_persisted(&later).await;
+    assert!(
+        python
+            .lock()
+            .payloads
+            .iter()
+            .any(|(_, _, u)| u.command == b"scalar"),
+        "the stored scalar function was not loaded"
+    );
+}
+
+/// The encoded call name of `udtf` at `version`, as the session decodes it (S-1).
+fn call_name(udtf: &PythonUdtf, version: u32) -> String {
+    krishiv_session::python_udtf_call_name(
+        &krishiv_session::PythonUdtfDef {
+            name: udtf.name.clone(),
+            eval_type: udtf.plan_eval_type,
+            return_type: udtf.return_type.clone(),
+            deterministic: udtf.deterministic,
+        },
+        version,
+    )
+    .unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[test]
+fn inline_udtfs_get_an_encoded_name_and_a_version_per_definition_after_the_grant() {
+    let host = Host::default();
+    let log = Arc::clone(&host.0);
+    let host: Arc<dyn UdfHost> = Arc::new(host);
+    let s = session();
+    let python = SessionPython::new(Some(&host), "alice", None, true, &s);
+    let mut inline = InlineUdfs::execution(&python);
+    let a = udtf("Repeat", b"a", row());
+    let first = inline
+        .inline_python_udtf(&a)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let again = inline
+        .inline_python_udtf(&a)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let other = inline
+        .inline_python_udtf(&udtf("Repeat", b"b", row()))
+        .unwrap_or_else(|e| panic!("{e}"));
+    // The session's encoded name of an unregistered UDTF, at a top-bit version allocated as an inline
+    // UDF's: one per distinct definition.
+    assert_eq!(first, call_name(&a, ANONYMOUS_VERSION_BIT | 1));
+    assert_eq!(first, again);
+    assert_ne!(first, other);
+    assert!(inline.seen());
+    assert!(!inline.analysis_runs_code());
+    assert!(
+        log.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .registered
+            .is_empty()
+    );
+    inline.grant(&s).unwrap_or_else(|e| panic!("{e}"));
+    // The payloads go to the runtime under the name in lower case (the plan's `PythonUdfRef` name).
+    assert_eq!(
+        log.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .registered,
+        [
+            (0, "repeat".to_owned(), ANONYMOUS_VERSION_BIT | 1),
+            (0, "repeat".to_owned(), ANONYMOUS_VERSION_BIT | 2)
+        ]
+    );
+    // The same definition in a later plan keeps its version and registers nothing.
+    let mut later = InlineUdfs::execution(&python);
+    assert_eq!(
+        later
+            .inline_python_udtf(&a)
+            .unwrap_or_else(|e| panic!("{e}")),
+        first
+    );
+    later.grant(&s).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        log.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .registered
+            .len(),
+        2
+    );
+    // A NUL in the name is refused.
+    let e: KrishivError = InlineUdfs::execution(&python)
+        .inline_python_udtf(&udtf("a\0b", b"a", row()))
+        .expect_err("NUL");
+    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+}
+
+/// M1: analyzing a typed inline UDTF writes nothing to the session: no runtime, no payload, no version
+/// record (its call name carries its definition, so the session's UDTF library is not touched either;
+/// `tests/udf.rs` checks that its name does not resolve afterwards).
+#[test]
+fn a_typed_analysis_writes_nothing_to_the_session() {
+    let host = Host::default();
+    let log = Arc::clone(&host.0);
+    let host: Arc<dyn UdfHost> = Arc::new(host);
+    let s = session();
+    let python = SessionPython::new(Some(&host), "carol", None, true, &s);
+    let mut typed = InlineUdfs::analysis(&python);
+    let t = udtf("T", b"a", row());
+    let name = typed
+        .inline_python_udtf(&t)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(name.contains("krishiv.python_udtf"), "{name:?}");
+    assert!(typed.seen());
+    assert!(!typed.analysis_runs_code());
+    typed.prepare_analysis(&s).unwrap_or_else(|e| panic!("{e}"));
+    let state = python.lock();
+    assert!(!state.installed);
+    assert!(state.payloads.is_empty());
+    assert!(state.anonymous.is_empty());
+    assert_eq!(state.last_anonymous, 0);
+    drop(state);
+    assert!(
+        log.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .registered
+            .is_empty()
+    );
+}
+
+#[test]
+fn an_analysis_that_runs_analyze_registers_the_payload_once_granted() {
+    let host = Host::default();
+    let log = Arc::clone(&host.0);
+    let host: Arc<dyn UdfHost> = Arc::new(host);
+    let s = session();
+    let python = SessionPython::new(Some(&host), "alice", None, true, &s);
+    let a = udtf("A", b"z", None);
+    let mut analyzed = InlineUdfs::analysis(&python);
+    let name = analyzed
+        .inline_python_udtf(&a)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(name, call_name(&a, ANONYMOUS_VERSION_BIT | 1));
+    // `analyze` runs at analysis: the caller checks `Usage` first, then the payload goes out.
+    assert!(analyzed.analysis_runs_code());
+    assert!(!python.lock().installed, "nothing before the check");
+    analyzed
+        .prepare_analysis(&s)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(python.lock().installed);
+    assert_eq!(
+        log.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .registered,
+        [(0, "a".to_owned(), ANONYMOUS_VERSION_BIT | 1)]
+    );
+    // Running the plan later keeps that version and registers nothing new.
+    let mut run = InlineUdfs::execution(&python);
+    assert_eq!(
+        run.inline_python_udtf(&a).unwrap_or_else(|e| panic!("{e}")),
+        name
+    );
+    run.grant(&s).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        log.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .registered
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_clone_keeps_the_sources_inline_udtf_without_registering_it_again() {
+    let host = Host::default();
+    let log = Arc::clone(&host.0);
+    let host: Arc<dyn UdfHost> = Arc::new(host);
+    let source = session();
+    let python = SessionPython::new(Some(&host), "alice", None, true, &source);
+    let r = udtf("Repeat", b"a", row());
+    let mut inline = InlineUdfs::execution(&python);
+    let name = inline
+        .inline_python_udtf(&r)
+        .unwrap_or_else(|e| panic!("{e}"));
+    inline.grant(&source).unwrap_or_else(|e| panic!("{e}"));
+    let clone = source.clone_session().unwrap_or_else(|e| panic!("{e}"));
+    let copy = python.copy_for("alice", None, true, &clone);
+    // The clone's runtime got the payload at the source's version.
+    let v = ANONYMOUS_VERSION_BIT | 1;
+    assert_eq!(
+        log.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .registered,
+        [(0, "repeat".to_owned(), v), (1, "repeat".to_owned(), v)]
+    );
+    // The same relation in the clone has the same name and version: nothing new.
+    let mut in_clone = InlineUdfs::execution(&copy);
+    assert_eq!(
+        in_clone
+            .inline_python_udtf(&r)
+            .unwrap_or_else(|e| panic!("{e}")),
+        name
+    );
+    in_clone.grant(&clone).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        log.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .registered
+            .len(),
+        2
     );
 }

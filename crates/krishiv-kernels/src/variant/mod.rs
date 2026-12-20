@@ -17,6 +17,8 @@ mod build;
 mod cast;
 mod edit;
 mod schema;
+mod shred_schema;
+mod shred_write;
 
 use std::sync::Arc;
 
@@ -39,6 +41,8 @@ pub use edit::{
     Edit, EditFailure, Edited, apply, edit_path, invalid_path, named_in, size_limit_in, strip_nulls,
 };
 pub use schema::Schema;
+pub use shred_schema::{Inference, Rules, ShreddedType};
+pub use shred_write::{TYPED_VALUE_FIELD, shred};
 
 fn internal(message: &str) -> KrishivError {
     krishiv_common::error::InternalError {

@@ -11,6 +11,7 @@ supports in 0.3, how to declare an external catalog, and how to make a retried w
 
 A Delta table is addressed by path or by a catalog name:
 
+<!-- no-run: needs object-store credentials for s3://bucket -->
 ```sql
 CREATE TABLE trips (id BIGINT, region STRING, amount DOUBLE) USING delta LOCATION 's3://bucket/trips';
 INSERT INTO trips VALUES (1, 'east', 10.0);
@@ -23,7 +24,7 @@ SELECT region, sum(amount) FROM delta.`s3://bucket/trips` GROUP BY region;
 | `INSERT`, CTAS, `df.write.format("delta").save`, `saveAsTable`, `insertInto`, `writeTo` | yes |
 | `DELETE`, `UPDATE` and `MERGE INTO` | yes, copy-on-write (a changed file is rewritten); see [Delta DML](delta-dml.md) |
 | Deletion vectors on write | not written; rows are rewritten |
-| Change data feed read | not yet |
+| Change data feed read | yes: `option("readChangeFeed", "true")` with a start (and an end) as a version or a timestamp, `table_changes` and `table_changes_by_path` in SQL; the rows carry `_change_type`, `_commit_version` and `_commit_timestamp`. Refusals: [Known differences](../concepts/known-differences.md#delta-change-data-feed-reads) |
 
 Delta support is the `delta` cargo feature. Of the release artifacts, the Docker image, the Python wheel and the release `krishiv` binary are built
 with it (see [What each artifact
@@ -116,7 +117,7 @@ A catalog of type `sql` is Iceberg's JDBC catalog in one SQLite file, the file P
 server:
 
 ```text
-krishiv.catalog.lake.type = sql
+krishiv.catalog.lake.type = sqlite
 krishiv.catalog.lake.uri  = sqlite:////data/lake/catalog.db
 ```
 
@@ -125,11 +126,12 @@ The `uri` is the one PyIceberg takes (`sqlite:///` and the path, so an absolute 
 catalog. A PyIceberg catalog opened as `SqlCatalog("lake", uri="sqlite:////data/lake/catalog.db", warehouse=...)` sees
 the same namespaces and tables:
 
+<!-- no-run: the sqlite catalog is not in the 0.3.2 wheel; block 3 continues block 2 -->
 ```python
 from krishiv.sql import SparkSession
 
 spark = (
-    SparkSession.builder.config("krishiv.catalog.lake.type", "sql")
+    SparkSession.builder.config("krishiv.catalog.lake.type", "sqlite")
     .config("krishiv.catalog.lake.uri", "sqlite:////data/lake/catalog.db")
     .create()
 )
@@ -155,6 +157,7 @@ spark.sql("SELECT * FROM lake.db.events").show()
 A job that retries a statement after a timeout can append the same rows twice. Give the logical write a key and the
 retry writes nothing:
 
+<!-- no-run: the sqlite catalog is not in the 0.3.2 wheel; block 3 continues block 2 -->
 ```python
 spark.conf.set("krishiv.write.idempotencyKey", "orders-2026-11-23")
 df.write.format("delta").mode("append").save("s3://bucket/orders")

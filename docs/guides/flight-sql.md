@@ -27,6 +27,7 @@ rejected.
 
 From Python with ADBC:
 
+<!-- no-run: needs adbc-driver-flightsql and a running Flight SQL server -->
 ```python
 import adbc_driver_flightsql.dbapi as flight
 
@@ -55,6 +56,7 @@ with flight.connect("grpc://localhost:15002", db_kwargs={
 
 ADBC's `adbc_ingest` (Flight SQL `CommandStatementIngest`) loads Arrow data into a table:
 
+<!-- no-run: continues the cursor of block 1 -->
 ```python
 cur.adbc_ingest("events", arrow_table, mode="create")  # or "append", "replace", "create_append"
 cur.adbc_ingest("scratch", arrow_table, temporary=True)  # a table of this session
