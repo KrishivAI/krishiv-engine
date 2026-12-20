@@ -410,26 +410,43 @@ impl JsonHandler for VirtualJson {
                 .inner
                 .read_json_files(files, physical_schema, predicate);
         }
-        let mut out: Vec<KernelResult<Box<dyn EngineData>>> = Vec::new();
-        for run in files.chunk_by(|a, b| (a.location == *at) == (b.location == *at)) {
-            if run[0].location == *at {
-                for f in run {
-                    out.extend(
-                        self.inner
-                            .read_bytes(f.location.as_str(), &self.pending.bytes, &physical_schema)?
-                            .into_iter()
-                            .map(Ok),
-                    );
+        // Lazy: a run of historical files is read only when the caller reaches it, so a long
+        // uncheckpointed log is never decoded into one buffer; the virtual commit stays in place.
+        let at = at.clone();
+        let runs: Vec<Vec<FileMeta>> = files
+            .chunk_by(|a, b| (a.location == at) == (b.location == at))
+            .map(<[FileMeta]>::to_vec)
+            .collect();
+        let this_inner = Arc::clone(&self.inner);
+        let pending = Arc::clone(&self.pending);
+        let iter = runs
+            .into_iter()
+            .flat_map(move |run| -> FileDataReadResultIterator {
+                if run[0].location == at {
+                    let mut items: Vec<KernelResult<Box<dyn EngineData>>> = Vec::new();
+                    for f in &run {
+                        match this_inner.read_bytes(
+                            f.location.as_str(),
+                            &pending.bytes,
+                            &physical_schema,
+                        ) {
+                            Ok(v) => items.extend(v.into_iter().map(Ok)),
+                            Err(e) => items.push(Err(e)),
+                        }
+                    }
+                    Box::new(items.into_iter())
+                } else {
+                    match this_inner.read_json_files(
+                        &run,
+                        Arc::clone(&physical_schema),
+                        predicate.clone(),
+                    ) {
+                        Ok(it) => it,
+                        Err(e) => Box::new(std::iter::once(Err(e))),
+                    }
                 }
-            } else {
-                out.extend(self.inner.read_json_files(
-                    run,
-                    Arc::clone(&physical_schema),
-                    predicate.clone(),
-                )?);
-            }
-        }
-        Ok(Box::new(out.into_iter()))
+            });
+        Ok(Box::new(iter))
     }
 
     fn write_json_file(
