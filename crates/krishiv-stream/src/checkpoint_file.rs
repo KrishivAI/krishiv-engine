@@ -9,6 +9,8 @@
 //! The checksum covers the header's other fields and the body (S0 r28), so a flipped version
 //! digit reads as damage ([`CheckpointFileError::is_corrupt`], a fall-back), never as a newer
 //! format (the hard error of design D5). The checksum is checked before the kind and the version.
+//! A file that passes the checksum was written as it reads: a wrong kind, a newer version or a
+//! body this build does not decode is a hard error, never damage (Fable r1 P1).
 //!
 //! `writer` (D6) is drawn per generation. A create answered "already exists" may be the writer's
 //! own create, landed before a retried PUT; only identical bytes, `writer` included, are its own
@@ -77,22 +79,37 @@ pub enum CheckpointFileError {
         /// The newest version this build reads.
         max: u16,
     },
-    /// The body is not the expected JSON.
+    /// The body of an intact file is not the expected JSON: it was written so, by another build
+    /// or by a bug. A hard error under both `onCorruptCheckpoint` values (D5).
     #[error("checkpoint {kind} body is unreadable: {message}")]
     Body {
         /// The file's kind.
         kind: &'static str,
         /// What failed.
         message: String,
+        /// The build and plan features the body names, when they still read (manifests, E22).
+        written_by: Option<Box<WrittenBy>>,
     },
 }
 
+/// The build that wrote a file whose body does not decode, read by a lenient pass so that the
+/// error can name it and a missing plan feature is refused as such (E22).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenBy {
+    /// The writer's `engine_version`.
+    pub engine_version: String,
+    /// The writer's `plan_features` (ADR 0040 ids).
+    pub plan_features: Vec<String>,
+}
+
 impl CheckpointFileError {
-    /// Whether the file is damaged (recovery may fall back past it, S0 §5.4 step 3a), as
-    /// opposed to an intact file this build cannot read ([`CheckpointFileError::Version`]).
+    /// Whether the file is damaged (recovery may fall back past it, S0 §5.4 step 3a): its header
+    /// does not read or its checksum fails. Everything after a passing checksum (another kind, a
+    /// version outside the range, a body that does not decode) is an intact file this build
+    /// cannot use, a hard error (D5).
     #[must_use]
     pub fn is_corrupt(&self) -> bool {
-        !matches!(self, Self::Version { .. })
+        matches!(self, Self::Header(_) | Self::Checksum(_))
     }
 }
 
@@ -175,6 +192,7 @@ pub fn encode<T: Serialize>(
     let body = serde_json::to_vec(body).map_err(|e| CheckpointFileError::Body {
         kind,
         message: e.to_string(),
+        written_by: None,
     })?;
     let length = body.len() as u64;
     let header = Header {
@@ -244,6 +262,7 @@ pub fn decode<T: DeserializeOwned>(
     let value = serde_json::from_slice(body).map_err(|e| CheckpointFileError::Body {
         kind,
         message: e.to_string(),
+        written_by: None,
     })?;
     Ok((header.format_version, value))
 }

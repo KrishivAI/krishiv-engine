@@ -15,7 +15,7 @@ use krishiv_types::stream::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::checkpoint_file::{self, CheckpointFileError, WriterId};
+use crate::checkpoint_file::{self, CheckpointFileError, WriterId, WrittenBy};
 use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas, StoredOperator};
 use crate::sink::{PreparedTxn, TxnPayload};
 
@@ -126,6 +126,7 @@ impl Manifest {
             CheckpointFileError::Body {
                 kind: KIND,
                 message,
+                written_by: None,
             }
         })?;
         checkpoint_file::encode(KIND, MANIFEST_FORMAT_VERSION, writer, &json)
@@ -135,18 +136,39 @@ impl Manifest {
     ///
     /// # Errors
     /// [`CheckpointFileError`] for an unreadable version, a torn or corrupt file, or a body that
-    /// is not a valid manifest.
+    /// is not a valid manifest. A body error carries the writer's `engine_version` and
+    /// `plan_features` when a lenient pass still reads them (E22: a newer build's plan is refused
+    /// by its features, not by the field it added).
     pub fn decode(bytes: &[u8]) -> Result<Self, CheckpointFileError> {
-        let (_, json): (u16, wire::ManifestJson) = checkpoint_file::decode(
-            KIND,
-            MANIFEST_MIN_FORMAT_VERSION..=MANIFEST_FORMAT_VERSION,
-            bytes,
-        )?;
-        json.into_manifest()
-            .map_err(|message| CheckpointFileError::Body {
-                kind: KIND,
-                message,
-            })
+        let versions = MANIFEST_MIN_FORMAT_VERSION..=MANIFEST_FORMAT_VERSION;
+        let strict = checkpoint_file::decode::<wire::ManifestJson>(KIND, versions.clone(), bytes)
+            .and_then(|(_, json)| {
+                json.into_manifest()
+                    .map_err(|message| CheckpointFileError::Body {
+                        kind: KIND,
+                        message,
+                        written_by: None,
+                    })
+            });
+        match strict {
+            Err(CheckpointFileError::Body { kind, message, .. }) => {
+                let written_by =
+                    checkpoint_file::decode::<wire::WrittenByJson>(KIND, versions, bytes)
+                        .ok()
+                        .map(|(_, w)| {
+                            Box::new(WrittenBy {
+                                engine_version: w.engine_version,
+                                plan_features: w.plan_features,
+                            })
+                        });
+                Err(CheckpointFileError::Body {
+                    kind,
+                    message,
+                    written_by,
+                })
+            }
+            other => other,
+        }
     }
 }
 
@@ -173,6 +195,14 @@ mod wire {
             map.insert(k, v);
         }
         Ok(map)
+    }
+
+    /// The two fields of a manifest body that name its writer, read leniently (no other field
+    /// is looked at) when the strict decode fails.
+    #[derive(Deserialize)]
+    pub(super) struct WrittenByJson {
+        pub(super) engine_version: String,
+        pub(super) plan_features: Vec<String>,
     }
 
     #[derive(Serialize, Deserialize)]

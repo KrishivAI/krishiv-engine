@@ -93,6 +93,27 @@ fn a_flipped_version_is_damage_and_a_newer_one_is_the_version_error() {
     );
 }
 
+/// Fable r1 P1: after a passing checksum the file was written as it reads, so another kind and a
+/// body that does not decode are hard errors, not damage; only the header and the checksum are.
+#[test]
+fn only_a_bad_header_or_checksum_is_damage() {
+    let kind = decode::<Body>("other", 1..=1, &file(1)).err();
+    assert!(matches!(kind, Some(CheckpointFileError::Kind { .. })));
+    assert!(kind.is_some_and(|e| !e.is_corrupt()));
+    let body = encode("test", 1, W, &serde_json::json!({"b": 1})).unwrap_or_default();
+    let e = decode::<Body>("test", 1..=1, &body).err();
+    assert!(matches!(
+        e,
+        Some(CheckpointFileError::Body {
+            written_by: None,
+            ..
+        })
+    ));
+    assert!(e.is_some_and(|e| !e.is_corrupt()));
+    assert!(CheckpointFileError::Header(String::new()).is_corrupt());
+    assert!(CheckpointFileError::Checksum("test").is_corrupt());
+}
+
 /// D6: the writer is in the header and under the checksum; a read-back is the writer's own create
 /// only with identical bytes, so another generation writing the same body is a concurrent update.
 #[test]

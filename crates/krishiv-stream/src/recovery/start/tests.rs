@@ -782,3 +782,114 @@ async fn an_in_run_retry_before_the_check_passes_restarts_structure_and_holds_ag
     let check = s.background.unwrap();
     assert!(check.holds(1) && check.holds(2));
 }
+
+/// Writes `manifests/<epoch>.json` as a newer build would: an intact file (valid checksum,
+/// format version 1) from Krishiv 0.9.0, with `feature` in its plan features when given and the
+/// body changed by `edit`.
+async fn put_newer(
+    store: &InMemory,
+    epoch: u64,
+    feature: Option<&str>,
+    edit: &dyn Fn(&mut serde_json::Value),
+) {
+    let mut newer = manifest(epoch, 0);
+    newer.engine_version = "0.9.0".to_owned();
+    if let Some(f) = feature {
+        newer.plan_features.insert(f.to_owned());
+    }
+    let bytes = newer.encode(W).unwrap();
+    let (_, body) = bytes.split_at(bytes.iter().position(|&b| b == b'\n').unwrap() + 1);
+    let mut body: serde_json::Value = serde_json::from_slice(body).unwrap();
+    edit(&mut body);
+    let out = crate::checkpoint_file::encode("manifest", 1, W, &body).unwrap();
+    put_raw(store, &format!("manifests/{epoch}.json"), out).await;
+}
+
+/// A named change to a manifest body.
+type BodyEdit = (&'static str, Box<dyn Fn(&mut serde_json::Value)>);
+
+/// The three ways a newer build's manifest body fails this build's strict decode (Fable r1 P1).
+fn newer_body_edits() -> Vec<BodyEdit> {
+    vec![
+        (
+            "unknown operator kind",
+            Box::new(|b| b["operators"][0]["kind"] = "kindFromANewerBuild".into()),
+        ),
+        (
+            "unknown field",
+            Box::new(|b| b["added_by_a_newer_build"] = 1.into()),
+        ),
+        (
+            "unknown data type",
+            Box::new(|b| {
+                let s = b["operators"][0]["states"][0]["value_schema"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                let changed = s
+                    .replace("\"long\"", "\"type_of_a_newer_build\"")
+                    .replace("\"integer\"", "\"type_of_a_newer_build\"");
+                assert_ne!(s, changed, "{s}");
+                b["operators"][0]["states"][0]["value_schema"] = changed.into();
+            }),
+        ),
+    ]
+}
+
+/// Fable r1 P1, D5, E22: an intact manifest whose body this build does not decode is not damage.
+/// With a plan feature this build lacks it is refused by that feature, under both
+/// `onCorruptCheckpoint` values; nothing is restored and no `.restore` is written.
+#[tokio::test]
+async fn an_intact_newer_manifest_that_does_not_decode_is_refused_by_its_features() {
+    for (what, edit) in newer_body_edits() {
+        for config in [config(), fail()] {
+            let (store, log) = ran(&[1]).await;
+            put_newer(&store, 2, Some("zz_from_a_newer_build"), &*edit).await;
+            let r = start(&log, &config, &Fake::default()).await;
+            assert_eq!(
+                class(&r),
+                Some(ErrorClass::KrishivStreamCheckpointPlanFeatures),
+                "{what}: {:?}",
+                r.as_ref().map(|s| s.restored.as_ref().map(|m| m.epoch))
+            );
+            let msg = r.unwrap_err().to_string();
+            assert!(msg.contains("[zz_from_a_newer_build]"), "{what}: {msg}");
+            assert!(msg.contains("Krishiv 0.9.0"), "{what}: {msg}");
+            assert!(msg.contains("`manifests/2.json`"), "{what}: {msg}");
+            let ended = log.end(1).await.unwrap().unwrap().unwrap();
+            assert!(matches!(ended.reason, EndReason::Failed { .. }), "{what}");
+            let generations = log.generations(Some(0)).await.unwrap();
+            assert!(generations.iter().all(|g| !g.restored), "{what}");
+        }
+    }
+}
+
+/// Fable r1 P1: an intact manifest that does not decode and names no missing feature (written so
+/// by a bug, or by a build whose change carries no feature) is a hard error naming the file and
+/// the build, never a fall-back.
+#[tokio::test]
+async fn an_intact_manifest_that_does_not_decode_is_a_hard_error_not_damage() {
+    for (what, edit) in newer_body_edits() {
+        for config in [config(), fail()] {
+            let (store, log) = ran(&[1]).await;
+            put_newer(&store, 2, None, &*edit).await;
+            let r = start(&log, &config, &Fake::default()).await;
+            assert_eq!(class(&r), Some(ErrorClass::InternalError), "{what}");
+            let msg = r.unwrap_err().to_string();
+            assert!(msg.contains("`manifests/2.json`"), "{what}: {msg}");
+            assert!(msg.contains("Krishiv 0.9.0"), "{what}: {msg}");
+            let generations = log.generations(Some(0)).await.unwrap();
+            assert!(generations.iter().all(|g| !g.restored), "{what}");
+        }
+    }
+    // A body whose writer does not even read is refused too, naming the file.
+    let (store, log) = ran(&[1]).await;
+    put_newer(&store, 2, None, &|b| b["engine_version"] = 7.into()).await;
+    let r = start(&log, &config(), &Fake::default()).await;
+    assert_eq!(class(&r), Some(ErrorClass::InternalError));
+    let msg = r.unwrap_err().to_string();
+    assert!(
+        msg.contains("`manifests/2.json` is intact but does not decode"),
+        "{msg}"
+    );
+}

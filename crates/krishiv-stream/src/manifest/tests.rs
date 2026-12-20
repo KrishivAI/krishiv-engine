@@ -299,6 +299,40 @@ fn missing_plan_features_names_unknown_and_unimplemented_ids() {
     assert_eq!(back.plan_features, m.plan_features);
 }
 
+/// E22, Fable r1 P1: a body the strict decode refuses still names its writer when the two
+/// fields read, so start can refuse a missing feature by name.
+#[test]
+fn a_body_error_names_the_writer_when_it_reads() {
+    let mut m = sample();
+    m.engine_version = "0.9.0".to_owned();
+    m.plan_features.insert("zz_from_a_newer_build".to_owned());
+    let text = String::from_utf8(m.encode(W).unwrap()).unwrap();
+    let mut value: serde_json::Value =
+        serde_json::from_str(text.split_once('\n').unwrap().1).unwrap();
+    value["added_by_a_newer_build"] = 1.into();
+    match Manifest::decode(&reframe(&value.to_string())) {
+        Err(CheckpointFileError::Body {
+            written_by: Some(by),
+            ..
+        }) => {
+            assert_eq!(by.engine_version, "0.9.0");
+            assert!(
+                by.plan_features
+                    .contains(&"zz_from_a_newer_build".to_owned())
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    value["plan_features"] = "not a list".into();
+    assert!(matches!(
+        Manifest::decode(&reframe(&value.to_string())),
+        Err(CheckpointFileError::Body {
+            written_by: None,
+            ..
+        })
+    ));
+}
+
 /// `body` with a fresh header (valid length and checksum).
 fn reframe(body: &str) -> Vec<u8> {
     let value: serde_json::Value = serde_json::from_str(body).unwrap();

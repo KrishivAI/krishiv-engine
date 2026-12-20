@@ -286,20 +286,19 @@ pub async fn start<C: StartChecks + Sync>(
         i += 1;
         let (file, cause, state) = match read {
             Err(e) if !e.is_corrupt() => {
-                // A newer build's manifest is the version error, never fallen back from (D5).
-                return Err(refusal.failed(e.clone().into()).await);
+                // An intact file this build cannot use: a newer format, or a body it does not
+                // decode (written so by another build or a bug). Never fallen back from (D5).
+                return Err(refusal.failed(intact_unreadable(config, epoch, e)).await);
             }
             Err(e) => (Manifest::path(EpochId(epoch)), e.to_string(), false),
             Ok(manifest) => {
-                let missing = manifest.missing_plan_features(&config.plan_features);
-                if !missing.is_empty() {
-                    // A newer build's plan: the version error's kind, never fallen back from (D5).
-                    let err = KrishivStreamCheckpointPlanFeatures {
-                        file: format!("`{}`", Manifest::path(EpochId(epoch))),
-                        missing: missing.join(", "),
-                        version: manifest.engine_version.clone(),
-                    };
-                    return Err(refusal.failed(err.into()).await);
+                if let Some(err) = missing_features(
+                    config,
+                    epoch,
+                    &manifest.engine_version,
+                    manifest.plan_features.iter().map(String::as_str),
+                ) {
+                    return Err(refusal.failed(err).await);
                 }
                 if let Err(e) = checks.check_plan(manifest) {
                     return Err(refusal.failed(e).await);
@@ -416,6 +415,60 @@ impl<'a> Candidates<'a> {
         self.read.push((epoch, read));
         Ok(Some(self.read.len() - 1))
     }
+}
+
+/// `KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES` when the manifest at `epoch` names plan features
+/// this build lacks (E22): a newer build's plan, the version error's kind, never fallen back from.
+fn missing_features<'a>(
+    config: &StartConfig,
+    epoch: u64,
+    engine_version: &str,
+    features: impl IntoIterator<Item = &'a str>,
+) -> Option<KrishivError> {
+    let missing = config.plan_features.missing(features);
+    (!missing.is_empty()).then(|| {
+        KrishivStreamCheckpointPlanFeatures {
+            file: format!("`{}`", Manifest::path(EpochId(epoch))),
+            missing: missing.join(", "),
+            version: engine_version.to_owned(),
+        }
+        .into()
+    })
+}
+
+/// The hard error for the intact manifest at `epoch` that this build cannot use (D5, Fable r1
+/// P1): a missing plan feature first, when the body still names its writer; then a newer format
+/// (`INVALID_LOG_VERSION.MAX_SUPPORTED_VERSION`); else an internal error naming the file and the
+/// build that wrote it.
+fn intact_unreadable(config: &StartConfig, epoch: u64, e: &CheckpointFileError) -> KrishivError {
+    let CheckpointFileError::Body {
+        written_by: Some(by),
+        ..
+    } = e
+    else {
+        if matches!(e, CheckpointFileError::Body { .. }) {
+            return InternalError {
+                message: format!(
+                    "checkpoint file `{}` is intact but does not decode: {e}",
+                    Manifest::path(EpochId(epoch))
+                ),
+            }
+            .into();
+        }
+        return e.clone().into();
+    };
+    let features = by.plan_features.iter().map(String::as_str);
+    missing_features(config, epoch, &by.engine_version, features).unwrap_or_else(|| {
+        InternalError {
+            message: format!(
+                "checkpoint file `{}` was written by Krishiv {} and does not decode in this \
+                 build: {e}",
+                Manifest::path(EpochId(epoch)),
+                by.engine_version
+            ),
+        }
+        .into()
+    })
 }
 
 /// One more than the deepest snapshot `manifest` names, and that snapshot's name for the error.
