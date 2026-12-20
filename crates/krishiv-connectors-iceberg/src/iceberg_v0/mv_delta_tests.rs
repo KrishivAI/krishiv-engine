@@ -636,3 +636,42 @@ fn a_checked_head_missing_from_the_reload_is_a_lost_race() {
         rendered(&[(0, "n0"), (1, "n1")])
     );
 }
+
+/// Review of #1402 (`mv_sink.rs:151`): an insert-only change staged on an empty ref without a keyed
+/// scan is not rebased onto a lower epoch of this sink that landed the key first.
+#[test]
+fn an_insert_onto_an_empty_ref_does_not_rebase_over_a_lower_epoch_s_key() {
+    let f = Fixture::new(ixn_schema());
+    let sink = mv_sink(&f, "main");
+    let head = f.head("main");
+    let landed = super::mv_race_tests::staged(&f, || {
+        let other = mv_sink(&f, "main");
+        let out = f
+            .env
+            .rt
+            .block_on(other.apply_delta(
+                &commit(own(), 2),
+                "t",
+                head.clone(),
+                &keyed(&[(1, "n1", 1)]),
+            ))
+            .unwrap();
+        assert!(matches!(out, DeltaAttempt::Done(_)), "{out:?}");
+    });
+    let fired = super::mv_race_tests::in_the_window(&f.catalog, landed);
+    let out = f
+        .env
+        .rt
+        .block_on(sink.apply_delta(&commit(own(), 3), "t", head, &keyed(&[(1, "n1", 1)])))
+        .unwrap();
+    assert!(fired.load(Ordering::SeqCst), "epoch 2 landed in the window");
+    let DeltaAttempt::LostRace(e) = out else {
+        panic!("not a lost race: {out:?}");
+    };
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivIcebergCommitConflict,
+        "{e}"
+    );
+    assert_eq!(read_back(&f.env, &f.catalog), rendered(&[(1, "n1")]));
+}

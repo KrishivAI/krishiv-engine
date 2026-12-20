@@ -62,6 +62,7 @@ use super::mv_sink::{Made, MvWriter, data_changed_since};
 use super::provider::IcebergTableProvider;
 use super::row_delta::{MergeOnReadWrite, MvRowDelta};
 use super::sink::WriteTarget;
+use super::validate::Validation;
 use crate::plan::VersionSpec;
 
 /// A row id: the encoded file reference and the position.
@@ -282,7 +283,13 @@ impl IcebergMvTable {
                 base,
                 None,
                 change.inserts().to_vec(),
-                data_changed_since(commit, None),
+                // No own-group exemption: this write staged its inserts without a keyed scan, so
+                // any snapshot landing on the ref first, a lower epoch of this sink included, may
+                // hold a key it inserts. A replay of this group at `c` is found before validation.
+                Validation {
+                    own_mark: None,
+                    ..data_changed_since(commit, None)
+                },
             )
             .boxed()
             .await;
