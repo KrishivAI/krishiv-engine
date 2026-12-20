@@ -177,6 +177,10 @@ impl DeltaMvTable {
         let consumer = ConsumerHandle::register(Arc::clone(&w.pool), "delta MV sink", None);
         let mut writer = DriverWriter::new(engine.clone(), consumer.reservation());
         for batch in rows.iter().filter(|b| b.num_rows() > 0) {
+            if let Err(e) = Self::reserve_batch(&mut writer, batch).await {
+                writer.abort().await;
+                return Err(e);
+            }
             if let Err(e) = writer.write(plan, batch).await {
                 writer.abort().await;
                 return Err(e);
@@ -189,6 +193,29 @@ impl DeltaMvTable {
                 Err(e)
             }
         }
+    }
+
+    /// Reserves what `batch` needs (twice its size, plus the last batch's unreserved bytes)
+    /// before it is written, as the ordinary sink does. A refusal first ships the open files'
+    /// buffered row groups; a second refusal is the pool's error. `write` then fits the
+    /// reservation to what the open files hold.
+    async fn reserve_batch(
+        writer: &mut DriverWriter,
+        batch: &RecordBatch,
+    ) -> Result<(), KrishivError> {
+        let bytes = batch
+            .get_array_memory_size()
+            .saturating_mul(2)
+            .saturating_add(writer.deficit);
+        if writer.reservation().try_grow(bytes).is_err() {
+            writer.flush().await?;
+            writer
+                .reservation()
+                .try_grow(bytes)
+                .map_err(KrishivError::from)?;
+        }
+        writer.deficit = 0;
+        Ok(())
     }
 
     async fn run_append(
