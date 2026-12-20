@@ -169,6 +169,14 @@ impl Translator<'_> {
                     relative_error: q.relative_error.to_bits(),
                 },
             )?,
+            RelType::FreqItems(f) => self.statistics(
+                "StatFreqItems",
+                f.input.as_deref(),
+                super::StatisticsCall::FreqItems {
+                    columns: f.cols.clone(),
+                    support: f.support.map(f64::to_bits),
+                },
+            )?,
             RelType::WithRelations(w) => self.with_relations(w)?,
             RelType::CachedRemoteRelation(c) => {
                 self.conf.cached_remote.record(&c.relation_id);

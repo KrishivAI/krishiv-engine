@@ -82,6 +82,13 @@ pub enum StatisticsCall {
         /// The bits of the relative error.
         relative_error: u64,
     },
+    /// `df.stat.freqItems(cols, support)`; `None` is the unset field (Spark's default, 0.01).
+    FreqItems {
+        /// The columns, in result order.
+        columns: Vec<String>,
+        /// The bits of the support.
+        support: Option<u64>,
+    },
 }
 
 /// What the host built for one request.

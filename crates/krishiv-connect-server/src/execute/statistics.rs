@@ -29,6 +29,8 @@ use krishiv_session::{DataFrame, QueryOptions};
 use krishiv_types::DataType as SparkType;
 use prost::Message as _;
 
+mod freq_items;
+
 use super::{Input, Memo, arrow, build_local_relation, pivot_values, request_translated};
 use crate::manager::SessionEntry;
 use crate::udf::InlineUdfs;
@@ -189,6 +191,10 @@ async fn compute(
                 probabilities.iter().map(|&p| f64::from_bits(p)).collect();
             let error = f64::from_bits(*relative_error);
             approx_quantile(&mut run, input, columns, &probabilities, error).await?
+        }
+        StatisticsCall::FreqItems { columns, support } => {
+            let support = support.map_or(0.01, f64::from_bits);
+            freq_items::freq_items(&mut run, input, columns, support).await?
         }
     };
     let relation = local(entry, &batch).await?;
@@ -734,6 +740,14 @@ fn java_text(value: f64) -> String {
     if value.is_infinite() {
         let sign = if value < 0.0 { "-" } else { "" };
         return format!("{sign}Infinity");
+    }
+    let magnitude = value.abs();
+    if magnitude != 0.0 && !(1e-3..1e7).contains(&magnitude) && value.is_finite() {
+        // Java's `Double.toString` writes `9.0E-5` and `1.0E10`.
+        let text = format!("{value:e}");
+        let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+        let point = if mantissa.contains('.') { "" } else { ".0" };
+        return format!("{mantissa}{point}E{exponent}");
     }
     format!("{value:?}")
 }
