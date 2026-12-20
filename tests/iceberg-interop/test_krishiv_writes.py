@@ -174,8 +174,9 @@ def test_create_table_is_refused_in_0_3(ns, krishiv_writer, pyiceberg_catalog, d
     """Krishiv creates no Iceberg table in 0.3, so PyIceberg makes the tables above. A fix fails this test."""
     with pytest.raises(PySparkException) as e:
         krishiv_writer.sql(ddl.format(ns=ns))
-    assert e.value.getCondition() == "KRISHIV_UNSUPPORTED_FEATURE", e.value
+    condition = e.value.getCondition()
     assert not pyiceberg_catalog.table_exists(f"{ns}.c")
+    assert condition == "KRISHIV_UNSUPPORTED_FEATURE"
 
 
 def test_arrow_schema_matches_the_iceberg_schema():
