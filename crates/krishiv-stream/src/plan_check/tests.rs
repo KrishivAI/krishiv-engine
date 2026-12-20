@@ -331,3 +331,33 @@ fn manifest_operators_pair_by_ordinal_and_check_the_lineage_version() {
     }
     assert_eq!(OperatorKind::from_spark_name("stateStoreRestore"), None);
 }
+
+/// D5 (Fable r1 P2): a stored value encoding above the plan operator's is the version error,
+/// with the schema check on or off and under both matchings; equal or older is read.
+#[test]
+fn a_newer_value_encoding_is_the_version_error_even_without_the_schema_check() {
+    let with = |v: u8| {
+        let mut ops = agg(key(true, DataType::Long), vec![count()]);
+        for s in ops[0].states.values_mut() {
+            s.value_encoding_version = v;
+        }
+        ops
+    };
+    for matching in [Matching::Ordinal, Matching::Lineage] {
+        for schema_check in [true, false] {
+            let r = check_operators(&with(2), &with(1), matching, schema_check);
+            let err = r.unwrap_err();
+            assert_eq!(
+                err.error_class(),
+                ErrorClass::InvalidLogVersionMaxSupportedVersion
+            );
+            let msg = format!("{err:?}");
+            assert!(
+                msg.contains("state `default` of the `stateStoreSave` operator"),
+                "{msg}"
+            );
+            assert!(check_operators(&with(1), &with(1), matching, schema_check).is_ok());
+            assert!(check_operators(&with(1), &with(2), matching, schema_check).is_ok());
+        }
+    }
+}

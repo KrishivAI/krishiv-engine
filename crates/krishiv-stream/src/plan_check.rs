@@ -19,7 +19,8 @@
 use std::collections::BTreeMap;
 
 use krishiv_common::error::{
-    KrishivError, StateStoreKeySchemaNotCompatible, StateStoreValueSchemaNotCompatible,
+    InternalError, InvalidLogVersionMaxSupportedVersion, KrishivError,
+    StateStoreKeySchemaNotCompatible, StateStoreValueSchemaNotCompatible,
     StreamingStatefulOperatorNotMatchInStateMetadata,
 };
 use krishiv_state::StateOperatorId;
@@ -209,7 +210,9 @@ pub enum Matching {
 /// # Errors
 /// `STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA` when the operators do not pair, then
 /// `STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE` or `STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE` for the
-/// first state whose schema changed in a way Spark refuses.
+/// first state whose schema changed in a way Spark refuses;
+/// `INVALID_LOG_VERSION.MAX_SUPPORTED_VERSION` before those, also with `schema_check` off, for a
+/// stored state whose `value_encoding_version` is above the plan operator's (D5).
 pub fn match_operators(
     stored: &[OperatorDescriptor],
     plan: &[OperatorDescriptor],
@@ -224,6 +227,9 @@ pub fn match_operators(
         Matching::Lineage => lineage_pairs(stored, plan),
     }
     .ok_or_else(|| not_match(stored, plan))?;
+    for &(s, p) in &pairs {
+        check_value_encoding(&stored[s], &plan[p])?;
+    }
     if schema_check {
         for &(s, p) in &pairs {
             check_schemas(&stored[s], &plan[p])?;
@@ -316,6 +322,38 @@ fn check_schemas(
                 new_value_schema: struct_string(&new.value),
             }
             .into());
+        }
+    }
+    Ok(())
+}
+
+/// D5: a stored state whose value encoding is newer than the plan's operator reads is a hard
+/// version error, also with the schema check off (the bytes would be misread, not refused).
+fn check_value_encoding(
+    stored: &OperatorDescriptor,
+    plan: &OperatorDescriptor,
+) -> Result<(), KrishivError> {
+    for (name, new) in &plan.states {
+        let Some(old) = stored.states.get(name) else {
+            continue;
+        };
+        if old.value_encoding_version > new.value_encoding_version {
+            return Err(KrishivError::from(InvalidLogVersionMaxSupportedVersion {
+                max_supported_version: new.value_encoding_version.to_string(),
+                version: old.value_encoding_version.to_string(),
+            })
+            .with_cause(
+                InternalError {
+                    message: format!(
+                        "state `{name}` of the `{}` operator was written with value encoding \
+                         version {}; this build reads up to {}",
+                        plan.kind.spark_name(),
+                        old.value_encoding_version,
+                        new.value_encoding_version
+                    ),
+                }
+                .into(),
+            ));
         }
     }
     Ok(())

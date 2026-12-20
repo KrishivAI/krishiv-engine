@@ -115,6 +115,9 @@ fn config() -> StartConfig {
         max_ancestors: 64,
         destructive_hold_back: false,
         state_format_version: 1,
+        state_backends: vec!["memory".to_owned(), "slatedb".to_owned()],
+        key_group_hash: 1,
+        key_groups: 4096,
         plan_features: ReaderFeatures::all(),
         started_at_ms: 1_765_000_000_000,
     }
@@ -892,4 +895,142 @@ async fn an_intact_manifest_that_does_not_decode_is_a_hard_error_not_damage() {
         msg.contains("`manifests/2.json` is intact but does not decode"),
         "{msg}"
     );
+}
+
+/// Manifest 2 over manifest 1, with its first snapshot changed by `edit` (the checksum is kept
+/// valid unless `edit` breaks it) and written by Krishiv 0.9.0.
+async fn with_snapshot(edit: impl Fn(&mut StateSnapshot)) -> CheckpointLog {
+    let (_, log) = ran(&[1]).await;
+    let mut m = manifest(2, 0);
+    m.engine_version = "0.9.0".to_owned();
+    if let Some(s) = m.state.values_mut().flatten().next() {
+        edit(s);
+    }
+    assert!(log.create_manifest(&m).await.is_ok());
+    log
+}
+
+fn resnapshot(s: &mut StateSnapshot, backend: &str, format_version: u16) {
+    *s = StateSnapshot::new(
+        s.namespace.clone(),
+        s.groups.clone(),
+        backend,
+        format_version,
+        &Arc::clone(&s.handle),
+    );
+}
+
+/// Fable r1 P2 (D5, state half): a snapshot of a newer state format or of a backend this build
+/// lacks is the version error under both `onCorruptCheckpoint` values, before the plan check
+/// and `verify`; nothing is restored and the refusal is not counted.
+#[tokio::test]
+async fn a_newer_builds_state_is_the_version_error_never_fallen_back_from() {
+    type Edit = fn(&mut StateSnapshot);
+    let cases: [(&str, Edit, &str); 2] = [
+        (
+            "format",
+            |s| resnapshot(s, "memory", 7),
+            "in state format 7; this build reads up to 1",
+        ),
+        (
+            "backend",
+            |s| resnapshot(s, "backend_of_a_newer_build", 1),
+            "state backend `backend_of_a_newer_build`, which this build does not have (it has \
+             memory, slatedb)",
+        ),
+    ];
+    for (what, edit, text) in cases {
+        for config in [config(), fail()] {
+            let log = with_snapshot(edit).await;
+            let fake = Fake {
+                refuse_plan_at: Some(2),
+                ..Fake::default()
+            };
+            let r = start(&log, &config, &fake).await;
+            assert_eq!(
+                class(&r),
+                Some(ErrorClass::InvalidLogVersionMaxSupportedVersion),
+                "{what}"
+            );
+            let msg = format!("{:?}", r.unwrap_err());
+            assert!(msg.contains(text), "{what}: {msg}");
+            assert!(msg.contains("Krishiv 0.9.0"), "{what}: {msg}");
+            assert!(msg.contains("`manifests/2.json`"), "{what}: {msg}");
+            assert!(fake.verified.lock().unwrap().is_empty(), "{what}");
+            let ended = log.end(1).await.unwrap().unwrap().unwrap();
+            assert!(matches!(ended.reason, EndReason::Failed { .. }), "{what}");
+            let generations = log.generations(Some(0)).await.unwrap();
+            assert!(generations.iter().all(|g| !g.restored), "{what}");
+            // Not counted: the next start with this build is refused the same way, not by a limit.
+            let again = start(&log, &config, &fake).await;
+            assert_eq!(
+                class(&again),
+                Some(ErrorClass::InvalidLogVersionMaxSupportedVersion),
+                "{what}"
+            );
+        }
+    }
+}
+
+/// D5: the checksum is read first, so a snapshot record whose version is flipped (or any field)
+/// is damage: fallen back from under `previous` without a `verify` of it, a read error owing
+/// `Full` under `fail`.
+#[tokio::test]
+async fn a_damaged_snapshot_record_is_damage_even_with_a_newer_version() {
+    let flip = |s: &mut StateSnapshot| s.format_version = 7;
+    let log = with_snapshot(flip).await;
+    let fake = Fake::default();
+    let s = start(&log, &config(), &fake).await.unwrap();
+    assert_eq!(s.restored.map(|m| m.epoch), Some(EpochId(1)));
+    let fb = s.fall_back.unwrap();
+    assert_eq!(fb.skipped[0].epoch, 2);
+    assert!(fb.skipped[0].reason.contains("checksum mismatch"), "{fb:?}");
+    let verified = fake.verified.lock().unwrap().clone();
+    assert!(
+        verified.iter().all(|(h, _)| h.starts_with(b"e1")),
+        "{verified:?}"
+    );
+
+    let log = with_snapshot(flip).await;
+    let r = start(&log, &fail(), &Fake::default()).await;
+    assert_eq!(
+        class(&r),
+        Some(ErrorClass::CannotLoadStateStoreUncategorized)
+    );
+    let ended = log.end(1).await.unwrap().unwrap().unwrap();
+    assert!(matches!(ended.reason, EndReason::StateReadError { .. }));
+    assert_eq!(ended.verify, VerifyOutcome::Pending);
+}
+
+/// D5: another key-group hash version or count is refused under both values, never fallen back
+/// from; a newer hash version is the version error.
+#[tokio::test]
+async fn another_key_group_hash_or_count_is_refused() {
+    let cases = [
+        (
+            2,
+            4096,
+            Some(ErrorClass::InvalidLogVersionMaxSupportedVersion),
+        ),
+        (0, 4096, Some(ErrorClass::InternalError)),
+        (1, 8192, Some(ErrorClass::InternalError)),
+    ];
+    for (hash, groups, want) in cases {
+        for config in [config(), fail()] {
+            let (_, log) = ran(&[1]).await;
+            let mut m = manifest(2, 0);
+            m.key_group_hash = hash;
+            m.key_groups = groups;
+            assert!(log.create_manifest(&m).await.is_ok());
+            let r = start(&log, &config, &Fake::default()).await;
+            assert_eq!(class(&r), want, "{hash} {groups}");
+            let msg = format!("{:?}", r.unwrap_err());
+            assert!(
+                msg.contains(&format!("has {groups} key groups of hash version {hash}")),
+                "{msg}"
+            );
+            let generations = log.generations(Some(0)).await.unwrap();
+            assert!(generations.iter().all(|g| !g.restored));
+        }
+    }
 }

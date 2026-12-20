@@ -4,8 +4,10 @@
 //! `metadata` is gone; step 2 takes the next generation and records the verify depth it owes
 //! (D4); step 3 lists the manifests (B_max), refuses a commit marker above them and runs the
 //! downgrade check (D5); the limits of D3 (`maxFailedStarts`, `maxAncestors`) refuse before
-//! anything is cloned; step 3a checks the plan (D1, D2) and verifies the candidates from the
-//! newest down, falling back under an effective `previous`, and writes `generations/<g>.restore`.
+//! anything is cloned; step 3a checks each candidate's plan features, key groups and snapshot
+//! records (D5: a newer state format or an unknown backend is a hard error, a bad record checksum
+//! is damage), then the plan (D1, D2), and verifies the candidates from the newest down, falling
+//! back under an effective `previous`, and writes `generations/<g>.restore`.
 //!
 //! The plan checks, the snapshots' ancestry and their verification come from the caller
 //! ([`StartChecks`]): the runtime implements it over the analyzed plan and the state backend.
@@ -21,8 +23,8 @@
 use std::future::Future;
 
 use krishiv_common::error::{
-    CannotLoadStateStoreUncategorized, InternalError, KrishivError,
-    KrishivStreamCheckpointPlanFeatures, KrishivStreamStateAncestryLimit,
+    CannotLoadStateStoreUncategorized, InternalError, InvalidLogVersionMaxSupportedVersion,
+    KrishivError, KrishivStreamCheckpointPlanFeatures, KrishivStreamStateAncestryLimit,
     StreamingCheckpointMissingMetadataFile,
 };
 use krishiv_plan_codec::ReaderFeatures;
@@ -58,6 +60,14 @@ pub struct StartConfig {
     pub destructive_hold_back: bool,
     /// The highest `StateSnapshot` format version this build writes and reads (D5).
     pub state_format_version: u16,
+    /// The state backends this build has (`StateSnapshot::backend` names, e.g. `memory`,
+    /// `slatedb`); a snapshot of another backend is a hard error, never fallen back from (D5).
+    pub state_backends: Vec<String>,
+    /// The `H_kg` version this build hashes keys with; a manifest of another is refused (D5).
+    pub key_group_hash: u32,
+    /// The number of key groups this build routes to; a manifest with another count is refused
+    /// (D5).
+    pub key_groups: u32,
     /// The ADR 0040 plan features this build implements (E22); a manifest that needs another one
     /// is refused, never fallen back from (D5). `ReaderFeatures::all()` outside tests.
     pub plan_features: ReaderFeatures,
@@ -300,10 +310,23 @@ pub async fn start<C: StartChecks + Sync>(
                 ) {
                     return Err(refusal.failed(err).await);
                 }
+                if let Err(e) = check_key_groups(config, manifest) {
+                    return Err(refusal.failed(e).await);
+                }
+                // Before the plan check, `verify` and the depth limit (Fable r1 P2).
+                let damaged = match check_snapshots(config, manifest) {
+                    Err(e) => return Err(refusal.failed(e).await),
+                    Ok(damaged) => damaged,
+                };
                 if let Err(e) = checks.check_plan(manifest) {
                     return Err(refusal.failed(e).await);
                 }
-                match verify_all(checks, manifest, verify).await {
+                let verified = match damaged {
+                    // A damaged snapshot record: fallen back from like a damaged state file.
+                    Some(d) => Err(d),
+                    None => verify_all(checks, manifest, verify).await,
+                };
+                match verified {
                     Ok(()) => {
                         // The limit applies to the manifest the start restores from, so after a
                         // fall-back to A's depth, never M's (Fable r5 nit 4). Nothing is cloned yet.
@@ -469,6 +492,100 @@ fn intact_unreadable(config: &StartConfig, epoch: u64, e: &CheckpointFileError) 
         }
         .into()
     })
+}
+
+/// D5: a manifest whose key groups another hash version or count produced is refused, never
+/// fallen back from (every retained manifest has the same ones).
+fn check_key_groups(config: &StartConfig, manifest: &Manifest) -> Result<(), KrishivError> {
+    if manifest.key_group_hash == config.key_group_hash && manifest.key_groups == config.key_groups
+    {
+        return Ok(());
+    }
+    let message = format!(
+        "checkpoint file `{}` (written by Krishiv {}) has {} key groups of hash version {}; this \
+         build has {} of hash version {}",
+        Manifest::path(manifest.epoch),
+        manifest.engine_version,
+        manifest.key_groups,
+        manifest.key_group_hash,
+        config.key_groups,
+        config.key_group_hash
+    );
+    if manifest.key_group_hash > config.key_group_hash {
+        return Err(KrishivError::from(InvalidLogVersionMaxSupportedVersion {
+            max_supported_version: config.key_group_hash.to_string(),
+            version: manifest.key_group_hash.to_string(),
+        })
+        .with_cause(InternalError { message }.into()));
+    }
+    Err(InternalError { message }.into())
+}
+
+/// D5 over each snapshot record of `manifest`, before any state is read: a bad checksum is damage
+/// (`Ok(Some)`, fallen back from); a format version above this build's or a backend it does not
+/// have is the hard version error, under both `onCorruptCheckpoint` values. The checksum comes
+/// first, so a flipped version reads as damage, never as a newer build.
+fn check_snapshots(
+    config: &StartConfig,
+    manifest: &Manifest,
+) -> Result<Option<VerifyError>, KrishivError> {
+    let path = Manifest::path(manifest.epoch);
+    let mut damaged = None;
+    for snapshot in manifest.state.values().flatten() {
+        let ns = &snapshot.namespace;
+        let what = format!(
+            "snapshot `{}` of operator {:?}, key groups {}..{}, in `{path}`",
+            ns.name, ns.operator, snapshot.groups.start, snapshot.groups.end
+        );
+        if !snapshot.checksum_ok() {
+            damaged.get_or_insert(VerifyError::Damaged {
+                file: path.clone(),
+                cause: format!("{what}: checksum mismatch"),
+            });
+            continue;
+        }
+        if snapshot.format_version > config.state_format_version {
+            return Err(KrishivError::from(InvalidLogVersionMaxSupportedVersion {
+                max_supported_version: config.state_format_version.to_string(),
+                version: snapshot.format_version.to_string(),
+            })
+            .with_cause(
+                InternalError {
+                    message: format!(
+                        "{what} was written by Krishiv {} in state format {}; this build reads \
+                         up to {}",
+                        manifest.engine_version,
+                        snapshot.format_version,
+                        config.state_format_version
+                    ),
+                }
+                .into(),
+            ));
+        }
+        if !config
+            .state_backends
+            .iter()
+            .any(|b| b.as_str() == &*snapshot.backend)
+        {
+            return Err(KrishivError::from(InvalidLogVersionMaxSupportedVersion {
+                max_supported_version: config.state_format_version.to_string(),
+                version: snapshot.format_version.to_string(),
+            })
+            .with_cause(
+                InternalError {
+                    message: format!(
+                        "{what} was written by Krishiv {} with state backend `{}`, which this \
+                         build does not have (it has {})",
+                        manifest.engine_version,
+                        snapshot.backend,
+                        config.state_backends.join(", ")
+                    ),
+                }
+                .into(),
+            ));
+        }
+    }
+    Ok(damaged)
 }
 
 /// One more than the deepest snapshot `manifest` names, and that snapshot's name for the error.
