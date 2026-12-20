@@ -96,6 +96,79 @@ struct FakeIo {
     initial_calls: AtomicUsize,
     sent: Mutex<Vec<(TaskId, SourceControl)>>,
     writer: FakeWriter,
+    hook: Option<FakeHook>,
+}
+
+/// A `foreachBatch` fake. A call with an event set sends it, then runs until its actions are
+/// cancelled (a call whose input was lost); otherwise it returns at once. It returns
+/// `user_error` when set, else `Ok`.
+struct FakeHook {
+    tx: mpsc::UnboundedSender<CoordinatorEvent>,
+    during: Mutex<Option<CoordinatorEvent>>,
+    user_error: bool,
+    cancelled: tokio::sync::Notify,
+    log: Mutex<Vec<String>>,
+}
+
+impl FakeHook {
+    fn new(tx: mpsc::UnboundedSender<CoordinatorEvent>, during: Option<CoordinatorEvent>) -> Self {
+        Self {
+            tx,
+            during: Mutex::new(during),
+            user_error: false,
+            cancelled: tokio::sync::Notify::new(),
+            log: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn note(&self, line: String) {
+        if let Ok(mut log) = self.log.lock() {
+            log.push(line);
+        }
+    }
+
+    fn log(&self) -> Vec<String> {
+        self.log.lock().map(|l| l.clone()).unwrap_or_default()
+    }
+}
+
+impl BatchSinkHook for FakeHook {
+    fn call(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+        Box::pin(async move {
+            self.note(format!("call {}", epoch.0));
+            let during = self.during.lock().ok().and_then(|mut d| d.take());
+            if let Some(event) = during {
+                let _sent = self.tx.send(event);
+                self.cancelled.notified().await;
+            }
+            self.note(format!("returned {}", epoch.0));
+            if self.user_error {
+                Err(InternalError {
+                    message: "user error".to_owned(),
+                }
+                .into())
+            } else {
+                Ok(())
+            }
+        })
+    }
+
+    fn cancel(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+        self.note(format!("cancel {}", epoch.0));
+        self.cancelled.notify_one();
+        Box::pin(async { Ok(()) })
+    }
+}
+
+fn lost(task: TaskId) -> CoordinatorEvent {
+    CoordinatorEvent::TaskLost {
+        task,
+        worker_dead: true,
+        error: InternalError {
+            message: "worker lost".to_owned(),
+        }
+        .into(),
+    }
 }
 
 impl FakeIo {
@@ -112,6 +185,7 @@ impl FakeIo {
                 commits: AtomicUsize::new(0),
                 cancel_on_commit: Mutex::new(None),
             },
+            hook: None,
         }
     }
 
@@ -136,14 +210,7 @@ impl CoordinatorIo for FakeIo {
     fn send(&self, task: TaskId, msg: SourceControl) -> BoxFuture<'_, Result<(), KrishivError>> {
         if let SourceControl::StartEpoch { context, .. } = &msg {
             let event = if self.lose.load(Ordering::SeqCst) {
-                CoordinatorEvent::TaskLost {
-                    task,
-                    worker_dead: true,
-                    error: InternalError {
-                        message: "worker lost".to_owned(),
-                    }
-                    .into(),
-                }
+                lost(task)
             } else {
                 CoordinatorEvent::Ack(ack(context.epoch, task))
             };
@@ -204,7 +271,7 @@ impl CoordinatorIo for FakeIo {
     }
 
     fn batch_sink(&self) -> Option<&dyn BatchSinkHook> {
-        None
+        self.hook.as_ref().map(|h| h as &dyn BatchSinkHook)
     }
 
     fn writer(&self) -> &dyn CheckpointWriter {
@@ -444,4 +511,97 @@ async fn a_cancel_after_the_sink_commit_leaves_the_group_without_its_marker() {
         run.run_epoch(20, &[]).await.is_err(),
         "a cancelled run takes no epoch"
     );
+}
+
+fn hooked(during: Option<CoordinatorEvent>, user_error: bool) -> FakeIo {
+    let mut io = FakeIo::new(5);
+    let mut hook = FakeHook::new(io.tx.clone(), during);
+    hook.user_error = user_error;
+    io.hook = Some(hook);
+    io
+}
+
+fn hook_log(io: &FakeIo) -> Vec<String> {
+    io.hook.as_ref().map(FakeHook::log).unwrap_or_default()
+}
+
+fn message(e: &KrishivError) -> String {
+    e.to_string()
+}
+
+#[tokio::test]
+async fn the_hook_runs_once_per_epoch_in_order_before_the_manifest() {
+    let io = hooked(None, false);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(0)))
+    );
+    io.end.store(9, Ordering::SeqCst);
+    assert_eq!(
+        run.run_epoch(20, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(1)))
+    );
+    assert_eq!(
+        hook_log(&io),
+        vec!["call 0", "returned 0", "call 1", "returned 1"]
+    );
+    assert!(store.get(&Manifest::path(EpochId(1))).is_some());
+}
+
+/// T12 (R14, S0 §2.7): a worker dies during the call. The call's actions are cancelled, the
+/// call is waited for, its outcome is dropped (a normal return or the user's error alike) and
+/// the attempt fails with the lost task; the epoch gets no manifest and no commit.
+#[tokio::test]
+async fn a_worker_lost_during_the_call_drops_its_outcome_and_fails_with_the_loss() {
+    for user_error in [false, true] {
+        let io = hooked(Some(lost(task(1))), user_error);
+        let store = MemoryCheckpointStore::new();
+        let mut run = new_loop(&io, &store);
+        let outcome = run.run_epoch(10, &[]).await;
+        let Err(error) = outcome else {
+            panic!("user_error {user_error}: the epoch ran: {outcome:?}");
+        };
+        assert!(
+            message(&error).contains("worker lost"),
+            "user_error {user_error}: {error}"
+        );
+        assert_eq!(
+            hook_log(&io),
+            vec!["call 0", "cancel 0", "returned 0"],
+            "user_error {user_error}"
+        );
+        assert!(store.get(&Manifest::path(EpochId(0))).is_none());
+        assert_eq!(io.writer.commits.load(Ordering::SeqCst), 0);
+        assert!(run.run_epoch(20, &[]).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_during_the_call_cancels_its_actions_and_waits_for_it() {
+    let io = hooked(Some(CoordinatorEvent::Cancel), false);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Cancelled)
+    );
+    assert_eq!(hook_log(&io), vec!["call 0", "cancel 0", "returned 0"]);
+    assert!(store.get(&Manifest::path(EpochId(0))).is_none());
+    assert!(run.run_epoch(20, &[]).await.is_err());
+}
+
+#[tokio::test]
+async fn a_user_error_with_no_failure_recorded_ends_the_attempt_with_it() {
+    let io = hooked(None, true);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    let outcome = run.run_epoch(10, &[]).await;
+    let Err(error) = outcome else {
+        panic!("the epoch ran: {outcome:?}");
+    };
+    assert!(message(&error).contains("user error"), "{error}");
+    assert_eq!(hook_log(&io), vec!["call 0", "returned 0"]);
+    assert!(store.get(&Manifest::path(EpochId(0))).is_none());
 }

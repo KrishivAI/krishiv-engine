@@ -18,14 +18,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use futures::future::{Either, select};
+use futures::future::{Either, join, select};
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_types::stream::{EpochContext, EpochId, EpochRecord, SourceId, SourceSplit, TaskId};
 
 use super::cut::{Assignment, NoDataRule, OperatorNoData, first_seen, has_new_data, read_starts};
 use super::epoch::{AckOutcome, EpochTracker};
-use super::io::{CoordinatorEvent, CoordinatorIo, Offsets};
+use super::io::{BatchSinkHook, CoordinatorEvent, CoordinatorIo, Offsets};
 use super::store::{CheckpointStore, CreateOutcome};
 use super::watermark::{TaskAck, WatermarkTracker};
 use super::write::{Write, WriteDone, WriteKind, WriteLane};
@@ -285,8 +285,11 @@ impl<'a> EpochBatchedLoop<'a> {
         let Some(()) = self.wait_acks(epoch).await? else {
             return Ok(EpochOutcome::Cancelled);
         };
-        if let Some(hook) = self.io.batch_sink() {
-            hook.call(epoch).await?;
+        let io = self.io;
+        if let Some(hook) = io.batch_sink() {
+            let Some(()) = self.call_hook(hook, epoch).await? else {
+                return Ok(EpochOutcome::Cancelled);
+            };
         }
         self.tracker.align(epoch)?;
         self.no_data.ran();
@@ -355,6 +358,35 @@ impl<'a> EpochBatchedLoop<'a> {
             Either::Left((event, _)) => Step::Event(event),
             Either::Right((done, _)) => Step::Write(done),
         }
+    }
+
+    /// R14: the `foreachBatch` call for `epoch`, reading events meanwhile (S0 §2.7). A failure
+    /// recorded before the call returns (a lost task, a refused ack) or a `Cancel` cancels the
+    /// call's actions; the call is still waited for, since it holds the retry, and its outcome,
+    /// an error or a normal return, is dropped: the failure is returned, or `None` on `Cancel`.
+    /// With no such event the call's own result is returned; its error is the user's. No write
+    /// is in flight here: the record's create finished and the previous epoch's writes were
+    /// waited for.
+    async fn call_hook(
+        &mut self,
+        hook: &dyn BatchSinkHook,
+        epoch: EpochId,
+    ) -> Result<Option<()>, KrishivError> {
+        let mut call = hook.call(epoch);
+        let failure = loop {
+            match select(self.io.next_event(), &mut call).await {
+                Either::Right((result, _)) => return result.map(Some),
+                Either::Left((event, _)) => match self.on_event(event) {
+                    Ok(true) => {}
+                    Ok(false) => break None,
+                    Err(e) => break Some(e),
+                },
+            }
+        };
+        // The cancel's own error is not the attempt's failure: the failure recorded first is
+        // (S0 §2.7), and a cancelled query stays cancelled.
+        let (_cancel, _dropped_outcome) = join(hook.cancel(epoch), call).await;
+        failure.map_or(Ok(None), Err)
     }
 
     /// Handles an event; `Ok(false)` on `Cancel`.
