@@ -113,6 +113,9 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.sql.timeType.enabled", &TIME_TYPE),
     ("krishiv.state.putBufferBytes", &STATE_PUT_BUFFER_BYTES),
     ("krishiv.statement.chunkBytes", &STATEMENT_CHUNK_BYTES),
+    ("krishiv.stream.maxFrameBytes", &STREAM_MAX_FRAME_BYTES),
+    ("krishiv.stream.minInputBytes", &STREAM_MIN_INPUT_BYTES),
+    ("krishiv.stream.receiverBytes", &STREAM_RECEIVER_BYTES),
     ("krishiv.write.idempotencyKey", &WRITE_IDEMPOTENCY_KEY),
     ("spark.sql.shuffle.partitions", &SHUFFLE_PARTITIONS_HINT),
     ("krishiv.access.external.token", &ACCESS_EXTERNAL_TOKEN),
@@ -153,6 +156,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &DELTA_MAX_COMMIT_ATTEMPTS,
     ),
     ("krishiv.exec.dataflowScheduling", &EXEC_DATAFLOW_SCHEDULING),
+    ("krishiv.io.binaryFile.maxLength", &BINARY_FILE_MAX_LENGTH),
     (
         "krishiv.io.coalesceWasteDivisor",
         &IO_COALESCE_WASTE_DIVISOR,
@@ -165,6 +169,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.statement.maxStoreBytes",
         &STATEMENT_MAX_STORE_BYTES,
+    ),
+    (
+        "krishiv.stream.maxEpochInterval",
+        &STREAM_MAX_EPOCH_INTERVAL,
     ),
     ("krishiv.system.queries.capacity", &SYSTEM_QUERIES_CAPACITY),
     ("spark.connect.grpc.binding.port", &CONNECT_PORT),
@@ -683,6 +691,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &LEGACY_VIEW_SCHEMA_BINDING_MODE,
     ),
     (
+        "spark.sql.sources.binaryFile.maxLength",
+        &BINARY_FILE_MAX_LENGTH,
+    ),
+    (
         "spark.sql.sources.bucketing.maxBuckets",
         &BUCKETING_MAX_BUCKETS,
     ),
@@ -717,6 +729,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.connect.pythonFunctions.catalog",
         &CONNECT_PYTHON_FUNCTIONS_CATALOG,
+    ),
+    (
+        "krishiv.experimental.stream.adaptEpochs",
+        &EXPERIMENTAL_STREAM_ADAPT_EPOCHS,
     ),
     (
         "krishiv.flightSql.maxCommandResultBytes",

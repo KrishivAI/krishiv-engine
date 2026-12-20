@@ -1727,6 +1727,7 @@ fn capabilities_and_metadata_needs() {
         page_checksums: false,
         write: false,
         random_access: None,
+        fixed_schema: Default::default(),
         suffixes: crate::text::codec::CompressionSuffixes::default(),
     };
     assert!(

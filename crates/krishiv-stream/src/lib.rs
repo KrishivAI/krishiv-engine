@@ -14,6 +14,7 @@ pub mod checkpoint_file;
 pub mod checkpoint_log;
 pub mod checkpoint_root;
 pub mod context;
+pub mod coordinator;
 pub mod generation;
 pub mod manifest;
 pub mod operator;
@@ -21,6 +22,7 @@ pub mod plan_check;
 pub mod recovery;
 pub mod sink;
 pub mod source;
+pub mod task;
 
 pub use ack::{BarrierAck, EventTimeStats};
 pub use checkpoint_file::WriterId;
