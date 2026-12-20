@@ -13,8 +13,9 @@
 //!   Iceberg schema and refuses one that differs (`UNSUPPORTED_FEATURE.TABLE_OPERATION`).
 //! - **Cache.** Every caller is the server (no delegation here), so one answer per table is kept for
 //!   [`table::METADATA_TTL`](super::table::METADATA_TTL); `REFRESH TABLE` drops it and moves the epoch.
-//! - **Writes.** None yet (IF-2 PR 2): the catalog's write half is absent, so writes and DDL are refused by
-//!   the capability check, and `option.write = true` is refused at startup.
+//! - **Writes.** Iceberg tables only, with `option.write = true`: the commit goes through the metastore's
+//!   pointer store (`HmsPointerStore` for Hive, `GluePointerStore` for Glue). The catalog has no DDL surface,
+//!   so DDL is refused by the capability check; other formats are read-only.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};

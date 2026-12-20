@@ -257,11 +257,19 @@ impl GluePointerStore {
         if current.parameter(METADATA_LOCATION) != Some(base) {
             return Err(Stop::Conflict);
         }
+        // Without a `VersionId` the update has no optimistic lock and a concurrent commit could be
+        // overwritten silently (Java can fall back on a lock manager; Krishiv has none): refuse before sending.
+        let Some(version_id) = current.version_id() else {
+            return Err(Stop::Failed(
+                "Glue returned the table without a VersionId, so the swap cannot be made safely"
+                    .to_owned(),
+            ));
+        };
         let input = table_input(&self.table, &current, proposed, base);
         match client.update_table(
             &self.database,
             &input,
-            current.version_id(),
+            Some(version_id),
             self.settings.skip_archive,
         ) {
             Ok(()) => Ok(()),

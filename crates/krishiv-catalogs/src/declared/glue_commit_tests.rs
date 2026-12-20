@@ -42,6 +42,8 @@ pub(super) struct GlueState {
     pub(super) updates: Vec<Value>,
     pub(super) gets: usize,
     pub(super) faults: VecDeque<Fault>,
+    /// `GetTable` leaves `VersionId` out.
+    pub(super) hide_version: bool,
 }
 
 /// A Glue server holding `db.t`: `GetTable` answers it with its `VersionId`; `UpdateTable` checks the
@@ -79,7 +81,9 @@ impl FakeGlue {
                 "GetTable" if body["Name"] == "t" && body["DatabaseName"] == "db" => {
                     s.gets += 1;
                     let mut t = s.table.clone();
-                    t.insert("VersionId".to_owned(), json!(s.version.to_string()));
+                    if !s.hide_version {
+                        t.insert("VersionId".to_owned(), json!(s.version.to_string()));
+                    }
                     Reply::Json(200, json!({ "Table": t }).to_string())
                 }
                 "UpdateTable" => {
@@ -421,6 +425,18 @@ fn a_moved_version_is_a_conflict() {
         .push_back(Fault::Refuse(400, "ConcurrentModificationException"));
     assert!(matches!(swap(&r, BASE), SwapOutcome::Conflict));
     assert_eq!(r.fake.parameter("metadata_location").unwrap(), BASE);
+}
+
+#[test]
+fn a_table_without_a_version_id_is_refused_before_anything_is_sent() {
+    let r = rig(true);
+    r.fake.state().hide_version = true;
+    match swap(&r, BASE) {
+        SwapOutcome::Failed(e) => assert_eq!(e.error_class(), ErrorClass::KrishivCatalogFailure),
+        other => panic!("{other:?}"),
+    }
+    assert!(r.fake.state().updates.is_empty());
+    assert_eq!(r.swapped.load(Ordering::SeqCst), 0);
 }
 
 #[test]
