@@ -15,6 +15,9 @@ impl Session {
         original: &str,
         ids: &[krishiv_sql::ast::Span],
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_create_table(t, original).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         #[cfg(feature = "delta")]
         if let Some(path) = self.delta_path_target(t, &env)? {
@@ -128,7 +131,13 @@ impl Session {
                 table.columns = self.declared_columns(t, original, &typed_partitions)?;
                 // `CREATE TABLE t USING fmt LOCATION 'dir'` without columns: Spark reads the schema, and the partition
                 // columns of `key=value` directories, from the files (SQL-19).
-                let discovered: Vec<String> = if table.columns.is_empty() {
+                let fixed = fixed_columns(&table.provider)
+                    .filter(|_| table.columns.is_empty() && !external)
+                    .filter(|_| layout.partition_by.is_empty() && layout.bucket.is_none());
+                let discovered: Vec<String> = if let Some(columns) = fixed {
+                    table.columns = columns;
+                    Vec::new()
+                } else if table.columns.is_empty() {
                     check_inferable(&layout, external, &table.provider_written)?;
                     let unable = || -> KrishivError {
                         krishiv_common::error::UnableToInferSchema {
@@ -474,9 +483,12 @@ impl Session {
         if table.managed {
             self.allow_managed_location(&table.namespace, &table.name, &table.location);
         }
-        let checked = self
-            .authorize_location(&table.location, table.managed)
-            .await?;
+        let checked = crate::grants::engine_dir(
+            table.managed,
+            &table.location,
+            self.authorize_location(&table.location, table.managed),
+        )
+        .await?;
         // Spark creates the directory of a managed table only; an external table's location is
         // made by its first write. The directory made is the canonical one checked, verified level by
         // level, so a link swapped in after the check makes nothing outside it.
@@ -578,18 +590,25 @@ impl Session {
         // the table directory on the way to being refused (the writer asks again for the files it writes).
         let owned = if replace.is_some() {
             // The replaced table's directory: written, never made.
-            self.authorize_path(&table.location, &[Privilege::Modify], StatementClass::Write)
-                .await?;
+            crate::grants::engine_dir(
+                table.managed,
+                &table.location,
+                self.authorize_path(&table.location, &[Privilege::Modify], StatementClass::Write),
+            )
+            .await?;
             None
         } else if table.managed {
             self.allow_managed_location(&table.namespace, &table.name, &table.location);
-            let checked = self
-                .authorize_path(
+            let checked = crate::grants::engine_dir(
+                true,
+                &table.location,
+                self.authorize_path(
                     &table.location,
                     &[Privilege::Modify, Privilege::Create],
                     StatementClass::Write,
-                )
-                .await?;
+                ),
+            )
+            .await?;
             // The canonical directory checked is the one made: its parents level by level, each verified,
             // then the directory itself, verified again (a link swapped in after the check makes nothing
             // that stays outside; the writer re-checks every path it writes).
@@ -860,6 +879,9 @@ impl Session {
 
     /// `DROP TABLE [IF EXISTS] name [PURGE]`.
     pub(crate) async fn exec_drop_table(&self, d: &DropTable) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_drop_table(d).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = self.table_or_session_view(&d.name, &env)?;
         self.drop_named_table(&name, &env, d.if_exists).await?;
@@ -1259,6 +1281,14 @@ impl Session {
         operation: &str,
         env: &QueryEnv,
     ) -> Result<Result<(TableName, String), KrishivError>, KrishivError> {
+        // A declared catalog's table (W1 step 3): its row-level table is its provider's; the
+        // statement's own check asked `Modify` on it.
+        if let Some(parts) = self.declared_write_parts(table, env)? {
+            return Ok(self
+                .load_declared_target(&parts, env)
+                .await
+                .map(|target| (target.entry().0, target.quoted())));
+        }
         let name = self.table_name(table, env)?;
         // `delta.`/path``: a Delta table by path (no catalog entry), read as its scans read it.
         // The raw path beside its quoted form.
@@ -1444,6 +1474,29 @@ pub(super) fn new_table_location(
         None => managed_location(warehouse, &name.namespace, &name.name),
     };
     Ok((external, location))
+}
+
+/// The columns of a source whose schema does not come from its files: Spark creates a
+/// `binaryFile` table with them even when it names no location.
+fn fixed_columns(provider: &str) -> Option<Vec<StoreColumn>> {
+    use krishiv_types::DataType;
+    let column = |name: &str, data_type| StoreColumn {
+        name: name.to_owned(),
+        data_type,
+        nullable: true,
+        default: None,
+        comment: None,
+        char_varchar: None,
+        metric: None,
+    };
+    provider.eq_ignore_ascii_case("binaryfile").then(|| {
+        vec![
+            column("path", DataType::String),
+            column("modificationTime", DataType::Timestamp),
+            column("length", DataType::Long),
+            column("content", DataType::Binary),
+        ]
+    })
 }
 
 /// The refusals of a `CREATE TABLE` without columns before its schema is read from the files: Spark infers

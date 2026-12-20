@@ -593,3 +593,22 @@ pub static CONNECT_PYTHON_FUNCTIONS_CATALOG: ConfigEntry = ConfigEntry {
     version_added: "0.3.0",
     spark_alias: None,
 };
+
+/// `krishiv.statement.allowedOriginsFile` (HQ-E3, ADR 0067 §1).
+pub static STATEMENT_ALLOWED_ORIGINS_FILE: ConfigEntry = ConfigEntry {
+    key: "krishiv.statement.allowedOriginsFile",
+    value_type: ValueType::String,
+    default: None,
+    doc: "Path of a file that lists the web origins (`https://console.example.com`: scheme, host, an optional \
+          port; one per line, blank lines and lines starting with `#` skipped) whose pages may call the SQL \
+          statement API (`/api/sql/v1/`) from a browser. A listed origin's preflight (`OPTIONS`) is answered \
+          without a token; an answer to a request that carries a token names the origin in \
+          `Access-Control-Allow-Origin`. Credentials (cookies) are never allowed, and no other route (Spark \
+          Connect, Arrow Flight SQL, the admin listener) answers cross-origin. The file is read at start, where \
+          a missing file or an entry that is not an origin stops the server, and again on `SIGHUP`, where a bad \
+          file is logged and the last good list stays. Unset, the default, no origin is allowed.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};

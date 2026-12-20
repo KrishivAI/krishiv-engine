@@ -43,6 +43,7 @@ not print the derived value. `EXPLAIN ANALYZE` prints the limit the query ran un
 Settings are given as `--conf KEY=VALUE`. The server is standalone: one process plans and runs every query
 itself, and there is no coordinator or worker mode yet (see [distributed](#distributed)). See [configuration](../reference/config/index.md) and
 [known differences](../concepts/known-differences.md#krishiv-server-spark-connect).
+To connect a stock PySpark client to the server, see [Connect PySpark](run-krishiv-in-docker.md#connect-pyspark).
 
 ```bash
 krishiv server --port 8080 --connect-port 15002
@@ -68,6 +69,8 @@ read by the server itself and never become session configuration):
   one admin token.
 - **OIDC:** `krishiv.auth.oidc.issuer`, `audience` and the role lists `krishiv.auth.oidc.roles.*`. The
   release binary and the Docker image up to 0.3.2 were built without it and refuse these settings at start-up.
+  With `krishiv.compute.id` set, a token whose audience is `krishiv:cmp:<that id>` is accepted too (a token bound
+  to this compute); the `audience` setting itself may not start with `krishiv:cmp:`.
 - **Client certificates:** `krishiv.auth.clientCertificates` (`optional` or `required`), `krishiv.auth.clientCa`,
   `krishiv.auth.mtls.principalFrom`, and the role lists `krishiv.auth.roles.*`.
 

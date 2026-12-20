@@ -55,8 +55,7 @@ use crate::store::{
 };
 use crate::table_commands::namespace_names::written_namespace;
 
-/// The file formats a table can have.
-pub(crate) const PROVIDERS: &[&str] = &["parquet", "csv", "json", "text", "orc", "avro"];
+pub(crate) use provider::PROVIDERS;
 
 /// Whether `name` is a name Spark accepts for a new table or namespace: letters, digits and `_`.
 fn valid_name(name: &str) -> bool {
@@ -304,6 +303,9 @@ impl Session {
         n: &CreateNamespace,
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_create_namespace(n, original).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = self.namespace_name(&n.name, &env)?;
         check_new_name(&name)?;
@@ -389,6 +391,9 @@ impl Session {
         &self,
         n: &DropNamespace,
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_drop_namespace(n).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = self.database_name(&n.name, &env)?;
         let written = written_namespace(&n.name, &env)?;
@@ -1330,6 +1335,12 @@ impl Session {
                 return Ok(done);
             }
         }
+        if matches!(
+            a.action,
+            AlterTableAction::CreateRef(_) | AlterTableAction::DropRef { .. }
+        ) {
+            return self.exec_alter_refs(a).await;
+        }
         let (name, table) = self.altered_table(a, &env)?;
         #[cfg(feature = "delta")]
         if is_delta_table(&table) {
@@ -1789,34 +1800,6 @@ fn explicit_key<'a, V: 'a>(
         .and_then(|(_, v)| plain(v))
 }
 
-/// The writer of `df` into `table` with `mode` and the write's own idempotency `key` (never the stored options'); into a bucketed table each row goes to its bucket's file.
-fn table_writer(
-    table: &CatalogTable,
-    df: &DataFrame,
-    mode: &str,
-    key: Option<&str>,
-) -> Result<crate::dataframe::DataFrameWriter, KrishivError> {
-    let mut writer = df.write().format(&table.provider).mode(mode);
-    if let Some(bucket) = &table.layout.bucket {
-        writer = writer.for_table_bucket(bucket);
-    }
-    if table.is_partitioned() {
-        writer = writer.partition_by(&table.layout.partition_columns);
-    }
-    for (k, v) in &table.options {
-        // A key stored before this rule would deduplicate every later write.
-        if k.eq_ignore_ascii_case(krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION) {
-            continue;
-        }
-        writer = writer.option(k, v);
-    }
-    if let Some(key) = key {
-        writer = writer.option(krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION, key);
-    }
-    // Stored when an admin (or a `Manage` holder) created or altered the table: not asked again.
-    Ok(writer.options_are_the_tables())
-}
-
 /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` for `operation` on the table `name`.
 fn table_operation(name: &TableName, operation: &str) -> KrishivError {
     UnsupportedFeatureTableOperation {
@@ -1892,32 +1875,6 @@ pub(crate) struct V2WriteSpec {
     pub bucket: Option<krishiv_sql::ast::BucketSpec>,
 }
 
-/// `CLUSTERED BY (columns) SORTED BY (sort) INTO buckets BUCKETS` as `bucketBy`/`sortBy` give it.
-pub(crate) fn bucket_spec(
-    buckets: u64,
-    columns: &[String],
-    sort: &[String],
-) -> krishiv_sql::ast::BucketSpec {
-    let ident = |name: &String| krishiv_sql::ast::Ident {
-        value: name.clone(),
-        quoted: false,
-        span: krishiv_sql::ast::Span::default(),
-    };
-    krishiv_sql::ast::BucketSpec {
-        clustered_by: columns.iter().map(ident).collect(),
-        sorted_by: sort
-            .iter()
-            .map(|c| krishiv_sql::ast::OrderedIdent {
-                name: ident(c),
-                asc: None,
-                span: krishiv_sql::ast::Span::default(),
-            })
-            .collect(),
-        buckets,
-        span: krishiv_sql::ast::Span::default(),
-    }
-}
-
 /// What [`Session::exec_write_v2`] does with the table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum V2Mode {
@@ -1970,6 +1927,10 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 #[cfg(test)]
 mod owned_directory_tests;
 
+mod bucket;
+mod declared_refs;
+pub(crate) use bucket::bucket_spec;
+mod declared_ddl;
 mod declared_writes;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;

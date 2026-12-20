@@ -16,7 +16,9 @@ dependencies = [
   "pandas<3",
   "polars[rt64]==2.2.0",
   "datafusion==55.0.0",
-  "pysail==0.7.3",
+  "pysail==0.8.0",
+  # Quixote ships wheels for Linux x86-64, Windows x86-64 and Apple Silicon only (0.5.1, pinned for the 12-18 run).
+  "quixote-engine==0.5.1; (sys_platform == 'linux' and platform_machine == 'x86_64') or sys_platform == 'win32' or (sys_platform == 'darwin' and platform_machine == 'arm64')",
   # chdb-core has no Windows wheel; the release smoke runs this project on Windows.
   "chdb==4.4.0; sys_platform != 'win32'",
 ]

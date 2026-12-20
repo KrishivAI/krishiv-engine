@@ -94,6 +94,8 @@ mod avro_goldens;
 mod batch_source;
 #[path = "benchmark_query_goldens.rs"]
 mod benchmark_query_goldens;
+#[path = "binary_file_goldens.rs"]
+mod binary_file_goldens;
 #[path = "binary_math_null_left.rs"]
 mod binary_math_null_left;
 #[path = "binary_output_style.rs"]
@@ -278,6 +280,8 @@ mod group_by_alias_key;
 mod grouping_analytics;
 #[path = "grouping_analytics_api.rs"]
 mod grouping_analytics_api;
+#[path = "hash_map_type.rs"]
+mod hash_map_type;
 #[path = "having_resolution.rs"]
 mod having_resolution;
 #[path = "hf_missing.rs"]
@@ -412,6 +416,8 @@ mod nested_string_carriers;
 mod nested_types;
 #[path = "nested_variables.rs"]
 mod nested_variables;
+#[path = "no_paths.rs"]
+mod no_paths;
 #[path = "null_argument_order.rs"]
 mod null_argument_order;
 #[path = "null_left_operands.rs"]
@@ -738,6 +744,8 @@ mod using_hidden;
 mod using_hidden_columns;
 #[path = "v35_percentile_grammar.rs"]
 mod v35_percentile_grammar;
+#[path = "variable_substitution_spark.rs"]
+mod variable_substitution_spark;
 #[path = "variant_casts.rs"]
 mod variant_casts;
 #[path = "variant_edit_named.rs"]

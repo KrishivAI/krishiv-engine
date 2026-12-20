@@ -2,6 +2,9 @@
 //! [`ScanGate`]: the decode working sets of one query's scan streams
 //! (ADR 0007).
 //!
+//! Held shares are released by the consumer's next call: an operator must not keep a scan's batch while it waits on
+//! another scan's first batch.
+//!
 //! A stream's [`Reservation`](krishiv_memory::Reservation) covers its
 //! prefetch. What its decoder holds, the bytes it buffers and the unit it
 //! decodes ([`Decoder::working_bytes`](crate::Decoder::working_bytes): a
@@ -37,6 +40,17 @@
 //!   fund a request, the arbitrator revokes them, at once and without I/O,
 //!   and they become over-committed until their units end. A share never
 //!   makes the arbitrator abort a query: it gives way first.
+//! - **Held shares.** A format whose fetched bytes become the batch's
+//!   ([`Decoder::holds_batches`](crate::Decoder::holds_batches): `binaryFile`,
+//!   where one unit is a whole file) asks with `acquire_held`: it waits for
+//!   other streams like any share, but is never over-committed (no room is
+//!   an error, before anything is fetched) and never revoked. Other held
+//!   shares come back only when their consumers ask for the next batch, and
+//!   a consumer may be blocked on this very stream. So with only held shares
+//!   around, the budget does not apply (the pool alone decides), and a wait
+//!   for them lasts `HELD_WAIT` at most, then the pool is asked and the read
+//!   fails with `UNABLE_TO_ACQUIRE_MEMORY`: the query finishes or fails,
+//!   never hangs.
 //! - **End.** A share is returned at its unit's end, and waiting streams
 //!   are woken.
 //!
@@ -53,6 +67,10 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use krishiv_memory::{ConsumerId, MemoryError, MemoryPool, SpillTicket, Spillable};
+
+/// How long a held share waits for other held shares to come back before it
+/// asks the pool and fails (module docs, held shares).
+const HELD_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Whether a stream's driver holds an ordered result's turn (module docs,
 /// turns). The result's sink sets it; the gate reads it while the stream
@@ -94,6 +112,8 @@ struct Share {
     claim: bool,
     /// The stream's driver waits downstream of the scan (module docs).
     parked: bool,
+    /// The bytes are a batch's: never revoked (module docs, held shares).
+    held: bool,
 }
 
 impl Share {
@@ -152,6 +172,16 @@ impl State {
             .iter()
             .any(|(&other, s)| other != id && s.active() && !(turn && s.parked))
     }
+
+    /// Whether every other active share is a held one (or a claim by a held
+    /// stream is the only thing active). Held shares come back only when
+    /// their consumer asks for the next batch, so waiting for them can wait
+    /// on a blocked driver.
+    fn others_all_held(&self, id: u64) -> bool {
+        self.shares
+            .iter()
+            .all(|(k, s)| *k == id || s.held || !s.active())
+    }
 }
 
 /// The gate's state, which its spill hook reaches weakly.
@@ -164,9 +194,10 @@ struct Inner {
     _hook: Arc<Revoke>,
     budget: usize,
     state: Mutex<State>,
-    /// Bytes reserved in the pool for all shares (the spill hook's
-    /// snapshot).
+    /// Bytes reserved in the pool for all shares.
     reserved: AtomicUsize,
+    /// Of them, the bytes revocation may take (the spill hook's snapshot).
+    revocable: AtomicUsize,
     released: tokio::sync::Notify,
     overcommitted: AtomicU64,
     revoked: AtomicU64,
@@ -201,6 +232,13 @@ impl Inner {
         st.set(id, share);
         let reserved = st.shares.values().map(|s| s.reserved).sum();
         self.reserved.store(reserved, Ordering::Release);
+        let revocable = st
+            .shares
+            .values()
+            .filter(|s| !s.held)
+            .map(|s| s.reserved)
+            .sum();
+        self.revocable.store(revocable, Ordering::Release);
         self.peak_over.fetch_max(st.over, Ordering::Relaxed);
         if share.bytes() < old.bytes()
             || (old.active() && !share.active())
@@ -219,7 +257,7 @@ impl Spillable for Revoke {
     fn spillable_bytes(&self) -> usize {
         self.0
             .upgrade()
-            .map_or(0, |i| i.reserved.load(Ordering::Acquire))
+            .map_or(0, |i| i.revocable.load(Ordering::Acquire))
     }
 
     fn request_spill(&self, target: usize) -> SpillTicket {
@@ -230,7 +268,7 @@ impl Spillable for Revoke {
         let mut ids: Vec<(usize, u64)> = st
             .shares
             .iter()
-            .filter(|(_, s)| s.reserved > 0)
+            .filter(|(_, s)| s.reserved > 0 && !s.held)
             .map(|(&id, s)| (s.reserved, id))
             .collect();
         // Largest first: the fewest streams over-commit.
@@ -316,6 +354,7 @@ impl ScanGate {
                 budget,
                 state: Mutex::new(State::default()),
                 reserved: AtomicUsize::new(0),
+                revocable: AtomicUsize::new(0),
                 released: tokio::sync::Notify::new(),
                 overcommitted: AtomicU64::new(0),
                 revoked: AtomicU64::new(0),
@@ -339,16 +378,20 @@ impl ScanGate {
     pub(crate) fn try_acquire(&self, id: u64, bytes: usize) -> bool {
         let inner = &self.inner;
         let mut st = inner.state();
-        Self::grant_now(inner, &mut st, id, bytes)
+        Self::grant_now(inner, &mut st, id, bytes, false)
     }
 
     /// The fast path of [`acquire`](Self::acquire) under the state lock.
-    fn grant_now(inner: &Inner, st: &mut State, id: u64, bytes: usize) -> bool {
+    fn grant_now(inner: &Inner, st: &mut State, id: u64, bytes: usize, held: bool) -> bool {
         let mut share = st.get(id);
         let others = st.active - usize::from(share.active());
         let within = st.bytes.saturating_add(bytes) <= inner.budget;
-        if (within || others == 0) && inner.try_reserve(bytes) {
+        // A held share never waits for held shares (module docs): the pool
+        // alone decides, and no room is an error.
+        let only_held = held && st.others_all_held(id);
+        if (within || others == 0 || only_held) && inner.try_reserve(bytes) {
             share.reserved = share.reserved.saturating_add(bytes);
+            share.held |= held;
             inner.set(st, id, share);
             return true;
         }
@@ -366,8 +409,36 @@ impl ScanGate {
         bytes: usize,
         turn: Option<&ScanTurn>,
     ) -> Result<usize, MemoryError> {
+        self.acquire_as(id, bytes, false, turn).await
+    }
+
+    /// Grows stream `id`'s share by `bytes` that become a batch's (module
+    /// docs, held shares).
+    ///
+    /// # Errors
+    /// [`MemoryError::Exhausted`] if the pool has no room for them and no
+    /// other stream's share can be waited for; [`MemoryError`] if the query
+    /// was aborted.
+    pub(crate) async fn acquire_held(
+        &self,
+        id: u64,
+        bytes: usize,
+        turn: Option<&ScanTurn>,
+    ) -> Result<(), MemoryError> {
+        self.acquire_as(id, bytes, true, turn).await.map(|_| ())
+    }
+
+    async fn acquire_as(
+        &self,
+        id: u64,
+        bytes: usize,
+        held: bool,
+        turn: Option<&ScanTurn>,
+    ) -> Result<usize, MemoryError> {
         let inner = &self.inner;
+        let mut expired = false;
         loop {
+            let mut waits_on_held = false;
             // Listen before looking, so a release or a turn that comes on in
             // between still wakes us.
             let released = inner.released.notified();
@@ -380,12 +451,14 @@ impl ScanGate {
             }
             let claimed = {
                 let mut st = inner.state();
-                if Self::grant_now(inner, &mut st, id, bytes) {
+                if Self::grant_now(inner, &mut st, id, bytes, held) {
                     return Ok(0);
                 }
                 let mut share = st.get(id);
                 let on = turn.is_some_and(ScanTurn::is_on);
-                if st.busy_other(id, on) && share.bytes() == 0 {
+                let on_held = held && st.others_all_held(id);
+                if st.busy_other(id, on) && share.bytes() == 0 && !(on_held && expired) {
+                    waits_on_held = on_held;
                     false
                 } else {
                     // Active while it asks, so the other streams wait.
@@ -396,7 +469,7 @@ impl ScanGate {
             };
             if !claimed {
                 // Whichever comes first: a share returned or the turn on.
-                std::future::poll_fn(|cx| {
+                let woken = std::future::poll_fn(|cx| {
                     if released.as_mut().poll(cx).is_ready() {
                         return std::task::Poll::Ready(());
                     }
@@ -404,8 +477,15 @@ impl ScanGate {
                         Some(c) => c.poll(cx),
                         None => std::task::Poll::Pending,
                     }
-                })
-                .await;
+                });
+                if waits_on_held {
+                    // Only consumers can return what is waited for, and one
+                    // may be blocked on this stream: wait a while, then ask
+                    // the pool, which refuses.
+                    expired = tokio::time::timeout(HELD_WAIT, woken).await.is_err();
+                } else {
+                    woken.await;
+                }
                 continue;
             }
             // Withdraws the claim if this future is dropped while it waits
@@ -424,9 +504,10 @@ impl ScanGate {
             let result = match got {
                 Ok(()) => {
                     now.reserved = now.reserved.saturating_add(bytes);
+                    now.held |= held;
                     Ok(0)
                 }
-                Err(MemoryError::Exhausted { .. }) => {
+                Err(MemoryError::Exhausted { .. }) if !held => {
                     now.over = now.over.saturating_add(bytes);
                     inner.over_committed(bytes);
                     Ok(bytes)

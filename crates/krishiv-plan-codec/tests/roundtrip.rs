@@ -66,12 +66,19 @@ variants!(
     WriteFiles,
     Exchange,
     ExchangeSource,
+    StreamExchange,
+    StreamExchangeSource,
     SharedRead,
     LateFetch,
     UnionLoop,
     LoopRef,
     Sample,
     TableWrite,
+    StreamDeltaScan,
+    StreamDeltaJoin,
+    StreamIncAggregate,
+    StreamDistinct,
+    StreamRecomputeGroups,
 );
 
 fn variant_of(node: &PhysNode) -> Variant {
@@ -107,10 +114,17 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::WriteFiles { .. } => Variant::WriteFiles,
         PhysNode::Exchange(_) => Variant::Exchange,
         PhysNode::ExchangeSource { .. } => Variant::ExchangeSource,
+        PhysNode::StreamExchange(_) => Variant::StreamExchange,
+        PhysNode::StreamExchangeSource { .. } => Variant::StreamExchangeSource,
         PhysNode::SharedRead { .. } => Variant::SharedRead,
         PhysNode::LateFetch { .. } => Variant::LateFetch,
         PhysNode::Sample { .. } => Variant::Sample,
         PhysNode::TableWrite { .. } => Variant::TableWrite,
+        PhysNode::StreamDeltaScan(_) => Variant::StreamDeltaScan,
+        PhysNode::StreamDeltaJoin(_) => Variant::StreamDeltaJoin,
+        PhysNode::StreamIncAggregate(_) => Variant::StreamIncAggregate,
+        PhysNode::StreamDistinct(_) => Variant::StreamDistinct,
+        PhysNode::StreamRecomputeGroups(_) => Variant::StreamRecomputeGroups,
     }
 }
 
@@ -727,6 +741,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "table_write_by_filter"
             | "table_write_row_level"
             | "table_write_base_iceberg"
+            | "table_delete_where"
             | "table_write_base_delta"
             | "rust_udaf"
             | "nested_types"
@@ -745,6 +760,12 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "range"
             | "observe"
             | "tail"
+            | "ivm_delta_scan"
+            | "ivm_delta_scan_whole_table"
+            | "ivm_delta_join"
+            | "ivm_inc_aggregate"
+            | "ivm_recompute_groups"
+            | "ivm_distinct"
             | "aggregate_collects"
             | "aggregate_vectors"
             | "aggregate_mode_regr_bit_listagg"
@@ -777,7 +798,8 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
                 || n.starts_with("variant_")
                 || n.starts_with("udt_")
                 || n.starts_with("calendar_")
-                || n.starts_with("vector_carrier") =>
+                || n.starts_with("vector_carrier")
+                || n.starts_with("stream_exchange") =>
             {
                 6
             }

@@ -35,6 +35,59 @@ pub(crate) const MAX_JSON_ROWS: u64 = 10_000;
 /// The most Arrow bytes a result answered as JSON may take (HQ8, LR14: 10 MB).
 pub(crate) const MAX_JSON_BYTES: u64 = 10 * 1024 * 1024;
 
+/// The most cells, struct fields, list and map elements one JSON answer may hold. Rows and Arrow bytes alone do not
+/// bound it: a list of `NULL`s (`array_repeat(NULL, n)`) has a child with no buffers.
+pub(crate) const MAX_JSON_ELEMENTS: u64 = 1_000_000;
+
+/// The most bytes of struct field names one JSON answer may clone (every row clones its struct's names, which the
+/// schema holds once); the same size as the Arrow bytes a JSON answer may take.
+pub(crate) const MAX_JSON_NAME_BYTES: u64 = MAX_JSON_BYTES;
+
+thread_local! {
+    /// Elements still allowed in the answer being built on this thread, and whether it ran out.
+    static ELEMENTS_LEFT: std::cell::Cell<u64> = const { std::cell::Cell::new(MAX_JSON_ELEMENTS) };
+    static ELEMENTS_EXCEEDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Struct field name bytes still allowed in the answer being built on this thread.
+    static NAME_BYTES_LEFT: std::cell::Cell<u64> = const { std::cell::Cell::new(MAX_JSON_NAME_BYTES) };
+}
+
+/// Spends `n` bytes of cloned struct field names; `false` once over (the answer then counts as exceeded).
+fn spend_name_bytes(n: usize) -> bool {
+    let n = u64::try_from(n).unwrap_or(u64::MAX);
+    NAME_BYTES_LEFT.with(|left| {
+        if n > left.get() {
+            ELEMENTS_EXCEEDED.with(|e| e.set(true));
+            false
+        } else {
+            left.set(left.get() - n);
+            true
+        }
+    })
+}
+
+/// Spends `n` elements of the answer's budget; `false` once it is over.
+fn spend(n: usize) -> bool {
+    let n = u64::try_from(n).unwrap_or(u64::MAX);
+    ELEMENTS_LEFT.with(|left| {
+        if n > left.get() {
+            ELEMENTS_EXCEEDED.with(|e| e.set(true));
+            false
+        } else {
+            left.set(left.get() - n);
+            true
+        }
+    })
+}
+
+/// Why the rows could not be built.
+#[derive(Debug)]
+pub(crate) enum RowsError {
+    /// The answer holds more than [`MAX_JSON_ELEMENTS`] cells, struct fields, list or map elements: Arrow serves it.
+    TooManyElements,
+    /// A value could not be shown (an engine bug).
+    Internal(KrishivError),
+}
+
 fn internal(e: &dyn std::fmt::Display) -> KrishivError {
     InternalError {
         message: format!("a JSON result value: {e}"),
@@ -49,10 +102,30 @@ fn internal(e: &dyn std::fmt::Display) -> KrishivError {
 pub(crate) fn rows(
     batches: &[RecordBatch],
     types: &[Option<SparkType>],
+) -> Result<Vec<Value>, RowsError> {
+    ELEMENTS_LEFT.with(|left| left.set(MAX_JSON_ELEMENTS));
+    ELEMENTS_EXCEEDED.with(|e| e.set(false));
+    NAME_BYTES_LEFT.with(|left| left.set(MAX_JSON_NAME_BYTES));
+    rows_within_budget(batches, types).map_err(|e| {
+        if ELEMENTS_EXCEEDED.with(std::cell::Cell::get) {
+            RowsError::TooManyElements
+        } else {
+            RowsError::Internal(e)
+        }
+    })
+}
+
+fn rows_within_budget(
+    batches: &[RecordBatch],
+    types: &[Option<SparkType>],
 ) -> Result<Vec<Value>, KrishivError> {
     let mut out = Vec::with_capacity(batches.iter().map(RecordBatch::num_rows).sum());
     for batch in batches {
         for row in 0..batch.num_rows() {
+            // Every cell counts, whatever its type: a `NULL` column has no Arrow bytes.
+            if !spend(batch.num_columns()) {
+                return Err(internal(&"the answer holds too many cells"));
+            }
             let cells = batch
                 .columns()
                 .iter()
@@ -285,6 +358,9 @@ fn cell(column: &ArrayRef, row: usize, spark: Option<&SparkType>) -> Result<Valu
                 Some(SparkType::Map(m)) => (Some(m.key_type()), Some(m.value_type())),
                 _ => (None, None),
             };
+            if !spend(entries.len()) {
+                return Err(internal(&"too many map entries"));
+            }
             Value::Array(
                 (0..entries.len())
                     .map(|i| Ok(Value::Array(vec![cell(keys, i, kt)?, cell(values, i, vt)?])))
@@ -299,6 +375,12 @@ fn cell(column: &ArrayRef, row: usize, spark: Option<&SparkType>) -> Result<Valu
                 }
                 _ => vec![None; fields.len()],
             };
+            let name_bytes = fields
+                .iter()
+                .fold(0usize, |sum, f| sum.saturating_add(f.name().len()));
+            if !spend(fields.len()) || !spend_name_bytes(name_bytes) {
+                return Err(internal(&"the answer holds too many struct fields"));
+            }
             let mut values = Vec::with_capacity(fields.len());
             for (child, t) in s.columns().iter().zip(&types) {
                 values.push(cell(child, row, *t)?);
@@ -329,6 +411,9 @@ fn element(spark: Option<&SparkType>) -> Option<&SparkType> {
 }
 
 fn list(values: &ArrayRef, element: Option<&SparkType>) -> Result<Value, KrishivError> {
+    if !spend(values.len()) {
+        return Err(internal(&"too many list elements"));
+    }
     let values = Arc::clone(values);
     Ok(Value::Array(
         (0..values.len())
@@ -425,6 +510,115 @@ mod tests {
         );
         let ntz = TimestampMicrosecondArray::from(vec![0]);
         assert_eq!(one(Arc::new(ntz)), [json!("1970-01-01T00:00:00")]);
+    }
+
+    #[test]
+    fn a_list_of_a_million_nulls_is_refused_before_it_is_built() {
+        use arrow_array::builder::NullBuilder;
+        let n = usize::try_from(MAX_JSON_ELEMENTS).unwrap() + 1;
+        let mut builder = ListBuilder::new(NullBuilder::new());
+        for _ in 0..n {
+            builder.values().append_null();
+        }
+        builder.append(true);
+        let list = builder.finish();
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "c",
+            list.data_type().clone(),
+            true,
+        )]));
+        let batch = RecordBatch::try_new(schema, vec![Arc::new(list)]).unwrap();
+        assert!(matches!(
+            rows(&[batch], &[None]),
+            Err(RowsError::TooManyElements)
+        ));
+    }
+
+    #[test]
+    fn many_null_columns_are_refused_before_they_are_built() {
+        use arrow_array::NullArray;
+        use arrow_schema::{Field, Schema};
+        // 1,001 rows x 1,000 columns = 1,001,000 cells, none with a buffer.
+        let fields: Vec<Field> = (0..1000)
+            .map(|i| Field::new(format!("c{i}"), DataType::Null, true))
+            .collect();
+        let cols: Vec<ArrayRef> = (0..1000)
+            .map(|_| Arc::new(NullArray::new(1001)) as ArrayRef)
+            .collect();
+        let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), cols).unwrap();
+        assert!(matches!(
+            rows(&[batch], &vec![None; 1000]),
+            Err(RowsError::TooManyElements)
+        ));
+    }
+
+    #[test]
+    fn a_wide_struct_is_refused_before_it_is_built() {
+        use arrow_array::NullArray;
+        use arrow_schema::{Field, Fields, Schema};
+        let n = usize::try_from(MAX_JSON_ELEMENTS).unwrap() + 1;
+        let fields: Fields = (0..n)
+            .map(|i| Field::new(format!("f{i}"), DataType::Null, true))
+            .collect();
+        let children: Vec<ArrayRef> = (0..n)
+            .map(|_| Arc::new(NullArray::new(1)) as ArrayRef)
+            .collect();
+        let st = StructArray::new(fields, children, None);
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "s",
+            st.data_type().clone(),
+            true,
+        )]));
+        let batch = RecordBatch::try_new(schema, vec![Arc::new(st)]).unwrap();
+        assert!(matches!(
+            rows(&[batch], &[None]),
+            Err(RowsError::TooManyElements)
+        ));
+    }
+
+    #[test]
+    fn a_long_struct_field_name_is_charged_once_per_row() {
+        use arrow_array::Int32Array;
+        use arrow_schema::{Field, Fields, Schema};
+        // One field with a 1 MiB name over 11 rows: 11 MiB of names to clone, past the 10 MiB name budget.
+        let rows_n = 11;
+        let name = "n".repeat(1024 * 1024);
+        let fields: Fields = vec![Field::new(name, DataType::Int32, false)].into();
+        let child: ArrayRef = Arc::new(Int32Array::from(vec![1; rows_n]));
+        let st = StructArray::new(fields, vec![child], None);
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "s",
+            st.data_type().clone(),
+            true,
+        )]));
+        let batch = RecordBatch::try_new(schema, vec![Arc::new(st)]).unwrap();
+        assert!(matches!(
+            rows(&[batch], &[None]),
+            Err(RowsError::TooManyElements)
+        ));
+    }
+
+    #[test]
+    fn an_ordinary_wide_struct_over_the_row_cap_is_served() {
+        use arrow_array::Int32Array;
+        use arrow_schema::{Field, Fields, Schema};
+        // 10,000 rows of a struct with 20 fields named `field_name_NN`: 210,000 elements and 2.6 MB of names.
+        let rows_n = 10_000;
+        let fields: Fields = (0..20)
+            .map(|i| Field::new(format!("field_name_{i:02}"), DataType::Int32, false))
+            .collect::<Vec<_>>()
+            .into();
+        let children: Vec<ArrayRef> = (0..20)
+            .map(|_| Arc::new(Int32Array::from(vec![1; rows_n])) as ArrayRef)
+            .collect();
+        let st = StructArray::new(fields, children, None);
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "s",
+            st.data_type().clone(),
+            true,
+        )]));
+        let batch = RecordBatch::try_new(schema, vec![Arc::new(st)]).unwrap();
+        assert_eq!(rows(&[batch], &[None]).unwrap().len(), rows_n);
     }
 
     #[test]
