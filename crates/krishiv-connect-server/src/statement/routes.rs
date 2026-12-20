@@ -22,8 +22,8 @@ use axum::routing::{MethodRouter, any, get, post};
 use futures::StreamExt as _;
 use krishiv_common::error::{
     ErrorClass, InternalError, KrishivError, KrishivServerDraining, KrishivStatementAccessDenied,
-    KrishivStatementExpired, KrishivStatementInvalidRequest, KrishivStatementNotFinished,
-    KrishivStatementResultTooLargeForJson, KrishivStatementTooLarge,
+    KrishivStatementExpired, KrishivStatementInvalidRequest, KrishivStatementKeyAlreadyRun,
+    KrishivStatementNotFinished, KrishivStatementResultTooLargeForJson, KrishivStatementTooLarge,
     KrishivStatementUnauthenticated, KrishivStatementUnavailable,
     KrishivStatementUnsupportedFormat,
 };
@@ -37,7 +37,7 @@ use super::model::{
     self, Disposition, ErrorBody, Format, OnWaitTimeout, RequestError, State as StmtState,
 };
 use super::reads::ReadPermit;
-use super::registry::{Record, Snapshot};
+use super::registry::{Admitted, Record, Snapshot};
 use super::run::{self, StreamBody, StreamStart};
 use crate::auth::read_only::{APPLIED, READ_ONLY};
 use crate::auth::{Refusal, SessionOwner};
@@ -640,25 +640,111 @@ async fn submit_as(
             "a streamed result is sent only as application/vnd.apache.arrow.stream",
         );
     }
-    // The session first: statements share the Connect session limits, and one that cannot get a
-    // session never ran, so it is refused here (`429`), not answered `failed`.
-    let session = match run::open_session(inner, caller) {
-        Ok(s) => s,
-        Err(e) => return session_refusal(&e),
+    let key = match idempotency_key(&parts.headers) {
+        Ok(k) => k,
+        Err(reason) => return invalid(reason),
     };
-    let record = match inner
-        .registry
-        .admit(SessionOwner::of(caller), request.format)
-    {
-        Ok(r) => r,
+    let owner = SessionOwner::of(caller);
+    // Only a keyed request is compared with its first one.
+    let print = if key.is_some() {
+        fingerprint(&bytes)
+    } else {
+        0
+    };
+    // A key that already decided needs no session: look it up before opening one, so a retry of a
+    // caller at its session limit is answered, not refused.
+    let peeked = key.as_deref().and_then(|k| {
+        inner
+            .registry
+            .peek_keyed(&owner, k, print, tokio::time::Instant::now())
+    });
+    let mut session = None;
+    let admitted = match peeked {
+        Some(decided) => Ok(decided),
+        None => {
+            // The session first: statements share the Connect session limits, and one that cannot
+            // get a session never ran, so it is refused here (`429`), not answered `failed`.
+            match run::open_session(inner, caller) {
+                Ok(s) => session = Some(s),
+                Err(e) => return session_refusal(&e),
+            }
+            match &key {
+                None => inner
+                    .registry
+                    .admit(owner, request.format)
+                    .map(Admitted::New),
+                Some(key) => inner.registry.admit_keyed(
+                    owner,
+                    request.format,
+                    key,
+                    print,
+                    tokio::time::Instant::now(),
+                ),
+            }
+        }
+    };
+    let record = match admitted {
+        Ok(Admitted::New(r)) => r,
+        Ok(Admitted::Expired(id)) => {
+            return error_response(
+                StatusCode::GONE,
+                &KrishivStatementKeyAlreadyRun { statement_id: id }.into(),
+            );
+        }
+        Ok(Admitted::Replay(record)) => {
+            // The key's first statement, as it is now: nothing runs a second time. The retry
+            // carries the first request's wait and its on_wait_timeout: the first request's own
+            // handler may be gone (a dropped connection), and with it the cancel.
+            drop(session);
+            let snapshot = record.wait_final(request.wait).await;
+            // Only for a kept statement: the first request of a stream ignores the field, and a
+            // duplicate must not cancel a stream its first client still reads.
+            if request.disposition == Disposition::Kept
+                && !snapshot.state.is_final()
+                && request.on_wait_timeout == OnWaitTimeout::Cancel
+            {
+                run::cancel_now(inner, &record);
+            }
+            let mut response = statement_answer(inner, &record).await;
+            response
+                .headers_mut()
+                .insert(IDEMPOTENT_REPLAYED, HeaderValue::from_static("true"));
+            return response;
+        }
+        Ok(Admitted::Conflict) => {
+            return error_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &KrishivStatementInvalidRequest {
+                    reason: "the Idempotency-Key was already used with a different request"
+                        .to_owned(),
+                }
+                .into(),
+            );
+        }
         Err(e) if e.error_class() == ErrorClass::KrishivStatementTooMany => {
             return too_many(&e);
+        }
+        // Keys age out after a day, not when a statement ends: a long wait, not a second.
+        Err(e) if e.error_class() == ErrorClass::KrishivStatementTooManyKeys => {
+            let mut r = error_response(StatusCode::TOO_MANY_REQUESTS, &e);
+            r.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("3600"));
+            return r;
         }
         // The shutdown began while the body arrived.
         Err(e) if e.error_class() == ErrorClass::KrishivServerDraining => {
             return error_response(StatusCode::SERVICE_UNAVAILABLE, &e);
         }
         Err(e) => return internal_error(&e),
+    };
+    // A new statement always has its session (opened above, before its admission).
+    let Some(session) = session else {
+        return internal_error(
+            &InternalError {
+                message: "a new statement has no session".to_owned(),
+            }
+            .into(),
+        );
     };
     match request.disposition {
         Disposition::Kept => {
@@ -705,6 +791,50 @@ async fn submit_as(
             }
         }
     }
+}
+
+/// The header a replayed answer carries.
+const IDEMPOTENT_REPLAYED: &str = "idempotent-replayed";
+
+/// The longest `Idempotency-Key`.
+const MAX_IDEMPOTENCY_KEY: usize = 255;
+
+/// The request's `Idempotency-Key` (HQ12): 1 to 255 printable ASCII characters.
+fn idempotency_key(headers: &HeaderMap) -> Result<Option<String>, String> {
+    let mut values = headers.get_all("idempotency-key").iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err("the Idempotency-Key header is given once".to_owned());
+    }
+    let key = first
+        .to_str()
+        .ok()
+        .filter(|k| {
+            !k.is_empty()
+                && k.len() <= MAX_IDEMPOTENCY_KEY
+                && k.bytes().all(|b| b.is_ascii_graphic())
+        })
+        .ok_or_else(|| {
+            format!("the Idempotency-Key is 1 to {MAX_IDEMPOTENCY_KEY} printable ASCII characters")
+        })?;
+    Ok(Some(key.to_owned()))
+}
+
+/// What identifies a request body for a key: its parsed value, so spacing and key order do not
+/// matter. In-process only (never stored or compared across restarts). Not collision resistant
+/// (`DefaultHasher` has fixed keys): a caller could build two bodies with one fingerprint, but a
+/// key is the caller's own and so is the statement, so only its own retry is affected.
+fn fingerprint(body: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let canonical = serde_json::from_slice::<Value>(body).map_or_else(
+        |_| String::from_utf8_lossy(body).into_owned(),
+        |v| v.to_string(),
+    );
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    canonical.hash(&mut hasher);
+    hasher.finish()
 }
 
 fn too_many(e: &KrishivError) -> Response {

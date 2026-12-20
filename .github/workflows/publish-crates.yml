@@ -5,8 +5,12 @@ name: Publish to crates.io
 # release (RELEASING.md). Publishing is a hard stop that needs the owner's explicit go.
 #
 # Gates: the `crates-io` environment (required reviewers; main and `v*` tags only) and the ref
-# check below. The token is the `crates-io` environment secret CARGO_REGISTRY_TOKEN (crates.io has
-# no trusted publishing for this repository); only the `publish` job sees it.
+# check below. Trusted publishing (owner decision 2026-12-14 09:29): the `publish` job trades its GitHub
+# OIDC token for a short-lived crates.io token (rust-lang/crates-io-auth-action; each crate has this
+# workflow and the `crates-io` environment registered as its trusted publisher). The token lives 30 min:
+# a run that outlasts it (rate-limit waits) stops, and dispatching again resumes. The `crates-io`
+# secret CARGO_REGISTRY_TOKEN is only the fallback for a crate whose name is not on crates.io yet (a
+# new crate's first publish, chosen per crate) and goes away once the owner deletes it after 0.4.
 #
 # The crates go out in the order of .github/scripts/publish-crates.txt (dependencies first), the
 # list publish-dry-run.sh checks. A crate whose version is already on crates.io is skipped, so a
@@ -46,6 +50,7 @@ jobs:
       url: https://crates.io/crates/krishiv
     permissions:
       contents: read
+      id-token: write
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -59,23 +64,44 @@ jobs:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: Check the crate list and package every crate (no upload)
-        run: .github/scripts/publish-dry-run.sh --package-only
+        # `cargo package` builds the dependencies' build scripts and proc macros: without the OIDC request variables
+        # such code cannot ask for a crates.io token.
+        run: env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN .github/scripts/publish-dry-run.sh --package-only
+      - name: Trade the OIDC token for a short-lived crates.io token
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       - name: Publish in dependency order
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: | # zizmor: ignore[use-trusted-publishing] scoped token in the gated crates-io environment
+          OIDC_TOKEN: ${{ steps.auth.outputs.token }}
+          FIRST_UPLOAD_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: | # zizmor: ignore[use-trusted-publishing] OIDC token; scoped secret for a new crate's first upload only
+          # Only the one `cargo publish` process gets the one token chosen for its crate; `--no-verify` (the step
+          # above built the same tree) so no dependency build code runs while a token exists.
+          oidc="$OIDC_TOKEN"; first_upload="$FIRST_UPLOAD_TOKEN"
+          unset OIDC_TOKEN FIRST_UPLOAD_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
           version=$(cargo metadata --no-deps --format-version 1 | python3 -I -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "krishiv"))')
           while read -r crate; do
             [ -n "$crate" ] || continue
-            if curl -fsS -A "krishiv-release (github.com/KrishivAI/krishiv-engine)" "https://crates.io/api/v1/crates/$crate/$version" >/dev/null 2>&1; then
-              echo "$crate $version is already on crates.io: skipped"
-              continue
-            fi
+            there=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' -A "krishiv-release (github.com/KrishivAI/krishiv-engine)" "https://crates.io/api/v1/crates/$crate/$version") || there=000
+            case "$there" in
+              200) echo "$crate $version is already on crates.io: skipped"; continue ;;
+              404) ;;
+              *) echo "::error::crates.io answered $there for $crate $version; cannot tell whether it is uploaded"; exit 1 ;;
+            esac
+            # A trusted publisher can be added only to a crate that exists: the scoped secret is for a
+            # name crates.io does not know yet, the OIDC token for every other crate.
+            status=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' -A "krishiv-release (github.com/KrishivAI/krishiv-engine)" "https://crates.io/api/v1/crates/$crate") || status=000
+            case "$status" in
+              200) token="$oidc" ;;
+              404) token="$first_upload" ;;
+              *) echo "::error::crates.io answered $status for $crate; cannot choose a token"; exit 1 ;;
+            esac
+            if [ -z "$token" ]; then echo "::error::no token for $crate (crates.io answered $status)"; exit 1; fi
             echo "::group::$crate $version"
             # crates.io limits how fast new crate names are created (429 "try again after <date>"): wait and retry.
             for attempt in $(seq 1 40); do
               log="$RUNNER_TEMP/publish-$crate.log"
-              if cargo publish -p "$crate" --locked >"$log" 2>&1; then cat "$log"; break; fi # zizmor: ignore[use-trusted-publishing] scoped token in the gated crates-io environment
+              if CARGO_REGISTRY_TOKEN="$token" cargo publish -p "$crate" --locked --no-verify >"$log" 2>&1; then cat "$log"; break; fi # zizmor: ignore[use-trusted-publishing] OIDC token; scoped secret for a new crate's first upload only
               cat "$log"
               grep -q '429 Too Many Requests' "$log" || exit 1
               [ "$attempt" -lt 40 ] || exit 1
