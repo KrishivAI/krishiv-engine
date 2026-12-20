@@ -381,6 +381,112 @@ fn a_page_read_takes_the_held_dictionary_page() {
     }
 }
 
+/// A take (a sparse row selection) under a predicate the dictionary checks
+/// but that prunes no page: `k` holds all seven values in every page, so the
+/// page stage makes no decision, and the take alone attaches the offset
+/// indexes (#1259 merged with main's held dictionary pages). The held
+/// dictionary page is served, never fetched twice, every row returned lies
+/// in the selection with its own `k`, and the rows with `k = 3` are all
+/// there.
+#[test]
+fn a_take_under_a_dictionary_checked_predicate_reads_each_byte_once() {
+    use crate::request::RowSelection;
+    use arrow_array::Int32Array;
+    use arrow_array::cast::AsArray as _;
+    use arrow_array::types::{Int32Type, Int64Type};
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("k", DataType::Int32, true),
+        Field::new("b", DataType::Utf8, true),
+    ]));
+    let k = (0..ROWS).map(|i| Some(i32::try_from(i % 7).unwrap()));
+    let b = (0..ROWS).map(|i| Some(format!("body {i} {}", "z".repeat(40))));
+    let batch = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![
+            Arc::new(Int32Array::from_iter(k)) as ArrayRef,
+            Arc::new(StringArray::from_iter(b)),
+        ],
+    )
+    .unwrap();
+    let props = WriterProperties::builder()
+        .set_column_dictionary_enabled("b".into(), false)
+        .set_max_row_group_row_count(Some(ROWS / 4))
+        .set_data_page_row_count_limit(500)
+        .set_write_batch_size(500)
+        .build();
+    // Two short runs in the first row group and one in the third: a few
+    // pages of 40 per column.
+    let take: Vec<Range<u64>> = vec![1_000..1_010, 3_200..3_214, 11_000..11_021];
+    let want: Vec<i64> = take
+        .iter()
+        .flat_map(Clone::clone)
+        .filter(|r| r % 7 == 3)
+        .map(|r| i64::try_from(r).unwrap())
+        .collect();
+    for columns in [vec!["k"], vec!["k", "b"]] {
+        let env = Env::with_io_runtime();
+        let f = env.put(
+            "keys.parquet",
+            write(std::slice::from_ref(&batch), props.clone()),
+        );
+        let o = env.options(&[]);
+        let meta = env
+            .rt
+            .block_on(
+                env.io
+                    .read_metadata(&ParquetFormat, &f, MetadataNeeds::default(), &o),
+            )
+            .unwrap();
+        env.fault.take_get_log();
+        let mut req = ScanRequest::new(
+            meta.schema(),
+            columns.iter().map(|c| ColumnPath::new(*c)).collect(),
+        );
+        req.predicate = Some(PushdownExpr::cmp(
+            ColumnPath::new("k"),
+            CmpOp::Eq,
+            ScalarValue::Int32(3),
+        ));
+        req.selection = Some(RowSelection::from_ranges(take.clone()));
+        req.metadata_cols.row_index = true;
+        let out = env.scan(&f, &req, &o).unwrap();
+        env.rt
+            .block_on(async { tokio::time::sleep(std::time::Duration::from_secs(1)).await });
+        let reads = data_reads(&env.fault.take_get_log());
+        let mut got: Vec<i64> = Vec::new();
+        for b in &out {
+            let ks = b.column(0).as_primitive::<Int32Type>();
+            let ix = b.column(b.num_columns() - 1).as_primitive::<Int64Type>();
+            for (k, i) in ks.iter().zip(ix.iter()) {
+                // The predicate prunes; it is not a row filter here, so
+                // other rows of the selection may come back, never a row
+                // outside it.
+                let i = i.unwrap();
+                let at = u64::try_from(i).unwrap();
+                assert!(take.iter().any(|r| r.contains(&at)), "{columns:?}: row {i}");
+                assert_eq!(
+                    k,
+                    Some(i32::try_from(i % 7).unwrap()),
+                    "{columns:?}: row {i}"
+                );
+                if k == Some(3) {
+                    got.push(i);
+                }
+            }
+        }
+        got.sort_unstable();
+        assert_eq!(got, want, "{columns:?}: {reads:?}");
+        for (i, a) in reads.iter().enumerate() {
+            for b in &reads[..i] {
+                assert!(
+                    a.end <= b.start || b.end <= a.start,
+                    "{columns:?}: {a:?} was read before, in {b:?}: {reads:?}"
+                );
+            }
+        }
+    }
+}
+
 /// A dictionary page the first read fetched is joined with the rest of its
 /// chunk only when that rest is small: the join copies both, and the copy is
 /// not reserved. Past the cap the page is released and the chunk is fetched
