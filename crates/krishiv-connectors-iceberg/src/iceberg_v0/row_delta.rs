@@ -204,7 +204,7 @@ impl MergeOnReadWrite {
         write_id: Option<String>,
         idempotency_key: Option<String>,
     ) -> Result<Arc<Self>, KrishivError> {
-        Self::create(provider, op, read_filter, write_id, idempotency_key).map(Arc::new)
+        Self::create(provider, op, read_filter, write_id, idempotency_key, None).map(Arc::new)
     }
 
     /// An MV sink's row delta over `provider` (pinned at the head `check` read, its write
@@ -217,8 +217,14 @@ impl MergeOnReadWrite {
         provider: &IcebergTableProvider,
         mv: MvRowDelta,
     ) -> Result<Arc<Self>, KrishivError> {
-        let mut w = Self::create(provider, RowLevelOperation::Merge, None, None, None)?;
-        w.isolation = Isolation::Serializable;
+        let mut w = Self::create(
+            provider,
+            RowLevelOperation::Merge,
+            None,
+            None,
+            None,
+            Some(Isolation::Serializable),
+        )?;
         w.mv = Some(mv);
         Ok(Arc::new(w))
     }
@@ -239,6 +245,7 @@ impl MergeOnReadWrite {
         read_filter: Option<PushdownExpr>,
         write_id: Option<String>,
         idempotency_key: Option<String>,
+        isolation_override: Option<Isolation>,
     ) -> Result<Self, KrishivError> {
         let target = Arc::clone(provider.write_target().ok_or_else(|| {
             unsupported(
@@ -256,7 +263,12 @@ impl MergeOnReadWrite {
                 target.committer.name()
             )));
         }
-        let isolation = isolation(target.base.properties(), op)?;
+        // An override never parses `write.*.isolation-level`: an unrecognised value of it must
+        // not fail a write whose isolation is defined independently.
+        let isolation = match isolation_override {
+            Some(i) => i,
+            None => isolation(target.base.properties(), op)?,
+        };
         let clock = io_clock(&target.registered)?;
         let filter_text = read_filter
             .as_ref()

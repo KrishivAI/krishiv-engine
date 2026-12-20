@@ -680,3 +680,36 @@ fn an_insert_onto_an_empty_ref_does_not_rebase_over_a_lower_epoch_s_key() {
     );
     assert_eq!(read_back(&f.env, &f.catalog), rendered(&[(1, "n1")]));
 }
+
+#[test]
+fn an_insert_onto_an_empty_ref_finds_a_replay_of_its_own_epoch_in_the_window() {
+    let f = Fixture::new(ixn_schema());
+    let sink = mv_sink(&f, "main");
+    let head = f.head("main");
+    let landed = super::mv_race_tests::staged(&f, || {
+        let other = mv_sink(&f, "main");
+        let out = f
+            .env
+            .rt
+            .block_on(other.apply_delta(
+                &commit(own(), 2),
+                "t",
+                head.clone(),
+                &keyed(&[(1, "n1", 1)]),
+            ))
+            .unwrap();
+        assert!(matches!(out, DeltaAttempt::Done(_)), "{out:?}");
+    });
+    let fired = super::mv_race_tests::in_the_window(&f.catalog, landed);
+    let out = f
+        .env
+        .rt
+        .block_on(sink.apply_delta(&commit(own(), 2), "t", head, &keyed(&[(1, "n1", 1)])))
+        .unwrap();
+    assert!(fired.load(Ordering::SeqCst), "epoch 2 landed in the window");
+    assert!(
+        matches!(out, DeltaAttempt::Done(SinkCommit::NoOp { .. })),
+        "not a NoOp: {out:?}"
+    );
+    assert_eq!(read_back(&f.env, &f.catalog), rendered(&[(1, "n1")]));
+}

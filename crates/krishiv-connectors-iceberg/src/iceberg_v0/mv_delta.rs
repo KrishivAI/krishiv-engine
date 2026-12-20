@@ -286,11 +286,12 @@ impl IcebergMvTable {
                 base,
                 None,
                 change.inserts().to_vec(),
-                // No own-group exemption: this write staged its inserts without a keyed scan, so
-                // any snapshot landing on the ref first, a lower epoch of this sink included, may
-                // hold a key it inserts. A replay of this group at `c` is found before validation.
+                // This write staged its inserts without a keyed scan, so an own group below `c`
+                // that landed first may hold a key it inserts: `own_conflicts` makes it a
+                // conflict. A replay of this group at `c` or above is found by the commit loop's
+                // own-key search before validation, so it is `NoOp`, not a lost race.
                 Validation {
-                    own_mark: None,
+                    own_conflicts: true,
                     ..data_changed_since(commit, None)
                 },
             )
