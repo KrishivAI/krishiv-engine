@@ -382,8 +382,12 @@ impl Session {
                 "CREATE TABLE without columns where there is no Delta table",
             ));
         }
-        self.authorize_path(&table.location, &[Privilege::Create], StatementClass::Ddl)
-            .await?;
+        crate::grants::engine_dir(
+            table.managed,
+            &table.location,
+            self.authorize_path(&table.location, &[Privilege::Create], StatementClass::Ddl),
+        )
+        .await?;
         let fields: Vec<_> = specified.iter().map(log_field).collect();
         let schema = std::sync::Arc::new(arrow_schema::Schema::new(fields));
         let source =
@@ -483,8 +487,12 @@ impl Session {
         if t.bucket.is_some() {
             return Err(delta_write_refused(quoted, "CREATE TABLE ... CLUSTERED BY"));
         }
-        self.authorize_path(&table.location, &[Privilege::Modify], StatementClass::Ddl)
-            .await?;
+        crate::grants::engine_dir(
+            table.managed,
+            &table.location,
+            self.authorize_path(&table.location, &[Privilege::Modify], StatementClass::Ddl),
+        )
+        .await?;
         let fields: Vec<_> = specified.iter().map(log_field).collect();
         let schema = std::sync::Arc::new(arrow_schema::Schema::new(fields));
         let source =

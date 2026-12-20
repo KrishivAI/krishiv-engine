@@ -1403,7 +1403,12 @@ impl Session {
         writer.overwrite_dynamic = decided.map(|r| r.is_none());
         // Boxed: every statement that writes a table holds this future.
         let location = table.location.display().to_string();
-        Box::pin(writer.save_reporting(&location, pre.take())).await
+        Box::pin(crate::grants::engine_dir(
+            table.managed,
+            &table.location,
+            writer.save_reporting(&location, pre.take()),
+        ))
+        .await
     }
 
     /// The checks [`Self::write_table_rows`] makes before it writes, without writing.
@@ -1415,9 +1420,13 @@ impl Session {
         key: Option<&str>,
     ) -> Result<(), KrishivError> {
         let mode = if overwrite { "overwrite" } else { "append" };
-        table_writer(table, df, mode, key)?
-            .check_save(&table.location.display().to_string())
-            .await
+        let location = table.location.display().to_string();
+        Box::pin(crate::grants::engine_dir(
+            table.managed,
+            &table.location,
+            table_writer(table, df, mode, key)?.check_save(&location),
+        ))
+        .await
     }
 }
 
@@ -1547,4 +1556,32 @@ fn datasource_class(provider: &str) -> String {
 /// The table's name as Spark prints it in `_LEGACY_ERROR_TEMP` parameters (`unquotedString`).
 fn spark_name(name: &TableName) -> String {
     format!("spark_catalog.{}.{}", name.namespace, name.name)
+}
+
+/// The writer of `df` into `table` with `mode` and the write's own idempotency `key` (never the stored options'); into a bucketed table each row goes to its bucket's file.
+fn table_writer(
+    table: &CatalogTable,
+    df: &DataFrame,
+    mode: &str,
+    key: Option<&str>,
+) -> Result<crate::dataframe::DataFrameWriter, KrishivError> {
+    let mut writer = df.write().format(&table.provider).mode(mode);
+    if let Some(bucket) = &table.layout.bucket {
+        writer = writer.for_table_bucket(bucket);
+    }
+    if table.is_partitioned() {
+        writer = writer.partition_by(&table.layout.partition_columns);
+    }
+    for (k, v) in &table.options {
+        // A key stored before this rule would deduplicate every later write.
+        if k.eq_ignore_ascii_case(krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION) {
+            continue;
+        }
+        writer = writer.option(k, v);
+    }
+    if let Some(key) = key {
+        writer = writer.option(krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION, key);
+    }
+    // Stored when an admin (or a `Manage` holder) created or altered the table: not asked again.
+    Ok(writer.options_are_the_tables())
 }

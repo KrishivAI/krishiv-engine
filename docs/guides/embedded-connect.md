@@ -8,6 +8,7 @@ description: "Run a Spark Connect server inside your Python process and connect 
 
 ## Start a server and connect
 
+<!-- no-run: needs PySpark and a running Spark Connect server -->
 ```python
 import krishiv
 from pyspark.sql import SparkSession  # pip install pyspark-client "pandas<3"
