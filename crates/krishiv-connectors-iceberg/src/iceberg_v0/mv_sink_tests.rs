@@ -354,8 +354,16 @@ fn a_failed_write_leaves_no_file_and_no_commit() {
     // A NULL in the required `id` column fails the write. An MV table's columns are nullable
     // (design §2.5; a required one fails `check` first), so the writer's internal error is
     // what a broken caller gets.
-    f.append(&sink, &commit(own(), 1), vec![rows(&[Some(1), None])])
+    // The first batch is valid, so its file is open (an upload started) when the second one
+    // fails: the abort is what removes it.
+    let err = f
+        .append(
+            &sink,
+            &commit(own(), 1),
+            vec![rows(&[Some(1), Some(2)]), rows(&[Some(3), None])],
+        )
         .unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::InternalError, "{err}");
     assert!(parquet_files(&f.env, true).is_empty());
     assert_eq!(f.catalog.metadata().snapshots().count(), 0);
     assert_eq!(f.pool.reserved(), 0);
