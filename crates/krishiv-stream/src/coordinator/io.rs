@@ -12,7 +12,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, TaskId};
 
 use crate::ack::BarrierAck;
-use crate::source::ReadLimit;
+use crate::source::{ReadLimit, ReadUnit};
 use crate::task::SourceControl;
 
 /// A position per split: an epoch's start or end offsets (R2).
@@ -74,6 +74,24 @@ pub trait CoordinatorIo: Send + Sync {
         start: &'a Offsets,
         limit: &'a ReadLimit,
     ) -> BoxFuture<'a, Result<Offsets, KrishivError>>;
+
+    /// `source`'s current splits, re-listed for each record (R2).
+    ///
+    /// # Errors
+    /// The source's error.
+    fn splits(&self, source: SourceId) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>>;
+
+    /// The read units of `split` in `[from, to)`, deterministic so a replay reads the same units
+    /// (R3).
+    ///
+    /// # Errors
+    /// The source's error.
+    fn read_units<'a>(
+        &'a self,
+        split: &'a SourceSplit,
+        from: &'a SourceOffset,
+        to: Option<&'a SourceOffset>,
+    ) -> BoxFuture<'a, Result<Vec<ReadUnit>, KrishivError>>;
 
     /// The `foreachBatch` hook, if the query has one (R14).
     fn batch_sink(&self) -> Option<&dyn BatchSinkHook>;

@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Tests for the epoch-batched coordinator loop over a fake io and the memory store.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use futures::future::BoxFuture;
+use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, SplitId, TaskId};
+use tokio::sync::mpsc;
+
+use super::{EpochBatchedLoop, EpochOutcome, LoopConfig};
+use crate::ack::BarrierAck;
+use crate::checkpoint_file::WriterId;
+use crate::coordinator::cut::NoDataRule;
+use crate::coordinator::io::{
+    BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
+};
+use crate::coordinator::store::{CheckpointStore, MemoryCheckpointStore};
+use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
+use crate::manifest::Manifest;
+use crate::record::{decode_record, record_path};
+use crate::source::{ReadLimit, ReadUnit};
+use crate::task::SourceControl;
+
+const GEN: u32 = 1;
+
+fn task(partition: u32) -> TaskId {
+    TaskId {
+        fragment: 0,
+        partition,
+    }
+}
+
+fn split() -> SourceSplit {
+    SourceSplit {
+        source: SourceId(0),
+        split: SplitId::new("s0"),
+    }
+}
+
+fn off(n: u8) -> SourceOffset {
+    SourceOffset {
+        version: 1,
+        bytes: Arc::from(vec![n]),
+    }
+}
+
+fn ack(epoch: EpochId, task: TaskId) -> BarrierAck {
+    BarrierAck {
+        epoch,
+        generation: GEN,
+        task,
+        source_positions: Vec::new(),
+        event_time: Vec::new(),
+        watermarks: Vec::new(),
+        split_watermarks: Vec::new(),
+        ended_splits: Vec::new(),
+        new_splits: Vec::new(),
+        state: Vec::new(),
+        prepared: Vec::new(),
+        rows_in: 0,
+        rows_out: 0,
+    }
+}
+
+struct FakeWriter {
+    commits: AtomicUsize,
+}
+
+impl CheckpointWriter for FakeWriter {
+    fn manifest(&self, epoch: EpochId, acks: &[&BarrierAck]) -> Result<Vec<u8>, KrishivError> {
+        Ok(format!("manifest {} of {} acks", epoch.0, acks.len()).into_bytes())
+    }
+
+    fn commit(&self, _epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+        self.commits.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// One source with one split `s0` whose end is `end`; every `StartEpoch` is acked at once unless
+/// `lose` is set, then the task is reported lost instead.
+struct FakeIo {
+    tx: mpsc::UnboundedSender<CoordinatorEvent>,
+    rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<CoordinatorEvent>>,
+    end: AtomicU8,
+    lose: AtomicBool,
+    initial_calls: AtomicUsize,
+    sent: Mutex<Vec<(TaskId, SourceControl)>>,
+    writer: FakeWriter,
+}
+
+impl FakeIo {
+    fn new(end: u8) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
+        Self {
+            tx,
+            rx: tokio::sync::Mutex::new(rx),
+            end: AtomicU8::new(end),
+            lose: AtomicBool::new(false),
+            initial_calls: AtomicUsize::new(0),
+            sent: Mutex::new(Vec::new()),
+            writer: FakeWriter {
+                commits: AtomicUsize::new(0),
+            },
+        }
+    }
+
+    fn start_epochs(&self) -> Vec<(TaskId, EpochId, usize)> {
+        self.sent
+            .lock()
+            .map(|sent| {
+                sent.iter()
+                    .filter_map(|(t, m)| match m {
+                        SourceControl::StartEpoch { context, units, .. } => {
+                            Some((*t, context.epoch, units.len()))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+impl CoordinatorIo for FakeIo {
+    fn send(&self, task: TaskId, msg: SourceControl) -> BoxFuture<'_, Result<(), KrishivError>> {
+        if let SourceControl::StartEpoch { context, .. } = &msg {
+            let event = if self.lose.load(Ordering::SeqCst) {
+                CoordinatorEvent::TaskLost {
+                    task,
+                    worker_dead: true,
+                    error: InternalError {
+                        message: "worker lost".to_owned(),
+                    }
+                    .into(),
+                }
+            } else {
+                CoordinatorEvent::Ack(ack(context.epoch, task))
+            };
+            let _sent = self.tx.send(event);
+        }
+        if let Ok(mut sent) = self.sent.lock() {
+            sent.push((task, msg));
+        }
+        Box::pin(async { Ok(()) })
+    }
+
+    fn next_event(&self) -> BoxFuture<'_, CoordinatorEvent> {
+        Box::pin(async move {
+            match self.rx.lock().await.recv().await {
+                Some(event) => event,
+                None => std::future::pending().await,
+            }
+        })
+    }
+
+    fn initial_offset<'a>(
+        &'a self,
+        _split: &'a SourceSplit,
+        _at_start: bool,
+    ) -> BoxFuture<'a, Result<SourceOffset, KrishivError>> {
+        self.initial_calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(off(0)) })
+    }
+
+    fn latest_offset<'a>(
+        &'a self,
+        _source: SourceId,
+        start: &'a Offsets,
+        _limit: &'a ReadLimit,
+    ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
+        let end = self.end.load(Ordering::SeqCst);
+        Box::pin(async move { Ok(start.keys().map(|s| (s.clone(), off(end))).collect()) })
+    }
+
+    fn splits(&self, _source: SourceId) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>> {
+        Box::pin(async { Ok(vec![split()]) })
+    }
+
+    fn read_units<'a>(
+        &'a self,
+        split: &'a SourceSplit,
+        _from: &'a SourceOffset,
+        _to: Option<&'a SourceOffset>,
+    ) -> BoxFuture<'a, Result<Vec<ReadUnit>, KrishivError>> {
+        Box::pin(async move {
+            Ok(vec![ReadUnit {
+                split: split.split.clone(),
+                index: 0,
+                version: 1,
+                descriptor: Arc::from(Vec::new()),
+            }])
+        })
+    }
+
+    fn batch_sink(&self) -> Option<&dyn BatchSinkHook> {
+        None
+    }
+
+    fn writer(&self) -> &dyn CheckpointWriter {
+        &self.writer
+    }
+}
+
+fn config(writer: WriterId) -> LoopConfig {
+    LoopConfig {
+        generation: GEN,
+        writer,
+        sources: vec![SourceId(0)],
+        tasks: vec![task(0), task(1)],
+        limit: ReadLimit::All,
+        conf: BTreeMap::new(),
+        commit_every: 1,
+    }
+}
+
+fn new_loop<'a>(io: &'a FakeIo, store: &'a MemoryCheckpointStore) -> EpochBatchedLoop<'a> {
+    EpochBatchedLoop::new(
+        io,
+        store,
+        config(WriterId::from_random([7; 16])),
+        WatermarkTracker::epoch_batched(MultipleWatermarkPolicy::Min, BTreeMap::new()),
+        NoDataRule::new(true, false),
+        EpochId::FIRST,
+    )
+}
+
+#[tokio::test]
+async fn epochs_run_from_record_to_commit_and_every_task_gets_start_epoch() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(0)))
+    );
+    io.end.store(9, Ordering::SeqCst);
+    assert_eq!(
+        run.run_epoch(20, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(1)))
+    );
+
+    // R2: the split's start was asked once, into record 0; record 1 holds none.
+    assert_eq!(io.initial_calls.load(Ordering::SeqCst), 1);
+    let record0 = store
+        .get(&record_path(EpochId(0)))
+        .map(|b| decode_record(&b));
+    let Some(Ok(record0)) = record0 else {
+        panic!("record 0 missing or unreadable");
+    };
+    assert_eq!(record0.body.start_offsets.get(&split()), Some(&off(0)));
+    assert_eq!(
+        record0
+            .body
+            .end_offsets
+            .and_then(|e| e.get(&split()).cloned()),
+        Some(off(5))
+    );
+    let record1 = store
+        .get(&record_path(EpochId(1)))
+        .map(|b| decode_record(&b));
+    let Some(Ok(record1)) = record1 else {
+        panic!("record 1 missing or unreadable");
+    };
+    assert!(record1.body.start_offsets.is_empty());
+    assert_eq!(record1.body.context.batch_timestamp_us, 20);
+    // R3: both tasks got `StartEpoch` each epoch; only the split's owner has units.
+    let starts = io.start_epochs();
+    assert_eq!(
+        starts,
+        vec![
+            (task(0), EpochId(0), 1),
+            (task(1), EpochId(0), 0),
+            (task(0), EpochId(1), 1),
+            (task(1), EpochId(1), 0),
+        ]
+    );
+    // Durable and Committed.
+    assert!(store.get(&Manifest::path(EpochId(1))).is_some());
+    assert_eq!(io.writer.commits.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn an_epoch_with_no_new_data_writes_nothing() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(0)))
+    );
+    assert_eq!(
+        run.run_epoch(20, &[]).await.ok(),
+        Some(EpochOutcome::NoData)
+    );
+    assert!(store.get(&record_path(EpochId(1))).is_none());
+    // The next epoch with data is still epoch 1 (R1: batchId = epoch, no gap).
+    io.end.store(6, Ordering::SeqCst);
+    assert_eq!(
+        run.run_epoch(30, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(1)))
+    );
+}
+
+#[tokio::test]
+async fn another_writers_record_ends_the_attempt_and_the_loop_refuses_later_calls() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let theirs = store
+        .put_if_absent(&record_path(EpochId(0)), b"not ours")
+        .await;
+    assert!(theirs.is_ok());
+    let mut run = new_loop(&io, &store);
+    assert!(run.run_epoch(10, &[]).await.is_err());
+    assert!(
+        io.start_epochs().is_empty(),
+        "no task started on a record that is not ours"
+    );
+    assert!(run.run_epoch(20, &[]).await.is_err());
+}
+
+#[tokio::test]
+async fn a_task_lost_before_its_ack_fails_the_epoch_before_its_manifest() {
+    let io = FakeIo::new(5);
+    io.lose.store(true, Ordering::SeqCst);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    assert!(run.run_epoch(10, &[]).await.is_err());
+    assert!(store.get(&record_path(EpochId(0))).is_some());
+    assert!(store.get(&Manifest::path(EpochId(0))).is_none());
+    assert_eq!(io.writer.commits.load(Ordering::SeqCst), 0);
+}
