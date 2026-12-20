@@ -20,8 +20,8 @@ use krishiv_io::StoreId;
 use krishiv_plan::SourceId;
 use krishiv_plan::analyzer::{
     AccessDecision, AccessPolicy, BoxFuture, PolicyVersion, Principal, Privilege, Securable,
-    SecurableUse, TableIdent, authorize, authorize_quietly, authorize_reported,
-    insufficient_permissions, namespace_parts, table_ident,
+    SecurableUse, TableIdent, authorize, authorize_quietly, insufficient_permissions,
+    namespace_parts, table_ident,
 };
 use krishiv_sql::ast::{DdlName, ExprKind, Literal, Statement, TableOption};
 use krishiv_sql::{
@@ -798,15 +798,18 @@ impl Session {
                 } else {
                     wanted
                 };
-                // The analysis' policy: the session's, quiet in a trial (`QuietPolicy`).
-                let r = authorize_reported(
+                // The analysis' policy: the session's, quiet in a trial (`QuietPolicy`). A row
+                // filter or column mask on a table's `Select` is no refusal here: Bind asks again
+                // and places the barrier over the read (E14). Anything else refuses it.
+                let r = krishiv_plan::analyzer::authorize_read(
                     &*env.analysis.policy,
                     principal,
                     &securable,
                     privilege,
                     wanted,
                 )
-                .await;
+                .await
+                .map(drop);
                 if !audited {
                     // A definer's refusal is audited once, by `Session::definer_failure`, which
                     // redacts it for the reader (one record per refusal, review M4).

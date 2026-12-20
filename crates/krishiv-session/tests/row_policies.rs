@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Int32Type, Int64Type};
@@ -81,6 +82,32 @@ impl AccessPolicy for OnlyT {
         match securable {
             Securable::Table(t) if t.name == "t" => self.0.check(principal, securable, privilege),
             _ => Box::pin(std::future::ready(Ok(AccessDecision::Allow))),
+        }
+    }
+}
+
+/// `.policy` once `.on` is set; every privilege allowed before. Its version follows `.on`, so
+/// nothing analyzed before the switch is reused after it.
+struct Later {
+    on: AtomicBool,
+    policy: Arc<Filtered>,
+}
+
+impl AccessPolicy for Later {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(u64::from(self.on.load(Ordering::SeqCst)) + 1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        principal: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        if self.on.load(Ordering::SeqCst) {
+            self.policy.check(principal, securable, privilege)
+        } else {
+            Box::pin(std::future::ready(Ok(AccessDecision::Allow)))
         }
     }
 }
@@ -415,8 +442,14 @@ fn analyze_table_of_a_filtered_table_is_refused() {
 fn what_describes_the_data_of_a_filtered_table_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let warehouse = dir.path().join("wh");
+    // A filtered reader changes nothing of the table, so the table and its partition are made
+    // before the filter applies.
+    let later = Arc::new(Later {
+        on: AtomicBool::new(false),
+        policy: policy(Some("a > 1"), &[]),
+    });
     let s = session_with(
-        policy(Some("a > 1"), &[]),
+        Arc::clone(&later) as Arc<dyn AccessPolicy>,
         Session::builder().config("spark.sql.warehouse.dir", warehouse.to_str().unwrap()),
     );
     run(
@@ -425,6 +458,7 @@ fn what_describes_the_data_of_a_filtered_table_is_refused() {
     )
     .unwrap();
     run(&s, "ALTER TABLE u ADD PARTITION (p = 'x')").unwrap();
+    later.on.store(true, Ordering::SeqCst);
     for sql in [
         "SHOW PARTITIONS u",
         "SHOW TABLE EXTENDED LIKE 'u' PARTITION (p = 'x')",
