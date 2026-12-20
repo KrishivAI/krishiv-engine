@@ -291,6 +291,17 @@ impl IcebergMvTable {
         base: &TableMetadata,
         change: &MvDelta,
     ) -> Result<DeltaAttempt, KrishivError> {
+        // An append onto a ref that does not exist starts from the table's current snapshot
+        // (`append::prepare`), so the branch would inherit the files of `main`: refused. An
+        // MV's first refresh on its branch is a full refresh, not a delta.
+        if base.current_snapshot().is_some() {
+            return Err(internal(format!(
+                "an MV MERGE onto the ref `{}` of the Iceberg table {}, which has no snapshot \
+                 while the table has a current one: the branch would inherit its files",
+                self.ref_name,
+                self.committer.name()
+            )));
+        }
         let retracted: usize = change.retractions().iter().map(RecordBatch::num_rows).sum();
         if retracted > 0 {
             return Err(change.mismatch(

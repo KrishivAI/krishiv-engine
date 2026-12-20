@@ -527,6 +527,26 @@ fn a_resolution_the_pool_cannot_hold_is_refused_before_any_write() {
 }
 
 #[test]
+fn an_absent_branch_does_not_inherit_the_files_of_main() {
+    let f = Fixture::new(ixn_schema());
+    seeded(&f, &mv_sink(&f, "main"), &[(0, "n0")]);
+    let snapshots = f.catalog.metadata().snapshots().count();
+    let branch = mv_sink(&f, "mv");
+    let err = f
+        .env
+        .rt
+        .block_on(branch.apply_delta(
+            &commit(own(), 1),
+            "t",
+            f.head("mv"),
+            &keyed(&[(5, "n5", 1)]),
+        ))
+        .unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::InternalError, "{err}");
+    assert_eq!(f.catalog.metadata().snapshots().count(), snapshots);
+}
+
+#[test]
 fn a_sink_without_an_executor_refuses_to_resolve() {
     let f = Fixture::new(ixn_schema());
     let plain = f.sink("main");
