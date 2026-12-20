@@ -7,6 +7,7 @@
 //! lane (R12).
 
 pub mod adapt;
+pub mod attempts;
 pub mod cadence;
 pub mod cut;
 pub mod epoch;
