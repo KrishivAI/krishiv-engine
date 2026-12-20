@@ -84,6 +84,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [The cause of a malformed `TIMESTAMP_NTZ` in CSV and JSON files](../concepts/known-differences.md#the-cause-of-a-malformed-timestamp_ntz-in-csv-and-json-files) |
 | [JSON values in a string column](../concepts/known-differences.md#json-values-in-a-string-column) |
 | [JSON member names with a lone surrogate before the 4.2 profile](../concepts/known-differences.md#json-member-names-with-a-lone-surrogate-before-the-42-profile) |
+| [Delta change data feed reads](../concepts/known-differences.md#delta-change-data-feed-reads) |
 | [`TRUNCATE TABLE ... PARTITION` of a partition outside the table's directory](../concepts/known-differences.md#truncate-table--partition-of-a-partition-outside-the-tables-directory) |
 | [A value of a Spark config key that Spark accepts and Krishiv refuses](../concepts/known-differences.md#a-value-of-a-spark-config-key-that-spark-accepts-and-krishiv-refuses) |
 | [Encryption keys in column names](../concepts/known-differences.md#encryption-keys-in-column-names) |
@@ -123,6 +124,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [The relation cache is per session](../concepts/known-differences.md#the-relation-cache-is-per-session) |
 | [Checkpoint files and where a checkpoint lives](../concepts/known-differences.md#checkpoint-files-and-where-a-checkpoint-lives) |
 | [`${env:NAME}` and `${system:NAME}` in a server's SQL stay as written](../concepts/known-differences.md#envname-and-systemname-in-a-servers-sql-stay-as-written) |
+| [`${key}` of an unset typed Spark key under the 3.5 profile](../concepts/known-differences.md#key-of-an-unset-typed-spark-key-under-the-35-profile) |
 | [A second catalog, `system`, next to `spark_catalog`](../concepts/known-differences.md#a-second-catalog-system-next-to-spark_catalog) |
 | [`remote("local")` is not supported](../concepts/known-differences.md#remotelocal-is-not-supported) |
 | [A declared schema on a Delta read](../concepts/known-differences.md#a-declared-schema-on-a-delta-read) |
@@ -145,6 +147,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Found in the 0.3.0 acceptance tests](../concepts/known-differences.md#found-in-the-030-acceptance-tests) |
 | [Not in 0.3](../concepts/known-differences.md#not-in-03) |
 | [`UNDROP`, `SHOW .. DROPPED` and `DESCRIBE HISTORY` (Krishiv extensions)](../concepts/known-differences.md#undrop-show--dropped-and-describe-history-krishiv-extensions) |
+| [`nullif`'s first argument and short circuits](../concepts/known-differences.md#nullifs-first-argument-and-short-circuits) |
 
 ## Where it runs
 

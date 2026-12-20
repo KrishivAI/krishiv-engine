@@ -163,6 +163,37 @@ and a map key shows it as `?`. On those reads only (the profiles before 4.2, or 
 of those private-use characters itself reads as the surrogate it stands for. Every other read keeps such a character
 as it is, and leaves a record with a lone surrogate in a name malformed, as Spark 4.2 and later do.
 
+## Delta change data feed reads
+
+`readChangeFeed`, `table_changes` and `table_changes_by_path` follow delta-spark 4.4.1 (and 3.2.0 under the Spark 3.5
+profile: see below). Krishiv refuses, by name (`KRISHIV_UNSUPPORTED_FEATURE`), where delta-spark reads:
+
+- `startingVersion`, `startingTimestamp`, `endingVersion` or `endingTimestamp` without `readChangeFeed`, and a
+  `readChangeFeed` value other than `true` or `false`.
+- The same table read as a feed and as a table, or as two different ranges, in one query; a feed read of a temporary
+  table or view; a bare table name that may be the same table as a qualified one read another way.
+- An argument of `table_changes` that is not a literal (delta-spark folds constant expressions such as `1 + 1`), and a
+  NULL table name.
+- A range option whose value is a secret.
+
+`table_changes` takes an `INT`, `BIGINT`, string or `TIMESTAMP` argument; any other literal type is
+`DELTA_UNSUPPORTED_EXPRESSION`, as in delta-spark (a bare `TIMESTAMP` literal under `spark.sql.timestampType =
+TIMESTAMP_NTZ` is the no-zone type, so it is refused too). A `TIMESTAMP` argument is cut to milliseconds; the special
+values `TIMESTAMP'epoch'`, `'now'`, `'today'`, `'yesterday'` and `'tomorrow'` are refused by name. A read of a catalog
+table or of ``delta.`path` `` in SQL with both `startingVersion` and `startingTimestamp` (or both ending keys) is
+`DELTA_MULTIPLE_CDC_BOUNDARY`; only `spark.read.format("delta").load(path)` takes the version over the timestamp.
+Calls and feed reads work inside views (permanent and temporary), CTEs and subquery expressions; a name a `WITH`
+defines is no table read.
+
+Under the Spark 3.5 profile (delta-spark 3.2.0) Krishiv gives the delta-spark 4.4.1 answer, so these differ there:
+a start version past the latest commit, `startingVersion = latest` and an end timestamp after the latest commit are
+errors without a class in 3.2.0 (Krishiv reads them as 4.4.1 does); a negative start version is `DELTA_EMPTY_DIRECTORY`
+(Krishiv: `DELTA_LOG_FILE_NOT_FOUND`); a NULL start is `DELTA_UNSUPPORTED_EXPRESSION` and `table_changes(t)` is
+`INCORRECT_NUMBER_OF_ARGUMENTS` (Krishiv gives the 4.4.1 answer for both: `DELTA_CDC_READ_NULL_RANGE_BOUNDARY` for a
+NULL start). delta-spark
+3.2.0 reads in-commit timestamps only under `delta.enableInCommitTimestamps-preview`; Krishiv reads the plain key, so
+a timestamp bound on a table with only the preview key resolves against file times.
+
 ## `TRUNCATE TABLE ... PARTITION` of a partition outside the table's directory
 
 Spark deletes the files of every matched partition wherever its location points. Krishiv refuses (`KRISHIV_UNSUPPORTED_FEATURE`)
@@ -480,6 +511,9 @@ annotated file), and a read that asks for anything but a `variant` over an annot
 
 - Spark 4.0 accepts any text for either key at `SET` (they are not its settings); Krishiv refuses a value that is not
   a boolean under every profile.
+- `spark.sql.variant.forceShreddingSchemaForTest` applies to every VARIANT column of a write and to nothing else.
+  Spark 4.1 to 4.3 zip the table's columns with the fields of the shredding schema, so a write of more than a few
+  columns fails or loses columns there; Krishiv writes all of them.
 - With `ignoreVariantAnnotation` on, a struct read of a **shredded** variant column gives the variant's bytes rebuilt
   from `value` and `typed_value`; Spark returns the stored `value` column as it is (null where `typed_value` holds the
   value).
@@ -737,6 +771,16 @@ sets `krishiv.server.sql.substituteEnvironment=true` at server start; no `SET` o
 key does not bring back hidden settings. Embedded sessions (`krishiv sql`, the Python and Rust
 APIs) read the environment as Spark does; there, `${system:NAME}` reads the environment variable `NAME` too, since there
 is no JVM.
+
+## `${key}` of an unset typed Spark key under the 3.5 profile
+
+`${key}` in SQL text reads a key as Spark's `SQLConf.getConfString(key, "")` does: when the key is unset and the
+profile's Spark release registers a typed entry for it, the entry's converter refuses the empty text and the statement
+fails (`SELECT '${spark.sql.shuffle.partitions}'` is `INVALID_CONF_VALUE.TYPE_MISMATCH`, a time zone key
+`INVALID_CONF_VALUE.TIME_ZONE`). Spark 3.5 raises a classless `IllegalArgumentException` there (the message is `spark.sql.shuffle.partitions
+should be int, but was` and an empty value); Krishiv raises the Spark 4 class and message under the 3.5 profile too. The few entries whose
+converter raises a classless JVM exception in Spark 4 as well (`spark.sql.optimizer.maxIterations`: `For input string: ""`)
+are `INTERNAL_ERROR` with Spark's text.
 
 ## A second catalog, `system`, next to `spark_catalog`
 
@@ -1427,3 +1471,18 @@ describe the table). `DESCRIBE HISTORY '<path>'` (Delta's path form) is a syntax
 `Catalog.createTable` over Spark Connect answers a lazy read of the table by the name given. A client that keeps the
 result and runs it again after a `USE` that changes the current schema reads the table of that name in the new schema;
 Spark keeps the table it created.
+
+## `nullif`'s first argument and short circuits
+
+Spark rewrites `nullif(a, b)` to `if(a = b, null, a)` with `a` as a common expression it computes for every row before
+an enclosing `AND`, `OR` or `BETWEEN` decides anything. Under ANSI mode an error in `a` therefore surfaces in Spark
+even when the short circuit would have skipped it. Observed on Spark 4.2.0 (a real run, 2026-12-16; Spark 3.5 and 4.0/4.1 were not checked and may not evaluate the argument early). With a table whose column `m` is 0 on some row:
+
+```sql
+SELECT (false AND nullif(m % m, m % i) = 0) FROM t;   -- Spark: REMAINDER_BY_ZERO; Krishiv: false
+SELECT (false AND (m % m) = 0) FROM t;                -- both: false
+```
+
+Krishiv evaluates the short circuit lazily and answers the rows. The nightly expression differential
+(`krishiv-testkit`, `expr_diff`) skips a mismatch only when Spark raised an error class and the engine answered rows,
+and the first argument of a `nullif(` in the expression, run alone on the engine, raises that same class.
