@@ -42,7 +42,7 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   task): another generation or an equal repeat dropped and counted, a different repeat `INTERNAL_ERROR` until the epoch
   is forgotten; `may_inject`: `maxInFlightCheckpoints` over checkpoint epochs not yet durable and `MAX_QUEUED_BARRIERS`
   over epochs not aligned; an `Ended` ack is the task's ack of its epoch, later epochs stop waiting for it, its txns go
-  into the first checkpoint from that epoch on; `restart` keeps the durable epochs and the ends they hold); `store.rs` `CheckpointStore` (put-if-absent,
+  into the first checkpoint from that epoch on; `restart` keeps the durable epochs and the ends they hold); `io.rs` (§4.5: `CoordinatorIo` send / `next_event` / offsets / hook / writer, `CoordinatorEvent` Ack | Ended | Closed | TaskLost{worker_dead} | Cancel, `BatchSinkHook` call + cancel (R14), `CheckpointWriter` manifest bytes + sink commit; `Offsets`); `store.rs` `CheckpointStore` (put-if-absent,
   read, list), `create` (R13: `Created | AlreadyExists | Unknown`; an "exists" read back with identical bytes is our
   own landed create), `MemoryCheckpointStore` with injected landed/lost/late puts.
   `watermark.rs` `WatermarkTracker` (R6, R7): epoch-batched Spark's rule (per id `max - delay` over acks with rows,
