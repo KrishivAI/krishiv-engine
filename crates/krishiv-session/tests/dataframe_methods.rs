@@ -463,3 +463,18 @@ fn grouped_numeric_aggregates_refuse_what_is_not_numeric() {
     let e = block_on(g.sum(["nope"])).unwrap_err();
     assert_eq!(e.error_class().name(), "UNRESOLVED_COLUMN.WITH_SUGGESTION");
 }
+
+#[test]
+fn a_missing_grouped_aggregate_column_proposes_the_closest_five() {
+    let s = session();
+    let wide = block_on(
+        s.sql("SELECT 1 AS keycol, 1 AS c1, 2 AS c2, 3 AS c3, 4 AS c4, 5 AS c5, 6 AS name"),
+    )
+    .unwrap();
+    let e = block_on(wide.group_by(["keycol"]).sum(["nme"])).unwrap_err();
+    assert_eq!(e.error_class().name(), "UNRESOLVED_COLUMN.WITH_SUGGESTION");
+    let text = e.to_string();
+    // More than five columns: the closest first (`name`), at most five, not the first five in schema order.
+    assert!(text.contains("[`name`, "), "{text}");
+    assert!(!text.contains("`c5`"), "{text}");
+}

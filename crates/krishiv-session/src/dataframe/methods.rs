@@ -438,13 +438,9 @@ impl GroupedData {
                 Some(_) => {}
                 None => {
                     // Spark resolves each name in order, so a missing one is refused here.
-                    let proposal = schema
-                        .fields()
-                        .iter()
-                        .take(5)
-                        .map(|f| format!("`{}`", f.name()))
-                        .collect::<Vec<_>>()
-                        .join(", ");
+                    let columns: Vec<String> =
+                        schema.fields().iter().map(|f| f.name().clone()).collect();
+                    let proposal = krishiv_plan::analyzer::suggest_columns(n, &columns);
                     return Err(UnresolvedColumnWithSuggestion {
                         object_name: format!("`{n}`"),
                         proposal,
