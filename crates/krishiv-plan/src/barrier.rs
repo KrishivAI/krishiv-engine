@@ -59,6 +59,7 @@ mod tests {
     fn scan() -> LogicalPlan {
         LogicalPlan::new(PlanNode::Scan(Scan {
             source: ReadSource::Table {
+                time_travel: None,
                 name: vec!["t".to_owned()],
                 options: Default::default(),
             },

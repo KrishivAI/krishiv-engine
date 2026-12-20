@@ -50,6 +50,7 @@ impl TableProviderResolver for Stub {
 fn scan_plan(table: Arc<dyn TableProvider>, nullable: bool) -> (PhysicalPlan, Arc<Stub>) {
     let scan = Scan {
         source: ReadSource::Table {
+            time_travel: None,
             name: vec![
                 "spark_catalog".to_owned(),
                 "default".to_owned(),

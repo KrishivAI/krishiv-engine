@@ -51,6 +51,8 @@ mod row_filter;
 mod thrift_guard;
 mod variant;
 mod variant_check;
+#[cfg(test)]
+mod variant_shred_tests;
 mod write;
 
 use std::sync::Arc;
@@ -267,6 +269,60 @@ static OPTIONS: OptionSchema = OptionSchema {
                   The default follows the Spark profile, not the reader: off under the 4.0 \
                   profile, on from 4.1. Spark 4.0 fails on an annotated file, so turn it off \
                   when a later profile writes for Spark 4.0 readers.",
+        },
+        OptionSpec {
+            name: write::shred::ENABLED,
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(true),
+            conf_fallback: Some("krishiv.io.parquet.variant.writeShredding.enabled"),
+            metadata_key: false,
+            doc: "Write: shred VARIANT columns into typed Parquet columns. The default follows the Spark profile: off under the 4.0 profile, on from 4.1.",
+        },
+        OptionSpec {
+            name: write::shred::INFER,
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(true),
+            conf_fallback: Some("krishiv.io.parquet.variant.inferShreddingSchema"),
+            metadata_key: false,
+            doc: "Write: infer each file's VARIANT shredding schema from its first 4,096 rows. Off: VARIANT columns are written unshredded.",
+        },
+        OptionSpec {
+            name: write::shred::FORCED,
+            kind: OptionKind::String,
+            default: OptionDefault::Str(""),
+            conf_fallback: Some("krishiv.io.parquet.variant.forceShreddingSchemaForTest"),
+            metadata_key: false,
+            doc: "Write: for tests. A DDL type or field list every VARIANT column is shredded as, instead of an inferred schema.",
+        },
+        OptionSpec {
+            name: write::shred::MAX_WIDTH,
+            kind: OptionKind::Int {
+                min: i32::MIN as i64,
+                max: i32::MAX as i64,
+            },
+            default: OptionDefault::Int(300),
+            conf_fallback: Some("krishiv.io.parquet.variant.shredding.maxSchemaWidth"),
+            metadata_key: false,
+            doc: "Write: the most columns shredding adds to one file.",
+        },
+        OptionSpec {
+            name: write::shred::MAX_DEPTH,
+            kind: OptionKind::Int {
+                min: i32::MIN as i64,
+                max: i32::MAX as i64,
+            },
+            default: OptionDefault::Int(50),
+            conf_fallback: Some("krishiv.io.parquet.variant.shredding.maxSchemaDepth"),
+            metadata_key: false,
+            doc: "Write: how many levels of a VARIANT value are shredded.",
+        },
+        OptionSpec {
+            name: write::shred::FIELD_STATISTICS,
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(false),
+            conf_fallback: Some("krishiv.io.parquet.variant.shredding.fieldStatistics"),
+            metadata_key: false,
+            doc: "Write: infer VARIANT shredding schemas as Spark 4.3 does (off: as Spark 4.1 and 4.2). The default follows the Spark profile.",
         },
         OptionSpec {
             name: "datetimeRebaseModeInWrite",
@@ -582,6 +638,8 @@ impl FileFormat for ParquetFormat {
 mod late_tests;
 #[cfg(test)]
 mod nanos_tests;
+#[cfg(test)]
+mod page_size_tests;
 #[cfg(test)]
 mod store_reads_tests;
 #[cfg(test)]

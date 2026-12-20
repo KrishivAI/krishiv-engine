@@ -88,7 +88,7 @@ impl DataFrame {
     async fn temp_view(&self, name: &str, global: bool, replace: bool) -> Result<(), KrishivError> {
         // ON-E1: a read-only session changes nothing, its own temporary views included, as
         // `CREATE TEMPORARY VIEW` is refused there.
-        if self.session.is_read_only() {
+        if self.session.is_restricted() {
             return Err(self
                 .session
                 .refuse_read_only(krishiv_sql::StatementClass::Session));
@@ -128,7 +128,7 @@ impl DataFrame {
             .into());
         };
         let view = part.value.as_str();
-        if crate::catalog::is_reserved_view_name(view) {
+        if crate::catalog::is_unwritable_view_name(view) {
             return Err(crate::catalog::reserved_temp_view_name(view));
         }
         let key = if global {

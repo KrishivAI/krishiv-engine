@@ -114,17 +114,12 @@ impl Exclusion {
         }
     }
 
-    /// Excluded from Python and Rust: Python's is written by hand, and Rust's waits for IE-1 slice 2b
-    /// (lambdas, `stack`, `log`, `unix_timestamp`). JS's is written by hand too, in
-    /// `js/src/functions/lambda.ts` (see `js::HAND_WRITTEN_REGISTRY`).
+    /// Excluded from every generated surface until IE-1 slice 2b gives Rust and JS the form it needs
+    /// (lambdas, `stack`, `log`, `unix_timestamp`); Python's is written by hand.
     pub(crate) const fn python_rust(name: &'static str, reason: &'static str) -> Self {
         Self {
             name,
-            surfaces: Surfaces {
-                python: true,
-                rust: true,
-                js: false,
-            },
+            surfaces: Surfaces::ALL,
             reason,
         }
     }

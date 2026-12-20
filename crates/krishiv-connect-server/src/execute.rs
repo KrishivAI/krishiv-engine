@@ -402,19 +402,26 @@ pub async fn execute_plan(
                         }
                         .into()
                     };
-                    let Executed::Relation(requested) = Box::pin(execution_plan(
-                        entry,
-                        root.get().ok_or_else(lost)?,
-                        limits,
-                        &query_options,
-                        &helper_options,
-                    ))
-                    .await?
-                    else {
-                        return Err(lost());
-                    };
-                    let df = requested.frame(session, query_options.clone()).await?;
-                    df.schema_boxed().await?;
+                    let analyzed = async {
+                        let Executed::Relation(requested) = Box::pin(execution_plan(
+                            entry,
+                            root.get().ok_or_else(lost)?,
+                            limits,
+                            &query_options,
+                            &helper_options,
+                        ))
+                        .await?
+                        else {
+                            return Err(lost());
+                        };
+                        let df = requested.frame(session, query_options.clone()).await?;
+                        df.schema_boxed().await?;
+                        Ok::<_, KrishivError>(())
+                    }
+                    .await;
+                    // Also when the analysis failed, as Spark's `finally`.
+                    sql_command::drop_reference_views(entry, command).await;
+                    analyzed?;
                     let relation = deep(|| match root.get().and_then(|p| p.op_type.as_ref()) {
                         Some(OpType::Root(relation)) => Some((**relation).clone()),
                         _ => None,
@@ -744,7 +751,7 @@ impl Translated {
             .map(|relation| translate_relation_with(relation.unwrap_or(&empty), conf, udfs));
         Ok(Self::Command(Box::new(TranslatedCommand {
             check: check_command(command),
-            run: translate_command(command),
+            run: translate_command(command, &conf.parser),
             refusal: command_not_supported(command),
             input,
         })))
@@ -837,6 +844,9 @@ async fn execution_plan(
                 RunCommand::PersistPythonFunction { name, drop } => {
                     entry.python().persist(session, &name, drop).await?;
                 }
+                RunCommand::RegisterPythonUdtf(udtf) => {
+                    entry.python().register_udtf(session, &udtf)?;
+                }
                 RunCommand::Checkpoint(spec) => {
                     // No operation id or tags on the source: the result is held by the session
                     // for good, and its frame would hold them with it.
@@ -883,7 +893,7 @@ pub(crate) async fn load_persisted_udfs(entry: &SessionEntry) {
     let session = entry.session();
     // A read-only session runs no client code (ON-E1), so it loads none and asks nothing: asking
     // would write a `krishiv::audit` refusal for a request that was not refused.
-    if session.is_read_only() {
+    if session.is_restricted() {
         entry.python().skip_load();
         return;
     }
@@ -985,7 +995,10 @@ async fn prepared_plan(
     )
     .await?;
     match translated {
-        Translated::Relation(logical) => Requested::bind(entry, logical, &cached),
+        Translated::Relation(logical) => {
+            analysis_udtfs(udfs, session).await?;
+            Requested::bind(entry, logical, &cached)
+        }
         // A command's ADR 0046 §3b class is checked before it is refused, on every RPC that
         // takes a plan.
         Translated::Command(command) => {
@@ -1012,12 +1025,34 @@ pub(crate) async fn request_relation(
     let (translated, cached) =
         translate_locals(entry, Input::Relation(relation), None, &mut udfs, options).await?;
     match translated {
-        Translated::Relation(logical) => Requested::bind(entry, logical, &cached),
+        Translated::Relation(logical) => {
+            analysis_udtfs(udfs, entry.session()).await?;
+            Requested::bind(entry, logical, &cached)
+        }
         Translated::Command(_) => Err(krishiv_common::error::InternalError {
             message: "a relation translated to a command".to_owned(),
         }
         .into()),
     }
+}
+
+/// The inline Python UDTFs of a plan that is only analyzed (`InlineUdfs::prepare_analysis`). A typed one
+/// needs nothing (its call name carries its definition; nothing is written to the session). One without a
+/// return type runs its `analyze` while the plan is analyzed, which needs its payload on the session's
+/// workers and so the session's UDF runtime: `Usage` on `System("udf")` is checked before that runtime is
+/// installed (ADR 0046 §3b and N1). The session asks the same check again when `analyze` runs (S-2); this
+/// one is what keeps a refused caller from getting a runtime at all.
+///
+/// # Errors
+/// The privilege refusal (`KRISHIV_INSUFFICIENT_PERMISSIONS`) and the registration errors.
+async fn analysis_udtfs(
+    udfs: InlineUdfs<'_>,
+    session: &krishiv_session::Session,
+) -> Result<(), KrishivError> {
+    if udfs.analysis_runs_code() {
+        crate::auth::enforce(&crate::auth::client_code(), session).await?;
+    }
+    udfs.prepare_analysis(session)
 }
 
 /// What a request translates: a `Plan` (a relation or a command) or a bare `Relation`.
