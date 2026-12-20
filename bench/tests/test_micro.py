@@ -435,5 +435,21 @@ def test_result_lookup_without_results_says_what_to_run(tmp_path: Path, monkeypa
         micro.latest_result()
 
 
+def test_result_lookup_skips_a_run_that_did_not_finish(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("KRISHIV_DATA", str(tmp_path))
+    results = tmp_path / "results"
+    results.mkdir()
+    done = results / "20261220T100000_reproduce_micro_a.json"
+    done.write_text(json.dumps({"suite": micro.SUITE, "complete": True, "summary": {}}))
+    old = results / "20261219T100000_reproduce_micro_a.json"
+    old.write_text(json.dumps({"suite": micro.SUITE, "summary": {}}))
+    cut = results / "20261220T110000_reproduce_micro_a.json"
+    cut.write_text(json.dumps({"suite": micro.SUITE, "complete": False}))
+    assert micro.latest_result() == done
+    done.unlink()
+    # A file from before the key counts as finished.
+    assert micro.latest_result() == old
+
+
 def test_a_ratio_over_a_zero_median_is_none():
     assert micro._ratio({"samples_s": [1.0]}, {"samples_s": [0.0]}) is None
