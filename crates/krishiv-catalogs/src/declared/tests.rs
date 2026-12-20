@@ -301,6 +301,42 @@ fn load_table_outside_a_tokio_runtime() {
     assert!(found.unwrap().is_some());
 }
 
+/// A v4 table through a REST catalog is refused with `UNSUPPORTED_FEATURE` naming the version, not as a
+/// catalog fault.
+#[test]
+fn a_v4_table_from_a_rest_catalog_is_refused() {
+    let body = table_body().replace(r#""format-version": 2"#, r#""format-version": 4"#);
+    let server = serve(move |r| match path(r) {
+        "/v1/config" => Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into()),
+        "/v1/namespaces/db/tables/t" => Reply::Json(200, body.clone()),
+        _ => Reply::Json(404, NO_TABLE.into()),
+    });
+    let d = decl(
+        &[
+            ("krishiv.catalog.lake.type", "iceberg-rest"),
+            ("krishiv.catalog.lake.uri", server.base.as_str()),
+        ],
+        DeclMode::Embedded,
+    );
+    let catalog = IcebergRestFactory
+        .build(&d, &deps(DeclMode::Embedded, PrivateAddresses::Allow))
+        .unwrap();
+    let e = poll_without_runtime(catalog.load_table(
+        &CatalogCaller::server("lake"),
+        &ident(&["db"], "t"),
+        None,
+        FORM,
+    ))
+    .err()
+    .unwrap();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+    assert!(e.to_string().contains("format version 4"), "{e}");
+}
+
 /// A delegated catalog whose IdP exchanges `<subject>` for `x-<subject>` and whose catalog has
 /// `db.t` only for `x-alice-jwt` (catalog-side grants of the end user).
 fn delegated_server() -> Server {
