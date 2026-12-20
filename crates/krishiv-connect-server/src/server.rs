@@ -191,6 +191,7 @@ pub struct ConnectServer {
     tls: Option<Arc<ServerConfig>>,
     budget: ResponseBudget,
     routes: Option<Routes>,
+    http1: bool,
 }
 
 impl ConnectServer {
@@ -213,18 +214,30 @@ impl ConnectServer {
             auth: Arc::new(ConnectAuth::off()),
             tls: None,
             routes: None,
+            http1: false,
         }
     }
 
     /// This server speaking TLS with `config` (`krishiv_session::auth::ServerTls`): every
     /// connection completes a TLS handshake before its first request. The ALPN list is set to
-    /// `h2` (gRPC); the certificate resolver is shared, so a reload of the server's TLS
-    /// material reaches new handshakes here too.
+    /// `h2` (gRPC), and `http/1.1` after it once [`Self::with_http1`] asked for it; the
+    /// certificate resolver is shared, so a reload of the server's TLS material reaches new
+    /// handshakes here too.
     #[must_use]
     pub fn with_tls(mut self, config: &ServerConfig) -> Self {
         let mut config = config.clone();
         config.alpn_protocols = vec![b"h2".to_vec()];
         self.tls = Some(Arc::new(config));
+        self
+    }
+
+    /// This server also accepting HTTP/1.1 connections (ADR 0067 §1, HQ-E7): the SQL statement API
+    /// added with [`Self::with_routes`] is for clients without HTTP/2 (`curl` over plain HTTP, a
+    /// runtime's `fetch`). gRPC needs HTTP/2, so a Spark Connect or Flight SQL call over HTTP/1.1
+    /// fails as it would at any HTTP/1.1 server; with TLS, ALPN offers `h2` first.
+    #[must_use]
+    pub fn with_http1(mut self) -> Self {
+        self.http1 = true;
         self
     }
 
@@ -307,6 +320,7 @@ impl ConnectServer {
             tls,
             budget,
             routes,
+            http1,
         } = self;
         config.execute.validate()?;
         config.artifacts.validate()?;
@@ -331,6 +345,7 @@ impl ConnectServer {
             .http2_keepalive_interval(keepalive_interval)
             .http2_keepalive_timeout(keepalive_timeout)
             .tcp_nodelay(true)
+            .accept_http1(http1)
             // Authentication runs on the headers, before the body is decoded.
             .layer(AuthLayer::new(Arc::clone(&auth)))
             .add_routes(routes.unwrap_or_default().add_service(service));
@@ -347,6 +362,16 @@ impl ConnectServer {
             config.execute.detached_timeout,
         )));
         let lingering = Lingering::default();
+        // `with_tls` offers `h2` only; HTTP/1.1 is offered after it when asked for.
+        let tls = tls.map(|c| {
+            if http1 {
+                let mut c = (*c).clone();
+                c.alpn_protocols.push(b"http/1.1".to_vec());
+                Arc::new(c)
+            } else {
+                c
+            }
+        });
         let incoming = capped(
             listener,
             config.max_connections,

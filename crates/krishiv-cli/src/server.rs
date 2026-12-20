@@ -28,6 +28,7 @@
 //! or change one.
 
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -36,12 +37,16 @@ use krishiv_common::config::{
     CONNECT_ADDRESS, CONNECT_PORT, CONNECT_SPARK_PROFILE, Config, ConfigValue,
     IO_EGRESS_PRIVATE_ADDRESSES, METRICS_ENABLED, SERVER_ALLOW_CORE_DUMPS, SERVER_METRICS_PUBLIC,
     SERVER_READINESS_FAILURE_THRESHOLD, SERVER_READINESS_INTERVAL, SERVER_READINESS_REQUIRED,
-    SERVER_READINESS_TIMEOUT, SERVER_ROLE, SERVER_SHUTDOWN_TIMEOUT, UI_ALLOWED_HOSTS,
-    UI_ALLOWED_ORIGINS, UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL, UI_ENABLED,
+    SERVER_READINESS_TIMEOUT, SERVER_ROLE, SERVER_SHUTDOWN_TIMEOUT, STATEMENT_ALLOWED_ORIGINS_FILE,
+    STATEMENT_ENABLED, UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS, UI_EMBED_HIDE_ATTRIBUTION,
+    UI_EMBED_LINK_TTL, UI_ENABLED,
 };
+use krishiv_connect_server::cors::STATEMENT_PREFIX as STATEMENT_CORS_PREFIX;
+use krishiv_connect_server::statement::PREFIX as STATEMENT_PREFIX;
 use krishiv_connect_server::{
-    ConnectAuth, ConnectServer, ConnectServerConfig, ExtraProvider, ProfileChoice, SessionFactory,
-    SessionLimits, SessionManager, host, provider_sessions,
+    AllowedOrigins, ConnectAuth, ConnectServer, ConnectServerConfig, CorsLayer, ExtraProvider,
+    ProfileChoice, SessionFactory, SessionLimits, SessionManager, StatementApi, StatementConfig,
+    host, provider_sessions,
 };
 use krishiv_server::guard::{Guard, TokenGuard};
 use krishiv_server::session_guard::SessionGuard;
@@ -296,7 +301,14 @@ pub(crate) fn load_settings(conf: &[(String, String)]) -> Result<Settings, Strin
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .filter(|(k, _)| is_listener_key(k))
     };
-    let auth = AuthConfig::from_settings(listener_settings()).map_err(|e| e.to_string())?;
+    // `krishiv.compute.id` also reaches the authentication, which derives the compute audience
+    // from it (HQ-E11); it stays engine configuration too.
+    let compute_id = conf
+        .iter()
+        .filter(|(k, _)| k == krishiv_common::config::COMPUTE_ID.key)
+        .map(|(k, v)| (k.as_str(), v.as_str()));
+    let auth = AuthConfig::from_settings(listener_settings().chain(compute_id))
+        .map_err(|e| e.to_string())?;
     let tls = TlsConfig::from_settings(listener_settings()).map_err(|e| e.to_string())?;
     let mut catalogs = catalog_setup();
     let mut engine = Vec::new();
@@ -554,6 +566,37 @@ fn flight_sql(
     Ok(Some((flight, sweeper)))
 }
 
+/// The SQL statement API for `connect`'s listener and its sweep task, unless
+/// `krishiv.statement.enabled` is off (ADR 0067, HQ-E7). Kept results go to
+/// `krishiv.statement.resultDir`, else to `statement-results-<port>` inside the spill directory:
+/// the store empties its directory at start, and the bound port keeps two servers of one host
+/// apart while a restart on the same port removes what its predecessor left.
+fn statement_api(
+    config: &Config,
+    manager: &Arc<SessionManager>,
+    connect: &ConnectServer,
+    auth: ConnectAuth,
+    bound: SocketAddr,
+) -> Result<Option<(StatementApi, tokio::task::JoinHandle<()>)>, String> {
+    if !flag(config, &STATEMENT_ENABLED, true) {
+        return Ok(None);
+    }
+    let default_dir = krishiv_memory::SpillConfig::from_config(config)
+        .dir
+        .join(format!("statement-results-{}", bound.port()));
+    let mut statement = StatementConfig::from_config(config, default_dir);
+    statement.loopback = bound.ip().is_loopback();
+    let api = StatementApi::new(
+        Arc::clone(manager),
+        Arc::new(auth),
+        connect.draining(),
+        statement,
+    )
+    .map_err(|e| format!("cannot open the statement API's result directory: {e}"))?;
+    let sweeper = api.spawn_sweeper();
+    Ok(Some((api, sweeper)))
+}
+
 /// Refuses `krishiv.server.role` values other than `standalone`: `coordinator` and `worker` are
 /// reserved for distributed mode (design P2-T171), so a deployment that names one fails at start
 /// instead of running every query in one process unnoticed.
@@ -603,6 +646,9 @@ async fn run_listeners(
     connect_addr: SocketAddr,
     admin_addr: SocketAddr,
 ) -> Result<(), String> {
+    // Read before anything listens, so a bad file stops the start; the statement routes'
+    // `CorsLayer`.
+    let statement_origins = statement_origins(config)?;
     let profiles = profile_choice(config)?;
     let base = profiled(Session::builder().runtime(Arc::clone(&runtime)), profiles)
         .build()
@@ -637,6 +683,7 @@ async fn run_listeners(
             .map_err(|e| format!("cannot start the Python UDF worker pool: {e}"))?;
         // The console's Resources page lists the workers through a view that does not keep the pool.
         let udf_workers = Some(udf_workers_of(pool.monitor()));
+        tokio::spawn(report_udf_refusal(pool.monitor()));
         (manager.with_udf_host(Arc::new(pool)), udf_workers)
     };
     let manager = with_function_catalog(manager, config)?;
@@ -751,9 +798,32 @@ async fn run_listeners(
     }
     #[cfg(feature = "flight-sql")]
     let flight = flight_sql(config, &manager, &connect, connect_auth())?;
+    // The routes beside Spark Connect on its listener: the statement API (ADR 0067, HQ-E7) and,
+    // when compiled in, Flight SQL; one `Routes`, as `with_routes` replaces an earlier call's.
+    let statements = statement_api(config, &manager, &connect, connect_auth(), connect_bound)?;
+    // Built on tonic's routes, whose fallback answers an unknown gRPC path `UNIMPLEMENTED`; the
+    // statement router has no router-wide fallback of its own (axum allows only one per merge).
+    #[cfg(feature = "flight-sql")]
+    let base = flight
+        .as_ref()
+        .map_or_else(tonic::service::Routes::default, |(f, _)| f.routes());
+    #[cfg(not(feature = "flight-sql"))]
+    let base = tonic::service::Routes::default();
+    let mut extra = base.into_axum_router();
+    if let Some((api, _)) = &statements {
+        // The layer answers only the listed origins; a SIGHUP reload swaps the list it shares.
+        let origins = statement_origins
+            .as_ref()
+            .map_or_else(AllowedOrigins::none, |(_, o)| o.clone());
+        let cors = CorsLayer::new(origins, STATEMENT_CORS_PREFIX);
+        extra = extra.merge(api.router().layer(cors));
+    }
+    connect = connect.with_routes(tonic::service::Routes::from(extra));
+    if statements.is_some() {
+        connect = connect.with_http1();
+    }
     #[cfg(feature = "flight-sql")]
     if let Some((flight, _)) = &flight {
-        connect = connect.with_routes(flight.routes());
         // `krishiv.flight_sql.requests` in the scrape (design §7, review m6).
         let counted = flight.clone();
         let _ = late_metrics.set(Box::new(move || counted.metrics()));
@@ -795,9 +865,13 @@ async fn run_listeners(
     };
     // The SIGHUP handler is installed here, before the addresses are printed: a SIGHUP after
     // readiness must reload, not end the process (SIGHUP's default action).
-    let reloads = tls
-        .clone()
-        .map(|tls| tokio::spawn(reload_on_hangup(tls, Hangups::install())));
+    let reloads = (tls.is_some() || statement_origins.is_some()).then(|| {
+        tokio::spawn(reload_on_hangup(
+            tls.clone(),
+            statement_origins,
+            Hangups::install(),
+        ))
+    });
     let (sc_suffix, http) = if tls.is_some() {
         ("/;use_ssl=true", "https")
     } else {
@@ -807,6 +881,11 @@ async fn run_listeners(
     #[cfg(feature = "flight-sql")]
     if flight.is_some() {
         println!("krishiv server: Arrow Flight SQL on the same port");
+    }
+    if statements.is_some() {
+        println!(
+            "krishiv server: the SQL statement API on the same port under {STATEMENT_PREFIX}/"
+        );
     }
     println!("krishiv server: admin on {http}://{admin_bound}");
     let ui = flag(config, &UI_ENABLED, true) && cfg!(feature = "ui");
@@ -835,6 +914,12 @@ async fn run_listeners(
         flight.close_all();
         drop(sweeper);
     }
+    // `serve` stopped accepting and closed every session: unfinished statements are cancelled and
+    // every kept result is removed (ADR 0067 §4), so a stopped server leaves none on disk.
+    if let Some((api, sweeper)) = statements {
+        sweeper.abort();
+        api.shutdown(grace).await;
+    }
     signals.abort();
     if let Some(checker) = checker {
         checker.abort();
@@ -853,6 +938,23 @@ async fn run_listeners(
     drop(manager);
     drop(runtime);
     served
+}
+
+/// Says once on standard error why this server refuses Python UDFs, when it does. The client's error names the
+/// fix but not the server's paths, and the log records are off by default, so without this line nobody learns
+/// which interpreter was rejected and why.
+#[cfg(target_os = "linux")]
+#[expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")]
+async fn report_udf_refusal(pool: krishiv_udf_pool::PoolMonitor) {
+    let refusal = loop {
+        match pool.operator_refusal() {
+            std::task::Poll::Ready(refusal) => break refusal,
+            std::task::Poll::Pending => tokio::time::sleep(Duration::from_millis(200)).await,
+        }
+    };
+    if let Some(refusal) = refusal {
+        eprintln!("krishiv server: Python UDFs are refused: {refusal}");
+    }
 }
 
 /// What the console's Resources page reads of the Python UDF worker pool: its workers now, and nothing once
@@ -1098,7 +1200,9 @@ impl Hangups {
             use tokio::signal::unix::{SignalKind, signal};
             let signal = signal(SignalKind::hangup()).ok();
             if signal.is_none() {
-                eprintln!("krishiv server: cannot install the SIGHUP handler; TLS reload is off");
+                eprintln!(
+                    "krishiv server: cannot install the SIGHUP handler; TLS and origins reload is off"
+                );
             }
             Self { signal }
         }
@@ -1109,31 +1213,65 @@ impl Hangups {
     }
 }
 
-/// Reads the TLS certificate and key again on every SIGHUP (Unix; elsewhere it waits forever).
-/// New handshakes get the new material; a failed read is logged and the old material serves on.
+/// The statement API's cross-origin list (`krishiv.statement.allowedOriginsFile`, HQ-E3) and its file, when set.
+///
+/// # Errors
+/// The file cannot be read or holds a line that is not an origin.
+fn statement_origins(config: &Config) -> Result<Option<(PathBuf, AllowedOrigins)>, String> {
+    let Some(path) = config
+        .get(&STATEMENT_ALLOWED_ORIGINS_FILE)
+        .and_then(ConfigValue::as_str)
+        .filter(|p| !p.is_empty())
+    else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(path);
+    let origins = AllowedOrigins::from_file(&path).map_err(|e| e.to_string())?;
+    Ok(Some((path, origins)))
+}
+
+/// On every SIGHUP (Unix; elsewhere it waits forever), reads the TLS certificate and key again, and the statement
+/// API's origins file. New handshakes get the new material and new requests the new list; a failed read is logged
+/// and the old material or list serves on.
 #[expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")]
-async fn reload_on_hangup(tls: ServerTls, hangups: Hangups) {
+async fn reload_on_hangup(
+    tls: Option<ServerTls>,
+    origins: Option<(PathBuf, AllowedOrigins)>,
+    hangups: Hangups,
+) {
     #[cfg(unix)]
     {
         let Some(mut hangups) = hangups.signal else {
             return;
         };
         while hangups.recv().await.is_some() {
-            let tls = tls.clone();
-            match tokio::task::spawn_blocking(move || tls.reload()).await {
-                Ok(Ok(())) => eprintln!("krishiv server: TLS certificate reloaded"),
-                Ok(Err(e)) => {
-                    eprintln!(
-                        "krishiv server: TLS reload failed, the old certificate serves on: {e}"
-                    );
+            if let Some(tls) = tls.clone() {
+                match tokio::task::spawn_blocking(move || tls.reload()).await {
+                    Ok(Ok(())) => eprintln!("krishiv server: TLS certificate reloaded"),
+                    Ok(Err(e)) => {
+                        eprintln!(
+                            "krishiv server: TLS reload failed, the old certificate serves on: {e}"
+                        );
+                    }
+                    Err(e) => eprintln!("krishiv server: TLS reload did not finish: {e}"),
                 }
-                Err(e) => eprintln!("krishiv server: TLS reload did not finish: {e}"),
+            }
+            if let Some((path, origins)) = origins.clone() {
+                match tokio::task::spawn_blocking(move || origins.reload(&path)).await {
+                    Ok(Ok(n)) => eprintln!("krishiv server: statement origins reloaded ({n})"),
+                    Ok(Err(e)) => eprintln!(
+                        "krishiv server: statement origins reload failed, the old list serves on: {e}"
+                    ),
+                    Err(e) => {
+                        eprintln!("krishiv server: statement origins reload did not finish: {e}");
+                    }
+                }
             }
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = (tls, hangups);
+        let _ = (tls, origins, hangups);
         std::future::pending::<()>().await;
     }
 }
@@ -1366,6 +1504,48 @@ mod tests {
         ] {
             assert!(list.iter().any(|f| f == name), "{name} in {list:?}");
         }
+    }
+
+    /// `krishiv.compute.id` derives the compute audience and still reaches the engine (HQ-E11).
+    #[test]
+    fn the_compute_id_reaches_the_authentication_and_the_engine() {
+        let conf = vec![("krishiv.compute.id".to_owned(), "ws1/c1".to_owned())];
+        let settings = load_settings(&conf).expect("valid");
+        assert_eq!(
+            settings.auth.oidc.compute_audience(),
+            Some("krishiv:cmp:ws1/c1")
+        );
+        assert!(
+            settings
+                .engine
+                .iter()
+                .any(|(k, v)| k == "krishiv.compute.id" && v == "ws1/c1")
+        );
+    }
+
+    /// The statement API's origins file is read at start: unset is none, a bad or missing file stops the start (HQ-E3).
+    #[test]
+    fn the_statement_origins_file_is_read_at_start() {
+        assert!(statement_origins(&config(&[])).unwrap().is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("origins");
+        let key = "krishiv.statement.allowedOriginsFile";
+        let missing = path.to_str().unwrap();
+        let err = statement_origins(&config(&[(key, missing)])).unwrap_err();
+        assert!(err.contains(key), "{err}");
+        std::fs::write(
+            &path,
+            "https://console.example.com\nhttps://x.example/path\n",
+        )
+        .unwrap();
+        let err = statement_origins(&config(&[(key, missing)])).unwrap_err();
+        assert!(err.contains("line 2"), "{err}");
+        std::fs::write(&path, "https://console.example.com\n").unwrap();
+        let (read, origins) = statement_origins(&config(&[(key, missing)]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(read, path);
+        assert_eq!(origins.origins(), vec!["https://console.example.com"]);
     }
 
     #[test]

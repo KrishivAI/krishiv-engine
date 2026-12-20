@@ -44,6 +44,23 @@ pub enum ColumnName {
     Ident(Ident),
     /// `IDENTIFIER('name')`, kept as written.
     Dynamic(DynamicName),
+    /// A dotted name of a nested field (`s.x`, `arr.element.a`), two parts or more: the name of a
+    /// column in `ALTER TABLE ... ADD COLUMNS`, `ALTER COLUMN` and `CHANGE COLUMN`, where Spark's
+    /// grammar takes a multipart identifier.
+    Path(Vec<Ident>),
+}
+
+impl ColumnName {
+    /// The name as Spark's errors show it: the identifier, or the last part of a path
+    /// (`name.last`); empty for `IDENTIFIER(..)`.
+    #[must_use]
+    pub fn error_label(&self) -> String {
+        match self {
+            Self::Ident(i) => i.value.clone(),
+            Self::Path(parts) => parts.last().map(|p| p.value.clone()).unwrap_or_default(),
+            Self::Dynamic(_) => String::new(),
+        }
+    }
 }
 
 /// `CREATE [OR REPLACE] [TEMPORARY] [EXTERNAL] TABLE [IF NOT EXISTS] name
@@ -900,6 +917,53 @@ pub enum AlterTableAction {
     },
     /// `RECOVER PARTITIONS`.
     RecoverPartitions,
+    /// `CREATE [OR REPLACE] BRANCH|TAG ..` or `REPLACE BRANCH|TAG ..` (Iceberg's extension grammar).
+    CreateRef(RefDef),
+    /// `DROP BRANCH|TAG [IF EXISTS] name`.
+    DropRef {
+        /// A tag (else a branch).
+        tag: bool,
+        /// The ref's name.
+        name: Ident,
+        /// `IF EXISTS`.
+        if_exists: bool,
+        /// Source text.
+        span: Span,
+    },
+}
+
+/// How a `CREATE`/`REPLACE BRANCH|TAG` treats a ref that exists or does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RefMode {
+    /// `CREATE`.
+    Create,
+    /// `CREATE .. IF NOT EXISTS`.
+    IfNotExists,
+    /// `REPLACE`.
+    Replace,
+    /// `CREATE OR REPLACE`.
+    CreateOrReplace,
+}
+
+/// A `CREATE`/`REPLACE BRANCH|TAG` clause list.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RefDef {
+    /// A tag (else a branch).
+    pub tag: bool,
+    /// How an existing or missing ref is treated.
+    pub mode: RefMode,
+    /// The ref's name.
+    pub name: Ident,
+    /// `AS OF VERSION <snapshot id>`.
+    pub as_of: Option<i64>,
+    /// `RETAIN <n> <unit>`, in milliseconds.
+    pub retain_ms: Option<i64>,
+    /// `WITH SNAPSHOT RETENTION <n> SNAPSHOTS`.
+    pub min_snapshots: Option<i32>,
+    /// `WITH SNAPSHOT RETENTION .. <n> <unit>`, in milliseconds.
+    pub max_snapshot_age_ms: Option<i64>,
+    /// Source text.
+    pub span: Span,
 }
 
 /// The change of a legacy `ALTER TABLE ... CHANGE [COLUMN]` action.
@@ -1551,6 +1615,15 @@ pub struct Call {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum RefreshKind {
+    /// `REFRESH MATERIALIZED VIEW name [FULL]`.
+    MaterializedView {
+        /// The view.
+        name: DdlName,
+        /// `FULL`: recompute, whatever the view's incremental mode.
+        full: bool,
+        /// Source text.
+        span: Span,
+    },
     /// `REFRESH TABLE name`.
     Table {
         /// The table.
@@ -1573,6 +1646,18 @@ pub enum RefreshKind {
         /// Source text.
         span: Span,
     },
+}
+
+impl RefreshKind {
+    /// The name a `REFRESH` of a view, table or function writes.
+    pub(crate) fn name(&self) -> Option<&DdlName> {
+        match self {
+            Self::MaterializedView { name, .. }
+            | Self::Table { name, .. }
+            | Self::Function { name, .. } => Some(name),
+            _ => None,
+        }
+    }
 }
 
 /// `ANALYZE TABLE name [PARTITION ...] COMPUTE STATISTICS ...`.

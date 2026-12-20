@@ -1,5 +1,6 @@
 ---
 source: crates/krishiv-session/tests/analyze.rs
+assertion_line: 52
 expression: out
 ---
 -- Query: SELECT a FROM t
@@ -210,6 +211,17 @@ error KRISHIV_UNSUPPORTED_FEATURE
 "warnings":[]}
 
 -- Explain::Json: EXPLAIN FORMAT JSON EXPLAIN ANALYZE INSERT INTO t SELECT 1
+{"schema_version":"krishiv.analyze.v1",
+"statement_class":"READ",
+"explain":"PLAN",
+"partial":false,
+"securables":[],
+"output_schema":[{"ordinal":0,"name":"plan","type":"string","type_json":"\"string\"","nullable":true,"declared_type":null}],
+"lineage":[],
+"filters":[],
+"warnings":[]}
+
+-- Explain::Incremental: EXPLAIN INCREMENTAL SELECT 1
 {"schema_version":"krishiv.analyze.v1",
 "statement_class":"READ",
 "explain":"PLAN",
@@ -917,6 +929,30 @@ error KRISHIV_UNSUPPORTED_FEATURE
 "filters":[],
 "warnings":[]}
 
+-- AlterTable::CreateRef: ALTER TABLE t CREATE BRANCH b
+{"schema_version":"krishiv.analyze.v1",
+"statement_class":"DDL",
+"explain":null,
+"partial":false,
+"securables":[{"kind":"table","name":["spark_catalog","default","t"],"display":"table `spark_catalog`.`default`.`t`","privilege":"DROP","columns":[]},
+  {"kind":"namespace","name":["spark_catalog","default"],"display":"namespace `spark_catalog`.`default`","privilege":"CREATE","columns":[]}],
+"output_schema":[],
+"lineage":[],
+"filters":[],
+"warnings":[]}
+
+-- AlterTable::DropRef: ALTER TABLE t DROP TAG x
+{"schema_version":"krishiv.analyze.v1",
+"statement_class":"DDL",
+"explain":null,
+"partial":false,
+"securables":[{"kind":"table","name":["spark_catalog","default","t"],"display":"table `spark_catalog`.`default`.`t`","privilege":"DROP","columns":[]},
+  {"kind":"namespace","name":["spark_catalog","default"],"display":"namespace `spark_catalog`.`default`","privilege":"CREATE","columns":[]}],
+"output_schema":[],
+"lineage":[],
+"filters":[],
+"warnings":[]}
+
 -- AlterView::SetQuery: ALTER VIEW v AS SELECT 1
 {"schema_version":"krishiv.analyze.v1",
 "statement_class":"DDL",
@@ -1363,6 +1399,18 @@ error KRISHIV_UNSUPPORTED_FEATURE
 "explain":null,
 "partial":false,
 "securables":[{"kind":"system","name":["cluster"],"display":"system `cluster`","privilege":"MANAGE","columns":[]}],
+"output_schema":[],
+"lineage":[],
+"filters":[],
+"warnings":[]}
+
+-- Refresh::MaterializedView: REFRESH MATERIALIZED VIEW mv
+{"schema_version":"krishiv.analyze.v1",
+"statement_class":"ADMIN",
+"explain":null,
+"partial":false,
+"securables":[{"kind":"table","name":["spark_catalog","default","mv"],"display":"table `spark_catalog`.`default`.`mv`","privilege":"SELECT","columns":[]},
+  {"kind":"system","name":["cluster"],"display":"system `cluster`","privilege":"MANAGE","columns":[]}],
 "output_schema":[],
 "lineage":[],
 "filters":[],

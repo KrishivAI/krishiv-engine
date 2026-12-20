@@ -79,14 +79,14 @@ pub use self::cache::{CacheKey, CacheStats, MetadataCache};
 pub use self::coalesce::{Coalesced, Waste, coalesce, coalesce_with};
 use self::directories::without_markers;
 pub use self::distinct_samples::{DistinctSample, DistinctSamples, SampleKey};
-pub use self::fault::{FaultStats, FaultStore, ScheduledRequest, TransientError};
+pub use self::fault::{FaultStats, FaultStore, GetRecord, ScheduledRequest, TransientError};
 pub use self::inferred::{InferKey, InferredSchemas, infer_schema_cached};
 pub use self::key_facts::{KeyFact, KeyFactKey, KeyFacts};
 pub use self::latency::{LATENCY_BUCKETS, LatencyHistogram};
 use self::pace::{Direction, Pacer};
 pub use self::pins::MetadataPins;
 use self::query_memory::MemorySlot;
-pub use self::query_memory::QueryIoMemory;
+pub use self::query_memory::{HeldUntilBound, QueryIoMemory};
 pub use self::read_budget::{OnExceeded, ReadBudget};
 pub use self::staging::{StagingDoomed, StagingSweep};
 pub use self::stores::{
@@ -367,6 +367,10 @@ pub struct IoCounters {
     pub bytes_written: AtomicU64,
     /// Files written to completion (a single put or a completed upload).
     pub files_written: AtomicU64,
+    /// Written files whose VARIANT shredding schema was inferred from fewer
+    /// rows than Spark samples, because the writer's memory reservation was
+    /// refused (`variant_inference_early`).
+    pub variant_inference_early: AtomicU64,
     /// Retried attempts.
     pub retries: AtomicU64,
     /// Speculative tail reads.
@@ -1027,6 +1031,24 @@ impl IoContext {
         self.memory.bind(pool)
     }
 
+    /// Hands `held`, the ranges a planning read kept for the query's scan, to the next query
+    /// bound to this context or a clone sharing its binding ([`Self::bind_query_memory`]):
+    /// it is cleared when that query ends, so a plan whose scan never takes it (optimized
+    /// away) holds nothing past its statement. A run that can end before its bind guards them
+    /// with [`Self::clear_held_unless_bound`].
+    pub fn hold_until_query_end(&self, held: &Arc<crate::HeldReads>) {
+        self.memory.hold(held);
+    }
+
+    /// Guards the ranges handed over on this context ([`Self::hold_until_query_end`]) while no
+    /// query is bound: unless [`HeldUntilBound::bound`] is called, dropping the guard clears
+    /// them, so a planning or an admission that fails or is cancelled leaves none. Executions
+    /// of one analyzed frame share the context: one that ends early also clears what an
+    /// overlapping one holds, whose scan then reads those ranges from the store.
+    pub fn clear_held_unless_bound(&self) -> HeldUntilBound {
+        HeldUntilBound::over(&self.memory)
+    }
+
     /// A clone of this context whose reads from storage charge `budget` (one running query
     /// execution's `krishiv.query.maxScanBytes`) and no other: an operator of that execution reads
     /// through it, so two executions of one analyzed frame running at once are charged each for
@@ -1038,6 +1060,12 @@ impl IoContext {
             read_budget: budget.cloned(),
             ..self.clone()
         }
+    }
+
+    /// The read budget this context's reads charge, when it is one execution's
+    /// ([`Self::charging`]).
+    pub(crate) fn read_budget(&self) -> Option<&Arc<ReadBudget>> {
+        self.read_budget.as_ref()
     }
 
     /// The pool this context reserves metadata reads from now, when it has one
@@ -1412,6 +1440,14 @@ impl IoContext {
             .await
             .map_err(|e| e.into_error(&file.display_path()));
         if let Ok(meta) = &outcome {
+            // Before the cache shows the entry: another scan of this execution may take it at once.
+            if let Some(budget) = self
+                .read_budget
+                .as_ref()
+                .filter(|_| meta.whole_file().is_some())
+            {
+                budget.read_whole(file);
+            }
             cache.insert_read_in(generation, key, Arc::clone(meta));
         }
         let completion = slot.completed.fetch_add(1, Ordering::AcqRel) + 1;

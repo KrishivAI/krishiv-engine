@@ -75,6 +75,7 @@ fn alias(expr: Arc<Expr>, id: u64) -> Arc<Expr> {
 fn project(exprs: Vec<Arc<Expr>>) -> Arc<LogicalPlan> {
     let scan = Arc::new(LogicalPlan::new(PlanNode::Scan(Scan {
         source: ReadSource::Table {
+            time_travel: None,
             name: vec!["t".to_owned()],
             options: BTreeMap::new(),
         },

@@ -42,6 +42,7 @@ use parquet::arrow::push_decoder::{
     ParquetPushDecoder, ParquetPushDecoderBuilder, RowGroupSelection,
 };
 use parquet::arrow::{ProjectionMask, RowNumber};
+use parquet::basic::Compression;
 use parquet::errors::ParquetError;
 use parquet::file::metadata::ParquetMetaDataBuilder;
 use parquet::file::metadata::page_index::PageIndexBuilder;
@@ -141,8 +142,9 @@ pub(crate) struct ParquetDecoder {
     planned: Vec<Unit>,
     /// The column chunk ranges of every unit planned at the start, sorted
     /// by start: what [`Self::check_page_headers`] looks pushed ranges up
-    /// in (pruned units may stay; checking their chunks is harmless).
-    chunk_ranges: Vec<Range<u64>>,
+    /// in (pruned units may stay; checking their chunks is harmless), with
+    /// the codec their pages are compressed with.
+    chunk_ranges: Vec<(Range<u64>, Compression)>,
     meta: Arc<ParquetMetadata>,
     /// Runtime filters (file level) and the generation each had when the
     /// remaining units were last pruned with it.
@@ -176,7 +178,7 @@ pub(crate) struct ParquetDecoder {
     sparse_units: Vec<usize>,
     /// The attached offset indexes' pages by column chunk (sorted by start):
     /// what [`Self::check_page_headers`] walks in a sparse range.
-    sparse: Vec<(Range<u64>, Vec<PageLocation>)>,
+    sparse: Vec<SparseChunk>,
     /// Heap bytes of the footer copy the attached offset indexes live in
     /// (held by the reader; the cached footer is not shared with it).
     attached_bytes: usize,
@@ -184,6 +186,15 @@ pub(crate) struct ParquetDecoder {
     late_leaves: Vec<usize>,
     /// The page-index stage (`page_stage.rs`) until it has decided.
     pages: Option<PageStage>,
+    /// Dictionary pages the page stage fetched for row groups that stay, by
+    /// file offset (each starts its column chunk): a chunk read asks only
+    /// for the bytes after one, and [`Self::join_prefixes`] puts the page
+    /// back in front, so no byte is fetched twice.
+    prefixes: std::collections::BTreeMap<u64, Bytes>,
+    /// The ranges pushed into arrow-rs's decoder since its last reader
+    /// started: a row group in flight already holds them, so
+    /// [`Decoder::upcoming`] does not list them again.
+    pushed: Vec<Range<u64>>,
 }
 
 impl std::fmt::Debug for ParquetDecoder {
@@ -224,10 +235,17 @@ fn projection_mask(meta: &ParquetMetadata, paths: &[ColumnPath]) -> (ProjectionM
     )
 }
 
+/// A column chunk with an attached offset index.
+struct SparseChunk {
+    range: Range<u64>,
+    codec: Compression,
+    pages: Vec<PageLocation>,
+}
+
 /// The footer with the offset indexes attached, and the pages they list.
 struct Attached {
     reader: ArrowReaderMetadata,
-    sparse: Vec<(Range<u64>, Vec<PageLocation>)>,
+    sparse: Vec<SparseChunk>,
     /// Heap bytes of the footer copy with the offset indexes.
     bytes: usize,
 }
@@ -270,6 +288,7 @@ impl ParquetDecoder {
         let (mask, leaves) = projection_mask(meta, &req.projection);
         let mask_kept = mask.clone();
         let mut planned = Vec::with_capacity(units.units.len());
+        let mut chunk_ranges: Vec<(Range<u64>, Compression)> = Vec::new();
         let mut pruned = 0u64;
         for u in &units.units {
             let rows = usize::try_from(u.rows)
@@ -289,16 +308,18 @@ impl ParquetDecoder {
                 }
             };
             let rg = meta.reader.metadata().row_group(u.index);
-            let chunks: Vec<Range<u64>> = leaves
+            let first = chunk_ranges.len();
+            chunk_ranges.extend(leaves.iter().filter_map(|&l| {
+                let c = rg.columns().get(l)?;
+                let start =
+                    u64::try_from(c.dictionary_page_offset().unwrap_or(c.data_page_offset()))
+                        .ok()?;
+                let len = u64::try_from(c.compressed_size()).ok()?;
+                Some((start..start.checked_add(len)?, c.compression()))
+            }));
+            let chunks: Vec<Range<u64>> = chunk_ranges[first..]
                 .iter()
-                .filter_map(|&l| {
-                    let c = rg.columns().get(l)?;
-                    let start =
-                        u64::try_from(c.dictionary_page_offset().unwrap_or(c.data_page_offset()))
-                            .ok()?;
-                    let len = u64::try_from(c.compressed_size()).ok()?;
-                    Some(start..start.checked_add(len)?)
-                })
+                .map(|(r, _)| r.clone())
                 .collect();
             let chunk_bytes = chunks
                 .iter()
@@ -393,11 +414,7 @@ impl ParquetDecoder {
             units_pruned: pruned,
             ..ScanUnitMetrics::default()
         };
-        let mut chunk_ranges: Vec<Range<u64>> = planned
-            .iter()
-            .flat_map(|u| u.chunks.iter().cloned())
-            .collect();
-        chunk_ranges.sort_by_key(|r| (r.start, r.end));
+        chunk_ranges.sort_by_key(|(r, _)| (r.start, r.end));
         // The page index answers only what statistics left undecided, and
         // only a scan that pushes a filter and allows it.
         // Not with `_metadata.row_index`: row numbers under a page-skipping
@@ -466,6 +483,8 @@ impl ParquetDecoder {
             sparse_units: Vec::new(),
             sparse: Vec::new(),
             attached_bytes: 0,
+            prefixes: std::collections::BTreeMap::new(),
+            pushed: Vec::new(),
         })
     }
 
@@ -689,29 +708,38 @@ impl ParquetDecoder {
         // Pages of a chunk whose offset index is attached arrive in sparse
         // ranges: walk the headers of the pages each range holds.
         for (range, held) in ranges.iter().zip(bytes) {
-            let first = self.sparse.partition_point(|(c, _)| c.end <= range.start);
-            for (chunk, pages) in self.sparse[first..]
+            let first = self.sparse.partition_point(|s| s.range.end <= range.start);
+            for s in self.sparse[first..]
                 .iter()
-                .take_while(|(c, _)| c.start < range.end)
+                .take_while(|s| s.range.start < range.end)
             {
-                super::index_guard::sparse_pages(held, range.start, chunk.start, pages).map_err(
-                    |why| FormatError::Corrupt(format!("a page header is malformed: {}", why.0)),
-                )?;
+                super::index_guard::sparse_pages(
+                    held,
+                    range.start,
+                    s.range.start,
+                    &s.pages,
+                    s.codec,
+                )
+                .map_err(|why| {
+                    FormatError::Corrupt(format!("a page header is malformed: {}", why.0))
+                })?;
             }
         }
         for (range, held) in ranges.iter().zip(bytes) {
-            let first = self.chunk_ranges.partition_point(|c| c.start < range.start);
+            let first = self
+                .chunk_ranges
+                .partition_point(|(c, _)| c.start < range.start);
             let inside = self.chunk_ranges[first..]
                 .iter()
-                .take_while(|c| c.start < range.end)
-                .filter(|c| c.end <= range.end);
-            for c in inside {
+                .take_while(|(c, _)| c.start < range.end)
+                .filter(|(c, _)| c.end <= range.end);
+            for (c, codec) in inside {
                 let at = |offset: u64| usize::try_from(offset - range.start).ok();
                 if let Some(chunk) = at(c.start)
                     .zip(at(c.end))
                     .and_then(|(from, to)| held.get(from..to))
                 {
-                    super::thrift_guard::check_pages(chunk).map_err(|why| {
+                    super::thrift_guard::check_pages(chunk, *codec).map_err(|why| {
                         FormatError::Corrupt(format!("a page header is malformed: {why}"))
                     })?;
                 }
@@ -737,6 +765,7 @@ impl ParquetDecoder {
         self.metrics.units_pruned_dictionary += stage.dict_pruned;
         self.metrics.dictionary_rejected += stage.dict_rejected;
         self.pages = None;
+        self.prefixes.extend(outcome.dictionaries);
         if outcome.decisions.is_empty() {
             return Ok(());
         }
@@ -834,12 +863,16 @@ impl ParquetDecoder {
             for o in offsets.iter().filter(|o| planned.contains(&o.index)) {
                 let rg = footer.row_group(o.index);
                 for (leaf, index) in &o.leaves {
-                    if let Some(range) = chunk(rg, *leaf) {
-                        sparse.push((range, index.page_locations().clone()));
+                    if let Some((range, c)) = chunk(rg, *leaf).zip(rg.columns().get(*leaf)) {
+                        sparse.push(SparseChunk {
+                            range,
+                            codec: c.compression(),
+                            pages: index.page_locations().clone(),
+                        });
                     }
                 }
             }
-            sparse.sort_by_key(|(r, _)| (r.start, r.end));
+            sparse.sort_by_key(|s: &SparseChunk| (s.range.start, s.range.end));
             Ok(Some(Attached {
                 reader,
                 sparse,
@@ -885,15 +918,21 @@ impl ParquetDecoder {
             })?;
             match result {
                 DecodeResult::NeedsData(ranges) => {
-                    let unit = ranges.first().and_then(|r| {
-                        self.planned.iter().find(|u| {
+                    let (held, ranges) = self.split_held(ranges);
+                    if !held.is_empty() {
+                        let (r, b): (Vec<_>, Vec<_>) = held.into_iter().unzip();
+                        self.push_chunks(r, b)?;
+                    }
+                    // Every range held: the decoder goes on without a read.
+                    if let Some(first) = ranges.first() {
+                        let unit = self.planned.iter().find(|u| {
                             u.chunks
                                 .iter()
-                                .any(|c| c.start <= r.start && r.start < c.end)
-                        })
-                    });
-                    self.fetching = unit.map(|u| u.index);
-                    return Ok(Step::NeedData(ranges));
+                                .any(|c| c.start <= first.start && first.start < c.end)
+                        });
+                        self.fetching = unit.map(|u| u.index);
+                        return Ok(Step::NeedData(ranges));
+                    }
                 }
                 DecodeResult::Data(reader) => {
                     // No chunk was asked for (no column projected): the
@@ -904,10 +943,119 @@ impl ParquetDecoder {
                         .map_or(0, |u| u.chunk_bytes.saturating_add(u.decode));
                     self.late.start_row_group();
                     self.reader = Some(reader);
+                    self.pushed.clear();
                 }
                 DecodeResult::Finished => return Ok(Step::Done),
             }
         }
+    }
+}
+
+/// A file range and its bytes.
+type Chunk = (Range<u64>, Bytes);
+
+/// The longest rest of a column chunk that a held dictionary page is joined
+/// with ([`ParquetDecoder::split_held`]). The join's copy is not reserved,
+/// so this bounds it, with the page, at one MiB more than the page.
+pub(super) const MAX_JOINED_REST_BYTES: u64 = 1 << 20;
+
+impl ParquetDecoder {
+    /// Hands chunk bytes to arrow-rs's decoder, after
+    /// [`Self::check_page_headers`].
+    fn push_chunks(&mut self, ranges: Vec<Range<u64>>, bytes: Vec<Bytes>) -> FormatResult<()> {
+        if let Err(e) = self.check_page_headers(&ranges, &bytes) {
+            self.poisoned = true;
+            return Err(e);
+        }
+        self.pushed.extend(ranges.iter().cloned());
+        let decoder = self.decoder()?;
+        let result = super::contain("buffering", FormatError::Corrupt, || {
+            decoder
+                .push_ranges(ranges, bytes)
+                .map_err(|e| FormatError::Corrupt(e.to_string()))
+        });
+        self.poisoned |= result.is_err();
+        result
+    }
+
+    /// `r` without the held dictionary page it starts with: the bytes
+    /// after the page, `None` when the page holds all of `r`, or all of `r`
+    /// when the bytes after the page are more than
+    /// [`MAX_JOINED_REST_BYTES`] (the page is not joined with them).
+    fn trimmed(&self, r: Range<u64>) -> Option<Range<u64>> {
+        match self.prefixes.get(&r.start) {
+            Some(page) => {
+                let after = r.start.saturating_add(page.len() as u64);
+                if after >= r.end {
+                    None
+                } else if r.end - after > MAX_JOINED_REST_BYTES {
+                    Some(r)
+                } else {
+                    Some(after..r.end)
+                }
+            }
+            None => Some(r),
+        }
+    }
+
+    /// Splits the ranges arrow-rs asks for into those a held dictionary
+    /// page holds whole (served from it, the page released) and those
+    /// still to fetch ([`Self::trimmed`]). A held page is joined with the
+    /// rest of its chunk only when that rest is at most
+    /// [`MAX_JOINED_REST_BYTES`]: the join copies both, unreserved, while
+    /// they are alive. A longer chunk releases the page and is fetched
+    /// whole.
+    fn split_held(&mut self, ranges: Vec<Range<u64>>) -> (Vec<Chunk>, Vec<Range<u64>>) {
+        let mut held = Vec::new();
+        let mut wanted = Vec::new();
+        for r in ranges {
+            match self.trimmed(r.clone()) {
+                Some(rest) => {
+                    // Fetched whole: a page held for it is not joined.
+                    if rest == r {
+                        self.prefixes.remove(&r.start);
+                    }
+                    wanted.push(rest);
+                }
+                None => {
+                    if let (Some(page), Ok(len)) = (
+                        self.prefixes.remove(&r.start),
+                        usize::try_from(r.end - r.start),
+                    ) {
+                        held.push((r, page.slice(..len)));
+                    }
+                }
+            }
+        }
+        (held, wanted)
+    }
+
+    /// Puts each held dictionary page back in front of the range that
+    /// starts where it ends (asked for via [`Self::trimmed`]): arrow-rs
+    /// serves a range only from one buffer that holds all of it.
+    fn join_prefixes(&mut self, data: Vec<(Range<u64>, Bytes)>) -> Vec<(Range<u64>, Bytes)> {
+        if self.prefixes.is_empty() {
+            return data;
+        }
+        data.into_iter()
+            .map(|(range, bytes)| {
+                let start = self
+                    .prefixes
+                    .range(..range.start)
+                    .next_back()
+                    .filter(|(at, page)| at.saturating_add(page.len() as u64) == range.start)
+                    .map(|(at, _)| *at);
+                match start.and_then(|at| self.prefixes.remove(&at).map(|p| (at, p))) {
+                    Some((at, page)) => {
+                        let mut joined = bytes::BytesMut::with_capacity(page.len() + bytes.len());
+                        joined.extend_from_slice(&page);
+                        joined.extend_from_slice(&bytes);
+                        (at..range.end, joined.freeze())
+                    }
+                    None => (range, bytes),
+                }
+            })
+            .collect()
     }
 }
 
@@ -944,19 +1092,9 @@ impl Decoder for ParquetDecoder {
             self.poisoned = true;
             return Err(e);
         }
+        let data = self.join_prefixes(data);
         let (ranges, bytes): (Vec<_>, Vec<_>) = data.into_iter().unzip();
-        if let Err(e) = self.check_page_headers(&ranges, &bytes) {
-            self.poisoned = true;
-            return Err(e);
-        }
-        let decoder = self.decoder()?;
-        let result = super::contain("buffering", FormatError::Corrupt, || {
-            decoder
-                .push_ranges(ranges, bytes)
-                .map_err(|e| FormatError::Corrupt(e.to_string()))
-        });
-        self.poisoned |= result.is_err();
-        result
+        self.push_chunks(ranges, bytes)
     }
 
     fn upcoming(&self, max_bytes: u64) -> Vec<Range<u64>> {
@@ -984,6 +1122,10 @@ impl Decoder for ParquetDecoder {
             for l in &self.leaves {
                 if self.late_leaves.binary_search(l).is_err()
                     && let Some(r) = chunk(rg, *l)
+                    && !self
+                        .pushed
+                        .iter()
+                        .any(|p| p.start <= r.start && r.end <= p.end)
                     && total + (r.end - r.start) <= max_bytes
                 {
                     total += r.end - r.start;
@@ -1015,7 +1157,7 @@ impl Decoder for ParquetDecoder {
                 total += size;
                 out.extend(chunks);
             }
-            return out;
+            return out.into_iter().filter_map(|r| self.trimmed(r)).collect();
         }
         for chunks in self
             .planned
@@ -1031,7 +1173,7 @@ impl Decoder for ParquetDecoder {
             total += size;
             out.extend(chunks.iter().cloned());
         }
-        out
+        out.into_iter().filter_map(|r| self.trimmed(r)).collect()
     }
 
     fn buffered_bytes(&self) -> usize {
@@ -1043,6 +1185,7 @@ impl Decoder for ParquetDecoder {
             .saturating_add(self.pages.as_ref().map_or(0, PageStage::held_bytes))
             .saturating_add(sparse_bytes(&self.sparse))
             .saturating_add(self.attached_bytes)
+            .saturating_add(self.prefixes.values().map(Bytes::len).sum())
     }
 
     fn working_bytes(&self) -> usize {
@@ -1276,10 +1419,10 @@ fn spark_read_array(a: &ArrayRef) -> FormatResult<ArrayRef> {
 /// The bytes the page locations kept for the sparse header checks hold:
 /// a copy of each attached chunk's offset index, alive while the decoder
 /// is, so it counts toward the decoder's buffered bytes.
-fn sparse_bytes(sparse: &[(Range<u64>, Vec<PageLocation>)]) -> usize {
+fn sparse_bytes(sparse: &[SparseChunk]) -> usize {
     sparse
         .iter()
-        .map(|(_, pages)| pages.capacity() * std::mem::size_of::<PageLocation>())
+        .map(|s| s.pages.capacity() * std::mem::size_of::<PageLocation>())
         .sum::<usize>()
         .saturating_add(std::mem::size_of_val(sparse))
 }

@@ -67,8 +67,13 @@ pub struct OperatorMetrics {
     pub spill_files: u64,
     /// Bytes written to those files (as stored: compressed, framed).
     pub spill_write_bytes: u64,
-    /// Time waiting for memory after `NeedMemory`.
+    /// Time waiting for memory after `NeedMemory`, without the time the
+    /// driver spent spilling its own consumers meanwhile
+    /// ([`spill_time`](Self::spill_time)).
     pub blocked_on_memory: Duration,
+    /// Time the driver spent servicing spill requests for this operator:
+    /// writing out what it spilled, its own self-spill included.
+    pub spill_time: Duration,
     /// Time waiting on a `Blocked` sink (backpressure).
     pub blocked_on_sink: Duration,
     /// The fewest rows one driver produced (skew; meaningful when
@@ -123,6 +128,7 @@ impl OperatorMetrics {
         self.spill_files = self.spill_files.saturating_add(o.spill_files);
         self.spill_write_bytes = self.spill_write_bytes.saturating_add(o.spill_write_bytes);
         self.blocked_on_memory = self.blocked_on_memory.saturating_add(o.blocked_on_memory);
+        self.spill_time = self.spill_time.saturating_add(o.spill_time);
         self.blocked_on_sink = self.blocked_on_sink.saturating_add(o.blocked_on_sink);
     }
 
@@ -387,18 +393,30 @@ pub struct QueryMemory {
     /// The most bytes the query held reserved at once (summed over
     /// workers: an upper bound of the query-wide peak).
     pub peak_reserved: u64,
+    /// The most bytes the scans' decoders held at once without a
+    /// reservation (`krishiv_io::ScanGate::peak_unreserved`): memory in use
+    /// that the pool did not count (summed over workers).
+    pub scan_unreserved_peak: u64,
+    /// Bytes of the scans' decode shares the arbitrator revoked to fund
+    /// other operators (`krishiv_io::ScanGate::revoked`); revoked bytes stay
+    /// in use until their units end.
+    pub scan_revoked: u64,
 }
 
 impl QueryMemory {
     /// Adds `o`, another worker's memory: limits add (each worker has its
     /// own pool; one unlimited worker leaves the query unlimited), as do
-    /// peaks.
+    /// peaks and the scans' unreserved bytes.
     pub fn merge(&mut self, o: &Self) {
         self.limit = match (self.limit, o.limit) {
             (Some(a), Some(b)) => Some(a.saturating_add(b)),
             _ => None,
         };
         self.peak_reserved = self.peak_reserved.saturating_add(o.peak_reserved);
+        self.scan_unreserved_peak = self
+            .scan_unreserved_peak
+            .saturating_add(o.scan_unreserved_peak);
+        self.scan_revoked = self.scan_revoked.saturating_add(o.scan_revoked);
     }
 }
 

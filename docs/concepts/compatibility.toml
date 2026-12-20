@@ -178,9 +178,15 @@ note = "Copy-on-write; a table feature Krishiv cannot read is refused with DELTA
 
 [[surface]]
 group = "Lakehouse tables"
-name = "Delta Lake: time travel, change data feed reads, deletion vectors on write"
+name = "Delta Lake: time travel, deletion vectors on write"
 status = "not yet"
 note = "A `versionAsOf` or `timestampAsOf` read is refused. Tables with deletion vectors are read correctly but a change rewrites the whole file."
+
+[[surface]]
+group = "Lakehouse tables"
+name = "Delta Lake: change data feed reads"
+status = "supported"
+note = "`readChangeFeed` with the four range options, `table_changes` and `table_changes_by_path`, as delta-spark 4.4.1; what is refused is in [Known differences](known-differences.md#delta-change-data-feed-reads)."
 
 [[surface]]
 group = "Lakehouse tables"
