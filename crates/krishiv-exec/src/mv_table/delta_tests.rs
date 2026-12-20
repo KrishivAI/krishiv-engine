@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use arrow_array::{Float64Array, Int64Array, RecordBatch};
+use arrow_array::{Array as _, Float64Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::FutureExt as _;
 use krishiv_common::error::ErrorClass;
@@ -78,6 +78,21 @@ fn a_keyed_change_counts_updates_deletes_and_inserts() {
     assert_eq!(total(d.inserts()), 3);
     // The pure inserts are probed against the table: k=3 and NULL, not the update's new row.
     assert_eq!(total(d.fresh()), 2);
+    let mut keys: Vec<Option<i64>> = d
+        .fresh()
+        .iter()
+        .flat_map(|b| {
+            let k = b
+                .column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .clone();
+            (0..k.len()).map(move |i| (!k.is_null(i)).then(|| k.value(i)))
+        })
+        .collect();
+    keys.sort();
+    assert_eq!(keys, vec![None, Some(3)]);
     assert!(!d.is_empty());
 }
 
