@@ -71,7 +71,7 @@ fn exactly_once_needs_a_two_phase_commit_sink() {
     ];
     for (requested, declared, want) in ok {
         assert_eq!(
-            effective_delivery(requested, declared, "s").unwrap(),
+            effective_delivery(requested, declared, "s", SINK_DELIVERY_OPTION).unwrap(),
             want,
             "{requested:?} {declared:?}"
         );
@@ -81,9 +81,16 @@ fn exactly_once_needs_a_two_phase_commit_sink() {
         Delivery::AtLeastOnceBatch,
         Delivery::Idempotent,
     ] {
-        let err = effective_delivery(Some(ExactlyOnce), declared, "kafka_out").unwrap_err();
+        let err = effective_delivery(
+            Some(ExactlyOnce),
+            declared,
+            "kafka_out",
+            "krishiv.stream.delivery",
+        )
+        .unwrap_err();
         assert_eq!(err.error_class(), ErrorClass::KrishivInvalidConfigValue);
         assert!(err.to_string().contains("kafka_out"), "{err}");
+        assert!(err.to_string().contains("krishiv.stream.delivery"), "{err}");
     }
     assert_eq!(ExactlyOnce.as_str(), "exactly_once");
     assert_eq!(AtLeastOnce.as_str(), "at_least_once");

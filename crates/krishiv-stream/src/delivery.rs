@@ -79,22 +79,39 @@ pub fn requested_delivery(
     })
 }
 
+/// The key [`requested_delivery`] read the request from: the sink option when set, else the session key. It
+/// names the key in the error of [`effective_delivery`].
+#[must_use]
+pub fn requested_delivery_key(
+    conf: &BTreeMap<String, String>,
+    sink_options: &BTreeMap<String, String>,
+) -> &'static str {
+    if sink_options.contains_key(SINK_DELIVERY_OPTION) {
+        SINK_DELIVERY_OPTION
+    } else if conf.contains_key(STREAM_DELIVERY.key) {
+        STREAM_DELIVERY.key
+    } else {
+        SINK_DELIVERY_OPTION
+    }
+}
+
 /// The guarantee `sink` runs with, given the request and what the sink declares.
 ///
 /// # Errors
 /// `KRISHIV_INVALID_CONFIG_VALUE` when `exactly_once` is asked of a sink that declares an
-/// at-least-once delivery.
+/// at-least-once delivery. `key` is the one the request came from ([`requested_delivery_key`]).
 pub fn effective_delivery(
     requested: Option<DeliveryMode>,
     declared: Delivery,
     sink: &str,
+    key: &str,
 ) -> Result<DeliveryMode, KrishivError> {
     let provided = DeliveryMode::from(declared);
     match (requested, provided) {
         (Some(DeliveryMode::ExactlyOnce), DeliveryMode::AtLeastOnce) => {
             Err(KrishivInvalidConfigValue {
                 value: "'exactly_once'".to_owned(),
-                key: format!("\"{SINK_DELIVERY_OPTION}\""),
+                key: format!("\"{key}\""),
                 reason: format!(
                     "the sink {sink} provides at-least-once delivery only; use 'at_least_once' or \
                      'auto', or write to a two-phase-commit sink (Iceberg, Delta)"

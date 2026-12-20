@@ -22,7 +22,7 @@ docker run --rm -u root -v "$PWD:/w" -w /w --entrypoint bash apache/spark:4.2.0@
   operator `numRowsTotal`, `numRowsUpdated`, `numRowsRemoved`, `numRowsDroppedByWatermark`, and the rows the batch
   emitted (`emitted`, sorted; a window is written `start/end`). Event times are seconds after
   2026-01-01 00:00:00 UTC.
-- `output_mode_matrix`: 13 query shapes x {append, update, complete}: `started`, or the error from `start()`.
+- `output_mode_matrix`: 15 query shapes x {append, update, complete}: `started`, or the error from `start()`.
 - `withWatermark_delay`: delay strings and a non-timestamp column, analysed with `withWatermark`.
 - `multipleWatermarkPolicy_conf`: values set with `spark.conf.set`.
 
@@ -78,6 +78,22 @@ docker run --rm -u root -v "$PWD:/w" -w /w --entrypoint bash apache/spark:4.2.0@
     (`runtime/MicroBatchExecution.scala:766-767`). So under `min` the watermark stays put after a restart until every
     input has seen rows again: run `union-policy-min` keeps `1970-01-01T00:00:00.000Z` after step 1 although stream 0
     had data at step 0, then moves to 35 s when both inputs have data at step 2.
+
+13. **`SELECT DISTINCT`** is an aggregate grouped on the child's output attributes, which keep the watermark
+    metadata (`UnsupportedOperationChecker.scala:192`). Shapes `distinct_wm` and `distinct_no_wm`: with a
+    watermarked column in the select list append mode starts; without one it is refused like any aggregate
+    without a watermark.
+
+## Rules ported from source and not yet run on Spark
+
+The matrix covers aggregates, deduplication, sort, limit, an inner stream-stream join, chained windows, unions of
+two streams, `count(DISTINCT)` and `SELECT DISTINCT`. These rules of `check_node` / `check_join` in
+`crates/krishiv-stream/src/output_mode.rs` were ported from `UnsupportedOperationChecker.scala:179-609` only, so
+their message texts have no run behind them: stream-stream outer and semi join mode messages and the
+watermark-bound refusal; stream-static `FullOuter`, `LeftOuter`, `LeftSemi`, `RightOuter` and `LeftAnti`;
+stream+batch `Union`; `Except`; `Intersect`; `Sample`; `Offset`; `GROUPING SETS`; `dropDuplicatesWithinWatermark`
+without a watermark; `spark.sql.streaming.statefulOperator.checkCorrectness.enabled=false`. Add a shape to the
+generator for each before relying on the text.
 
 ## Regenerating
 

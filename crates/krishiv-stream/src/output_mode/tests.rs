@@ -30,6 +30,13 @@ fn agg(child: ShapeNode, grouping_has_watermark: bool) -> ShapeNode {
     }
 }
 
+fn distinct(child: ShapeNode, child_has_watermark: bool) -> ShapeNode {
+    ShapeNode::Distinct {
+        child: Box::new(child),
+        child_has_watermark,
+    }
+}
+
 fn join(left: ShapeNode, right: ShapeNode, kind: JoinKind, watermark_bound: bool) -> ShapeNode {
     ShapeNode::Join {
         left: Box::new(left),
@@ -64,6 +71,9 @@ fn golden_shape(name: &str) -> ShapeNode {
         "union_window_count_wm" => {
             agg(ShapeNode::Union(vec![pass(stream()), pass(stream())]), true)
         }
+        // withWatermark(ts).select(ts, k).distinct(): an input column carries the watermark.
+        "distinct_wm" => distinct(pass(stream()), true),
+        "distinct_no_wm" => distinct(stream(), false),
         "count_distinct" => ShapeNode::Aggregate {
             child: Box::new(stream()),
             grouping_has_watermark: false,
@@ -93,7 +103,7 @@ fn every_golden_shape_and_mode_matches_spark() {
     );
     let golden: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let cases = golden["output_mode_matrix"].as_array().unwrap();
-    assert_eq!(cases.len(), 39);
+    assert_eq!(cases.len(), 45);
     for case in cases {
         let shape = case["shape"].as_str().unwrap();
         let mode = case["mode"].as_str().unwrap();
@@ -158,15 +168,18 @@ fn update_refuses_a_session_window_aggregate() {
 }
 
 #[test]
-fn append_reads_only_the_first_aggregate_and_distinct_has_no_watermark() {
+fn append_reads_only_the_first_aggregate_and_distinct_needs_a_watermarked_input_column() {
     // The outer aggregate decides; the inner one has no watermark key.
     assert!(check_streaming(&agg(agg(stream(), false), true), OutputMode::Append, false).is_ok());
-    let distinct = ShapeNode::Distinct(Box::new(pass(stream())));
+    let distinct = distinct(pass(stream()), false);
     assert_eq!(
         refusal(&distinct, OutputMode::Append),
         "append|streaming aggregations without watermark"
     );
     assert!(check_streaming(&distinct, OutputMode::Complete, true).is_ok());
+    // A watermarked input column is a watermark key (Spark: `Aggregate(c.output, c.output, c)`).
+    let watermarked = self::distinct(pass(stream()), true);
+    assert!(check_streaming(&watermarked, OutputMode::Append, true).is_ok());
 }
 
 #[test]
@@ -351,7 +364,7 @@ fn the_global_watermark_check_can_be_disabled_and_covers_every_stateful_operator
     let above = [
         join(agg(stream(), true), stream(), JoinKind::Inner, true),
         ShapeNode::Deduplicate {
-            child: Box::new(ShapeNode::Distinct(Box::new(stream()))),
+            child: Box::new(distinct(stream(), false)),
             keys_have_event_time: true,
         },
         ShapeNode::DeduplicateWithinWatermark {

@@ -3570,6 +3570,56 @@
    }
   },
   {
+   "shape": "distinct_wm",
+   "mode": "append",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "distinct_wm",
+   "mode": "update",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "distinct_wm",
+   "mode": "complete",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "distinct_no_wm",
+   "mode": "append",
+   "observed": {
+    "kind": "error",
+    "python_type": "AnalysisException",
+    "condition": "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+    "sqlstate": "42KDE",
+    "parameters": {
+     "outputMode": "append",
+     "operation": "streaming aggregations without watermark"
+    },
+    "message": "[STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION] Invalid streaming output mode: append. This output mode is not supported for streaming aggregations without watermark on streaming DataFrames/DataSets. SQLSTATE: 42KDE"
+   }
+  },
+  {
+   "shape": "distinct_no_wm",
+   "mode": "update",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
+   "shape": "distinct_no_wm",
+   "mode": "complete",
+   "observed": {
+    "kind": "started"
+   }
+  },
+  {
    "shape": "count_distinct",
    "mode": "append",
    "observed": {

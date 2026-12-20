@@ -7,7 +7,10 @@
 //! [`for_late_events_us`](WatermarkView::for_late_events_us); for a window column the window
 //! *end* (struct field 1) is compared. A null event time is never late (the predicate is null, and
 //! `filterNot` keeps the row). The dropped count is in rows, as Spark's
-//! `numRowsDroppedByWatermark`, counted on the rows that reach the operator (golden rule 6).
+//! `numRowsDroppedByWatermark`, counted on the rows that reach the operator (golden rule 6). A row is one
+//! batch row whatever its weight: for a weighted change stream (pipelines, IVM) a late retraction is dropped
+//! from state and counted as one row, not by its weight; the wiring that feeds such a stream (S2) decides
+//! whether to count weights.
 //!
 //! The operator decides whether it filters at all: Spark's aggregate does not in complete mode
 //! (golden rule 7, run `window-complete`), and an operator without an event-time column has no
