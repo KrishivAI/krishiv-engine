@@ -1,0 +1,98 @@
+[
+ {
+  "name": "reflect",
+  "surfaces": [
+   "python",
+   "rust",
+   "js"
+  ],
+  "reason": "call JVM methods; there is no JVM (ADR 0005 rule 5)",
+  "decided": "design/0.4-IE-0-builders.md D4, default of ops/needs-owner.md 2026-12-07 02:30 (IE-3x), no owner answer on record"
+ },
+ {
+  "name": "java_method",
+  "surfaces": [
+   "python",
+   "rust",
+   "js"
+  ],
+  "reason": "call JVM methods; there is no JVM (ADR 0005 rule 5)",
+  "decided": "design/0.4-IE-0-builders.md D4, default of ops/needs-owner.md 2026-12-07 02:30 (IE-3x), no owner answer on record"
+ },
+ {
+  "name": "try_reflect",
+  "surfaces": [
+   "python",
+   "rust",
+   "js"
+  ],
+  "reason": "call JVM methods; there is no JVM (ADR 0005 rule 5)",
+  "decided": "design/0.4-IE-0-builders.md D4, default of ops/needs-owner.md 2026-12-07 02:30 (IE-3x), no owner answer on record"
+ },
+ {
+  "name": "DataFrame.pandas_api",
+  "surfaces": [
+   "python",
+   "rust",
+   "js"
+  ],
+  "reason": "the pandas-on-Spark API is out of scope; toPandas and Arrow interchange cover the need",
+  "decided": "design/0.4-IE-0-builders.md D4, default of ops/needs-owner.md 2026-12-07 02:30 (IE-3x), no owner answer on record"
+ },
+ {
+  "name": "DataFrameReader.jdbc",
+  "surfaces": [
+   "python",
+   "rust",
+   "js"
+  ],
+  "reason": "JDBC is a JVM driver API; databases are reached through connectors (IE-11d SDK, ADBC later)",
+  "decided": "design/0.4-IE-0-builders.md D4, default of ops/needs-owner.md 2026-12-07 02:30 (IE-3x), no owner answer on record"
+ },
+ {
+  "name": "DataFrameWriter.jdbc",
+  "surfaces": [
+   "python",
+   "rust",
+   "js"
+  ],
+  "reason": "JDBC is a JVM driver API; databases are reached through connectors (IE-11d SDK, ADBC later)",
+  "decided": "design/0.4-IE-0-builders.md D4, default of ops/needs-owner.md 2026-12-07 02:30 (IE-3x), no owner answer on record"
+ },
+ {
+  "name": "pandas_udf",
+  "surfaces": [
+   "rust",
+   "js"
+  ],
+  "reason": "PySpark-only UDF forms: mapped to the language's own UDF API (Rust krishiv-udf-sdk, JS UDFs), not copied by name; Python has them",
+  "decided": "design/0.4-IE-0-builders.md D4, default of ops/needs-owner.md 2026-12-07 02:30 (IE-3x), no owner answer on record"
+ },
+ {
+  "name": "arrow_udf",
+  "surfaces": [
+   "rust",
+   "js"
+  ],
+  "reason": "PySpark-only UDF forms: mapped to the language's own UDF API (Rust krishiv-udf-sdk, JS UDFs), not copied by name; Python has them",
+  "decided": "design/0.4-IE-0-builders.md D4, default of ops/needs-owner.md 2026-12-07 02:30 (IE-3x), no owner answer on record"
+ },
+ {
+  "name": "DataFrame.mapInPandas",
+  "surfaces": [
+   "rust",
+   "js"
+  ],
+  "reason": "PySpark-only UDF forms: mapped to the language's own UDF API (Rust krishiv-udf-sdk, JS UDFs), not copied by name; Python has them",
+  "decided": "design/0.4-IE-0-builders.md D4, default of ops/needs-owner.md 2026-12-07 02:30 (IE-3x), no owner answer on record"
+ },
+ {
+  "name": "DataFrame.mapInArrow",
+  "surfaces": [
+   "rust",
+   "js"
+  ],
+  "reason": "PySpark-only UDF forms: mapped to the language's own UDF API (Rust krishiv-udf-sdk, JS UDFs), not copied by name; Python has them",
+  "decided": "design/0.4-IE-0-builders.md D4, default of ops/needs-owner.md 2026-12-07 02:30 (IE-3x), no owner answer on record"
+ }
+]

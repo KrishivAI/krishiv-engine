@@ -85,7 +85,7 @@ Adds several reader options.
 def orc(self, path: str | list[str], **options: object) -> DataFrame
 ```
 
-Not supported: the engine reads no ORC (`KRISHIV_UNSUPPORTED_FEATURE`).
+Reads ORC file(s) at `path`.
 
 ### `parquet`
 
