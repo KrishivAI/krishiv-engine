@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Goldens of Spark's `image` data source, from real Spark 4.2.1 and 4.3.0 runs.
 
-On the host the script starts one throw-away `docker run --rm` per release and runs itself inside it. PNG, BMP and
-GIF inputs are built here byte by byte; JPEG inputs are encoded by the container's JDK. Every input's bytes are stored
+On the host the script starts one throw-away `docker run --rm` per release and runs itself inside it. PNG, BMP, GIF, TIFF and
+WBMP inputs are built here byte by byte; JPEG inputs are encoded by the container's JDK. Every input's bytes are stored
 in the fixture (`files`: name -> hex), so a replay writes them to a directory and needs no encoder.
 
     python3 tests/scripts/gen_image_source_goldens.py [--only 4.2.1,4.3.0]
@@ -85,6 +85,54 @@ def gif(transparent: bool = False) -> bytes:
     )
 
 
+def tiff(channels: int) -> bytes:
+    """An uncompressed little-endian TIFF, one strip: RGB (channels 3) or 8-bit gray (channels 1)."""
+    rows = b"".join(bytes((17 + 53 * x + 79 * y + 101 * c) % 256 for x in range(W) for c in range(channels)) for y in range(H))
+    entries = [
+        (256, 3, 1, W),
+        (257, 3, 1, H),
+        (258, 3, channels, 0),  # patched below when the samples do not fit the value field
+        (259, 3, 1, 1),
+        (262, 3, 1, 2 if channels == 3 else 1),
+        (273, 4, 1, 0),
+        (277, 3, 1, channels),
+        (278, 3, 1, H),
+        (279, 4, 1, len(rows)),
+    ]
+    ifd_size = 2 + 12 * len(entries) + 4
+    bits_at = 8 + ifd_size
+    data_at = bits_at + (6 if channels == 3 else 0)
+    out = b""
+    for tag, kind, count, value in entries:
+        if tag == 258:
+            value = bits_at if channels == 3 else 8
+        if tag == 273:
+            value = data_at
+        packed = struct.pack("<I", value) if kind == 4 else struct.pack("<HH", value, 0)
+        out += struct.pack("<HHI", tag, kind, count) + packed
+    body = struct.pack("<H", len(entries)) + out + struct.pack("<I", 0)
+    return b"II*\0" + struct.pack("<I", 8) + body + (struct.pack("<HHH", 8, 8, 8) if channels == 3 else b"") + rows
+
+
+def wbmp(width: int, height: int) -> bytes:
+    """A type 0 WBMP: header 0, 0, then the width and height as multi-byte integers, rows packed MSB first."""
+
+    def mb(n: int) -> bytes:
+        out = [n & 0x7F]
+        while n >> 7:
+            n >>= 7
+            out.append(0x80 | (n & 0x7F))
+        return bytes(reversed(out))
+
+    rows = b""
+    for y in range(height):
+        bits = [(x * 3 + y) % 5 < 2 for x in range(width)]
+        for i in range(0, width, 8):
+            chunk_bits = bits[i : i + 8] + [False] * 8
+            rows += bytes([sum(int(b) << (7 - j) for j, b in enumerate(chunk_bits[:8]))])
+    return b"\0\0" + mb(width) + mb(height) + rows
+
+
 def host_files() -> dict[str, bytes]:
     rgb = png(2, 3)
     plte = chunk(b"PLTE", bytes([10, 20, 30, 200, 100, 50, 0, 255, 128, 90, 90, 90]))
@@ -99,6 +147,10 @@ def host_files() -> dict[str, bytes]:
         "png/rgba.png": png(6, 4),
         "png/rgba16.png": png(6, 4, 16),
         "bmp/rgb.bmp": bmp24(),
+        "tiff/rgb.tif": tiff(3),
+        "tiff/gray.tif": tiff(1),
+        "wbmp/a.wbmp": wbmp(8, 2),
+        "wbmp/b.wbmp": wbmp(10, 3),
         "gif/four.gif": gif(),
         "gif/transparent.gif": gif(transparent=True),
         "webp/one.webp": base64.b64decode("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA=="),
@@ -116,7 +168,7 @@ def cases() -> list[dict]:
     pixels = "SELECT image.* FROM t ORDER BY image.origin"
     out = [
         {"name": f"pixels: {d}", "paths": [d], "options": {}, "sql": pixels}
-        for d in ["png", "bmp", "gif", "webp", "jpeg", "bad", "mixed"]
+        for d in ["png", "bmp", "gif", "tiff", "wbmp", "webp", "jpeg", "bad", "mixed"]
     ]
     for d in ["bad", "mixed", "webp"]:
         out.append({"name": f"dropInvalid: {d}", "paths": [d], "options": {"dropInvalid": "true"}, "sql": pixels})

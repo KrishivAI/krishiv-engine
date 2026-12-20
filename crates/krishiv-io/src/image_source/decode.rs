@@ -14,22 +14,32 @@ use arrow_buffer::Buffer;
 use arrow_schema::{DataType, SchemaRef};
 use bytes::Bytes;
 
-use image::ImageFormat;
-
-use super::pixels::{self, Pixels};
-use super::{IMAGE, ImageMetadata, MAX_DECODED_BYTES, MAX_PIXELS};
+use super::pixels::{self, Pixels, Probed};
+use super::{IMAGE, ImageMetadata, MAX_DECODED_BYTES};
 use crate::error::{FormatError, FormatResult, internal};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::request::ScanRequest;
 
 /// What [`pixels::probe`] found: the format and size, or nothing for an invalid file.
-type Probe = Option<(ImageFormat, u32, u32)>;
+type Probe = Option<Probed>;
+
+/// Whether the output holds a part of `image` that the file's bytes decide: `origin` alone is the path.
+fn reads_pixels(schema: &SchemaRef) -> bool {
+    schema.fields().iter().any(|f| {
+        f.name() == IMAGE
+            && match f.data_type() {
+                DataType::Struct(parts) => parts.iter().any(|p| p.name() != "origin"),
+                _ => true,
+            }
+    })
+}
 
 pub(super) struct ImageDecoder {
     origin: String,
     size: u64,
     schema: SchemaRef,
     drop_invalid: bool,
+    max_pixels: u64,
     needs_file: bool,
     file: Option<Bytes>,
     /// What the file's decode holds beyond the file, once known (the framework reserves it).
@@ -45,14 +55,16 @@ impl ImageDecoder {
         units: &UnitPlan,
         req: &ScanRequest,
         drop_invalid: bool,
+        max_pixels: u64,
     ) -> FormatResult<Self> {
         let schema = req.output_schema()?;
         Ok(Self {
             origin: m.origin.clone(),
             size: m.size,
-            needs_file: drop_invalid || schema.fields().iter().any(|f| f.name() == IMAGE),
+            needs_file: drop_invalid || reads_pixels(&schema),
             schema,
             drop_invalid,
+            max_pixels,
             file: None,
             probed: None,
             granted: false,
@@ -127,7 +139,7 @@ impl Decoder for ImageDecoder {
             return Ok(Step::NeedData(std::iter::once(0..self.size).collect()));
         }
         if let Some(file) = self.file.as_ref().filter(|_| self.probed.is_none()) {
-            self.probed = Some(pixels::probe(file, MAX_PIXELS));
+            self.probed = Some(pixels::probe(file, self.max_pixels));
         }
         // The decode's peak is reserved before it starts: a refusal is the query's memory error, not
         // an invalid row (that would make the result depend on what else runs).

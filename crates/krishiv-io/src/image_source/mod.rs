@@ -28,19 +28,35 @@ use crate::stats::{FileStatistics, Precision};
 const IMAGE: &str = "image";
 const DROP_INVALID: &str = "dropInvalid";
 
-/// Most pixels of one image that is decoded; a larger one is an invalid image.
-const MAX_PIXELS: u64 = 1 << 26;
+/// The session's `krishiv.io.image.maxPixels`, read as a session-only conf option: the most pixels of one image
+/// that is decoded; a larger one is an invalid image.
+const MAX_PIXELS_CONF: &str = "krishiv.io.image.maxPixels";
+/// Its default (64 Mi pixels).
+const MAX_PIXELS: i64 = 1 << 26;
 /// Most bytes the decoder of one image may allocate; past it the file is an invalid image.
 const MAX_DECODED_BYTES: u64 = 512 << 20;
 
-static SPECS: [OptionSpec; 1] = [OptionSpec {
-    name: DROP_INVALID,
-    kind: OptionKind::Bool,
-    default: OptionDefault::Bool(false),
-    conf_fallback: None,
-    metadata_key: false,
-    doc: "Leave out the files that do not decode as an image. Without it they are rows with -1 sizes and empty data.",
-}];
+static SPECS: [OptionSpec; 2] = [
+    OptionSpec {
+        name: MAX_PIXELS_CONF,
+        kind: OptionKind::Int {
+            min: 1,
+            max: i64::MAX,
+        },
+        default: OptionDefault::Int(MAX_PIXELS),
+        conf_fallback: Some(MAX_PIXELS_CONF),
+        metadata_key: false,
+        doc: "The session's `krishiv.io.image.maxPixels`: an image of more pixels is a row with -1 sizes and empty data (Spark decodes it). Decoding reserves 12 bytes a pixel.",
+    },
+    OptionSpec {
+        name: DROP_INVALID,
+        kind: OptionKind::Bool,
+        default: OptionDefault::Bool(false),
+        conf_fallback: None,
+        metadata_key: false,
+        doc: "Leave out the files that do not decode as an image. Without it they are rows with -1 sizes and empty data.",
+    },
+];
 
 static OPTIONS: LazyLock<OptionSchema> = LazyLock::new(|| OptionSchema {
     format: IMAGE,
@@ -176,8 +192,9 @@ impl FileFormat for ImageFormat {
         o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Box<dyn Decoder>>> {
         let drop_invalid = o.bool(DROP_INVALID).unwrap_or(false);
+        let max_pixels = u64::try_from(o.int(MAX_PIXELS_CONF).unwrap_or(MAX_PIXELS)).unwrap_or(1);
         let decoder = metadata(m.as_ref())
-            .and_then(|m| decode::ImageDecoder::new(m, &units, req, drop_invalid))
+            .and_then(|m| decode::ImageDecoder::new(m, &units, req, drop_invalid, max_pixels))
             .map(|d| Box::new(d) as Box<dyn Decoder>);
         Box::pin(std::future::ready(decoder))
     }

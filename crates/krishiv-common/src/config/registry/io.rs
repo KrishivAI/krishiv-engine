@@ -361,3 +361,18 @@ pub static BINARY_FILE_MAX_LENGTH: ConfigEntry = ConfigEntry {
     version_added: "0.4.0",
     spark_alias: Some("spark.sql.sources.binaryFile.maxLength"),
 };
+
+/// Most pixels of one image the `image` source decodes.
+pub static IO_IMAGE_MAX_PIXELS: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.image.maxPixels",
+    value_type: ValueType::PositiveInt,
+    default: Some(ConfigValue::Int(1 << 26)),
+    doc: "The most pixels (width x height) of one image the `image` data source decodes: a larger \
+          image is a row with `-1` sizes and empty `data` (Spark has no limit and decodes it). \
+          Decoding reserves 12 bytes per pixel on the query's memory pool, so this also bounds \
+          what one file can take.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
