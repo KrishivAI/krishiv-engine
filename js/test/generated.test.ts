@@ -182,7 +182,7 @@ describe.skipIf(!real)("string literals on the engine", () => {
 });
 
 describe("JS limitation: a string that needs escaping", () => {
-  // tests/parity/exceptions.json `js.string-literal-column-name`.
+  // tests/parity/differences.json `js.string-literal-column-name`.
   it("is sent as a cast, which names the output column", () => {
     expect(generated.upper(lit("a'b")).sql).toBe("upper(CAST(X'612762' AS STRING))");
   });

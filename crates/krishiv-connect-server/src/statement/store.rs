@@ -24,6 +24,21 @@ use super::model::Chunk;
 /// The config key named when the store is full.
 const STORE_LIMIT_KEY: &str = "krishiv.statement.maxStoreBytes";
 
+/// The key of the per-statement limit.
+pub(super) const RESULT_LIMIT_KEY: &str = "krishiv.statement.maxResultBytes";
+
+/// `KRISHIV_STATEMENT_RESULT_TOO_LARGE` when `total` bytes pass the per-statement `max`.
+pub(super) fn check_result_size(total: u64, max: u64) -> Result<(), KrishivError> {
+    if total > max {
+        return Err(KrishivStatementResultTooLarge {
+            limit_bytes: max.to_string(),
+            limit_key: RESULT_LIMIT_KEY.to_owned(),
+        }
+        .into());
+    }
+    Ok(())
+}
+
 /// How the store is laid out and bounded.
 #[derive(Debug, Clone)]
 pub(crate) struct StoreConfig {
@@ -33,6 +48,8 @@ pub(crate) struct StoreConfig {
     pub(crate) chunk_bytes: u64,
     /// The most bytes all results may take.
     pub(crate) max_bytes: u64,
+    /// The most bytes one statement's result may take.
+    pub(crate) max_statement_bytes: u64,
 }
 
 /// The store: its root and the bytes its results take.
@@ -462,6 +479,14 @@ impl ChunkWriter {
         }
     }
 
+    /// The result so far (bytes the files hold) against the per-statement limit (HQ-E6).
+    fn check_statement_size(&self) -> Result<(), KrishivError> {
+        check_result_size(
+            self.ledger.reserved.load(Ordering::Acquire),
+            self.store.config.max_statement_bytes,
+        )
+    }
+
     fn close_chunk(&mut self) -> Result<(), KrishivError> {
         let Some(mut open) = self.open.take() else {
             return Ok(());
@@ -475,6 +500,7 @@ impl ChunkWriter {
             .into_inner()
             .map_err(|e| self.failure("a chunk file", &e))?;
         counting.flush().map_err(|e| internal("a chunk file", &e))?;
+        self.check_statement_size()?;
         self.chunks.push(Chunk {
             index: self.chunks.len(),
             row_offset: self.rows_before,
@@ -504,6 +530,7 @@ impl ChunkWriter {
             }
             open.rows += batch.num_rows() as u64;
         }
+        self.check_statement_size()?;
         let full = self
             .open
             .as_ref()
@@ -583,6 +610,7 @@ mod tests {
                 dir: dir.join("results"),
                 chunk_bytes,
                 max_bytes,
+                max_statement_bytes: u64::MAX,
             })
             .unwrap(),
         )
@@ -714,6 +742,7 @@ mod tests {
                 dir: root.clone(),
                 chunk_bytes: 1 << 20,
                 max_bytes: 1 << 30,
+                max_statement_bytes: u64::MAX,
             })
             .unwrap(),
         );
@@ -777,6 +806,7 @@ mod tests {
                 dir: root.clone(),
                 chunk_bytes: 1,
                 max_bytes: u64::MAX,
+                max_statement_bytes: u64::MAX,
             })
             .unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{mode:o}");
@@ -791,6 +821,7 @@ mod tests {
                 dir: root,
                 chunk_bytes: 1,
                 max_bytes: u64::MAX,
+                max_statement_bytes: u64::MAX,
             })
             .is_ok()
         );
@@ -801,6 +832,7 @@ mod tests {
                 dir: file,
                 chunk_bytes: 1,
                 max_bytes: u64::MAX,
+                max_statement_bytes: u64::MAX,
             })
             .is_err()
         );
@@ -815,6 +847,7 @@ mod tests {
                 dir: root.clone(),
                 chunk_bytes: 1,
                 max_bytes: u64::MAX,
+                max_statement_bytes: u64::MAX,
             })
         };
         let first = open().unwrap();
