@@ -338,6 +338,7 @@ dependencies = [
     { name = "pyarrow" },
     { name = "pysail" },
     { name = "pyspark", extra = ["connect"] },
+    { name = "quixote-engine", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'linux') or sys_platform == 'win32'" },
 ]
 
 [package.dev-dependencies]
@@ -361,8 +362,9 @@ requires-dist = [
     { name = "protobuf" },
     { name = "psutil", specifier = ">=6" },
     { name = "pyarrow", specifier = ">=17" },
-    { name = "pysail", specifier = "==0.7.3" },
+    { name = "pysail", specifier = "==0.8.0" },
     { name = "pyspark", extras = ["connect"], specifier = "==4.2.0" },
+    { name = "quixote-engine", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'linux') or sys_platform == 'win32'", specifier = "==0.5.1" },
 ]
 
 [package.metadata.requires-dev]
@@ -780,15 +782,15 @@ wheels = [
 
 [[package]]
 name = "pysail"
-version = "0.7.3"
+version = "0.8.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/2a/c1/0b4092200d2fa78c831bd36a0832840db47c8ad0ef3332da5f0eadb0ceeb/pysail-0.7.3.tar.gz", hash = "sha256:131aacfbf2c7bccc6b0a73417d37f65ffb5223ee8f9c176866f388da8cf73d69", size = 4793893, upload-time = "2026-10-30T14:37:35.674Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fe/81/36d9c28e5eb025d565a5fbd6f6a278b775453dcf92c3201fb07703de52a1/pysail-0.8.0.tar.gz", hash = "sha256:5ab2ac51880d2ace17d573d24dedc4463cf7848abc058e540bc6f3d055ce42d2", size = 5569432, upload-time = "2026-12-08T13:23:01.39Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6e/4d/1151fcb6f8d60423ecdfd4f5ca3edcaa9b3166d06a1d53e1c08f452d645a/pysail-0.7.3-cp38-abi3-macosx_10_12_x86_64.whl", hash = "sha256:861168f9f5e35ebb98c905ed00e3212fbd4d20969e9fc04421a21bf947350538", size = 63850719, upload-time = "2026-10-30T14:37:18.043Z" },
-    { url = "https://files.pythonhosted.org/packages/d4/d2/734a30899d0048bfa1adb03991a6a448e4fe84f5bdf3b2fc8b41d570204e/pysail-0.7.3-cp38-abi3-macosx_11_0_arm64.whl", hash = "sha256:11600cfad30cfb9ae4edd43b1ca9985b019de37cf5821d6bb2275dbd7a5a48aa", size = 59255365, upload-time = "2026-10-30T14:37:21.746Z" },
-    { url = "https://files.pythonhosted.org/packages/98/31/8f97d69715e5c5dfcdc7ad06840ad23e85b971979fe9283f8c549c96dd9f/pysail-0.7.3-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:b9a308f8216b65c15f0e3666482ba602e962ec25408d42570a18b35f090dfdda", size = 65226634, upload-time = "2026-10-30T14:37:25.624Z" },
-    { url = "https://files.pythonhosted.org/packages/51/a2/b058755583d1060153d92803d374f4a02fdb1b32fa416c3c3ac92fa0e15d/pysail-0.7.3-cp38-abi3-manylinux_2_24_aarch64.whl", hash = "sha256:ad8a68232cca4cd96b70645a7d5a122b2ecdd5300a9335fd537793686b9000ef", size = 61653642, upload-time = "2026-10-30T14:37:29.33Z" },
-    { url = "https://files.pythonhosted.org/packages/c7/fa/2cd7e70f661a9b296f2f3521004d3c79244a6ad96760af3f6f77e6bf8e0e/pysail-0.7.3-cp38-abi3-win_amd64.whl", hash = "sha256:96fdc4357afb5f61e5883ed13ba1c96d00d966bca7b45beb0d15b40960fee11c", size = 71107587, upload-time = "2026-10-30T14:37:32.929Z" },
+    { url = "https://files.pythonhosted.org/packages/22/c9/c4382b0ef4baa1dd292215f0f9945b81b1ce27793c1d29dd30a90cca10df/pysail-0.8.0-cp38-abi3-macosx_10_12_x86_64.whl", hash = "sha256:0859e725fdfd1c3ce78f16b87d9b8c2c723d1aece3252cd30828db51a5cc488a", size = 74806903, upload-time = "2026-12-08T13:22:42.413Z" },
+    { url = "https://files.pythonhosted.org/packages/9b/fe/29d1236e520337e7c233063a30f31724417084f8777bf5fe8a4e780ceefb/pysail-0.8.0-cp38-abi3-macosx_11_0_arm64.whl", hash = "sha256:b8ccfcaeba79e23087269557d2bb14f384bd1c913fe248faebcc602132aba792", size = 68536623, upload-time = "2026-12-08T13:22:46.599Z" },
+    { url = "https://files.pythonhosted.org/packages/f0/fa/06983950f1b7605d0ec057bd2ced5a854365079bdbc9a5e53b4927fa372b/pysail-0.8.0-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:88e6b7bd7f86568db782ffd3099a5eb8c6b44f31139ebb808a3976ce2d101b38", size = 76134683, upload-time = "2026-12-08T13:22:50.679Z" },
+    { url = "https://files.pythonhosted.org/packages/fb/fc/2144ca63181f41ebf24dfa7afdaea29ade420ca7ae3ef5afe5a315e06e08/pysail-0.8.0-cp38-abi3-manylinux_2_24_aarch64.whl", hash = "sha256:80a0d5951e205352a541d0303b2bf7dc841c1fab989dfcc407e23537d8522894", size = 72024655, upload-time = "2026-12-08T13:22:55.207Z" },
+    { url = "https://files.pythonhosted.org/packages/03/e2/c6542ecdce8cbf2111ba5fba6002ab65588c32791cc9a92895ef99882b04/pysail-0.8.0-cp38-abi3-win_amd64.whl", hash = "sha256:d52274cbde63c226e4b1f8ea77eb30a3e9e593626b118b6d795d4b44e86d085e", size = 83824746, upload-time = "2026-12-08T13:22:58.472Z" },
 ]
 
 [[package]]
@@ -861,6 +863,26 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/14/21/d83d6ef28c4c912c4bb4d1dcf591f7b8c6bde87b9c66f9f454677314e16d/pytz-2026.5.tar.gz", hash = "sha256:fa23724b9c486543b9ff54a327ee7569ac83ade54bb9afd0fc18676620401c86", size = 318572, upload-time = "2026-10-04T02:37:58.719Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/4f/ef/c66110d46fb800dda0bf33164182dfadabe26a90e4476844d502a23dca8e/pytz-2026.5-py2.py3-none-any.whl", hash = "sha256:e658af3757f9e26a9d25dd2aff38335acd92bc9104f890a894b2c1ba28311b03", size = 506342, upload-time = "2026-10-04T02:37:56.814Z" },
+]
+
+[[package]]
+name = "quixote-engine"
+version = "0.5.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/ad/53/556305297b9a94952a88181eb860a0e3474882d5ed7f89394c42361115ec/quixote_engine-0.5.1.tar.gz", hash = "sha256:bbbcdda5609c83ab0c032b318d0471e4146b4eee860185f0f7f146e2ea4a5dc3", size = 2697504, upload-time = "2026-12-16T15:12:11.246Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/52/b2/14b65f4e0bc15eb68b77a2f9ecaaf303c064e7d5418372965d30db82e67d/quixote_engine-0.5.1-cp311-cp311-macosx_15_0_arm64.whl", hash = "sha256:1c4b52dacd7726fb8749450dad929b4037db5d9b91f331da90152c8724672bbc", size = 5295682, upload-time = "2026-12-16T15:11:50.538Z" },
+    { url = "https://files.pythonhosted.org/packages/54/da/bdd54236042aae4f430de229b2211a595e216f508222ba428a10a91162df/quixote_engine-0.5.1-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:d627dabef9746e39ce72a7483c7ecc48774c9103e04e5997fb37f9e1801f62eb", size = 8283920, upload-time = "2026-12-16T15:11:52.105Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/f4/9b5f8bbe54276e20f534a18827c34661ebd68469891374070b861df53e3a/quixote_engine-0.5.1-cp311-cp311-win_amd64.whl", hash = "sha256:3ccc0781539d09d99357731aa8ca9605a9f60aa637cb2f9d93c21a1bec44005c", size = 5778627, upload-time = "2026-12-16T15:11:53.593Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/6f/6ef8b0afdd7ee9be83f96afb008859290b32b75cac185381724c4b4d4099/quixote_engine-0.5.1-cp312-cp312-macosx_15_0_arm64.whl", hash = "sha256:ee461e06fd43661a2f7194ada9753ec2b61d63291ddc8b644eccfc3c42722d37", size = 5294838, upload-time = "2026-12-16T15:11:55.032Z" },
+    { url = "https://files.pythonhosted.org/packages/13/7f/2dcae24101edfc466b8a512e86e934fc6684c839d2e95d3a6ac6469f8f07/quixote_engine-0.5.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:37911ba0908ff6f6bc11f4246ef0640f540f3b2a0764f7a44c1b25b4dbbb8b7e", size = 8282950, upload-time = "2026-12-16T15:11:56.492Z" },
+    { url = "https://files.pythonhosted.org/packages/0f/45/934fe957a944d3556d819b64c726235313855e675dae11a04ca0bd85f342/quixote_engine-0.5.1-cp312-cp312-win_amd64.whl", hash = "sha256:d6a1f026d4c2ce783a63bcc226716928d70e0d4f1fa448fb8041d00b927c8d05", size = 5778692, upload-time = "2026-12-16T15:11:58.119Z" },
+    { url = "https://files.pythonhosted.org/packages/d6/39/1638a99dabd03ea9456ae0bd14f5553eb787f91987474d6dd14f199983ec/quixote_engine-0.5.1-cp313-cp313-macosx_15_0_arm64.whl", hash = "sha256:c519236ba65a188a33f7e40b680a58e33c6f81e098d313cd536509aeeeaa9cf9", size = 5294893, upload-time = "2026-12-16T15:12:00.165Z" },
+    { url = "https://files.pythonhosted.org/packages/e2/f2/12c1ceb23254a6672cba47b3e8a4f974918b82082a3b6bb053496983f15f/quixote_engine-0.5.1-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:8f5b6419ead55496e20c7edfcf349fff3af1faeb85c6867b1ddc5e73dfac00fa", size = 8282815, upload-time = "2026-12-16T15:12:01.692Z" },
+    { url = "https://files.pythonhosted.org/packages/f4/73/a56ddec0ab659564ecf318fc05880019318f4ab45f42dbf3778ff60fc98d/quixote_engine-0.5.1-cp313-cp313-win_amd64.whl", hash = "sha256:edd4eee89839ff4ce9765ced1a72ec05a4625a4f4b03eb8fdac19a537166212d", size = 5778907, upload-time = "2026-12-16T15:12:03.854Z" },
+    { url = "https://files.pythonhosted.org/packages/b1/27/85ef1dbbe0aca7da6520f9aed8f8bb5afb87077337b8f8a532a910828b6e/quixote_engine-0.5.1-cp314-cp314-macosx_15_0_arm64.whl", hash = "sha256:7e7b46d4e75c20e48655a9f3ac7030a7ce35cc9fdeff08490509a4267d8c8cb5", size = 5294862, upload-time = "2026-12-16T15:12:05.579Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/82/53526ca3e01b28ef43ccbd64d3129e282fda840dd7953e3e25e64580d365/quixote_engine-0.5.1-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:f34018ac26558a43edfb373882e57031894c1f88a7b92f06696f5e11112e2f11", size = 8283004, upload-time = "2026-12-16T15:12:07.492Z" },
+    { url = "https://files.pythonhosted.org/packages/c6/64/4d0bc7085f3eb06b76f7671be039c540bd74652211d3843d29975fe8c376/quixote_engine-0.5.1-cp314-cp314-win_amd64.whl", hash = "sha256:098d048fec1ab955e5d27bb8f5cc7786f42c77122ab43d22bd4b61924bbe5711", size = 5957368, upload-time = "2026-12-16T15:12:09.804Z" },
 ]
 
 [[package]]

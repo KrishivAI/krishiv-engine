@@ -75,7 +75,15 @@ fn equality_delete(env: &Env, name: &str, ids: &[i64]) -> iceberg::spec::DataFil
 fn compact(env: &Env, catalog: &Arc<Catalog>) {
     let dml = Dml::open(env, catalog, RowLevelOperation::Delete);
     let options = BTreeMap::from([("min-input-files".to_owned(), "2".to_owned())]);
-    for group in dml.table.plan_rewrite(&options).unwrap() {
+    for group in dml
+        .table
+        .plan_rewrite(
+            &options,
+            &krishiv_exec::planner::RewriteOrder::default(),
+            None,
+        )
+        .unwrap()
+    {
         let dml = Dml::open(env, catalog, RowLevelOperation::Delete);
         // On v3 the columns include the row lineage, which a rewrite keeps.
         let schema = dml.input();

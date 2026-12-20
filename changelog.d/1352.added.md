@@ -1,0 +1,1 @@
+tests, ci: Krishiv appends to and overwrites Iceberg tables PyIceberg created, and PyIceberg reads them back: rows, schema, partition spec and snapshot summary on the REST catalog (F5-PYI step 2). Two gaps are pinned: string columns in Krishiv's Iceberg data files are `string_view` (PyIceberg cannot filter or merge them), and the `sql` catalog has no write option yet.
