@@ -466,6 +466,13 @@ impl DeltaMvTable {
             if revert.is_none() {
                 crate::commit::revert::test_hooks::before_commit(self.engine.table_root());
             }
+            // A retry starts a submission only inside the budget: nothing has been submitted yet,
+            // so the staged files are unreferenced and go.
+            if attempt > 1 && started.elapsed() >= w.retry.timeout {
+                delete_files(&self.engine, &written.paths).await;
+                guard.armed = false;
+                return Err(lost_race(snapshot.version() + 1));
+            }
             // From here the commit may land: no cleanup on drop.
             guard.armed = false;
             let lost = match revert {
