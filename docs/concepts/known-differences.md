@@ -511,6 +511,9 @@ annotated file), and a read that asks for anything but a `variant` over an annot
 
 - Spark 4.0 accepts any text for either key at `SET` (they are not its settings); Krishiv refuses a value that is not
   a boolean under every profile.
+- `spark.sql.variant.forceShreddingSchemaForTest` applies to every VARIANT column of a write and to nothing else.
+  Spark 4.1 to 4.3 zip the table's columns with the fields of the shredding schema, so a write of more than a few
+  columns fails or loses columns there; Krishiv writes all of them.
 - With `ignoreVariantAnnotation` on, a struct read of a **shredded** variant column gives the variant's bytes rebuilt
   from `value` and `typed_value`; Spark returns the stored `value` column as it is (null where `typed_value` holds the
   value).
@@ -768,6 +771,16 @@ sets `krishiv.server.sql.substituteEnvironment=true` at server start; no `SET` o
 key does not bring back hidden settings. Embedded sessions (`krishiv sql`, the Python and Rust
 APIs) read the environment as Spark does; there, `${system:NAME}` reads the environment variable `NAME` too, since there
 is no JVM.
+
+## `${key}` of an unset typed Spark key under the 3.5 profile
+
+`${key}` in SQL text reads a key as Spark's `SQLConf.getConfString(key, "")` does: when the key is unset and the
+profile's Spark release registers a typed entry for it, the entry's converter refuses the empty text and the statement
+fails (`SELECT '${spark.sql.shuffle.partitions}'` is `INVALID_CONF_VALUE.TYPE_MISMATCH`, a time zone key
+`INVALID_CONF_VALUE.TIME_ZONE`). Spark 3.5 raises a classless `IllegalArgumentException` there (the message is `spark.sql.shuffle.partitions
+should be int, but was` and an empty value); Krishiv raises the Spark 4 class and message under the 3.5 profile too. The few entries whose
+converter raises a classless JVM exception in Spark 4 as well (`spark.sql.optimizer.maxIterations`: `For input string: ""`)
+are `INTERNAL_ERROR` with Spark's text.
 
 ## A second catalog, `system`, next to `spark_catalog`
 
@@ -1458,3 +1471,18 @@ describe the table). `DESCRIBE HISTORY '<path>'` (Delta's path form) is a syntax
 `Catalog.createTable` over Spark Connect answers a lazy read of the table by the name given. A client that keeps the
 result and runs it again after a `USE` that changes the current schema reads the table of that name in the new schema;
 Spark keeps the table it created.
+
+## `nullif`'s first argument and short circuits
+
+Spark rewrites `nullif(a, b)` to `if(a = b, null, a)` with `a` as a common expression it computes for every row before
+an enclosing `AND`, `OR` or `BETWEEN` decides anything. Under ANSI mode an error in `a` therefore surfaces in Spark
+even when the short circuit would have skipped it. Observed on Spark 4.2.0 (a real run, 2026-12-16; Spark 3.5 and 4.0/4.1 were not checked and may not evaluate the argument early). With a table whose column `m` is 0 on some row:
+
+```sql
+SELECT (false AND nullif(m % m, m % i) = 0) FROM t;   -- Spark: REMAINDER_BY_ZERO; Krishiv: false
+SELECT (false AND (m % m) = 0) FROM t;                -- both: false
+```
+
+Krishiv evaluates the short circuit lazily and answers the rows. The nightly expression differential
+(`krishiv-testkit`, `expr_diff`) skips a mismatch only when Spark raised an error class and the engine answered rows,
+and the first argument of a `nullif(` in the expression, run alone on the engine, raises that same class.

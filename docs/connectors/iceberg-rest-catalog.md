@@ -10,6 +10,7 @@ server built with the `catalog-iceberg-rest` feature. The 0.3.0 release binary h
 A catalog is declared by settings: startup settings in server mode, the session builder in an embedded session. The same keys under
 Spark's `spark.sql.catalog.<name>` prefix are accepted. Declaring never connects: a catalog that is down does not stop the server.
 
+<!-- no-run: needs LAKE_TOKEN set and a running Iceberg REST catalog -->
 ```python
 from krishiv.sql import SparkSession
 

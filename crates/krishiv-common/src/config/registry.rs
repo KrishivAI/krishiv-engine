@@ -40,6 +40,7 @@ mod runtime_filter_bloom;
 mod server;
 mod spill;
 mod sql_session;
+mod state;
 mod statement;
 mod ui_embed;
 pub use access::{
@@ -99,7 +100,7 @@ pub use runtime_filter_bloom::{
     RUNTIME_FILTER_BLOOM_AT_SCALE, RUNTIME_FILTER_BLOOM_MEMORY_TIER, RUNTIME_FILTER_EQUATED_SITES,
     RUNTIME_FILTER_RESIDUAL_BOUNDS, RUNTIME_FILTER_SMALL_TABLE_WAIT,
 };
-// Every public item of `server` is a config entry (Connect, Flight SQL, server).
+// Every public item of `server` and `state` is a config entry.
 pub use server::*;
 pub use spill::{
     SPILL_COMPRESSION, SPILL_DIR, SPILL_DROP_BEHIND_BYTES, SPILL_MAX_BYTES, SPILL_ZSTD_LEVEL,
@@ -107,15 +108,18 @@ pub use spill::{
 pub use sql_session::{
     ANSI_ENABLED, CTE_PRECEDENCE_POLICY, IO_JSON_EXACT_STRINGS, IO_JSON_SURROGATES,
     IO_PARQUET_IGNORE_VARIANT_ANNOTATION, IO_PARQUET_INFER_EMPTY_FILES,
-    IO_PARQUET_VARIANT_ANNOTATE, IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME,
+    IO_PARQUET_VARIANT_ANNOTATE, IO_PARQUET_VARIANT_FIELD_STATISTICS, IO_PARQUET_VARIANT_FORCED,
+    IO_PARQUET_VARIANT_INFER, IO_PARQUET_VARIANT_MAX_DEPTH, IO_PARQUET_VARIANT_MAX_WIDTH,
+    IO_PARQUET_VARIANT_SHRED, IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME,
     IO_TEXT_JAVA_CHARSETS, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS, MAP_KEY_DEDUP_POLICY,
     SCHEMA_LEVEL_COLLATIONS_ENABLED, SESSION_TIME_ZONE, SQL_DEFAULT_PATH, SQL_PATH_ENABLED,
     STORE_ASSIGNMENT_POLICY, TIME_TRAVEL_AT_SYNTAX_ENABLED, TIME_TYPE,
 };
+pub use state::*;
 pub use statement::{
     STATEMENT_CHUNK_BYTES, STATEMENT_ENABLED, STATEMENT_MAX_ACTIVE_PER_CALLER,
-    STATEMENT_MAX_STORE_BYTES, STATEMENT_RESULT_DIR, STATEMENT_RESULT_TTL,
-    STATEMENT_STREAM_IDLE_TIMEOUT,
+    STATEMENT_MAX_RESULT_BYTES, STATEMENT_MAX_STORE_BYTES, STATEMENT_RESULT_DIR,
+    STATEMENT_RESULT_TTL, STATEMENT_STREAM_IDLE_TIMEOUT,
 };
 pub use ui_embed::{
     UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS, UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL,
@@ -154,6 +158,12 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &IO_JSON_SURROGATES,
     &IO_PARQUET_INFER_EMPTY_FILES,
     &IO_PARQUET_VARIANT_ANNOTATE,
+    &IO_PARQUET_VARIANT_SHRED,
+    &IO_PARQUET_VARIANT_INFER,
+    &IO_PARQUET_VARIANT_MAX_WIDTH,
+    &IO_PARQUET_VARIANT_FORCED,
+    &IO_PARQUET_VARIANT_MAX_DEPTH,
+    &IO_PARQUET_VARIANT_FIELD_STATISTICS,
     &IO_PARQUET_IGNORE_VARIANT_ANNOTATION,
     &IO_TEXT_SECOND_OFFSETS,
     &SQL_PATH_ENABLED,
@@ -231,6 +241,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &STATEMENT_CHUNK_BYTES,
     &STATEMENT_ENABLED,
     &STATEMENT_MAX_ACTIVE_PER_CALLER,
+    &STATEMENT_MAX_RESULT_BYTES,
     &STATEMENT_MAX_STORE_BYTES,
     &STATEMENT_RESULT_DIR,
     &STATEMENT_RESULT_TTL,
@@ -268,10 +279,14 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SPILL_DIR,
     &WORKLOAD_RESOURCE_GROUPS_FILE,
     &CONNECT_PYTHON_FUNCTIONS_CATALOG,
+    &STATEMENT_ALLOWED_ORIGINS_FILE,
     &SPILL_MAX_BYTES,
     &SPILL_COMPRESSION,
     &SPILL_ZSTD_LEVEL,
     &SPILL_DROP_BEHIND_BYTES,
+    &STATE_MAX_INSTANCES_PER_WORKER,
+    &STATE_PUT_BUFFER_BYTES,
+    &STATE_BLOCK_CACHE_BYTES,
     &EXPERIMENTAL_IVM,
     &EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
     &RUNTIME_FILTER_BLOOM_AT_SCALE,
@@ -627,10 +642,12 @@ pub static MEMORY_LIMIT: ConfigEntry = ConfigEntry {
           (so 512 MiB in a 1 GiB container, about 1.39 GiB in 2 GiB, 80% from about 4.4 GiB), \
           or 2 GiB where that cannot be determined. A value above that effective limit is not \
           honoured (the kernel would kill the process before the engine spills): the default is \
-          used instead, with a warning. A value at or just under the effective limit is honoured \
-          but leaves no room for the memory the process uses \
-          outside the pool (allocator overhead, memory used without a reservation), so the \
-          kernel can still kill the process: leave headroom, as the default does.",
+          used instead, with a warning. A value at or under the effective limit that leaves \
+          less than 384 MiB under it once the eighth and 64 MiB the process may hold beyond \
+          the pool (allocator overhead, memory used without a reservation) are added is \
+          lowered to the largest value that leaves it, but never under half of the effective \
+          limit, with a warning: a limit equal to a container's memory cap becomes about \
+          1.39 GiB in 2 GiB and 4.94 GiB in 6 GiB, instead of an OOM kill.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.1.0",
@@ -776,7 +793,7 @@ pub static COMPUTE_ID: ConfigEntry = ConfigEntry {
     key: "krishiv.compute.id",
     value_type: ValueType::String,
     default: None,
-    doc: "The compute (cluster or warehouse) this engine runtime bills to. Every usage record in the query events carries it as `compute_id`. Unset, it is the host name.",
+    doc: "The compute (cluster or warehouse) this engine runtime bills to. Every usage record in the query events carries it as `compute_id`. Unset, it is the host name. With OIDC on, a set id also makes every listener accept tokens whose audience is `krishiv:cmp:<id>` (tokens bound to this compute); unset or empty, no such audience is accepted.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.3.0",

@@ -23,6 +23,7 @@ on. Which builds have it, from 0.3.0 on:
 or grouping key, or `upper` / `lower` under an ICU collation (`UNICODE`, `UNICODE_CI`, a language such as `de`)
 raises `KRISHIV_UNSUPPORTED_FEATURE`:
 
+<!-- no-run: needs a build with ICU collations (the binary or the Docker image) -->
 ```sql
 SELECT 'a' COLLATE UNICODE_CI = 'A';
 -- a wheel: KRISHIV_UNSUPPORTED_FEATURE

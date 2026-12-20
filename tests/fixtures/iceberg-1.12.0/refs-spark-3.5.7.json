@@ -1,0 +1,9018 @@
+{
+ "format_version": 1,
+ "generator": "tests/scripts/gen_iceberg_refs_goldens.py",
+ "spark": "3.5.7",
+ "iceberg": "1.12.0",
+ "catalog": "hadoop",
+ "groups": [
+  {
+   "name": "ddl",
+   "setup": [
+    {
+     "sql": "CREATE TABLE cat.db.t (id bigint, data string) USING iceberg"
+    },
+    {
+     "sql": "INSERT INTO cat.db.t VALUES (1, 'a')"
+    },
+    {
+     "sql": "INSERT INTO cat.db.t VALUES (2, 'b')"
+    }
+   ],
+   "cases": [
+    {
+     "id": "create-branch",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE BRANCH b",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "create-branch.refs",
+     "kind": "sql",
+     "sql": "SELECT name, type, snapshot_id, max_reference_age_in_ms, min_snapshots_to_keep, max_snapshot_age_in_ms FROM cat.db.t.refs ORDER BY name",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "b",
+        "BRANCH",
+        "{S2}",
+        null,
+        null,
+        null
+       ],
+       [
+        "main",
+        "BRANCH",
+        "{S2}",
+        null,
+        null,
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "create-branch.again",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE BRANCH b",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Ref b already exists"
+     }
+    },
+    {
+     "id": "create-branch.if-not-exists",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE BRANCH IF NOT EXISTS b",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "create-or-replace-branch.retention",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE OR REPLACE BRANCH b AS OF VERSION {S1} RETAIN 7 DAYS WITH SNAPSHOT RETENTION 3 SNAPSHOTS 2 DAYS",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "create-or-replace-branch.retention.refs",
+     "kind": "sql",
+     "sql": "SELECT name, type, snapshot_id, max_reference_age_in_ms, min_snapshots_to_keep, max_snapshot_age_in_ms FROM cat.db.t.refs ORDER BY name",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "b",
+        "BRANCH",
+        "{S1}",
+        604800000,
+        3,
+        172800000
+       ],
+       [
+        "main",
+        "BRANCH",
+        "{S2}",
+        null,
+        null,
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "replace-branch.keeps-retention",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t REPLACE BRANCH b AS OF VERSION {S2}",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "replace-branch.keeps-retention.refs",
+     "kind": "sql",
+     "sql": "SELECT name, type, snapshot_id, max_reference_age_in_ms, min_snapshots_to_keep, max_snapshot_age_in_ms FROM cat.db.t.refs ORDER BY name",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "b",
+        "BRANCH",
+        "{S2}",
+        604800000,
+        3,
+        172800000
+       ],
+       [
+        "main",
+        "BRANCH",
+        "{S2}",
+        null,
+        null,
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "replace-branch.new-retention",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t REPLACE BRANCH b RETAIN 5 HOURS",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "replace-branch.new-retention.refs",
+     "kind": "sql",
+     "sql": "SELECT name, type, snapshot_id, max_reference_age_in_ms, min_snapshots_to_keep, max_snapshot_age_in_ms FROM cat.db.t.refs ORDER BY name",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "b",
+        "BRANCH",
+        "{S2}",
+        18000000,
+        3,
+        172800000
+       ],
+       [
+        "main",
+        "BRANCH",
+        "{S2}",
+        null,
+        null,
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "replace-branch.missing",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t REPLACE BRANCH nope",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Branch does not exist: nope"
+     }
+    },
+    {
+     "id": "create-branch.snapshot-retention-only",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE BRANCH c WITH SNAPSHOT RETENTION 2 SNAPSHOTS",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "create-branch.snapshot-age-only",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE BRANCH d WITH SNAPSHOT RETENTION 3 MINUTES",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "create-branch.retention-forms.refs",
+     "kind": "sql",
+     "sql": "SELECT name, type, snapshot_id, max_reference_age_in_ms, min_snapshots_to_keep, max_snapshot_age_in_ms FROM cat.db.t.refs ORDER BY name",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "b",
+        "BRANCH",
+        "{S2}",
+        18000000,
+        3,
+        172800000
+       ],
+       [
+        "c",
+        "BRANCH",
+        "{S2}",
+        null,
+        2,
+        null
+       ],
+       [
+        "d",
+        "BRANCH",
+        "{S2}",
+        null,
+        null,
+        180000
+       ],
+       [
+        "main",
+        "BRANCH",
+        "{S2}",
+        null,
+        null,
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "create-branch.unknown-version",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE BRANCH e AS OF VERSION 12345",
+     "error": {
+      "class": "org.apache.iceberg.exceptions.ValidationException",
+      "message": "Cannot set e to unknown snapshot: 12345"
+     }
+    },
+    {
+     "id": "create-branch.string-version",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE BRANCH e AS OF VERSION 'b'",
+     "error": {
+      "class": "AnalysisException",
+      "message": "no viable alternative at input ''b''\n== SQL ==\nALTER TABLE cat.db.t CREATE BRANCH e AS OF VERSION 'b'"
+     }
+    },
+    {
+     "id": "create-branch.retain-zero",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE BRANCH e RETAIN 0 DAYS",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Max reference age must be greater than 0"
+     }
+    },
+    {
+     "id": "create-branch.keep-zero",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE BRANCH e WITH SNAPSHOT RETENTION 0 SNAPSHOTS",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Min snapshots to keep must be greater than 0"
+     }
+    },
+    {
+     "id": "create-branch.age-zero",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE BRANCH e WITH SNAPSHOT RETENTION 0 DAYS",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Max snapshot age must be greater than 0 ms"
+     }
+    },
+    {
+     "id": "create-branch.upper-case",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE BRANCH `B`",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "create-branch.main",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE BRANCH main",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Ref main already exists"
+     }
+    },
+    {
+     "id": "create-tag",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE TAG x AS OF VERSION {S1} RETAIN 1 HOURS",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "create-tag.current",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE TAG y",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "create-tag.refs",
+     "kind": "sql",
+     "sql": "SELECT name, type, snapshot_id, max_reference_age_in_ms, min_snapshots_to_keep, max_snapshot_age_in_ms FROM cat.db.t.refs ORDER BY name",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "B",
+        "BRANCH",
+        "{S2}",
+        null,
+        null,
+        null
+       ],
+       [
+        "b",
+        "BRANCH",
+        "{S2}",
+        18000000,
+        3,
+        172800000
+       ],
+       [
+        "c",
+        "BRANCH",
+        "{S2}",
+        null,
+        2,
+        null
+       ],
+       [
+        "d",
+        "BRANCH",
+        "{S2}",
+        null,
+        null,
+        180000
+       ],
+       [
+        "main",
+        "BRANCH",
+        "{S2}",
+        null,
+        null,
+        null
+       ],
+       [
+        "x",
+        "TAG",
+        "{S1}",
+        3600000,
+        null,
+        null
+       ],
+       [
+        "y",
+        "TAG",
+        "{S2}",
+        null,
+        null,
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "create-tag.again",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE TAG x",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Ref x already exists"
+     }
+    },
+    {
+     "id": "create-tag.if-not-exists",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE TAG IF NOT EXISTS x",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "create-tag.name-of-branch",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE TAG b",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Ref b already exists"
+     }
+    },
+    {
+     "id": "create-branch.name-of-tag",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE BRANCH x",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Ref x already exists"
+     }
+    },
+    {
+     "id": "create-tag.snapshot-retention",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE TAG z WITH SNAPSHOT RETENTION 2 SNAPSHOTS",
+     "error": {
+      "class": "AnalysisException",
+      "message": "mismatched input 'WITH' expecting {<EOF>, 'AS', 'RETAIN'}\n== SQL ==\nALTER TABLE cat.db.t CREATE TAG z WITH SNAPSHOT RETENTION 2 SNAPSHOTS"
+     }
+    },
+    {
+     "id": "create-or-replace-tag",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE OR REPLACE TAG x AS OF VERSION {S2}",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "create-or-replace-tag.refs",
+     "kind": "sql",
+     "sql": "SELECT name, type, snapshot_id, max_reference_age_in_ms, min_snapshots_to_keep, max_snapshot_age_in_ms FROM cat.db.t.refs ORDER BY name",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "B",
+        "BRANCH",
+        "{S2}",
+        null,
+        null,
+        null
+       ],
+       [
+        "b",
+        "BRANCH",
+        "{S2}",
+        18000000,
+        3,
+        172800000
+       ],
+       [
+        "c",
+        "BRANCH",
+        "{S2}",
+        null,
+        2,
+        null
+       ],
+       [
+        "d",
+        "BRANCH",
+        "{S2}",
+        null,
+        null,
+        180000
+       ],
+       [
+        "main",
+        "BRANCH",
+        "{S2}",
+        null,
+        null,
+        null
+       ],
+       [
+        "x",
+        "TAG",
+        "{S2}",
+        3600000,
+        null,
+        null
+       ],
+       [
+        "y",
+        "TAG",
+        "{S2}",
+        null,
+        null,
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "replace-tag.missing",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t REPLACE TAG nope",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Tag does not exist: nope"
+     }
+    },
+    {
+     "id": "replace-branch.of-tag",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t REPLACE BRANCH x",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Ref x is a tag not a branch"
+     }
+    },
+    {
+     "id": "replace-tag.of-branch",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t REPLACE TAG b",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Ref b is a branch not a tag"
+     }
+    },
+    {
+     "id": "create-or-replace-branch.of-tag",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE OR REPLACE BRANCH x",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Ref x is a tag not a branch"
+     }
+    },
+    {
+     "id": "create-or-replace-tag.of-branch",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t CREATE OR REPLACE TAG b",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Ref b is a branch not a tag"
+     }
+    },
+    {
+     "id": "drop-branch.of-tag",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t DROP BRANCH x",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Ref x is a tag not a branch"
+     }
+    },
+    {
+     "id": "drop-tag.of-branch",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t DROP TAG b",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Ref b is a branch not a tag"
+     }
+    },
+    {
+     "id": "drop-branch.main",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t DROP BRANCH main",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot remove main branch"
+     }
+    },
+    {
+     "id": "drop-branch.missing",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t DROP BRANCH nope",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Branch does not exist: nope"
+     }
+    },
+    {
+     "id": "drop-tag.missing",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t DROP TAG nope",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Tag does not exist: nope"
+     }
+    },
+    {
+     "id": "drop-branch.if-exists",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t DROP BRANCH IF EXISTS nope",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "drop-tag.if-exists",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t DROP TAG IF EXISTS nope",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "drop-branch",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t DROP BRANCH c",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "drop-tag",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t DROP TAG y",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "drop.refs",
+     "kind": "sql",
+     "sql": "SELECT name, type, snapshot_id, max_reference_age_in_ms, min_snapshots_to_keep, max_snapshot_age_in_ms FROM cat.db.t.refs ORDER BY name",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "B",
+        "BRANCH",
+        "{S2}",
+        null,
+        null,
+        null
+       ],
+       [
+        "b",
+        "BRANCH",
+        "{S2}",
+        18000000,
+        3,
+        172800000
+       ],
+       [
+        "d",
+        "BRANCH",
+        "{S2}",
+        null,
+        null,
+        180000
+       ],
+       [
+        "main",
+        "BRANCH",
+        "{S2}",
+        null,
+        null,
+        null
+       ],
+       [
+        "x",
+        "TAG",
+        "{S2}",
+        3600000,
+        null,
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "replace-branch.main",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t REPLACE BRANCH main AS OF VERSION {S1}",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "replace-branch.main.refs",
+     "kind": "sql",
+     "sql": "SELECT name, type, snapshot_id, max_reference_age_in_ms, min_snapshots_to_keep, max_snapshot_age_in_ms FROM cat.db.t.refs ORDER BY name",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "B",
+        "BRANCH",
+        "{S2}",
+        null,
+        null,
+        null
+       ],
+       [
+        "b",
+        "BRANCH",
+        "{S2}",
+        18000000,
+        3,
+        172800000
+       ],
+       [
+        "d",
+        "BRANCH",
+        "{S2}",
+        null,
+        null,
+        180000
+       ],
+       [
+        "main",
+        "BRANCH",
+        "{S1}",
+        null,
+        null,
+        null
+       ],
+       [
+        "x",
+        "TAG",
+        "{S2}",
+        3600000,
+        null,
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "replace-branch.main.read",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "create-branch.missing-table",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.nope CREATE BRANCH b",
+     "error": {
+      "class": "AnalysisException",
+      "error_class": "TABLE_OR_VIEW_NOT_FOUND",
+      "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view db.nope cannot be found. Verify the spelling and correctness of the schema and catalog.\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS."
+     }
+    }
+   ]
+  },
+  {
+   "name": "empty",
+   "setup": [
+    {
+     "sql": "CREATE TABLE cat.db.e (id bigint) USING iceberg"
+    },
+    {
+     "sql": "CREATE TABLE cat.db.e2 (id bigint) USING iceberg"
+    },
+    {
+     "sql": "CREATE TABLE default.p (id int) USING parquet"
+    }
+   ],
+   "cases": [
+    {
+     "id": "empty.create-branch",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.e CREATE BRANCH b",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "empty.snapshots",
+     "kind": "sql",
+     "sql": "SELECT snapshot_id, parent_id, operation FROM cat.db.e.snapshots",
+     "result": {
+      "schema": [
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "parent_id",
+        "bigint",
+        true
+       ],
+       [
+        "operation",
+        "string",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "{S1}",
+        null,
+        "append"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "empty.refs",
+     "kind": "sql",
+     "sql": "SELECT name, type, snapshot_id, max_reference_age_in_ms, min_snapshots_to_keep, max_snapshot_age_in_ms FROM cat.db.e.refs ORDER BY name",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "b",
+        "BRANCH",
+        "{S1}",
+        null,
+        null,
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "empty.read-branch",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.e.branch_b",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": []
+     }
+    },
+    {
+     "id": "empty.read",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.e",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": []
+     }
+    },
+    {
+     "id": "empty.create-tag",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.e2 CREATE TAG x",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot complete create or replace tag operation on db.e2, main has no snapshot"
+     }
+    },
+    {
+     "id": "empty.create-branch-as-of",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.e2 CREATE BRANCH b AS OF VERSION 1",
+     "error": {
+      "class": "org.apache.iceberg.exceptions.ValidationException",
+      "message": "Cannot set b to unknown snapshot: 1"
+     }
+    },
+    {
+     "id": "non-iceberg.create-branch",
+     "kind": "sql",
+     "sql": "ALTER TABLE default.p CREATE BRANCH b",
+     "error": {
+      "class": "org.apache.spark.SparkException",
+      "message": "[INTERNAL_ERROR] The Spark SQL phase planning failed with an internal error. You hit a bug in Spark or the Spark plugins you use. Please, report this bug to the corresponding communities or vendors, and provide the full stack trace."
+     }
+    },
+    {
+     "id": "non-iceberg.create-tag",
+     "kind": "sql",
+     "sql": "ALTER TABLE default.p CREATE TAG x",
+     "error": {
+      "class": "org.apache.spark.SparkException",
+      "message": "[INTERNAL_ERROR] The Spark SQL phase planning failed with an internal error. You hit a bug in Spark or the Spark plugins you use. Please, report this bug to the corresponding communities or vendors, and provide the full stack trace."
+     }
+    },
+    {
+     "id": "non-iceberg.drop-branch",
+     "kind": "sql",
+     "sql": "ALTER TABLE default.p DROP BRANCH b",
+     "error": {
+      "class": "org.apache.spark.SparkException",
+      "message": "[INTERNAL_ERROR] The Spark SQL phase planning failed with an internal error. You hit a bug in Spark or the Spark plugins you use. Please, report this bug to the corresponding communities or vendors, and provide the full stack trace."
+     }
+    }
+   ]
+  },
+  {
+   "name": "reads",
+   "setup": [
+    {
+     "sql": "CREATE TABLE cat.db.t (id bigint, data string) USING iceberg"
+    },
+    {
+     "sql": "INSERT INTO cat.db.t VALUES (1, 'a')"
+    },
+    {
+     "sql": "INSERT INTO cat.db.t VALUES (2, 'b')"
+    },
+    {
+     "sql": "ALTER TABLE cat.db.t ADD COLUMN extra int"
+    },
+    {
+     "sql": "INSERT INTO cat.db.t VALUES (3, 'c', 30)"
+    },
+    {
+     "sql": "ALTER TABLE cat.db.t CREATE BRANCH b AS OF VERSION {S1}"
+    },
+    {
+     "sql": "ALTER TABLE cat.db.t CREATE TAG x AS OF VERSION {S2}"
+    },
+    {
+     "sql": "INSERT INTO cat.db.t.branch_b VALUES (4, 'd', 40)"
+    }
+   ],
+   "cases": [
+    {
+     "id": "reads.refs",
+     "kind": "sql",
+     "sql": "SELECT name, type, snapshot_id, max_reference_age_in_ms, min_snapshots_to_keep, max_snapshot_age_in_ms FROM cat.db.t.refs ORDER BY name",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "b",
+        "BRANCH",
+        "{S4}",
+        null,
+        null,
+        null
+       ],
+       [
+        "main",
+        "BRANCH",
+        "{S3}",
+        null,
+        null,
+        null
+       ],
+       [
+        "x",
+        "TAG",
+        "{S2}",
+        null,
+        null,
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.current",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ],
+       [
+        "extra",
+        "int",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a",
+        null
+       ],
+       [
+        2,
+        "b",
+        null
+       ],
+       [
+        3,
+        "c",
+        30
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.branch",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t.branch_b ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ],
+       [
+        "extra",
+        "int",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a",
+        null
+       ],
+       [
+        4,
+        "d",
+        40
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.branch-main",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t.branch_main ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ],
+       [
+        "extra",
+        "int",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a",
+        null
+       ],
+       [
+        2,
+        "b",
+        null
+       ],
+       [
+        3,
+        "c",
+        30
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.branch-of-tag",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t.branch_x ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a"
+       ],
+       [
+        2,
+        "b"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.branch-missing",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t.branch_nope",
+     "error": {
+      "class": "org.apache.iceberg.exceptions.ValidationException",
+      "message": "Cannot use branch (does not exist): nope"
+     }
+    },
+    {
+     "id": "read.branch-upper",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t.branch_B",
+     "error": {
+      "class": "org.apache.iceberg.exceptions.ValidationException",
+      "message": "Cannot use branch (does not exist): B"
+     }
+    },
+    {
+     "id": "read.branch-prefix-upper",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t.BRANCH_b",
+     "error": {
+      "class": "AnalysisException",
+      "error_class": "TABLE_OR_VIEW_NOT_FOUND",
+      "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `cat`.`db`.`t`.`BRANCH_b` cannot be found. Verify the spelling and correctness of the schema and catalog.\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS.; line 1 pos 14;\n'Project [*]\n+- 'UnresolvedRelation [cat, db, t, BRANCH_b], [], false"
+     }
+    },
+    {
+     "id": "read.tag",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t.tag_x ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a"
+       ],
+       [
+        2,
+        "b"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.tag-of-branch",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t.tag_b ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ],
+       [
+        "extra",
+        "int",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a",
+        null
+       ],
+       [
+        4,
+        "d",
+        40
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.tag-numeric",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t.tag_{S1} ORDER BY id",
+     "error": {
+      "class": "AnalysisException",
+      "error_class": "TABLE_OR_VIEW_NOT_FOUND",
+      "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `cat`.`db`.`t`.`tag_{S1}` cannot be found. Verify the spelling and correctness of the schema and catalog.\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS.; line 1 pos 14;\n'Sort ['id ASC NULLS FIRST], true\n+- 'Project [*]\n   +- 'UnresolvedRelation [cat, db, t, tag_{S1}], [], false"
+     }
+    },
+    {
+     "id": "read.tag-missing",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t.tag_nope",
+     "error": {
+      "class": "AnalysisException",
+      "error_class": "TABLE_OR_VIEW_NOT_FOUND",
+      "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `cat`.`db`.`t`.`tag_nope` cannot be found. Verify the spelling and correctness of the schema and catalog.\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS.; line 1 pos 14;\n'Project [*]\n+- 'UnresolvedRelation [cat, db, t, tag_nope], [], false"
+     }
+    },
+    {
+     "id": "read.snapshot-id",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t.snapshot_id_{S1} ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.snapshot-id-unknown",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t.snapshot_id_12345",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot find snapshot with ID 12345"
+     }
+    },
+    {
+     "id": "read.snapshot-id-overflow",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t.snapshot_id_99999999999999999999",
+     "error": {
+      "class": "NumberFormatException",
+      "message": "For input string: \"99999999999999999999\""
+     }
+    },
+    {
+     "id": "read.at-timestamp",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t.at_timestamp_{T2} ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a"
+       ],
+       [
+        2,
+        "b"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.at-timestamp-before",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t.at_timestamp_1000",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot find a snapshot older than 1970-01-01T00:00:01+00:00"
+     }
+    },
+    {
+     "id": "read.version-as-of-id",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t VERSION AS OF {S1} ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.version-as-of-id-string",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t VERSION AS OF '{S1}' ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.version-as-of-plus",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t VERSION AS OF '+{S1}' ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.version-as-of-branch",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t VERSION AS OF 'b' ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ],
+       [
+        "extra",
+        "int",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a",
+        null
+       ],
+       [
+        4,
+        "d",
+        40
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.version-as-of-tag",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t VERSION AS OF 'x' ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a"
+       ],
+       [
+        2,
+        "b"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.version-as-of-main",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t VERSION AS OF 'main' ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ],
+       [
+        "extra",
+        "int",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a",
+        null
+       ],
+       [
+        2,
+        "b",
+        null
+       ],
+       [
+        3,
+        "c",
+        30
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.version-as-of-missing",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t VERSION AS OF 'nope'",
+     "error": {
+      "class": "org.apache.iceberg.exceptions.ValidationException",
+      "message": "Cannot find matching snapshot ID or reference name for version nope"
+     }
+    },
+    {
+     "id": "read.version-as-of-unknown-id",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t VERSION AS OF 12345",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot find snapshot with ID 12345"
+     }
+    },
+    {
+     "id": "read.system-version-as-of",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t FOR SYSTEM_VERSION AS OF {S2} ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a"
+       ],
+       [
+        2,
+        "b"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.timestamp-as-of",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t TIMESTAMP AS OF '2026-12-04 04:40:59.824' ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a"
+       ],
+       [
+        2,
+        "b"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.system-time-as-of",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t FOR SYSTEM_TIME AS OF '2026-12-04 04:40:59.624' ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.timestamp-as-of-before",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t TIMESTAMP AS OF '1970-01-01 00:00:01'",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot find a snapshot older than 1970-01-01T00:00:01+00:00"
+     }
+    },
+    {
+     "id": "read.timestamp-as-of-future",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t TIMESTAMP AS OF '2999-01-01 00:00:00' ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ],
+       [
+        "extra",
+        "int",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a",
+        null
+       ],
+       [
+        2,
+        "b",
+        null
+       ],
+       [
+        3,
+        "c",
+        30
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.branch-and-version",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t.branch_b VERSION AS OF {S1}",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot do time-travel based on both table identifier and AS OF"
+     }
+    },
+    {
+     "id": "read.tag-and-version",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t.tag_x VERSION AS OF {S1}",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot do time-travel based on both table identifier and AS OF"
+     }
+    },
+    {
+     "id": "read.snapshot-id-and-timestamp",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t.snapshot_id_{S1} TIMESTAMP AS OF '2026-12-04 04:40:59.824'",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot do time-travel based on both table identifier and AS OF"
+     }
+    },
+    {
+     "id": "read.changelog",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t.changelog",
+     "error": {
+      "class": "AnalysisException",
+      "error_class": "TABLE_OR_VIEW_NOT_FOUND",
+      "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `cat`.`db`.`t`.`changelog` cannot be found. Verify the spelling and correctness of the schema and catalog.\nIf you did not qualify the name with a schema, verify the current_schema() output, or qualify the name with the correct schema and catalog.\nTo tolerate the error on drop use DROP VIEW IF EXISTS or DROP TABLE IF EXISTS.; line 1 pos 14;\n'Project [*]\n+- 'UnresolvedRelation [cat, db, t, changelog], [], false"
+     }
+    },
+    {
+     "id": "read.three-spellings",
+     "kind": "sql",
+     "sql": "SELECT count(*) FROM cat.db.t.branch_b a JOIN cat.db.t VERSION AS OF 'b' c ON a.id = c.id JOIN cat.db.t.tag_b d ON a.id = d.id",
+     "result": {
+      "schema": [
+       [
+        "count(1)",
+        "bigint",
+        false
+       ]
+      ],
+      "rows": [
+       [
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.version-join-current",
+     "kind": "sql",
+     "sql": "SELECT count(*) FROM cat.db.t VERSION AS OF {S1} a JOIN cat.db.t c ON a.id = c.id",
+     "result": {
+      "schema": [
+       [
+        "count(1)",
+        "bigint",
+        false
+       ]
+      ],
+      "rows": [
+       [
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.branch-except-current",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t.branch_b EXCEPT SELECT * FROM cat.db.t ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ],
+       [
+        "extra",
+        "int",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        4,
+        "d",
+        40
+       ]
+      ]
+     }
+    },
+    {
+     "id": "read.current-and-branch-main",
+     "kind": "sql",
+     "sql": "SELECT count(*) FROM cat.db.t a JOIN cat.db.t.branch_main c ON a.id = c.id",
+     "result": {
+      "schema": [
+       [
+        "count(1)",
+        "bigint",
+        false
+       ]
+      ],
+      "rows": [
+       [
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "id": "option.version-as-of",
+     "kind": "read",
+     "table": "cat.db.t",
+     "options": {
+      "versionAsOf": "{S1}"
+     },
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ],
+       [
+        "extra",
+        "int",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a",
+        null
+       ],
+       [
+        2,
+        "b",
+        null
+       ],
+       [
+        3,
+        "c",
+        30
+       ]
+      ]
+     }
+    },
+    {
+     "id": "option.version-as-of-branch",
+     "kind": "read",
+     "table": "cat.db.t",
+     "options": {
+      "versionAsOf": "b"
+     },
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ],
+       [
+        "extra",
+        "int",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        2,
+        "b",
+        null
+       ],
+       [
+        1,
+        "a",
+        null
+       ],
+       [
+        3,
+        "c",
+        30
+       ]
+      ]
+     }
+    },
+    {
+     "id": "option.timestamp-as-of",
+     "kind": "read",
+     "table": "cat.db.t",
+     "options": {
+      "timestampAsOf": "2026-12-04 04:40:59.824"
+     },
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ],
+       [
+        "extra",
+        "int",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        3,
+        "c",
+        30
+       ],
+       [
+        1,
+        "a",
+        null
+       ],
+       [
+        2,
+        "b",
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "option.timestamp-as-of-bad",
+     "kind": "read",
+     "table": "cat.db.t",
+     "options": {
+      "timestampAsOf": "not a time"
+     },
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ],
+       [
+        "extra",
+        "int",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        2,
+        "b",
+        null
+       ],
+       [
+        1,
+        "a",
+        null
+       ],
+       [
+        3,
+        "c",
+        30
+       ]
+      ]
+     }
+    },
+    {
+     "id": "option.snapshot-id",
+     "kind": "read",
+     "table": "cat.db.t",
+     "options": {
+      "snapshot-id": "{S1}"
+     },
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ],
+       [
+        "extra",
+        "int",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a",
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "option.as-of-timestamp",
+     "kind": "read",
+     "table": "cat.db.t",
+     "options": {
+      "as-of-timestamp": "{T2}"
+     },
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ],
+       [
+        "extra",
+        "int",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        2,
+        "b",
+        null
+       ],
+       [
+        1,
+        "a",
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "option.branch",
+     "kind": "read",
+     "table": "cat.db.t",
+     "options": {
+      "branch": "b"
+     },
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ],
+       [
+        "extra",
+        "int",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        4,
+        "d",
+        40
+       ],
+       [
+        1,
+        "a",
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "option.tag",
+     "kind": "read",
+     "table": "cat.db.t",
+     "options": {
+      "tag": "x"
+     },
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ],
+       [
+        "extra",
+        "int",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        2,
+        "b",
+        null
+       ],
+       [
+        1,
+        "a",
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "option.branch-missing",
+     "kind": "read",
+     "table": "cat.db.t",
+     "options": {
+      "branch": "nope"
+     },
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot find ref nope"
+     }
+    },
+    {
+     "id": "option.tag-of-branch",
+     "kind": "read",
+     "table": "cat.db.t",
+     "options": {
+      "tag": "b"
+     },
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ],
+       [
+        "extra",
+        "int",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a",
+        null
+       ],
+       [
+        4,
+        "d",
+        40
+       ]
+      ]
+     }
+    },
+    {
+     "id": "option.branch-and-tag",
+     "kind": "read",
+     "table": "cat.db.t",
+     "options": {
+      "branch": "b",
+      "tag": "x"
+     },
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot override ref, already set snapshot id={S4}"
+     }
+    },
+    {
+     "id": "option.snapshot-id-and-branch",
+     "kind": "read",
+     "table": "cat.db.t",
+     "options": {
+      "snapshot-id": "{S1}",
+      "branch": "b"
+     },
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot override ref, already set snapshot id={S1}"
+     }
+    },
+    {
+     "id": "option.branch-conflicts-identifier",
+     "kind": "read",
+     "table": "cat.db.t.branch_b",
+     "options": {
+      "branch": "main"
+     },
+     "error": {
+      "class": "org.apache.iceberg.exceptions.ValidationException",
+      "message": "Must not specify different branches in both table identifier and read option, got [b] in identifier and [main] in options"
+     }
+    },
+    {
+     "id": "option.branch-same-as-identifier",
+     "kind": "read",
+     "table": "cat.db.t.branch_b",
+     "options": {
+      "branch": "b"
+     },
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ],
+       [
+        "extra",
+        "int",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        4,
+        "d",
+        40
+       ],
+       [
+        1,
+        "a",
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "option.version-and-identifier",
+     "kind": "read",
+     "table": "cat.db.t.branch_b",
+     "options": {
+      "versionAsOf": "{S1}"
+     },
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ],
+       [
+        "extra",
+        "int",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        4,
+        "d",
+        40
+       ],
+       [
+        1,
+        "a",
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "option.version-and-snapshot-id",
+     "kind": "read",
+     "table": "cat.db.t",
+     "options": {
+      "versionAsOf": "{S1}",
+      "snapshot-id": "{S1}"
+     },
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ],
+       [
+        "extra",
+        "int",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        "a",
+        null
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "meta",
+   "setup": [
+    {
+     "sql": "CREATE TABLE cat.db.t (id bigint, data string) USING iceberg"
+    },
+    {
+     "sql": "INSERT INTO cat.db.t VALUES (1, 'a')"
+    },
+    {
+     "sql": "INSERT INTO cat.db.t VALUES (2, 'b')"
+    },
+    {
+     "sql": "ALTER TABLE cat.db.t ADD COLUMN extra int"
+    },
+    {
+     "sql": "INSERT INTO cat.db.t VALUES (3, 'c', 30)"
+    },
+    {
+     "sql": "ALTER TABLE cat.db.t CREATE BRANCH b AS OF VERSION {S1}"
+    },
+    {
+     "sql": "ALTER TABLE cat.db.t CREATE TAG x AS OF VERSION {S2}"
+    },
+    {
+     "sql": "INSERT INTO cat.db.t.branch_b VALUES (4, 'd', 40)"
+    },
+    {
+     "sql": "CREATE TABLE cat.db.pt (id bigint, p string) USING iceberg PARTITIONED BY (p)"
+    },
+    {
+     "sql": "INSERT INTO cat.db.pt VALUES (1, 'a'), (2, 'b')"
+    },
+    {
+     "sql": "CREATE TABLE cat.db.t2 (id bigint) USING iceberg"
+    },
+    {
+     "sql": "INSERT INTO cat.db.t2 VALUES (1)"
+    },
+    {
+     "sql": "CREATE NAMESPACE IF NOT EXISTS cat.db.t2"
+    },
+    {
+     "sql": "CREATE TABLE cat.db.t2.files (only_column string) USING iceberg",
+     "error": {
+      "class": "AnalysisException",
+      "error_class": "TABLE_OR_VIEW_ALREADY_EXISTS",
+      "message": "[TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create table or view `db`.`t2`.`files` because it already exists.\nChoose a different name, drop or replace the existing object, or add the IF NOT EXISTS clause to tolerate pre-existing objects."
+     }
+    },
+    {
+     "sql": "INSERT INTO cat.db.t2.files VALUES ('real table')",
+     "error": {
+      "class": "AnalysisException",
+      "error_class": "INSERT_COLUMN_ARITY_MISMATCH.NOT_ENOUGH_DATA_COLUMNS",
+      "message": "[INSERT_COLUMN_ARITY_MISMATCH.NOT_ENOUGH_DATA_COLUMNS] Cannot write to `cat`.`db`.`t2`.`files`, the reason is not enough data columns:\nTable columns: `content`, `file_path`, `file_format`, `spec_id`, `record_count`, `file_size_in_bytes`, `column_sizes`, `value_counts`, `null_value_counts`, `nan_value_counts`, `lower_bounds`, `upper_bounds`, `key_metadata`, `split_offsets`, `equality_ids`, `sort_order_id`, `first_row_id`, `referenced_data_file`, `content_offset`, `content_size_in_bytes`, `readable_metrics`.\nData columns: `col1`."
+     }
+    }
+   ],
+   "cases": [
+    {
+     "id": "meta.entries",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.entries",
+     "result": {
+      "schema": [
+       [
+        "status",
+        "int",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        true
+       ],
+       [
+        "sequence_number",
+        "bigint",
+        true
+       ],
+       [
+        "file_sequence_number",
+        "bigint",
+        true
+       ],
+       [
+        "data_file",
+        "struct<content:int,file_path:string,file_format:string,spec_id:int,record_count:bigint,file_size_in_bytes:bigint,column_sizes:map<int,bigint>,value_counts:map<int,bigint>,null_value_counts:map<int,bigint>,nan_value_counts:map<int,bigint>,lower_bounds:map<int,binary>,upper_bounds:map<int,binary>,key_metadata:binary,split_offsets:array<bigint>,equality_ids:array<int>,sort_order_id:int,first_row_id:bigint,referenced_data_file:string,content_offset:bigint,content_size_in_bytes:bigint>",
+        false
+       ],
+       [
+        "readable_metrics",
+        "struct<data:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:string,upper_bound:string>,extra:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:int,upper_bound:int>,id:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:bigint,upper_bound:bigint>>",
+        true
+       ]
+      ],
+      "count": 3
+     }
+    },
+    {
+     "id": "meta.entries.as-of",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.entries VERSION AS OF {S1}",
+     "result": {
+      "schema": [
+       [
+        "status",
+        "int",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        true
+       ],
+       [
+        "sequence_number",
+        "bigint",
+        true
+       ],
+       [
+        "file_sequence_number",
+        "bigint",
+        true
+       ],
+       [
+        "data_file",
+        "struct<content:int,file_path:string,file_format:string,spec_id:int,record_count:bigint,file_size_in_bytes:bigint,column_sizes:map<int,bigint>,value_counts:map<int,bigint>,null_value_counts:map<int,bigint>,nan_value_counts:map<int,bigint>,lower_bounds:map<int,binary>,upper_bounds:map<int,binary>,key_metadata:binary,split_offsets:array<bigint>,equality_ids:array<int>,sort_order_id:int,first_row_id:bigint,referenced_data_file:string,content_offset:bigint,content_size_in_bytes:bigint>",
+        false
+       ],
+       [
+        "readable_metrics",
+        "struct<data:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:string,upper_bound:string>,extra:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:int,upper_bound:int>,id:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:bigint,upper_bound:bigint>>",
+        true
+       ]
+      ],
+      "count": 1
+     }
+    },
+    {
+     "id": "meta.entries.branch",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.entries VERSION AS OF 'b'",
+     "result": {
+      "schema": [
+       [
+        "status",
+        "int",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        true
+       ],
+       [
+        "sequence_number",
+        "bigint",
+        true
+       ],
+       [
+        "file_sequence_number",
+        "bigint",
+        true
+       ],
+       [
+        "data_file",
+        "struct<content:int,file_path:string,file_format:string,spec_id:int,record_count:bigint,file_size_in_bytes:bigint,column_sizes:map<int,bigint>,value_counts:map<int,bigint>,null_value_counts:map<int,bigint>,nan_value_counts:map<int,bigint>,lower_bounds:map<int,binary>,upper_bounds:map<int,binary>,key_metadata:binary,split_offsets:array<bigint>,equality_ids:array<int>,sort_order_id:int,first_row_id:bigint,referenced_data_file:string,content_offset:bigint,content_size_in_bytes:bigint>",
+        false
+       ],
+       [
+        "readable_metrics",
+        "struct<data:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:string,upper_bound:string>,extra:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:int,upper_bound:int>,id:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:bigint,upper_bound:bigint>>",
+        true
+       ]
+      ],
+      "count": 2
+     }
+    },
+    {
+     "id": "meta.files",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.files",
+     "result": {
+      "schema": [
+       [
+        "content",
+        "int",
+        true
+       ],
+       [
+        "file_path",
+        "string",
+        false
+       ],
+       [
+        "file_format",
+        "string",
+        false
+       ],
+       [
+        "spec_id",
+        "int",
+        true
+       ],
+       [
+        "record_count",
+        "bigint",
+        false
+       ],
+       [
+        "file_size_in_bytes",
+        "bigint",
+        false
+       ],
+       [
+        "column_sizes",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "null_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "nan_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "lower_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "upper_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "key_metadata",
+        "binary",
+        true
+       ],
+       [
+        "split_offsets",
+        "array<bigint>",
+        true
+       ],
+       [
+        "equality_ids",
+        "array<int>",
+        true
+       ],
+       [
+        "sort_order_id",
+        "int",
+        true
+       ],
+       [
+        "first_row_id",
+        "bigint",
+        true
+       ],
+       [
+        "referenced_data_file",
+        "string",
+        true
+       ],
+       [
+        "content_offset",
+        "bigint",
+        true
+       ],
+       [
+        "content_size_in_bytes",
+        "bigint",
+        true
+       ],
+       [
+        "readable_metrics",
+        "struct<data:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:string,upper_bound:string>,extra:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:int,upper_bound:int>,id:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:bigint,upper_bound:bigint>>",
+        true
+       ]
+      ],
+      "count": 3
+     }
+    },
+    {
+     "id": "meta.files.as-of",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.files VERSION AS OF {S1}",
+     "result": {
+      "schema": [
+       [
+        "content",
+        "int",
+        true
+       ],
+       [
+        "file_path",
+        "string",
+        false
+       ],
+       [
+        "file_format",
+        "string",
+        false
+       ],
+       [
+        "spec_id",
+        "int",
+        true
+       ],
+       [
+        "record_count",
+        "bigint",
+        false
+       ],
+       [
+        "file_size_in_bytes",
+        "bigint",
+        false
+       ],
+       [
+        "column_sizes",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "null_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "nan_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "lower_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "upper_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "key_metadata",
+        "binary",
+        true
+       ],
+       [
+        "split_offsets",
+        "array<bigint>",
+        true
+       ],
+       [
+        "equality_ids",
+        "array<int>",
+        true
+       ],
+       [
+        "sort_order_id",
+        "int",
+        true
+       ],
+       [
+        "first_row_id",
+        "bigint",
+        true
+       ],
+       [
+        "referenced_data_file",
+        "string",
+        true
+       ],
+       [
+        "content_offset",
+        "bigint",
+        true
+       ],
+       [
+        "content_size_in_bytes",
+        "bigint",
+        true
+       ],
+       [
+        "readable_metrics",
+        "struct<data:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:string,upper_bound:string>,extra:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:int,upper_bound:int>,id:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:bigint,upper_bound:bigint>>",
+        true
+       ]
+      ],
+      "count": 1
+     }
+    },
+    {
+     "id": "meta.files.branch",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.files VERSION AS OF 'b'",
+     "result": {
+      "schema": [
+       [
+        "content",
+        "int",
+        true
+       ],
+       [
+        "file_path",
+        "string",
+        false
+       ],
+       [
+        "file_format",
+        "string",
+        false
+       ],
+       [
+        "spec_id",
+        "int",
+        true
+       ],
+       [
+        "record_count",
+        "bigint",
+        false
+       ],
+       [
+        "file_size_in_bytes",
+        "bigint",
+        false
+       ],
+       [
+        "column_sizes",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "null_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "nan_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "lower_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "upper_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "key_metadata",
+        "binary",
+        true
+       ],
+       [
+        "split_offsets",
+        "array<bigint>",
+        true
+       ],
+       [
+        "equality_ids",
+        "array<int>",
+        true
+       ],
+       [
+        "sort_order_id",
+        "int",
+        true
+       ],
+       [
+        "first_row_id",
+        "bigint",
+        true
+       ],
+       [
+        "referenced_data_file",
+        "string",
+        true
+       ],
+       [
+        "content_offset",
+        "bigint",
+        true
+       ],
+       [
+        "content_size_in_bytes",
+        "bigint",
+        true
+       ],
+       [
+        "readable_metrics",
+        "struct<data:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:string,upper_bound:string>,extra:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:int,upper_bound:int>,id:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:bigint,upper_bound:bigint>>",
+        true
+       ]
+      ],
+      "count": 2
+     }
+    },
+    {
+     "id": "meta.data_files",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.data_files",
+     "result": {
+      "schema": [
+       [
+        "content",
+        "int",
+        true
+       ],
+       [
+        "file_path",
+        "string",
+        false
+       ],
+       [
+        "file_format",
+        "string",
+        false
+       ],
+       [
+        "spec_id",
+        "int",
+        true
+       ],
+       [
+        "record_count",
+        "bigint",
+        false
+       ],
+       [
+        "file_size_in_bytes",
+        "bigint",
+        false
+       ],
+       [
+        "column_sizes",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "null_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "nan_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "lower_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "upper_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "key_metadata",
+        "binary",
+        true
+       ],
+       [
+        "split_offsets",
+        "array<bigint>",
+        true
+       ],
+       [
+        "equality_ids",
+        "array<int>",
+        true
+       ],
+       [
+        "sort_order_id",
+        "int",
+        true
+       ],
+       [
+        "first_row_id",
+        "bigint",
+        true
+       ],
+       [
+        "referenced_data_file",
+        "string",
+        true
+       ],
+       [
+        "content_offset",
+        "bigint",
+        true
+       ],
+       [
+        "content_size_in_bytes",
+        "bigint",
+        true
+       ],
+       [
+        "readable_metrics",
+        "struct<data:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:string,upper_bound:string>,extra:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:int,upper_bound:int>,id:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:bigint,upper_bound:bigint>>",
+        true
+       ]
+      ],
+      "count": 3
+     }
+    },
+    {
+     "id": "meta.data_files.as-of",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.data_files VERSION AS OF {S1}",
+     "result": {
+      "schema": [
+       [
+        "content",
+        "int",
+        true
+       ],
+       [
+        "file_path",
+        "string",
+        false
+       ],
+       [
+        "file_format",
+        "string",
+        false
+       ],
+       [
+        "spec_id",
+        "int",
+        true
+       ],
+       [
+        "record_count",
+        "bigint",
+        false
+       ],
+       [
+        "file_size_in_bytes",
+        "bigint",
+        false
+       ],
+       [
+        "column_sizes",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "null_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "nan_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "lower_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "upper_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "key_metadata",
+        "binary",
+        true
+       ],
+       [
+        "split_offsets",
+        "array<bigint>",
+        true
+       ],
+       [
+        "equality_ids",
+        "array<int>",
+        true
+       ],
+       [
+        "sort_order_id",
+        "int",
+        true
+       ],
+       [
+        "first_row_id",
+        "bigint",
+        true
+       ],
+       [
+        "referenced_data_file",
+        "string",
+        true
+       ],
+       [
+        "content_offset",
+        "bigint",
+        true
+       ],
+       [
+        "content_size_in_bytes",
+        "bigint",
+        true
+       ],
+       [
+        "readable_metrics",
+        "struct<data:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:string,upper_bound:string>,extra:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:int,upper_bound:int>,id:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:bigint,upper_bound:bigint>>",
+        true
+       ]
+      ],
+      "count": 1
+     }
+    },
+    {
+     "id": "meta.data_files.branch",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.data_files VERSION AS OF 'b'",
+     "result": {
+      "schema": [
+       [
+        "content",
+        "int",
+        true
+       ],
+       [
+        "file_path",
+        "string",
+        false
+       ],
+       [
+        "file_format",
+        "string",
+        false
+       ],
+       [
+        "spec_id",
+        "int",
+        true
+       ],
+       [
+        "record_count",
+        "bigint",
+        false
+       ],
+       [
+        "file_size_in_bytes",
+        "bigint",
+        false
+       ],
+       [
+        "column_sizes",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "null_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "nan_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "lower_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "upper_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "key_metadata",
+        "binary",
+        true
+       ],
+       [
+        "split_offsets",
+        "array<bigint>",
+        true
+       ],
+       [
+        "equality_ids",
+        "array<int>",
+        true
+       ],
+       [
+        "sort_order_id",
+        "int",
+        true
+       ],
+       [
+        "first_row_id",
+        "bigint",
+        true
+       ],
+       [
+        "referenced_data_file",
+        "string",
+        true
+       ],
+       [
+        "content_offset",
+        "bigint",
+        true
+       ],
+       [
+        "content_size_in_bytes",
+        "bigint",
+        true
+       ],
+       [
+        "readable_metrics",
+        "struct<data:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:string,upper_bound:string>,extra:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:int,upper_bound:int>,id:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:bigint,upper_bound:bigint>>",
+        true
+       ]
+      ],
+      "count": 2
+     }
+    },
+    {
+     "id": "meta.delete_files",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.delete_files",
+     "result": {
+      "schema": [
+       [
+        "content",
+        "int",
+        true
+       ],
+       [
+        "file_path",
+        "string",
+        false
+       ],
+       [
+        "file_format",
+        "string",
+        false
+       ],
+       [
+        "spec_id",
+        "int",
+        true
+       ],
+       [
+        "record_count",
+        "bigint",
+        false
+       ],
+       [
+        "file_size_in_bytes",
+        "bigint",
+        false
+       ],
+       [
+        "column_sizes",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "null_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "nan_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "lower_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "upper_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "key_metadata",
+        "binary",
+        true
+       ],
+       [
+        "split_offsets",
+        "array<bigint>",
+        true
+       ],
+       [
+        "equality_ids",
+        "array<int>",
+        true
+       ],
+       [
+        "sort_order_id",
+        "int",
+        true
+       ],
+       [
+        "first_row_id",
+        "bigint",
+        true
+       ],
+       [
+        "referenced_data_file",
+        "string",
+        true
+       ],
+       [
+        "content_offset",
+        "bigint",
+        true
+       ],
+       [
+        "content_size_in_bytes",
+        "bigint",
+        true
+       ],
+       [
+        "readable_metrics",
+        "struct<data:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:string,upper_bound:string>,extra:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:int,upper_bound:int>,id:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:bigint,upper_bound:bigint>>",
+        true
+       ]
+      ],
+      "count": 0
+     }
+    },
+    {
+     "id": "meta.delete_files.as-of",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.delete_files VERSION AS OF {S1}",
+     "result": {
+      "schema": [
+       [
+        "content",
+        "int",
+        true
+       ],
+       [
+        "file_path",
+        "string",
+        false
+       ],
+       [
+        "file_format",
+        "string",
+        false
+       ],
+       [
+        "spec_id",
+        "int",
+        true
+       ],
+       [
+        "record_count",
+        "bigint",
+        false
+       ],
+       [
+        "file_size_in_bytes",
+        "bigint",
+        false
+       ],
+       [
+        "column_sizes",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "null_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "nan_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "lower_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "upper_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "key_metadata",
+        "binary",
+        true
+       ],
+       [
+        "split_offsets",
+        "array<bigint>",
+        true
+       ],
+       [
+        "equality_ids",
+        "array<int>",
+        true
+       ],
+       [
+        "sort_order_id",
+        "int",
+        true
+       ],
+       [
+        "first_row_id",
+        "bigint",
+        true
+       ],
+       [
+        "referenced_data_file",
+        "string",
+        true
+       ],
+       [
+        "content_offset",
+        "bigint",
+        true
+       ],
+       [
+        "content_size_in_bytes",
+        "bigint",
+        true
+       ],
+       [
+        "readable_metrics",
+        "struct<data:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:string,upper_bound:string>,extra:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:int,upper_bound:int>,id:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:bigint,upper_bound:bigint>>",
+        true
+       ]
+      ],
+      "count": 0
+     }
+    },
+    {
+     "id": "meta.delete_files.branch",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.delete_files VERSION AS OF 'b'",
+     "result": {
+      "schema": [
+       [
+        "content",
+        "int",
+        true
+       ],
+       [
+        "file_path",
+        "string",
+        false
+       ],
+       [
+        "file_format",
+        "string",
+        false
+       ],
+       [
+        "spec_id",
+        "int",
+        true
+       ],
+       [
+        "record_count",
+        "bigint",
+        false
+       ],
+       [
+        "file_size_in_bytes",
+        "bigint",
+        false
+       ],
+       [
+        "column_sizes",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "null_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "nan_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "lower_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "upper_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "key_metadata",
+        "binary",
+        true
+       ],
+       [
+        "split_offsets",
+        "array<bigint>",
+        true
+       ],
+       [
+        "equality_ids",
+        "array<int>",
+        true
+       ],
+       [
+        "sort_order_id",
+        "int",
+        true
+       ],
+       [
+        "first_row_id",
+        "bigint",
+        true
+       ],
+       [
+        "referenced_data_file",
+        "string",
+        true
+       ],
+       [
+        "content_offset",
+        "bigint",
+        true
+       ],
+       [
+        "content_size_in_bytes",
+        "bigint",
+        true
+       ],
+       [
+        "readable_metrics",
+        "struct<data:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:string,upper_bound:string>,extra:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:int,upper_bound:int>,id:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:bigint,upper_bound:bigint>>",
+        true
+       ]
+      ],
+      "count": 0
+     }
+    },
+    {
+     "id": "meta.history",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.history",
+     "result": {
+      "schema": [
+       [
+        "made_current_at",
+        "timestamp",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "parent_id",
+        "bigint",
+        true
+       ],
+       [
+        "is_current_ancestor",
+        "boolean",
+        false
+       ]
+      ],
+      "count": 3
+     }
+    },
+    {
+     "id": "meta.history.as-of",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.history VERSION AS OF {S1}",
+     "result": {
+      "schema": [
+       [
+        "made_current_at",
+        "timestamp",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "parent_id",
+        "bigint",
+        true
+       ],
+       [
+        "is_current_ancestor",
+        "boolean",
+        false
+       ]
+      ],
+      "count": 3
+     }
+    },
+    {
+     "id": "meta.history.branch",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.history VERSION AS OF 'b'",
+     "result": {
+      "schema": [
+       [
+        "made_current_at",
+        "timestamp",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "parent_id",
+        "bigint",
+        true
+       ],
+       [
+        "is_current_ancestor",
+        "boolean",
+        false
+       ]
+      ],
+      "count": 3
+     }
+    },
+    {
+     "id": "meta.metadata_log_entries",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.metadata_log_entries",
+     "result": {
+      "schema": [
+       [
+        "timestamp",
+        "timestamp",
+        false
+       ],
+       [
+        "file",
+        "string",
+        false
+       ],
+       [
+        "latest_snapshot_id",
+        "bigint",
+        true
+       ],
+       [
+        "latest_schema_id",
+        "int",
+        true
+       ],
+       [
+        "latest_sequence_number",
+        "bigint",
+        true
+       ]
+      ],
+      "count": 8
+     }
+    },
+    {
+     "id": "meta.metadata_log_entries.as-of",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.metadata_log_entries VERSION AS OF {S1}",
+     "result": {
+      "schema": [
+       [
+        "timestamp",
+        "timestamp",
+        false
+       ],
+       [
+        "file",
+        "string",
+        false
+       ],
+       [
+        "latest_snapshot_id",
+        "bigint",
+        true
+       ],
+       [
+        "latest_schema_id",
+        "int",
+        true
+       ],
+       [
+        "latest_sequence_number",
+        "bigint",
+        true
+       ]
+      ],
+      "count": 8
+     }
+    },
+    {
+     "id": "meta.metadata_log_entries.branch",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.metadata_log_entries VERSION AS OF 'b'",
+     "result": {
+      "schema": [
+       [
+        "timestamp",
+        "timestamp",
+        false
+       ],
+       [
+        "file",
+        "string",
+        false
+       ],
+       [
+        "latest_snapshot_id",
+        "bigint",
+        true
+       ],
+       [
+        "latest_schema_id",
+        "int",
+        true
+       ],
+       [
+        "latest_sequence_number",
+        "bigint",
+        true
+       ]
+      ],
+      "count": 8
+     }
+    },
+    {
+     "id": "meta.snapshots",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.snapshots",
+     "result": {
+      "schema": [
+       [
+        "committed_at",
+        "timestamp",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "parent_id",
+        "bigint",
+        true
+       ],
+       [
+        "operation",
+        "string",
+        true
+       ],
+       [
+        "manifest_list",
+        "string",
+        true
+       ],
+       [
+        "summary",
+        "map<string,string>",
+        true
+       ]
+      ],
+      "count": 4
+     }
+    },
+    {
+     "id": "meta.snapshots.as-of",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.snapshots VERSION AS OF {S1}",
+     "result": {
+      "schema": [
+       [
+        "committed_at",
+        "timestamp",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "parent_id",
+        "bigint",
+        true
+       ],
+       [
+        "operation",
+        "string",
+        true
+       ],
+       [
+        "manifest_list",
+        "string",
+        true
+       ],
+       [
+        "summary",
+        "map<string,string>",
+        true
+       ]
+      ],
+      "count": 4
+     }
+    },
+    {
+     "id": "meta.snapshots.branch",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.snapshots VERSION AS OF 'b'",
+     "result": {
+      "schema": [
+       [
+        "committed_at",
+        "timestamp",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "parent_id",
+        "bigint",
+        true
+       ],
+       [
+        "operation",
+        "string",
+        true
+       ],
+       [
+        "manifest_list",
+        "string",
+        true
+       ],
+       [
+        "summary",
+        "map<string,string>",
+        true
+       ]
+      ],
+      "count": 4
+     }
+    },
+    {
+     "id": "meta.refs",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.refs",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "count": 3
+     }
+    },
+    {
+     "id": "meta.refs.as-of",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.refs VERSION AS OF {S1}",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "count": 3
+     }
+    },
+    {
+     "id": "meta.refs.branch",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.refs VERSION AS OF 'b'",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "count": 3
+     }
+    },
+    {
+     "id": "meta.manifests",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.manifests",
+     "result": {
+      "schema": [
+       [
+        "content",
+        "int",
+        false
+       ],
+       [
+        "path",
+        "string",
+        false
+       ],
+       [
+        "length",
+        "bigint",
+        false
+       ],
+       [
+        "partition_spec_id",
+        "int",
+        false
+       ],
+       [
+        "added_snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "added_data_files_count",
+        "int",
+        false
+       ],
+       [
+        "existing_data_files_count",
+        "int",
+        false
+       ],
+       [
+        "deleted_data_files_count",
+        "int",
+        false
+       ],
+       [
+        "added_delete_files_count",
+        "int",
+        false
+       ],
+       [
+        "existing_delete_files_count",
+        "int",
+        false
+       ],
+       [
+        "deleted_delete_files_count",
+        "int",
+        false
+       ],
+       [
+        "partition_summaries",
+        "array<struct<contains_null:boolean,contains_nan:boolean,lower_bound:string,upper_bound:string>>",
+        false
+       ]
+      ],
+      "count": 3
+     }
+    },
+    {
+     "id": "meta.manifests.as-of",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.manifests VERSION AS OF {S1}",
+     "result": {
+      "schema": [
+       [
+        "content",
+        "int",
+        false
+       ],
+       [
+        "path",
+        "string",
+        false
+       ],
+       [
+        "length",
+        "bigint",
+        false
+       ],
+       [
+        "partition_spec_id",
+        "int",
+        false
+       ],
+       [
+        "added_snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "added_data_files_count",
+        "int",
+        false
+       ],
+       [
+        "existing_data_files_count",
+        "int",
+        false
+       ],
+       [
+        "deleted_data_files_count",
+        "int",
+        false
+       ],
+       [
+        "added_delete_files_count",
+        "int",
+        false
+       ],
+       [
+        "existing_delete_files_count",
+        "int",
+        false
+       ],
+       [
+        "deleted_delete_files_count",
+        "int",
+        false
+       ],
+       [
+        "partition_summaries",
+        "array<struct<contains_null:boolean,contains_nan:boolean,lower_bound:string,upper_bound:string>>",
+        false
+       ]
+      ],
+      "count": 1
+     }
+    },
+    {
+     "id": "meta.manifests.branch",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.manifests VERSION AS OF 'b'",
+     "result": {
+      "schema": [
+       [
+        "content",
+        "int",
+        false
+       ],
+       [
+        "path",
+        "string",
+        false
+       ],
+       [
+        "length",
+        "bigint",
+        false
+       ],
+       [
+        "partition_spec_id",
+        "int",
+        false
+       ],
+       [
+        "added_snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "added_data_files_count",
+        "int",
+        false
+       ],
+       [
+        "existing_data_files_count",
+        "int",
+        false
+       ],
+       [
+        "deleted_data_files_count",
+        "int",
+        false
+       ],
+       [
+        "added_delete_files_count",
+        "int",
+        false
+       ],
+       [
+        "existing_delete_files_count",
+        "int",
+        false
+       ],
+       [
+        "deleted_delete_files_count",
+        "int",
+        false
+       ],
+       [
+        "partition_summaries",
+        "array<struct<contains_null:boolean,contains_nan:boolean,lower_bound:string,upper_bound:string>>",
+        false
+       ]
+      ],
+      "count": 2
+     }
+    },
+    {
+     "id": "meta.partitions",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.partitions",
+     "result": {
+      "schema": [
+       [
+        "record_count",
+        "bigint",
+        false
+       ],
+       [
+        "file_count",
+        "int",
+        false
+       ],
+       [
+        "total_data_file_size_in_bytes",
+        "bigint",
+        false
+       ],
+       [
+        "position_delete_record_count",
+        "bigint",
+        false
+       ],
+       [
+        "position_delete_file_count",
+        "int",
+        false
+       ],
+       [
+        "equality_delete_record_count",
+        "bigint",
+        false
+       ],
+       [
+        "equality_delete_file_count",
+        "int",
+        false
+       ],
+       [
+        "last_updated_at",
+        "timestamp",
+        true
+       ],
+       [
+        "last_updated_snapshot_id",
+        "bigint",
+        true
+       ]
+      ],
+      "count": 1
+     }
+    },
+    {
+     "id": "meta.partitions.as-of",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.partitions VERSION AS OF {S1}",
+     "result": {
+      "schema": [
+       [
+        "record_count",
+        "bigint",
+        false
+       ],
+       [
+        "file_count",
+        "int",
+        false
+       ],
+       [
+        "total_data_file_size_in_bytes",
+        "bigint",
+        false
+       ],
+       [
+        "position_delete_record_count",
+        "bigint",
+        false
+       ],
+       [
+        "position_delete_file_count",
+        "int",
+        false
+       ],
+       [
+        "equality_delete_record_count",
+        "bigint",
+        false
+       ],
+       [
+        "equality_delete_file_count",
+        "int",
+        false
+       ],
+       [
+        "last_updated_at",
+        "timestamp",
+        true
+       ],
+       [
+        "last_updated_snapshot_id",
+        "bigint",
+        true
+       ]
+      ],
+      "count": 1
+     }
+    },
+    {
+     "id": "meta.partitions.branch",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.partitions VERSION AS OF 'b'",
+     "result": {
+      "schema": [
+       [
+        "record_count",
+        "bigint",
+        false
+       ],
+       [
+        "file_count",
+        "int",
+        false
+       ],
+       [
+        "total_data_file_size_in_bytes",
+        "bigint",
+        false
+       ],
+       [
+        "position_delete_record_count",
+        "bigint",
+        false
+       ],
+       [
+        "position_delete_file_count",
+        "int",
+        false
+       ],
+       [
+        "equality_delete_record_count",
+        "bigint",
+        false
+       ],
+       [
+        "equality_delete_file_count",
+        "int",
+        false
+       ],
+       [
+        "last_updated_at",
+        "timestamp",
+        true
+       ],
+       [
+        "last_updated_snapshot_id",
+        "bigint",
+        true
+       ]
+      ],
+      "count": 1
+     }
+    },
+    {
+     "id": "meta.all_data_files",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.all_data_files",
+     "result": {
+      "schema": [
+       [
+        "content",
+        "int",
+        true
+       ],
+       [
+        "file_path",
+        "string",
+        false
+       ],
+       [
+        "file_format",
+        "string",
+        false
+       ],
+       [
+        "spec_id",
+        "int",
+        true
+       ],
+       [
+        "record_count",
+        "bigint",
+        false
+       ],
+       [
+        "file_size_in_bytes",
+        "bigint",
+        false
+       ],
+       [
+        "column_sizes",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "null_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "nan_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "lower_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "upper_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "key_metadata",
+        "binary",
+        true
+       ],
+       [
+        "split_offsets",
+        "array<bigint>",
+        true
+       ],
+       [
+        "equality_ids",
+        "array<int>",
+        true
+       ],
+       [
+        "sort_order_id",
+        "int",
+        true
+       ],
+       [
+        "first_row_id",
+        "bigint",
+        true
+       ],
+       [
+        "referenced_data_file",
+        "string",
+        true
+       ],
+       [
+        "content_offset",
+        "bigint",
+        true
+       ],
+       [
+        "content_size_in_bytes",
+        "bigint",
+        true
+       ],
+       [
+        "readable_metrics",
+        "struct<data:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:string,upper_bound:string>,extra:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:int,upper_bound:int>,id:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:bigint,upper_bound:bigint>>",
+        true
+       ]
+      ],
+      "count": 4
+     }
+    },
+    {
+     "id": "meta.all_data_files.as-of",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.all_data_files VERSION AS OF {S1}",
+     "error": {
+      "class": "UnsupportedOperationException",
+      "message": "Cannot select snapshot in table: ALL_DATA_FILES"
+     }
+    },
+    {
+     "id": "meta.all_data_files.branch",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.all_data_files VERSION AS OF 'b'",
+     "error": {
+      "class": "UnsupportedOperationException",
+      "message": "Cannot select ref in table: ALL_DATA_FILES"
+     }
+    },
+    {
+     "id": "meta.all_delete_files",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.all_delete_files",
+     "result": {
+      "schema": [
+       [
+        "content",
+        "int",
+        true
+       ],
+       [
+        "file_path",
+        "string",
+        false
+       ],
+       [
+        "file_format",
+        "string",
+        false
+       ],
+       [
+        "spec_id",
+        "int",
+        true
+       ],
+       [
+        "record_count",
+        "bigint",
+        false
+       ],
+       [
+        "file_size_in_bytes",
+        "bigint",
+        false
+       ],
+       [
+        "column_sizes",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "null_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "nan_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "lower_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "upper_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "key_metadata",
+        "binary",
+        true
+       ],
+       [
+        "split_offsets",
+        "array<bigint>",
+        true
+       ],
+       [
+        "equality_ids",
+        "array<int>",
+        true
+       ],
+       [
+        "sort_order_id",
+        "int",
+        true
+       ],
+       [
+        "first_row_id",
+        "bigint",
+        true
+       ],
+       [
+        "referenced_data_file",
+        "string",
+        true
+       ],
+       [
+        "content_offset",
+        "bigint",
+        true
+       ],
+       [
+        "content_size_in_bytes",
+        "bigint",
+        true
+       ],
+       [
+        "readable_metrics",
+        "struct<data:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:string,upper_bound:string>,extra:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:int,upper_bound:int>,id:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:bigint,upper_bound:bigint>>",
+        true
+       ]
+      ],
+      "count": 0
+     }
+    },
+    {
+     "id": "meta.all_delete_files.as-of",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.all_delete_files VERSION AS OF {S1}",
+     "error": {
+      "class": "UnsupportedOperationException",
+      "message": "Cannot select snapshot in table: ALL_DELETE_FILES"
+     }
+    },
+    {
+     "id": "meta.all_delete_files.branch",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.all_delete_files VERSION AS OF 'b'",
+     "error": {
+      "class": "UnsupportedOperationException",
+      "message": "Cannot select ref in table: ALL_DELETE_FILES"
+     }
+    },
+    {
+     "id": "meta.all_files",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.all_files",
+     "result": {
+      "schema": [
+       [
+        "content",
+        "int",
+        true
+       ],
+       [
+        "file_path",
+        "string",
+        false
+       ],
+       [
+        "file_format",
+        "string",
+        false
+       ],
+       [
+        "spec_id",
+        "int",
+        true
+       ],
+       [
+        "record_count",
+        "bigint",
+        false
+       ],
+       [
+        "file_size_in_bytes",
+        "bigint",
+        false
+       ],
+       [
+        "column_sizes",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "null_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "nan_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "lower_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "upper_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "key_metadata",
+        "binary",
+        true
+       ],
+       [
+        "split_offsets",
+        "array<bigint>",
+        true
+       ],
+       [
+        "equality_ids",
+        "array<int>",
+        true
+       ],
+       [
+        "sort_order_id",
+        "int",
+        true
+       ],
+       [
+        "first_row_id",
+        "bigint",
+        true
+       ],
+       [
+        "referenced_data_file",
+        "string",
+        true
+       ],
+       [
+        "content_offset",
+        "bigint",
+        true
+       ],
+       [
+        "content_size_in_bytes",
+        "bigint",
+        true
+       ],
+       [
+        "readable_metrics",
+        "struct<data:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:string,upper_bound:string>,extra:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:int,upper_bound:int>,id:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:bigint,upper_bound:bigint>>",
+        true
+       ]
+      ],
+      "count": 4
+     }
+    },
+    {
+     "id": "meta.all_files.as-of",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.all_files VERSION AS OF {S1}",
+     "error": {
+      "class": "UnsupportedOperationException",
+      "message": "Cannot select snapshot in table: ALL_FILES"
+     }
+    },
+    {
+     "id": "meta.all_files.branch",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.all_files VERSION AS OF 'b'",
+     "error": {
+      "class": "UnsupportedOperationException",
+      "message": "Cannot select ref in table: ALL_FILES"
+     }
+    },
+    {
+     "id": "meta.all_manifests",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.all_manifests",
+     "result": {
+      "schema": [
+       [
+        "content",
+        "int",
+        false
+       ],
+       [
+        "path",
+        "string",
+        false
+       ],
+       [
+        "length",
+        "bigint",
+        false
+       ],
+       [
+        "partition_spec_id",
+        "int",
+        true
+       ],
+       [
+        "added_snapshot_id",
+        "bigint",
+        true
+       ],
+       [
+        "added_data_files_count",
+        "int",
+        true
+       ],
+       [
+        "existing_data_files_count",
+        "int",
+        true
+       ],
+       [
+        "deleted_data_files_count",
+        "int",
+        true
+       ],
+       [
+        "added_delete_files_count",
+        "int",
+        false
+       ],
+       [
+        "existing_delete_files_count",
+        "int",
+        false
+       ],
+       [
+        "deleted_delete_files_count",
+        "int",
+        false
+       ],
+       [
+        "partition_summaries",
+        "array<struct<contains_null:boolean,contains_nan:boolean,lower_bound:string,upper_bound:string>>",
+        true
+       ],
+       [
+        "reference_snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "key_metadata",
+        "binary",
+        true
+       ]
+      ],
+      "count": 8
+     }
+    },
+    {
+     "id": "meta.all_manifests.as-of",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.all_manifests VERSION AS OF {S1}",
+     "error": {
+      "class": "UnsupportedOperationException",
+      "message": "Cannot select snapshot in table: ALL_MANIFESTS"
+     }
+    },
+    {
+     "id": "meta.all_manifests.branch",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.all_manifests VERSION AS OF 'b'",
+     "error": {
+      "class": "UnsupportedOperationException",
+      "message": "Cannot select ref in table: ALL_MANIFESTS"
+     }
+    },
+    {
+     "id": "meta.all_entries",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.all_entries",
+     "result": {
+      "schema": [
+       [
+        "status",
+        "int",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        true
+       ],
+       [
+        "sequence_number",
+        "bigint",
+        true
+       ],
+       [
+        "file_sequence_number",
+        "bigint",
+        true
+       ],
+       [
+        "data_file",
+        "struct<content:int,file_path:string,file_format:string,spec_id:int,record_count:bigint,file_size_in_bytes:bigint,column_sizes:map<int,bigint>,value_counts:map<int,bigint>,null_value_counts:map<int,bigint>,nan_value_counts:map<int,bigint>,lower_bounds:map<int,binary>,upper_bounds:map<int,binary>,key_metadata:binary,split_offsets:array<bigint>,equality_ids:array<int>,sort_order_id:int,first_row_id:bigint,referenced_data_file:string,content_offset:bigint,content_size_in_bytes:bigint>",
+        false
+       ],
+       [
+        "readable_metrics",
+        "struct<data:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:string,upper_bound:string>,extra:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:int,upper_bound:int>,id:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:bigint,upper_bound:bigint>>",
+        true
+       ]
+      ],
+      "count": 4
+     }
+    },
+    {
+     "id": "meta.all_entries.as-of",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.all_entries VERSION AS OF {S1}",
+     "error": {
+      "class": "UnsupportedOperationException",
+      "message": "Cannot select snapshot in table: ALL_ENTRIES"
+     }
+    },
+    {
+     "id": "meta.all_entries.branch",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.all_entries VERSION AS OF 'b'",
+     "error": {
+      "class": "UnsupportedOperationException",
+      "message": "Cannot select ref in table: ALL_ENTRIES"
+     }
+    },
+    {
+     "id": "meta.position_deletes",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.position_deletes",
+     "result": {
+      "schema": [
+       [
+        "file_path",
+        "string",
+        false
+       ],
+       [
+        "pos",
+        "bigint",
+        false
+       ],
+       [
+        "row",
+        "struct<id:bigint,data:string,extra:int>",
+        true
+       ],
+       [
+        "spec_id",
+        "int",
+        false
+       ],
+       [
+        "delete_file_path",
+        "string",
+        false
+       ]
+      ],
+      "count": 0
+     }
+    },
+    {
+     "id": "meta.position_deletes.as-of",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.position_deletes VERSION AS OF {S1}",
+     "result": {
+      "schema": [
+       [
+        "file_path",
+        "string",
+        false
+       ],
+       [
+        "pos",
+        "bigint",
+        false
+       ],
+       [
+        "row",
+        "struct<id:bigint,data:string,extra:int>",
+        true
+       ],
+       [
+        "spec_id",
+        "int",
+        false
+       ],
+       [
+        "delete_file_path",
+        "string",
+        false
+       ]
+      ],
+      "count": 0
+     }
+    },
+    {
+     "id": "meta.position_deletes.branch",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t.position_deletes VERSION AS OF 'b'",
+     "result": {
+      "schema": [
+       [
+        "file_path",
+        "string",
+        false
+       ],
+       [
+        "pos",
+        "bigint",
+        false
+       ],
+       [
+        "row",
+        "struct<id:bigint,data:string,extra:int>",
+        true
+       ],
+       [
+        "spec_id",
+        "int",
+        false
+       ],
+       [
+        "delete_file_path",
+        "string",
+        false
+       ]
+      ],
+      "count": 0
+     }
+    },
+    {
+     "id": "meta.refs.rows",
+     "kind": "sql",
+     "sql": "SELECT name, type, snapshot_id FROM cat.db.t.refs ORDER BY name",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ]
+      ],
+      "rows": [
+       [
+        "b",
+        "BRANCH",
+        "{S4}"
+       ],
+       [
+        "main",
+        "BRANCH",
+        "{S3}"
+       ],
+       [
+        "x",
+        "TAG",
+        "{S2}"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "meta.snapshots.rows",
+     "kind": "sql",
+     "sql": "SELECT snapshot_id, parent_id, operation FROM cat.db.t.snapshots ORDER BY committed_at",
+     "result": {
+      "schema": [
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "parent_id",
+        "bigint",
+        true
+       ],
+       [
+        "operation",
+        "string",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "{S1}",
+        null,
+        "append"
+       ],
+       [
+        "{S2}",
+        "{S1}",
+        "append"
+       ],
+       [
+        "{S3}",
+        "{S2}",
+        "append"
+       ],
+       [
+        "{S4}",
+        "{S1}",
+        "append"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "meta.history.rows",
+     "kind": "sql",
+     "sql": "SELECT snapshot_id, parent_id, is_current_ancestor FROM cat.db.t.history ORDER BY made_current_at",
+     "result": {
+      "schema": [
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "parent_id",
+        "bigint",
+        true
+       ],
+       [
+        "is_current_ancestor",
+        "boolean",
+        false
+       ]
+      ],
+      "rows": [
+       [
+        "{S1}",
+        null,
+        true
+       ],
+       [
+        "{S2}",
+        "{S1}",
+        true
+       ],
+       [
+        "{S3}",
+        "{S2}",
+        true
+       ]
+      ]
+     }
+    },
+    {
+     "id": "meta.files.as-of-branch",
+     "kind": "sql",
+     "sql": "SELECT record_count FROM cat.db.t.files VERSION AS OF 'b' ORDER BY record_count",
+     "result": {
+      "schema": [
+       [
+        "record_count",
+        "bigint",
+        false
+       ]
+      ],
+      "rows": [
+       [
+        1
+       ],
+       [
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "id": "meta.files.as-of-tag",
+     "kind": "sql",
+     "sql": "SELECT record_count FROM cat.db.t.files VERSION AS OF 'x' ORDER BY record_count",
+     "result": {
+      "schema": [
+       [
+        "record_count",
+        "bigint",
+        false
+       ]
+      ],
+      "rows": [
+       [
+        1
+       ],
+       [
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "id": "meta.upper-case",
+     "kind": "sql",
+     "sql": "SELECT count(*) FROM cat.db.t.FILES",
+     "result": {
+      "schema": [
+       [
+        "count(1)",
+        "bigint",
+        false
+       ]
+      ],
+      "rows": [
+       [
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "id": "meta.partitions.unpartitioned",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t.partitions",
+     "result": {
+      "schema": [
+       [
+        "record_count",
+        "bigint",
+        false
+       ],
+       [
+        "file_count",
+        "int",
+        false
+       ],
+       [
+        "total_data_file_size_in_bytes",
+        "bigint",
+        false
+       ],
+       [
+        "position_delete_record_count",
+        "bigint",
+        false
+       ],
+       [
+        "position_delete_file_count",
+        "int",
+        false
+       ],
+       [
+        "equality_delete_record_count",
+        "bigint",
+        false
+       ],
+       [
+        "equality_delete_file_count",
+        "int",
+        false
+       ],
+       [
+        "last_updated_at",
+        "timestamp",
+        true
+       ],
+       [
+        "last_updated_snapshot_id",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        3,
+        3,
+        2146,
+        0,
+        0,
+        0,
+        0,
+        "<ts>",
+        "{S3}"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "meta.partitioned.files",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.pt.files",
+     "result": {
+      "schema": [
+       [
+        "content",
+        "int",
+        true
+       ],
+       [
+        "file_path",
+        "string",
+        false
+       ],
+       [
+        "file_format",
+        "string",
+        false
+       ],
+       [
+        "spec_id",
+        "int",
+        true
+       ],
+       [
+        "partition",
+        "struct<p:string>",
+        false
+       ],
+       [
+        "record_count",
+        "bigint",
+        false
+       ],
+       [
+        "file_size_in_bytes",
+        "bigint",
+        false
+       ],
+       [
+        "column_sizes",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "null_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "nan_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "lower_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "upper_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "key_metadata",
+        "binary",
+        true
+       ],
+       [
+        "split_offsets",
+        "array<bigint>",
+        true
+       ],
+       [
+        "equality_ids",
+        "array<int>",
+        true
+       ],
+       [
+        "sort_order_id",
+        "int",
+        true
+       ],
+       [
+        "first_row_id",
+        "bigint",
+        true
+       ],
+       [
+        "referenced_data_file",
+        "string",
+        true
+       ],
+       [
+        "content_offset",
+        "bigint",
+        true
+       ],
+       [
+        "content_size_in_bytes",
+        "bigint",
+        true
+       ],
+       [
+        "readable_metrics",
+        "struct<id:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:bigint,upper_bound:bigint>,p:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:string,upper_bound:string>>",
+        true
+       ]
+      ],
+      "count": 2
+     }
+    },
+    {
+     "id": "meta.partitioned.partitions",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.pt.partitions",
+     "result": {
+      "schema": [
+       [
+        "partition",
+        "struct<p:string>",
+        false
+       ],
+       [
+        "spec_id",
+        "int",
+        false
+       ],
+       [
+        "record_count",
+        "bigint",
+        false
+       ],
+       [
+        "file_count",
+        "int",
+        false
+       ],
+       [
+        "total_data_file_size_in_bytes",
+        "bigint",
+        false
+       ],
+       [
+        "position_delete_record_count",
+        "bigint",
+        false
+       ],
+       [
+        "position_delete_file_count",
+        "int",
+        false
+       ],
+       [
+        "equality_delete_record_count",
+        "bigint",
+        false
+       ],
+       [
+        "equality_delete_file_count",
+        "int",
+        false
+       ],
+       [
+        "last_updated_at",
+        "timestamp",
+        true
+       ],
+       [
+        "last_updated_snapshot_id",
+        "bigint",
+        true
+       ]
+      ],
+      "count": 2
+     }
+    },
+    {
+     "id": "meta.partitioned.partitions.rows",
+     "kind": "sql",
+     "sql": "SELECT partition, spec_id, record_count, file_count FROM cat.db.pt.partitions ORDER BY partition.p",
+     "result": {
+      "schema": [
+       [
+        "partition",
+        "struct<p:string>",
+        false
+       ],
+       [
+        "spec_id",
+        "int",
+        false
+       ],
+       [
+        "record_count",
+        "bigint",
+        false
+       ],
+       [
+        "file_count",
+        "int",
+        false
+       ]
+      ],
+      "rows": [
+       [
+        {
+         "p": "a"
+        },
+        0,
+        1,
+        1
+       ],
+       [
+        {
+         "p": "b"
+        },
+        0,
+        1,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "id": "meta.readable-metrics",
+     "kind": "sql",
+     "sql": "SELECT readable_metrics FROM cat.db.pt.files ORDER BY partition.p",
+     "result": {
+      "schema": [
+       [
+        "readable_metrics",
+        "struct<id:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:bigint,upper_bound:bigint>,p:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:string,upper_bound:string>>",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        {
+         "id": {
+          "column_size": 43,
+          "value_count": 1,
+          "null_value_count": 0,
+          "nan_value_count": null,
+          "lower_bound": 1,
+          "upper_bound": 1
+         },
+         "p": {
+          "column_size": 40,
+          "value_count": 1,
+          "null_value_count": 0,
+          "nan_value_count": null,
+          "lower_bound": "a",
+          "upper_bound": "a"
+         }
+        }
+       ],
+       [
+        {
+         "id": {
+          "column_size": 43,
+          "value_count": 1,
+          "null_value_count": 0,
+          "nan_value_count": null,
+          "lower_bound": 2,
+          "upper_bound": 2
+         },
+         "p": {
+          "column_size": 40,
+          "value_count": 1,
+          "null_value_count": 0,
+          "nan_value_count": null,
+          "lower_bound": "b",
+          "upper_bound": "b"
+         }
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "id": "meta.real-table-named-files",
+     "kind": "sqlcount",
+     "sql": "SELECT * FROM cat.db.t2.files",
+     "result": {
+      "schema": [
+       [
+        "content",
+        "int",
+        true
+       ],
+       [
+        "file_path",
+        "string",
+        false
+       ],
+       [
+        "file_format",
+        "string",
+        false
+       ],
+       [
+        "spec_id",
+        "int",
+        true
+       ],
+       [
+        "record_count",
+        "bigint",
+        false
+       ],
+       [
+        "file_size_in_bytes",
+        "bigint",
+        false
+       ],
+       [
+        "column_sizes",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "null_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "nan_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "lower_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "upper_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "key_metadata",
+        "binary",
+        true
+       ],
+       [
+        "split_offsets",
+        "array<bigint>",
+        true
+       ],
+       [
+        "equality_ids",
+        "array<int>",
+        true
+       ],
+       [
+        "sort_order_id",
+        "int",
+        true
+       ],
+       [
+        "first_row_id",
+        "bigint",
+        true
+       ],
+       [
+        "referenced_data_file",
+        "string",
+        true
+       ],
+       [
+        "content_offset",
+        "bigint",
+        true
+       ],
+       [
+        "content_size_in_bytes",
+        "bigint",
+        true
+       ],
+       [
+        "readable_metrics",
+        "struct<id:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:bigint,upper_bound:bigint>>",
+        true
+       ]
+      ],
+      "count": 1
+     }
+    },
+    {
+     "id": "meta.real-table-named-files.rows",
+     "kind": "sql",
+     "sql": "SELECT * FROM cat.db.t2.files",
+     "result": {
+      "schema": [
+       [
+        "content",
+        "int",
+        true
+       ],
+       [
+        "file_path",
+        "string",
+        false
+       ],
+       [
+        "file_format",
+        "string",
+        false
+       ],
+       [
+        "spec_id",
+        "int",
+        true
+       ],
+       [
+        "record_count",
+        "bigint",
+        false
+       ],
+       [
+        "file_size_in_bytes",
+        "bigint",
+        false
+       ],
+       [
+        "column_sizes",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "null_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "nan_value_counts",
+        "map<int,bigint>",
+        true
+       ],
+       [
+        "lower_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "upper_bounds",
+        "map<int,binary>",
+        true
+       ],
+       [
+        "key_metadata",
+        "binary",
+        true
+       ],
+       [
+        "split_offsets",
+        "array<bigint>",
+        true
+       ],
+       [
+        "equality_ids",
+        "array<int>",
+        true
+       ],
+       [
+        "sort_order_id",
+        "int",
+        true
+       ],
+       [
+        "first_row_id",
+        "bigint",
+        true
+       ],
+       [
+        "referenced_data_file",
+        "string",
+        true
+       ],
+       [
+        "content_offset",
+        "bigint",
+        true
+       ],
+       [
+        "content_size_in_bytes",
+        "bigint",
+        true
+       ],
+       [
+        "readable_metrics",
+        "struct<id:struct<column_size:bigint,value_count:bigint,null_value_count:bigint,nan_value_count:bigint,lower_bound:bigint,upper_bound:bigint>>",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        0,
+        "/wh/db/t2/data/00000-254-<uuid>-0-00001.parquet",
+        "PARQUET",
+        0,
+        1,
+        424,
+        {
+         "1": 43
+        },
+        {
+         "1": 1
+        },
+        {
+         "1": 0
+        },
+        {},
+        {
+         "1": "<bytes>"
+        },
+        {
+         "1": "<bytes>"
+        },
+        null,
+        [
+         4
+        ],
+        null,
+        0,
+        null,
+        null,
+        null,
+        null,
+        {
+         "id": {
+          "column_size": 43,
+          "value_count": 1,
+          "null_value_count": 0,
+          "nan_value_count": null,
+          "lower_bound": 1,
+          "upper_bound": 1
+         }
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "writes",
+   "setup": [
+    {
+     "sql": "CREATE TABLE cat.db.t (id bigint, data string) USING iceberg"
+    },
+    {
+     "sql": "INSERT INTO cat.db.t VALUES (1, 'a')"
+    },
+    {
+     "sql": "INSERT INTO cat.db.t VALUES (2, 'b')"
+    },
+    {
+     "sql": "ALTER TABLE cat.db.t ADD COLUMN extra int"
+    },
+    {
+     "sql": "INSERT INTO cat.db.t VALUES (3, 'c', 30)"
+    },
+    {
+     "sql": "ALTER TABLE cat.db.t CREATE BRANCH b AS OF VERSION {S1}"
+    },
+    {
+     "sql": "ALTER TABLE cat.db.t CREATE TAG x AS OF VERSION {S2}"
+    },
+    {
+     "sql": "INSERT INTO cat.db.t.branch_b VALUES (4, 'd', 40)"
+    }
+   ],
+   "cases": [
+    {
+     "id": "write.insert-branch",
+     "kind": "sql",
+     "sql": "INSERT INTO cat.db.t.branch_b VALUES (5, 'e', 50)",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "write.insert-branch.read",
+     "kind": "sql",
+     "sql": "SELECT id FROM cat.db.t.branch_b ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1
+       ],
+       [
+        4
+       ],
+       [
+        5
+       ]
+      ]
+     }
+    },
+    {
+     "id": "write.insert-branch.main-unchanged",
+     "kind": "sql",
+     "sql": "SELECT id FROM cat.db.t ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1
+       ],
+       [
+        2
+       ],
+       [
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "id": "write.insert-branch-missing",
+     "kind": "sql",
+     "sql": "INSERT INTO cat.db.t.branch_nope VALUES (6, 'f', 60)",
+     "error": {
+      "class": "org.apache.iceberg.exceptions.ValidationException",
+      "message": "Cannot use branch (does not exist): nope"
+     }
+    },
+    {
+     "id": "write.insert-tag",
+     "kind": "sql",
+     "sql": "INSERT INTO cat.db.t.tag_x VALUES (6, 'f')",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot write to table at a specific snapshot: {S2}"
+     }
+    },
+    {
+     "id": "write.insert-tag-of-branch",
+     "kind": "sql",
+     "sql": "INSERT INTO cat.db.t.tag_b VALUES (7, 'g', 70)",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot write to table at a specific snapshot: {S5}"
+     }
+    },
+    {
+     "id": "write.insert-tag-of-branch.read",
+     "kind": "sql",
+     "sql": "SELECT id FROM cat.db.t.branch_b ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1
+       ],
+       [
+        4
+       ],
+       [
+        5
+       ]
+      ]
+     }
+    },
+    {
+     "id": "write.insert-branch-of-tag",
+     "kind": "sql",
+     "sql": "INSERT INTO cat.db.t.branch_x VALUES (6, 'f', 60)",
+     "error": {
+      "class": "AnalysisException",
+      "error_class": "INSERT_COLUMN_ARITY_MISMATCH.TOO_MANY_DATA_COLUMNS",
+      "message": "[INSERT_COLUMN_ARITY_MISMATCH.TOO_MANY_DATA_COLUMNS] Cannot write to `cat`.`db`.`t`, the reason is too many data columns:\nTable columns: `id`, `data`.\nData columns: `col1`, `col2`, `col3`."
+     }
+    },
+    {
+     "id": "write.insert-snapshot-id",
+     "kind": "sql",
+     "sql": "INSERT INTO cat.db.t.snapshot_id_{S1} VALUES (6, 'f')",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot write to table at a specific snapshot: {S1}"
+     }
+    },
+    {
+     "id": "write.insert-at-timestamp",
+     "kind": "sql",
+     "sql": "INSERT INTO cat.db.t.at_timestamp_{T2} VALUES (6, 'f')",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot write to table at a specific snapshot: {S2}"
+     }
+    },
+    {
+     "id": "write.delete-branch",
+     "kind": "sql",
+     "sql": "DELETE FROM cat.db.t.branch_b WHERE id = 1",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "write.delete-branch.read",
+     "kind": "sql",
+     "sql": "SELECT id FROM cat.db.t.branch_b ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        4
+       ],
+       [
+        5
+       ]
+      ]
+     }
+    },
+    {
+     "id": "write.delete-tag",
+     "kind": "sql",
+     "sql": "DELETE FROM cat.db.t.tag_x WHERE id = 1",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot delete from table at a specific snapshot: {S2}"
+     }
+    },
+    {
+     "id": "write.delete-snapshot-id",
+     "kind": "sql",
+     "sql": "DELETE FROM cat.db.t.snapshot_id_{S1} WHERE id = 1",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot delete from table at a specific snapshot: {S1}"
+     }
+    },
+    {
+     "id": "write.update-branch",
+     "kind": "sql",
+     "sql": "UPDATE cat.db.t.branch_b SET data = 'u' WHERE id = 4",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "write.update-branch.read",
+     "kind": "sql",
+     "sql": "SELECT id, data FROM cat.db.t.branch_b ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        4,
+        "u"
+       ],
+       [
+        5,
+        "e"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "write.update-tag",
+     "kind": "sql",
+     "sql": "UPDATE cat.db.t.tag_x SET data = 'u'",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "write.update-at-timestamp",
+     "kind": "sql",
+     "sql": "UPDATE cat.db.t.at_timestamp_{T2} SET data = 'u'",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "write.merge-branch",
+     "kind": "sql",
+     "sql": "MERGE INTO cat.db.t.branch_b AS tgt USING (SELECT 4L AS id, 'm' AS data) AS src ON tgt.id = src.id WHEN MATCHED THEN UPDATE SET data = src.data WHEN NOT MATCHED THEN INSERT (id, data) VALUES (src.id, src.data)",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "write.merge-branch.read",
+     "kind": "sql",
+     "sql": "SELECT id, data FROM cat.db.t.branch_b ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ],
+       [
+        "data",
+        "string",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        4,
+        "m"
+       ],
+       [
+        5,
+        "e"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "write.merge-tag",
+     "kind": "sql",
+     "sql": "MERGE INTO cat.db.t.tag_x AS tgt USING (SELECT 4L AS id) AS src ON tgt.id = src.id WHEN MATCHED THEN DELETE",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "write.insert-overwrite-branch",
+     "kind": "sql",
+     "sql": "INSERT OVERWRITE cat.db.t.branch_b SELECT 9, 'o', 90",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "write.insert-overwrite-branch.read",
+     "kind": "sql",
+     "sql": "SELECT id FROM cat.db.t.branch_b ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        9
+       ]
+      ]
+     }
+    },
+    {
+     "id": "write.write-to-branch",
+     "kind": "write",
+     "table": "cat.db.t.branch_b",
+     "options": {
+      "how": "writeTo"
+     },
+     "error": {
+      "class": "AnalysisException",
+      "error_class": "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_FIND_DATA",
+      "message": "[INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_FIND_DATA] Cannot write incompatible data for the table `cat`.`db`.`t`: Cannot find data for the output column `extra`."
+     }
+    },
+    {
+     "id": "write.write-to-tag",
+     "kind": "write",
+     "table": "cat.db.t.tag_x",
+     "options": {
+      "how": "writeTo"
+     },
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot write to table at a specific snapshot: {S2}"
+     }
+    },
+    {
+     "id": "write.option-branch-new",
+     "kind": "write",
+     "table": "cat.db.t",
+     "options": {
+      "branch": "nb"
+     },
+     "error": {
+      "class": "org.apache.iceberg.exceptions.ValidationException",
+      "message": "Cannot use branch (does not exist): nb"
+     }
+    },
+    {
+     "id": "write.option-branch-new.refs",
+     "kind": "sql",
+     "sql": "SELECT name, type, snapshot_id, max_reference_age_in_ms, min_snapshots_to_keep, max_snapshot_age_in_ms FROM cat.db.t.refs ORDER BY name",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "b",
+        "BRANCH",
+        "{S12}",
+        null,
+        null,
+        null
+       ],
+       [
+        "main",
+        "BRANCH",
+        "{S11}",
+        null,
+        null,
+        null
+       ],
+       [
+        "x",
+        "TAG",
+        "{S2}",
+        null,
+        null,
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "write.option-branch-tag",
+     "kind": "write",
+     "table": "cat.db.t",
+     "options": {
+      "branch": "x"
+     },
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "x is a tag, not a branch. Tags cannot be targets for producing snapshots"
+     }
+    },
+    {
+     "id": "write.write-to-option-branch",
+     "kind": "write",
+     "table": "cat.db.t",
+     "options": {
+      "branch": "nb2"
+     },
+     "error": {
+      "class": "AnalysisException",
+      "error_class": "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_FIND_DATA",
+      "message": "[INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_FIND_DATA] Cannot write incompatible data for the table `cat`.`db`.`t`: Cannot find data for the output column `extra`."
+     }
+    },
+    {
+     "id": "write.write-to-option-branch.refs",
+     "kind": "sql",
+     "sql": "SELECT name, type, snapshot_id, max_reference_age_in_ms, min_snapshots_to_keep, max_snapshot_age_in_ms FROM cat.db.t.refs ORDER BY name",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "b",
+        "BRANCH",
+        "{S12}",
+        null,
+        null,
+        null
+       ],
+       [
+        "main",
+        "BRANCH",
+        "{S11}",
+        null,
+        null,
+        null
+       ],
+       [
+        "x",
+        "TAG",
+        "{S2}",
+        null,
+        null,
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "write.option-conflicts-identifier",
+     "kind": "write",
+     "table": "cat.db.t.branch_b",
+     "options": {
+      "branch": "nb"
+     },
+     "error": {
+      "class": "AnalysisException",
+      "error_class": "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_FIND_DATA",
+      "message": "[INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_FIND_DATA] Cannot write incompatible data for the table `cat`.`db`.`t`: Cannot find data for the output column `extra`."
+     }
+    },
+    {
+     "id": "wap.branch-not-enabled",
+     "kind": "conf",
+     "target": "spark.wap.branch",
+     "value": "wb",
+     "result": "ok"
+    },
+    {
+     "id": "wap.branch-not-enabled.insert",
+     "kind": "sql",
+     "sql": "INSERT INTO cat.db.t VALUES (11, 'k', 110)",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "wap.branch-not-enabled.refs",
+     "kind": "sql",
+     "sql": "SELECT name, type, snapshot_id, max_reference_age_in_ms, min_snapshots_to_keep, max_snapshot_age_in_ms FROM cat.db.t.refs ORDER BY name",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "b",
+        "BRANCH",
+        "{S12}",
+        null,
+        null,
+        null
+       ],
+       [
+        "main",
+        "BRANCH",
+        "{S13}",
+        null,
+        null,
+        null
+       ],
+       [
+        "x",
+        "TAG",
+        "{S2}",
+        null,
+        null,
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "wap.enable",
+     "kind": "sql",
+     "sql": "ALTER TABLE cat.db.t SET TBLPROPERTIES ('write.wap.enabled' = 'true')",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "wap.branch.insert",
+     "kind": "sql",
+     "sql": "INSERT INTO cat.db.t VALUES (12, 'l', 120)",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "wap.branch.refs",
+     "kind": "sql",
+     "sql": "SELECT name, type, snapshot_id, max_reference_age_in_ms, min_snapshots_to_keep, max_snapshot_age_in_ms FROM cat.db.t.refs ORDER BY name",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "b",
+        "BRANCH",
+        "{S12}",
+        null,
+        null,
+        null
+       ],
+       [
+        "main",
+        "BRANCH",
+        "{S13}",
+        null,
+        null,
+        null
+       ],
+       [
+        "wb",
+        "BRANCH",
+        "{S14}",
+        null,
+        null,
+        null
+       ],
+       [
+        "x",
+        "TAG",
+        "{S2}",
+        null,
+        null,
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "wap.branch.read-main",
+     "kind": "sql",
+     "sql": "SELECT id FROM cat.db.t ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1
+       ],
+       [
+        2
+       ],
+       [
+        3
+       ],
+       [
+        11
+       ],
+       [
+        12
+       ]
+      ]
+     }
+    },
+    {
+     "id": "wap.branch.read-current",
+     "kind": "sql",
+     "sql": "SELECT id FROM cat.db.t.branch_wb ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1
+       ],
+       [
+        2
+       ],
+       [
+        3
+       ],
+       [
+        11
+       ],
+       [
+        12
+       ]
+      ]
+     }
+    },
+    {
+     "id": "wap.branch.identifier-wins",
+     "kind": "sql",
+     "sql": "INSERT INTO cat.db.t.branch_b VALUES (13, 'm', 130)",
+     "error": {
+      "class": "org.apache.iceberg.exceptions.ValidationException",
+      "message": "Cannot write to both branch and WAP branch, but got branch [b] and WAP branch [wb]"
+     }
+    },
+    {
+     "id": "wap.branch.identifier-wins.read",
+     "kind": "sql",
+     "sql": "SELECT id FROM cat.db.t.branch_b ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        9
+       ]
+      ]
+     }
+    },
+    {
+     "id": "wap.id-and-branch",
+     "kind": "conf",
+     "target": "spark.wap.id",
+     "value": "w1",
+     "result": "ok"
+    },
+    {
+     "id": "wap.id-and-branch.insert",
+     "kind": "sql",
+     "sql": "INSERT INTO cat.db.t VALUES (14, 'n', 140)",
+     "error": {
+      "class": "org.apache.iceberg.exceptions.ValidationException",
+      "message": "Cannot set both WAP ID and branch, but got ID [w1] and branch [wb]"
+     }
+    },
+    {
+     "id": "wap.branch-unset",
+     "kind": "conf",
+     "target": "spark.wap.branch",
+     "value": null,
+     "result": "ok"
+    },
+    {
+     "id": "wap.id.insert",
+     "kind": "sql",
+     "sql": "INSERT INTO cat.db.t VALUES (15, 'o', 150)",
+     "result": {
+      "schema": [],
+      "rows": []
+     }
+    },
+    {
+     "id": "wap.id.snapshots",
+     "kind": "sql",
+     "sql": "SELECT snapshot_id, operation, summary['wap.id'] FROM cat.db.t.snapshots ORDER BY committed_at",
+     "result": {
+      "schema": [
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "operation",
+        "string",
+        true
+       ],
+       [
+        "summary[wap.id]",
+        "string",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "{S1}",
+        "append",
+        null
+       ],
+       [
+        "{S2}",
+        "append",
+        null
+       ],
+       [
+        "{S3}",
+        "append",
+        null
+       ],
+       [
+        "{S4}",
+        "append",
+        null
+       ],
+       [
+        "{S5}",
+        "append",
+        null
+       ],
+       [
+        "{S6}",
+        "delete",
+        null
+       ],
+       [
+        "{S7}",
+        "overwrite",
+        null
+       ],
+       [
+        "{S8}",
+        "overwrite",
+        null
+       ],
+       [
+        "{S9}",
+        "overwrite",
+        null
+       ],
+       [
+        "{S10}",
+        "overwrite",
+        null
+       ],
+       [
+        "{S11}",
+        "overwrite",
+        null
+       ],
+       [
+        "{S12}",
+        "overwrite",
+        null
+       ],
+       [
+        "{S13}",
+        "append",
+        null
+       ],
+       [
+        "{S14}",
+        "append",
+        null
+       ],
+       [
+        "{S15}",
+        "append",
+        "w1"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "wap.id.read-main",
+     "kind": "sql",
+     "sql": "SELECT id FROM cat.db.t ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1
+       ],
+       [
+        2
+       ],
+       [
+        3
+       ],
+       [
+        11
+       ]
+      ]
+     }
+    },
+    {
+     "id": "wap.id-unset",
+     "kind": "conf",
+     "target": "spark.wap.id",
+     "value": null,
+     "result": "ok"
+    },
+    {
+     "id": "wap.publish-changes",
+     "kind": "sql",
+     "sql": "CALL cat.system.publish_changes('db.t', 'w1')",
+     "result": {
+      "schema": [
+       [
+        "source_snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "current_snapshot_id",
+        "bigint",
+        false
+       ]
+      ],
+      "rows": [
+       [
+        "{S15}",
+        "{S15}"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "wap.publish-changes.read",
+     "kind": "sql",
+     "sql": "SELECT id FROM cat.db.t ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1
+       ],
+       [
+        2
+       ],
+       [
+        3
+       ],
+       [
+        11
+       ],
+       [
+        15
+       ]
+      ]
+     }
+    },
+    {
+     "id": "wap.publish-changes.missing",
+     "kind": "sql",
+     "sql": "CALL cat.system.publish_changes('db.t', 'nope')",
+     "error": {
+      "class": "org.apache.iceberg.exceptions.ValidationException",
+      "message": "Cannot apply unknown WAP ID 'nope'"
+     }
+    }
+   ]
+  },
+  {
+   "name": "procs",
+   "setup": [
+    {
+     "sql": "CREATE TABLE cat.db.t (id bigint, data string) USING iceberg"
+    },
+    {
+     "sql": "INSERT INTO cat.db.t VALUES (1, 'a')"
+    },
+    {
+     "sql": "INSERT INTO cat.db.t VALUES (2, 'b')"
+    },
+    {
+     "sql": "ALTER TABLE cat.db.t CREATE BRANCH b"
+    },
+    {
+     "sql": "INSERT INTO cat.db.t.branch_b VALUES (3, 'c')"
+    },
+    {
+     "sql": "INSERT INTO cat.db.t.branch_b VALUES (4, 'd')"
+    },
+    {
+     "sql": "ALTER TABLE cat.db.t CREATE BRANCH side AS OF VERSION {S1}"
+    },
+    {
+     "sql": "INSERT INTO cat.db.t.branch_side VALUES (5, 'e')"
+    },
+    {
+     "sql": "ALTER TABLE cat.db.t CREATE TAG x AS OF VERSION {S1}"
+    }
+   ],
+   "cases": [
+    {
+     "id": "proc.fast-forward",
+     "kind": "sql",
+     "sql": "CALL cat.system.fast_forward('db.t', 'main', 'b')",
+     "result": {
+      "schema": [
+       [
+        "branch_updated",
+        "string",
+        false
+       ],
+       [
+        "previous_ref",
+        "bigint",
+        true
+       ],
+       [
+        "updated_ref",
+        "bigint",
+        false
+       ]
+      ],
+      "rows": [
+       [
+        "main",
+        "{S2}",
+        "{S4}"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "proc.fast-forward.refs",
+     "kind": "sql",
+     "sql": "SELECT name, type, snapshot_id, max_reference_age_in_ms, min_snapshots_to_keep, max_snapshot_age_in_ms FROM cat.db.t.refs ORDER BY name",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "b",
+        "BRANCH",
+        "{S4}",
+        null,
+        null,
+        null
+       ],
+       [
+        "main",
+        "BRANCH",
+        "{S4}",
+        null,
+        null,
+        null
+       ],
+       [
+        "side",
+        "BRANCH",
+        "{S5}",
+        null,
+        null,
+        null
+       ],
+       [
+        "x",
+        "TAG",
+        "{S1}",
+        null,
+        null,
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "proc.fast-forward.named",
+     "kind": "sql",
+     "sql": "CALL cat.system.fast_forward(table => 'db.t', branch => 'nb', to => 'main')",
+     "result": {
+      "schema": [
+       [
+        "branch_updated",
+        "string",
+        false
+       ],
+       [
+        "previous_ref",
+        "bigint",
+        true
+       ],
+       [
+        "updated_ref",
+        "bigint",
+        false
+       ]
+      ],
+      "rows": [
+       [
+        "nb",
+        null,
+        "{S4}"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "proc.fast-forward.creates.refs",
+     "kind": "sql",
+     "sql": "SELECT name, type, snapshot_id, max_reference_age_in_ms, min_snapshots_to_keep, max_snapshot_age_in_ms FROM cat.db.t.refs ORDER BY name",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "b",
+        "BRANCH",
+        "{S4}",
+        null,
+        null,
+        null
+       ],
+       [
+        "main",
+        "BRANCH",
+        "{S4}",
+        null,
+        null,
+        null
+       ],
+       [
+        "nb",
+        "BRANCH",
+        "{S4}",
+        null,
+        null,
+        null
+       ],
+       [
+        "side",
+        "BRANCH",
+        "{S5}",
+        null,
+        null,
+        null
+       ],
+       [
+        "x",
+        "TAG",
+        "{S1}",
+        null,
+        null,
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "proc.fast-forward.not-ancestor",
+     "kind": "sql",
+     "sql": "CALL cat.system.fast_forward('db.t', 'main', 'side')",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot fast-forward: main is not an ancestor of side"
+     }
+    },
+    {
+     "id": "proc.fast-forward.to-missing",
+     "kind": "sql",
+     "sql": "CALL cat.system.fast_forward('db.t', 'main', 'nope')",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Ref does not exist: nope"
+     }
+    },
+    {
+     "id": "proc.fast-forward.to-tag",
+     "kind": "sql",
+     "sql": "CALL cat.system.fast_forward('db.t', 'b', 'x')",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot fast-forward: b is not an ancestor of x"
+     }
+    },
+    {
+     "id": "proc.ancestors-of",
+     "kind": "sql",
+     "sql": "CALL cat.system.ancestors_of('db.t')",
+     "result": {
+      "schema": [
+       [
+        "snapshot_id",
+        "bigint",
+        true
+       ],
+       [
+        "timestamp",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "{S4}",
+        "{T4}"
+       ],
+       [
+        "{S3}",
+        "{T3}"
+       ],
+       [
+        "{S2}",
+        "{T2}"
+       ],
+       [
+        "{S1}",
+        "{T1}"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "proc.ancestors-of.id",
+     "kind": "sql",
+     "sql": "CALL cat.system.ancestors_of('db.t', {S2})",
+     "result": {
+      "schema": [
+       [
+        "snapshot_id",
+        "bigint",
+        true
+       ],
+       [
+        "timestamp",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "{S2}",
+        "{T2}"
+       ],
+       [
+        "{S1}",
+        "{T1}"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "proc.ancestors-of.unknown",
+     "kind": "sql",
+     "sql": "CALL cat.system.ancestors_of('db.t', 12345)",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot find snapshot: 12345"
+     }
+    },
+    {
+     "id": "proc.rollback-to-snapshot",
+     "kind": "sql",
+     "sql": "CALL cat.system.rollback_to_snapshot('db.t', {S2})",
+     "result": {
+      "schema": [
+       [
+        "previous_snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "current_snapshot_id",
+        "bigint",
+        false
+       ]
+      ],
+      "rows": [
+       [
+        "{S4}",
+        "{S2}"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "proc.rollback-to-snapshot.read",
+     "kind": "sql",
+     "sql": "SELECT id FROM cat.db.t ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1
+       ],
+       [
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "id": "proc.rollback-to-snapshot.not-ancestor",
+     "kind": "sql",
+     "sql": "CALL cat.system.rollback_to_snapshot('db.t', {S5})",
+     "error": {
+      "class": "org.apache.iceberg.exceptions.ValidationException",
+      "message": "Cannot roll back to snapshot, not an ancestor of the current state: {S5}"
+     }
+    },
+    {
+     "id": "proc.rollback-to-snapshot.unknown",
+     "kind": "sql",
+     "sql": "CALL cat.system.rollback_to_snapshot('db.t', 12345)",
+     "error": {
+      "class": "org.apache.iceberg.exceptions.ValidationException",
+      "message": "Cannot roll back to unknown snapshot id: 12345"
+     }
+    },
+    {
+     "id": "proc.set-current-snapshot",
+     "kind": "sql",
+     "sql": "CALL cat.system.set_current_snapshot('db.t', {S5})",
+     "result": {
+      "schema": [
+       [
+        "previous_snapshot_id",
+        "bigint",
+        true
+       ],
+       [
+        "current_snapshot_id",
+        "bigint",
+        false
+       ]
+      ],
+      "rows": [
+       [
+        "{S2}",
+        "{S5}"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "proc.set-current-snapshot.read",
+     "kind": "sql",
+     "sql": "SELECT id FROM cat.db.t ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1
+       ],
+       [
+        5
+       ]
+      ]
+     }
+    },
+    {
+     "id": "proc.set-current-snapshot.ref",
+     "kind": "sql",
+     "sql": "CALL cat.system.set_current_snapshot(table => 'db.t', ref => 'b')",
+     "result": {
+      "schema": [
+       [
+        "previous_snapshot_id",
+        "bigint",
+        true
+       ],
+       [
+        "current_snapshot_id",
+        "bigint",
+        false
+       ]
+      ],
+      "rows": [
+       [
+        "{S5}",
+        "{S4}"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "proc.set-current-snapshot.both",
+     "kind": "sql",
+     "sql": "CALL cat.system.set_current_snapshot(table => 'db.t', snapshot_id => {S1}, ref => 'b')",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Either snapshot_id or ref must be provided, not both"
+     }
+    },
+    {
+     "id": "proc.set-current-snapshot.neither",
+     "kind": "sql",
+     "sql": "CALL cat.system.set_current_snapshot(table => 'db.t')",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Either snapshot_id or ref must be provided, not both"
+     }
+    },
+    {
+     "id": "proc.set-current-snapshot.ref-missing",
+     "kind": "sql",
+     "sql": "CALL cat.system.set_current_snapshot(table => 'db.t', ref => 'nope')",
+     "error": {
+      "class": "org.apache.iceberg.exceptions.ValidationException",
+      "message": "Cannot find matching snapshot ID for ref nope"
+     }
+    },
+    {
+     "id": "proc.rollback-to-timestamp",
+     "kind": "sql",
+     "sql": "CALL cat.system.rollback_to_timestamp('db.t', TIMESTAMP '2026-12-04 04:41:29.832')",
+     "result": {
+      "schema": [
+       [
+        "previous_snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "current_snapshot_id",
+        "bigint",
+        false
+       ]
+      ],
+      "rows": [
+       [
+        "{S4}",
+        "{S1}"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "proc.rollback-to-timestamp.read",
+     "kind": "sql",
+     "sql": "SELECT id FROM cat.db.t ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "id": "proc.rollback-to-timestamp.before",
+     "kind": "sql",
+     "sql": "CALL cat.system.rollback_to_timestamp('db.t', TIMESTAMP '1970-01-01 00:00:01')",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot roll back, no valid snapshot older than: 1000"
+     }
+    },
+    {
+     "id": "proc.cherrypick",
+     "kind": "sql",
+     "sql": "CALL cat.system.cherrypick_snapshot('db.t', {S5})",
+     "result": {
+      "schema": [
+       [
+        "source_snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "current_snapshot_id",
+        "bigint",
+        false
+       ]
+      ],
+      "rows": [
+       [
+        "{S5}",
+        "{S5}"
+       ]
+      ]
+     }
+    },
+    {
+     "id": "proc.cherrypick.read",
+     "kind": "sql",
+     "sql": "SELECT id FROM cat.db.t ORDER BY id",
+     "result": {
+      "schema": [
+       [
+        "id",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1
+       ],
+       [
+        5
+       ]
+      ]
+     }
+    },
+    {
+     "id": "proc.cherrypick.snapshots",
+     "kind": "sql",
+     "sql": "SELECT snapshot_id, parent_id, operation, summary['source-snapshot-id'] FROM cat.db.t.snapshots ORDER BY committed_at",
+     "result": {
+      "schema": [
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "parent_id",
+        "bigint",
+        true
+       ],
+       [
+        "operation",
+        "string",
+        true
+       ],
+       [
+        "summary[source-snapshot-id]",
+        "string",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "{S1}",
+        null,
+        "append",
+        null
+       ],
+       [
+        "{S2}",
+        "{S1}",
+        "append",
+        null
+       ],
+       [
+        "{S3}",
+        "{S2}",
+        "append",
+        null
+       ],
+       [
+        "{S4}",
+        "{S3}",
+        "append",
+        null
+       ],
+       [
+        "{S5}",
+        "{S1}",
+        "append",
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "proc.cherrypick.unknown",
+     "kind": "sql",
+     "sql": "CALL cat.system.cherrypick_snapshot('db.t', 12345)",
+     "error": {
+      "class": "org.apache.iceberg.exceptions.ValidationException",
+      "message": "Cannot cherry-pick unknown snapshot ID: 12345"
+     }
+    },
+    {
+     "id": "proc.cherrypick.again",
+     "kind": "sql",
+     "sql": "CALL cat.system.cherrypick_snapshot('db.t', {S5})",
+     "error": {
+      "class": "org.apache.iceberg.exceptions.CherrypickAncestorCommitException",
+      "message": "Cannot cherrypick snapshot {S5}: already an ancestor"
+     }
+    },
+    {
+     "id": "proc.rollback-to-snapshot.after",
+     "kind": "sql",
+     "sql": "CALL cat.system.rollback_to_snapshot('db.t', {S2})",
+     "error": {
+      "class": "org.apache.iceberg.exceptions.ValidationException",
+      "message": "Cannot roll back to snapshot, not an ancestor of the current state: {S2}"
+     }
+    },
+    {
+     "id": "proc.fast-forward.main-missing-branch-to",
+     "kind": "sql",
+     "sql": "CALL cat.system.fast_forward('db.t', 'b', 'main')",
+     "error": {
+      "class": "IllegalArgumentException",
+      "message": "Cannot fast-forward: b is not an ancestor of main"
+     }
+    },
+    {
+     "id": "proc.end.refs",
+     "kind": "sql",
+     "sql": "SELECT name, type, snapshot_id, max_reference_age_in_ms, min_snapshots_to_keep, max_snapshot_age_in_ms FROM cat.db.t.refs ORDER BY name",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "b",
+        "BRANCH",
+        "{S4}",
+        null,
+        null,
+        null
+       ],
+       [
+        "main",
+        "BRANCH",
+        "{S5}",
+        null,
+        null,
+        null
+       ],
+       [
+        "nb",
+        "BRANCH",
+        "{S4}",
+        null,
+        null,
+        null
+       ],
+       [
+        "side",
+        "BRANCH",
+        "{S5}",
+        null,
+        null,
+        null
+       ],
+       [
+        "x",
+        "TAG",
+        "{S1}",
+        null,
+        null,
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "proc.register-table",
+     "kind": "sql",
+     "sql": "CALL cat.system.register_table('db.reg', '/tmp/none/v1.metadata.json')",
+     "error": {
+      "class": "org.apache.iceberg.exceptions.NotFoundException",
+      "message": "Failed to open input stream for file: /tmp/none/v1.metadata.json"
+     }
+    }
+   ]
+  },
+  {
+   "name": "race",
+   "setup": [
+    {
+     "sql": "CREATE TABLE cat.db.race (id bigint) USING iceberg"
+    },
+    {
+     "sql": "INSERT INTO cat.db.race VALUES (1)"
+    }
+   ],
+   "cases": [
+    {
+     "id": "race.setup.refs-before",
+     "kind": "sql",
+     "sql": "SELECT name, type, snapshot_id, max_reference_age_in_ms, min_snapshots_to_keep, max_snapshot_age_in_ms FROM cat.db.race.refs ORDER BY name",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "main",
+        "BRANCH",
+        "{S1}",
+        null,
+        null,
+        null
+       ]
+      ]
+     }
+    },
+    {
+     "id": "race.create-two-branches",
+     "kind": "java",
+     "target": "race-create-branch",
+     "result": {
+      "second": "ok"
+     }
+    },
+    {
+     "id": "race.create-same-branch",
+     "kind": "java",
+     "target": "race-same-branch",
+     "result": {
+      "second": {
+       "class": "IllegalArgumentException",
+       "message": "Ref same already exists"
+      }
+     }
+    },
+    {
+     "id": "race.transaction",
+     "kind": "java",
+     "target": "race-transaction",
+     "result": {
+      "second": {
+       "class": "org.apache.iceberg.exceptions.CommitFailedException",
+       "message": "Table metadata refresh is required"
+      }
+     }
+    },
+    {
+     "id": "race.refs-after",
+     "kind": "sql",
+     "sql": "SELECT name, type, snapshot_id, max_reference_age_in_ms, min_snapshots_to_keep, max_snapshot_age_in_ms FROM cat.db.race.refs ORDER BY name",
+     "result": {
+      "schema": [
+       [
+        "name",
+        "string",
+        false
+       ],
+       [
+        "type",
+        "string",
+        false
+       ],
+       [
+        "snapshot_id",
+        "bigint",
+        false
+       ],
+       [
+        "max_reference_age_in_ms",
+        "bigint",
+        true
+       ],
+       [
+        "min_snapshots_to_keep",
+        "int",
+        true
+       ],
+       [
+        "max_snapshot_age_in_ms",
+        "bigint",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "main",
+        "BRANCH",
+        "{S1}",
+        null,
+        null,
+        null
+       ],
+       [
+        "r1",
+        "BRANCH",
+        "{S1}",
+        null,
+        null,
+        null
+       ],
+       [
+        "r2",
+        "BRANCH",
+        "{S1}",
+        null,
+        null,
+        null
+       ],
+       [
+        "same",
+        "BRANCH",
+        "{S1}",
+        null,
+        null,
+        null
+       ],
+       [
+        "t1",
+        "BRANCH",
+        "{S1}",
+        null,
+        null,
+        null
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "push",
+   "setup": [
+    {
+     "sql": "CREATE TABLE cat.db.f0 (d double) USING iceberg"
+    },
+    {
+     "sql": "INSERT INTO cat.db.f0 VALUES (0.0D)"
+    },
+    {
+     "sql": "INSERT INTO cat.db.f0 VALUES (1.5D)"
+    },
+    {
+     "sql": "ALTER TABLE cat.db.f0 CREATE BRANCH b AS OF VERSION {S1}"
+    },
+    {
+     "sql": "CREATE TABLE cat.db.f1 (d double) USING iceberg"
+    },
+    {
+     "sql": "INSERT INTO cat.db.f1 VALUES (-0.0D), (0.0D)"
+    },
+    {
+     "sql": "CREATE TABLE cat.db.f6 (d double) USING iceberg"
+    },
+    {
+     "sql": "INSERT INTO cat.db.f6 VALUES (-0.0D)"
+    },
+    {
+     "sql": "CREATE TABLE cat.db.f2 (d double) USING iceberg"
+    },
+    {
+     "sql": "INSERT INTO cat.db.f2 VALUES (1.0D), (CAST('NaN' AS DOUBLE)), (NULL)"
+    },
+    {
+     "sql": "CREATE TABLE cat.db.f3 (d double) USING iceberg"
+    },
+    {
+     "sql": "CREATE TABLE cat.db.f4 (d double) USING iceberg TBLPROPERTIES ('write.metadata.metrics.default' = 'counts')"
+    },
+    {
+     "sql": "INSERT INTO cat.db.f4 VALUES (1.0D), (NULL)"
+    },
+    {
+     "sql": "CREATE TABLE cat.db.f5 (d double) USING iceberg TBLPROPERTIES ('write.metadata.metrics.default' = 'none')"
+    },
+    {
+     "sql": "INSERT INTO cat.db.f5 VALUES (1.0D)"
+    },
+    {
+     "sql": "CREATE TABLE cat.db.fp (d double, s string, p string) USING iceberg PARTITIONED BY (p)"
+    },
+    {
+     "sql": "INSERT INTO cat.db.fp VALUES (1.0D, 'x', 'a'), (2.0D, 'y', 'b')"
+    },
+    {
+     "sql": "CREATE TABLE cat.db.fe (d double, p string) USING iceberg"
+    },
+    {
+     "sql": "INSERT INTO cat.db.fe VALUES (1.0D, 'a'), (2.0D, 'b')"
+    },
+    {
+     "sql": "ALTER TABLE cat.db.fe ADD PARTITION FIELD p"
+    },
+    {
+     "sql": "INSERT INTO cat.db.fe VALUES (3.0D, 'a')"
+    },
+    {
+     "sql": "CREATE TABLE cat.db.fd (d double) USING iceberg TBLPROPERTIES ('format-version' = '2', 'write.delete.mode' = 'merge-on-read')"
+    },
+    {
+     "sql": "INSERT INTO cat.db.fd VALUES (1.0D), (2.0D)"
+    },
+    {
+     "sql": "DELETE FROM cat.db.fd WHERE d = 2.0D"
+    }
+   ],
+   "cases": [
+    {
+     "id": "agg.zero",
+     "kind": "explain",
+     "sql": "SELECT count(*), count(d), min(d), max(d) FROM cat.db.f0",
+     "result": {
+      "schema": [
+       [
+        "count(1)",
+        "bigint",
+        false
+       ],
+       [
+        "count(d)",
+        "bigint",
+        false
+       ],
+       [
+        "min(d)",
+        "double",
+        true
+       ],
+       [
+        "max(d)",
+        "double",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        2,
+        2,
+        0.0,
+        1.5
+       ]
+      ],
+      "answered_from_metadata": true
+     }
+    },
+    {
+     "id": "agg.neg-zero-and-zero",
+     "kind": "explain",
+     "sql": "SELECT count(*), count(d), min(d), max(d) FROM cat.db.f1",
+     "result": {
+      "schema": [
+       [
+        "count(1)",
+        "bigint",
+        false
+       ],
+       [
+        "count(d)",
+        "bigint",
+        false
+       ],
+       [
+        "min(d)",
+        "double",
+        true
+       ],
+       [
+        "max(d)",
+        "double",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        2,
+        2,
+        -0.0,
+        0.0
+       ]
+      ],
+      "answered_from_metadata": true
+     }
+    },
+    {
+     "id": "agg.neg-zero-only",
+     "kind": "explain",
+     "sql": "SELECT count(*), count(d), min(d), max(d) FROM cat.db.f6",
+     "result": {
+      "schema": [
+       [
+        "count(1)",
+        "bigint",
+        false
+       ],
+       [
+        "count(d)",
+        "bigint",
+        false
+       ],
+       [
+        "min(d)",
+        "double",
+        true
+       ],
+       [
+        "max(d)",
+        "double",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        1,
+        -0.0,
+        -0.0
+       ]
+      ],
+      "answered_from_metadata": true
+     }
+    },
+    {
+     "id": "agg.nan",
+     "kind": "explain",
+     "sql": "SELECT count(*), count(d), min(d), max(d) FROM cat.db.f2",
+     "result": {
+      "schema": [
+       [
+        "count(1)",
+        "bigint",
+        false
+       ],
+       [
+        "count(d)",
+        "bigint",
+        false
+       ],
+       [
+        "min(d)",
+        "double",
+        true
+       ],
+       [
+        "max(d)",
+        "double",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        3,
+        2,
+        1.0,
+        "NaN"
+       ]
+      ],
+      "answered_from_metadata": false
+     }
+    },
+    {
+     "id": "agg.nan.min-only",
+     "kind": "explain",
+     "sql": "SELECT min(d) FROM cat.db.f2",
+     "result": {
+      "schema": [
+       [
+        "min(d)",
+        "double",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1.0
+       ]
+      ],
+      "answered_from_metadata": false
+     }
+    },
+    {
+     "id": "agg.count-only.nan",
+     "kind": "explain",
+     "sql": "SELECT count(*), count(d) FROM cat.db.f2",
+     "result": {
+      "schema": [
+       [
+        "count(1)",
+        "bigint",
+        false
+       ],
+       [
+        "count(d)",
+        "bigint",
+        false
+       ]
+      ],
+      "rows": [
+       [
+        3,
+        2
+       ]
+      ],
+      "answered_from_metadata": true
+     }
+    },
+    {
+     "id": "agg.empty",
+     "kind": "explain",
+     "sql": "SELECT count(*), count(d), min(d), max(d) FROM cat.db.f3",
+     "result": {
+      "schema": [
+       [
+        "count(1)",
+        "bigint",
+        false
+       ],
+       [
+        "count(d)",
+        "bigint",
+        false
+       ],
+       [
+        "min(d)",
+        "double",
+        true
+       ],
+       [
+        "max(d)",
+        "double",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        0,
+        0,
+        null,
+        null
+       ]
+      ],
+      "answered_from_metadata": true
+     }
+    },
+    {
+     "id": "agg.metrics-counts",
+     "kind": "explain",
+     "sql": "SELECT count(*), count(d), min(d), max(d) FROM cat.db.f4",
+     "result": {
+      "schema": [
+       [
+        "count(1)",
+        "bigint",
+        false
+       ],
+       [
+        "count(d)",
+        "bigint",
+        false
+       ],
+       [
+        "min(d)",
+        "double",
+        true
+       ],
+       [
+        "max(d)",
+        "double",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        2,
+        1,
+        1.0,
+        1.0
+       ]
+      ],
+      "answered_from_metadata": false
+     }
+    },
+    {
+     "id": "agg.metrics-counts.count-only",
+     "kind": "explain",
+     "sql": "SELECT count(*), count(d) FROM cat.db.f4",
+     "result": {
+      "schema": [
+       [
+        "count(1)",
+        "bigint",
+        false
+       ],
+       [
+        "count(d)",
+        "bigint",
+        false
+       ]
+      ],
+      "rows": [
+       [
+        2,
+        1
+       ]
+      ],
+      "answered_from_metadata": true
+     }
+    },
+    {
+     "id": "agg.metrics-none",
+     "kind": "explain",
+     "sql": "SELECT count(*) FROM cat.db.f5",
+     "result": {
+      "schema": [
+       [
+        "count(1)",
+        "bigint",
+        false
+       ]
+      ],
+      "rows": [
+       [
+        1
+       ]
+      ],
+      "answered_from_metadata": true
+     }
+    },
+    {
+     "id": "agg.string",
+     "kind": "explain",
+     "sql": "SELECT min(s), max(s) FROM cat.db.fp",
+     "result": {
+      "schema": [
+       [
+        "min(s)",
+        "string",
+        true
+       ],
+       [
+        "max(s)",
+        "string",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "x",
+        "y"
+       ]
+      ],
+      "answered_from_metadata": false
+     }
+    },
+    {
+     "id": "agg.residual-filter",
+     "kind": "explain",
+     "sql": "SELECT count(*), count(d), min(d), max(d) FROM cat.db.f0 WHERE d > 0",
+     "result": {
+      "schema": [
+       [
+        "count(1)",
+        "bigint",
+        false
+       ],
+       [
+        "count(d)",
+        "bigint",
+        false
+       ],
+       [
+        "min(d)",
+        "double",
+        true
+       ],
+       [
+        "max(d)",
+        "double",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        1,
+        1.5,
+        1.5
+       ]
+      ],
+      "answered_from_metadata": false
+     }
+    },
+    {
+     "id": "agg.partition-filter",
+     "kind": "explain",
+     "sql": "SELECT count(*), count(d), min(d), max(d) FROM cat.db.fp WHERE p = 'a'",
+     "result": {
+      "schema": [
+       [
+        "count(1)",
+        "bigint",
+        false
+       ],
+       [
+        "count(d)",
+        "bigint",
+        false
+       ],
+       [
+        "min(d)",
+        "double",
+        true
+       ],
+       [
+        "max(d)",
+        "double",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        1,
+        1.0,
+        1.0
+       ]
+      ],
+      "answered_from_metadata": true
+     }
+    },
+    {
+     "id": "agg.partition-filter.after-evolution",
+     "kind": "explain",
+     "sql": "SELECT count(*), count(d), min(d), max(d) FROM cat.db.fe WHERE p = 'a'",
+     "result": {
+      "schema": [
+       [
+        "count(1)",
+        "bigint",
+        false
+       ],
+       [
+        "count(d)",
+        "bigint",
+        false
+       ],
+       [
+        "min(d)",
+        "double",
+        true
+       ],
+       [
+        "max(d)",
+        "double",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        2,
+        2,
+        1.0,
+        3.0
+       ]
+      ],
+      "answered_from_metadata": false
+     }
+    },
+    {
+     "id": "agg.after-evolution",
+     "kind": "explain",
+     "sql": "SELECT count(*), count(d), min(d), max(d) FROM cat.db.fe",
+     "result": {
+      "schema": [
+       [
+        "count(1)",
+        "bigint",
+        false
+       ],
+       [
+        "count(d)",
+        "bigint",
+        false
+       ],
+       [
+        "min(d)",
+        "double",
+        true
+       ],
+       [
+        "max(d)",
+        "double",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        3,
+        3,
+        1.0,
+        3.0
+       ]
+      ],
+      "answered_from_metadata": true
+     }
+    },
+    {
+     "id": "agg.group-by",
+     "kind": "explain",
+     "sql": "SELECT p, max(d) FROM cat.db.fp GROUP BY p ORDER BY p",
+     "result": {
+      "schema": [
+       [
+        "p",
+        "string",
+        true
+       ],
+       [
+        "max(d)",
+        "double",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        "a",
+        1.0
+       ],
+       [
+        "b",
+        2.0
+       ]
+      ],
+      "answered_from_metadata": false
+     }
+    },
+    {
+     "id": "agg.distinct",
+     "kind": "explain",
+     "sql": "SELECT count(DISTINCT d) FROM cat.db.f0",
+     "result": {
+      "schema": [
+       [
+        "count(DISTINCT d)",
+        "bigint",
+        false
+       ]
+      ],
+      "rows": [
+       [
+        2
+       ]
+      ],
+      "answered_from_metadata": false
+     }
+    },
+    {
+     "id": "agg.expression",
+     "kind": "explain",
+     "sql": "SELECT max(d + 1) FROM cat.db.f0",
+     "result": {
+      "schema": [
+       [
+        "max((d + 1))",
+        "double",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        2.5
+       ]
+      ],
+      "answered_from_metadata": false
+     }
+    },
+    {
+     "id": "agg.with-deletes",
+     "kind": "explain",
+     "sql": "SELECT count(*), count(d), min(d), max(d) FROM cat.db.fd",
+     "result": {
+      "schema": [
+       [
+        "count(1)",
+        "bigint",
+        false
+       ],
+       [
+        "count(d)",
+        "bigint",
+        false
+       ],
+       [
+        "min(d)",
+        "double",
+        true
+       ],
+       [
+        "max(d)",
+        "double",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        1,
+        1.0,
+        1.0
+       ]
+      ],
+      "answered_from_metadata": true
+     }
+    },
+    {
+     "id": "agg.branch",
+     "kind": "explain",
+     "sql": "SELECT count(*), count(d), min(d), max(d) FROM cat.db.f0.branch_b",
+     "result": {
+      "schema": [
+       [
+        "count(1)",
+        "bigint",
+        false
+       ],
+       [
+        "count(d)",
+        "bigint",
+        false
+       ],
+       [
+        "min(d)",
+        "double",
+        true
+       ],
+       [
+        "max(d)",
+        "double",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        1,
+        0.0,
+        0.0
+       ]
+      ],
+      "answered_from_metadata": true
+     }
+    },
+    {
+     "id": "agg.version-as-of",
+     "kind": "explain",
+     "sql": "SELECT count(*), count(d), min(d), max(d) FROM cat.db.f0 VERSION AS OF {S1}",
+     "result": {
+      "schema": [
+       [
+        "count(1)",
+        "bigint",
+        false
+       ],
+       [
+        "count(d)",
+        "bigint",
+        false
+       ],
+       [
+        "min(d)",
+        "double",
+        true
+       ],
+       [
+        "max(d)",
+        "double",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        1,
+        0.0,
+        0.0
+       ]
+      ],
+      "answered_from_metadata": true
+     }
+    },
+    {
+     "id": "agg.option-off",
+     "kind": "conf",
+     "target": "spark.sql.iceberg.aggregate-push-down.enabled",
+     "value": "false",
+     "result": "ok"
+    },
+    {
+     "id": "agg.option-off.zero",
+     "kind": "explain",
+     "sql": "SELECT count(*), count(d), min(d), max(d) FROM cat.db.f1",
+     "result": {
+      "schema": [
+       [
+        "count(1)",
+        "bigint",
+        false
+       ],
+       [
+        "count(d)",
+        "bigint",
+        false
+       ],
+       [
+        "min(d)",
+        "double",
+        true
+       ],
+       [
+        "max(d)",
+        "double",
+        true
+       ]
+      ],
+      "rows": [
+       [
+        2,
+        2,
+        -0.0,
+        -0.0
+       ]
+      ],
+      "answered_from_metadata": false
+     }
+    },
+    {
+     "id": "agg.option-on",
+     "kind": "conf",
+     "target": "spark.sql.iceberg.aggregate-push-down.enabled",
+     "value": null,
+     "result": "ok"
+    }
+   ]
+  }
+ ]
+}
