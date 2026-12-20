@@ -71,9 +71,9 @@ so it lists no operators of its own.
 | `in` / `out` | Rows and batches received and produced. |
 | `compute` | Time in the operator, summed over its drivers; `max` is the largest single driver's share, so `max` close to `compute / drivers` means an even spread and `max` close to `compute` means skew. |
 | `io` | For a source: time waiting for data (I/O), summed, with the per-driver maximum. |
-| `memory wait`, `sink wait` | Time waiting for a memory grant and for a full downstream buffer. |
+| `memory wait`, `sink wait` | Time waiting for a memory grant and for a full downstream buffer, without the time the driver spent spilling its own state meanwhile (shown under `spilled`). |
 | `peak mem` | Peak bytes reserved through the operator's memory consumer, summed over drivers (an upper bound of the true peak). |
-| `spilled` | Spills serviced and the bytes they freed. |
+| `spilled` | Spills serviced, the bytes they freed and the time spent writing them, summed over drivers. |
 | `spill files` | Spill files the operator wrote, requested or on its own (a grace join's partitions, an aggregate's or sort's runs), and the bytes written as stored. |
 | `memory:` (header) | The query pool's peak reserved bytes and its limit (`none` when only the process limit applies). When the scans decoded with memory the pool did not count, also the most such bytes at once (`scan decode unreserved peak`) and the bytes of decode shares revoked to fund other operators (`revoked`). |
 | `scan_reads`, `scan_read_bytes`, `scan_read_wait_ns`, `scan_read_inflight_ns` | A file scan's reads, summed over its splits: fetches completed (the byte ranges the scan asked for together; the I/O scheduler may coalesce them into fewer store requests), the bytes their ranges cover, the time the scan was blocked waiting for a read, and the time reads were outstanding, summed over fetches (each fetch's own duration, never less than the wait for it). Not counted: footer and metadata reads, late-fetch reads, a prefetch dropped before use. The profile's `query.scan_reads_in_flight_mean` is `scan_read_inflight_ns` over the query's wall time (the text report prints it as `scan reads: N in flight on average`). |

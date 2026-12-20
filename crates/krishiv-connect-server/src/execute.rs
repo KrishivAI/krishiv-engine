@@ -402,19 +402,26 @@ pub async fn execute_plan(
                         }
                         .into()
                     };
-                    let Executed::Relation(requested) = Box::pin(execution_plan(
-                        entry,
-                        root.get().ok_or_else(lost)?,
-                        limits,
-                        &query_options,
-                        &helper_options,
-                    ))
-                    .await?
-                    else {
-                        return Err(lost());
-                    };
-                    let df = requested.frame(session, query_options.clone()).await?;
-                    df.schema_boxed().await?;
+                    let analyzed = async {
+                        let Executed::Relation(requested) = Box::pin(execution_plan(
+                            entry,
+                            root.get().ok_or_else(lost)?,
+                            limits,
+                            &query_options,
+                            &helper_options,
+                        ))
+                        .await?
+                        else {
+                            return Err(lost());
+                        };
+                        let df = requested.frame(session, query_options.clone()).await?;
+                        df.schema_boxed().await?;
+                        Ok::<_, KrishivError>(())
+                    }
+                    .await;
+                    // Also when the analysis failed, as Spark's `finally`.
+                    sql_command::drop_reference_views(entry, command).await;
+                    analyzed?;
                     let relation = deep(|| match root.get().and_then(|p| p.op_type.as_ref()) {
                         Some(OpType::Root(relation)) => Some((**relation).clone()),
                         _ => None,
@@ -886,7 +893,7 @@ pub(crate) async fn load_persisted_udfs(entry: &SessionEntry) {
     let session = entry.session();
     // A read-only session runs no client code (ON-E1), so it loads none and asks nothing: asking
     // would write a `krishiv::audit` refusal for a request that was not refused.
-    if session.is_read_only() {
+    if session.is_restricted() {
         entry.python().skip_load();
         return;
     }
