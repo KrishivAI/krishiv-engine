@@ -173,6 +173,8 @@ pub(crate) struct IcebergWriteSink {
     /// Files roll over at this size instead of the table's `write.target-file-size-bytes`
     /// (`rewrite_data_files`' `write-max-file-size`).
     target_file_bytes: Option<u64>,
+    /// The table sort order the rows come sorted by, recorded on every file.
+    sort_order_id: Option<i32>,
 }
 
 impl std::fmt::Debug for IcebergWriteSink {
@@ -311,6 +313,13 @@ impl IcebergWriteSink {
         self
     }
 
+    /// This sink's files recorded as sorted by the table's sort order `id`.
+    #[must_use]
+    pub(crate) fn with_sort_order_id(mut self, id: i32) -> Self {
+        self.sort_order_id = Some(id);
+        self
+    }
+
     /// Records the caller's idempotency key in the snapshot's summary; a table that already has a
     /// snapshot with it gets no commit (E34).
     #[must_use]
@@ -383,6 +392,7 @@ impl IcebergWriteSink {
             sketch_columns,
             overwrite,
             target_file_bytes: None,
+            sort_order_id: None,
         })
     }
 
@@ -716,6 +726,9 @@ impl Sink for IcebergWriteSink {
         }
         if let Some(bytes) = self.target_file_bytes {
             writer = writer.with_target_file_bytes(bytes)?;
+        }
+        if let Some(id) = self.sort_order_id {
+            writer = writer.with_sort_order_id(id);
         }
         let (batches_tx, batches_rx) = mpsc::channel(QUEUED_BATCHES);
         let (commit_tx, commit_rx) = oneshot::channel();

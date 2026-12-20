@@ -276,6 +276,7 @@ pub(super) fn bound_columns(e: &Expr, out: &mut Vec<krishiv_plan::BoundColumn>) 
                 bound_columns(a, out);
             }
         }
+        ExprNode::Cast { expr, .. } => bound_columns(expr, out),
         _ => {}
     }
 }
@@ -287,8 +288,58 @@ pub const REWRITE_WRITE_MAX_OPTION: &str = "__krishiv_rewrite_write_max_file_siz
 /// [`RowLevelTable::group_rewriter`], not its statement rewriter.
 pub const REWRITE_GROUP_OPTION: &str = "__krishiv_rewrite_group";
 
+/// The `RowLevelWrite` option carrying the id of the table sort order a compaction group's rows
+/// come sorted by (absent or `0`: no order of the table).
+pub const REWRITE_SORT_ORDER_OPTION: &str = "__krishiv_rewrite_sort_order_id";
+
+/// A table's own transform of a column, sorted by (Iceberg's `bucket(4, id)`): the rewrite adds
+/// its values to the rows it reads, sorts by them and drops them before the write.
+pub trait RewriteTransform: Send + Sync + fmt::Debug {
+    /// The type of the values.
+    fn data_type(&self) -> krishiv_types::DataType;
+
+    /// The values for the rows of `column`, the key's top-level column; null for a null source.
+    ///
+    /// # Errors
+    /// A value the transform cannot take.
+    fn apply(&self, column: &arrow_array::ArrayRef) -> Result<arrow_array::ArrayRef>;
+}
+
+/// One key of a rewrite's sort.
+#[derive(Debug, Clone)]
+pub struct RewriteKey {
+    /// The source column, by its names from the top-level column down.
+    pub column: Vec<String>,
+    /// The transform of it, `None` for the column itself.
+    pub transform: Option<Arc<dyn RewriteTransform>>,
+    /// Whether the key is sorted downwards.
+    pub descending: bool,
+    /// Whether nulls come first.
+    pub nulls_first: bool,
+}
+
+/// How a `rewrite_data_files` call orders the rows it writes.
+#[derive(Debug, Clone, Default)]
+pub struct RewriteOrder {
+    /// Whether the call's strategy is `sort` (its options differ from bin-packing's).
+    pub sort: bool,
+    /// The id of the table sort order the keys are, `0` when they are none of the table's.
+    pub sort_order_id: i32,
+    /// The keys, first to last; empty for rows written as they are read.
+    pub keys: Vec<RewriteKey>,
+}
+
+/// The typed form of a resolved `filter` keeping exactly the rows it keeps, over the columns it
+/// names; `None` when any part of it has none.
+#[must_use]
+pub fn exact_pushdown(filter: &Expr) -> Option<krishiv_io::PushdownExpr> {
+    let mut columns = Vec::new();
+    bound_columns(filter, &mut columns);
+    super::pushdown::translate_exact(filter, &columns)
+}
+
 /// One file group of a `rewrite_data_files` plan.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct RewriteGroup {
     /// The group's files (values of `_krishiv_row_file`, for [`RowLevelTable::scan_files`]).
     pub files: Vec<Vec<u8>>,
@@ -298,6 +349,9 @@ pub struct RewriteGroup {
     pub write_max_file_size: i64,
     /// How many files the group is expected to write.
     pub expected_output_files: usize,
+    /// Keys to sort by before the call's own when its order has any: the partition the rows are
+    /// written to, for a group whose files are of another partition spec.
+    pub cluster: Vec<RewriteKey>,
 }
 
 /// One table, at the version a row-level statement read, that the statement can change.
@@ -347,14 +401,39 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
         .into())
     }
 
-    /// The file groups a `rewrite_data_files` call with `options` compacts, planned over the
-    /// table's snapshot (nothing is read or written).
+    /// The order a `rewrite_data_files` call with these `strategy` and `sort_order` arguments
+    /// writes in; `table` is the table's full name, for messages.
     ///
     /// # Errors
-    /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for a bad option; `UNSUPPORTED_FEATURE` unless the
-    /// table overrides it.
-    fn plan_rewrite(&self, options: &BTreeMap<String, String>) -> Result<Vec<RewriteGroup>> {
-        let _ = options;
+    /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for an argument the table refuses;
+    /// `UNSUPPORTED_FEATURE` unless the table overrides it.
+    fn rewrite_order(
+        &self,
+        table: &str,
+        strategy: Option<&str>,
+        sort_order: Option<&str>,
+    ) -> Result<RewriteOrder> {
+        let _ = (table, strategy, sort_order);
+        Err(krishiv_common::error::KrishivUnsupportedFeature {
+            feature: "rewriting data files of this table".to_owned(),
+        }
+        .into())
+    }
+
+    /// The file groups a `rewrite_data_files` call with `options` compacts in `order`, planned
+    /// over the table's snapshot (nothing is read or written). With a `filter`, only files that
+    /// may hold a row it keeps are planned; their other rows are rewritten with them.
+    ///
+    /// # Errors
+    /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for a bad option or a filter the table cannot
+    /// evaluate; `UNSUPPORTED_FEATURE` unless the table overrides it.
+    fn plan_rewrite(
+        &self,
+        options: &BTreeMap<String, String>,
+        order: &RewriteOrder,
+        filter: Option<&krishiv_io::PushdownExpr>,
+    ) -> Result<Vec<RewriteGroup>> {
+        let _ = (options, order, filter);
         Err(krishiv_common::error::KrishivUnsupportedFeature {
             feature: "rewriting data files of this table".to_owned(),
         }

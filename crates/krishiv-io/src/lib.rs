@@ -28,6 +28,7 @@
 #![forbid(unsafe_code)]
 
 pub mod avro;
+mod binary_file;
 mod commit;
 pub mod commit_log;
 mod constants;
