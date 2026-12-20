@@ -159,6 +159,18 @@ fn identity_bytes_are_null_safe_and_bit_exact() {
     assert!(k.iter().all(Vec::is_empty));
 }
 
+#[test]
+fn a_batch_without_an_identity_column_is_an_error_not_a_panic() {
+    let d = MvDelta::new("mv", None, vec![rows(&[(Some(1), 0.0, 1)])]).unwrap();
+    let enc = d.encoder().unwrap();
+    let b = rows(&[(Some(1), 0.0, 1)]);
+    let none = b.data().project(&[]).unwrap();
+    assert!(
+        enc.encode_batch(&none).is_err(),
+        "a missing identity column is an error"
+    );
+}
+
 /// A table whose checks and attempts are scripted in order; records the calls.
 struct Script {
     own: Mutex<Vec<Option<OwnCommit>>>,

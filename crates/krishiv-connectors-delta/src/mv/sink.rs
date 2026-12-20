@@ -204,12 +204,17 @@ impl DeltaMvTable {
         writer: &mut DriverWriter,
         batch: &RecordBatch,
     ) -> Result<(), KrishivError> {
-        let bytes = batch
-            .get_array_memory_size()
-            .saturating_mul(2)
-            .saturating_add(writer.deficit);
-        if writer.reservation().try_grow(bytes).is_err() {
+        let need = |deficit: usize| {
+            batch
+                .get_array_memory_size()
+                .saturating_mul(2)
+                .saturating_add(deficit)
+        };
+        let first = need(writer.deficit);
+        if writer.reservation().try_grow(first).is_err() {
             writer.flush().await?;
+            // Sized from the state after the flush, which may have settled the deficit.
+            let bytes = need(writer.deficit);
             writer
                 .reservation()
                 .try_grow(bytes)

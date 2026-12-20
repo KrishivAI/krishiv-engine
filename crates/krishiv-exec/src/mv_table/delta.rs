@@ -352,11 +352,18 @@ impl KeyEncoder {
     /// # Errors
     /// As [`Self::encode`].
     pub fn encode_batch(&self, batch: &RecordBatch) -> Result<Vec<Vec<u8>>> {
-        let columns: Vec<ArrayRef> = self
-            .columns
-            .iter()
-            .map(|i| std::sync::Arc::clone(batch.column(*i)))
-            .collect();
+        let columns =
+            self.columns
+                .iter()
+                .map(|i| {
+                    batch.columns().get(*i).map(std::sync::Arc::clone).ok_or_else(|| {
+                    internal(format!(
+                        "the MV row identity column {i} is missing from a batch of {} columns",
+                        batch.num_columns()
+                    ))
+                })
+                })
+                .collect::<Result<Vec<ArrayRef>>>()?;
         self.encode(&columns, batch.num_rows())
     }
 }
