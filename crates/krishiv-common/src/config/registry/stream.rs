@@ -191,6 +191,25 @@ pub static STREAM_MAX_EPOCH_ATTEMPTS: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// How many checkpoints a streaming query keeps to fall back to (S0 §5.5, S2 R16 (b)).
+pub static STREAM_MIN_EPOCHS_TO_RETAIN: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.minEpochsToRetain",
+    // Spark accepts any int when it is set and refuses one below 1 when the query starts
+    // ("minBatchesToRetain has to be positive"); the coordinator refuses it there too.
+    value_type: ValueType::Int32 { min: i32::MIN },
+    default: Some(ConfigValue::Int(100)),
+    doc: "Number of the newest readable checkpoints a streaming query keeps, so a restart can \
+          fall back to an older one when the newest cannot be restored; an older checkpoint is \
+          deleted, and its state released, once a newer one is durable. At least 1, checked when \
+          the query starts. Spark's `spark.sql.streaming.minBatchesToRetain`. Fixed for a run \
+          when it starts. Nothing reads it yet: it takes effect when streaming queries run on \
+          the epoch coordinator (0.4).",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.streaming.minBatchesToRetain"),
+};
+
 /// How long a recovering streaming query waits for its old tasks to close (S2 R16 (a)).
 pub static STREAM_RECOVERY_CLOSE_TIMEOUT: ConfigEntry = ConfigEntry {
     key: "krishiv.stream.recovery.closeTimeout",

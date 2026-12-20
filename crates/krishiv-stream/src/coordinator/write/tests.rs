@@ -54,6 +54,10 @@ impl CheckpointStore for GatedStore {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<String>, KrishivError>> {
         self.inner.list(prefix)
     }
+
+    fn delete<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<(), KrishivError>> {
+        self.inner.delete(path)
+    }
 }
 
 impl GatedStore {

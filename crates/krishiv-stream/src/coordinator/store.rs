@@ -4,7 +4,7 @@
 //! R13's three outcomes; [`MemoryCheckpointStore`] is the in-memory store with injected faults
 //! (a create that lands and still fails, a lost one, a late one). S7 adds the object-store store.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use futures::future::BoxFuture;
@@ -54,6 +54,12 @@ pub trait CheckpointStore: Send + Sync {
     /// # Errors
     /// When the store cannot be listed.
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<String>, KrishivError>>;
+
+    /// Deletes the file at `path`; a path with no file is no error (R16 (b), S0 §5.5).
+    ///
+    /// # Errors
+    /// When the store cannot say whether the file is gone.
+    fn delete<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<(), KrishivError>>;
 }
 
 /// Creates `bytes` at `path` (R13). An "exists" answer is read back: identical bytes are this
@@ -97,6 +103,7 @@ struct Inner {
     files: BTreeMap<String, Vec<u8>>,
     faults: BTreeMap<String, Vec<PutFault>>,
     late: Vec<(String, Vec<u8>)>,
+    failing_deletes: BTreeSet<String>,
 }
 
 /// An in-memory [`CheckpointStore`] with faults injected per path, for tests and the simulator.
@@ -132,6 +139,16 @@ impl MemoryCheckpointStore {
         for (path, bytes) in std::mem::take(&mut inner.late) {
             inner.files.entry(path).or_insert(bytes);
         }
+    }
+
+    /// Makes every delete of `path` fail (the file stays) until [`Self::heal_delete`].
+    pub fn fail_delete(&self, path: &str) {
+        self.lock().failing_deletes.insert(path.to_owned());
+    }
+
+    /// Lets deletes of `path` succeed again.
+    pub fn heal_delete(&self, path: &str) {
+        self.lock().failing_deletes.remove(path);
     }
 
     /// The file at `path`, read without a fault.
@@ -200,6 +217,22 @@ impl CheckpointStore for MemoryCheckpointStore {
             .cloned()
             .collect();
         Box::pin(async move { Ok(paths) })
+    }
+
+    fn delete<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<(), KrishivError>> {
+        let outcome = {
+            let mut inner = self.lock();
+            if inner.failing_deletes.contains(path) {
+                Err(InternalError {
+                    message: format!("injected failed delete of checkpoint file {path}"),
+                }
+                .into())
+            } else {
+                inner.files.remove(path);
+                Ok(())
+            }
+        };
+        Box::pin(async move { outcome })
     }
 }
 

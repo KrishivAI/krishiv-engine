@@ -159,6 +159,10 @@ impl CheckpointStore for Flaky {
     fn list<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<String>, KrishivError>> {
         Box::pin(async { Ok(Vec::new()) })
     }
+
+    fn delete<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 #[tokio::test]
@@ -172,4 +176,22 @@ async fn a_read_back_that_fails_or_finds_nothing_is_unknown() {
     };
     assert!(e.to_string().contains("gone at read-back"), "{e}");
     assert!(Flaky { read: None }.list("").await.unwrap().is_empty());
+    Flaky { read: None }.delete(PATH).await.unwrap();
+}
+
+#[tokio::test]
+async fn delete_removes_the_file_an_absent_one_is_no_error_and_a_fault_keeps_it() {
+    let store = MemoryCheckpointStore::new();
+    assert!(matches!(
+        create(&store, PATH, &ours()).await,
+        CreateOutcome::Created
+    ));
+    store.fail_delete(PATH);
+    let err = store.delete(PATH).await.unwrap_err();
+    assert!(err.to_string().contains("failed delete"), "{err}");
+    assert!(store.get(PATH).is_some());
+    store.heal_delete(PATH);
+    store.delete(PATH).await.unwrap();
+    assert_eq!(store.get(PATH), None);
+    store.delete(PATH).await.unwrap();
 }

@@ -26,6 +26,14 @@
 //! `krishiv.stream.cancelGracePeriod`; one still running then makes the failure not retryable
 //! ([`EpochBatchedLoop::retryable`]) and is kept until it returns
 //! ([`EpochBatchedLoop::wait_straggler`]).
+//!
+//! R16 (b) (S0 §5.5): after an epoch's manifest is durable (and its group committed), the
+//! manifests that leave [`Retention`] are deleted, each `manifests/<e>` **before** its state is
+//! released, then every live source task gets one `Release` naming the newest released epoch
+//! (each task knows its own instances; S7 targets the tasks that own each named instance). The
+//! deletes run in epoch order and stop at the first failure: that manifest and the later ones go
+//! back to the retention and are tried again with the next durable manifest, so a release never
+//! passes a manifest that can still be read.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::poll_fn;
@@ -41,6 +49,7 @@ use krishiv_types::stream::{EpochContext, EpochId, EpochRecord, SourceId, Source
 use super::cut::{Assignment, NoDataRule, OperatorNoData, first_seen, has_new_data, read_starts};
 use super::epoch::{AckOutcome, EpochTracker};
 use super::io::{BatchSinkHook, CoordinatorEvent, CoordinatorIo, Offsets};
+use super::retention::{Leaving, Retention};
 use super::store::{CheckpointStore, CreateOutcome};
 use super::watermark::{TaskAck, WatermarkTracker};
 use super::write::{Write, WriteDone, WriteKind, WriteLane};
@@ -50,6 +59,9 @@ use crate::marker::{encode_marker, marker_path};
 use crate::record::{encode_record, record_path};
 use crate::source::ReadLimit;
 use crate::task::{AckKind, SourceControl};
+
+/// `krishiv.stream.minEpochsToRetain`'s default (Spark's `minBatchesToRetain`).
+const DEFAULT_MIN_EPOCHS_TO_RETAIN: u32 = 100;
 
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
@@ -106,8 +118,10 @@ pub struct CloseOutcome {
 /// The epoch-batched coordinator loop; see the module docs.
 pub struct EpochBatchedLoop<'a> {
     io: &'a dyn CoordinatorIo,
+    store: &'a dyn CheckpointStore,
     lane: WriteLane<'a>,
     config: LoopConfig,
+    retention: Retention,
     tracker: EpochTracker,
     watermarks: WatermarkTracker,
     no_data: NoDataRule,
@@ -173,8 +187,10 @@ impl<'a> EpochBatchedLoop<'a> {
         let assignment = Assignment::new(config.tasks.iter().copied());
         Self {
             io,
+            store,
             lane: WriteLane::new(store),
             config,
+            retention: Retention::new(DEFAULT_MIN_EPOCHS_TO_RETAIN, []),
             tracker,
             watermarks,
             no_data,
@@ -195,6 +211,21 @@ impl<'a> EpochBatchedLoop<'a> {
             straggler: None,
             poisoned: false,
         }
+    }
+
+    /// The run's manifest retention (R16 (b)), built from `krishiv.stream.minEpochsToRetain`
+    /// and the settled listing; without it the loop keeps Spark's default of 100 manifests and
+    /// knows none from before the run.
+    #[must_use]
+    pub fn with_retention(mut self, retention: Retention) -> Self {
+        self.retention = retention;
+        self
+    }
+
+    /// The run's manifest retention (R16 (b)).
+    #[must_use]
+    pub fn retention(&self) -> &Retention {
+        &self.retention
     }
 
     /// Whether the failure this loop returned may be retried by a restore in place (S0 §2.7):
@@ -520,10 +551,44 @@ impl<'a> EpochBatchedLoop<'a> {
             };
             self.tracker.committed(epoch)?;
         }
+        self.release(epoch).await?;
         self.next = epoch
             .next()
             .ok_or_else(|| internal("the epoch id ran out".to_owned()))?;
         Ok(EpochOutcome::Ran(epoch))
+    }
+
+    /// R16 (b): `epoch`'s manifest is durable; deletes the manifests that left retention, oldest
+    /// first, then releases the newest one deleted to every live source task.
+    async fn release(&mut self, epoch: EpochId) -> Result<(), KrishivError> {
+        let leaving = self.retention.durable(epoch);
+        let mut back = Leaving::default();
+        for gone in leaving.unreadable {
+            if self.store.delete(&Manifest::path(gone)).await.is_err() {
+                back.unreadable.push(gone);
+            }
+        }
+        let mut released = None;
+        for gone in leaving.release {
+            if !back.release.is_empty() || self.store.delete(&Manifest::path(gone)).await.is_err() {
+                back.release.push(gone);
+            } else {
+                released = Some(gone);
+            }
+        }
+        if !back.is_empty() {
+            self.retention.retry(back);
+        }
+        let Some(through) = released else {
+            return Ok(());
+        };
+        let tasks: Vec<TaskId> = self.assignment.tasks().collect();
+        for task in tasks {
+            self.io
+                .send(task, SourceControl::Release { epoch: through })
+                .await?;
+        }
+        Ok(())
     }
 
     /// One turn of the `select` (R12): the next event or the next finished write.

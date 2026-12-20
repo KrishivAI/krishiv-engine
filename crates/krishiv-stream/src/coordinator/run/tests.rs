@@ -18,6 +18,7 @@ use crate::coordinator::cut::NoDataRule;
 use crate::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
 };
+use crate::coordinator::retention::{ManifestState, Retention};
 use crate::coordinator::store::{CheckpointStore, MemoryCheckpointStore};
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::manifest::Manifest;
@@ -832,4 +833,120 @@ async fn the_close_wait_reads_closes_and_times_out_on_an_unreachable_task() {
     // Its own close ends a later wait at once.
     let _sent = io.tx.send(closed(task(0), GEN));
     assert!(run.wait_for_close().await);
+}
+
+impl FakeIo {
+    /// Every `Release` sent, in order.
+    fn releases(&self) -> Vec<(TaskId, EpochId)> {
+        self.sent
+            .lock()
+            .map(|sent| {
+                sent.iter()
+                    .filter_map(|(task, msg)| match msg {
+                        SourceControl::Release { epoch } => Some((*task, *epoch)),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// Runs the next epoch with new data and checks it ran.
+async fn next_epoch(run: &mut EpochBatchedLoop<'_>, io: &FakeIo, n: u8) {
+    io.end.store(n + 1, Ordering::SeqCst);
+    assert_eq!(
+        run.run_epoch(i64::from(n), &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(u64::from(n))))
+    );
+}
+
+/// R16 (b): a manifest leaving retention is deleted, then its epoch is released to every live
+/// source task; the newest `minEpochsToRetain` manifests stay.
+#[tokio::test]
+async fn a_manifest_leaving_retention_is_deleted_then_released_to_every_task() {
+    let io = FakeIo::new(1);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store).with_retention(Retention::new(2, []));
+    next_epoch(&mut run, &io, 0).await;
+    next_epoch(&mut run, &io, 1).await;
+    assert!(io.releases().is_empty());
+    next_epoch(&mut run, &io, 2).await;
+    assert_eq!(store.get(&Manifest::path(EpochId(0))), None);
+    for e in [1, 2] {
+        assert!(store.get(&Manifest::path(EpochId(e))).is_some(), "{e}");
+    }
+    assert_eq!(
+        io.releases(),
+        vec![(task(0), EpochId(0)), (task(1), EpochId(0))]
+    );
+    // Records and markers stay (they go with S7's cleanup, back to the oldest retained).
+    assert!(store.get(&record_path(EpochId(0))).is_some());
+    assert!(store.get(&marker_path(EpochId(0))).is_some());
+    assert_eq!(run.retention().oldest_retained(), Some(EpochId(1)));
+}
+
+/// R16 (b): a failed delete releases nothing past it; it is tried again with the next durable
+/// manifest, and the release then names the newest deleted.
+#[tokio::test]
+async fn a_failed_manifest_delete_holds_the_release_until_it_is_deleted() {
+    let io = FakeIo::new(1);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store).with_retention(Retention::new(1, []));
+    next_epoch(&mut run, &io, 0).await;
+    store.fail_delete(&Manifest::path(EpochId(0)));
+    next_epoch(&mut run, &io, 1).await;
+    assert!(store.get(&Manifest::path(EpochId(0))).is_some());
+    assert!(
+        io.releases().is_empty(),
+        "nothing released past a manifest still readable"
+    );
+    store.heal_delete(&Manifest::path(EpochId(0)));
+    next_epoch(&mut run, &io, 2).await;
+    for e in [0, 1] {
+        assert_eq!(store.get(&Manifest::path(EpochId(e))), None, "{e}");
+    }
+    assert_eq!(
+        io.releases(),
+        vec![(task(0), EpochId(1)), (task(1), EpochId(1))]
+    );
+}
+
+/// R16 (b): the settled listing's manifests count; an unreadable one takes no slot, is deleted
+/// once older than the oldest retained manifest, and is never released; a failed delete of it
+/// is tried again.
+#[tokio::test]
+async fn listed_manifests_count_and_an_unreadable_one_is_only_deleted() {
+    let io = FakeIo::new(1);
+    let store = MemoryCheckpointStore::new();
+    for (e, body) in [(0_u64, b"old".as_slice()), (1, b"bad".as_slice())] {
+        assert!(matches!(
+            crate::coordinator::store::create(&store, &Manifest::path(EpochId(e)), body).await,
+            crate::coordinator::store::CreateOutcome::Created
+        ));
+    }
+    let found = [
+        (EpochId(0), ManifestState::Usable),
+        (EpochId(1), ManifestState::Unreadable),
+    ];
+    let mut run = new_loop(&io, &store).with_retention(Retention::new(1, found));
+    store.fail_delete(&Manifest::path(EpochId(1)));
+    // The run's first epoch (2, as after a restore at 1) pushes out 0 and then 1.
+    run.next = EpochId(2);
+    next_epoch(&mut run, &io, 2).await;
+    assert_eq!(store.get(&Manifest::path(EpochId(0))), None);
+    assert!(store.get(&Manifest::path(EpochId(1))).is_some());
+    assert_eq!(
+        io.releases(),
+        vec![(task(0), EpochId(0)), (task(1), EpochId(0))]
+    );
+    store.heal_delete(&Manifest::path(EpochId(1)));
+    next_epoch(&mut run, &io, 3).await;
+    assert_eq!(store.get(&Manifest::path(EpochId(1))), None);
+    assert_eq!(
+        io.releases().last(),
+        Some(&(task(1), EpochId(2))),
+        "1 was never released"
+    );
+    assert!(!io.releases().iter().any(|(_, e)| *e == EpochId(1)));
 }

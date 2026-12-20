@@ -245,6 +245,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STREAM_CANCEL_GRACE_PERIOD,
     ),
     (
+        "krishiv.stream.minEpochsToRetain",
+        &STREAM_MIN_EPOCHS_TO_RETAIN,
+    ),
+    (
         "krishiv.ui.embed.hideAttribution",
         &UI_EMBED_HIDE_ATTRIBUTION,
     ),
@@ -692,6 +696,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "spark.sql.sources.bucketing.maxBuckets",
         &BUCKETING_MAX_BUCKETS,
+    ),
+    (
+        "spark.sql.streaming.minBatchesToRetain",
+        &STREAM_MIN_EPOCHS_TO_RETAIN,
     ),
     (
         "spark.sql.variant.inferShreddingSchema",

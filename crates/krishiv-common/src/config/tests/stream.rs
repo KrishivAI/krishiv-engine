@@ -137,3 +137,25 @@ fn coordinator_cadence_entries_parse_and_default() {
         assert!(lookup(key).is_some(), "{key}");
     }
 }
+
+/// S2 R16 (b): `krishiv.stream.minEpochsToRetain` defaults to Spark's 100 and is set through
+/// Spark's `spark.sql.streaming.minBatchesToRetain` too; as in Spark 4.2.0, `0` and `-1` are
+/// accepted when set (the query refuses them when it starts).
+#[test]
+fn min_epochs_to_retain_aliases_spark_and_takes_any_int() {
+    let mut c = Config::new();
+    let int = |c: &Config| match c.get(&STREAM_MIN_EPOCHS_TO_RETAIN) {
+        Some(ConfigValue::Int(n)) => Some(*n),
+        _ => None,
+    };
+    assert_eq!(int(&c), Some(100));
+    c.set("spark.sql.streaming.minBatchesToRetain", "3")
+        .unwrap();
+    assert_eq!(int(&c), Some(3));
+    c.set("krishiv.stream.minEpochsToRetain", "0").unwrap();
+    assert_eq!(int(&c), Some(0));
+    c.set("spark.sql.streaming.minBatchesToRetain", "-1")
+        .unwrap();
+    assert_eq!(int(&c), Some(-1));
+    assert!(c.set("krishiv.stream.minEpochsToRetain", "many").is_err());
+}
