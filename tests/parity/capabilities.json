@@ -1082,6 +1082,7 @@
  {"name":"WindowSpec.new","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"DataFrameReader.changes","kind":"method","python":"no","rust":"no","js":"no"},
  {"name":"DataFrameReader.csv","kind":"method","python":"yes","rust":"no","js":"yes"},
+ {"name":"DataFrameReader.excel","kind":"method","python":"yes","rust":"no","js":"no"},
  {"name":"DataFrameReader.format","kind":"method","python":"yes","rust":"yes","js":"no"},
  {"name":"DataFrameReader.jdbc","kind":"method","python":"exception","rust":"exception","js":"exception"},
  {"name":"DataFrameReader.json","kind":"method","python":"yes","rust":"no","js":"yes"},

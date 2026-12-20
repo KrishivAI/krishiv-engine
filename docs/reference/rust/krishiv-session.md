@@ -154,6 +154,11 @@ Everything, including durable writes, DDL and cluster changes.
     unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
     ```
 
+- **Comparable**
+  - ```rust
+    fn compare(self: &Self, key: &K) -> Ordering { /* ... */ }
+    ```
+
 - **Copy**
 - **Debug**
   - ```rust
@@ -167,6 +172,10 @@ Everything, including durable writes, DDL and cluster changes.
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -340,6 +349,10 @@ The SQL statement API (`/api/sql/v1/`, on the Spark Connect listener).
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -486,6 +499,10 @@ principal's name as the user name.
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -779,6 +796,10 @@ pub struct Authenticated {
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -930,6 +951,10 @@ The peer failed too often and is refused for a while.
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -1378,6 +1403,10 @@ reads `${env:..}` / `${system:..}` as Spark does. Never for a runtime that serve
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -1507,6 +1536,11 @@ An in-memory catalog.
     unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
     ```
 
+- **Comparable**
+  - ```rust
+    fn compare(self: &Self, key: &K) -> Ordering { /* ... */ }
+    ```
+
 - **Copy**
 - **Debug**
   - ```rust
@@ -1515,6 +1549,10 @@ An in-memory catalog.
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -1649,6 +1687,10 @@ The user's own token, when its audience names the catalog.
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -1755,6 +1797,10 @@ pub struct ActorClient {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -1937,6 +1983,10 @@ Fields:
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -2053,6 +2103,10 @@ The server's credentials under `krishiv.io.objectStore.allowedPrefixes`.
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -2198,6 +2252,10 @@ pub struct CatalogDecl {
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -2321,6 +2379,10 @@ pub struct CatalogDeclarations {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -2542,6 +2604,11 @@ pub struct IdentityKey {
     unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
     ```
 
+- **Comparable**
+  - ```rust
+    fn compare(self: &Self, key: &K) -> Ordering { /* ... */ }
+    ```
+
 - **Debug**
   - ```rust
     fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
@@ -2549,6 +2616,10 @@ pub struct IdentityKey {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -3835,6 +3906,10 @@ pub struct SchemaVersion {
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -3962,6 +4037,10 @@ pub struct QueryRef {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -4496,6 +4575,10 @@ The exact figures at the query's end.
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -4621,6 +4704,10 @@ pub struct UsageRecordId {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -4938,6 +5025,10 @@ pub enum EventKindTag {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -5929,6 +6020,10 @@ The `system` policy (the role matrix).
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -6046,6 +6141,10 @@ pub struct DeniedCount {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -6383,6 +6482,10 @@ The `external` provider: a `krishiv.access.v1` policy service.
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -6776,6 +6879,10 @@ pub struct Database {
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -6893,6 +7000,10 @@ pub struct Table {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -7020,6 +7131,10 @@ pub struct Column {
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -7137,6 +7252,10 @@ pub struct Function {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -7783,6 +7902,10 @@ The stream was cancelled.
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
 
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
 - **ErasedDestructor**
 - **Freeze**
 - **From**
@@ -7896,6 +8019,10 @@ pub struct AgentResult {
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
@@ -8115,6 +8242,10 @@ The query was cancelled ([`AgentStatus::StoppedCancelled`]).
 
 - **Eq**
 - **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
   - ```rust
     fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
     ```
