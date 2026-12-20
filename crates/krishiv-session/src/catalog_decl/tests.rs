@@ -1042,3 +1042,85 @@ fn delegated_debug_hides_userinfo_and_secret() {
     assert_eq!(Delegation::Exchange.name(), "exchange");
     assert_eq!(Delegation::Forward.name(), "forward");
 }
+
+/// Iceberg's JDBC ("SQL") catalog on a SQLite file (IF-2a): `type = sql` as PyIceberg names it, `sqlite`, and Spark's
+/// `type = jdbc`, each with a SQLite URI in SQLAlchemy's or Java's form; `catalogName` is its one option.
+#[test]
+fn sql_catalogs_parse_from_every_spelling() {
+    for pairs in [
+        vec![
+            ("krishiv.catalog.lake.type", "sql"),
+            (
+                "krishiv.catalog.lake.uri",
+                "sqlite:////var/lib/k/catalog.db",
+            ),
+            ("krishiv.catalog.lake.option.catalogName", "warehouse"),
+        ],
+        vec![
+            ("krishiv.catalog.lake.type", "sqlite"),
+            (
+                "krishiv.catalog.lake.uri",
+                "jdbc:sqlite:/var/lib/k/catalog.db",
+            ),
+        ],
+        vec![
+            (
+                "spark.sql.catalog.lake",
+                "org.apache.iceberg.spark.SparkCatalog",
+            ),
+            ("spark.sql.catalog.lake.type", "jdbc"),
+            (
+                "spark.sql.catalog.lake.uri",
+                "jdbc:sqlite:/var/lib/k/catalog.db",
+            ),
+        ],
+    ] {
+        let d = parse(&pairs, DeclMode::Server).unwrap();
+        assert_eq!(d.catalogs[0].kind, CatalogType::Sqlite, "{pairs:?}");
+    }
+    let mut refused: Vec<(Vec<(&str, &str)>, &str)> = Vec::new();
+    for uri in [None, Some("https://example.com/catalog.db")] {
+        let mut pairs = vec![("krishiv.catalog.lake.type", "sql")];
+        if let Some(u) = uri {
+            pairs.push(("krishiv.catalog.lake.uri", u));
+        }
+        refused.push((pairs, "krishiv.catalog.lake.uri"));
+    }
+    refused.push((
+        vec![
+            ("krishiv.catalog.lake.type", "sql"),
+            ("krishiv.catalog.lake.uri", "sqlite:////x.db"),
+            ("krishiv.catalog.lake.option.write", "true"),
+        ],
+        "krishiv.catalog.lake.option.write",
+    ));
+    for (pairs, key) in refused {
+        let e = parse(&pairs, DeclMode::Embedded).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_INVALID_CONFIG_VALUE",
+            "{pairs:?}: {e}"
+        );
+        assert!(e.to_string().contains(key), "{pairs:?}: {e}");
+    }
+}
+
+#[test]
+fn option_write_is_a_unity_option_and_no_memory_option() {
+    let unity = [
+        ("krishiv.catalog.lake.type", "unity"),
+        ("krishiv.catalog.lake.uri", "https://uc.example.com"),
+        ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+        ("krishiv.catalog.lake.option.write", "true"),
+    ];
+    let d = parse(&unity, DeclMode::Embedded).unwrap();
+    assert_eq!(d.catalogs[0].kind, CatalogType::Unity);
+    let e = err(
+        &[
+            ("krishiv.catalog.lake.type", "memory"),
+            ("krishiv.catalog.lake.option.write", "true"),
+        ],
+        DeclMode::Embedded,
+    );
+    assert!(e.contains("krishiv.catalog.lake.option.write"), "{e}");
+}

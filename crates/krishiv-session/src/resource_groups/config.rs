@@ -9,6 +9,8 @@ use krishiv_sql::StatementClass;
 use regex_lite::Regex;
 use serde_json::{Map, Value};
 
+use crate::admission::QueryLimits;
+
 /// How a parent picks the subgroup to dispatch from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Policy {
@@ -36,6 +38,8 @@ pub(super) struct GroupCfg {
     pub(super) priority: Option<u8>,
     pub(super) class: Option<WorkloadClass>,
     pub(super) scan_quota: Option<ScanQuota>,
+    /// The group's own per-query limits; a limit it leaves unset is its parent's.
+    pub(super) limits: QueryLimits,
     pub(super) children: Vec<GroupCfg>,
 }
 
@@ -361,6 +365,10 @@ fn group_own(v: &Value, at: &str, total_memory: usize) -> Result<GroupCfg, Krish
             "workloadClass",
             "scanQuota",
             "scanQuotaPeriod",
+            "perQueryExecutionTimeLimit",
+            "perQueryScanLimit",
+            "perQueryResultRowsLimit",
+            "perQueryResultBytesLimit",
             "subGroups",
         ],
         &["jmxExport", "softConcurrencyLimit"],
@@ -458,6 +466,18 @@ fn group_own(v: &Value, at: &str, total_memory: usize) -> Result<GroupCfg, Krish
             ));
         }
     };
+    let limits = QueryLimits {
+        max_execution_time: match obj.get("perQueryExecutionTimeLimit") {
+            None => None,
+            Some(v) => Some(std::time::Duration::from_millis(duration_ms(
+                v,
+                &format!("{at}.perQueryExecutionTimeLimit"),
+            )?)),
+        },
+        max_scan_bytes: positive(obj, "perQueryScanLimit", at)?,
+        max_result_rows: positive(obj, "perQueryResultRowsLimit", at)?,
+        max_result_bytes: positive(obj, "perQueryResultBytesLimit", at)?,
+    };
     let children = Vec::new();
     Ok(GroupCfg {
         name: name.to_owned(),
@@ -470,6 +490,7 @@ fn group_own(v: &Value, at: &str, total_memory: usize) -> Result<GroupCfg, Krish
         priority,
         class,
         scan_quota,
+        limits,
         children,
     })
 }
@@ -497,6 +518,17 @@ fn size(v: &Value, total: usize, at: &str) -> Result<usize, KrishivError> {
         .ok_or_else(|| invalid(at, "expected bytes or a percentage such as \"60%\""))?;
     let share = u128::from(pct).saturating_mul(total as u128) / 100;
     Ok(usize::try_from(share).unwrap_or(usize::MAX))
+}
+
+/// A per-query limit: a whole number of at least 1 (a zero limit would refuse every query).
+fn positive(obj: &Map<String, Value>, key: &str, at: &str) -> Result<Option<u64>, KrishivError> {
+    match uint(obj, key, at)? {
+        Some(0) => Err(invalid(
+            &format!("{at}.{key}"),
+            "must be at least 1 (leave it out for no limit)",
+        )),
+        n => Ok(n),
+    }
 }
 
 /// `"30s"`, `"15m"`, `"1h"` or `"1d"` in milliseconds.

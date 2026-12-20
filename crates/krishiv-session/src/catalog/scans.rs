@@ -183,13 +183,18 @@ impl super::Expander<'_> {
     pub(super) fn anchored(&self, plan: Arc<LogicalPlan>) -> Arc<LogicalPlan> {
         if self.view_namespace.is_some()
             && self.outside_session()
-            && let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node
+            && let PlanNode::Read(ReadSource::Table {
+                time_travel,
+                name,
+                options,
+            }) = &plan.node
             && let [namespace, table] = name.as_slice()
             && !crate::system::is_system(namespace)
             && !namespace.eq_ignore_ascii_case(crate::catalog::GLOBAL_NAMESPACE)
         {
             let name = vec![super::CATALOG.to_owned(), namespace.clone(), table.clone()];
             let read = ReadSource::Table {
+                time_travel: time_travel.clone(),
                 name,
                 options: options.clone(),
             };
@@ -223,7 +228,18 @@ impl super::SessionCatalog {
             .position
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            (catalog.to_owned(), namespace.to_owned());
+            (catalog.to_owned(), namespace.to_owned(), Vec::new());
+        self.epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    /// `USE catalog.namespace` for the declared catalog `catalog` (canonical name), in one step:
+    /// `namespace` is that catalog's own, any number of parts.
+    pub(crate) fn use_declared_position(&self, catalog: &str, namespace: Vec<String>) {
+        *self
+            .position
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            (catalog.to_owned(), String::new(), namespace);
         self.epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
 }
@@ -272,7 +288,12 @@ impl super::Expander<'_> {
     /// the name is a system table.
     pub(super) fn system_table_in_path(&self, plan: &Arc<LogicalPlan>) -> Option<Arc<LogicalPlan>> {
         let path = self.view_path.as_deref()?;
-        let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node else {
+        let PlanNode::Read(ReadSource::Table {
+            time_travel,
+            name,
+            options,
+        }) = &plan.node
+        else {
             return None;
         };
         let [bare] = name.as_slice() else {
@@ -290,6 +311,7 @@ impl super::Expander<'_> {
             return None;
         }
         let read = ReadSource::Table {
+            time_travel: time_travel.clone(),
             name: qualified,
             options: options.clone(),
         };

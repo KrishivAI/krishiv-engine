@@ -255,6 +255,7 @@ pub enum Surface {
     Metrics,
     Ui,
     FlightSql,
+    Statement,
 }
 ```
 
@@ -280,6 +281,10 @@ The web UI and its `/api/internal` routes.
 
 The Arrow Flight SQL service (on the Spark Connect listener).
 
+###### `Statement`
+
+The SQL statement API (`/api/sql/v1/`, on the Spark Connect listener).
+
 ##### Implementations
 
 ###### Methods
@@ -292,7 +297,7 @@ The Arrow Flight SQL service (on the Spark Connect listener).
 - ```rust
   pub fn as_str(self: Self) -> &'static str { /* ... */ }
   ```
-  The label value: `connect`, `admin`, `metrics`, `ui` or `flight-sql`.
+  The label value: `connect`, `admin`, `metrics`, `ui`, `flight-sql` or `statement`.
 
 ###### Trait Implementations
 
@@ -689,6 +694,7 @@ pub struct Authenticated {
     pub token_id: Option<String>,
     pub credential: Option<InboundCredential>,
     pub read_only: bool,
+    pub no_paths: bool,
 }
 ```
 
@@ -702,6 +708,7 @@ pub struct Authenticated {
 | `token_id` | `Option<String>` | The credential's own id (an OIDC token's `jti`), for the audit record; never enforced. |
 | `credential` | `Option<InboundCredential>` | The user token itself, kept for delegated catalogs: an OIDC token or a<br>signed assertion; `None` for a static token, a certificate or plain act-as metadata. |
 | `read_only` | `bool` | Whether the caller asked for a session that only reads (ON-E1): its policy is then wrapped<br>in [`crate::access::ReadOnlyPolicy`] for the session's life. A caller may always ask for<br>less than its role allows. |
+| `no_paths` | `bool` | Whether the caller asked for a session that runs reads, writes and DDL under its grants but<br>uses no path and no client code (WR-1). A read-only request wins over it. |
 
 ##### Implementations
 
@@ -716,6 +723,11 @@ pub struct Authenticated {
   pub fn with_read_only(self: Self, read_only: bool) -> Self { /* ... */ }
   ```
   This result asking for a read-only session when `read_only` is true.
+
+- ```rust
+  pub fn with_no_paths(self: Self, no_paths: bool) -> Self { /* ... */ }
+  ```
+  This result asking for a no-paths session when `no_paths` is true (WR-1).
 
 - ```rust
   pub fn with_credential(self: Self, credential: Option<InboundCredential>) -> Self { /* ... */ }
@@ -1253,8 +1265,9 @@ same for the server at startup and for an embedded session builder. Validation n
 connects: a catalog that is down does not stop the server.
 
 ```text
-krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sqlite | memory
+krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | memory
 krishiv.catalog.<name>.uri             = https://catalog.example.com/api/catalog
+                                         (sql: sqlite:///path/to/catalog.db or jdbc:sqlite:/path/to/catalog.db)
 krishiv.catalog.<name>.warehouse       = analytics
 krishiv.catalog.<name>.auth            = none | token | client-credentials | delegated (default none)
 krishiv.catalog.<name>.token           = env:NAME | file:/path               (auth=token)
@@ -1269,7 +1282,8 @@ krishiv.catalog.<name>.tenants         = acme, globex                         (a
 krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest; default false: read-only)
+krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity; default false: read-only)
+krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
                                                                                  principal's name only: for a catalog that binds each session's user itself;
                                                                                  with auth off or in the server's base session it is the local OS user's name, which nobody authenticated)
@@ -1448,7 +1462,8 @@ AWS Glue.
 
 ###### `Sqlite`
 
-A SQLite catalog file.
+Iceberg's JDBC ("SQL") catalog on a SQLite file, the one PyIceberg's `SqlCatalog` opens
+(`type = sql`, or `sqlite`).
 
 ###### `Memory`
 
@@ -3519,6 +3534,15 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
 
 - `open`: The table's provider, read with `inputs`.
 
+##### Provided Methods
+
+- ```rust
+  fn open_for_write(self: Arc<Self>, inputs: ScanInputs) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> { /* ... */ }
+  ```
+  The table's provider as the target of a write (Spark's `loadTable(ident, writePrivileges)`):
+  a catalog that grants storage access per operation asks for write access here, never in
+  `open`, whose provider may then refuse writes. The default opens it as a scan does.
+
 #### Trait `CallerSoftDelete`
 
 The soft-delete half of a declared catalog (`UNDROP`, `SHOW .. DROPPED`), with the caller of
@@ -3543,6 +3567,27 @@ This trait is implemented for the following types:
 
 - `ServerIdentity`
 
+#### Trait `CallerWrite`
+
+The write half of a declared catalog (UC-8), with the caller of each call: the part of
+[`CatalogWrite`] a caller-aware catalog offers. `alter_*` and `rename_table` are not here: the
+declared catalog refuses them by name.
+
+```rust
+pub trait CallerWrite: Send + Sync {
+    /* Associated items */
+}
+```
+
+##### Required Items
+
+###### Required Methods
+
+- `create_namespace`: As [`CatalogWrite::create_namespace`], for `caller`.
+- `drop_namespace`: As [`CatalogWrite::drop_namespace`], for `caller`.
+- `create_table`: As [`CatalogWrite::create_table`], for `caller`.
+- `drop_table`: As [`CatalogWrite::drop_table`], for `caller`.
+
 #### Trait `CallerCatalog`
 
 A built declared catalog: the analyzer's `Catalog` with the caller of each call (§3.2).
@@ -3560,6 +3605,12 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
 - `load_table`: As `Catalog::load_table`, for `caller`.
 
 ##### Provided Methods
+
+- ```rust
+  fn as_write(self: &Self) -> Option<&dyn CallerWrite> { /* ... */ }
+  ```
+  The write half, when the catalog has one (a declared Unity catalog with `option.write`).
+  The default is read-only.
 
 - ```rust
   fn as_soft_delete(self: &Self) -> Option<&dyn CallerSoftDelete> { /* ... */ }
@@ -4169,7 +4220,7 @@ Fields:
 
 | Name | Type | Documentation |
 |------|------|---------------|
-| `reason` | `Option<String>` | Why: `user`, `timeout`, `admin`, `quota`, `drain` or `client_gone`; `None` when unknown. |
+| `reason` | `Option<String>` | Why: `user`, `timeout`, `admin`, `quota`, `drain`, `client_gone`, `scan_limit` or `result_limit`; `None`<br>when unknown. |
 | `usage` | `UsageRecord` | What it used before it ended. |
 
 ##### Implementations
@@ -5744,6 +5795,32 @@ let c = coalesce([col("a"), lit(0)]);
 pub fn coalesce(cols: impl IntoIterator<Item = crate::Column>) -> crate::Column { /* ... */ }
 ```
 
+### Re-exports
+
+#### Re-export `BoolOrColumn`
+
+```rust
+pub use args::BoolOrColumn;
+```
+
+#### Re-export `IntOrColumn`
+
+```rust
+pub use args::IntOrColumn;
+```
+
+#### Re-export `NumberOrColumn`
+
+```rust
+pub use args::NumberOrColumn;
+```
+
+#### Re-export `generated::*`
+
+```rust
+pub use generated::*;
+```
+
 ## Module `grants`
 
 The `grants` access-policy provider.
@@ -7136,8 +7213,9 @@ pub struct Catalog<'a> {
 - ```rust
   pub fn qualified(database: &str, name: &str) -> String { /* ... */ }
   ```
-  `database.name` as one name for the one-name calls: the database is read as a (possibly
-  dotted) namespace and the name as a single part, as Spark's two-argument overloads do.
+  `database.name` as one name for the one-name calls: the database and the name are each
+  read as a single part, dots included, as Spark's two-argument overloads do
+  (`tableExists("t", "spark_catalog.default")` is `false`; Spark 4.0.0 and 4.2.0 runs).
 
 - ```rust
   pub fn list_catalogs_matching(self: &Self, pattern: Option<&str>) -> Vec<String> { /* ... */ }
@@ -7213,7 +7291,8 @@ pub struct Catalog<'a> {
 - ```rust
   pub fn current_database(self: &Self) -> String { /* ... */ }
   ```
-  The current namespace.
+  The current namespace: under a declared catalog its own, parts joined as Spark's
+  `currentNamespace.quoted` (`db.inner`; empty after `USE <catalog>`).
 
 - ```rust
   pub async fn set_current_database(self: &Self, name: &str) -> Result<(), KrishivError> { /* ... */ }
@@ -8906,6 +8985,24 @@ pub use profile::VERBOSE_FORMAT;
 
 ```rust
 pub use profile::VERBOSE_VERSION;
+```
+
+### Re-export `PythonSourceIdentity`
+
+```rust
+pub use python_sources::PythonSourceIdentity;
+```
+
+### Re-export `SourceGuard`
+
+```rust
+pub use python_sources::SourceGuard;
+```
+
+### Re-export `SourceLoad`
+
+```rust
+pub use python_sources::SourceLoad;
 ```
 
 ### Re-export `ANONYMOUS_VERSION_BIT`

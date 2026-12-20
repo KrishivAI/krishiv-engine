@@ -3,13 +3,16 @@
 //! TABLE`, `CREATE FLOW`) and on `INSERT OVERWRITE DIRECTORY`.
 
 use krishiv_common::error::{
-    DuplicateClauses, LegacyErrorTemp0035, LegacyErrorTemp0049, LocalMustWithSchemaFile,
+    DuplicateClauses, KrishivUnsupportedFeature, LegacyErrorTemp0035, LegacyErrorTemp0049,
+    LocalMustWithSchemaFile,
 };
+use krishiv_common::names::check_column_name_duplication;
+use krishiv_types::interval_parse::parse_string;
 
 use super::{Checker, R, at};
 use crate::ast::{
-    CreateFlow, CreatePipelineDataset, DirectoryFormat, InsertDirectory, PipelineDatasetKind,
-    TableElement,
+    ColumnConstraintKind, CreateFlow, CreatePipelineDataset, DirectoryFormat, InsertDirectory,
+    PipelineDatasetKind, RefreshSchedule, TableConstraintKind, TableElement, ViewMaintenance,
 };
 
 impl Checker<'_> {
@@ -32,6 +35,9 @@ impl Checker<'_> {
         }
         self.property_list(&t.tblproperties, true, t.span)?;
         self.option_values(&t.tblproperties)?;
+        if let Some(view) = &c.maintenance {
+            view_maintenance(c, view, self.opts.case_sensitive)?;
+        }
         match &t.as_query {
             Some(q) => self.query(q),
             None if c.kind == PipelineDatasetKind::MaterializedView => Err(at(
@@ -77,6 +83,82 @@ impl Checker<'_> {
         }
         Ok(())
     }
+}
+
+/// The checks on a materialized view's maintenance clauses (ADR 0018). A view that has any of them is stored as
+/// a lake table, so it takes no other `USING` format.
+fn view_maintenance(c: &CreatePipelineDataset, view: &ViewMaintenance, case_sensitive: bool) -> R {
+    if let Some(clause) = view.duplicate_clause {
+        return Err(at(
+            DuplicateClauses {
+                clause_name: clause.to_owned(),
+            },
+            c.span,
+        ));
+    }
+    // A key written in the column list (inline or as a constraint) next to the clause is a second one.
+    let listed = c.table.elements.iter().filter(|e| match e {
+        TableElement::Column(d) => d
+            .constraints
+            .iter()
+            .any(|k| matches!(k.kind, ColumnConstraintKind::PrimaryKey)),
+        TableElement::Constraint(k) => matches!(k.kind, TableConstraintKind::PrimaryKey(_)),
+    });
+    if listed.count() + usize::from(!view.primary_key.is_empty()) > 1 {
+        return Err(at(
+            DuplicateClauses {
+                clause_name: "PRIMARY KEY".to_owned(),
+            },
+            c.span,
+        ));
+    }
+    match &view.refresh {
+        Some(RefreshSchedule::Continuous) => {
+            return Err(at(
+                KrishivUnsupportedFeature {
+                    feature: "REFRESH CONTINUOUS (not yet supported; planned for phase P6)"
+                        .to_owned(),
+                },
+                c.span,
+            ));
+        }
+        Some(RefreshSchedule::Every(text)) => {
+            let (every, _) = parse_string(text).map_err(|e| at(e, c.span))?;
+            let parts = [i64::from(every.months), i64::from(every.days), every.micros];
+            if parts.iter().any(|p| *p < 0) || parts.iter().all(|p| *p == 0) {
+                return Err(at(
+                    LegacyErrorTemp0035 {
+                        message: "REFRESH EVERY needs a positive interval".to_owned(),
+                    },
+                    c.span,
+                ));
+            }
+        }
+        _ => {}
+    }
+    check_column_name_duplication(
+        view.primary_key.iter().map(|k| k.value.as_str()),
+        case_sensitive,
+    )
+    .map_err(|e| at(e, c.span))?;
+    if let Some(provider) = &c.table.using {
+        let lake = matches!(
+            provider.parts.as_slice(),
+            [p] if p.value.eq_ignore_ascii_case("delta") || p.value.eq_ignore_ascii_case("iceberg")
+        );
+        if !lake {
+            return Err(at(
+                KrishivUnsupportedFeature {
+                    feature:
+                        "a materialized view with maintenance clauses stored in a format other \
+                              than delta or iceberg"
+                            .to_owned(),
+                },
+                c.span,
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The scheme of a path as Hadoop's `new Path(s).toUri` reads it (`CatalogUtils.stringToURI`): the text before a

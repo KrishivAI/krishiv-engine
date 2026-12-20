@@ -52,8 +52,8 @@ use krishiv_udf_sdk::UdfLibrary;
 
 use super::{
     AggregatePlan, ExchangeId, ExchangePlan, HashJoinPlan, Partitioning, PhysNode, PhysicalPlan,
-    Residual, ScanId, ScanNode, ScanSplits, SharedPlan, SortMergeJoinPlan, SubqueryPlan, ValueId,
-    Version, WritePlan, files_of, partitions_of,
+    Residual, ScanId, ScanNode, ScanSplits, SharedPlan, SortMergeJoinPlan, StreamExchangePlan,
+    SubqueryPlan, ValueId, Version, WritePlan, files_of, partitions_of,
 };
 use crate::aggregate::{AggInput, AggregateExpr, AggregateOutput, CollectMetrics, HashAggregate};
 use crate::error::{Result, internal};
@@ -284,6 +284,12 @@ impl WorkerContext {
     pub fn with_io(mut self, io: IoContext) -> Self {
         self.io = Some(io);
         self
+    }
+
+    /// The I/O context [`Self::with_io`] gave, if any.
+    #[must_use]
+    pub fn io(&self) -> Option<&IoContext> {
+        self.io.as_ref()
     }
 
     /// The same context resolving a write's format name against `formats`.
@@ -1013,6 +1019,13 @@ impl Instantiation<'_> {
 
     fn untagged(&mut self, n: &PhysNode) -> Result<Built> {
         match n {
+            PhysNode::StreamDeltaScan(_)
+            | PhysNode::StreamDeltaJoin(_)
+            | PhysNode::StreamIncAggregate(_)
+            | PhysNode::StreamDistinct(_)
+            | PhysNode::StreamRecomputeGroups(_) => Err(internal(
+                "an incremental (stream) plan node reached batch instantiation".to_owned(),
+            )),
             PhysNode::PythonEval { .. } => self.python_eval(n),
             PhysNode::PythonMap { .. }
             | PhysNode::PythonGroupMap { .. }
@@ -1400,6 +1413,11 @@ impl Instantiation<'_> {
                 partitioning,
                 schema,
             } => self.exchange_source(*id, partitioning, schema),
+            PhysNode::StreamExchange(StreamExchangePlan { edge, .. })
+            | PhysNode::StreamExchangeSource { edge, .. } => Err(internal(format!(
+                "a stream exchange (edge {}) in a batch plan: stream nodes are lowered by krishiv-stream",
+                edge.0
+            ))),
         }
     }
 

@@ -11,7 +11,7 @@ use arrow_schema::{DataType, Field, Schema};
 use futures::executor::block_on;
 use krishiv_exec::{cpu_secs, scan_rows, spill_bytes, spill_files};
 use krishiv_plan::analyzer::{Principal, PrincipalKind};
-use krishiv_session::Session;
+use krishiv_session::{EngineRuntime, Session};
 
 const Q1: &str = "\
 SELECT l_returnflag, l_linestatus,
@@ -279,52 +279,51 @@ fn a_spilling_query_folds_spill_totals() {
     assert!(counter(&snap, "krishiv.query.output.rows", &[]) > 0.0);
 }
 
+/// One runtime, so one registry, under 100 principals that each query a
+/// table of their own: every query brings a new principal and a new table,
+/// and none of them may add a series.
 #[test]
 fn series_do_not_grow_with_principals_or_tables() {
-    let executor =
-        krishiv_exec::TokioExecutor::new(&krishiv_exec::ExecutorConfig::default()).unwrap();
+    let runtime = EngineRuntime::builder()
+        .config("krishiv.metrics.enabled", "true")
+        .build()
+        .unwrap();
+    let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int64, false)]));
+    // The sessions stay open: a closed one could take its series along.
     let mut sessions = Vec::new();
-    for principal in 0..100 {
+    let mut series_after_first = None;
+    for i in 0..100 {
         let s = Session::builder()
-            .executor(Arc::clone(&executor) as Arc<dyn krishiv_exec::Executor>)
-            .principal(Principal::new(
-                format!("user-{principal}"),
-                PrincipalKind::User,
-            ))
-            .config("krishiv.metrics.enabled", "true")
+            .runtime(Arc::clone(&runtime))
+            .principal(Principal::new(format!("user-{i}"), PrincipalKind::User))
             .build()
             .unwrap();
-        let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int64, false)]));
-        for table in 0..100 {
-            let batch = RecordBatch::try_new(
-                Arc::clone(&schema),
-                vec![Arc::new(Int64Array::from(vec![table]))],
-            )
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(Int64Array::from(vec![i]))],
+        )
+        .unwrap();
+        s.register_batches(&format!("t_{i}"), Arc::clone(&schema), vec![batch])
             .unwrap();
-            s.register_batches(&format!("t_{table}"), Arc::clone(&schema), vec![batch])
-                .unwrap();
-        }
+        let df = block_on(s.sql(&format!("SELECT COUNT(*) AS n FROM t_{i}"))).unwrap();
+        assert_eq!(block_on(df.count()).unwrap(), 1);
         sessions.push(s);
-    }
-    // One query per table: 10,000 queries from 100 principals over 100
-    // tables each. No series names a principal, table or query.
-    for (p, s) in sessions.iter().enumerate() {
-        let mut series_after_first = None;
-        for table in 0..100 {
-            let df = block_on(s.sql(&format!("SELECT COUNT(*) AS n FROM t_{table}"))).unwrap();
-            assert_eq!(block_on(df.count()).unwrap(), 1);
-            let snap = s.metrics();
-            let count: usize = snap.counters.len() + snap.histograms.len() + snap.gauges.len();
-            if table == 0 {
-                series_after_first = Some(count);
-            } else {
-                assert_eq!(
-                    Some(count),
-                    series_after_first,
-                    "principal {p}: new series after the first query"
-                );
-            }
-        }
+
+        let snap = runtime.metrics();
+        // The registry is the shared one: it counted every principal's query.
+        let queries: f64 = snap
+            .counters
+            .iter()
+            .filter(|c| c.name == "krishiv.query.count")
+            .map(|c| c.value)
+            .sum();
+        assert_eq!(queries, (i + 1) as f64);
+        let count = snap.counters.len() + snap.histograms.len() + snap.gauges.len();
+        assert_eq!(
+            count,
+            *series_after_first.get_or_insert(count),
+            "query {i}: new series after the first query"
+        );
     }
 }
 

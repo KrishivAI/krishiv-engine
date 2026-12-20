@@ -15,6 +15,9 @@ impl Session {
         original: &str,
         ids: &[krishiv_sql::ast::Span],
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_create_table(t, original).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         #[cfg(feature = "delta")]
         if let Some(path) = self.delta_path_target(t, &env)? {
@@ -474,9 +477,12 @@ impl Session {
         if table.managed {
             self.allow_managed_location(&table.namespace, &table.name, &table.location);
         }
-        let checked = self
-            .authorize_location(&table.location, table.managed)
-            .await?;
+        let checked = crate::grants::engine_dir(
+            table.managed,
+            &table.location,
+            self.authorize_location(&table.location, table.managed),
+        )
+        .await?;
         // Spark creates the directory of a managed table only; an external table's location is
         // made by its first write. The directory made is the canonical one checked, verified level by
         // level, so a link swapped in after the check makes nothing outside it.
@@ -578,18 +584,25 @@ impl Session {
         // the table directory on the way to being refused (the writer asks again for the files it writes).
         let owned = if replace.is_some() {
             // The replaced table's directory: written, never made.
-            self.authorize_path(&table.location, &[Privilege::Modify], StatementClass::Write)
-                .await?;
+            crate::grants::engine_dir(
+                table.managed,
+                &table.location,
+                self.authorize_path(&table.location, &[Privilege::Modify], StatementClass::Write),
+            )
+            .await?;
             None
         } else if table.managed {
             self.allow_managed_location(&table.namespace, &table.name, &table.location);
-            let checked = self
-                .authorize_path(
+            let checked = crate::grants::engine_dir(
+                true,
+                &table.location,
+                self.authorize_path(
                     &table.location,
                     &[Privilege::Modify, Privilege::Create],
                     StatementClass::Write,
-                )
-                .await?;
+                ),
+            )
+            .await?;
             // The canonical directory checked is the one made: its parents level by level, each verified,
             // then the directory itself, verified again (a link swapped in after the check makes nothing
             // that stays outside; the writer re-checks every path it writes).
@@ -625,13 +638,6 @@ impl Session {
                 return Err(super::delta::delta_write_refused(
                     quoted(&table.namespace, &table.name),
                     "bucketBy",
-                ));
-            }
-            // The kernel's create writes no `description`, where delta-spark writes the comment.
-            if table.comment.is_some() {
-                return Err(super::delta::delta_write_refused(
-                    quoted(&table.namespace, &table.name),
-                    "CREATE TABLE ... COMMENT on a new Delta table",
                 ));
             }
             // Version 0 of a new Delta table with the rows (design section 4.1, "CTAS").
@@ -675,6 +681,7 @@ impl Session {
                     name,
                     partition_by,
                     properties,
+                    description: table.comment.clone(),
                     or_create: r.or_create,
                     managed: table.managed,
                 },
@@ -683,6 +690,7 @@ impl Session {
                     name,
                     partition_by,
                     properties,
+                    description: table.comment.clone(),
                 },
             };
             self.write_delta(
@@ -865,6 +873,9 @@ impl Session {
 
     /// `DROP TABLE [IF EXISTS] name [PURGE]`.
     pub(crate) async fn exec_drop_table(&self, d: &DropTable) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_drop_table(d).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = self.table_or_session_view(&d.name, &env)?;
         self.drop_named_table(&name, &env, d.if_exists).await?;
@@ -902,10 +913,14 @@ impl Session {
         if_exists: bool,
     ) -> Result<bool, KrishivError> {
         // `DROP TABLE` on a permanent view is refused as Spark's `DropTableCommand` does.
-        if self.temp_entry_of(name, env) {
+        if self.drops_temp_entry(name, env) {
             // A temporary view shadows a table of the same bare name, and `DROP TABLE` drops it, as in Spark.
-            self.state.catalog.drop_table(&name.name);
-            self.state.cache.invalidate_table(&name.name);
+            self.state
+                .catalog
+                .drop_table(&name.name, env.analysis.conf.case_sensitive);
+            self.state
+                .cache
+                .forget_view(&name.name, env.analysis.conf.case_sensitive);
         } else if name.session_view {
             // The view the statement named is gone since: as a missing one.
             if !if_exists {
@@ -970,8 +985,8 @@ impl Session {
         let name = self.table_name(&t.table, &env)?;
         let table = self.table_for_write(&name, "TRUNCATE TABLE", &env)?;
         if !table.managed {
-            return Err(KrishivUnsupportedFeature {
-                feature: "TRUNCATE TABLE on an external table".to_owned(),
+            return Err(krishiv_common::error::CannotTruncateExternalTable {
+                table_name: name.quoted(),
             }
             .into());
         }

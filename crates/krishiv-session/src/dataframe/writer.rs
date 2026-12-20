@@ -406,6 +406,11 @@ impl DataFrameWriter {
             .on_executor(async move {
                 let s = &df.session;
                 let env = s.query_env();
+                // A declared catalog's table is never created here, so it gets no owner: and
+                // the ownership step would ask the catalog before the access check does.
+                if s.writer_declared_parts(&spec.table, &env)?.is_some() {
+                    return Box::pin(s.exec_save_as_table(&df, spec, mode)).await;
+                }
                 match s.created_table(&spec.table, &env) {
                     // A table it creates gets its creator as owner (review m5).
                     Some(change) => {

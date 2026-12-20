@@ -4,12 +4,13 @@ description: "Declare an Iceberg REST catalog: every setting, authentication mod
 
 # Iceberg REST catalog
 
-**Source: yes (read-only catalog). Sink: no.** **Artifacts:** the Docker image; the Python wheel from 0.3.1 (on the session builder); in a
+**Source: yes. Sink: appends and whole-table overwrites, with `option.write = true` (see [Iceberg](iceberg.md)).** **Artifacts:** the Docker image; the Python wheel from 0.3.1 (on the session builder); in a
 server built with the `catalog-iceberg-rest` feature. The 0.3.0 release binary has it.
 
 A catalog is declared by settings: startup settings in server mode, the session builder in an embedded session. The same keys under
 Spark's `spark.sql.catalog.<name>` prefix are accepted. Declaring never connects: a catalog that is down does not stop the server.
 
+<!-- no-run: needs LAKE_TOKEN set and a running Iceberg REST catalog -->
 ```python
 from krishiv.sql import SparkSession
 
@@ -29,7 +30,7 @@ spark.sql("SELECT * FROM lake.sales.orders LIMIT 10").show()
 
 | Key (`krishiv.catalog.<name>.`) | Default | Meaning |
 |---|---|---|
-| `type` | required | `iceberg-rest` (`hive`, `unity`, `glue`, `sqlite`, `memory` are recognised and not served; see [Hive](hive-metastore.md), [Unity](unity-catalog.md)) |
+| `type` | required | `iceberg-rest`; `sql` is [Iceberg's SQL catalog on a SQLite file](../guides/lakehouse-tables.md#share-a-sqlite-catalog-with-pyiceberg) (`hive`, `unity`, `glue`, `memory` are recognised and not served; see [Hive](hive-metastore.md), [Unity](unity-catalog.md)) |
 | `uri`, `warehouse` | required, none | the endpoint and the warehouse |
 | `auth` | `none` | `none`, `token`, `client-credentials` or `delegated` |
 | `token`, `clientSecret` | none | a secret by reference: `env:NAME` or `file:/path`, never the value |
@@ -41,7 +42,7 @@ spark.sql("SELECT * FROM lake.sales.orders LIMIT 10").show()
 | `allowInsecure` | `false` | allows an `http://` uri; server mode only |
 | `allowConfigKeys` | none | catalog-supplied config keys that may be applied (for example `s3.endpoint`) |
 | `option.prefix` | none | not supported: declaring it fails; the REST path prefix comes from the catalog's `/v1/config` |
-| `option.write` | `false` | declared, but no write statement reaches an Iceberg table in 0.3 |
+| `option.write` | `false` | `true` lets `INSERT` and the DataFrame appends write the catalog's tables; `false` keeps every table read-only |
 
 `krishiv.catalog.default` names the catalog used for unqualified names. `krishiv.catalog.requestTimeout`, `maxMetadataBytes` and `maxColumns`
 bound one request, one piece of metadata and one schema. With `auth = delegated` every request carries the calling user's identity, so the

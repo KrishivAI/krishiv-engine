@@ -407,13 +407,20 @@ fn ci_policy_wiring() {
         "the wheel legs come from `changes`"
     );
     // Tier 3: nightly and release branches only (a skipped required check passes).
-    for name in ["hack-shard", "release-dry-run", "msrv"] {
+    for name in ["hack-shard", "msrv"] {
         let condition = "    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'";
         assert!(
             job(&ci, name).lines().any(|line| line == condition),
             "{name} runs nightly only"
         );
     }
+    // release-dry-run (owner 2026-12-19) also runs in the merge queue, and on a pull request only when a manifest,
+    // the lock file, the publish script or the workflow changed (`changes.manifests`).
+    assert!(
+        job(&ci, "release-dry-run").lines().any(|line| line
+            == "    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.manifests == 'true')"),
+        "release-dry-run runs nightly, in the merge queue, and on a pull request that changes manifests"
+    );
     // The fuzz build also runs on a pull request and in the merge queue when fuzz/ or a crate it links changes
     // (nightly 48755805950: it broke on main unseen); the `docs-rust` check follows the same path filter.
     assert!(
@@ -559,12 +566,11 @@ fn ci_policy_wiring() {
         "miri-bridges",
         "udf-sandbox-docker",
         "hack-shard",
-        "release-dry-run",
         "fuzz-build",
     ] {
         assert!(
-            job(&ci, name).contains("github.event_name != 'merge_group'")
-                || job(&ci, name).contains("github.event_name == 'pull_request'"),
+            without_runner(job(&ci, name)).contains("github.event_name != 'merge_group'")
+                || without_runner(job(&ci, name)).contains("github.event_name == 'pull_request'"),
             "{name} must not run in the merge queue"
         );
     }
@@ -578,7 +584,7 @@ fn ci_policy_wiring() {
         "layering",
     ] {
         assert!(
-            !job(&ci, name).contains("merge_group"),
+            !without_runner(job(&ci, name)).contains("merge_group"),
             "{name} must run in the merge queue"
         );
     }
@@ -1257,16 +1263,26 @@ fn security_workflows_are_wired() {
     // A fifth: what every dbt adapter installs (the owner allowed these two by name, 2026-12-13).
     // Also exact, and each must be in the adapter's lock file.
     const DBT_PYPI: [&str; 2] = ["sqlparse", "text-unidecode"];
+    // A sixth: test-only packages of the PyIceberg interop suite, which ship in no artifact
+    // (the owner allowed mmh3 by name, 2026-12-14). Exact, and each must be in the suite's lock.
+    const INTEROP_PYPI: [&str; 1] = ["mmh3"];
     let pypi: Vec<&str> = purls
         .iter()
         .filter_map(|p| p.strip_prefix("pkg:pypi/"))
         .collect();
-    let mut allowed = [&EXAMPLE_PYPI[..], &DBT_PYPI[..]].concat();
+    let mut allowed = [&EXAMPLE_PYPI[..], &DBT_PYPI[..], &INTEROP_PYPI[..]].concat();
     allowed.sort_unstable();
     assert_eq!(
         pypi, allowed,
-        "pkg:pypi purls must be the Jupyter example's and dbt's"
+        "pkg:pypi purls must be the Jupyter example's, dbt's and the Iceberg interop suite's"
     );
+    let interop_lock = read("tests/iceberg-interop/uv.lock");
+    for name in INTEROP_PYPI {
+        assert!(
+            interop_lock.contains(&format!("\nname = \"{name}\"\n")),
+            "{name} is a license exception but tests/iceberg-interop does not lock it"
+        );
+    }
     let dbt_lock = read("integrations/dbt-krishiv/uv.lock");
     for name in DBT_PYPI {
         assert!(
@@ -1518,7 +1534,29 @@ fn release_publishing_is_manual_and_gated() {
                 assert!(
                     publish.contains("secrets.CARGO_REGISTRY_TOKEN")
                         && publish.matches("secrets.").count() == 1,
-                    "{file}: the publish job reads exactly CARGO_REGISTRY_TOKEN"
+                    "{file}: the publish job reads exactly CARGO_REGISTRY_TOKEN (the fallback)"
+                );
+                assert!(
+                    publish.contains("id-token: write")
+                        && publish.contains("rust-lang/crates-io-auth-action@")
+                        && publish.contains("OIDC_TOKEN: ${{ steps.auth.outputs.token }}")
+                        && publish.contains(r#"200) token="$oidc""#),
+                    "{file}: crates.io trusted publishing (auth action, its token for a crate that exists)"
+                );
+                assert!(
+                    publish.contains(r#"404) token="$first_upload""#)
+                        && publish.contains(r#"CARGO_REGISTRY_TOKEN="$token" cargo"#)
+                        && !publish.contains("steps.auth.outputs.token ||")
+                        && !publish.contains("continue-on-error"),
+                    "{file}: the secret is only for a crate name crates.io does not know, and a failed exchange stops the job"
+                );
+                assert!(
+                    publish.contains("--locked --no-verify >")
+                        && publish.contains("unset OIDC_TOKEN FIRST_UPLOAD_TOKEN")
+                        && publish.contains(
+                            "env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN .github/scripts/publish-dry-run.sh --package-only"
+                        ),
+                    "{file}: no dependency build code runs where an upload token or the OIDC request variables exist"
                 );
                 assert!(
                     publish.contains("publish-crates.txt"),
@@ -1946,4 +1984,54 @@ fn claude_review_runs_on_main_with_a_confined_session() {
     }
     assert!(!code.contains("pull_request_review_comment"));
     assert!(!code.contains("issues: write"));
+}
+
+/// A job's text without its `runs-on` line: which runner a job gets names events too (the Celesto guard), and says
+/// nothing about whether the job runs on them.
+fn without_runner(job: impl AsRef<str>) -> String {
+    job.as_ref()
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("runs-on:"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The workflow lint accepts the Celesto `runs-on` on any job of ci.yml, so the jobs are pinned here. A job that goes
+/// on this list runs on a third party's VM: it must hold no secret and no write token, and no other job may trust its
+/// outputs.
+#[test]
+fn only_the_agreed_jobs_run_on_celesto() {
+    let ci = read(".github/workflows/ci.yml");
+    let jobs = ci.split_once("\njobs:\n").map_or("", |(_, rest)| rest);
+    let names = jobs.lines().filter_map(|l| {
+        let name = l.strip_prefix("  ")?.strip_suffix(':')?;
+        (!name.is_empty() && !name.starts_with([' ', '#'])).then_some(name)
+    });
+    let mut on_celesto = Vec::new();
+    for name in names {
+        let text: String = job(&ci, name)
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !text.to_ascii_lowercase().contains("celesto") {
+            continue;
+        }
+        for banned in [
+            ": write",
+            "write-all",
+            "id-token",
+            "secrets.",
+            "secrets:",
+            "outputs:",
+        ] {
+            assert!(
+                !text.contains(banned),
+                "{name} runs on Celesto and has `{banned}`"
+            );
+        }
+        on_celesto.push(name);
+    }
+    on_celesto.sort_unstable();
+    assert_eq!(on_celesto, ["fmt", "layering", "machete", "text-lint"]);
 }

@@ -263,6 +263,52 @@ impl IcebergTableProvider {
         Ok(Arc::new(scan))
     }
 
+    /// The provider of `snapshot`'s files read under `snapshot`'s schema fields, which may be
+    /// another snapshot's (the changelog reads both sides of a range under one schema).
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub(super) async fn open_snapshot(
+        table: &IcebergTable,
+        snapshot: TableSnapshot,
+        config: &Config,
+    ) -> Result<Self, KrishivError> {
+        let (plan, index) = table.plan_files(&snapshot).await?;
+        Self::from_plan(table, snapshot, plan, index, config, 1)
+    }
+
+    /// The scan of the one data file at the Iceberg path `path`, its deletes applied.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a file the snapshot does not hold.
+    pub(super) fn file_scan_of(&self, path: &str) -> Result<Arc<dyn ScanPushdown>, KrishivError> {
+        self.files_scan_of(&[path])
+    }
+
+    /// One scan of the data files at the Iceberg paths `paths`, their deletes applied.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a file the snapshot does not hold.
+    pub(super) fn files_scan_of(
+        &self,
+        paths: &[&str],
+    ) -> Result<Arc<dyn ScanPushdown>, KrishivError> {
+        let mut ordinals = paths
+            .iter()
+            .map(|path| {
+                let file = (self.scan.env.locate)(path)?;
+                self.scan
+                    .ordinals
+                    .get(&file_key(&file))
+                    .copied()
+                    .ok_or_else(|| internal(format!("the snapshot holds no data file {path}")))
+            })
+            .collect::<Result<Vec<_>, KrishivError>>()?;
+        ordinals.sort_unstable();
+        ordinals.dedup();
+        Ok(Arc::new(self.scan.restricted(&ordinals)))
+    }
+
     /// The snapshot's entries of `files` (values of `_krishiv_row_file`), in
     /// plan order, each with the deletes that apply to it.
     ///
@@ -1049,6 +1095,7 @@ impl ScanPushdown for IcebergScan {
                 projection,
                 mem,
                 gate,
+                reads,
             } = take;
             if let Some(c) = projection.iter().find(|c| !self.takes(c.root())) {
                 return Err(unsupported(format!(
@@ -1065,7 +1112,7 @@ impl ScanPushdown for IcebergScan {
             );
             let stream = krishiv_io::take(
                 &ParquetFormat,
-                &self.parts.io,
+                &self.parts.io.charging(reads.as_ref()),
                 request,
                 &self.parts.format_options,
                 mem,

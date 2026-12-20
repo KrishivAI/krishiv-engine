@@ -7,6 +7,7 @@ description: "Read and write Delta Lake tables: what is supported, DML, limits, 
 **Source: yes. Sink: yes.** Batch only. **Artifacts:** the Python wheel, the Docker image and the `krishiv` release binary (a build
 without the `delta` feature refuses a Delta table with `DATA_SOURCE_NOT_FOUND`).
 
+<!-- no-run: needs object-store credentials for s3://bucket -->
 ```python
 spark.sql("CREATE TABLE trips (id BIGINT, region STRING, amount DOUBLE) USING delta LOCATION 's3://bucket/trips'")
 spark.sql("INSERT INTO trips VALUES (1, 'east', 10.0)")
@@ -19,8 +20,9 @@ df.write.format("delta").mode("append").save("s3://bucket/trips")
 | Read, including partitioned tables | yes |
 | `INSERT`, CTAS, `df.write.format("delta").save`, `saveAsTable`, `insertInto`, `writeTo` | yes |
 | `DELETE`, `UPDATE`, `MERGE INTO` | yes, copy-on-write; see [Delta DML](../guides/delta-dml.md) |
+| `COMMENT ON TABLE`, `ALTER TABLE ... SET` or `UNSET TBLPROPERTIES ('comment')`, `ALTER COLUMN ... COMMENT`, `ADD COLUMNS` (top level or a nested field such as `s.z`, with `FIRST` / `AFTER`), `ALTER COLUMN ... DROP NOT NULL` | yes; one metadata-only commit each, as Delta Lake writes it. `ADD COLUMNS` is refused on a column-mapped table, and a `NOT NULL` column, or one holding a `NOT NULL` field, cannot be added (`DELTA_OPERATION_NOT_ALLOWED`), nor can a name with a space or one of `,;{}()=` (`DELTA_INVALID_CHARACTERS_IN_COLUMN_NAMES`). `SET NOT NULL` on a nullable column is refused as Delta Lake 4.4 refuses it (`Cannot change nullable column to non-nullable`). Every other `ALTER` is refused |
 | Deletion vectors | read; not written (rows are rewritten) |
-| Change data feed | not yet |
+| Change data feed | read: `readChangeFeed` (`readChangeData`) with `startingVersion`/`startingTimestamp`/`endingVersion`/`endingTimestamp`, and `table_changes(name, start[, end])` / `table_changes_by_path(path, start[, end])`; see [Known differences](../concepts/known-differences.md#delta-change-data-feed-reads); not written by Krishiv's own DML |
 | Time travel (`versionAsOf`, `timestampAsOf`) | refused with `KRISHIV_UNSUPPORTED_FEATURE`, never ignored |
 | A schema on a read (`.schema(...)`) | refused; the columns come from the log |
 | Streaming read or write | no |
@@ -36,6 +38,7 @@ single-writer in 0.3: one task writes every file and makes the commit; writers c
 
 ## Make a retried write safe
 
+<!-- no-run: continues the DataFrame of block 1 -->
 ```python
 spark.conf.set("krishiv.write.idempotencyKey", "orders-2026-11-23")
 df.write.format("delta").mode("append").save("s3://bucket/orders")

@@ -16,7 +16,9 @@
 set -euo pipefail
 
 coauthor_names='(^|[^a-z])(claude|anthropic|noreply@anthropic\.com|opencode|gpt|openai|copilot|gemini|kimi|glm|muse|meta ai|deepseek|qwen)([^a-z]|$)|\[bot\]'
-text_pattern="^[[:space:]]*co-authored-by:.*${coauthor_names}|^[[:space:]]*claude-session:|(^|[^a-z])generated with"
+# Grouped: ungrouped, the `|` would apply to the whole pattern and flag any
+# line with `[bot]`, such as Dependabot's own sign-off.
+text_pattern="^[[:space:]]*co-authored-by:.*(${coauthor_names})|^[[:space:]]*claude-session:|(^|[^a-z])generated with"
 robot='🤖'
 
 # check_text LABEL TEXT: prints each offending line, returns 1 when there is one.

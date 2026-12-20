@@ -178,6 +178,7 @@ pub struct CallTypes<'a> {
     concat_binary_as_string: bool,
     profile: SparkProfile,
     nanos_types: bool,
+    allow_hash_on_map: bool,
 }
 
 impl fmt::Debug for CallTypes<'_> {
@@ -211,6 +212,7 @@ impl<'a> CallTypes<'a> {
             concat_binary_as_string: false,
             profile: SparkProfile::V4_3,
             nanos_types: false,
+            allow_hash_on_map: false,
         }
     }
 
@@ -320,6 +322,20 @@ impl<'a> CallTypes<'a> {
         self.concat_binary_as_string
     }
 
+    /// With `spark.sql.legacy.allowHashOnMapType` (default off): `hash` and
+    /// `xxhash64` accept an argument holding a map.
+    #[must_use]
+    pub const fn with_allow_hash_on_map(mut self, on: bool) -> Self {
+        self.allow_hash_on_map = on;
+        self
+    }
+
+    /// `spark.sql.legacy.allowHashOnMapType`.
+    #[must_use]
+    pub const fn allow_hash_on_map(&self) -> bool {
+        self.allow_hash_on_map
+    }
+
     /// `spark.sql.caseSensitive`.
     #[must_use]
     pub const fn case_sensitive(&self) -> bool {
@@ -423,6 +439,9 @@ pub enum InputType {
     /// `TIME` is `DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE`, not the refused cast other `DATE`
     /// parameters report (Spark 4.2.0 source and run: `date_add(TIME'12:00:00', 1)`).
     StartDate,
+    /// A bound of a temporal `sequence`: a `DATE`, `TIMESTAMP` or `TIMESTAMP_NTZ` is cast to this
+    /// datetime type (Spark's common type of the two bounds); any other argument as for [`Self::Exact`].
+    DatetimeBound(DataType),
     /// This type and no other: an untyped `NULL` becomes it, any other
     /// type is `DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE` (Spark's `if`
     /// checks its condition's type instead of casting it).
@@ -488,7 +507,7 @@ impl InputType {
     pub fn sql(&self) -> String {
         match self {
             Self::Any => "\"ANY\"".to_owned(),
-            Self::Exact(t) | Self::Strict(t) => format!("\"{}\"", t.sql()),
+            Self::Exact(t) | Self::Strict(t) | Self::DatetimeBound(t) => format!("\"{}\"", t.sql()),
             Self::StartDate => format!("\"{}\"", DataType::Date.sql()),
             Self::Map => "\"MAP\"".to_owned(),
             Self::Array => "\"ARRAY\"".to_owned(),

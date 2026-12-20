@@ -99,7 +99,7 @@ pub(super) struct Table {
     pub(super) table: IcebergTable,
 }
 
-fn build(files: &[File], partitioned: bool) -> Table {
+pub(super) fn build(files: &[File], partitioned: bool) -> Table {
     build_in(env(), files, partitioned)
 }
 

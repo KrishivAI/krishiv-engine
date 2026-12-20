@@ -197,3 +197,33 @@ def test_set_current_database_never_switches_the_catalog(spark: SparkSession) ->
             spark.catalog.setCurrentDatabase(name)
         assert err.value.getCondition() == "SCHEMA_NOT_FOUND"
         assert spark.catalog.currentCatalog() == "spark_catalog"
+
+
+def test_two_argument_forms_read_the_database_as_one_part(spark: SparkSession) -> None:
+    spark.sql("CREATE TABLE t (a INT) USING parquet")
+    spark.sql("CREATE FUNCTION f() RETURNS INT RETURN 1")
+    # The stored objects are found by their plain names ...
+    assert spark.catalog.tableExists("t") is True
+    assert spark.catalog.tableExists("t", "default") is True
+    assert spark.catalog.functionExists("f") is True
+    assert spark.catalog.functionExists("f", "default") is True
+    assert spark.catalog.functionExists("f", "spark_catalog.default") is False
+    # ... but a database given as `spark_catalog.default` is one part, so no such database holds the table.
+    assert spark.catalog.tableExists("t", "spark_catalog.default") is False
+    with pytest.raises(Exception, match="NESTED_DATABASE_UNSUPPORTED_BY_V1_SESSION_CATALOG"):
+        spark.catalog.listFunctions("a.b")
+
+
+def test_two_argument_forms_do_not_read_builtin_or_session_as_a_namespace(spark: SparkSession) -> None:
+    """Spark 4.2 prefixes an explicit database with `spark_catalog`: `builtin` and `session` hold nothing there
+    (`tableExists` alone reads `global_temp` as the global temporary views' database)."""
+    spark.sql("CREATE TEMPORARY VIEW v AS SELECT 1 a")
+    spark.sql("CREATE GLOBAL TEMPORARY VIEW gv AS SELECT 1 a")
+    assert spark.catalog.functionExists("abs") is True
+    assert spark.catalog.functionExists("abs", "builtin") is False
+    assert spark.catalog.functionExists("abs", "session") is False
+    assert spark.catalog.tableExists("v") is True
+    assert spark.catalog.tableExists("v", "session") is False
+    assert spark.catalog.tableExists("gv", "global_temp") is True
+    with pytest.raises(Exception, match="TABLE_OR_VIEW_NOT_FOUND"):
+        spark.catalog.listColumns("v", "session")
