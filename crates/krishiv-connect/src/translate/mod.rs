@@ -86,12 +86,14 @@ mod relation_udf;
 mod schema;
 mod types;
 mod udf;
+mod udtf;
 mod write;
 
 pub use udf::{
     CheckpointSpec, Command, PythonUdf, SQL_BATCHED_UDF, UdfCallName, UdfHost, ViewSpec,
     python_udf, translate_command,
 };
+pub use udtf::{PythonUdtf, python_udtf};
 
 pub use write::{WriteSpec, WriteTarget, WriteV2Spec, write_spec, write_v2_spec};
 
@@ -142,12 +144,14 @@ pub struct Variables {
     keep_sql_text: bool,
 }
 
-type Substitute = dyn Fn(&str) -> String + Send + Sync;
+type Substitute = dyn Fn(&str) -> Result<String> + Send + Sync;
 
 impl Variables {
-    /// Substitution by `substitute`.
+    /// Substitution by `substitute`; its error is the translation's (a circular reference).
     #[must_use]
-    pub fn new(substitute: impl Fn(&str) -> String + Send + Sync + 'static) -> Self {
+    pub fn new(
+        substitute: impl Fn(&str) -> std::result::Result<String, KrishivError> + Send + Sync + 'static,
+    ) -> Self {
         Self {
             substitute: Some(Arc::new(substitute)),
             keep_sql_text: false,
@@ -163,17 +167,17 @@ impl Variables {
         self
     }
 
-    fn apply(&self, text: &str) -> String {
+    fn apply(&self, text: &str) -> Result<String> {
         match &self.substitute {
             Some(substitute) if text.contains("${") => substitute(text),
-            _ => text.to_owned(),
+            _ => Ok(text.to_owned()),
         }
     }
 
     /// [`Self::apply`] for the text of a `SQL` relation.
-    fn apply_to_sql(&self, text: &str) -> String {
+    fn apply_to_sql(&self, text: &str) -> Result<String> {
         if self.keep_sql_text {
-            text.to_owned()
+            Ok(text.to_owned())
         } else {
             self.apply(text)
         }
@@ -323,13 +327,11 @@ pub fn sql_has_parameters(sql: &pb::Sql) -> bool {
 /// The refusal of a command (`Plan.command`) until the server translates
 /// commands (P3-T012): Spark's `CONNECT_INVALID_PLAN.INVALID_ONE_OF_FIELD_NOT_SUPPORTED`
 /// naming the command's case (`SQL_COMMAND`, 56K00), or
-/// `INVALID_ONE_OF_FIELD_NOT_SET` (`COMMANDTYPE_NOT_SET`) for an empty one. A
-/// `register_table_function` is `KRISHIV_UNSUPPORTED_FEATURE`, which names what is missing.
+/// `INVALID_ONE_OF_FIELD_NOT_SET` (`COMMANDTYPE_NOT_SET`) for an empty one.
 #[must_use]
 pub fn command_not_supported(command: &pb::Command) -> KrishivError {
     match &command.command_type {
         None => not_set("spark.connect.Command", "COMMANDTYPE_NOT_SET"),
-        Some(pb::command::CommandType::RegisterTableFunction(_)) => errors::python_udtf(),
         Some(c) => {
             let v = c.variant();
             krishiv_common::error::ConnectInvalidPlanInvalidOneOfFieldNotSupported {

@@ -91,11 +91,11 @@ use crate::ast::{
     FromClause, Function, FunctionBodyKind, FunctionReturnsKind, GeneratedKind, GroupBy, GroupItem,
     GroupItemKind, GroupWith, GroupingSet, Insert, InsertClause, Join, JoinConstraint, Literal,
     Merge, MergeAction, MergeInsert, MergeSource, NamedWindow, NumKind, ObjectName,
-    PartitionFieldKind, PartitionSpec, Query, RefreshKind, Relation, RelationExt, RowFormat,
-    RowFormatKind, SchemaBindingClause, Select, SelectItem, SetExpr, SetExprKind, SetVariableKind,
-    Show, ShowKind, SortItem, Span, Statement, StructField, TableAlias, TableConstraintKind,
-    TableElement, TableFactor, TableFactorKind, TableOption, TemporalClause, TemporalFault,
-    Truncate, Update, UpdateAssignment, WindowRef, WindowSpec, With,
+    PartitionFieldKind, PartitionSpec, Query, Relation, RelationExt, RowFormat, RowFormatKind,
+    SchemaBindingClause, Select, SelectItem, SetExpr, SetExprKind, SetVariableKind, Show, ShowKind,
+    SortItem, Span, Statement, StructField, TableAlias, TableConstraintKind, TableElement,
+    TableFactor, TableFactorKind, TableOption, TemporalClause, TemporalFault, Truncate, Update,
+    UpdateAssignment, WindowRef, WindowSpec, With,
 };
 use crate::error::{self, ParseError};
 use crate::lexer::tokenize;
@@ -170,12 +170,10 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
             }
             Statement::Show(s) => return Checker { sql, opts }.show(s),
             Statement::Refresh(r) => {
-                return match &r.kind {
-                    RefreshKind::Table { name, .. } | RefreshKind::Function { name, .. } => {
-                        Checker { sql, opts }.ddl_name(name)
-                    }
-                    _ => Ok(()),
-                };
+                return r
+                    .kind
+                    .name()
+                    .map_or(Ok(()), |n| Checker { sql, opts }.ddl_name(n));
             }
             Statement::Repair(r) => return Checker { sql, opts }.ddl_name(&r.table),
             Statement::CreatePermanentView(v) => {
@@ -829,7 +827,9 @@ impl Checker<'_> {
             }
             AlterTableAction::SetLocation(_)
             | AlterTableAction::SetComment(_)
-            | AlterTableAction::RecoverPartitions => Ok(()),
+            | AlterTableAction::RecoverPartitions
+            | AlterTableAction::CreateRef(_)
+            | AlterTableAction::DropRef { .. } => Ok(()),
         }
     }
 
@@ -1280,7 +1280,6 @@ impl Checker<'_> {
     /// string of `IDENTIFIER('name')`, or else the expression's text.
     fn column_label(&self, name: &ColumnName) -> String {
         match name {
-            ColumnName::Ident(i) => i.value.clone(),
             ColumnName::Dynamic(d) => match &d.expr.kind {
                 ExprKind::Literal(Literal::String(s)) => s.clone(),
                 _ => self
@@ -1289,6 +1288,7 @@ impl Checker<'_> {
                     .unwrap_or_default()
                     .to_owned(),
             },
+            other => other.error_label(),
         }
     }
 

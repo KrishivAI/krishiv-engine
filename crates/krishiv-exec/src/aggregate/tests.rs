@@ -553,6 +553,7 @@ fn picks() -> Vec<(AggregateFunction, usize)> {
 mod collect;
 mod disk;
 mod distinct_count;
+mod heavy_group;
 mod merged_partial;
 mod misc;
 mod output_filter;

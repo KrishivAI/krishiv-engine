@@ -55,6 +55,7 @@ use held::{
 use runs::tasks_of;
 pub(crate) use sorted_runs::SortedRuns;
 
+mod admission;
 mod chunking;
 mod combined;
 mod counting;
@@ -65,6 +66,7 @@ mod parallel;
 mod parts;
 mod runs;
 mod sorted_runs;
+mod states;
 use chunking::{chunks, out_chunk, row_chunks, spill_chunk};
 #[cfg(test)]
 pub(super) use parts::{HANDBACKS, PANICS};

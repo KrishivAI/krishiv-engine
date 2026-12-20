@@ -124,7 +124,7 @@ impl Session {
     /// `df`'s rows streamed into a spill file of its own (in the runtime's spill directory,
     /// under its cap), each batch reserved while it is written.
     pub(super) async fn spill_rows(&self, df: &DataFrame) -> Result<SpilledTable, KrishivError> {
-        let stream = df.execute_stream_here(true).await?;
+        let stream = df.clone().internal().execute_stream_here(true).await?;
         let mut canonical = None;
         let batches = stream.map(move |batch| {
             let batch = batch?;

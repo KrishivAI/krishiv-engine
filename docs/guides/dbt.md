@@ -61,7 +61,7 @@ shop:
 |---|---|---|
 | `host`, `port` | `localhost`, `15002` | the server's Spark Connect and Flight SQL port |
 | `schema` | required | where the models go; leave `database` out |
-| `token` | none | sent as a bearer token; write `"{{ env_var('KRISHIV_TOKEN') }}"`, never the token itself |
+| `token` | none | sent as a bearer token; write `"{{ env_var('KRISHIV_SERVER_TOKEN') }}"`, never the token itself |
 | `tls` | `false` | with a token it must be `true`: the profile is refused otherwise, so that the token is never sent in the clear. Only `localhost` and loopback addresses (`127.0.0.0/8`, `::1`) need no TLS. The server's certificate must be one this machine trusts |
 | `query_timeout` | none | seconds; a statement that takes longer is cancelled on the server |
 
@@ -118,11 +118,10 @@ refuses.
 | In the project | What happens | Use instead |
 |---|---|---|
 | `file_format: iceberg` | every write is refused | `delta` or `parquet` |
-| `persist_docs` on a Delta model | the comment is refused | leave it out |
-| `on_schema_change: append_new_columns` or `sync_all_columns` on a Delta model | adding the column is refused | `dbt run --full-refresh` after the change |
-| a contract with a `not_null` constraint on a Delta model | `SET NOT NULL` is refused | a `not_null` test |
+| `on_schema_change: sync_all_columns` on a Delta model, when a column left the model | dbt-spark itself stops: a Delta table does not drop a column here (`DROP COLUMN` is refused) | `dbt run --full-refresh` after the change. `append_new_columns`, and `sync_all_columns` that only adds columns, work |
+| a contract with a `not_null` constraint on a Delta model | `SET NOT NULL` on a nullable column is refused, as Delta Lake refuses it | a `not_null` test |
 | a contract with a `check` constraint on a Delta model | `ADD CONSTRAINT` is refused | a dbt test |
-| `incremental_strategy: insert_overwrite` where the model reads its own table (`{{ this }}`) | the overwrite is refused | `file_format: delta` with `merge` |
+| `incremental_strategy: insert_overwrite` without `partition_by`, where the model reads its own table (`{{ this }}`) | the overwrite is refused | add `partition_by`, or `file_format: delta` with `merge` |
 | `dbt clone` | `SHALLOW CLONE` is refused | `dbt run` in the other schema |
 | `grants` | not supported | [`GRANT` statements](access-control.md) outside dbt |
 | `incremental_strategy: merge`, and snapshots, on Parquet | refused by dbt-spark | `file_format: delta` |

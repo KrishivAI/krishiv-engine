@@ -237,6 +237,13 @@ pub trait FileMetadata: Any + Send + Sync + fmt::Debug {
         let _ = index;
         None
     }
+    /// The whole file, when reading the metadata already fetched all of it
+    /// (a file no larger than the footer's tail read): a scan takes its
+    /// ranges from these bytes instead of the store. Counted in
+    /// [`Self::heap_size`].
+    fn whole_file(&self) -> Option<&bytes::Bytes> {
+        None
+    }
 }
 
 /// Whether files of a format can be read in byte ranges.
@@ -500,6 +507,12 @@ pub trait Encoder: Send {
     /// [`FormatError`] if encoding fails.
     fn flush(&mut self) -> FormatResult<()> {
         Ok(())
+    }
+
+    /// Whether rows are held back to infer the file's layout from them, so
+    /// that a [`flush`](Self::flush) now would infer it from fewer rows.
+    fn sampling(&self) -> bool {
+        false
     }
 
     /// Encoded bytes ready to upload, in file order.

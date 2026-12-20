@@ -19,11 +19,11 @@ use crate::ast::{
     CacheKind, Call, ChangeColumnAction, ColumnDef, ColumnName, CreatePermanentView, DdlName,
     Delete, Describe, DescribeKind, DescribeMode, DirectoryFormat, DropPermanentView,
     FunctionScope, Ident, Insert, InsertClause, InsertDirectory, ListResource, LoadData, Merge,
-    MergeAction, MergeClause, MergeInsert, MergeMatched, MergeSource, NamespaceKind, PartitionSpec,
-    PartitionSpecPart, PartitionWithLocation, PermanentViewColumn, Query, Refresh, RefreshKind,
-    Relation, RelationExt, Repair, RepairAction, ResourceType, SchemaBinding, SchemaBindingClause,
-    SetExprKind, Show, ShowKind, ShowPattern, Span, SqlSecurity, Statement, Truncate, Update,
-    UpdateAssignment,
+    MergeAction, MergeClause, MergeInsert, MergeMatched, MergeSource, NamespaceKind, NumKind,
+    PartitionSpec, PartitionSpecPart, PartitionWithLocation, PermanentViewColumn, Query, RefDef,
+    RefMode, Refresh, RefreshKind, Relation, RelationExt, Repair, RepairAction, ResourceType,
+    SchemaBinding, SchemaBindingClause, SetExprKind, Show, ShowKind, ShowPattern, Span,
+    SqlSecurity, Statement, Truncate, Update, UpdateAssignment,
 };
 use krishiv_common::error::{
     LegacyErrorTemp0035, LegacyErrorTemp0064, MergeInsertValueCountMismatch, MergeWithoutWhen,
@@ -364,6 +364,24 @@ impl<'s> Parser<'s> {
                 span: self.span_from(start),
             });
         }
+        if self.kw_at(0, "CREATE") || self.kw_at(0, "REPLACE") {
+            return self.alter_create_ref(start);
+        }
+        if (self.kw_at(0, "DROP")) && (self.kw_at(1, "BRANCH") || self.kw_at(1, "TAG")) {
+            self.pos += 1;
+            let tag = self.eat_kw("TAG");
+            if !tag {
+                self.expect_kw("BRANCH")?;
+            }
+            let if_exists = self.eat_if_exists();
+            let name = self.ident()?;
+            return Ok(AlterTableAction::DropRef {
+                tag,
+                name,
+                if_exists,
+                span: self.span_from(start),
+            });
+        }
         if self.eat_kw("DROP") {
             // `DROP [COLUMN|COLUMNS] ...` or `DROP [IF EXISTS] PARTITION
             // ..., PARTITION ... [PURGE]`.
@@ -403,7 +421,7 @@ impl<'s> Parser<'s> {
             // `CHANGE [COLUMN] name ...`: a bare name is
             // `_LEGACY_ERROR_TEMP_0035`, as in Spark.
             self.eat_kw("COLUMN");
-            let name = self.column_name()?;
+            let name = self.column_path()?;
             if self.eat_kw("TYPE") {
                 let data_type = self.data_type()?;
                 return Ok(AlterTableAction::ChangeColumn {
@@ -460,7 +478,7 @@ impl<'s> Parser<'s> {
         if self.eat_kw("ALTER") {
             // `ALTER [COLUMN] name ...`.
             self.eat_kw("COLUMN");
-            let name = self.column_name()?;
+            let name = self.column_path()?;
             if self.eat_kw("COMMENT") {
                 let comment = self.string_after()?;
                 return Ok(AlterTableAction::AlterColumn {
@@ -571,12 +589,99 @@ impl<'s> Parser<'s> {
         self.fail()
     }
 
-    /// `ADD [COLUMN|COLUMNS]` columns: one column or a parenthesized list.
+    /// `CREATE [OR REPLACE] BRANCH|TAG [IF NOT EXISTS] name ..` and `REPLACE BRANCH|TAG name ..`
+    /// (Iceberg's `IcebergSqlExtensions.g4`, same in 1.10.0 and 1.12.0).
+    fn alter_create_ref(&mut self, start: usize) -> PR<AlterTableAction> {
+        let replace_only = self.kw_at(0, "REPLACE");
+        self.pos += 1;
+        let or_replace = !replace_only && self.kw_at(0, "OR") && self.kw_at(1, "REPLACE");
+        if or_replace {
+            self.pos += 2;
+        }
+        let tag = if self.eat_kw("TAG") {
+            true
+        } else {
+            self.expect_kw("BRANCH")?;
+            false
+        };
+        let if_not_exists = !replace_only && !or_replace && self.eat_if_not_exists();
+        let mode = match (replace_only, or_replace, if_not_exists) {
+            (true, ..) => RefMode::Replace,
+            (_, true, _) => RefMode::CreateOrReplace,
+            (_, _, true) => RefMode::IfNotExists,
+            _ => RefMode::Create,
+        };
+        let name = self.ident()?;
+        let (mut as_of, mut retain_ms, mut min_snapshots, mut max_snapshot_age_ms) =
+            (None, None, None, None);
+        if self.kw_at(0, "AS") && self.kw_at(1, "OF") && self.kw_at(2, "VERSION") {
+            self.pos += 3;
+            as_of = Some(self.signed_long()?);
+        }
+        if self.eat_kw("RETAIN") {
+            retain_ms = Some(self.ref_age()?);
+        }
+        if !tag && self.kw_at(0, "WITH") && self.kw_at(1, "SNAPSHOT") && self.kw_at(2, "RETENTION")
+        {
+            self.pos += 3;
+            // `[<n> SNAPSHOTS] [<n> <unit>]`: at least one, each once, in this order.
+            let minus = usize::from(self.sym_at(0, Sym::Minus));
+            if self.kw_at(minus + 1, "SNAPSHOTS") {
+                let n = self.signed_long()?;
+                self.pos += 1;
+                min_snapshots = Some(i32::try_from(n).or_else(|_| self.fail())?);
+            }
+            if min_snapshots.is_none()
+                || self.sym_at(0, Sym::Minus)
+                || self.kind(0) == Some(TokenKind::Number(NumKind::Int))
+            {
+                max_snapshot_age_ms = Some(self.ref_age()?);
+            }
+        }
+        Ok(AlterTableAction::CreateRef(RefDef {
+            tag,
+            mode,
+            name,
+            as_of,
+            retain_ms,
+            min_snapshots,
+            max_snapshot_age_ms,
+            span: self.span_from(start),
+        }))
+    }
+
+    /// An integer with an optional `-` (Iceberg's `number`); the commit refuses the values it
+    /// cannot take, with Iceberg's texts.
+    fn signed_long(&mut self) -> PR<i64> {
+        let negative = self.sym_at(0, Sym::Minus);
+        self.pos += usize::from(negative);
+        let digits = self.integer_text()?;
+        let sign = if negative { "-" } else { "" };
+        format!("{sign}{digits}").parse().or_else(|_| self.fail())
+    }
+
+    /// `<n> DAYS|HOURS|MINUTES`, in milliseconds, saturating as Java's `TimeUnit.toMillis`.
+    fn ref_age(&mut self) -> PR<i64> {
+        let n = self.signed_long()?;
+        let unit: i64 = if self.eat_kw("DAYS") {
+            86_400_000
+        } else if self.eat_kw("HOURS") {
+            3_600_000
+        } else if self.eat_kw("MINUTES") {
+            60_000
+        } else {
+            return self.fail();
+        };
+        Ok(n.saturating_mul(unit))
+    }
+
+    /// `ADD [COLUMN|COLUMNS]` columns: a parenthesized list, or the columns separated by commas
+    /// (`qualifiedColTypeWithPositionList`, which dbt-spark sends as `add columns a int, b string`).
     fn alter_add_columns(&mut self) -> PR<AlterTableAction> {
         let columns = if self.sym_at(0, Sym::LParen) {
             self.paren_list(Self::positioned_column)?
         } else {
-            vec![self.positioned_column()?]
+            self.comma_sep(Self::positioned_column)?
         };
         let (defs, positions) = columns.into_iter().unzip();
         Ok(AlterTableAction::AddColumns(defs, positions))
@@ -1507,6 +1612,21 @@ impl<'s> Parser<'s> {
             let start = p.start();
             p.expect_kw("REFRESH")?;
             let kind_start = p.start();
+            // A Krishiv extension (ADR 0018). Spark reads these words as a resource path with spaces in it,
+            // which it refuses.
+            if p.kw_at(0, "MATERIALIZED") && p.kw_at(1, "VIEW") {
+                p.pos += 2;
+                let name = p.ddl_name()?;
+                let full = p.eat_kw("FULL");
+                let kind = RefreshKind::MaterializedView {
+                    name,
+                    full,
+                    span: p.span_from(kind_start),
+                };
+                let span = p.span_from(start);
+                p.command_end()?;
+                return Ok(Statement::Refresh(Refresh { kind, span }));
+            }
             // `REFRESH TABLE|FUNCTION name` only when the name ends the
             // statement; anything else is `refreshResource`, which takes
             // the rest of the text (`REFRESH TABLE t ASYNC` is a path).

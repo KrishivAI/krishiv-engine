@@ -468,7 +468,14 @@ impl Session {
         for parts in &found.tables {
             let name = TableName::resolve(parts, &self.state.catalog.current_namespace(), &a.env)
                 .map_err(|_| "it reads a table that does not resolve")?;
-            if self.temp_entry_of(&name, &a.env) {
+            // A temporary table's rows belong to the session, so a read of one is not kept. The check is
+            // by bare name, which also leaves out a stored table of that name in any namespace.
+            if !crate::catalog::is_global_key(&name.name)
+                && self
+                    .state
+                    .catalog
+                    .exists(&name.name, a.env.analysis.conf.case_sensitive)
+            {
                 return Err("it reads a temporary or in-memory table");
             }
             let table = self
@@ -1036,6 +1043,51 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(why, Some("it calls a session-registered function"));
+    }
+
+    #[test]
+    fn a_temporary_table_over_a_stored_one_keeps_neither_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Session::builder()
+            .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+            .config("krishiv.resultCache.enabled", "true")
+            .build()
+            .unwrap();
+        let run = |sql: &str| {
+            futures::executor::block_on(async { s.sql(sql).await?.collect().await }).unwrap()
+        };
+        let rows = |sql: &str| {
+            run(sql)
+                .iter()
+                .map(arrow_array::RecordBatch::num_rows)
+                .sum::<usize>()
+        };
+        run("CREATE TABLE shadowed (k INT) USING parquet");
+        let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int32, true)]));
+        let one = Arc::new(Int32Array::from(vec![7]));
+        let batch = RecordBatch::try_new(Arc::clone(&schema), vec![one]).unwrap();
+        s.register_batches("shadowed", schema, vec![batch]).unwrap();
+        assert_eq!(rows("SELECT * FROM shadowed"), 1);
+        assert_eq!(
+            rows("SELECT * FROM default.shadowed"),
+            0,
+            "the stored table"
+        );
+        assert_eq!(rows("SELECT * FROM shadowed"), 1);
+        assert!(
+            key_of(&s, "SELECT * FROM shadowed").is_none(),
+            "the temporary table is not result-cached"
+        );
+        assert!(
+            key_of(&s, "SELECT * FROM default.shadowed").is_none(),
+            "a qualified read beside a temporary table of the name is not result-cached"
+        );
+        assert!(s.drop_temp_view("shadowed"));
+        assert_eq!(rows("SELECT * FROM shadowed"), 0);
+        assert!(
+            key_of(&s, "SELECT * FROM shadowed").is_some(),
+            "the stored table is result-cached once the temporary table is gone"
+        );
     }
 
     #[test]

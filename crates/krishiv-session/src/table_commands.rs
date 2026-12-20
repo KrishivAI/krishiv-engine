@@ -237,7 +237,7 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<TableName, KrishivError> {
         let parts = crate::access::ddl_parts(name, env)?;
-        self.refuse_declared_table(&parts)?;
+        self.refuse_declared_ddl(&parts)?;
         TableName::resolve(&parts, &self.namespace_for(&parts, env)?, env)
     }
 
@@ -304,6 +304,9 @@ impl Session {
         n: &CreateNamespace,
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_create_namespace(n, original).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = self.namespace_name(&n.name, &env)?;
         check_new_name(&name)?;
@@ -389,6 +392,9 @@ impl Session {
         &self,
         n: &DropNamespace,
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_drop_namespace(n).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = self.database_name(&n.name, &env)?;
         let written = written_namespace(&n.name, &env)?;
@@ -454,6 +460,28 @@ impl Session {
         self.empty_frame().await
     }
 
+    /// `USE` of `namespace` in the declared catalog `catalog` (canonical): `SCHEMA_NOT_FOUND` when
+    /// the catalog lacks it or the principal may not list it (ADR 0046 §8). A catalog that lists
+    /// no namespaces takes any, as Spark's `CatalogManager` checks only a `SupportsNamespaces` one.
+    async fn use_declared(
+        &self,
+        catalog: &str,
+        namespace: Vec<String>,
+    ) -> Result<DataFrame, KrishivError> {
+        match self.declared_namespaces(catalog, &namespace).await {
+            Some(Ok(_)) => {}
+            Some(Err(e)) if e.error_class().name() == "KRISHIV_UNSUPPORTED_FEATURE" => {}
+            Some(Err(e)) => return Err(e),
+            None => {
+                return Err(crate::catalog_registry::schema_not_found(
+                    catalog, &namespace,
+                ));
+            }
+        }
+        self.state.catalog.use_declared_position(catalog, namespace);
+        self.empty_frame().await
+    }
+
     /// `USE [NAMESPACE|DATABASE|SCHEMA] name`.
     pub(crate) async fn exec_use(&self, u: &Use) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
@@ -481,12 +509,9 @@ impl Session {
                     self.state.catalog.use_catalog(&catalog);
                     return self.empty_frame().await;
                 }
-                (c, _) if c != "system" && c != crate::catalog::CATALOG => {
-                    // A declared catalog's namespaces are its own: `USE cat.ns` arrives with them.
-                    return Err(krishiv_common::error::KrishivUnsupportedFeature {
-                        feature: format!("USE of a namespace in the declared catalog `{c}`"),
-                    }
-                    .into());
+                (c, rest) if c != "system" && c != crate::catalog::CATALOG => {
+                    // A declared catalog's namespaces are its own, any number of parts.
+                    return self.use_declared(c, rest.to_vec()).await;
                 }
                 ("system", rest) => {
                     return Err(SchemaNotFound {
@@ -504,6 +529,10 @@ impl Session {
                     .into());
                 }
             }
+        } else if let Some(current) = self.declared_current() {
+            // Under a declared catalog every part is one of its namespaces (Spark 4.1:
+            // `USE db` and `USE nocat.db` in `ice` name `ice`.`db` and `ice`.`nocat`.`db`).
+            return self.use_declared(&current, parts).await;
         } else if self.names_a_system_namespace() {
             return Err(SchemaNotFound {
                 schema_name: quoted(&[vec!["system".to_owned()], parts].concat()),
@@ -774,8 +803,12 @@ impl Session {
         }
         let parts = crate::access::ddl_parts(&d.name, &env)?;
         if let Some(view) = self.session_view_target(&parts, &env)? {
-            self.state.catalog.drop_table(&view.name);
-            self.state.cache.forget_table(&view.name);
+            self.state
+                .catalog
+                .drop_table(&view.name, env.analysis.conf.case_sensitive);
+            self.state
+                .cache
+                .forget_view(&view.name, env.analysis.conf.case_sensitive);
             return self.empty_frame().await;
         }
         let name = self.table_name(&d.name, &env)?;
@@ -796,7 +829,7 @@ impl Session {
         let Some(name) = self.own_temp_view_name(&parts) else {
             return Err(unsupported("qualified datasource temporary views"));
         };
-        if crate::catalog::is_reserved_view_name(name) {
+        if crate::catalog::is_unwritable_view_name(name) {
             return Err(crate::catalog::reserved_temp_view_name(name));
         }
         // The parser rejects IF NOT EXISTS on temporary views, as Spark does.
@@ -960,9 +993,12 @@ impl Session {
                 permanent: false,
                 partitions: (!has_files).then(Default::default),
             },
+            env.analysis.conf.case_sensitive,
         );
         // A replaced view must not keep serving the rows of the old one.
-        self.state.cache.invalidate_table(name);
+        self.state
+            .cache
+            .forget_view(name, env.analysis.conf.case_sensitive);
         self.empty_frame().await
     }
 
@@ -1014,8 +1050,8 @@ impl Session {
         let key = crate::catalog::global_key(name);
         let cs = self.query_env().analysis.conf.case_sensitive;
         if self.state.catalog.exists(&key, cs) {
-            self.state.catalog.drop_table(&key);
-            self.state.cache.invalidate_table(name);
+            self.state.catalog.drop_table(&key, cs);
+            self.state.cache.forget_view(name, cs);
             return Some(Ok(()));
         }
         Some(if if_exists {
@@ -1300,14 +1336,26 @@ impl Session {
                 return Ok(done);
             }
         }
+        if matches!(
+            a.action,
+            AlterTableAction::CreateRef(_) | AlterTableAction::DropRef { .. }
+        ) {
+            return self.exec_alter_refs(a).await;
+        }
         let (name, table) = self.altered_table(a, &env)?;
+        #[cfg(feature = "delta")]
+        if is_delta_table(&table) {
+            return self
+                .alter_delta_table(a, &name, &table, original, &env)
+                .await;
+        }
         let mut changed = (*table).clone();
         match &a.action {
             AlterTableAction::AddColumns(defs, positions) => {
                 let mut added = Vec::with_capacity(defs.len());
                 for def in defs {
                     let ColumnName::Ident(ident) = &def.name else {
-                        return Err(unsupported("IDENTIFIER() column names"));
+                        return Err(unsupported_column_name(&def.name));
                     };
                     added.push(ident);
                 }
@@ -1684,6 +1732,10 @@ impl Session {
         } else {
             "ALTER TABLE"
         };
+        #[cfg(feature = "delta")]
+        if let Some(table) = self.delta_alterable(a, &name, operation, env)? {
+            return Ok((name, table));
+        }
         let table = self.table_for_write(&name, operation, env)?;
         Ok((name, table))
     }
@@ -1749,34 +1801,6 @@ fn explicit_key<'a, V: 'a>(
         .and_then(|(_, v)| plain(v))
 }
 
-/// The writer of `df` into `table` with `mode` and the write's own idempotency `key` (never the stored options'); into a bucketed table each row goes to its bucket's file.
-fn table_writer(
-    table: &CatalogTable,
-    df: &DataFrame,
-    mode: &str,
-    key: Option<&str>,
-) -> Result<crate::dataframe::DataFrameWriter, KrishivError> {
-    let mut writer = df.write().format(&table.provider).mode(mode);
-    if let Some(bucket) = &table.layout.bucket {
-        writer = writer.for_table_bucket(bucket);
-    }
-    if table.is_partitioned() {
-        writer = writer.partition_by(&table.layout.partition_columns);
-    }
-    for (k, v) in &table.options {
-        // A key stored before this rule would deduplicate every later write.
-        if k.eq_ignore_ascii_case(krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION) {
-            continue;
-        }
-        writer = writer.option(k, v);
-    }
-    if let Some(key) = key {
-        writer = writer.option(krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION, key);
-    }
-    // Stored when an admin (or a `Manage` holder) created or altered the table: not asked again.
-    Ok(writer.options_are_the_tables())
-}
-
 /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` for `operation` on the table `name`.
 fn table_operation(name: &TableName, operation: &str) -> KrishivError {
     UnsupportedFeatureTableOperation {
@@ -1811,12 +1835,10 @@ struct InsertTarget<'a> {
     )]
     delta_writer_options: bool,
     /// The statement's `INSERT .. WITH (..)` options: a Delta table's write options
-    /// ([`delta_options`]); empty for the DataFrame writers.
-    #[cfg_attr(
-        not(feature = "delta"),
-        expect(dead_code, reason = "read by the Delta write path only")
-    )]
+    /// ([`delta_options`]) and a declared table's; empty for the DataFrame writers.
     sql_options: &'a [(String, String)],
+    /// A declared catalog's table (W1 step 2), written by its own writer.
+    declared: Option<&'a declared_writes::DeclaredTarget>,
 }
 
 /// A clause of a multi-table insert as a single-table one: its query reads `FROM source`, as
@@ -1854,32 +1876,6 @@ pub(crate) struct V2WriteSpec {
     pub bucket: Option<krishiv_sql::ast::BucketSpec>,
 }
 
-/// `CLUSTERED BY (columns) SORTED BY (sort) INTO buckets BUCKETS` as `bucketBy`/`sortBy` give it.
-pub(crate) fn bucket_spec(
-    buckets: u64,
-    columns: &[String],
-    sort: &[String],
-) -> krishiv_sql::ast::BucketSpec {
-    let ident = |name: &String| krishiv_sql::ast::Ident {
-        value: name.clone(),
-        quoted: false,
-        span: krishiv_sql::ast::Span::default(),
-    };
-    krishiv_sql::ast::BucketSpec {
-        clustered_by: columns.iter().map(ident).collect(),
-        sorted_by: sort
-            .iter()
-            .map(|c| krishiv_sql::ast::OrderedIdent {
-                name: ident(c),
-                asc: None,
-                span: krishiv_sql::ast::Span::default(),
-            })
-            .collect(),
-        buckets,
-        span: krishiv_sql::ast::Span::default(),
-    }
-}
-
 /// What [`Session::exec_write_v2`] does with the table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum V2Mode {
@@ -1905,7 +1901,7 @@ mod resolve_column;
 use crate::catalog::TempRename;
 use partition_fields::partition_fields;
 use rename::written_view_target;
-use resolve_column::resolve_column;
+use resolve_column::{resolve_column, unsupported_column_name};
 mod provider;
 pub(crate) use provider::short_provider;
 mod assign;
@@ -1932,6 +1928,11 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 #[cfg(test)]
 mod owned_directory_tests;
 
+mod bucket;
+mod declared_refs;
+pub(crate) use bucket::bucket_spec;
+mod declared_ddl;
+mod declared_writes;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
 mod writes;
@@ -1943,6 +1944,8 @@ mod delta;
 mod metric_view;
 #[cfg(feature = "delta")]
 pub(crate) use delta::{delta_write_refused, is_delta_table};
+#[cfg(feature = "delta")]
+mod delta_alter;
 #[cfg(feature = "delta")]
 mod delta_options;
 #[cfg(feature = "delta")]

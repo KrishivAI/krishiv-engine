@@ -327,6 +327,8 @@ pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
     }
 }
 
+#[cfg(feature = "sqlite")]
+mod sql;
 mod table;
 #[cfg(feature = "unity-session")]
 mod unity;
@@ -338,6 +340,8 @@ mod unity_scan;
 mod unity_vended;
 mod vended;
 
+#[cfg(feature = "sqlite")]
+pub use sql::IcebergSqlFactory;
 pub(crate) use table::RestCatalog;
 #[cfg(feature = "unity-session")]
 pub use unity::UnityFactory;
@@ -349,7 +353,12 @@ mod call_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod sql_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_ddl_tests;
 #[cfg(all(test, feature = "unity-session"))]
 mod unity_iceberg_tests;
 #[cfg(all(test, feature = "unity-session"))]
@@ -360,6 +369,8 @@ mod unity_tests;
 mod unity_vended_read_tests;
 #[cfg(all(test, feature = "unity-session"))]
 mod unity_vended_tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_write_tests;
 #[cfg(test)]
 mod vended_read_tests;
 #[cfg(test)]

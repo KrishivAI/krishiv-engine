@@ -36,14 +36,25 @@ pub struct ServerInfo {
     pub datetime_functions: Vec<String>,
 }
 
-/// The `GetSqlInfo` table of `info`: name `Krishiv`, `READ_ONLY = false`, SQL yes, Substrait
-/// no, transactions none, cancel yes, backtick quotes, case-insensitive identifiers (quoted
-/// ones too: Spark resolves both ignoring case by default), and `info`'s versions, keywords and
-/// functions.
+/// The `GetSqlInfo` table of `info` for a writable session (`sql_info_data_for` with `false`).
 ///
 /// # Errors
 /// `INTERNAL_ERROR` if arrow-flight cannot build the table (a bug: the values are fixed types).
 pub fn sql_info_data(info: &ServerInfo) -> Result<SqlInfoData, KrishivError> {
+    sql_info_data_for(info, false)
+}
+
+/// The `GetSqlInfo` table of `info`: name `Krishiv`, `READ_ONLY = read_only` (true for a session
+/// opened with the read-only header, ON-E1), SQL yes, Substrait no, transactions none, cancel
+/// yes, backtick quotes, case-insensitive identifiers (quoted ones too: Spark resolves both
+/// ignoring case by default), and `info`'s versions, keywords and functions.
+///
+/// # Errors
+/// `INTERNAL_ERROR` if arrow-flight cannot build the table (a bug: the values are fixed types).
+pub(crate) fn sql_info_data_for(
+    info: &ServerInfo,
+    read_only: bool,
+) -> Result<SqlInfoData, KrishivError> {
     let mut b = SqlInfoDataBuilder::new();
     b.append(SqlInfo::FlightSqlServerName, SERVER_NAME);
     b.append(SqlInfo::FlightSqlServerVersion, info.version.as_str());
@@ -51,7 +62,7 @@ pub fn sql_info_data(info: &ServerInfo) -> Result<SqlInfoData, KrishivError> {
         SqlInfo::FlightSqlServerArrowVersion,
         info.arrow_version.as_str(),
     );
-    b.append(SqlInfo::FlightSqlServerReadOnly, false);
+    b.append(SqlInfo::FlightSqlServerReadOnly, read_only);
     b.append(SqlInfo::FlightSqlServerSql, true);
     b.append(SqlInfo::FlightSqlServerSubstrait, false);
     b.append(

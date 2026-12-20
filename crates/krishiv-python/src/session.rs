@@ -125,6 +125,12 @@ fn build_session(config: Vec<(String, String)>) -> Result<Session, KrishivError>
             krishiv_catalogs::declared::IcebergRestFactory,
         ));
     }
+    #[cfg(feature = "catalog-sql")]
+    {
+        setup = setup.factory(std::sync::Arc::new(
+            krishiv_catalogs::declared::IcebergSqlFactory,
+        ));
+    }
     let mut runtime = krishiv_session::EngineRuntime::builder();
     for (key, value) in config {
         if declares(&key) {
@@ -437,22 +443,30 @@ impl PySession {
         plan: Option<Py<PyAny>>,
     ) -> PyResult<PyDataFrame> {
         let (schema, _) = ArrowStream::from_arrow(schema)?.read_all()?;
-        let name = format!(
-            "{ARROW_TABLE_PREFIX}{}",
-            ARROW_TABLES.fetch_add(1, Ordering::Relaxed)
-        );
+        // The load's number alone tells it from every other load of the process, so the class and the
+        // options add nothing here.
+        let load =
+            krishiv_session::SourceLoad::Counter(ARROW_TABLES.fetch_add(1, Ordering::Relaxed));
+        let name = krishiv_session::PythonSourceIdentity {
+            registration: label,
+            class_digest: &[],
+            options: &[],
+            user_schema: None,
+        }
+        .table_name(load);
         let source = python_batch_source(read);
         let planner = plan.map(|plan| {
             std::sync::Arc::new(PythonPlanner {
                 plan: std::sync::Arc::new(plan),
             }) as std::sync::Arc<dyn SourcePlanner>
         });
-        self.inner
-            .register_planned_source(&name, label, schema, source, planner)
+        let guard = self
+            .inner
+            .put_source_provider(&name, label, schema, source, planner)
             .map_err(|e| to_py(py, &e))?;
         Ok(PyDataFrame {
             inner: self.inner.table(&name),
-            owned: vec![OwnedTable::new(self.inner.clone(), name)],
+            owned: vec![OwnedTable::source(guard)],
         })
     }
 

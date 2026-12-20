@@ -219,7 +219,7 @@ impl Session {
         );
         let plan =
             physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
-        let mut stream = self.run(&plan, &analysis.env).await?;
+        let mut stream = self.run_internal(&plan, &analysis.env).await?;
         while let Some(batch) = stream.next().await {
             batch?;
         }
