@@ -346,22 +346,22 @@ impl PointerStore for GluePointerStore {
         let (this, base_location) = (self.clone(), base.location.clone());
         let joined = tokio::task::spawn_blocking(move || {
             let proposed = Proposed::new(&location, &metadata, &base_metadata);
-            this.swap_blocking(&base_location, &proposed)
+            let done = this.swap_blocking(&base_location, &proposed);
+            // Invalidate here, not after the await: a dropped swap future must still
+            // drop the cache when the alter went out.
+            if matches!(done, Ok(()) | Err(Stop::Unknown(_))) {
+                (this.on_swapped)();
+            }
+            done
         })
         .await;
         match joined {
-            Ok(Ok(())) => {
-                (self.on_swapped)();
-                SwapOutcome::Swapped
-            }
+            Ok(Ok(())) => SwapOutcome::Swapped,
             Ok(Err(Stop::Conflict)) => SwapOutcome::Conflict,
             Ok(Err(Stop::Failed(why))) => {
                 SwapOutcome::Failed(self.catalog.failure_of(&self.relation, &why))
             }
-            Ok(Err(Stop::Unknown(why))) => {
-                (self.on_swapped)();
-                SwapOutcome::Unknown(why)
-            }
+            Ok(Err(Stop::Unknown(why))) => SwapOutcome::Unknown(why),
             // The task may have sent the update before it stopped.
             Err(e) => {
                 (self.on_swapped)();
