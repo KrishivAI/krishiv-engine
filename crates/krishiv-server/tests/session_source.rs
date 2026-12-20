@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The UI backend over a real engine runtime: the system tables through `SessionSource`.
 #![cfg(feature = "session")]
+#![recursion_limit = "256"]
 #![expect(
     clippy::unwrap_used,
     reason = "integration-test helpers are outside #[test] fns"

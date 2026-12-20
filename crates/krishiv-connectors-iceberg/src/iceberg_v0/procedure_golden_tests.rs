@@ -40,7 +40,7 @@ fn real(root: &Path, location: &str) -> PathBuf {
 
 /// A Hadoop catalog over one table: a commit writes `v<N+1>.metadata.json` and moves the hint.
 #[derive(Debug)]
-struct Hadoop {
+pub(super) struct Hadoop {
     root: PathBuf,
     state: Mutex<(TableMetadata, String, u32)>,
 }
@@ -61,7 +61,7 @@ impl Hadoop {
         })
     }
 
-    fn metadata(&self) -> TableMetadata {
+    pub(super) fn metadata(&self) -> TableMetadata {
         self.state.lock().unwrap().0.clone()
     }
 
@@ -161,6 +161,41 @@ impl super::maintenance::ProcedureTables for Tables {
     > {
         Box::pin(async { Ok(Some(Vec::new())) })
     }
+}
+
+/// A table `db.t` of the metadata `meta` (location `file:/wh/db/t`) in a warehouse of its own, its
+/// clock at `now_ms`; its snapshots' files do not exist. For `refs_tests`.
+pub(super) fn serve(
+    meta: &Value,
+    now_ms: i64,
+) -> (
+    Arc<Env>,
+    Arc<Hadoop>,
+    Arc<dyn super::maintenance::ProcedureTables>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
+    let metadata = root.join("wh/db/t/metadata");
+    std::fs::create_dir_all(&metadata).unwrap();
+    std::fs::write(
+        metadata.join("v1.metadata.json"),
+        serde_json::to_vec(meta).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(metadata.join("version-hint.text"), "1").unwrap();
+    let store = Arc::new(object_store::local::LocalFileSystem::new_with_prefix(&root).unwrap());
+    let env = Arc::new(env_in(dir, store, krishiv_io::IoConfig::default()));
+    let catalog = Hadoop::open(&root, "file:/wh/db/t");
+    let tables = Arc::new(Tables {
+        env: Arc::clone(&env),
+        catalog: Arc::clone(&catalog),
+        clock: Arc::new(TestClock {
+            now: AtomicI64::new(now_ms),
+            waits: Mutex::new(Vec::new()),
+            max_jitter: AtomicBool::new(false),
+        }),
+    });
+    (env, catalog, tables)
 }
 
 fn copy_dir(from: &Path, to: &Path) {
