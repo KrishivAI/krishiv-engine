@@ -38,8 +38,8 @@ const BUF_BYTES: usize = 64 << 10;
 /// nothing behind. Durability is not a goal: spill files are scratch data
 /// that is only meaningful to the process that wrote them, and after a crash
 /// they are deleted at the next start, never read. The writeback wait at
-/// `finish` (with drop-behind on, `sync_file_range`: data only, no journal
-/// commit) is for memory, not durability: it makes the file's pages clean
+/// `finish` (with drop-behind on; `sync_file_range` on ext4 and xfs, data
+/// only and no journal commit, `fdatasync` elsewhere: `cache::sync`) is for memory, not durability: it makes the file's pages clean
 /// so they can be dropped from the page cache. Errors that surface only at `close` are not
 /// observable on a local file system, which is why a network one is refused.
 ///
