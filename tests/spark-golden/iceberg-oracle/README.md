@@ -15,7 +15,7 @@ and a converted Spark error has no SQLSTATE suffix while a Java `getMessage()` d
   Krishiv must refuse it).
 - `metadata-tables.json`: schema, DESCRIBE and rows of every metadata table on one fixture.
 
-Consumers (Rust tests comparing Krishiv output) arrive with W3; nothing reads these files yet.
+`summaries.json` is read by `crates/krishiv-connectors-iceberg/src/iceberg_v0/summary_golden_tests.rs` (CTAS, INSERT, the empty INSERT, DELETE and UPDATE; MERGE and dynamic INSERT OVERWRITE are not driven yet). The other files have no consumer yet.
 
 - `w1a-insert.json` (W1 golden (a), `GEN=gen_iceberg_w1a_goldens.py tests/scripts/iceberg_oracle_goldens.sh <out>`): INSERT / INSERT OVERWRITE
   static and dynamic, column lists and arity errors, `USE cat.ns`, one- and two-part names, `SET CATALOG`, missing catalog/namespace/table

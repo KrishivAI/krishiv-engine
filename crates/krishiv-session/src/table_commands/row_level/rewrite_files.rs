@@ -6,8 +6,15 @@
 //! [`group_rewriter`](RowLevelTable::group_rewriter) at the group's output size ceiling.
 //!
 //! Each group reads a fresh snapshot of the table (the previous group's commit is its base).
-//! Not here yet: `strategy => 'sort'`, `sort_order`, `where`, `branch`, partial progress and
-//! `remove-dangling-deletes` (refused or ignored by name, see [`refuse_unsupported`]).
+//!
+//! A group whose rows have an order ([`RowLevelTable::rewrite_order`]: the `sort` strategy, or
+//! bin-packing on a table that declares a sort order) is read through a global sort, the engine's
+//! spilling one, whose single ordered stream one sink writes: its files are sorted and their key
+//! ranges do not overlap. `where` picks whole files by partition and metrics and never drops a
+//! row ([`Session::rewrite_filter`]).
+//!
+//! Not here yet: z-orders, `branch`, partial progress and `remove-dangling-deletes` (refused or
+//! ignored by name).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,17 +22,22 @@ use std::sync::Arc;
 use arrow_array::{ArrayRef, Int64Array, RecordBatch};
 use arrow_schema::{DataType as ArrowType, Field, Schema};
 use futures::StreamExt;
-use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    KrishivError, KrishivIcebergProcedureArgument, KrishivUnsupportedFeature,
+};
 use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{
-    REWRITE_GROUP_OPTION, REWRITE_WRITE_MAX_OPTION, RewriteGroup, RowLevelOperation, RowLevelTable,
-    RowLevelWrite, TableProviderResolver as _,
+    REWRITE_GROUP_OPTION, REWRITE_SORT_ORDER_OPTION, REWRITE_WRITE_MAX_OPTION, RewriteGroup,
+    RewriteKey, RewriteOrder, RowLevelOperation, RowLevelTable, RowLevelWrite,
+    TableProviderResolver as _, exact_pushdown,
 };
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
+use krishiv_io::PushdownExpr;
 use krishiv_plan::analyzer::TableColumn;
+use krishiv_plan::{LogicalPlan, PlanNode};
 use krishiv_types::DataType;
 
-use super::rewrite_scan::GroupTarget;
+use super::rewrite_scan::{GroupTarget, KeyColumn, key_name};
 use super::{first_scan, ident};
 use crate::session::{Session, internal};
 
@@ -47,19 +59,6 @@ fn refuse_unsupported(args: &RewriteArgs) -> Result<(), KrishivError> {
         }
         .into())
     };
-    if args
-        .strategy
-        .as_deref()
-        .is_some_and(|s| !s.eq_ignore_ascii_case("binpack"))
-    {
-        return unsupported("a strategy other than binpack");
-    }
-    if args.sort_order.is_some() {
-        return unsupported("sort_order");
-    }
-    if args.filter.is_some() {
-        return unsupported("where");
-    }
     if args.branch.is_some() {
         return unsupported("branch");
     }
@@ -89,7 +88,109 @@ fn result_row(values: [i64; 5]) -> Result<RecordBatch, KrishivError> {
         .map_err(|e| internal(format!("the rewrite_data_files result: {e}")))
 }
 
+/// The filters above the one table a `where` reads; `None` for a plan of any other shape (a
+/// subquery).
+fn filters_of<'a>(plan: &'a LogicalPlan, out: &mut Vec<&'a krishiv_plan::Expr>) -> Option<()> {
+    match &plan.node {
+        PlanNode::Scan(_) => Some(()),
+        PlanNode::Project { input, .. } => filters_of(input, out),
+        PlanNode::Filter { input, predicate } => {
+            out.push(predicate);
+            filters_of(input, out)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `plan` reads a table.
+fn reads_a_table(plan: &LogicalPlan) -> bool {
+    let mut found = matches!(plan.node, PlanNode::Scan(_));
+    plan.for_each_child(&mut |c| found = found || reads_a_table(c));
+    found
+}
+
+/// The sort key `i`, `key`, over the column that holds its values.
+fn sort_column(i: usize, key: &RewriteKey) -> Result<crate::column::Column, KrishivError> {
+    let c = crate::functions::expr(&ident(&key_name(i)))?;
+    Ok(match (key.descending, key.nulls_first) {
+        (false, true) => c.asc(),
+        (false, false) => c.asc_nulls_last(),
+        (true, true) => c.desc_nulls_first(),
+        (true, false) => c.desc(),
+    })
+}
+
 impl Session {
+    /// The `where` argument over the table `quoted` as the predicate its files are picked by,
+    /// analyzed and folded as a query's filter is (Iceberg's
+    /// `SparkExpressionConverter.collectResolvedSparkExpression`).
+    ///
+    /// # Errors
+    /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for text that does not parse or resolve and for a
+    /// filter with a part no file metadata answers (a function, a UDF, arithmetic);
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for a subquery.
+    async fn rewrite_filter(&self, quoted: &str, text: &str) -> Result<PushdownExpr, KrishivError> {
+        let bad = |message: String| -> KrishivError {
+            KrishivIcebergProcedureArgument { message }.into()
+        };
+        let unparsed = || bad(format!("Cannot parse predicates in where option: {text}"));
+        // Alone first: text that closes the parenthesis below is no expression.
+        crate::functions::expr(text).map_err(|_| unparsed())?;
+        let plain = self.with_locals(Vec::new());
+        let analysis = plain
+            .analyze_variable_query(&format!("SELECT * FROM {quoted} WHERE (\n{text}\n)"))
+            .await
+            .map_err(|_| unparsed())?;
+        let (optimized, _) = plain
+            .physical_probe(&analysis.analyzed, &analysis.env)
+            .await?;
+        let root = optimized.root();
+        // A filter folded to false leaves no read.
+        if !reads_a_table(root) {
+            return Ok(PushdownExpr::Constant(false));
+        }
+        let mut filters = Vec::new();
+        filters_of(root, &mut filters).ok_or_else(|| KrishivUnsupportedFeature {
+            feature: "rewrite_data_files with a subquery in where".to_owned(),
+        })?;
+        let parts = filters
+            .into_iter()
+            .map(|f| {
+                exact_pushdown(f).ok_or_else(|| {
+                    bad(format!(
+                        "Cannot convert Spark filter: {f} to Iceberg expression"
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let filter = if parts.is_empty() {
+            PushdownExpr::Constant(true)
+        } else {
+            PushdownExpr::And(parts)
+        };
+        // Columns resolve case-insensitively (`ID` is `id`): name them as the table does.
+        let table_names: Vec<String> = analysis
+            .analyzed
+            .output
+            .iter()
+            .map(|c| c.name.clone())
+            .collect();
+        Ok(filter.map_columns(&|path| {
+            let mut path = path.clone();
+            if let Some((first, n)) = path.0.first_mut().and_then(|first| {
+                // An exact name wins: with `spark.sql.caseSensitive` a table may hold `id` and `ID`.
+                let n = table_names
+                    .iter()
+                    .find(|n| n.as_str() == first.as_str())
+                    .or_else(|| table_names.iter().find(|n| n.eq_ignore_ascii_case(first)))?;
+                Some((first, n))
+            }) {
+                first.clone_from(n);
+            }
+            path
+        }))
+    }
+
     /// The row-level table of `quoted` and its columns, read at the table's current snapshot.
     async fn rewrite_target(
         &self,
@@ -123,21 +224,31 @@ impl Session {
         Ok((table, columns))
     }
 
-    /// Runs the call: plans the groups once, then commits each over a fresh snapshot.
+    /// Runs the call on the table `quoted` (`name` in messages): plans the groups once, then
+    /// commits each over a fresh snapshot. The arguments are checked in Java's order: strategy,
+    /// `sort_order`, `where`, options.
     pub(crate) async fn run_rewrite_data_files(
         &self,
         quoted: &str,
+        name: &str,
         args: &RewriteArgs,
     ) -> Result<RecordBatch, KrishivError> {
         refuse_unsupported(args)?;
         let (table, _) = self.rewrite_target(quoted).await?;
-        let groups = table.plan_rewrite(&args.options)?;
+        let order =
+            table.rewrite_order(name, args.strategy.as_deref(), args.sort_order.as_deref())?;
+        let filter = match &args.filter {
+            Some(text) => Some(self.rewrite_filter(quoted, text).await?),
+            None => None,
+        };
+        let groups = table.plan_rewrite(&args.options, &order, filter.as_ref())?;
         let before = i64::try_from(table.live_data_files()?).unwrap_or(i64::MAX);
         let (mut rewritten, mut bytes) = (0_i64, 0_i64);
         for group in &groups {
             // The previous group's commit is this group's base.
             let (table, columns) = self.rewrite_target(quoted).await?;
-            self.rewrite_group(&table, quoted, &columns, group).await?;
+            self.rewrite_group(&table, quoted, &columns, group, &order)
+                .await?;
             rewritten += i64::try_from(group.files.len()).unwrap_or(i64::MAX);
             bytes += group.input_bytes;
         }
@@ -164,6 +275,7 @@ impl Session {
         quoted: &str,
         columns: &[TableColumn],
         group: &RewriteGroup,
+        order: &RewriteOrder,
     ) -> Result<(), KrishivError> {
         let mut with_row_id = columns.to_vec();
         with_row_id.push(TableColumn {
@@ -178,25 +290,85 @@ impl Session {
             nullable: false,
             char_varchar: None,
         });
+        let keys: Vec<&RewriteKey> = if order.keys.is_empty() {
+            Vec::new()
+        } else {
+            group.cluster.iter().chain(&order.keys).collect()
+        };
+        if let Some(clash) =
+            (0..keys.len()).find(|i| columns.iter().any(|c| c.name == key_name(*i)))
+        {
+            return Err(KrishivUnsupportedFeature {
+                feature: format!(
+                    "rewrite_data_files with a sort order on a table that has a column named {}",
+                    key_name(clash)
+                ),
+            }
+            .into());
+        }
+        let mut computed = Vec::new();
+        for (i, key) in keys.iter().enumerate() {
+            if let (Some(transform), Some(source)) = (&key.transform, key.column.first()) {
+                with_row_id.push(TableColumn {
+                    name: key_name(i),
+                    data_type: transform.data_type(),
+                    nullable: true,
+                    char_varchar: None,
+                });
+                computed.push(KeyColumn {
+                    name: key_name(i),
+                    source: source.clone(),
+                    transform: Arc::clone(transform),
+                });
+            }
+        }
         let (part, entry) = self.state.catalog.put_hidden_provider(
             with_row_id.clone(),
             Arc::new(GroupTarget {
                 table: Arc::clone(table),
                 files: group.files.clone(),
-                tasks: group.expected_output_files,
+                // One sink writes a sorted group whatever its readers.
+                tasks: if keys.is_empty() {
+                    group.expected_output_files
+                } else {
+                    usize::MAX
+                },
+                keys: computed,
             }),
         );
-        let select = columns
+        let named = |path: &[String], name: &str| {
+            let path: Vec<String> = path.iter().map(|p| ident(p)).collect();
+            crate::functions::expr(&path.join(".")).map(|e| e.alias(name))
+        };
+        let of_t = |name: &str| vec!["t".to_owned(), name.to_owned()];
+        let mut select = columns
             .iter()
-            .map(|c| {
-                crate::functions::expr(&format!("{}.{}", ident("t"), ident(&c.name)))
-                    .map(|e| e.alias(&c.name))
-            })
+            .map(|c| named(&of_t(&c.name), &c.name))
             .collect::<Result<Vec<_>, _>>()?;
-        let frame = self
+        for (i, key) in keys.iter().enumerate() {
+            let mut path = of_t(&key_name(i));
+            if key.transform.is_none() {
+                path.truncate(1);
+                path.extend(key.column.iter().cloned());
+            }
+            select.push(named(&path, &key_name(i))?);
+        }
+        let mut frame = self
             .hidden_frame(&part, entry, &with_row_id)
             .alias("t")
             .select(select);
+        if !keys.is_empty() {
+            let by = keys
+                .iter()
+                .enumerate()
+                .map(|(i, key)| sort_column(i, key))
+                .collect::<Result<Vec<_>, _>>()?;
+            let columns = columns
+                .iter()
+                .map(|c| named(std::slice::from_ref(&c.name), &c.name))
+                .collect::<Result<Vec<_>, _>>()?;
+            frame = frame.order_by(by).select(columns);
+        }
         let analysis = frame.action_analysis().await?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let target = first_scan(physical.root())
@@ -216,6 +388,12 @@ impl Session {
             REWRITE_WRITE_MAX_OPTION.to_owned(),
             group.write_max_file_size.to_string(),
         );
+        if order.sort_order_id != 0 {
+            request.options.insert(
+                REWRITE_SORT_ORDER_OPTION.to_owned(),
+                order.sort_order_id.to_string(),
+            );
+        }
         let plan =
             physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
         let mut stream = self.run_internal(&plan, &analysis.env).await?;
