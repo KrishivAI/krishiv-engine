@@ -248,7 +248,7 @@ impl IcebergMvTable {
                 version: version_at(m, &self.ref_name, head_id(m, &self.ref_name)?),
             });
         }
-        let replay = validation.replay_in(m).ok_or_else(|| {
+        let replay = validation.replay_in(m, &self.ref_name).ok_or_else(|| {
             internal(format!(
                 "the MV MERGE into the Iceberg table {} landed no snapshot of its own nor of its \
                  group",

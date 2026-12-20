@@ -101,7 +101,7 @@ use krishiv_io::PushdownExpr;
 
 use super::filter::{PartitionKey, partition_key};
 use super::scan::{
-    parse_manifest, partition_specs, read_capped, read_manifest_list, schema_fields,
+    parse_manifest, partition_specs, read_capped, read_manifest_list, schema_fields, snapshot_refs,
 };
 use crate::plan::entry::{
     ContentFile, ContentKind, DataFileEntry, DeleteFileEntry, DeleteKind, EntryStatus, LiveEntry,
@@ -288,14 +288,17 @@ impl Validation {
         })
     }
 
-    /// The landed replay of this group in `m` (§3.2 step 5), deterministically: a snapshot
-    /// marked at this write's epoch before one above it (a replaying process may have gone on
-    /// to commit the next epoch), then the lowest sequence number, then the lowest id.
-    /// Snapshot ids are random, so the id alone would name the later epoch's snapshot.
-    pub(crate) fn replay_in<'m>(&self, m: &'m TableMetadata) -> Option<&'m Snapshot> {
+    /// The landed replay of this group on `branch` of `m` (§3.2 step 5), deterministically: a
+    /// snapshot marked at this write's epoch before one above it (a replaying process may have
+    /// gone on to commit the next epoch), then the lowest sequence number, then the lowest id.
+    /// Snapshot ids are random, so the id alone would name the later epoch's snapshot. Only the
+    /// branch's ancestry counts: the same mark and epoch on another branch is not this write.
+    pub(crate) fn replay_in<'m>(&self, m: &'m TableMetadata, branch: &str) -> Option<&'m Snapshot> {
         let (mark, epoch) = self.own_mark.as_ref()?;
+        let ancestry = ref_ancestry(m, branch);
         m.snapshots()
             .map(AsRef::as_ref)
+            .filter(|s| ancestry.contains(&s.snapshot_id()))
             .filter_map(|s| {
                 let (sm, e) = marked(&s.summary().additional_properties)?;
                 (sm == *mark && e >= *epoch)
@@ -1024,4 +1027,25 @@ fn with_hint(mut f: Fired, v: &Validation) -> Fired {
         f.message = format!("{} ({h})", f.message);
     }
     f
+}
+
+/// The snapshot ids on `branch`'s history in `m`, its head included (empty: no such branch, or
+/// refs that cannot be read).
+pub(crate) fn ref_ancestry(m: &TableMetadata, branch: &str) -> HashSet<i64> {
+    let head = snapshot_refs(m)
+        .ok()
+        .and_then(|refs| match refs.get(branch) {
+            Some(r) => Some(r.snapshot_id),
+            None if branch == "main" => m.current_snapshot_id(),
+            None => None,
+        });
+    let mut seen = HashSet::new();
+    let mut next = head;
+    while let Some(id) = next {
+        if !seen.insert(id) {
+            break;
+        }
+        next = m.snapshot_by_id(id).and_then(|s| s.parent_snapshot_id());
+    }
+    seen
 }

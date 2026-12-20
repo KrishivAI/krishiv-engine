@@ -711,6 +711,7 @@ impl Loop<'_> {
         if m.uuid().to_string() != self.s0_uuid {
             return Ok(None);
         }
+        let ancestry = super::validate::ref_ancestry(m, self.ids.branch);
         let ours = |s: &Snapshot| {
             let props = &s.summary().additional_properties;
             props
@@ -721,7 +722,8 @@ impl Loop<'_> {
                     .idempotency_key
                     .is_some_and(|k| props.get(IDEMPOTENCY_KEY_PROP).is_some_and(|v| v == k))
                 // An MV sink's group at its epoch or above, landed by a replay (§3.2 step 5).
-                || self.validation.is_own_at_or_above(props)
+                || (self.validation.is_own_at_or_above(props)
+                    && ancestry.contains(&s.snapshot_id()))
         };
         let by_id = m.snapshot_by_id(self.snapshot_id).map(AsRef::as_ref);
         if let Some(s) = by_id.filter(|s| ours(s)) {
@@ -729,7 +731,7 @@ impl Loop<'_> {
         }
         // An MV sink's replay first (its epoch before a later one, design §3.2 step 5), else
         // the lowest id carrying this write's key.
-        let by_key = self.validation.replay_in(m).or_else(|| {
+        let by_key = self.validation.replay_in(m, self.ids.branch).or_else(|| {
             m.snapshots()
                 .map(AsRef::as_ref)
                 .filter(|s| ours(s))

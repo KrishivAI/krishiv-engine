@@ -373,6 +373,22 @@ fn a_field_made_required_after_the_check_refuses_the_append() {
     assert_eq!(f.catalog.metadata().snapshots().count(), snapshots);
 }
 
+/// Review of #1402 (`mv_sink.rs:497`): the same mark and epoch on another branch is not this
+/// write; the full refresh of `main` is written, never answered `NoOp` from that branch.
+#[test]
+fn an_own_group_at_c_on_another_branch_is_not_a_replay() {
+    let f = Fixture::new(ixn_schema());
+    let sink = f.sink("main");
+    f.append(&sink, &commit(own(), 1), vec![range(0, 2)])
+        .unwrap();
+    let other = f.sink("b");
+    f.append(&other, &commit(own(), 2), vec![range(10, 12)])
+        .unwrap();
+
+    let out = overwrite(&f, &sink, 2, input_schema(), vec![range(5, 6)]).unwrap();
+    assert!(matches!(out, SinkCommit::Committed { .. }), "{out:?}");
+}
+
 /// Review of 0a3a8ada6 finding 2: the refresh maps Q again on the new head and commits, `y`
 /// taking the id after the foreign `z`; no id is used twice.
 #[test]

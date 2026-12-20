@@ -505,7 +505,7 @@ impl IcebergMvTable {
         // Not ours: the loop found this group landed by a replay (`Validation::replay_in`, as
         // its own-key search picks it) and deleted this write's files.
         let replay = validation
-            .replay_in(&m)
+            .replay_in(&m, &self.ref_name)
             .map(Snapshot::snapshot_id)
             .ok_or_else(|| {
                 internal(format!(
