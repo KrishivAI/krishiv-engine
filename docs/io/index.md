@@ -67,6 +67,7 @@ already deleted). See [known differences](../concepts/known-differences.md#write
 directory discovers the partition columns from the paths and infers their types;
 a user schema sets them. Filters on partition columns skip whole directories.
 
+<!-- no-run: continues the DataFrame of the CSV page (df is not defined here) -->
 ```python
 df.write.mode("overwrite").partitionBy("region").parquet("out/")
 spark.read.parquet("out/").filter("region = 'east'").count()

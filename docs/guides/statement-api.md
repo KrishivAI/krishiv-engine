@@ -36,10 +36,38 @@ curl -s https://host:15002/api/sql/v1/statements \
 ```
 
 Body fields (only `statement` is required): `catalog`, `schema`, `tags` (as Spark Connect operation tags),
-`settings` (`spark.sql.session.timeZone`, `spark.sql.ansi.enabled`, `spark.sql.shuffle.partitions`),
+`parameters` (below), `settings` (`spark.sql.session.timeZone`, `spark.sql.ansi.enabled`, `spark.sql.shuffle.partitions`),
 `wait_timeout` (seconds, 0 to 30, default 10), `on_wait_timeout` (`continue` or `cancel`), `disposition` (`kept`
 or `stream`) and `format` (`arrow_stream`, the default, or `json`). A statement is one SQL statement or a script.
 Each statement runs in a fresh session, so temporary views and variables live only inside one script.
+
+### Parameters
+
+Write values as markers and send them in `parameters`, never spliced into the text. An array fills `?` markers in
+order; an object fills `:name` markers (names are letters, digits and underscores; a statement uses one kind). A
+value is a JSON string, number, boolean or null, or `{"value": .., "type": ..}` with `type` one of `BOOLEAN`,
+`TINYINT`, `SMALLINT`, `INT`, `BIGINT`, `FLOAT`, `DOUBLE`, `DECIMAL(p,s)`, `STRING`, `DATE` (`YYYY-MM-DD`),
+`TIMESTAMP` (`YYYY-MM-DD HH:MM:SS[.ffffff]`, optional `Z` or `+HH:MM`, else UTC) or `TIMESTAMP_NTZ`. Without a
+type a number is `INT` when it fits, else `BIGINT`, and a fraction is `DOUBLE`. Values only, not identifiers; at
+most 1,024. A marker with no value fails the statement with `UNBOUND_SQL_PARAMETER`; a bad value is a `400`.
+
+```sh
+curl -s https://host:15002/api/sql/v1/statements -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"statement": "SELECT :n * 2 AS twice, :d AS day", "format": "json",
+       "parameters": {"n": 21, "d": {"value": "2026-12-13", "type": "DATE"}}}'
+```
+
+### Retrying a `POST`
+
+Send an `Idempotency-Key` header (1 to 255 printable ASCII characters) and a repeated `POST` with the same key
+and the same body answers with the first statement, marked `Idempotent-Replayed: true`, instead of running it
+again. A key belongs to its caller. The same key with a different body is `422`. A key holds for as long as the
+server process lives and at most 24 hours, and a caller keeps at most 100,000 keys (past that a `POST` with a
+new key is `429` `KRISHIV_STATEMENT_TOO_MANY_KEYS`; one without a key is still admitted). When the first statement
+finished and is no longer kept (a day after it finished, or its result is gone), the same key is `410`
+`KRISHIV_STATEMENT_KEY_ALREADY_RUN` and nothing runs: send a new key only if running it twice is safe, and write a
+change that must not happen twice as a `MERGE` or check it yourself.
 
 The `POST` answers when the statement finished or the wait ran out. States: `pending`, `running`, `succeeded`,
 `failed`, `cancelled`, `closed` (the result is gone). A statement that fails is `200` with `state: failed` and an
@@ -60,6 +88,7 @@ curl -s "https://host:15002/api/sql/v1/statements/$ID/result?chunk=0" \
   -H "Authorization: Bearer $TOKEN" -H 'Accept: application/vnd.apache.arrow.stream' -o chunk0.arrows
 ```
 
+<!-- no-run: needs chunk0.arrows written by a Statement API download -->
 ```python
 import pyarrow as pa
 table = pa.ipc.open_stream(open("chunk0.arrows", "rb")).read_all()
@@ -73,7 +102,9 @@ A result is kept on the server's local disk (`krishiv.statement.resultDir`) for 
 after the statement finished, and never across a restart (a stopping server cancels what still runs and removes every
 kept result; unset, the directory is `statement-results-<port>` inside `krishiv.spill.dir`); then the statement reads `closed` and its result answers
 `410`. All kept results together are limited to `krishiv.statement.maxStoreBytes` (50 GiB); a statement past it fails
-with `KRISHIV_STATEMENT_RESULT_TOO_LARGE`: write large results with `INSERT INTO` or an export.
+with `KRISHIV_STATEMENT_RESULT_TOO_LARGE`: write large results with `INSERT INTO` or an export. One statement's
+result, kept or streamed, is limited to `krishiv.statement.maxResultBytes` (10 GiB) with the same error; a streamed
+body then ends early and the statement's own record says why.
 
 ### Stream instead
 
@@ -105,8 +136,10 @@ Refusals answer `{"error": {"error_class", "sql_state", "message", "message_para
 | 405 | `KRISHIV_STATEMENT_INVALID_REQUEST` | a method a resource does not take |
 | 406 | `KRISHIV_STATEMENT_UNSUPPORTED_FORMAT`, `KRISHIV_STATEMENT_RESULT_TOO_LARGE_FOR_JSON` | an `Accept` the API cannot serve; JSON over its limit |
 | 409 | `KRISHIV_STATEMENT_NOT_FINISHED` | a result asked before the statement succeeded |
-| 410 | `KRISHIV_STATEMENT_EXPIRED` | a result past its age |
+| 410 | `KRISHIV_STATEMENT_EXPIRED`, `KRISHIV_STATEMENT_KEY_ALREADY_RUN` | a result past its age; an `Idempotency-Key` whose statement ran and is no longer kept |
+| 422 | `KRISHIV_STATEMENT_INVALID_REQUEST` | an `Idempotency-Key` reused with a different body |
 | 413 | `KRISHIV_STATEMENT_TOO_LARGE` | statement text over 1 MiB |
 | 429 | `KRISHIV_STATEMENT_TOO_MANY` | more than `krishiv.statement.maxActivePerCaller` (20) statements pending or running; `Retry-After` |
+| 429 | `KRISHIV_STATEMENT_TOO_MANY_KEYS` | a caller holds 100,000 `Idempotency-Key`s; `Retry-After` |
 | 429 | `KRISHIV_SESSION_LIMIT` | the server's Spark Connect session limits (`krishiv.connect.maxSessions`, `maxSessionsPerPrincipal`) are reached: each statement opens a session |
 | 503 | `KRISHIV_SERVER_DRAINING`, `KRISHIV_STATEMENT_UNAVAILABLE` | the server is shutting down; authentication cannot be checked now |

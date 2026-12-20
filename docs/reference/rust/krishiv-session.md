@@ -707,6 +707,7 @@ pub struct Authenticated {
     pub token_id: Option<String>,
     pub credential: Option<InboundCredential>,
     pub read_only: bool,
+    pub no_paths: bool,
 }
 ```
 
@@ -720,6 +721,7 @@ pub struct Authenticated {
 | `token_id` | `Option<String>` | The credential's own id (an OIDC token's `jti`), for the audit record; never enforced. |
 | `credential` | `Option<InboundCredential>` | The user token itself, kept for delegated catalogs: an OIDC token or a<br>signed assertion; `None` for a static token, a certificate or plain act-as metadata. |
 | `read_only` | `bool` | Whether the caller asked for a session that only reads (ON-E1): its policy is then wrapped<br>in [`crate::access::ReadOnlyPolicy`] for the session's life. A caller may always ask for<br>less than its role allows. |
+| `no_paths` | `bool` | Whether the caller asked for a session that runs reads, writes and DDL under its grants but<br>uses no path and no client code (WR-1). A read-only request wins over it. |
 
 ##### Implementations
 
@@ -734,6 +736,11 @@ pub struct Authenticated {
   pub fn with_read_only(self: Self, read_only: bool) -> Self { /* ... */ }
   ```
   This result asking for a read-only session when `read_only` is true.
+
+- ```rust
+  pub fn with_no_paths(self: Self, no_paths: bool) -> Self { /* ... */ }
+  ```
+  This result asking for a no-paths session when `no_paths` is true (WR-1).
 
 - ```rust
   pub fn with_credential(self: Self, credential: Option<InboundCredential>) -> Self { /* ... */ }
