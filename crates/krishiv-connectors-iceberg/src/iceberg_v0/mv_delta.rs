@@ -37,7 +37,7 @@
 //! insert files anew (the loop deletes a lost attempt's files; reusing them is §3.2's
 //! follow-up).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
@@ -415,7 +415,10 @@ impl IcebergMvTable {
             ExecConfig::default(),
             Arc::clone(&w.pool),
         );
-        let mut found: HashMap<Vec<u8>, Vec<RowId>> = HashMap::new();
+        // Per identity at most `w` candidates are kept, the earliest in (path, position) order, so
+        // the buffer is bounded by the retractions, not by the table's duplicates.
+        let mut found: HashMap<Vec<u8>, BinaryHeap<Cand>> = HashMap::new();
+        let mut paths: HashMap<Vec<u8>, Arc<str>> = HashMap::new();
         let mut fresh_hits = 0_u64;
         let mut started = false;
         let read_all = async {
@@ -434,17 +437,42 @@ impl IcebergMvTable {
                 let (files, positions) = row_ids(data)?;
                 let mut bytes = 0_usize;
                 for (i, k) in keys.into_iter().enumerate() {
-                    if wanted.contains_key(&k) {
+                    if let Some(want) = wanted.get(&k) {
                         if positions.is_null(i) {
                             return Err(internal("an MV table row without its row id".to_owned()));
                         }
                         let file = files(i);
-                        bytes += file.len() + ENTRY_BYTES;
-                        let rows = found.entry(k).or_default();
-                        if rows.is_empty() {
+                        let path = if let Some(p) = paths.get(&file) {
+                            Arc::clone(p)
+                        } else {
+                            let (entry, _) = provider
+                                .touched(std::slice::from_ref(&file))?
+                                .pop()
+                                .ok_or_else(|| {
+                                internal("a row file reference of no file".to_owned())
+                            })?;
+                            let p: Arc<str> = Arc::from(entry.file.path.as_str());
+                            bytes += file.len() + p.len() + 2 * ENTRY_BYTES;
+                            paths.insert(file.clone(), Arc::clone(&p));
+                            p
+                        };
+                        let cap = usize::try_from(*want).unwrap_or(usize::MAX);
+                        let heap = found.entry(k).or_default();
+                        if heap.is_empty() {
                             bytes += ENTRY_BYTES;
                         }
-                        rows.push((file, positions.value(i)));
+                        let cand = Cand {
+                            path,
+                            pos: positions.value(i),
+                            file,
+                        };
+                        if heap.len() < cap {
+                            bytes += cand.file.len() + ENTRY_BYTES;
+                            heap.push(cand);
+                        } else if heap.peek().is_some_and(|top| cand < *top) {
+                            heap.pop();
+                            heap.push(cand);
+                        }
                     } else if fresh.contains(&k) {
                         fresh_hits += 1;
                     }
@@ -467,30 +495,11 @@ impl IcebergMvTable {
                 "an insert of a key the table already holds, without a retraction of that key",
             ));
         }
-        // The first copies in (data file path, position) order.
-        let mut paths: HashMap<Vec<u8>, String> = HashMap::new();
+        // The kept candidates are the first copies in (data file path, position) order.
         let mut out = Vec::new();
-        for (key, want) in &wanted {
-            let Some(mut rows) = found.remove(key) else {
-                continue;
-            };
-            for (file, _) in &rows {
-                if !paths.contains_key(file) {
-                    let (entry, _) = provider
-                        .touched(std::slice::from_ref(file))?
-                        .pop()
-                        .ok_or_else(|| internal("a row file reference of no file".to_owned()))?;
-                    paths.insert(file.clone(), entry.file.path.clone());
-                }
-            }
-            rows.sort_by(|a, b| {
-                let pa = paths.get(&a.0).map_or("", String::as_str);
-                let pb = paths.get(&b.0).map_or("", String::as_str);
-                (pa, a.1).cmp(&(pb, b.1))
-            });
-            let take = usize::try_from(*want).unwrap_or(usize::MAX).min(rows.len());
-            remaining -= u64::try_from(take).unwrap_or(u64::MAX);
-            out.extend(rows.into_iter().take(take));
+        for heap in found.into_values() {
+            remaining -= u64::try_from(heap.len()).unwrap_or(u64::MAX);
+            out.extend(heap.into_iter().map(|c| (c.file, c.pos)));
         }
         if remaining > 0 {
             return Err(
@@ -498,6 +507,30 @@ impl IcebergMvTable {
             );
         }
         Ok(out)
+    }
+}
+
+/// A matching row: ordered by (data file path, position).
+struct Cand {
+    path: Arc<str>,
+    pos: i64,
+    file: Vec<u8>,
+}
+
+impl PartialEq for Cand {
+    fn eq(&self, o: &Self) -> bool {
+        self.cmp(o).is_eq()
+    }
+}
+impl Eq for Cand {}
+impl PartialOrd for Cand {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Cand {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        (&self.path, self.pos).cmp(&(&o.path, o.pos))
     }
 }
 
