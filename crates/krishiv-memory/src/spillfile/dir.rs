@@ -29,8 +29,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arrow_ipc::writer::{IpcWriteContext, IpcWriteOptions};
 use arrow_schema::{ArrowError, SchemaRef};
@@ -205,12 +205,110 @@ pub(crate) struct ManagerInner {
     /// write running).
     contexts: Mutex<Vec<(IpcWriteContext, ContextUse)>>,
     pub(crate) keep: usize,
+    /// Frame writes holding their memory, and how many ended: a write
+    /// refused spill scratch waits for one of them to end
+    /// ([`ManagerInner::frame_grant`]).
+    frames: Mutex<Frames>,
+    /// Signalled when a frame write ends.
+    frame_ended: Condvar,
     /// Holds the advisory lock; released by the kernel when dropped or when
     /// the process dies.
     _lock: File,
 }
 
+/// The frame writes of a manager that hold their memory.
+#[derive(Debug, Default)]
+struct Frames {
+    /// Writes holding memory now.
+    active: usize,
+    /// Writes that held memory and ended.
+    ended: u64,
+}
+
+/// How long a write refused spill scratch sleeps between cancellation
+/// checks while it waits for another frame write to end.
+const FRAME_WAIT_TICK: Duration = Duration::from_millis(20);
+
 impl ManagerInner {
+    /// Gives a frame write its memory: `grant` asks for it while the frames
+    /// lock is held, and a granted write counts as active before the lock is
+    /// released, so a write refused meanwhile always sees it (it holds
+    /// memory now, or it has ended). The caller ends the write with
+    /// [`frame_end`](Self::frame_end) once its memory is back.
+    ///
+    /// A refusal with `wait` set (a spill-scratch reservation: the pools'
+    /// floor is shared by every spill under them) waits while other frame
+    /// writes hold memory, and asks again each time one ends; each holder
+    /// gives its memory back when its frame is written, without waiting on
+    /// another write. The refusal stands when no frame write holds memory
+    /// (nothing would give it back: lent credit, another reservation's
+    /// scratch) and once `wait` has passed since the first refusal: frame
+    /// writes are counted per manager, not per pool, so writes of other
+    /// queries on this manager keep the count up while the floor stays held.
+    ///
+    /// Returns `Ok(Err(refusal))` when the refusal stands.
+    ///
+    /// # Errors
+    /// [`SpillError::Cancelled`] if `scope` is cancelled while waiting.
+    pub(crate) fn frame_grant<E>(
+        &self,
+        scope: &ScopeInner,
+        wait: Option<Duration>,
+        mut grant: impl FnMut() -> Result<(), E>,
+    ) -> Result<Result<(), E>, SpillError> {
+        let mut f = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut deadline = None;
+        loop {
+            scope.check_cancelled()?;
+            let refused = match grant() {
+                Ok(()) => {
+                    f.active += 1;
+                    return Ok(Ok(()));
+                }
+                Err(e) => e,
+            };
+            let Some(wait) = wait.filter(|_| f.active > 0) else {
+                return Ok(Err(refused));
+            };
+            let deadline = *deadline.get_or_insert_with(|| Instant::now() + wait);
+            // Until a frame write ends (`active > 0` holds until then).
+            let seen = f.ended;
+            while f.ended == seen {
+                scope.check_cancelled()?;
+                let now = Instant::now();
+                if now >= deadline {
+                    return Ok(Err(refused));
+                }
+                f = self
+                    .frame_ended
+                    .wait_timeout(f, FRAME_WAIT_TICK.min(deadline - now))
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+        }
+    }
+
+    /// A frame write holds memory now, as after a granted
+    /// [`frame_grant`](Self::frame_grant).
+    #[cfg(test)]
+    pub(crate) fn frame_begin(&self) {
+        self.frames
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .active += 1;
+    }
+
+    /// A frame write gave its memory back.
+    pub(crate) fn frame_end(&self) {
+        {
+            let mut f = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
+            debug_assert!(f.active > 0, "a frame write ends that never began");
+            f.active = f.active.saturating_sub(1);
+            f.ended += 1;
+        }
+        self.frame_ended.notify_all();
+    }
+
     /// Charges `bytes` against the cap, or refuses without charging.
     pub(crate) fn try_charge(&self, bytes: u64) -> Result<(), SpillError> {
         let mut used = self.used.load(Ordering::Acquire);
@@ -417,6 +515,8 @@ impl SpillManager {
                     stale_removed,
                     contexts: Mutex::new(Vec::new()),
                     keep: std::thread::available_parallelism().map_or(8, usize::from),
+                    frames: Mutex::new(Frames::default()),
+                    frame_ended: Condvar::new(),
                     _lock: lock,
                 }),
             });

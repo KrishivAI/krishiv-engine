@@ -263,6 +263,52 @@ impl IcebergTableProvider {
         Ok(Arc::new(scan))
     }
 
+    /// The provider of `snapshot`'s files read under `snapshot`'s schema fields, which may be
+    /// another snapshot's (the changelog reads both sides of a range under one schema).
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub(super) async fn open_snapshot(
+        table: &IcebergTable,
+        snapshot: TableSnapshot,
+        config: &Config,
+    ) -> Result<Self, KrishivError> {
+        let (plan, index) = table.plan_files(&snapshot).await?;
+        Self::from_plan(table, snapshot, plan, index, config, 1)
+    }
+
+    /// The scan of the one data file at the Iceberg path `path`, its deletes applied.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a file the snapshot does not hold.
+    pub(super) fn file_scan_of(&self, path: &str) -> Result<Arc<dyn ScanPushdown>, KrishivError> {
+        self.files_scan_of(&[path])
+    }
+
+    /// One scan of the data files at the Iceberg paths `paths`, their deletes applied.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a file the snapshot does not hold.
+    pub(super) fn files_scan_of(
+        &self,
+        paths: &[&str],
+    ) -> Result<Arc<dyn ScanPushdown>, KrishivError> {
+        let mut ordinals = paths
+            .iter()
+            .map(|path| {
+                let file = (self.scan.env.locate)(path)?;
+                self.scan
+                    .ordinals
+                    .get(&file_key(&file))
+                    .copied()
+                    .ok_or_else(|| internal(format!("the snapshot holds no data file {path}")))
+            })
+            .collect::<Result<Vec<_>, KrishivError>>()?;
+        ordinals.sort_unstable();
+        ordinals.dedup();
+        Ok(Arc::new(self.scan.restricted(&ordinals)))
+    }
+
     /// The snapshot's entries of `files` (values of `_krishiv_row_file`), in
     /// plan order, each with the deletes that apply to it.
     ///
@@ -285,20 +331,37 @@ impl IcebergTableProvider {
 
     /// Every live data file of the pinned snapshot as a `rewrite_data_files` candidate, with the
     /// `_krishiv_row_file` value that restricts a [`Self::row_level_scan`] to it. `default_spec`
-    /// is the table's default partition spec id.
+    /// is the table's default partition spec id. With a `filter`, only the files whose partition
+    /// and metrics may hold a row it keeps (Java's `scan.filter`).
     ///
     /// # Errors
     /// The delete assignment's errors.
     pub(super) fn rewrite_candidates(
         &self,
         default_spec: i32,
+        filter: Option<&PushdownExpr>,
     ) -> Result<Vec<(super::maintenance::rewrite_plan::CandidateFile, Vec<u8>)>, KrishivError> {
         use crate::plan::PartitionValue;
         let mut out = Vec::with_capacity(self.scan.entries.len());
+        let pruner = filter.map(|expr| {
+            Pruner::new(
+                expr,
+                &self.scan.snapshot.fields,
+                &self.scan.snapshot.partition_specs,
+                PruneOptions::default(),
+            )
+            .with_metrics(&self.scan.metrics)
+        });
         for (e, f) in self.scan.entries.iter().zip(self.scan.files.iter()) {
+            if pruner.as_ref().is_some_and(|p| !p.file_may_match(&e.file)) {
+                continue;
+            }
             let d = self.scan.index.for_data_file(e)?;
-            let file_scoped =
-                |x: &Arc<crate::plan::DeleteFileEntry>| x.entry.file.referenced_data_file.is_some();
+            // Java's `ContentFileUtil.isFileScoped`: named explicitly or by equal path bounds
+            // (how Spark's and Krishiv's v2 position delete files name theirs).
+            let file_scoped = |x: &Arc<crate::plan::DeleteFileEntry>| {
+                crate::plan::deletes::referenced_data_file(x).is_some()
+            };
             let dv = d.deletion_vector.iter();
             let scoped: u64 = dv
                 .chain(d.position_deletes.iter().filter(|x| file_scoped(x)))

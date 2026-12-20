@@ -2273,11 +2273,36 @@ async fn sql_reads_the_data_frames_it_is_given() {
         run(&server, answer).await.expect("runs"),
         strings(&[&["3"]])
     );
-    // Its errors surface at `sql()`, as Spark's do.
+    // As Spark 4.2.0 (a run of `transformWithRelations`): the reference replaces a client view
+    // of its alias and the name is gone afterwards.
+    sql_command(
+        &server,
+        parameterised("CREATE TEMP VIEW frame_0 AS SELECT 7 AS id", &[], &[]),
+    )
+    .await
+    .expect("creates");
+    sql_command(&server, referencing("SELECT * FROM frame_0", &[]))
+        .await
+        .expect("analyzes");
+    let status = run(&server, sql("SELECT id FROM frame_0"))
+        .await
+        .expect_err("dropped");
+    assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND");
+    // Its errors surface at `sql()`, as Spark's do, and the client view is gone then too.
+    sql_command(
+        &server,
+        parameterised("CREATE TEMP VIEW frame_0 AS SELECT 7 AS id", &[], &[]),
+    )
+    .await
+    .expect("creates");
     let status = sql_command(&server, referencing("SELECT nope FROM frame_0", &[]))
         .await
         .expect_err("refused");
     assert_eq!(error_class(&status), "UNRESOLVED_COLUMN.WITH_SUGGESTION");
+    let status = run(&server, sql("SELECT id FROM frame_0"))
+        .await
+        .expect_err("dropped");
+    assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2377,6 +2402,44 @@ async fn a_sql_command_runs_with_the_data_frames_it_is_given() {
         .await
         .expect_err("dropped");
     assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND");
+    // Commands of one session that bind the same alias run one after the other: each reads its own
+    // argument, and none drops the view of another.
+    let tables: Vec<String> = (0..4).map(|n| format!("t_conc_{n}")).collect();
+    for table in &tables {
+        sql_command(
+            &server,
+            parameterised(
+                &format!("CREATE TABLE {table} (n BIGINT) USING parquet"),
+                &[],
+                &[],
+            ),
+        )
+        .await
+        .expect("creates");
+    }
+    let runs = tables.iter().enumerate().map(|(n, table)| {
+        let query = format!("SELECT {n} AS id FROM range(3)");
+        let command = with_frames(
+            &format!("INSERT INTO {table} SELECT id FROM f"),
+            &[("f", &query)],
+        );
+        sql_command(&server, command)
+    });
+    for done in futures::future::join_all(runs).await {
+        done.expect("inserts");
+    }
+    for (n, table) in tables.iter().enumerate() {
+        assert_eq!(
+            run(
+                &server,
+                sql(&format!("SELECT count(*), min(n), max(n) FROM {table}"))
+            )
+            .await
+            .expect("reads"),
+            strings(&[&["3", &n.to_string(), &n.to_string()]]),
+            "{table}"
+        );
+    }
 }
 
 /// Every case of a Spark 4.2.0 run of `StatApproxQuantile`

@@ -1,13 +1,12 @@
 ---
-description: "How Python table functions (UDTFs) behave in SQL with FROM, TABLE arguments and LATERAL; registering them from Python is not supported yet."
+description: "How Python table functions (UDTFs) behave in SQL with FROM, TABLE arguments and LATERAL, and how to register them from a Spark Connect client."
 ---
 
 # Python table functions (UDTFs)
 
-> **Not reachable from Python in this release.** The engine runs Python table functions, but registering one from the
-> `krishiv` Python package or from a PySpark (Spark Connect) client is not supported yet: `udtf`, `arrow_udtf`,
-> `spark.udtf` and the Connect registration messages raise `KRISHIV_UNSUPPORTED_FEATURE`. Only the Rust API
-> (`Session::register_python_udtf`) registers one. The rest of this page describes how a registered function behaves.
+> **Use a Spark Connect client.** `pyspark-client` registers and calls Python table functions (`spark.udtf.register`, or a
+> `@udtf` object called on columns). The embedded `krishiv` Python package has no `udtf` or `spark.udtf` yet. From Rust,
+> use `Session::register_python_udtf`.
 
 A Python table function returns rows, zero or more for each call, where a scalar UDF returns one value. You write it as
 in PySpark (`@udtf`, `@udtf(useArrow=True)` or `@arrow_udtf`) and call it from SQL. It runs in a worker of the Python
@@ -17,6 +16,7 @@ UDF pool, in the [sandbox](python-udf-sandbox.md). Its answers match PySpark 4.2
 
 ## Write one
 
+<!-- no-run: needs PySpark -->
 ```python
 from pyspark.sql.functions import udtf
 
@@ -42,12 +42,14 @@ The three forms differ in how rows move:
 
 In the `FROM` clause, with constant arguments:
 
+<!-- no-run: table-valued functions are not supported in 0.3.2 -->
 ```sql
 SELECT * FROM split_words('a quick test');
 ```
 
 With a row of a table at a time, using `LATERAL`:
 
+<!-- no-run: table-valued functions are not supported in 0.3.2 -->
 ```sql
 SELECT d.id, w.word, w.length
 FROM docs AS d, LATERAL split_words(d.text) AS w;
@@ -61,6 +63,7 @@ with `KRISHIV_UNSUPPORTED_FEATURE` for now, and `USING` and `NATURAL` are refuse
 
 A `TABLE(...)` argument passes a relation, so `eval` sees each of its rows. Say how the rows are split and ordered:
 
+<!-- no-run: table-valued functions are not supported in 0.3.2 -->
 ```sql
 SELECT * FROM summarize(TABLE(events) PARTITION BY user_id ORDER BY ts);
 SELECT * FROM summarize(TABLE(events) WITH SINGLE PARTITION);
@@ -75,6 +78,7 @@ does not take one, fails at analysis.
 A function whose output columns depend on its arguments declares a static `analyze` method instead of a fixed
 `returnType`. It runs at analysis time with the constant arguments and returns an `AnalyzeResult`:
 
+<!-- no-run: needs PySpark -->
 ```python
 from pyspark.sql.functions import udtf
 from pyspark.sql.udtf import AnalyzeArgument, AnalyzeResult
