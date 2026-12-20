@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use crate::store::{CatalogStore, CatalogTable, InMemoryCatalogStore, ViewDef, Warehouse};
 use krishiv_common::config::Config;
 use krishiv_common::error::{
-    InternalError, KrishivError, KrishivReservedTempViewName, KrishivUnsupportedFeature,
-    RecursiveView, TableOrViewNotFound,
+    InternalError, KrishivCatalogFailure, KrishivError, KrishivReservedTempViewName,
+    KrishivUnsupportedFeature, RecursiveView, TableOrViewNotFound,
 };
 use krishiv_exec::files::FileReads;
 use krishiv_exec::physical::{
@@ -57,6 +57,7 @@ mod ndv_sampling;
 mod scans;
 mod script_results;
 mod session_catalog;
+pub(crate) use session_catalog::key_of;
 mod temp_binding;
 pub(crate) use temp_binding::ViewBinding;
 mod temp_reads;
@@ -239,10 +240,20 @@ pub(crate) fn is_reserved_view_name(name: &str) -> bool {
     is_hidden_name(name) || is_cache_name(name) || is_global_key(name)
 }
 
+/// Whether a user may not create a temporary table or view `name`: a [reserved](is_reserved_view_name)
+/// name, or a Python data source's derived one. The latter is kept apart because a source's own plan
+/// reads its derived name, which view expansion refuses for the former.
+pub(crate) fn is_unwritable_view_name(name: &str) -> bool {
+    is_reserved_view_name(name) || crate::python_sources::is_python_source_name(name)
+}
+
 /// The temporary tables and views of a session, by lower-case name.
 #[derive(Debug, Default)]
 pub(crate) struct SessionCatalog {
     tables: RwLock<BTreeMap<String, (String, Arc<TempTable>)>>,
+    /// The operations holding each Python data source's derived name, by lower-case name. The count
+    /// and the entry in `tables` change under this lock, which is always taken before that one.
+    sources: std::sync::Mutex<HashMap<String, usize>>,
     epoch: AtomicU64,
     /// Hidden names handed out for snapshot pins (see [`SessionCatalog::put_with_pins`]).
     hidden: AtomicU64,
@@ -354,6 +365,9 @@ pub(crate) struct QueryCatalog {
     scans: FileScans,
     /// Entries loaded by this query, by lower-case name.
     loaded: Mutex<HashMap<String, Arc<TempTable>>>,
+    /// With `spark.sql.caseSensitive`, the spelling each temporary view was read under, by
+    /// lower-case name: `loaded` cannot hold two that differ in case.
+    spellings: Mutex<HashMap<String, String>>,
     /// The reads scans that decide once bound to this query's plans (no rows, no reservation).
     bound_scans: Mutex<Vec<Arc<dyn krishiv_exec::BoundScan>>>,
     /// The file tables of the query's scans, opened before planning.
@@ -424,6 +438,7 @@ impl QueryCatalog {
             delta,
             scans,
             loaded: Mutex::new(HashMap::new()),
+            spellings: Mutex::new(HashMap::new()),
             bound_scans: Mutex::new(Vec::new()),
             opened: Mutex::new(Vec::new()),
             epoch,
@@ -699,7 +714,11 @@ impl QueryCatalog {
         }
         for scan in scans {
             match &scan.scan.source {
-                ReadSource::Table { name, options } => {
+                ReadSource::Table {
+                    time_travel: _,
+                    name,
+                    options,
+                } => {
                     let last = name.last().map_or("", String::as_str);
                     // A declared catalog's table is opened on the driver with the session's
                     // stores; a worker cannot open it yet (design P3-T067 PR-58b).
@@ -930,7 +949,15 @@ fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical::ScanNode>,
             PhysNode::OneRow
             | PhysNode::SharedRead { .. }
             | PhysNode::LoopRef { .. }
-            | PhysNode::ExchangeSource { .. } => {}
+            | PhysNode::ExchangeSource { .. }
+            | PhysNode::StreamExchangeSource { .. }
+            // An incremental plan's stream nodes run in krishiv-stream, never as split batch tasks (batch
+            // instantiation refuses them), so they add no split leaves.
+            | PhysNode::StreamDeltaScan(_)
+            | PhysNode::StreamDeltaJoin(_)
+            | PhysNode::StreamIncAggregate(_)
+            | PhysNode::StreamDistinct(_)
+            | PhysNode::StreamRecomputeGroups(_) => {}
             PhysNode::UnionLoop {
                 anchor, recursive, ..
             } => {
@@ -962,6 +989,7 @@ fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical::ScanNode>,
             | PhysNode::WriteFiles { input, .. }
             | PhysNode::TableWrite { input, .. } => go(input, out),
             PhysNode::Exchange(e) => go(&e.input, out),
+            PhysNode::StreamExchange(e) => go(&e.input, out),
             PhysNode::HashJoin(join) => go(&join.probe, out),
             PhysNode::SortMergeJoin(join) => go(&join.probe, out),
             PhysNode::NestedLoopJoin(join) => go(&join.probe, out),
@@ -1013,6 +1041,87 @@ fn entry_key(name: &[String]) -> Option<String> {
 }
 
 impl QueryCatalog {
+    /// `meta` with the change feed's columns when the query reads this catalog table as a
+    /// feed (`table_changes`, or `readChangeFeed` on a table read; recorded before Bind):
+    /// the table's columns, then `_change_type`, `_commit_version`, `_commit_timestamp`.
+    #[cfg(feature = "delta")]
+    async fn feed_meta(&self, mut meta: TableMeta) -> Result<TableMeta, KrishivError> {
+        let Some(options) = self.delta.feed_reads.options(
+            meta.ident.namespace.first().map(String::as_str),
+            &meta.ident.name,
+        ) else {
+            return Ok(meta);
+        };
+        let key = format!(
+            "{}.{}",
+            meta.ident
+                .namespace
+                .first()
+                .map_or("", String::as_str)
+                .to_lowercase(),
+            meta.ident.name.to_lowercase()
+        );
+        let entry = self.loaded(&key);
+        let Some(TempTable::Files {
+            source,
+            known,
+            permanent,
+            ..
+        }) = entry.as_deref()
+        else {
+            return Err(unsupported("a change data feed read of this table"));
+        };
+        let (_, effective) = reference_key(key.clone(), *known, *permanent, source, &options);
+        // Only a catalog table over a Delta log has a feed; its options are checked here
+        // (`readChangeFeed`'s value) as the read will be.
+        if !crate::delta::is_delta(&effective) {
+            return Err(unsupported(&format!(
+                "a change data feed read of {key}, which is not a Delta table"
+            )));
+        }
+        // The feed itself is opened before planning (`open_files`), where its errors pass
+        // as they are: here, inside Bind, any error would be hidden as a catalog failure.
+        // Its columns there must be these (`DeltaReads::open_scanned`).
+        let column = |name: &str, data_type| TableColumn {
+            name: name.to_owned(),
+            data_type,
+            nullable: true,
+            char_varchar: None,
+        };
+        meta.columns.extend([
+            column("_change_type", krishiv_types::DataType::String),
+            column("_commit_version", krishiv_types::DataType::Long),
+            column("_commit_timestamp", krishiv_types::DataType::Timestamp),
+        ]);
+        meta.file_metadata = FileMetadata::None;
+        Ok(meta)
+    }
+
+    /// Refuses a second spelling of a temporary view's name: the query would read one of the
+    /// two views for both.
+    fn one_spelling(&self, name: &str) -> Result<(), KrishivError> {
+        let mut spellings = self
+            .spellings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let first = spellings
+            .entry(name.to_lowercase())
+            .or_insert_with(|| name.to_owned());
+        if first == name {
+            return Ok(());
+        }
+        // This class: the analyzer hides every other class's text behind it.
+        Err(KrishivCatalogFailure {
+            catalog: format!("`{CATALOG}`"),
+            relation_name: format!("`{}`", name.replace('`', "``")),
+            reason: format!(
+                "one query cannot read both temporary views `{first}` and `{name}`, whose names \
+                 differ only in case; read each in its own query"
+            ),
+        }
+        .into())
+    }
+
     /// The permanent table `id` as a read of its files with the columns it
     /// was created with (analysis infers nothing and reads no files), or
     /// `None` when the store has no such table. The table is kept for the
@@ -1165,7 +1274,10 @@ impl Catalog for QueryCatalog {
             }
             // Temporary views resolve for unqualified names only: Spark
             // finds `v` but not `default.v` or `spark_catalog.default.v`.
-            let found = if form.qualified {
+            // A temporary table that shadows a stored one is analyzed under this namespace (below),
+            // so a plan resolved from it names it again here.
+            let marked = id.namespace == [krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE];
+            let found = if form.qualified && !marked {
                 None
             } else {
                 resolve(&self.loaded, &self.session, &id.name, form)
@@ -1174,8 +1286,34 @@ impl Catalog for QueryCatalog {
                 if form.temporary_only {
                     return Ok(None);
                 }
-                return Ok(self.load_stored(id, form));
+                let meta = self.load_stored(id, form);
+                #[cfg(feature = "delta")]
+                let meta = match meta {
+                    Some(meta) => Some(self.feed_meta(meta).await?),
+                    None => None,
+                };
+                return Ok(meta);
             };
+            #[cfg(feature = "delta")]
+            if self.delta.feed_reads.options(None, &id.name).is_some() {
+                // A permanent table an earlier lookup of this query cached under its bare name.
+                if matches!(
+                    &*table,
+                    TempTable::Files {
+                        permanent: true,
+                        ..
+                    }
+                ) && let Some(meta) = self.load_stored(id, form)
+                {
+                    return Ok(Some(self.feed_meta(meta).await?));
+                }
+                return Err(unsupported(
+                    "a change data feed read of a temporary table or view",
+                ));
+            }
+            if form.case_sensitive {
+                self.one_spelling(&id.name)?;
+            }
             let (columns, kind) = match &*table {
                 TempTable::Memory { columns, .. }
                 | TempTable::Files { columns, .. }
@@ -1189,15 +1327,24 @@ impl Catalog for QueryCatalog {
                 } => file_metadata(format),
                 _ => FileMetadata::None,
             };
+            let name = id.name.to_lowercase();
             self.loaded
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(id.name.to_lowercase(), table);
+                .insert(name.clone(), table);
+            // The name in a plan is what tells two tables apart (for their scans and for the
+            // relation cache), so a temporary table may not share a stored table's.
+            let shadows = self.session.store.table(NAMESPACE, &name).is_some();
+            let namespace = if marked || shadows {
+                krishiv_plan::SHADOWING_TEMPORARY_NAMESPACE
+            } else {
+                NAMESPACE
+            };
             Ok(Some(TableMeta {
                 ident: TableIdent {
                     catalog: CATALOG.to_owned(),
-                    namespace: vec![NAMESPACE.to_owned()],
-                    name: id.name.to_lowercase(),
+                    namespace: vec![namespace.to_owned()],
+                    name,
                 },
                 columns,
                 version: None,
@@ -1299,7 +1446,11 @@ impl TableProviderResolver for QueryCatalog {
                         .into()
                     })
             }
-            ReadSource::Table { name, options } => {
+            ReadSource::Table {
+                time_travel: _,
+                name,
+                options,
+            } => {
                 let last = name.last().map_or("", String::as_str);
                 // Analysis loaded every table a scan names.
                 let Some(table) = self.loaded_for(name) else {
@@ -1767,6 +1918,8 @@ pub(crate) fn search_path_in(namespace: &str) -> String {
 pub(crate) fn reserved_temp_view_name(name: &str) -> KrishivError {
     let prefix = if is_cache_name(name) {
         crate::cache::CACHE_PREFIX
+    } else if crate::python_sources::is_python_source_name(name) {
+        crate::python_sources::PYTHON_SOURCE_PREFIX
     } else {
         HIDDEN_PREFIX
     };

@@ -40,6 +40,10 @@ pub(crate) struct Listing {
 pub(super) fn in_running_command<F: Future>(work: F) -> impl Future<Output = F::Output> {
     // The statement a policy provider is told of goes with it too.
     let work = crate::access::StatementContext::carried(work);
+    let work = crate::grants::carry_engine_dir(work);
+    // So do the lazy checkpoints it is taking the rows of: a drain of queued caches in its query
+    // must not wait for those rows.
+    let work = crate::dataframe::checkpoint::carried(work);
     match COMMAND.try_with(Arc::clone) {
         Ok(command) => futures::future::Either::Left(COMMAND.scope(command, work)),
         Err(_) => futures::future::Either::Right(work),
@@ -232,7 +236,7 @@ impl Session {
         env.row = row;
         let written = query;
         let query = match substitution {
-            Substitution::Due => self.substituted(query),
+            Substitution::Due => self.substituted(query)?,
             Substitution::Done => std::borrow::Cow::Borrowed(query),
         };
         let query: &str = &query;

@@ -38,20 +38,9 @@ pub(super) struct LazyCheckpoint {
     dir: Option<PathBuf>,
     marker: PlanId,
     taken: futures::lock::Mutex<Option<DataFrame>>,
-    /// Set while the rows are being taken: a registration standing on this checkpoint must wait
-    /// (see [`stands_on_materializing_checkpoint`]), as taking the rows holds `taken`.
+    /// Set while some task takes the rows (it holds `taken`): a drain inside a chain taking rows
+    /// defers a registration standing on it (see [`stands_on_materializing_checkpoint`]).
     materializing: std::sync::atomic::AtomicBool,
-}
-
-/// Whether one of `keep`'s lazy checkpoints is taking its rows now.
-pub(crate) fn stands_on_materializing_checkpoint(
-    keep: &[Arc<dyn std::any::Any + Send + Sync>],
-) -> bool {
-    keep.iter().any(|k| {
-        Arc::clone(k)
-            .downcast::<LazyCheckpoint>()
-            .is_ok_and(|c| c.materializing.load(std::sync::atomic::Ordering::SeqCst))
-    })
 }
 
 /// Clears `materializing` when the rows are taken, fail or the future is dropped.
@@ -61,6 +50,42 @@ impl Drop for Materializing<'_> {
     fn drop(&mut self) {
         self.0.store(false, std::sync::atomic::Ordering::SeqCst);
     }
+}
+
+tokio::task_local! {
+    /// The lazy checkpoints the calling task chain is taking the rows of (their addresses), carried
+    /// into the tasks it starts (`session/ran.rs` `in_running_command`).
+    static MATERIALIZING: Arc<[usize]>;
+}
+
+/// `work` with the checkpoints the calling task chain is taking the rows of, for a task it starts.
+pub(crate) fn carried<F: std::future::Future>(
+    work: F,
+) -> impl std::future::Future<Output = F::Output> {
+    match MATERIALIZING.try_with(Arc::clone) {
+        Ok(set) => futures::future::Either::Left(MATERIALIZING.scope(set, work)),
+        Err(_) => futures::future::Either::Right(work),
+    }
+}
+
+/// Whether a drain in the calling task must defer a registration standing on `keep`. Only a drain
+/// inside a chain taking a checkpoint's rows defers: one of `keep`'s lazy checkpoints is taken by
+/// that chain (registering would wait for the `taken` lock the chain holds), or is being taken by
+/// any task (two chains each waiting for the other's checkpoint would never end). A drain outside
+/// every such chain defers nothing: it waits for the rows.
+pub(crate) fn stands_on_materializing_checkpoint(
+    keep: &[Arc<dyn std::any::Any + Send + Sync>],
+) -> bool {
+    MATERIALIZING
+        .try_with(|set| {
+            keep.iter().any(|k| {
+                k.downcast_ref::<LazyCheckpoint>().is_some_and(|c| {
+                    set.contains(&c.address())
+                        || c.materializing.load(std::sync::atomic::Ordering::SeqCst)
+                })
+            })
+        })
+        .unwrap_or(false)
 }
 
 /// The file a reliable checkpoint wrote; it and its directory go when the snapshot drops.
@@ -73,6 +98,11 @@ struct CheckpointFile {
 }
 
 impl LazyCheckpoint {
+    /// Its identity in [`MATERIALIZING`].
+    fn address(&self) -> usize {
+        std::ptr::from_ref(self).addr()
+    }
+
     /// The snapshot frame, taking the rows on the first call; later calls (and a concurrent one,
     /// which waits) read the same rows.
     async fn frame(&self) -> Result<DataFrame, KrishivError> {
@@ -83,6 +113,9 @@ impl LazyCheckpoint {
         self.materializing
             .store(true, std::sync::atomic::Ordering::SeqCst);
         let _flag = Materializing(&self.materializing);
+        let set: Arc<[usize]> = MATERIALIZING
+            .try_with(|set| set.iter().copied().chain([self.address()]).collect())
+            .unwrap_or_else(|_| Arc::from([self.address()]));
         let source = self
             .source
             .lock()
@@ -99,7 +132,7 @@ impl LazyCheckpoint {
             Some(dir) => Some(source.session.authorize_checkpoint_dir(dir).await?),
             None => None,
         };
-        let frame = source.take_snapshot(dir).await?;
+        let frame = MATERIALIZING.scope(set, source.take_snapshot(dir)).await?;
         *taken = Some(frame.clone());
         self.source
             .lock()
@@ -181,6 +214,7 @@ impl DataFrame {
         // A leaf, not the source's plan: the lineage stays with `LazyCheckpoint::source` until the
         // rows are taken, so frames built on this one (a loop of joins) do not carry it along.
         let plan = LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+            time_travel: None,
             name: vec![LAZY_LEAF.to_owned()],
             options: std::collections::BTreeMap::new(),
         }))

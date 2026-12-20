@@ -2,13 +2,13 @@
 //! `POST /temporary-table-credentials` of the open-source Unity Catalog REST API (v0.7.0, `all.yaml`
 //! `GenerateTemporaryTableCredential` / `TemporaryCredentials`; design `0.4-unity.md` §4.1, UC-3): the request body
 //! and the answer; and the Delta REST API's table `credentials` answer (`delta.yaml` `DeltaCredentialsResponse`,
-//! [`parse_delta`]), which serves a `MANAGED` table (§0.4, §4.3).
+//! `parse_delta`), which serves a `MANAGED` table (§0.4, §4.3).
 //!
 //! The answer carries at most one of `aws_temp_credentials`, `azure_user_delegation_sas` and `gcp_oauth_token`, plus
 //! `expiration_time` (epoch milliseconds) and `url` (the normalized storage path the credential covers). A table on
 //! `file:` gets an answer with none of them ([`UcCredential::None`]). Every secret is moved out of the parsed document
 //! into a [`SecretString`] (no copy is made), every string left in the document when the parse ends (a fault midway
-//! included) is wiped as it drops ([`Wiped`]), and the caller wipes the body bytes, so a vended key is never a plain
+//! included) is wiped as it drops (`Wiped`), and the caller wipes the body bytes, so a vended key is never a plain
 //! `String` that outlives the parse; `Debug` shows none of them.
 
 use krishiv_common::secret::SecretString;

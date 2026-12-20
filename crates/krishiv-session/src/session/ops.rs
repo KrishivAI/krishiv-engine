@@ -354,7 +354,7 @@ impl Session {
     /// any key in a read-only session ([`Self::is_read_only`]).
     pub async fn authorize_set_key(&self, key: &str) -> Result<(), KrishivError> {
         // ON-E1: a read-only session changes no setting, whatever the key.
-        if self.state.read_only {
+        if self.state.mode.restricted() {
             return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
         }
         if krishiv_common::config::lookup(key)
@@ -872,23 +872,25 @@ impl Session {
         schema: SchemaRef,
         batches: Vec<RecordBatch>,
     ) -> Result<(), KrishivError> {
-        if self.state.read_only {
+        if self.state.mode.restricted() {
             return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
         }
-        if is_reserved_view_name(name) {
+        if is_unwritable_view_name(name) {
             return Err(reserved_temp_view_name(name));
         }
         let (columns, table) = self.memory_table(schema, batches)?;
+        let case_sensitive = self.query_env().analysis.conf.case_sensitive;
         self.state.catalog.put(
             name,
             TempTable::Memory {
                 columns,
                 table: Arc::new(table),
             },
+            case_sensitive,
         );
         // Replacing a table drops what was cached from the old one, and the
         // registrations over it, as replacing a temporary view does in Spark.
-        self.state.cache.forget_table(name);
+        self.state.cache.forget_view(name, case_sensitive);
         Ok(())
     }
 }
@@ -958,10 +960,12 @@ impl Session {
         let admitted = match std::future::poll_fn(|cx| Poll::Ready(admit.as_mut().poll(cx))).await {
             Poll::Ready(done) => done,
             Poll::Pending => {
-                self.state.queries.set_state(log_id, "queued");
+                // The group first: a reader that sees the row `queued` also sees its group
+                // (`resource_group_infos` shows a queued caller its group from the row).
                 if let Some(group) = controller.queued_group(&request) {
                     self.state.queries.set_group(log_id, &group);
                 }
+                self.state.queries.set_state(log_id, "queued");
                 let done = admit.await;
                 if done.is_ok() {
                     self.state.queries.set_state(log_id, "running");

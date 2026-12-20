@@ -21,15 +21,18 @@ use std::task::{Context, Poll};
 use tonic::codegen::http::{HeaderValue, Request, Response};
 use tower::Service;
 
-use krishiv_session::auth::Surface;
+use krishiv_session::auth::{Authenticated, Surface};
 
 use super::ConnectAuth;
-use super::read_only::{APPLIED, READ_ONLY};
+use super::read_only::{APPLIED, NO_PATHS, READ_ONLY};
 use crate::server::PeerInfo;
 
 /// The path prefix of the Arrow Flight service (`arrow.flight.protocol.FlightService`), which
 /// Flight SQL runs on.
 const FLIGHT_SERVICE_PREFIX: &str = "/arrow.flight.protocol.FlightService/";
+
+/// The path prefix of the SQL statement API (`crate::statement`), which authenticates itself.
+const STATEMENT_PREFIX: &str = "/api/sql/";
 
 /// The surface a request for `path` is for: `FlightSql` for the Arrow Flight service, `Connect`
 /// for anything else (Spark Connect, and paths no service answers, which tonic refuses as
@@ -37,10 +40,16 @@ const FLIGHT_SERVICE_PREFIX: &str = "/arrow.flight.protocol.FlightService/";
 /// server serves no Flight service (`krishiv.flightSql.enabled=false`, or built without it): the
 /// client asked for Flight, so its authentication failures are counted under `flight-sql` before
 /// tonic answers `UNIMPLEMENTED`.
+///
+/// A path under `/api/sql/` is the statement API's (ADR 0067): `Statement`. The layer passes such a
+/// request on without authenticating it, because the statement routes authenticate every request
+/// themselves and answer a refusal as HTTP with the API's error envelope, not as a gRPC status.
 #[must_use]
 pub fn surface_of_path(path: &str) -> Surface {
     if path.starts_with(FLIGHT_SERVICE_PREFIX) {
         Surface::FlightSql
+    } else if path.starts_with(STATEMENT_PREFIX) {
+        Surface::Statement
     } else {
         Surface::Connect
     }
@@ -107,12 +116,18 @@ where
             let peer = info.as_ref().and_then(|i| i.remote);
             let leaf = info.as_ref().and_then(|i| i.leaf.as_deref());
             let surface = surface_of_path(request.uri().path());
+            if surface == Surface::Statement {
+                // The statement routes authenticate every request themselves (module docs of
+                // `crate::statement`); nothing is attached, so a forged extension cannot exist.
+                request.extensions_mut().remove::<Authenticated>();
+                return inner.call(request).await;
+            }
             match auth
                 .authenticate(request.headers(), peer, leaf, surface)
                 .await
             {
                 Ok(caller) => {
-                    let read_only = caller.read_only;
+                    let (read_only, no_paths) = (caller.read_only, caller.no_paths);
                     request.extensions_mut().insert(caller);
                     request.extensions_mut().insert(surface);
                     let mut response = inner.call(request).await?;
@@ -120,6 +135,12 @@ where
                         response
                             .headers_mut()
                             .insert(READ_ONLY, HeaderValue::from_static(APPLIED));
+                    }
+                    // A request that sent both gets the read-only session, which is stricter.
+                    if no_paths {
+                        response
+                            .headers_mut()
+                            .insert(NO_PATHS, HeaderValue::from_static(APPLIED));
                     }
                     Ok(response)
                 }
@@ -149,5 +170,10 @@ mod tests {
             Surface::Connect
         );
         assert_eq!(surface_of_path("/"), Surface::Connect);
+        assert_eq!(
+            surface_of_path("/api/sql/v1/statements"),
+            Surface::Statement
+        );
+        assert_eq!(surface_of_path("/api/sqlx"), Surface::Connect);
     }
 }

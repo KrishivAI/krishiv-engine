@@ -391,6 +391,24 @@ impl Session {
         e.redacted().without_pending_site()
     }
 
+    /// The error of a change-feed conflict (`delta`), raised once the reader may read the views: with
+    /// a definer view inlined it may be about the definer's text, and is redacted like its other
+    /// failures; otherwise it is shown only after `Select` on each inlined view passes.
+    #[cfg(feature = "delta")]
+    pub(crate) async fn feed_conflict_failure<T>(
+        &self,
+        env: &QueryEnv,
+        views: &[krishiv_plan::analyzer::TableIdent],
+        definers: bool,
+        e: KrishivError,
+    ) -> Result<T, KrishivError> {
+        if definers {
+            return Err(self.definer_failure(env, e));
+        }
+        let e = self.view_text_failure(views, env, e).await;
+        crate::access::audit_read(self, env, Err(e))
+    }
+
     /// The schema binding of each stored view `reads` inlined (`view_schema`): its query analyzed alone, inner
     /// views first. Returns the evolved entries to store once the whole query analyzed, and the renames of reads.
     ///

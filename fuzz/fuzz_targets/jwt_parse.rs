@@ -23,6 +23,7 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
                     let rules = jose::ClaimRules {
                         issuer: "https://idp.test/",
                         audience: "krishiv",
+                        compute_audience: Some("krishiv:cmp:fuzz"),
                         principal_claim: "sub",
                         role_claim: "groups",
                         skew_secs: 60,
