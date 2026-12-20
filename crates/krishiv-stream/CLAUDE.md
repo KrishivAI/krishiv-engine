@@ -62,8 +62,6 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   integer shares so replays agree), `CheckpointTimer` (a checkpoint barrier once `krishiv.checkpointInterval` has
   passed, S0 §2.4 as amended), `epoch_ceiling` (`krishiv.stream.maxEpochInterval`, at most the checkpoint interval),
   `epoch_batched_adapts` (`krishiv.experimental.stream.adaptEpochs`).
-- `checkpoint_file.rs`: the file form of every checkpoint file (header line: kind, format version, length, CRC32C).
-- `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2); its JSON form lives only in the private `wire` module.
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0015, 0016, 0017, 0018

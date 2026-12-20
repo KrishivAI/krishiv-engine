@@ -175,8 +175,19 @@ fn a_damaged_record_names_the_file() {
         restored: false,
         end: Some(Ok(end(true))),
     };
+    let e = check_downgrade(&[newer], Some(5), N).err();
     assert_eq!(
-        class(check_downgrade(&[newer], Some(5), N)),
+        e.as_ref().map(KrishivError::error_class),
         Some(ErrorClass::InvalidLogVersionMaxSupportedVersion)
+    );
+    // b3d171482 nit 1: the cause names the generation and its file.
+    let cause = e
+        .as_ref()
+        .and_then(KrishivError::cause)
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    assert!(
+        cause.contains("generation 6") && cause.contains("generations/6"),
+        "{cause}"
     );
 }

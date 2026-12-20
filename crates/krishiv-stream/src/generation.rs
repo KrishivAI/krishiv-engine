@@ -228,7 +228,15 @@ pub fn check_downgrade(
                 .into());
             }
             Err(e @ CheckpointFileError::Version { found, max, .. }) if found > max => {
-                return Err(e.clone().into());
+                return Err(KrishivError::from(e.clone()).with_cause(
+                    InternalError {
+                        message: format!(
+                            "generation {} (`{path}`) was written by a newer build: {e}",
+                            g.generation
+                        ),
+                    }
+                    .into(),
+                ));
             }
             Err(e) => {
                 return Err(InternalError {

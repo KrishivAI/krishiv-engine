@@ -936,7 +936,7 @@ fn resnapshot(s: &mut StateSnapshot, backend: &str, format_version: u16) {
 /// lacks is the version error under both `onCorruptCheckpoint` values, before the plan check
 /// and `verify`; nothing is restored and the refusal is not counted.
 #[tokio::test]
-async fn a_newer_builds_state_is_the_version_error_never_fallen_back_from() {
+async fn a_newer_builds_state_is_a_hard_error_never_fallen_back_from() {
     type Edit = fn(&mut StateSnapshot);
     let cases: [(&str, Edit, ErrorClass, &str); 2] = [
         (
