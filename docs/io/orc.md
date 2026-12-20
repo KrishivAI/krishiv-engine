@@ -15,6 +15,7 @@ is skipped; one alone is `UNABLE_TO_INFER_SCHEMA`. A stripe whose writer time zo
 A read schema with a narrower decimal than the file's is refused with `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`
 (Spark rounds the value HALF_UP).
 
+<!-- no-run: needs the reader's own events.orc -->
 ```python
 df = spark.read.format("orc").load("events.orc")
 spark.sql("SELECT * FROM orc.`events.orc`")
