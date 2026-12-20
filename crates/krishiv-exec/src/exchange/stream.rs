@@ -473,7 +473,7 @@ pub fn compact_batch(batch: &Batch) -> Result<Batch> {
         .columns()
         .iter()
         .cloned()
-        .map(crate::aggregate::compact_views)
+        .map(crate::views::compact_views)
         .collect();
     let options = RecordBatchOptions::new().with_row_count(Some(data.num_rows()));
     let compacted = RecordBatch::try_new_with_options(data.schema(), columns, &options)
