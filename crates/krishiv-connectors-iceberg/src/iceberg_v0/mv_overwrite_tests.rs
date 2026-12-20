@@ -303,6 +303,47 @@ fn a_required_field_in_the_head_is_refused_and_writes_nothing() {
 }
 
 #[test]
+fn a_default_spec_over_a_column_q_removes_is_refused_and_writes_nothing() {
+    let f = Fixture::new(ixn_schema());
+    let sink = f.sink("main");
+    f.append(&sink, &commit(own(), 1), vec![range(0, 2)])
+        .unwrap();
+    foreign_change(&f.catalog, |b| {
+        let spec = iceberg::spec::UnboundPartitionSpec::builder()
+            .add_partition_field(3, "name", iceberg::spec::Transform::Identity)
+            .unwrap()
+            .build();
+        b.add_partition_spec(spec)
+            .unwrap()
+            .set_default_partition_spec(-1)
+            .unwrap()
+    });
+    let before = f.catalog.metadata();
+
+    let out = f.overwrite(
+        &sink,
+        2,
+        Arc::new(ArrowSchema::new(vec![
+            Field::new("id", A::Int64, true),
+            Field::new("x", A::Int32, true),
+        ])),
+        vec![],
+    );
+    let SinkCommit::NotClean(TableCheck::MetadataChanged { change, .. }) = out else {
+        panic!("not refused: {out:?}");
+    };
+    assert!(
+        matches!(change, MetadataChange::Unrecognized { .. }),
+        "{change:?}"
+    );
+    assert_eq!(
+        snapshot_count(&f.catalog.metadata()),
+        snapshot_count(&before)
+    );
+    assert_eq!(f.pool.reserved(), 0);
+}
+
+#[test]
 fn a_required_field_arriving_during_the_commit_is_refused() {
     let f = Fixture::new(ixn_schema());
     let sink = f.sink("main");

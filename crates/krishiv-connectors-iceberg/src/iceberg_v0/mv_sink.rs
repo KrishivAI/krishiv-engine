@@ -214,6 +214,34 @@ fn refused_head(
     }))
 }
 
+/// The default partition spec of `base` names a source field `schema` does not have.
+fn unbindable_default_spec(base: &TableMetadata, schema: &Schema) -> Option<String> {
+    base.default_partition_spec()
+        .fields()
+        .iter()
+        .find(|f| schema.field_by_id(f.source_id).is_none())
+        .map(|f| {
+            format!(
+                "the default partition spec's field `{}` has a source column the MV query removes",
+                f.name
+            )
+        })
+}
+
+fn refused_unrecognized(
+    metadata: &TableMetadata,
+    ref_name: &str,
+    what: String,
+) -> Result<TableCheck, KrishivError> {
+    let head = version_at(metadata, ref_name, head_id(metadata, ref_name)?);
+    Ok(TableCheck::MetadataChanged {
+        version: head.clone(),
+        head,
+        change: MetadataChange::Unrecognized { what },
+        writer: None,
+    })
+}
+
 /// `base` with `schema` its current schema, in memory only: the metadata an overwrite's files
 /// are written under (their field ids, partition values and metrics are `schema`'s).
 fn with_current_schema(
@@ -376,6 +404,15 @@ impl IcebergMvTable {
             let (schema, writing) = if same_columns(&target, head_schema) {
                 (head_schema.as_ref().clone(), base.clone())
             } else {
+                // The default spec binds to Q's schema: a partition source field Q removes
+                // cannot be bound, and changing the default spec is outside a refresh.
+                if let Some(what) = unbindable_default_spec(&base, &target) {
+                    return Ok(SinkCommit::NotClean(refused_unrecognized(
+                        &base,
+                        &self.ref_name,
+                        what,
+                    )?));
+                }
                 (target.clone(), with_current_schema(&base, target)?)
             };
             // Fresh ids were assigned after the base's last column id (review P2-4).
