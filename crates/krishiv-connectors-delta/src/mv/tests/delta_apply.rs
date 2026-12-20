@@ -642,13 +642,16 @@ fn a_dropped_armed_guard_deletes_its_data_and_dv_files() {
     let g = guard(&env, paths);
     g.dv_files.lock().unwrap().push(dv);
     drop(g);
-    for _ in 0..200 {
-        if files.iter().all(|f| !f.exists()) {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
+    // The drop spawns the cleanup and cannot be awaited: poll for it, with a deadline far past any
+    // load, so the test ends when the cleanup does and fails only if it never runs.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while !files.iter().all(|f| !f.exists()) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the dropped guard left a file: {files:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    panic!("the dropped guard left a file: {files:?}");
 }
 
 #[test]
@@ -657,8 +660,10 @@ fn a_guard_that_took_its_files_leaves_them_for_the_commit() {
     let (files, paths) = guard_files(&env, ["t1.parquet", "t2.parquet"]);
     let mut g = guard(&env, paths.clone());
     assert_eq!(g.take(), paths);
+    // `take` disarms the guard, and a disarmed drop returns before it spawns any cleanup: nothing
+    // is scheduled, so no wait is needed to see the files stay.
+    assert!(!g.armed);
     drop(g);
-    std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(files.iter().all(|f| f.exists()), "{files:?}");
 }
 
