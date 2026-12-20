@@ -25,6 +25,9 @@ const FORMAT: &str = "rate-micro-batch";
 const SPLIT: &str = "0";
 const OFFSET_VERSION: u16 = 1;
 const UNIT_VERSION: u16 = 1;
+/// The most `numPartitions` accepted: the planner's partition limit
+/// (`krishiv_optimizer::partition_advice::MAX_PARTITIONS`), so the unit list stays small.
+const MAX_PARTITIONS: u32 = 10_000;
 /// Rows of one [`SplitEvent::Data`] at most, so a large `rowsPerBatch` is not one allocation.
 const ROWS_PER_EVENT: usize = 8192;
 
@@ -67,6 +70,12 @@ impl RateMicroBatchSource {
             Ok(n) if n > 0 && i32::try_from(n).is_ok() => n,
             _ => return Err(positive("numPartitions", partitions)),
         };
+        if partitions > MAX_PARTITIONS {
+            let reason = format!(
+                "Invalid value '{partitions}'. The option 'numPartitions' must be at most {MAX_PARTITIONS}"
+            );
+            return Err(invalid("numPartitions", &partitions.to_string(), &reason));
+        }
         let start_millis = get("startTimestamp", 0)?;
         if start_millis < 0 {
             let reason = format!(

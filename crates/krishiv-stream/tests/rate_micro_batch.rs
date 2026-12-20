@@ -210,12 +210,31 @@ fn is_replayable_and_commits_nothing_destructive() -> TestResult {
 }
 
 #[test]
-fn a_huge_partition_count_makes_no_more_units_than_rows() -> TestResult {
-    let source = source(&[("rowsPerBatch", "10"), ("numPartitions", "2147483647")])?;
+fn the_largest_partition_count_makes_no_more_units_than_rows() -> TestResult {
+    let source = source(&[("rowsPerBatch", "10"), ("numPartitions", "10000")])?;
     let from = start(&source)?;
     let to = now(source.latest_offset(&from, &ReadLimit::All))?;
     let units = units(&source, &from, &to)?;
     assert_eq!(units.len(), 10);
     assert_eq!(rows(&source, &units)?.len(), 10);
     Ok(())
+}
+
+#[test]
+fn num_partitions_above_the_planner_limit_is_refused() {
+    assert!(
+        source(&[
+            ("rowsPerBatch", "3000000000"),
+            ("numPartitions", "20000000")
+        ])
+        .is_err()
+    );
+    assert!(
+        source(&[
+            ("rowsPerBatch", "9223372036854775807"),
+            ("numPartitions", "2147483647")
+        ])
+        .is_err()
+    );
+    assert!(source(&[("rowsPerBatch", "10"), ("numPartitions", "10000")]).is_ok());
 }

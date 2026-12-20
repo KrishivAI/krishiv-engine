@@ -151,6 +151,10 @@ fn options(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 }
 
 fn source(store: &Arc<MemStore>, pairs: &[(&str, &str)]) -> ExecResult<FileSource> {
+    source_at(store, pairs, "in")
+}
+
+fn source_at(store: &Arc<MemStore>, pairs: &[(&str, &str)], input: &str) -> ExecResult<FileSource> {
     let schema = schema();
     let into = Arc::clone(&schema);
     let decoder: FileDecoder = Arc::new(move |_: &str, bytes: &[u8]| {
@@ -167,13 +171,14 @@ fn source(store: &Arc<MemStore>, pairs: &[(&str, &str)]) -> ExecResult<FileSourc
         Ok(Batch::new(batch))
     });
     let dir: Arc<dyn FileStore> = Arc::clone(store) as Arc<dyn FileStore>;
-    Ok(FileSource::new(
+    FileSource::new(
         SourceId(0),
         schema,
         dir,
         decoder,
         FileSourceOptions::parse(&options(pairs))?,
-    ))
+        input,
+    )
 }
 
 struct Run {
@@ -479,5 +484,40 @@ fn archive_dir_must_not_overlap_the_input() -> TestResult {
     archive("archive/in")?.check_archive_dir("in")?;
     archive("other")?.check_archive_dir("in")?;
     FileSourceOptions::parse(&options(&[]))?.check_archive_dir("in")?;
+    Ok(())
+}
+
+/// The source runs the archive check itself: a directory under, over or equal to the input is refused at
+/// construction, as is a `..` part.
+#[test]
+fn a_source_refuses_an_archive_directory_that_overlaps_its_input() {
+    let store = Arc::new(MemStore::default());
+    for bad in ["in", "in/done", "x/../elsewhere"] {
+        let built = source(
+            &store,
+            &[("cleanSource", "archive"), ("sourceArchiveDir", bad)],
+        );
+        assert!(built.is_err(), "{bad}");
+    }
+    let ok = source(
+        &store,
+        &[("cleanSource", "archive"), ("sourceArchiveDir", "arch/in")],
+    );
+    assert!(ok.is_ok());
+}
+
+/// Names are tested below the input path only: a `_` or `.` part of the input path itself hides nothing.
+#[test]
+fn an_input_path_with_an_underscore_or_dot_part_still_reads() -> TestResult {
+    for input in ["_staging/in", "data/.zfs/in", "warehouse/_tables/events"] {
+        let store = Arc::new(MemStore::default());
+        store.put(&format!("{input}/a.json"), 10, 1, 1);
+        store.put(&format!("{input}/b.json"), 10, 2, 2);
+        store.put(&format!("{input}/_hidden.json"), 10, 3, 3);
+        let mut run = Run::new(source_at(&store, &[], input)?)?;
+        let mut got: Vec<i64> = run.drain()?.into_iter().flatten().collect();
+        got.sort_unstable();
+        assert_eq!(got, vec![1, 2], "{input}");
+    }
     Ok(())
 }

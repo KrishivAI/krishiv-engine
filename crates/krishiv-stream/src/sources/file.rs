@@ -195,13 +195,7 @@ impl FileSourceOptions {
         let CleanSource::Archive(dir) = &self.clean_source else {
             return Ok(());
         };
-        let parts = |path: &str| -> Vec<String> {
-            path.split('/')
-                .filter(|p| !p.is_empty() && *p != ".")
-                .map(str::to_owned)
-                .collect()
-        };
-        let (archive, input) = (parts(dir), parts(input_path));
+        let (archive, input) = (path_parts(dir), path_parts(input_path));
         let overlaps = archive.iter().any(|p| p == "..")
             || archive.starts_with(&input)
             || input.starts_with(&archive);
@@ -252,6 +246,8 @@ pub struct FileSource {
     store: Arc<dyn FileStore>,
     decoder: FileDecoder,
     options: FileSourceOptions,
+    /// The parts of the input path: names below it are tested for hiding, not the path itself.
+    input_parts: Vec<String>,
     log: Mutex<Log>,
 }
 
@@ -266,23 +262,30 @@ impl std::fmt::Debug for FileSource {
 }
 
 impl FileSource {
-    /// A source of the files `store` lists, decoded by `decoder` into `schema`.
-    #[must_use]
+    /// A source of the files `store` lists under `input_path`, decoded by `decoder` into
+    /// `schema`. The source runs `cleanSource = archive`'s directory check against `input_path`.
+    ///
+    /// # Errors
+    /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` for `sourceArchiveDir`, see
+    /// [`FileSourceOptions::check_archive_dir`].
     pub fn new(
         id: SourceId,
         schema: SchemaRef,
         store: Arc<dyn FileStore>,
         decoder: FileDecoder,
         options: FileSourceOptions,
-    ) -> Self {
-        Self {
+        input_path: &str,
+    ) -> Result<Self> {
+        options.check_archive_dir(input_path)?;
+        Ok(Self {
             id,
             schema,
             store,
             decoder,
             options,
+            input_parts: path_parts(input_path),
             log: Mutex::new(Log::new()),
-        }
+        })
     }
 
     /// The log's batches, oldest first: what the coordinator persists.
@@ -340,7 +343,7 @@ impl FileSource {
         let mut fresh: Vec<FileEntry> = listed
             .into_iter()
             .filter(|f| {
-                !is_hidden_path(&f.path)
+                !is_hidden_path(&f.path, &self.input_parts)
                     && !log.seen.contains(&self.identity(&f.path))
                     && threshold.is_none_or(|t| f.modified_ms >= t)
             })
@@ -442,10 +445,22 @@ impl FileSource {
     }
 }
 
-/// Spark's `shouldFilterOutPathName`, tested on every part of the path: a part starting
-/// with `.`, or with `_` and no `=`, hides the file (`_k=1` is a partition directory).
-fn is_hidden_path(path: &str) -> bool {
+/// The parts of `path`, without empty parts and `.`.
+fn path_parts(path: &str) -> Vec<String> {
     path.split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Spark's `shouldFilterOutPathName`, tested on every part of the path below the input path
+/// (Spark filters names under the path it is given, not the path itself): a part starting with
+/// `.`, or with `_` and no `=`, hides the file (`_k=1` is a partition directory).
+fn is_hidden_path(path: &str, input_parts: &[String]) -> bool {
+    let parts = path_parts(path);
+    let below = parts.strip_prefix(input_parts).unwrap_or(&parts);
+    below
+        .iter()
         .any(|part| part.starts_with('.') || (part.starts_with('_') && !part.contains('=')))
 }
 
