@@ -62,7 +62,11 @@ struct Checker<'a> {
 
 impl Checker<'_> {
     fn check(&mut self, plan: &Arc<LogicalPlan>) -> Result<(), KrishivError> {
-        if let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node
+        if let PlanNode::Read(ReadSource::Table {
+            time_travel: _,
+            name,
+            options,
+        }) = &plan.node
             && options.is_empty()
             && let Some(view) = match name.as_slice() {
                 // A `WITH` definition does not shadow a qualified name.
@@ -97,8 +101,11 @@ impl Checker<'_> {
                     ..
                 } = &*entry
             {
-                let key = view.to_lowercase();
-                if self.stack.iter().any(|v| v.to_lowercase() == key) {
+                if self
+                    .stack
+                    .iter()
+                    .any(|v| same_name(v, &view, self.case_sensitive))
+                {
                     return Err(recursive_view(self.target, &self.stack));
                 }
                 self.stack.push(view);
