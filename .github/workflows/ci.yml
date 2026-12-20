@@ -43,8 +43,8 @@ env:
 #   measurement of main-measure.yml).
 # - Never use `pull_request_target` (enforced by `cargo xtask workflow-lint`).
 # - Celesto CI trial (ADR 0029, amendment 2026-12-17): text-lint, fmt, machete and layering run on `celesto-memory`
-#   on merge-queue runs and on pull requests from a branch of this repository. Everything else runs on
-#   GitHub-hosted runners. The repository variable KRISHIV_CELESTO=off switches them back. `cargo xtask workflow-lint`
+#   on pull requests from a branch of this repository; in the merge queue only layering runs (the other three are
+#   skipped there), and it runs on `celesto-memory` too. Everything else runs on GitHub-hosted runners. The repository variable KRISHIV_CELESTO=off switches them back. `cargo xtask workflow-lint`
 #   accepts this `runs-on` value only whole and only in this file.
 
 # Every third-party action is pinned to a full commit SHA (enforced by
