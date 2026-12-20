@@ -91,6 +91,7 @@ fn watermark(us: i64) -> StreamFrame {
 
 const NONE: StepInput<'static> = StepInput {
     source_positions: &[],
+    ended_splits: &[],
 };
 
 /// Accepts `frame` and collects every output.
@@ -299,12 +300,14 @@ async fn stateless_state_is_rebuilt_per_epoch_and_finished_at_the_barrier() {
         version: 1,
         descriptor: Arc::from(&b"p0"[..]),
     };
+    let ended = [split.clone()];
     let at = [(split, unit, SourceOffset::new(1, b"9"))];
     s.accept(
         0,
         barrier(1, BarrierKind::EpochOnly),
         &StepInput {
             source_positions: &at,
+            ended_splits: &ended,
         },
     )
     .await
@@ -324,6 +327,7 @@ async fn stateless_state_is_rebuilt_per_epoch_and_finished_at_the_barrier() {
         (EpochId(1), 4, 3, 3, 4)
     );
     assert_eq!(ack.source_positions, at.to_vec());
+    assert_eq!(ack.ended_splits, ended.to_vec());
     assert!(ack.state.is_empty() && s.take_ack().is_none());
     out.extend(feed(&mut s, start(2, 0, 0)).await.unwrap());
     out.extend(feed(&mut s, StreamFrame::Data(batch(2))).await.unwrap());

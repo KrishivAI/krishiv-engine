@@ -50,7 +50,7 @@ use krishiv_exec::{FlushOutput, LocalState, Operator, OperatorOutput, TaskContex
 use krishiv_memory::MemoryError;
 use krishiv_state::StateSnapshot;
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{EpochContext, WatermarkView};
+use krishiv_types::stream::{EpochContext, SourceSplit, WatermarkView};
 
 use super::run::{FrameStep, SourcePositions, StepInput, cancellable};
 use crate::ack::BarrierAck;
@@ -152,6 +152,7 @@ pub struct BarrierStep {
     last_watermark: i64,
     ended: bool,
     positions: SourcePositions,
+    ended_splits: Vec<SourceSplit>,
     snapshots: Vec<StateSnapshot>,
     rows_in: u64,
     rows_out: u64,
@@ -219,6 +220,7 @@ impl BarrierStep {
             last_watermark: i64::MIN,
             ended: false,
             positions: Vec::new(),
+            ended_splits: Vec::new(),
             snapshots: Vec::new(),
             rows_in: 0,
             rows_out: 0,
@@ -362,6 +364,7 @@ impl BarrierStep {
             StreamFrame::Barrier(b) => {
                 self.barrier_drains(b)?;
                 self.positions = at.source_positions.to_vec();
+                self.ended_splits = at.ended_splits.to_vec();
                 self.drains.push_back(Drain::Forward {
                     frame: StreamFrame::Barrier(b),
                     ack: Some(b),
@@ -378,6 +381,7 @@ impl BarrierStep {
                         };
                         self.barrier_drains(b)?;
                         self.positions = at.source_positions.to_vec();
+                        self.ended_splits = at.ended_splits.to_vec();
                         Some(b)
                     }
                     None => None,
@@ -565,7 +569,7 @@ impl BarrierStep {
             split_watermarks: Vec::new(),
             state: std::mem::take(&mut self.snapshots),
             prepared: Vec::new(),
-            ended_splits: Vec::new(),
+            ended_splits: std::mem::take(&mut self.ended_splits),
             new_splits: Vec::new(),
             rows_in: std::mem::take(&mut self.rows_in),
             rows_out: std::mem::take(&mut self.rows_out),

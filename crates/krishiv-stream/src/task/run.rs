@@ -82,12 +82,23 @@ pub trait FrameInput: Send {
     /// The input's error (a protocol violation, a lost sender, a source failure).
     fn next(&mut self) -> BoxFuture<'_, Result<Option<(usize, StreamFrame)>, KrishivError>>;
 
-    /// Called right after `next` returned a `Barrier`: per read unit, the input's position, which
-    /// covers exactly the rows it returned before the barrier (a source task's cut). Empty for an
-    /// input that reads no source.
-    fn barrier_positions(&self) -> SourcePositions {
-        Vec::new()
+    /// Called right after `next` returned a `Barrier` or an `End`: per read unit, the input's
+    /// position, which covers exactly the rows it returned before that frame (a source task's
+    /// cut), and the splits that ended since the last cut. Taken: the next cut starts empty.
+    /// Empty for an input that reads no source.
+    fn barrier_cut(&mut self) -> SourceCut {
+        SourceCut::default()
     }
+}
+
+/// A source task's cut at a barrier or at `End` ([`FrameInput::barrier_cut`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceCut {
+    /// Per read unit, the position after the last row returned before the frame.
+    pub positions: SourcePositions,
+    /// Splits whose end the reader reported since the last cut (S2 R3), into the ack's
+    /// `ended_splits`.
+    pub ended_splits: Vec<SourceSplit>,
 }
 
 /// Where a task's frames go: the next stage's stream exchange, or (S6) a sink.
@@ -102,9 +113,12 @@ pub trait FrameOutput: Send {
 /// What the loop hands a step with a frame.
 #[derive(Debug, Clone, Copy)]
 pub struct StepInput<'a> {
-    /// At a barrier: the input's [`barrier_positions`](FrameInput::barrier_positions) (for an
-    /// epoch-batched source task, the ends of the epoch's units). Empty for every other frame.
+    /// At a barrier or `End`: the positions of the input's [`barrier_cut`](FrameInput::barrier_cut)
+    /// (for an epoch-batched source task, the ends of the epoch's units). Empty for every other
+    /// frame.
     pub source_positions: &'a [(SourceSplit, ReadUnit, SourceOffset)],
+    /// At a barrier or `End`: the splits of the cut that reached their end. Empty otherwise.
+    pub ended_splits: &'a [SourceSplit],
 }
 
 /// What a task does with each frame: the seam S2's barrier step and the stateful operators
@@ -400,16 +414,17 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
                 }
             }
             let barrier = matches!(frame, StreamFrame::Barrier(_));
-            let positions = if barrier {
-                self.input.barrier_positions()
+            let cut = if barrier || matches!(frame, StreamFrame::End) {
+                self.input.barrier_cut()
             } else {
-                Vec::new()
+                SourceCut::default()
             };
             // Cleared only once the frame's last output and ack went: a future dropped in
             // between leaves it set.
             self.poisoned = true;
             let at = StepInput {
-                source_positions: &positions,
+                source_positions: &cut.positions,
+                ended_splits: &cut.ended_splits,
             };
             let accepted = cancellable(query, self.step.accept(input, frame, &at)).await;
             self.busy(t1, self.clock.now(), barrier);

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! [`SourceInput`]: the input of a source task (S3, review F2). A source task has no stream
+//! The inputs of a source task: [`SourceInput`] (continuous) and [`EpochSourceInput`]
+//! (epoch-batched / triggered, S2 R3).
+//!
+//! [`SourceInput`] (S3, review F2): a source task has no stream
 //! exchange in front of it, so its control frames (`EpochStart`, `Barrier`, `End`) come from a
 //! separate control input: a test's list in S3-A, S2's epoch coordinator later. The input races
 //! the split reader's `next` against that control input, so a barrier request reaches the task
@@ -13,7 +16,15 @@
 //! [`SplitEvent::Idle`] backs off for [`DEFAULT_IDLE_BACKOFF`] on the task's clock (raced against
 //! the control input too), so an idle source does not spin a core; the wait counts as the
 //! task's *idle* time. A source's watermark hint is kept for S5, which decides the watermark
-//! frames a source task sends.
+//! frames a source task sends. [`SplitEvent::SplitEnd`] ends the reader too and puts its split
+//! in the next cut's `ended_splits`.
+//!
+//! [`EpochSourceInput`] (S2 R3): the coordinator sends [`SourceControl::StartEpoch`] with the
+//! epoch's units; the input emits `EpochStart(e)`, reads each unit in order to its end, then
+//! emits `Barrier(e)` itself (no barrier request exists in this profile, so none cuts a unit
+//! short). Its cut holds each unit's end position and the splits that ended. An empty `units`
+//! still emits `EpochStart(e)` and `Barrier(e)`, so every task downstream aligns. It reads its
+//! control input only between epochs: a `StartEpoch` the coordinator sent early waits there.
 //!
 //! [`StreamTask`]: super::StreamTask
 
@@ -23,13 +34,15 @@ use std::time::Duration;
 
 use futures::future::{BoxFuture, Either, select};
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_exec::exchange::stream::StreamFrame;
+use std::collections::VecDeque;
+
+use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind, StreamFrame};
 use krishiv_memory::Clock;
-use krishiv_types::stream::{SourceOffset, SourceSplit};
+use krishiv_types::stream::{EpochContext, EpochId, SourceOffset, SourceSplit};
 
 use super::FrameInput;
-use super::run::SourcePositions;
-use crate::source::{ReadUnit, SplitEvent, SplitReader};
+use super::run::SourceCut;
+use crate::source::{ReadUnit, SplitEvent, SplitReader, StreamSource};
 
 /// How long a source input waits after its reader reports [`SplitEvent::Idle`] before it asks
 /// again (unless a control frame comes first).
@@ -45,6 +58,7 @@ pub struct SourceInput<R, C> {
     reader_done: bool,
     watermark_hint_us: Option<i64>,
     unit: Option<(SourceSplit, ReadUnit)>,
+    split_ended: bool,
 }
 
 impl<R, C> std::fmt::Debug for SourceInput<R, C> {
@@ -68,6 +82,7 @@ impl<R: SplitReader, C: FrameInput> SourceInput<R, C> {
             reader_done: false,
             watermark_hint_us: None,
             unit: None,
+            split_ended: false,
         }
     }
 
@@ -78,8 +93,9 @@ impl<R: SplitReader, C: FrameInput> SourceInput<R, C> {
         self
     }
 
-    /// The same input, reading `unit` of `split`: its barriers report the reader's position for
-    /// that unit ([`FrameInput::barrier_positions`]).
+    /// The same input, reading `unit` of `split`: its cuts report the reader's position for that
+    /// unit, and the split once the reader reports [`SplitEvent::SplitEnd`]
+    /// ([`FrameInput::barrier_cut`]).
     #[must_use]
     pub fn with_unit(mut self, split: SourceSplit, unit: ReadUnit) -> Self {
         self.unit = Some((split, unit));
@@ -128,16 +144,12 @@ impl<R: SplitReader, C: FrameInput> SourceInput<R, C> {
                     }
                 }
                 SplitEvent::End => self.reader_done = true,
+                SplitEvent::SplitEnd => {
+                    self.reader_done = true;
+                    self.split_ended = true;
+                }
                 SplitEvent::Idle => {
-                    let deadline = self.clock.now().checked_add(self.idle_backoff).ok_or_else(
-                        || InternalError {
-                            message: format!(
-                                "stream source: the idle back-off {:?} is past the clock's range",
-                                self.idle_backoff
-                            ),
-                        },
-                    )?;
-                    let sleep = self.clock.sleep_until(deadline)?;
+                    let sleep = idle_sleep(self.clock.as_ref(), self.idle_backoff)?;
                     if let Either::Left((control, _)) = select(self.control.next(), sleep).await {
                         return control_frame(control);
                     }
@@ -145,6 +157,22 @@ impl<R: SplitReader, C: FrameInput> SourceInput<R, C> {
             }
         }
     }
+}
+
+/// The wait after a reader's [`SplitEvent::Idle`].
+fn idle_sleep(
+    clock: &dyn Clock,
+    backoff: Duration,
+) -> Result<BoxFuture<'static, ()>, KrishivError> {
+    let deadline = clock
+        .now()
+        .checked_add(backoff)
+        .ok_or_else(|| InternalError {
+            message: format!(
+                "stream source: the idle back-off {backoff:?} is past the clock's range"
+            ),
+        })?;
+    Ok(clock.sleep_until(deadline)?)
 }
 
 /// Ready watermark hints a source input reads in a row before it yields to the executor.
@@ -177,10 +205,219 @@ impl<R: SplitReader, C: FrameInput> FrameInput for SourceInput<R, C> {
         Box::pin(async move { Ok(self.next_frame().await?.map(|frame| (0, frame))) })
     }
 
-    fn barrier_positions(&self) -> SourcePositions {
-        self.unit
-            .iter()
-            .map(|(split, unit)| (split.clone(), unit.clone(), self.reader.position()))
-            .collect()
+    fn barrier_cut(&mut self) -> SourceCut {
+        let Some((split, unit)) = &self.unit else {
+            return SourceCut::default();
+        };
+        let ended = std::mem::take(&mut self.split_ended);
+        SourceCut {
+            positions: vec![(split.clone(), unit.clone(), self.reader.position())],
+            ended_splits: if ended {
+                vec![split.clone()]
+            } else {
+                Vec::new()
+            },
+        }
+    }
+}
+
+/// What the coordinator sends an epoch-batched source task (S2 R3).
+#[derive(Debug, Clone)]
+pub enum SourceControl {
+    /// Read epoch `context.epoch`: `units` in order, each to its end, then `Barrier` of `kind`.
+    StartEpoch {
+        /// The epoch's context, sent on in `EpochStart`.
+        context: Arc<EpochContext>,
+        /// The task's units of the epoch, in read order; may be empty.
+        units: Vec<(SourceSplit, ReadUnit)>,
+        /// The kind of the epoch's barrier (the record fixes it).
+        kind: BarrierKind,
+    },
+    /// No more epochs: the task sends `End` (only between epochs).
+    End,
+}
+
+/// Where an epoch-batched source task's [`SourceControl`] messages come from; `None` once the
+/// coordinator is gone. Read only between epochs.
+pub trait ControlInput: Send {
+    /// The next message.
+    ///
+    /// # Errors
+    /// The channel's error.
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<SourceControl>, KrishivError>>;
+}
+
+/// An epoch-batched source task's input (see the module docs).
+pub struct EpochSourceInput<C> {
+    source: Arc<dyn StreamSource>,
+    control: C,
+    clock: Arc<dyn Clock>,
+    idle_backoff: Duration,
+    state: EpochState,
+    last_epoch: Option<EpochId>,
+    cut: SourceCut,
+    watermark_hint_us: Option<i64>,
+}
+
+/// Where an [`EpochSourceInput`] is.
+enum EpochState {
+    /// Between epochs: the next frame comes from a control message.
+    Between,
+    /// Reading an epoch's units; `reader` is the open one.
+    Reading {
+        barrier: BarrierFrame,
+        units: VecDeque<(SourceSplit, ReadUnit)>,
+        reader: Option<(SourceSplit, ReadUnit, Box<dyn SplitReader>)>,
+    },
+    /// `End` went out.
+    Ended,
+}
+
+impl<C> std::fmt::Debug for EpochSourceInput<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EpochSourceInput")
+            .field("source", &self.source)
+            .field("last_epoch", &self.last_epoch)
+            .field("cut", &self.cut)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<C: ControlInput> EpochSourceInput<C> {
+    /// An input reading `source`'s units as `control` assigns them, backing off on `clock` when
+    /// a reader is idle.
+    pub fn new(source: Arc<dyn StreamSource>, control: C, clock: Arc<dyn Clock>) -> Self {
+        Self {
+            source,
+            control,
+            clock,
+            idle_backoff: DEFAULT_IDLE_BACKOFF,
+            state: EpochState::Between,
+            last_epoch: None,
+            cut: SourceCut::default(),
+            watermark_hint_us: None,
+        }
+    }
+
+    /// The same input with another idle backoff.
+    #[must_use]
+    pub fn with_idle_backoff(mut self, backoff: Duration) -> Self {
+        self.idle_backoff = backoff;
+        self
+    }
+
+    /// The source's latest watermark hint, microseconds (S5 turns it into frames).
+    pub fn watermark_hint_us(&self) -> Option<i64> {
+        self.watermark_hint_us
+    }
+
+    async fn next_frame(&mut self) -> Result<Option<StreamFrame>, KrishivError> {
+        let mut hints = 0usize;
+        loop {
+            match &mut self.state {
+                EpochState::Ended => return Ok(None),
+                EpochState::Between => return self.start().await.map(Some),
+                EpochState::Reading {
+                    barrier,
+                    units,
+                    reader,
+                } => {
+                    let Some((split, unit, open)) = reader else {
+                        let Some((split, unit)) = units.pop_front() else {
+                            let barrier = *barrier;
+                            self.state = EpochState::Between;
+                            return Ok(Some(StreamFrame::Barrier(barrier)));
+                        };
+                        let open = self.source.reader(unit.clone()).await?;
+                        *reader = Some((split, unit, open));
+                        continue;
+                    };
+                    let ended = match open.next().await? {
+                        SplitEvent::Data(batch) => return Ok(Some(StreamFrame::Data(batch))),
+                        SplitEvent::Watermark(us) => {
+                            self.watermark_hint_us = Some(us);
+                            hints += 1;
+                            if hints >= WATERMARK_RUN {
+                                hints = 0;
+                                yield_once().await;
+                            }
+                            continue;
+                        }
+                        SplitEvent::Idle => {
+                            idle_sleep(self.clock.as_ref(), self.idle_backoff)?.await;
+                            continue;
+                        }
+                        SplitEvent::End => false,
+                        SplitEvent::SplitEnd => true,
+                    };
+                    let position = open.position();
+                    if ended && !self.cut.ended_splits.contains(split) {
+                        self.cut.ended_splits.push(split.clone());
+                    }
+                    self.cut
+                        .positions
+                        .push((split.clone(), unit.clone(), position));
+                    *reader = None;
+                }
+            }
+        }
+    }
+
+    /// Between epochs: the next control message as a frame.
+    async fn start(&mut self) -> Result<StreamFrame, KrishivError> {
+        let message = self.control.next().await?.ok_or_else(|| InternalError {
+            message: "stream source: the control input closed before End".into(),
+        })?;
+        match message {
+            SourceControl::End => {
+                self.state = EpochState::Ended;
+                Ok(StreamFrame::End)
+            }
+            SourceControl::StartEpoch {
+                context,
+                units,
+                kind,
+            } => {
+                let epoch = context.epoch;
+                if self.last_epoch.is_some_and(|last| epoch <= last) {
+                    return Err(InternalError {
+                        message: format!(
+                            "stream source: StartEpoch {epoch:?} after epoch {:?}",
+                            self.last_epoch
+                        ),
+                    }
+                    .into());
+                }
+                let id = self.source.id();
+                if let Some((split, unit)) = units
+                    .iter()
+                    .find(|(split, unit)| split.source != id || split.split != unit.split)
+                {
+                    return Err(InternalError {
+                        message: format!(
+                            "stream source: unit {unit:?} of split {split:?} is not one of source {id:?}'s"
+                        ),
+                    }
+                    .into());
+                }
+                self.last_epoch = Some(epoch);
+                self.state = EpochState::Reading {
+                    barrier: BarrierFrame { epoch, kind },
+                    units: units.into(),
+                    reader: None,
+                };
+                Ok(StreamFrame::EpochStart(context))
+            }
+        }
+    }
+}
+
+impl<C: ControlInput> FrameInput for EpochSourceInput<C> {
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<(usize, StreamFrame)>, KrishivError>> {
+        Box::pin(async move { Ok(self.next_frame().await?.map(|frame| (0, frame))) })
+    }
+
+    fn barrier_cut(&mut self) -> SourceCut {
+        std::mem::take(&mut self.cut)
     }
 }
