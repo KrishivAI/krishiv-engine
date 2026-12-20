@@ -363,8 +363,11 @@ def test_xml_writer_round_trips(spark: SparkSession, df, tmp_path) -> None:
         df.write.xml(str(tmp_path / "y"))
     # the reader takes PySpark's parameters: positional rowTag, a schema, and refuses an unknown keyword
     assert sorted(spark.read.xml(positional, "row").collect()) == sorted(df.collect())
-    schema = df.schema
-    assert sorted(spark.read.xml(positional, rowTag="row", schema=schema).collect()) == sorted(df.collect())
+    # a schema that differs from inference (one string column) must change the result, so a reader that ignores it fails
+    narrowed = spark.read.xml(positional, rowTag="row", schema="b string")
+    assert narrowed.columns == ["b"]
+    assert [f.dataType.simpleString() for f in narrowed.schema.fields] == ["string"]
+    assert sorted(tuple(r) for r in narrowed.collect()) == [("a",), ("b",)]
     with pytest.raises(TypeError):
         spark.read.xml(positional, rowtag="row")  # ty: ignore[unknown-argument]
 
