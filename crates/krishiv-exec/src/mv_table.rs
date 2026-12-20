@@ -154,6 +154,9 @@ pub struct OwnCommit {
     pub epoch: u64,
     /// The commit's Krishiv tags (Delta `commitInfo.tags`, Iceberg summary `krishiv.*` keys).
     pub tags: Vec<(String, String)>,
+    /// The table id (Delta `metaData.id`, Iceberg table UUID) of the snapshot the commit was
+    /// found in. `None` when the format could not say; a replay is then not tied to a table.
+    pub table_id: Option<String>,
 }
 
 impl OwnCommit {
@@ -164,7 +167,15 @@ impl OwnCommit {
             version,
             epoch,
             tags,
+            table_id: None,
         }
+    }
+
+    /// The commit with the table id of the snapshot it was found in.
+    #[must_use]
+    pub fn with_table_id(mut self, table_id: impl Into<String>) -> Self {
+        self.table_id = Some(table_id.into());
+        self
     }
 }
 
@@ -503,12 +514,22 @@ pub trait MvSink: MvTable {
 }
 
 /// The mark check of §3.2 step 1 (commit protocol D-8): `NoOp` when the newest commit
-/// carrying the mark recorded an epoch at or above `epoch`.
+/// carrying the mark recorded an epoch at or above `epoch`, in the table `table_id` names.
+/// A mark found in another table (its id differs) is no replay: the caller goes on to
+/// `check`, which reports `TableReplaced`. The commit's own table id is read from the same
+/// snapshot as the mark, so an already-applied epoch stays a replay after older history
+/// expires.
 #[must_use]
-pub fn mark_check(own: Option<&OwnCommit>, epoch: u64) -> Option<SinkCommit> {
-    own.filter(|c| c.epoch >= epoch).map(|c| SinkCommit::NoOp {
-        version: c.version.clone(),
-    })
+pub fn mark_check(own: Option<&OwnCommit>, table_id: &str, epoch: u64) -> Option<SinkCommit> {
+    own.filter(|c| c.epoch >= epoch)
+        .filter(|c| {
+            c.table_id
+                .as_deref()
+                .is_none_or(|id| id.trim().eq_ignore_ascii_case(table_id.trim()))
+        })
+        .map(|c| SinkCommit::NoOp {
+            version: c.version.clone(),
+        })
 }
 
 /// An incremental append (design §3.2, linear MVs): the mark check, `SkippedEmpty` for
@@ -526,6 +547,7 @@ pub async fn commit_append<S: MvSink + ?Sized>(
 ) -> Result<SinkCommit> {
     if let Some(done) = mark_check(
         sink.newest_own_commit(commit.mark()).await?.as_ref(),
+        table_id,
         commit.epoch(),
     ) {
         return Ok(done);
@@ -555,6 +577,7 @@ pub async fn commit_overwrite<S: MvSink + ?Sized>(
 ) -> Result<SinkCommit> {
     if let Some(done) = mark_check(
         sink.newest_own_commit(commit.mark()).await?.as_ref(),
+        table_id,
         commit.epoch(),
     ) {
         return Ok(done);

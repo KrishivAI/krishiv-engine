@@ -305,18 +305,24 @@ impl DeltaMvTable {
         let app = own.delta_app_id();
         let found = self
             .engine
-            .delta_blocking(move |e| -> Result<(u64, Option<i64>), KrishivError> {
-                let s = Snapshot::builder_for(&root)
-                    .with_cancellation_token(e.kernel_cancellation())
-                    .build(e)
-                    .map_err(|err| snapshot_error(&err, &root))?;
-                let epoch = s
-                    .get_app_id_version(&app, e)
-                    .map_err(|err| from_kernel(&err, &root))?;
-                Ok((s.version(), epoch))
-            })
+            .delta_blocking(
+                move |e| -> Result<(u64, Option<i64>, String), KrishivError> {
+                    let s = Snapshot::builder_for(&root)
+                        .with_cancellation_token(e.kernel_cancellation())
+                        .build(e)
+                        .map_err(|err| snapshot_error(&err, &root))?;
+                    let epoch = s
+                        .get_app_id_version(&app, e)
+                        .map_err(|err| from_kernel(&err, &root))?;
+                    Ok((
+                        s.version(),
+                        epoch,
+                        s.table_configuration().metadata().id().to_owned(),
+                    ))
+                },
+            )
             .await??;
-        let (head, Some(epoch)) = found else {
+        let (head, Some(epoch), table_id) = found else {
             return Ok(None);
         };
         let epoch_u = u64::try_from(epoch).map_err(|_| {
@@ -336,11 +342,10 @@ impl DeltaMvTable {
                 .iter()
                 .any(|(id, txn)| *id == app && *txn == Some(epoch))
             {
-                return Ok(Some(OwnCommit::new(
-                    delta(v),
-                    epoch_u,
-                    krishiv_tags(&commit),
-                )));
+                return Ok(Some(
+                    OwnCommit::new(delta(v), epoch_u, krishiv_tags(&commit))
+                        .with_table_id(table_id),
+                ));
             }
             version = v.checked_sub(1);
         }

@@ -371,6 +371,23 @@ mod sink {
     }
 
     #[tokio::test]
+    async fn a_mark_found_in_another_table_is_no_replay() {
+        // The sink opened table B, the catalog expects A: B's matching mark must not NoOp.
+        let own = OwnCommit::new(v(7), 5, Vec::new()).with_table_id("table-b");
+        let t = Fake::new(Some(own.clone()), TableCheck::Clean { head: v(7) });
+        let out = commit_append(&t, &commit(5), v(3), "table-a", rows(1))
+            .await
+            .expect("append");
+        assert_eq!(out, SinkCommit::Committed { version: v(9) });
+        // The same table, in any case: the replay stands.
+        let t = Fake::new(Some(own), TableCheck::Clean { head: v(7) });
+        let out = commit_append(&t, &commit(5), v(3), "TABLE-B", rows(1))
+            .await
+            .expect("append");
+        assert_eq!(out, SinkCommit::NoOp { version: v(7) });
+    }
+
+    #[tokio::test]
     async fn an_empty_incremental_group_is_skipped_but_an_empty_overwrite_commits() {
         let t = Fake::new(None, TableCheck::Clean { head: v(4) });
         let out = commit_append(&t, &commit(1), v(4), "t", rows(0))

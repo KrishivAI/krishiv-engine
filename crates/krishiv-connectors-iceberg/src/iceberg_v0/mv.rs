@@ -449,11 +449,10 @@ pub(crate) fn newest_own(
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
             tags.sort();
-            return Ok(Some(OwnCommit::new(
-                at(metadata, ref_name, s.snapshot_id()),
-                epoch,
-                tags,
-            )));
+            return Ok(Some(
+                OwnCommit::new(at(metadata, ref_name, s.snapshot_id()), epoch, tags)
+                    .with_table_id(metadata.uuid().to_string()),
+            ));
         }
         next = s
             .parent_snapshot_id()

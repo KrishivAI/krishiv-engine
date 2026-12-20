@@ -403,6 +403,7 @@ pub async fn commit_delta<S: MvSink + ?Sized>(
     loop {
         if let Some(done) = mark_check(
             sink.newest_own_commit(commit.mark()).await?.as_ref(),
+            table_id,
             commit.epoch(),
         ) {
             return Ok(done);

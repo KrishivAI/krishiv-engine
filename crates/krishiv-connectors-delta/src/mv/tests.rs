@@ -610,14 +610,17 @@ fn newest_own_commit_finds_the_mark_its_version_and_tags() {
     let found = env.rt.block_on(env.mv.newest_own_commit(&mark)).unwrap();
     assert_eq!(
         found,
-        Some(OwnCommit::new(
-            v(newest),
-            2,
-            vec![
-                ("krishiv.mv.sourceVersions".to_owned(), "{}".to_owned()),
-                ("krishiv.writeId".to_owned(), "w2".to_owned()),
-            ]
-        ))
+        Some(
+            OwnCommit::new(
+                v(newest),
+                2,
+                vec![
+                    ("krishiv.mv.sourceVersions".to_owned(), "{}".to_owned()),
+                    ("krishiv.writeId".to_owned(), "w2".to_owned()),
+                ]
+            )
+            .with_table_id("8f0b4c1e-0000-4000-8000-000000000001")
+        )
     );
     let stranger = other();
     assert_eq!(
