@@ -110,7 +110,6 @@ use krishiv_common::error::{
 };
 use krishiv_memory::SpillScope;
 
-pub(crate) use accumulator::compact_views;
 #[cfg(all(test, not(loom)))]
 pub(crate) use accumulator::plain;
 pub(crate) use accumulator::{

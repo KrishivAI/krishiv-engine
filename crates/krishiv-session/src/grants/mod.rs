@@ -26,8 +26,11 @@
 
 mod exec;
 mod index;
+mod managed_dirs;
 mod model;
 mod store;
+
+pub(crate) use managed_dirs::{ManagedDirs, carried as carry_engine_dir, engine_dir};
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -41,7 +44,7 @@ use krishiv_plan::analyzer::{
 
 pub use store::{FileGrantStore, GrantStateHandle, GrantStore, MemoryGrantStore};
 
-use model::ObjectKey;
+pub(crate) use model::ObjectKey;
 
 /// The privileges the counters keep, in label order.
 const COUNTED: [Privilege; 10] = [

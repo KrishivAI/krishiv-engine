@@ -2,6 +2,7 @@
 //! The server console over a real runtime: the Advisor page's rows come from the query history, and a query
 //! whose id two sessions share is ended in the named session only.
 #![cfg(feature = "session")]
+#![recursion_limit = "256"]
 #![expect(
     clippy::unwrap_used,
     reason = "integration-test helpers are outside #[test] fns"

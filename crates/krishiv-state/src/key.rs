@@ -3,9 +3,16 @@
 //! window-first, `(key_group, window_end_us, key)`. Signed key parts are order-preserving:
 //! big-endian with the sign bit flipped, so negative values sort before positive ones.
 
+use std::ops::Range;
+
 use bytes::Bytes;
 
 use crate::snapshot::KeyGroup;
+
+/// The longest encoded state key (key group, window prefix and user key), in bytes. SlateDB stores
+/// key lengths as `u16` in SST rows and block first keys and panics at flush on a longer key that
+/// its write path accepted, so a handle refuses one first, with `KRISHIV_STATE_KEY_TOO_LARGE`.
+pub const MAX_KEY_BYTES: usize = 65_535;
 
 /// A borrowed state key (the encoded bytes, key group first).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -34,6 +41,12 @@ pub fn key_group_of(key: &[u8]) -> Option<KeyGroup> {
         [a, b, ..] => KeyGroup::new(u32::from(u16::from_be_bytes([*a, *b]))),
         _ => None,
     }
+}
+
+/// Whether `key` belongs to one of the key groups `groups`.
+#[must_use]
+pub fn in_groups(key: &[u8], groups: &Range<u32>) -> bool {
+    key_group_of(key).is_some_and(|g| groups.contains(&u32::from(g.get())))
 }
 
 /// An `i64` encoded so that the byte order of the encodings is the numeric order.

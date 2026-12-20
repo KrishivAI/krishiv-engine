@@ -16,7 +16,8 @@ arrow-schema.workspace = true
 futures = { workspace = true, features = ["alloc"] }
 krishiv-common = { path = "../krishiv-common" }
 krishiv-exec = { path = "../krishiv-exec" }
-krishiv-state = { path = "../krishiv-state" }
+# No SlateDB backend yet (krishiv-state `slatedb` feature): the stream runtime opens `Memory` state only.
+krishiv-state = { path = "../krishiv-state", default-features = false }
 krishiv-types = { path = "../krishiv-types" }
 # The checkpoint files' JSON form (S0 §5.2).
 serde = { workspace = true, features = ["derive", "std"] }

@@ -19,6 +19,7 @@ use super::keys::{KeyEncoder, SortKey};
 use super::merge::interleave_batches;
 use crate::context::TaskContext;
 use crate::error::{Result, internal};
+use crate::join::compact_views;
 use crate::operator::{GlobalState, LocalState, Sink, SinkStatus, Source};
 use crate::operators::{global_ref, local_mut};
 use crate::sync::{Mutex, lock};
@@ -239,7 +240,22 @@ impl TopN {
             // Source 0 is never referenced without `a`.
             None => vec![b.clone(), b.clone()],
         };
-        Ok((interleave_batches(&self.schema, &sources, &indices)?, rows))
+        // `interleave` keeps the data buffers its views point into: a kept
+        // row of a scan's batch would hold (and be charged for) a whole
+        // decoded page per view column, and the tops of later merges every
+        // page a kept row ever came from. Copy the kept strings out, but only
+        // when the buffers are far larger than the rows (the rule of
+        // `owned_rows`): kept rows compacted before, and only those, are not
+        // copied again on every merge.
+        let batch = interleave_batches(&self.schema, &sources, &indices)?;
+        let batch = if batch.data().get_array_memory_size()
+            > 2 * super::merge::data_bytes(&batch) + super::merge::SLICE_SLACK_BYTES
+        {
+            compact_views(batch)?
+        } else {
+            batch
+        };
+        Ok((batch, rows))
     }
 
     fn retained(&self, rows: usize) {
@@ -437,13 +453,16 @@ impl Source for TopN {
 mod tests {
     use std::sync::Arc;
 
+    use arrow_array::builder::StringViewBuilder;
+    use arrow_array::cast::AsArray;
+    use arrow_array::types::Int64Type;
     use arrow_array::{ArrayRef, Int32Array, Int64Array, RecordBatch};
-    use arrow_schema::{Field, Schema};
+    use arrow_schema::{DataType, Field, Schema};
     use krishiv_types::batch::Batch;
 
     use super::super::bound::TopBound;
     use super::super::keys::SortKey;
-    use super::TopN;
+    use super::{Top, TopN};
 
     fn batch(key: ArrayRef) -> Batch {
         let schema = Arc::new(Schema::new(vec![Field::new(
@@ -477,5 +496,131 @@ mod tests {
             .with_output_bound(Arc::clone(&bound));
         top.offer_output_bound(&b).unwrap();
         assert!(bound.test().is_none());
+    }
+
+    /// A batch of `n` rows: key `base + i`, a 64-byte string per row
+    /// (`Utf8View`), all in one data buffer, as a decoded Parquet page's.
+    fn wide(base: i64, n: usize) -> Batch {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int64, false),
+            Field::new("s", DataType::Utf8View, false),
+        ]));
+        let keys = Int64Array::from_iter_values((0..n as i64).map(|i| base + i));
+        let mut strings = StringViewBuilder::new().with_fixed_block_size(1 << 20);
+        for i in 0..n {
+            strings.append_value(format!("{i:064}"));
+        }
+        let strings = strings.finish();
+        Batch::new(RecordBatch::try_new(schema, vec![Arc::new(keys), Arc::new(strings)]).unwrap())
+    }
+
+    /// The kept rows are charged for their own strings, not for the data
+    /// buffers of every batch a kept row came from: two kept rows out of
+    /// batches of 10,000 rows (~640 KB of strings each) stay a few KB, also
+    /// when the drivers' tops are combined.
+    #[test]
+    fn kept_rows_do_not_hold_their_source_batches_view_buffers() {
+        let first = wide(0, 10_000);
+        let top = TopN::new(first.data().schema(), &[SortKey::asc(0)], 0, 2).unwrap();
+        let mut kept: Option<Top> = None;
+        for (i, b) in [first, wide(-10_000, 10_000), wide(-20_000, 10_000)]
+            .into_iter()
+            .enumerate()
+        {
+            let rows = top.encoder.encode(b.data()).unwrap();
+            let (batch, rows) = top.merge(kept.as_ref(), &b, &rows, &[0, 1]).unwrap();
+            let bytes = Top::bytes(&batch, &rows);
+            assert!(bytes < 16 * 1024, "merge {i}: {bytes} bytes for 2 rows");
+            kept = Some(Top {
+                batch,
+                rows,
+                reservations: Vec::new(),
+            });
+        }
+        let kept = kept.unwrap();
+        let other = wide(-30_000, 10_000);
+        let rows = top.encoder.encode(other.data()).unwrap();
+        let (batch, rows) = top.merge(Some(&kept), &other, &rows, &[0, 1]).unwrap();
+        assert!(Top::bytes(&batch, &rows) < 16 * 1024);
+        let keys = batch.data().column(0).as_primitive::<Int64Type>();
+        assert_eq!(keys.values(), &[-30_000, -29_999]);
+        let strings = batch.data().column(1).as_string_view();
+        assert_eq!(strings.value(1), format!("{:064}", 1));
+    }
+
+    /// The same for views inside a struct and a list: the kept rows do not
+    /// keep the source batch's nested string buffers either.
+    #[test]
+    fn kept_rows_do_not_hold_nested_view_buffers() {
+        use arrow_array::{Array, ListArray, StructArray};
+        use arrow_buffer::OffsetBuffer;
+        let n = 10_000;
+        let strings = || {
+            let mut b = StringViewBuilder::new().with_fixed_block_size(1 << 20);
+            for i in 0..n {
+                b.append_value(format!("{i:064}"));
+            }
+            Arc::new(b.finish()) as ArrayRef
+        };
+        let inner = Arc::new(Field::new("s", DataType::Utf8View, false));
+        let item = Arc::new(Field::new("item", DataType::Utf8View, false));
+        let st =
+            StructArray::try_new(vec![Arc::clone(&inner)].into(), vec![strings()], None).unwrap();
+        let list = ListArray::try_new(
+            Arc::clone(&item),
+            OffsetBuffer::from_lengths(std::iter::repeat_n(1, n)),
+            strings(),
+            None,
+        )
+        .unwrap();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int64, false),
+            Field::new("st", st.data_type().clone(), false),
+            Field::new("l", list.data_type().clone(), false),
+        ]));
+        let keys = Int64Array::from_iter_values(0..n as i64);
+        let b = Batch::new(
+            RecordBatch::try_new(
+                Arc::clone(&schema),
+                vec![Arc::new(keys), Arc::new(st), Arc::new(list)],
+            )
+            .unwrap(),
+        );
+        let top = TopN::new(schema, &[SortKey::asc(0)], 0, 2).unwrap();
+        let rows = top.encoder.encode(b.data()).unwrap();
+        let (batch, rows) = top.merge(None, &b, &rows, &[0, 1]).unwrap();
+        let bytes = Top::bytes(&batch, &rows);
+        assert!(bytes < 16 * 1024, "{bytes} bytes for 2 rows");
+        let st = batch.data().column(1).as_struct();
+        assert_eq!(st.column(0).as_string_view().value(0), format!("{:064}", 0));
+        let l = batch.data().column(2).as_list::<i32>();
+        assert_eq!(l.value(1).as_string_view().value(0), format!("{:064}", 1));
+    }
+
+    /// Rows whose buffers are already about their size are not copied again
+    /// on a merge: the kept strings stay in the buffers they arrived in.
+    #[test]
+    fn compact_rows_are_not_copied_again() {
+        use arrow_array::StringViewArray;
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int64, false),
+            Field::new("s", DataType::Utf8View, false),
+        ]));
+        let strings =
+            StringViewArray::from_iter_values([format!("{:064}", 0), format!("{:064}", 1)]);
+        let buffer = strings.data_buffers()[0].as_ptr();
+        let b = Batch::new(
+            RecordBatch::try_new(
+                Arc::clone(&schema),
+                vec![Arc::new(Int64Array::from(vec![0, 1])), Arc::new(strings)],
+            )
+            .unwrap(),
+        );
+        let top = TopN::new(schema, &[SortKey::asc(0)], 0, 2).unwrap();
+        let rows = top.encoder.encode(b.data()).unwrap();
+        let (batch, _) = top.merge(None, &b, &rows, &[0, 1]).unwrap();
+        let kept = batch.data().column(1).as_string_view();
+        assert_eq!(kept.data_buffers()[0].as_ptr(), buffer);
+        assert_eq!(kept.value(1), format!("{:064}", 1));
     }
 }

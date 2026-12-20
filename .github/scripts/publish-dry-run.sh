@@ -28,6 +28,7 @@ order = [line.strip() for line in open(sys.argv[1]) if line.strip()]
 pos = {name: i for i, name in enumerate(order)}
 bad = []
 packages = json.load(sys.stdin)["packages"]
+members = {p["name"] for p in packages}  # a krishiv-* crate from crates.io (krishiv-client) is not ours to order
 for missing in sorted(set(order) - {p["name"] for p in packages}):
     bad.append(f"{missing}: in the list but not in the workspace")
 for p in packages:
@@ -38,7 +39,7 @@ for p in packages:
         continue
     for d in p["dependencies"]:
         dep = d["name"]
-        if dep.startswith("krishiv") and d["kind"] != "dev" and (dep not in pos or pos[dep] > pos[name]):
+        if dep in members and d["kind"] != "dev" and (dep not in pos or pos[dep] > pos[name]):
             bad.append(f"{name} depends on {dep}, which is not published before it")
 if bad:
     print("\n".join(bad), file=sys.stderr)
