@@ -15,6 +15,7 @@ pub mod context;
 pub mod coordinator;
 pub mod manifest;
 pub mod operator;
+pub mod record;
 pub mod sink;
 pub mod source;
 pub mod task;

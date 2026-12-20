@@ -132,6 +132,7 @@ impl Manifest {
 /// changes only here.
 mod wire {
     use super::*;
+    use crate::checkpoint_file::{hex, unhex};
 
     type Parse<T> = Result<T, String>;
 
@@ -287,30 +288,6 @@ mod wire {
     enum PayloadJson {
         Inline(String),
         Staged(String),
-    }
-
-    fn hex(bytes: &[u8]) -> String {
-        use std::fmt::Write as _;
-        bytes
-            .iter()
-            .fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
-                let _ = write!(s, "{b:02x}");
-                s
-            })
-    }
-
-    fn unhex(s: &str) -> Parse<Arc<[u8]>> {
-        if !s.len().is_multiple_of(2) {
-            return Err(format!("odd-length hex {s:?}"));
-        }
-        (0..s.len())
-            .step_by(2)
-            .map(|i| {
-                s.get(i..i + 2)
-                    .and_then(|d| u8::from_str_radix(d, 16).ok())
-                    .ok_or_else(|| format!("bad hex {s:?}"))
-            })
-            .collect()
     }
 
     fn query_id(s: &str) -> Parse<QueryId> {

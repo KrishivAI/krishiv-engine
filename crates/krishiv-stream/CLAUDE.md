@@ -51,7 +51,8 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   `write.rs` `WriteLane` (R12): one checkpoint create in flight, queued in push order and per kind in epoch order;
   a failed create or `fail` drops the queue and refuses pushes while the write in flight finishes (`is_quiet`: the
   generation may change); `next` keeps its future in the lane, so it is cancel-safe in the loop's `select`.
-- `checkpoint_file.rs`: the file form of every checkpoint file (header line: kind, format version, length, CRC32C).
+- `checkpoint_file.rs`: the file form of every checkpoint file (header line: kind, format version, length, CRC32C); `hex` / `unhex` for opaque bytes in bodies.
+- `record.rs` (+ `record/tests.rs`): the epoch record file `epochs/<e>.json` (`encode_record` / `decode_record`, S0 §2.1, R1, R2) and the continuous cut file `epochs/<e>.cut.json` (`EpochCut`, R10); `PINNED_SPARK_CONFS` / `pinned_conf` (Spark 4.2.0 `relevantSQLConfs`, the line's defaults, keys a line lacks left out); T18 against `tests/fixtures/spark-4.2.0/stream-offset-log.json` (generator `tests/scripts/gen_stream_offset_log.py`).
 - `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2); its JSON form lives only in the private `wire` module.
 
 ## ADRs (in `../krishiv-internal/adr/`)
