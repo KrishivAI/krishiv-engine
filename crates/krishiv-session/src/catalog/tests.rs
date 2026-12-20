@@ -1532,3 +1532,57 @@ fn a_replaced_entry_is_dropped_after_the_map_lock_is_released() {
         .expect("replacing and dropping views must not wait on the map's own lock");
     worker.join().unwrap();
 }
+
+/// A provider whose drop is a `release_source`, which locks the catalog's `sources`.
+#[derive(Debug)]
+struct ReleasesSourceOnDrop(Arc<SessionCatalog>);
+
+impl krishiv_exec::planner::TableProvider for ReleasesSourceOnDrop {
+    fn scan(&self) -> krishiv_exec::Result<Arc<dyn krishiv_exec::ScanPushdown>> {
+        krishiv_exec::planner::MemoryTable::new(Arc::new(Schema::empty()), Vec::new()).scan()
+    }
+}
+
+impl Drop for ReleasesSourceOnDrop {
+    fn drop(&mut self) {
+        self.0.release_source("other");
+    }
+}
+
+#[test]
+fn an_entry_displaced_by_a_source_hold_or_release_is_dropped_after_the_sources_lock() {
+    let session = Session::new().unwrap();
+    let catalog = Arc::clone(&session.state.catalog);
+    let releasing = |catalog: &Arc<SessionCatalog>| TempTable::Provider {
+        columns: Vec::new(),
+        table: Arc::new(ReleasesSourceOnDrop(Arc::clone(catalog))),
+    };
+    let plain = || TempTable::Provider {
+        columns: Vec::new(),
+        table: Arc::new(krishiv_exec::planner::MemoryTable::new(
+            Arc::new(Schema::empty()),
+            Vec::new(),
+        )),
+    };
+    let (done, finished) = std::sync::mpsc::channel();
+    let worker = {
+        let catalog = Arc::clone(&catalog);
+        std::thread::spawn(move || {
+            // A hold displaces an entry whose drop releases another source.
+            catalog.hold_source("other", plain());
+            catalog.put("s", releasing(&catalog), false);
+            catalog.hold_source("s", plain());
+            // The last release removes an entry whose drop releases another source.
+            catalog.hold_source("other", plain());
+            catalog.release_source("s");
+            catalog.put("t", releasing(&catalog), false);
+            catalog.hold_source("t", releasing(&catalog));
+            catalog.release_source("t");
+            let _ = done.send(());
+        })
+    };
+    finished
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("a drop that releases a source must not wait on the sources lock");
+    worker.join().unwrap();
+}

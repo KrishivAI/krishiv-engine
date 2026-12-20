@@ -1,8 +1,8 @@
 name: Spark Connect client smoke runs
 
-# Report-only: the Apache Spark Connect Go and Scala clients run a shared query list against
-# `krishiv server` and the job summary lists what passes. The job never fails on a client
-# check (tests/connect-clients/README.md); it fails only if the server does not build or start.
+# The Apache Spark Connect Go and Scala clients run a shared query list, DataFrame relation checks and
+# config/artifact RPC checks against `krishiv server`; the job summary lists what passes. The last step
+# gates: it fails when any Go or Scala check does not pass (IE-7a; tests/connect-clients/README.md).
 on:
   workflow_dispatch:
   schedule:
@@ -71,6 +71,8 @@ jobs:
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
       - name: Run the clients
         run: tests/connect-clients/run.sh --server-bin target/debug/krishiv --out target/connect-clients
+      - name: Gate on the Go and Scala checks
+        run: python3 tests/connect-clients/report.py target/connect-clients --strict > /dev/null
       - name: Job summary
         if: always()
         run: cat target/connect-clients/summary.md target/connect-clients/delta-read-summary.md >> "$GITHUB_STEP_SUMMARY" || true
