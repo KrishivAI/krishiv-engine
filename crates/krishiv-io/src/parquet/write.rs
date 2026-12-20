@@ -59,6 +59,8 @@ use parquet::file::properties::{
 
 use super::ParquetFormat;
 use super::{calendar, intervals};
+
+pub(crate) mod shred;
 use crate::error::{FormatError, FormatResult};
 use crate::format::FileMetadata;
 use crate::format::{Encoder, WrittenFile};
@@ -392,6 +394,10 @@ pub(crate) struct ParquetEncoder {
     spatial: Vec<(usize, super::geo::Spatial)>,
     settings: Settings,
     options: FormatOptions,
+    properties: WriterProperties,
+    /// The shredding of the file's VARIANT columns, if it has any. Until
+    /// its sample is complete, `writer` is a placeholder with no rows.
+    shredding: Option<shred::Shredding>,
 }
 
 impl ParquetEncoder {
@@ -421,43 +427,103 @@ impl ParquetEncoder {
         };
         let spatial = super::geo::spatial_columns(&schema)?;
         let schema = super::geo::stored_schema(&schema, &spatial);
-        // The footer keeps arrow-rs's Arrow schema next to the Parquet
-        // types: other engines read the Parquet types, Krishiv's reader
-        // also gets back what Parquet cannot say (extension tags).
         let properties = tweak(settings.properties()).build();
-        let mut options = ArrowWriterOptions::new();
-        // A variant group (at any depth) gets its `VARIANT(1)` annotation,
-        // which arrow-rs does not write on its own, unless the write is for
-        // Spark 4.0 readers ([`ANNOTATE_VARIANT`]); the footer's Spark schema
-        // types it `variant` either way.
-        let annotate_variant = settings.annotate_variant
-            && schema
-                .fields()
-                .iter()
-                .any(|f| super::variant::holds_variant(f.data_type()));
-        if !spatial.is_empty() || annotate_variant {
-            let descr = parquet::arrow::ArrowSchemaConverter::new()
-                .with_coerce_types(properties.coerce_types())
-                .convert(&schema)
-                .map_err(|e| FormatError::WriteFailed(e.to_string()))?;
-            let descr = if annotate_variant {
-                super::variant::annotate(descr, schema.fields())?
-            } else {
-                descr
-            };
-            options = options.with_parquet_schema(super::geo::annotate(descr, &spatial)?);
-        }
-        let options = options.with_properties(properties);
-        let writer = ArrowWriter::try_new_with_options(Vec::new(), Arc::clone(&schema), options)
-            .map_err(|e| FormatError::WriteFailed(e.to_string()))?;
+        let writer = writer(&schema, &schema, &settings, &spatial, &properties)?;
         Ok(Self {
             writer,
+            shredding: shred::Shredding::new(&schema, o)?,
             schema,
             spatial,
             settings,
             options: o.clone(),
+            properties,
         })
     }
+
+    /// Starts the file with `schema`, its variants shredded, and writes the
+    /// rows held back for the inference.
+    fn start(&mut self, schema: &SchemaRef, held: &[RecordBatch]) -> FormatResult<()> {
+        self.writer = writer(
+            schema,
+            &self.schema,
+            &self.settings,
+            &self.spatial,
+            &self.properties,
+        )?;
+        held.iter().try_for_each(|b| self.write_stored(b))
+    }
+
+    /// Ends the sample of a shredded file early (the file closes, or its
+    /// memory is wanted).
+    fn end_sample(&mut self) -> FormatResult<()> {
+        let Some(shredding) = &mut self.shredding else {
+            return Ok(());
+        };
+        if let Some(shred::Step::Start(schema, held)) = shredding.start(&self.schema)? {
+            self.start(&schema, &held)?;
+        }
+        Ok(())
+    }
+
+    /// Writes a batch of the file's stored schema.
+    fn write_stored(&mut self, batch: &RecordBatch) -> FormatResult<()> {
+        // arrow-rs sizes a row group from the rows it already holds and
+        // takes the first write of each one whole, so batches go in slices
+        // of at most a sixteenth of `parquet.block.size` (by the batch's
+        // in-memory row size) and at most `SLICE_ROWS` rows: a large batch
+        // then cannot overshoot the block size by much, even with wide rows.
+        let row_bytes = batch.get_array_memory_size() / batch.num_rows().max(1);
+        let slice = (self.settings.block_size / 16 / row_bytes.max(1)).clamp(1, SLICE_ROWS);
+        let mut offset = 0;
+        while offset < batch.num_rows() {
+            let n = slice.min(batch.num_rows() - offset);
+            self.writer
+                .write(&batch.slice(offset, n))
+                .map_err(|e| FormatError::WriteFailed(e.to_string()))?;
+            offset += n;
+        }
+        Ok(())
+    }
+}
+
+/// The arrow-rs writer of a file whose batches have `schema`; `logical` is
+/// the same schema with its variants unshredded, which says what to
+/// annotate.
+fn writer(
+    schema: &SchemaRef,
+    logical: &SchemaRef,
+    settings: &Settings,
+    spatial: &[(usize, super::geo::Spatial)],
+    properties: &WriterProperties,
+) -> FormatResult<ArrowWriter<Vec<u8>>> {
+    // The footer keeps arrow-rs's Arrow schema next to the Parquet
+    // types: other engines read the Parquet types, Krishiv's reader
+    // also gets back what Parquet cannot say (extension tags).
+    let mut options = ArrowWriterOptions::new();
+    // A variant group (at any depth) gets its `VARIANT(1)` annotation,
+    // which arrow-rs does not write on its own, unless the write is for
+    // Spark 4.0 readers ([`ANNOTATE_VARIANT`]); the footer's Spark schema
+    // types it `variant` either way.
+    let annotate_variant = settings.annotate_variant
+        && logical
+            .fields()
+            .iter()
+            .any(|f| super::variant::holds_variant(f.data_type()));
+    if !spatial.is_empty() || annotate_variant {
+        let descr = parquet::arrow::ArrowSchemaConverter::new()
+            .with_coerce_types(properties.coerce_types())
+            .convert(schema)
+            .map_err(|e| FormatError::WriteFailed(e.to_string()))?;
+        let descr = if annotate_variant {
+            super::variant::annotate(descr, logical.fields())?
+        } else {
+            descr
+        };
+        options = options.with_parquet_schema(super::geo::annotate(descr, spatial)?);
+    }
+    let options = options.with_properties(properties.clone());
+    ArrowWriter::try_new_with_options(Vec::new(), Arc::clone(schema), options)
+        .map_err(|e| FormatError::WriteFailed(e.to_string()))
 }
 
 impl Encoder for ParquetEncoder {
@@ -506,36 +572,39 @@ impl Encoder for ParquetEncoder {
         } else {
             batch
         };
-        // arrow-rs sizes a row group from the rows it already holds and
-        // takes the first write of each one whole, so batches go in slices
-        // of at most a sixteenth of `parquet.block.size` (by the batch's
-        // in-memory row size) and at most `SLICE_ROWS` rows: a large batch
-        // then cannot overshoot the block size by much, even with wide rows.
-        let row_bytes = batch.get_array_memory_size() / batch.num_rows().max(1);
-        let slice = (self.settings.block_size / 16 / row_bytes.max(1)).clamp(1, SLICE_ROWS);
-        let mut offset = 0;
-        while offset < batch.num_rows() {
-            let n = slice.min(batch.num_rows() - offset);
-            self.writer
-                .write(&batch.slice(offset, n))
-                .map_err(|e| FormatError::WriteFailed(e.to_string()))?;
-            offset += n;
+        let Some(shredding) = &mut self.shredding else {
+            return self.write_stored(batch);
+        };
+        match shredding.push(batch)? {
+            shred::Step::Held => Ok(()),
+            shred::Step::Start(schema, held) => self.start(&schema, &held),
+            shred::Step::Write(batch) => self.write_stored(&batch),
         }
-        Ok(())
+    }
+
+    fn sampling(&self) -> bool {
+        self.shredding
+            .as_ref()
+            .is_some_and(shred::Shredding::sampling)
     }
 
     fn flush(&mut self) -> FormatResult<()> {
+        self.end_sample()?;
         self.writer
             .flush()
             .map_err(|e| FormatError::WriteFailed(e.to_string()))
     }
 
     fn take_bytes(&mut self) -> Option<Bytes> {
+        if self.shredding.as_ref().is_some_and(|s| s.held_bytes() > 0) {
+            return None;
+        }
         let buf = std::mem::take(self.writer.inner_mut());
         (!buf.is_empty()).then(|| Bytes::from(buf))
     }
 
     fn finish(mut self: Box<Self>) -> FormatResult<WrittenFile> {
+        self.end_sample()?;
         let meta = self
             .writer
             .finish()
@@ -552,6 +621,11 @@ impl Encoder for ParquetEncoder {
         self.writer
             .memory_size()
             .saturating_add(self.writer.inner().len())
+            .saturating_add(
+                self.shredding
+                    .as_ref()
+                    .map_or(0, shred::Shredding::held_bytes),
+            )
     }
 
     fn written_bytes(&self) -> u64 {

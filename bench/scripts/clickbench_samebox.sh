@@ -59,6 +59,12 @@ machine=${CB_MACHINE:-samebox}
 published=${CB_PUBLISHED_MACHINE-c6a.4xlarge}
 max_load=${CB_MAX_LOAD:-2}
 
+# The CPU readings take their elapsed time from EPOCHREALTIME (bash 5.0). In an older bash it is empty, every
+# elapsed time would be 0 and every reading would count as clean.
+if [ -z "${EPOCHREALTIME:-}" ]; then
+  echo "bash ${BASH_VERSION} has no EPOCHREALTIME (bash 5.0 or newer is needed): nothing was run" >&2
+  exit 3
+fi
 if [ ! -x "$checkout/lib/benchmark-common.sh" ]; then
   echo "$checkout has no lib/benchmark-common.sh: not a ClickBench checkout, nothing was run" >&2
   exit 3

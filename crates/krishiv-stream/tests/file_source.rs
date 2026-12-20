@@ -338,6 +338,40 @@ fn hidden_files_are_skipped() -> TestResult {
     Ok(())
 }
 
+/// Every part of the path is tested; `_k=1` is a partition directory, not a hidden one.
+#[test]
+fn hidden_directories_are_skipped_and_partition_directories_are_not() -> TestResult {
+    let store = Arc::new(MemStore::default());
+    store.put("in/_temporary/0/part-0.json", 10, 1, 8);
+    store.put("in/_spark_metadata/0", 10, 2, 9);
+    store.put("in/.hidden/x.json", 10, 3, 7);
+    store.put("in/_k=1/f.json", 10, 4, 5);
+    let mut run = Run::new(source(&store, &[])?)?;
+    assert_eq!(run.drain()?, vec![vec![5]]);
+    Ok(())
+}
+
+/// Spark ignores `maxFileAge` when `latestFirst` meets `maxFilesPerTrigger`
+/// (`FileStreamSource.scala:105-110`), so the oldest file is still read.
+#[test]
+fn max_file_age_is_ignored_for_latest_first_with_a_file_limit() -> TestResult {
+    let day = 86_400_000;
+    let store = Arc::new(MemStore::default());
+    store.put("in/old.json", 10, 0, 1);
+    store.put("in/mid.json", 10, 7 * day, 2);
+    store.put("in/new.json", 10, 10 * day, 3);
+    let mut run = Run::new(source(
+        &store,
+        &[
+            ("latestFirst", "true"),
+            ("maxFilesPerTrigger", "1"),
+            ("maxFileAge", "1h"),
+        ],
+    )?)?;
+    assert_eq!(run.drain()?, vec![vec![3], vec![2], vec![1]]);
+    Ok(())
+}
+
 #[test]
 fn latest_first_reads_the_newest_file_first() -> TestResult {
     let store = Arc::new(MemStore::default());
@@ -428,5 +462,22 @@ fn a_restored_log_does_not_select_its_files_again() -> TestResult {
     let mut resumed = Run::new(again)?;
     resumed.offsets = run.offsets.clone();
     assert_eq!(resumed.epoch()?, Some(vec![2, 3]));
+    Ok(())
+}
+
+#[test]
+fn archive_dir_must_not_overlap_the_input() -> TestResult {
+    let archive = |dir: &str| {
+        FileSourceOptions::parse(&options(&[
+            ("cleanSource", "archive"),
+            ("sourceArchiveDir", dir),
+        ]))
+    };
+    for bad in ["in", "in/done", "in/done/", "/", "x/../in2"] {
+        assert!(archive(bad)?.check_archive_dir("in").is_err(), "{bad}");
+    }
+    archive("archive/in")?.check_archive_dir("in")?;
+    archive("other")?.check_archive_dir("in")?;
+    FileSourceOptions::parse(&options(&[]))?.check_archive_dir("in")?;
     Ok(())
 }

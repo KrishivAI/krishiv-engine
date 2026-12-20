@@ -97,6 +97,21 @@ fn console_renders_as_spark_shows() -> TestResult {
     Ok(())
 }
 
+/// Spark escapes `\\n`, `\\t` and the like in a cell (`Dataset.scala:344-348`).
+#[test]
+fn console_escapes_control_characters_in_a_cell() -> TestResult {
+    let schema = Arc::new(Schema::new(vec![Field::new("s", DataType::Utf8, true)]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![Arc::new(StringArray::from(vec!["a\nb", "t\tz"]))],
+    )?;
+    let text = render(0, &[batch], 20, false)?;
+    assert!(text.contains("|a\\nb|"), "{text}");
+    assert!(text.contains("|t\\tz|"), "{text}");
+    assert_eq!(text.lines().filter(|l| l.starts_with('|')).count(), 3);
+    Ok(())
+}
+
 #[test]
 fn console_options_default_and_refuse_text() -> TestResult {
     let out: krishiv_stream::sinks::console::Output = Arc::new(|_: &str| {});
@@ -377,6 +392,37 @@ fn foreach_batch_function_error_has_its_class() -> TestResult {
         .err()
         .ok_or("function error swallowed")?;
     assert_eq!(err.error_class(), ErrorClass::ForeachBatchUserFunctionError);
+    Ok(())
+}
+
+#[test]
+fn foreach_batch_retry_calls_the_function_again_after_a_failure() -> TestResult {
+    let calls = Arc::new(Mutex::new(0_u32));
+    let seen = Arc::clone(&calls);
+    let sink = ForeachBatchSink::new(
+        SinkId::default_single(),
+        Arc::new(move |_: u64, _: &[RecordBatch]| {
+            let mut n = seen.lock().map_err(|_| "lock".to_owned())?;
+            *n += 1;
+            if *n == 1 {
+                Err("first call fails".to_owned())
+            } else {
+                Ok(())
+            }
+        }),
+    );
+    let key = StreamCommit {
+        query_id: QueryId(1),
+        sink_id: SinkId::default_single(),
+        c: EpochId(0),
+        committed_through: None,
+        recovered: false,
+        recovered_set_has_files: false,
+    };
+    run_epoch(sink.task_writer(), 0, vec![1])?;
+    assert!(now(sink.commit(key.clone(), Vec::new())).is_err());
+    now(sink.commit(key, Vec::new()))?;
+    assert_eq!(*calls.lock().map_err(|_| "lock")?, 2);
     Ok(())
 }
 

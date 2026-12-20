@@ -184,6 +184,40 @@ impl FileSourceOptions {
     }
 }
 
+impl FileSourceOptions {
+    /// The check at query start that `cleanSource = archive` needs: the archive directory must
+    /// not be, lie under or contain the input path, or archived files are read again for ever
+    /// (Spark refuses the pair at start, `FileStreamSource.scala`). A `..` part is refused too.
+    ///
+    /// # Errors
+    /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` for `sourceArchiveDir`.
+    pub fn check_archive_dir(&self, input_path: &str) -> Result<()> {
+        let CleanSource::Archive(dir) = &self.clean_source else {
+            return Ok(());
+        };
+        let parts = |path: &str| -> Vec<String> {
+            path.split('/')
+                .filter(|p| !p.is_empty() && *p != ".")
+                .map(str::to_owned)
+                .collect()
+        };
+        let (archive, input) = (parts(dir), parts(input_path));
+        let overlaps = archive.iter().any(|p| p == "..")
+            || archive.starts_with(&input)
+            || input.starts_with(&archive);
+        if overlaps {
+            return Err(invalid(
+                "sourceArchiveDir",
+                dir,
+                &format!(
+                    "Archive path '{dir}' must not be, contain or lie under the source path '{input_path}', and must not hold '..'"
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// The source log: one batch per cut, in order.
 #[derive(Debug, Default)]
 struct Log {
@@ -296,14 +330,17 @@ impl FileSource {
     /// Selects the next batch from `listed` and appends it; the newest batch id after.
     fn select(&self, listed: Vec<FileEntry>, limit: &ReadLimit) -> Result<i64> {
         let mut log = self.lock();
+        // Spark ignores `maxFileAge` when `latestFirst` meets `maxFilesPerTrigger`
+        // (`FileStreamSource.scala:105-110`): the oldest files would never be read.
+        let age_applies = !(self.options.latest_first && self.options.max_files.is_some());
         let threshold = log
             .newest_ms
+            .filter(|_| age_applies)
             .map(|newest| newest.saturating_sub(self.options.max_file_age_ms));
         let mut fresh: Vec<FileEntry> = listed
             .into_iter()
             .filter(|f| {
-                let name = f.path.rsplit('/').next().unwrap_or(&f.path);
-                !name.starts_with(['.', '_'])
+                !is_hidden_path(&f.path)
                     && !log.seen.contains(&self.identity(&f.path))
                     && threshold.is_none_or(|t| f.modified_ms >= t)
             })
@@ -386,19 +423,30 @@ impl FileSource {
             (files, prior)
         };
         for path in &files {
-            match &self.options.clean_source {
-                CleanSource::Off => {}
-                CleanSource::Delete => self.store.delete(path).await?,
+            let outcome = match &self.options.clean_source {
+                CleanSource::Off => Ok(()),
+                CleanSource::Delete => self.store.delete(path).await,
                 CleanSource::Archive(dir) => {
                     let to = format!("{dir}/{}", path.trim_start_matches('/'));
-                    self.store.rename(path, &to).await?;
+                    self.store.rename(path, &to).await
                 }
-            }
+            };
+            // Spark logs a warning and goes on (`FileStreamSource.scala:644-670`): a file
+            // removed by someone else must not stop the stream.
+            // The crate has no logger; the file stays where it is.
+            drop(outcome);
         }
         let mut log = self.lock();
         log.cleaned = log.cleaned.max(upto);
         Ok(())
     }
+}
+
+/// Spark's `shouldFilterOutPathName`, tested on every part of the path: a part starting
+/// with `.`, or with `_` and no `=`, hides the file (`_k=1` is a partition directory).
+fn is_hidden_path(path: &str) -> bool {
+    path.split('/')
+        .any(|part| part.starts_with('.') || (part.starts_with('_') && !part.contains('=')))
 }
 
 fn apply_limit(limit: &ReadLimit, files: &mut Option<u64>, bytes: &mut Option<u64>) {

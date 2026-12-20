@@ -1104,3 +1104,23 @@ fn sql_catalogs_parse_from_every_spelling() {
         assert!(e.to_string().contains(key), "{pairs:?}: {e}");
     }
 }
+
+#[test]
+fn option_write_is_a_unity_option_and_no_memory_option() {
+    let unity = [
+        ("krishiv.catalog.lake.type", "unity"),
+        ("krishiv.catalog.lake.uri", "https://uc.example.com"),
+        ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+        ("krishiv.catalog.lake.option.write", "true"),
+    ];
+    let d = parse(&unity, DeclMode::Embedded).unwrap();
+    assert_eq!(d.catalogs[0].kind, CatalogType::Unity);
+    let e = err(
+        &[
+            ("krishiv.catalog.lake.type", "memory"),
+            ("krishiv.catalog.lake.option.write", "true"),
+        ],
+        DeclMode::Embedded,
+    );
+    assert!(e.contains("krishiv.catalog.lake.option.write"), "{e}");
+}

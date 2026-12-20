@@ -224,16 +224,28 @@ impl StreamSink for ForeachBatchSink {
         key: StreamCommit,
         _txns: Vec<PreparedTxn>,
     ) -> BoxFuture<'_, Result<StreamCommitOutcome>> {
-        let ready_epochs: Vec<(EpochId, Vec<RecordBatch>)> = {
-            let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
-            let later = staged.split_off(&EpochId(key.c.0.saturating_add(1)));
-            std::mem::replace(&mut *staged, later).into_iter().collect()
+        // The rows of an epoch stay staged until the function returns `Ok`, so a retried commit
+        // calls it again for the epoch that failed instead of reporting it committed.
+        let outcome = loop {
+            let next = {
+                let staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
+                staged
+                    .iter()
+                    .next()
+                    .filter(|(epoch, _)| epoch.0 <= key.c.0)
+                    .map(|(epoch, rows)| (*epoch, rows.clone()))
+            };
+            let Some((epoch, rows)) = next else {
+                break Ok(StreamCommitOutcome::Committed);
+            };
+            if let Err(reason) = (self.function)(epoch.0, &rows) {
+                break Err(KrishivError::from(ForeachBatchUserFunctionError { reason }));
+            }
+            self.staged
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&epoch);
         };
-        let outcome = ready_epochs
-            .iter()
-            .try_for_each(|(epoch, rows)| (self.function)(epoch.0, rows))
-            .map(|()| StreamCommitOutcome::Committed)
-            .map_err(|reason| KrishivError::from(ForeachBatchUserFunctionError { reason }));
         ready(outcome).boxed()
     }
 

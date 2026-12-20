@@ -275,13 +275,14 @@ impl Future for Timed {
                 this.query.fail(internal(format!(
                     "a driver ran {held:?} without yielding (stall threshold {:?}, batch size {}; \
                      slice {slice:?}, of which {:?} runnable but not running, {:?} on a CPU, {} \
-                     major page faults, {:?} of its cgroup stalled on memory)",
+                     major page faults, {:?} of its cgroup stalled on memory, {:?} on I/O)",
                     config.stall_threshold,
                     config.batch_size,
                     used.unrunnable,
                     used.on_cpu,
                     used.major_faults,
-                    used.memory_stall
+                    used.memory_stall,
+                    used.io_stall
                 )));
             }
         }
@@ -301,6 +302,9 @@ struct ThreadTimes {
     /// Time some task of the thread's cgroup was stalled on memory (reclaim,
     /// `memory.high` throttling, refaults): an upper bound of this thread's.
     memory_stall: Duration,
+    /// Time some task of the thread's cgroup was stalled on I/O: an upper
+    /// bound of the time this thread's major faults blocked it.
+    io_stall: Duration,
 }
 
 impl ThreadTimes {
@@ -310,6 +314,7 @@ impl ThreadTimes {
             unrunnable: self.unrunnable.saturating_sub(before.unrunnable),
             major_faults: self.major_faults.saturating_sub(before.major_faults),
             memory_stall: self.memory_stall.saturating_sub(before.memory_stall),
+            io_stall: self.io_stall.saturating_sub(before.io_stall),
         }
     }
 }
@@ -331,12 +336,21 @@ const FAULT_ALLOWANCE: Duration = Duration::from_millis(10);
 /// cgroup's, so other tasks' stalls count as well: like the summed throttled
 /// time, it can only excuse more than was lost, never fail a query that was not
 /// slow.
+///
+/// A slice that faulted is excused up to the cgroup's I/O stall as well: a
+/// major fault waits on a read, and on a busy disk (a cold build beside the
+/// test) one takes longer than [`FAULT_ALLOWANCE`]. The I/O stall counts only
+/// when the thread faulted, so a blocking read on a worker, which faults
+/// nothing, is still charged in full however busy the disk is.
 fn charged(slice: Duration, used: ThreadTimes) -> Duration {
     let held = slice.saturating_sub(used.unrunnable);
     let faults = u32::try_from(used.major_faults).unwrap_or(u32::MAX);
-    let excuse = FAULT_ALLOWANCE
-        .saturating_mul(faults)
-        .max(used.memory_stall);
+    let fault_excuse = if faults == 0 {
+        Duration::ZERO
+    } else {
+        FAULT_ALLOWANCE.saturating_mul(faults).max(used.io_stall)
+    };
+    let excuse = fault_excuse.max(used.memory_stall);
     let excused = held.saturating_sub(used.on_cpu).min(excuse);
     held.saturating_sub(excused)
 }
@@ -346,9 +360,10 @@ fn charged(slice: Duration, used: ThreadTimes) -> Duration {
 /// faults from `/proc/thread-self/stat` (0 if it can't be read). The time the
 /// cgroups it belongs to were throttled by a CPU quota (`throttled_usec` of
 /// each cgroup's `cpu.stat`) adds to the wait: a throttled thread is off the
-/// run queue, so schedstat does not count it. The memory stall is the `some`
-/// total of the thread's own cgroup's `memory.pressure` (0 where missing): a
-/// task's stall counts in every ancestor too, so the leaf already holds it.
+/// run queue, so schedstat does not count it. The memory and I/O stalls are the
+/// `some` totals of the thread's own cgroup's `memory.pressure` and
+/// `io.pressure` (0 where missing): a task's stall counts in every ancestor
+/// too, so the leaf already holds it.
 /// `None` where the kernel does not report the run-queue wait.
 ///
 /// The files are opened once per thread and read with `pread`: a sample
@@ -373,6 +388,10 @@ fn thread_times() -> Option<ThreadTimes> {
         /// The `memory.pressure` of the thread's own cgroup (cgroup v2).
         static MEMORY_PRESSURE: Option<std::fs::File> = cgroup_path().and_then(|dir| {
             std::fs::File::open(format!("/sys/fs/cgroup/{dir}/memory.pressure")).ok()
+        });
+        /// The `io.pressure` of the thread's own cgroup (cgroup v2).
+        static IO_PRESSURE: Option<std::fs::File> = cgroup_path().and_then(|dir| {
+            std::fs::File::open(format!("/sys/fs/cgroup/{dir}/io.pressure")).ok()
         });
     }
     /// The thread's cgroup v2 path below `/sys/fs/cgroup`, without slashes
@@ -430,16 +449,19 @@ fn thread_times() -> Option<ThreadTimes> {
         }
         total
     });
-    let memory_stall = MEMORY_PRESSURE.with(|file| {
+    let pressure = |file: &Option<std::fs::File>| {
         let mut buf = [0u8; 256];
         let n = file.as_ref()?.read_at(&mut buf, 0).ok()?;
         pressure_some_total(std::str::from_utf8(&buf[..n]).ok()?)
-    });
+    };
+    let memory_stall = MEMORY_PRESSURE.with(pressure);
+    let io_stall = IO_PRESSURE.with(pressure);
     Some(ThreadTimes {
         on_cpu,
         unrunnable: waited + throttled,
         major_faults: major_faults.unwrap_or(0),
         memory_stall: memory_stall.unwrap_or_default(),
+        io_stall: io_stall.unwrap_or_default(),
     })
 }
 
@@ -507,6 +529,9 @@ struct Slots {
     slots: Vec<Slot>,
     /// Source at 0, operators `1..=n`, sink at `n + 1`.
     metrics: Vec<OperatorMetrics>,
+    /// Time spent in [`service`] over every slot, so a wait can leave out
+    /// the spills the driver ran during it.
+    service_time: Duration,
 }
 
 impl Slots {
@@ -534,7 +559,9 @@ struct Driver {
     /// The slot holding grant credit from the last `NeedMemory`.
     credit: Option<usize>,
     /// The wait in progress, timed even if the driver is aborted in it.
-    waiting: Option<(usize, Blocked, Instant)>,
+    /// The slot, what it waits on, since when, and the driver's
+    /// [`Slots::service_time`] then.
+    waiting: Option<(usize, Blocked, Instant, Duration)>,
     batches: u64,
     yields: u64,
     /// The source position last reported to the sink.
@@ -618,7 +645,11 @@ impl Driver {
         Ok(Self {
             coalesce_later,
             source_local,
-            slots: tokio::sync::Mutex::new(Slots { slots, metrics }),
+            slots: tokio::sync::Mutex::new(Slots {
+                slots,
+                metrics,
+                service_time: Duration::ZERO,
+            }),
             stack: Vec::new(),
             credit: None,
             waiting: None,
@@ -636,16 +667,24 @@ impl Driver {
         &mut self.slots.get_mut().metrics[k]
     }
 
-    /// Adds the wait in progress, if any, to its slot's metrics.
+    /// Adds the wait in progress, if any, to its slot's metrics, less the
+    /// time the driver spent spilling during it (counted as spill time).
     fn end_wait(&mut self) {
-        if let Some((k, what, start)) = self.waiting.take() {
-            let waited = since(&*self.run.executor, start);
+        if let Some((k, what, start, serviced)) = self.waiting.take() {
+            let spilling = self.slots.get_mut().service_time.saturating_sub(serviced);
+            let waited = since(&*self.run.executor, start).saturating_sub(spilling);
             let m = self.metrics(k);
             match what {
                 Blocked::Sink => m.blocked_on_sink += waited,
                 Blocked::Memory => m.blocked_on_memory += waited,
             }
         }
+    }
+
+    /// Starts a wait of slot `k` on `what`.
+    fn start_wait(&mut self, k: usize, what: Blocked) {
+        let serviced = self.slots.get_mut().service_time;
+        self.waiting = Some((k, what, self.run.executor.now(), serviced));
     }
 
     async fn run(mut self) -> Result<()> {
@@ -1109,7 +1148,7 @@ impl Driver {
             return Ok(match status {
                 SinkStatus::Finished => true,
                 SinkStatus::Blocked(space) => {
-                    self.waiting = Some((k, Blocked::Sink, run.executor.now()));
+                    self.start_wait(k, Blocked::Sink);
                     let waited = pause(&run, Some((&self.owner, &self.slots)), space).await;
                     self.end_wait();
                     waited?;
@@ -1170,7 +1209,7 @@ impl Driver {
     ) -> Result<Result<(), MemoryError>> {
         let run = Arc::clone(&self.run);
         let consumer = Arc::clone(self.slots.get_mut().slot(k)?.ctx.consumer().consumer());
-        self.waiting = Some((k, Blocked::Memory, run.executor.now()));
+        self.start_wait(k, Blocked::Memory);
         let slots = &self.slots;
         let run_ref = &*run;
         let service = || async move {
@@ -1259,6 +1298,7 @@ async fn service(run: &PipelineRun, slots: &mut Slots) -> Result<()> {
             continue;
         };
         let target = service.target();
+        let started = run.executor.now();
         let freed = match (k, slot.local.as_mut(), op) {
             // Sources have no spill hook; an operator whose state is gone
             // (no longer wanted) has freed its memory with it.
@@ -1273,7 +1313,10 @@ async fn service(run: &PipelineRun, slots: &mut Slots) -> Result<()> {
             }
         };
         service.complete(freed);
+        let took = since(&*run.executor, started);
+        slots.service_time += took;
         let metrics = &mut slots.metrics[k];
+        metrics.spill_time += took;
         metrics.spills += 1;
         metrics.spilled_bytes += freed as u64;
     }
@@ -1331,6 +1374,7 @@ mod stall_tests {
             unrunnable: ms(unrunnable),
             major_faults,
             memory_stall: Duration::ZERO,
+            io_stall: Duration::ZERO,
         };
         // Work and blocking count, the wait for a CPU doesn't.
         assert_eq!(charged(ms(50), used(2, 8, 0)), ms(42));
@@ -1354,6 +1398,7 @@ mod stall_tests {
             unrunnable: Duration::ZERO,
             major_faults,
             memory_stall: ms(memory_stall),
+            io_stall: Duration::ZERO,
         };
         // An allocation throttled over memory.high: 840 ms asleep, 2 ms on a CPU.
         assert_eq!(charged(ms(851), used(2, 1, 849)), ms(2));
@@ -1364,6 +1409,26 @@ mod stall_tests {
         assert_eq!(charged(ms(500), used(0, 20, 100)), ms(300));
         assert_eq!(charged(ms(500), used(0, 20, 150)), ms(300));
         assert_eq!(charged(ms(500), used(0, 20, 250)), ms(250));
+    }
+
+    #[test]
+    fn io_stall_excuses_off_cpu_time_only_beside_a_fault() {
+        let used = |on_cpu, major_faults, io_stall| ThreadTimes {
+            on_cpu: ms(on_cpu),
+            unrunnable: Duration::ZERO,
+            major_faults,
+            memory_stall: Duration::ZERO,
+            io_stall: ms(io_stall),
+        };
+        // The flake seen on a cold rebuild: 7 page-ins on a busy disk held a
+        // 2 ms poll off its CPU for 165 ms.
+        assert_eq!(charged(ms(165), used(2, 7, 400)), ms(2));
+        // A blocking read faults nothing: charged in full whatever the disk.
+        assert_eq!(charged(ms(165), used(2, 0, 400)), ms(165));
+        // Not the CPU's own time, and not past the stall or the allowance.
+        assert_eq!(charged(ms(100), used(90, 1, 100)), ms(90));
+        assert_eq!(charged(ms(500), used(2, 1, 300)), ms(200));
+        assert_eq!(charged(ms(500), used(0, 40, 300)), ms(100));
     }
 
     #[cfg(unix)]

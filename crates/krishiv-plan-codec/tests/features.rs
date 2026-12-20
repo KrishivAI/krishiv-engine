@@ -2989,6 +2989,291 @@ fn a_tail_needs_its_feature() {
     );
 }
 
+// ---- incremental stream nodes (ivm_v1) ------------------------------------
+
+const IVM_CASES: [&str; 6] = [
+    "ivm_delta_scan",
+    "ivm_delta_scan_whole_table",
+    "ivm_delta_join",
+    "ivm_inc_aggregate",
+    "ivm_recompute_groups",
+    "ivm_distinct",
+];
+
+/// Every stream node lists `ivm_v1` (semantic: a batch plan cannot stand in for a change feed or a stateful
+/// operator), and a reader without it refuses the plan naming it.
+#[test]
+fn the_stream_nodes_need_ivm_v1() {
+    assert_eq!(Feature::IvmV1.kind(), FeatureKind::Semantic);
+    let older = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| *f != Feature::IvmV1),
+    );
+    for name in IVM_CASES {
+        let m = message(name);
+        assert!(
+            m.features.iter().any(|f| f == "ivm_v1"),
+            "{name}: {:?}",
+            m.features
+        );
+        assert_eq!(
+            decode_with(&m.encode_to_vec(), &Limits::default(), &older).unwrap_err(),
+            CodecError::UnsupportedFeatures {
+                missing: vec!["ivm_v1".to_owned()]
+            },
+            "{name}"
+        );
+    }
+}
+
+/// The node of `name`'s plan (the root under the inventory's wrapping, if any) in wire form.
+fn ivm_node(m: &mut pb::PhysicalPlan) -> &mut pb::node::Kind {
+    m.nodes
+        .iter_mut()
+        .rev()
+        .filter_map(|n| n.kind.as_mut())
+        .find(|k| {
+            matches!(
+                k,
+                pb::node::Kind::StreamDeltaScan(_)
+                    | pb::node::Kind::StreamDeltaJoin(_)
+                    | pb::node::Kind::StreamIncAggregate(_)
+                    | pb::node::Kind::StreamDistinct(_)
+                    | pb::node::Kind::StreamRecomputeGroups(_)
+            )
+        })
+        .unwrap()
+}
+
+fn corrupted(name: &str, change: impl FnOnce(&mut pb::node::Kind)) -> CodecError {
+    let mut m = message(name);
+    change(ivm_node(&mut m));
+    decode(&m.encode_to_vec()).unwrap_err()
+}
+
+/// A decoder refuses malformed stream nodes written by hand (the encoder writes none of them):
+/// operator id 0, a delta join of one input or of key lists that differ in length, a change feed without a scan,
+/// a stream aggregate with a batch-only setting (partial output, unique keys, a sorted-runs key).
+#[test]
+fn malformed_stream_nodes_are_refused() {
+    use pb::node::Kind;
+    // The exact message, so the guard that fired is pinned.
+    let corrupt = |e: CodecError, expected: &str| {
+        assert_eq!(e, CodecError::Corrupt(expected.to_owned()));
+    };
+    corrupt(
+        corrupted("ivm_distinct", |k| {
+            if let Kind::StreamDistinct(d) = k {
+                d.operator_id = 0;
+            }
+        }),
+        "a stream operator with id 0",
+    );
+    corrupt(
+        corrupted("ivm_inc_aggregate", |k| {
+            if let Kind::StreamIncAggregate(a) = k {
+                a.operator_id = 0;
+            }
+        }),
+        "a stream operator with id 0",
+    );
+    corrupt(
+        corrupted("ivm_recompute_groups", |k| {
+            if let Kind::StreamRecomputeGroups(a) = k {
+                a.aggregate = None;
+            }
+        }),
+        "a stream aggregate's aggregate is missing",
+    );
+    corrupt(
+        corrupted("ivm_delta_join", |k| {
+            if let Kind::StreamDeltaJoin(j) = k {
+                j.operator_id = 0;
+            }
+        }),
+        "a stream operator with id 0",
+    );
+    corrupt(
+        corrupted("ivm_delta_join", |k| {
+            if let Kind::StreamDeltaJoin(j) = k {
+                j.inputs.truncate(1);
+            }
+        }),
+        "a delta join of fewer than two inputs",
+    );
+    corrupt(
+        corrupted("ivm_delta_join", |k| {
+            if let Kind::StreamDeltaJoin(j) = k {
+                j.inputs[1].keys.pop();
+            }
+        }),
+        "a delta join whose key lists differ in length",
+    );
+    corrupt(
+        corrupted("ivm_delta_scan", |k| {
+            if let Kind::StreamDeltaScan(s) = k {
+                s.scan = None;
+            }
+        }),
+        "a change feed's scan is missing",
+    );
+    for case in ["ivm_inc_aggregate", "ivm_recompute_groups"] {
+        let setting = |change: fn(&mut pb::AggregateNode), what: &str| {
+            corrupt(
+                corrupted(case, |k| {
+                    if let Kind::StreamIncAggregate(a) | Kind::StreamRecomputeGroups(a) = k {
+                        change(a.aggregate.as_mut().unwrap());
+                    }
+                }),
+                what,
+            );
+        };
+        setting(
+            |a| a.output = pb::AggregateOutput::Partial as i32,
+            "a stream aggregate with partial output",
+        );
+        setting(
+            |a| a.unique_keys = true,
+            "a stream aggregate with unique keys",
+        );
+        // The fixture groups by two keys, so a sorted-runs key alone is refused by the batch aggregate's
+        // own guard first; with its one key, by the stream guard.
+        setting(
+            |a| a.sorted_key = Some(0),
+            "a sorted-runs key that is not the aggregate's one key",
+        );
+        setting(
+            |a| {
+                a.group_by.truncate(1);
+                a.sorted_key = Some(a.group_by[0]);
+            },
+            "a stream aggregate with a sorted-runs key",
+        );
+    }
+}
+
+/// A change to one setting of a stream aggregate's batch aggregate.
+type SettingChange = fn(&mut krishiv_exec::physical::AggregatePlan);
+
+/// An encoder refuses a stream aggregate with a batch-only setting, as the decoder does.
+#[test]
+fn a_stream_aggregate_has_no_batch_only_setting() {
+    use krishiv_exec::aggregate::AggregateOutput;
+    for case in ["ivm_inc_aggregate", "ivm_recompute_groups"] {
+        let plan = decode(&message(case).encode_to_vec()).unwrap();
+        let changes: [(SettingChange, &str); 3] = [
+            (
+                |a| a.output = AggregateOutput::Partial,
+                "a stream aggregate with partial output",
+            ),
+            (
+                |a| a.unique_keys = true,
+                "a stream aggregate with unique keys",
+            ),
+            (
+                |a| a.sorted_key = Some(0),
+                "a stream aggregate with a sorted-runs key",
+            ),
+        ];
+        for (change, what) in changes {
+            let mut root = plan.root().clone();
+            match &mut root {
+                PhysNode::StreamIncAggregate(a) | PhysNode::StreamRecomputeGroups(a) => {
+                    change(&mut a.aggregate);
+                }
+                other => panic!("{case}: {other:?}"),
+            }
+            assert_eq!(
+                encode(&plan_of(root)).unwrap_err(),
+                CodecError::Unsupported(what.to_owned()),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// An equal start and end is an empty feed, not a corrupt one.
+#[test]
+fn a_change_feed_may_be_empty() {
+    let mut m = message("ivm_delta_scan");
+    if let pb::node::Kind::StreamDeltaScan(s) = ivm_node(&mut m) {
+        s.from_version = s.to_version;
+    }
+    let plan = decode(&m.encode_to_vec()).unwrap();
+    assert!(matches!(
+        plan.root(),
+        PhysNode::StreamDeltaScan(s) if s.from == s.to
+    ));
+}
+
+/// Versions are not ordered on the wire: an Iceberg snapshot id is not ordered, so a feed from a later snapshot
+/// with a smaller id round-trips (the change reader, not the codec, knows the source's version order).
+#[test]
+fn a_change_feed_keeps_unordered_versions() {
+    let mut m = message("ivm_delta_scan");
+    if let pb::node::Kind::StreamDeltaScan(s) = ivm_node(&mut m) {
+        s.from_version = Some(8_924_773_182_163_421_000);
+        s.to_version = Some(3_051_729_675_574_597_004);
+    }
+    let bytes = m.encode_to_vec();
+    let plan = decode(&bytes).unwrap();
+    assert!(matches!(
+        plan.root(),
+        PhysNode::StreamDeltaScan(s)
+            if s.from.map(|v| v.0) == Some(8_924_773_182_163_421_000)
+                && s.to.map(|v| v.0) == Some(3_051_729_675_574_597_004)
+    ));
+    assert_eq!(encode(&plan).unwrap(), bytes);
+}
+
+/// The encoder refuses the stream nodes its decoder calls corrupt: operator id 0, a delta join of fewer than two
+/// inputs or of key lists of another length than `null_safe`.
+#[test]
+fn malformed_stream_nodes_are_refused_at_encode() {
+    let refused = |j: krishiv_exec::physical::StreamDeltaJoinPlan, expected: &str| {
+        let e = encode(&plan_of(PhysNode::StreamDeltaJoin(j))).unwrap_err();
+        assert_eq!(e, CodecError::Unsupported(expected.to_owned()));
+    };
+    let mut one = inventory::delta_join();
+    one.inputs.truncate(1);
+    refused(one, "a delta join of fewer than two inputs");
+    let mut short = inventory::delta_join();
+    short.inputs[1].keys.pop();
+    refused(short, "a delta join whose key lists differ in length");
+    let mut zero = inventory::delta_join();
+    zero.operator_id = krishiv_exec::physical::OperatorId(0);
+    refused(zero, "a stream operator with id 0 (the serving-index slot)");
+    encode(&plan_of(PhysNode::StreamDeltaJoin(inventory::delta_join()))).unwrap();
+}
+
+/// A row-id scan never reaches a change feed: encoding refuses it, and so does decoding one written by hand.
+#[test]
+fn a_change_feed_never_scans_by_row_id() {
+    let mut scan = inventory::table_scan();
+    scan.row_id = true;
+    let plan = plan_of(PhysNode::StreamDeltaScan(Box::new(
+        krishiv_exec::physical::StreamDeltaScanPlan {
+            scan,
+            from: None,
+            to: None,
+        },
+    )));
+    assert_eq!(
+        encode(&plan).unwrap_err(),
+        CodecError::Unsupported("a row-id scan in a change feed".to_owned())
+    );
+    let mut m = message("ivm_delta_scan");
+    if let pb::node::Kind::StreamDeltaScan(s) = ivm_node(&mut m) {
+        s.scan.as_mut().unwrap().row_id = true;
+    }
+    assert_eq!(
+        decode(&m.encode_to_vec()).unwrap_err(),
+        CodecError::Corrupt("a row-id scan in a change feed".to_owned())
+    );
+}
+
 // ---- nested literals (nested_literals) ------------------------------------
 
 #[test]

@@ -23,6 +23,11 @@
 //! - **Message size.** Credit bounds every `Data` message but an oversized
 //!   row's, so neither side caps the decoded message size
 //!   ([`MAX_MESSAGE_BYTES`]); the receiver's reservation still charges it.
+//! - **Not yet mountable.** The service checks no caller: whoever knows an
+//!   input's key can take it and feed it rows. Nothing mounts it yet; before
+//!   a worker does (S3), it must require the cluster's worker
+//!   authentication and cap the message size at what a configured largest
+//!   row still passes (S1 review finding 6, recorded in the S0 design).
 //!
 //! [`stream_wire`]: crate::stream_wire
 
