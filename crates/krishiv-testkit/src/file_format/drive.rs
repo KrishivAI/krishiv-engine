@@ -388,6 +388,9 @@ impl<F: FormatFixture> FormatFixture for ThroughExecutor<F> {
     fn footerless(&self) -> bool {
         self.0.footerless()
     }
+    fn holds_nul(&self) -> bool {
+        self.0.holds_nul()
+    }
     fn supports_field_ids(&self) -> bool {
         self.0.supports_field_ids()
     }
