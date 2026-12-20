@@ -318,10 +318,13 @@ impl Order {
 
     /// Turns on the turn of the live driver at the smallest key, and off
     /// every other. A driver that has not claimed a morsel has no turn: its
-    /// key ties at the start of its member (so the release waits for it),
-    /// but its claim will be above every claimed ordinal, and the driver
-    /// that claimed the smallest gets the turn at its claim
-    /// ([`Sink::claimed`]; MEM-HANG review of 1f31ca8de).
+    /// key ties at the start of its member, so the release waits for it,
+    /// and no driver above ordinal 0 of that member has a turn until it
+    /// claims. A turn needs a claim at the smallest key, so at most one
+    /// driver holds it whatever order the claims come in (a lane's strided
+    /// or block claims may fall below a claimed ordinal); the driver that
+    /// claimed the smallest gets it at its claim ([`Sink::claimed`];
+    /// MEM-HANG review of 1f31ca8de).
     fn mark_turns(&self) {
         let min = self.min();
         for t in self.drivers.values() {
