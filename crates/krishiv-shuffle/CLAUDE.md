@@ -16,7 +16,7 @@ Paths are relative to this crate.
   or losing writer's file is removed; every read checks checksum, version, header identity and the `End` frame.
 - `src/stream_wire.rs` (+ `stream_wire/tests.rs`) the wire form of stream channel messages (0.4 S0 §1.4):
   `meta` = `[frame_version, kind, fields LE]` (Flight `app_metadata`), `body` = Arrow IPC of one batch for `Data`
-  only (weights as the last column `__krishiv_weight`, CRC32C in meta); `Credit` reverse, `Hello` both ways with
+  only (weights as the last column `__krishiv_weight`, CRC32C in meta); `Credit` reverse (bytes, the sender's frames seen, and whether the queue was empty: an oversized row goes only right after an empty grant that saw every frame sent), `Hello` both ways with
   `negotiate` = min of the two highest versions. Becomes an on-disk format with unaligned checkpoints (T014). `Data` meta
   also carries the credit the sender charged and an oversized row's excess.
 - `src/stream_remote.rs` (+ `stream_remote/tests.rs`) the remote stream channel (0.4 S1): `RemoteSender` (a

@@ -134,7 +134,7 @@ pub(super) fn read_dictionary(
     range: &Range<u64>,
     bytes: Bytes,
 ) -> Result<(Bytes, usize), Rejected> {
-    thrift_guard::check_pages(&bytes).map_err(Rejected::from)?;
+    thrift_guard::check_pages(&bytes, col.compression()).map_err(Rejected::from)?;
     match thrift_guard::first_page_uncompressed_size(&bytes).map_err(Rejected::from)? {
         Some(n) if n <= MAX_DECODED_DICTIONARY_BYTES => {}
         _ => return Err(Rejected::from("the dictionary page is too large to decode")),

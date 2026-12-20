@@ -194,7 +194,7 @@ fn env(env: &ExprEnv, formats_offsets: bool) -> Result<pb::ExprEnv> {
 }
 
 #[derive(Default)]
-struct Encoder {
+pub(crate) struct Encoder {
     /// Written nodes.
     table: Vec<pb::Node>,
     /// The index of each written node.
@@ -218,7 +218,7 @@ pub(crate) fn indexes(v: &[usize]) -> Vec<u64> {
 }
 
 impl Encoder {
-    fn node_index(&self, node: &PhysNode) -> Result<u32> {
+    pub(crate) fn node_index(&self, node: &PhysNode) -> Result<u32> {
         let at = self.nodes.get(&std::ptr::from_ref(node)).copied();
         at.ok_or_else(|| CodecError::Unsupported("a node written out of order".to_owned()))
             .and_then(index)
@@ -519,6 +519,13 @@ impl Encoder {
                 Kind::Aggregate(self.aggregate(input, aggregate)?)
             }
             PhysNode::HashJoin(join) => Kind::HashJoin(self.hash_join(join)?),
+            PhysNode::StreamDeltaScan(s) => Kind::StreamDeltaScan(self.stream_delta_scan(s)?),
+            PhysNode::StreamDeltaJoin(j) => Kind::StreamDeltaJoin(self.stream_delta_join(j)?),
+            PhysNode::StreamIncAggregate(a) => Kind::StreamIncAggregate(self.stream_aggregate(a)?),
+            PhysNode::StreamRecomputeGroups(a) => {
+                Kind::StreamRecomputeGroups(self.stream_aggregate(a)?)
+            }
+            PhysNode::StreamDistinct(d) => Kind::StreamDistinct(self.stream_distinct(d)?),
             PhysNode::SortMergeJoin(join) => Kind::SortMergeJoin(self.merge_join(join)?),
             PhysNode::NestedLoopJoin(join) => Kind::NestedLoopJoin(self.nested_loop(join)?),
             PhysNode::Union { inputs } => Kind::Union(pb::UnionNode {
@@ -607,7 +614,11 @@ impl Encoder {
         })
     }
 
-    fn aggregate(&self, input: &PhysNode, plan: &AggregatePlan) -> Result<pb::AggregateNode> {
+    pub(crate) fn aggregate(
+        &self,
+        input: &PhysNode,
+        plan: &AggregatePlan,
+    ) -> Result<pb::AggregateNode> {
         if plan
             .unsorted_map_keys_from
             .is_some_and(|k| k > plan.group_by.len())
@@ -635,7 +646,7 @@ impl Encoder {
         })
     }
 
-    fn residual(&mut self, residual: Option<&Residual>) -> Result<Option<pb::Residual>> {
+    pub(crate) fn residual(&mut self, residual: Option<&Residual>) -> Result<Option<pb::Residual>> {
         residual
             .map(|r| {
                 Ok(pb::Residual {
@@ -857,7 +868,7 @@ impl Encoder {
         })
     }
 
-    fn scan(&mut self, node: &ScanNode) -> Result<pb::ScanNode> {
+    pub(crate) fn scan(&mut self, node: &ScanNode) -> Result<pb::ScanNode> {
         if node.decided.is_some() {
             return Err(CodecError::Unsupported(
                 "a Python data source in a distributed plan".to_owned(),
@@ -1598,8 +1609,27 @@ fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSourc
             .map(|(k, v)| Ok((k.clone(), option(k, v)?)))
             .collect::<Result<_>>()
     };
+    // A time travel clause has no codec feature yet (ADR 0040): refused, never read at the current version.
+    if matches!(
+        source,
+        ReadSource::Table {
+            time_travel: Some(_),
+            ..
+        } | ReadSource::Files {
+            time_travel: Some(_),
+            ..
+        }
+    ) {
+        return Err(CodecError::Unsupported(
+            "a read with a time travel clause".to_owned(),
+        ));
+    }
     let kind = match source {
-        ReadSource::Table { name, options: o } => Kind::Table(pb::TableSource {
+        ReadSource::Table {
+            time_travel: _,
+            name,
+            options: o,
+        } => Kind::Table(pb::TableSource {
             name: name.clone(),
             options: options(o)?,
         }),

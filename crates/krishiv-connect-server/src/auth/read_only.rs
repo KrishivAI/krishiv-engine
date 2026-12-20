@@ -19,6 +19,11 @@ use super::Check;
 /// The header that asks for a read-only session.
 pub(crate) const READ_ONLY: &str = "x-krishiv-read-only";
 
+/// The header that asks for a no-paths session (WR-1): reads, writes and DDL under the caller's
+/// grants, no path and no client code. Read exactly as [`READ_ONLY`] is; a request that sends both
+/// gets the read-only session (the stricter), and the response confirms each header it carried.
+pub(crate) const NO_PATHS: &str = "x-krishiv-no-paths";
+
 /// The header's one accepted value.
 const TRUE: &[u8] = b"true";
 
@@ -39,7 +44,13 @@ pub(super) enum Asked {
 
 /// What `headers` ask for ([`Asked`]).
 pub(super) fn asks(headers: &HeaderMap) -> Asked {
-    let mut values = headers.get_all(READ_ONLY).iter();
+    asks_header(headers, READ_ONLY)
+}
+
+/// What `headers` ask for through the header `name`, read as strictly as [`READ_ONLY`]: exactly one
+/// `true` (the no-paths header of WR-1 is read the same way).
+pub(super) fn asks_header(headers: &HeaderMap, name: &'static str) -> Asked {
+    let mut values = headers.get_all(name).iter();
     match (values.next(), values.next()) {
         (None, _) => Asked::Absent,
         (Some(value), None) if value.as_bytes() == TRUE => Asked::ReadOnly,
@@ -47,20 +58,27 @@ pub(super) fn asks(headers: &HeaderMap) -> Asked {
     }
 }
 
-/// Whether a read-only `session` may run a request of class `check` (ON-E1): a plan (its
-/// statements are refused by the session itself unless they read) and the requests on the session's
-/// own bookkeeping pass; a write, a side effect, client code and any privilege check are refused
-/// with `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, before the policy is asked, and audited
-/// (`Session::refuse_read_only`). A writable session passes.
+/// Whether a restricted `session` may run a request of class `check`.
+///
+/// A read-only session (ON-E1): a plan (its statements are refused by the session itself unless
+/// they read) and the requests on the session's own bookkeeping pass; a write, a side effect, client
+/// code and any privilege check are refused with `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, before the
+/// policy is asked, and audited (`Session::refuse_read_only`).
+///
+/// A no-paths session (WR-1) passes the same and a write too (the grants decide it); a side effect,
+/// client code and any privilege check are refused with `KRISHIV_SESSION_MODE_NOT_ALLOWED`.
+///
+/// An unrestricted session passes.
 ///
 /// # Errors
-/// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` naming the class refused.
+/// The class refused, as the session names it.
 pub(crate) fn allows(check: &Check, session: &Session) -> Result<(), KrishivError> {
-    if !session.is_read_only() {
+    if !session.is_restricted() {
         return Ok(());
     }
     let class = match check {
         Check::Plan | Check::OwnSession | Check::Unsupported(_) => return Ok(()),
+        Check::Write if session.is_no_paths() => return Ok(()),
         Check::Write => StatementClass::Write,
         Check::SideEffect => StatementClass::Session,
         Check::Privilege { class, .. } => *class,

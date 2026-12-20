@@ -82,12 +82,13 @@ pub struct StateSnapshot {
     pub format_version: u16,
     /// The backend's handle bytes (opaque to everything else).
     pub handle: Arc<[u8]>,
-    /// CRC32C of `handle`.
+    /// CRC32C of `backend`, `format_version` and `handle` ([`StateSnapshot::digest`]), so a
+    /// flipped version reads as damage, never as a newer format (S6/S7 design D5).
     pub checksum: u32,
 }
 
 impl StateSnapshot {
-    /// A snapshot whose checksum is computed from `handle`.
+    /// A snapshot whose checksum is computed from `backend`, `format_version` and `handle`.
     #[must_use]
     pub fn new(
         namespace: StateNamespace,
@@ -102,14 +103,26 @@ impl StateSnapshot {
             backend: Arc::from(backend),
             format_version,
             handle: Arc::from(handle),
-            checksum: krishiv_common::checksum::crc32c(handle),
+            checksum: Self::digest(backend, format_version, handle),
         }
     }
 
-    /// Whether `checksum` matches `handle`.
+    /// CRC32C of `backend`, a zero byte, `format_version` (little-endian) and `handle`.
+    #[must_use]
+    pub fn digest(backend: &str, format_version: u16, handle: &[u8]) -> u32 {
+        let mut bytes = Vec::with_capacity(backend.len() + 3 + handle.len());
+        bytes.extend_from_slice(backend.as_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(&format_version.to_le_bytes());
+        bytes.extend_from_slice(handle);
+        krishiv_common::checksum::crc32c(&bytes)
+    }
+
+    /// Whether `checksum` matches `backend`, `format_version` and `handle`. Check it before
+    /// the version: only a snapshot whose checksum holds has a version worth reading.
     #[must_use]
     pub fn checksum_ok(&self) -> bool {
-        krishiv_common::checksum::crc32c(&self.handle) == self.checksum
+        Self::digest(&self.backend, self.format_version, &self.handle) == self.checksum
     }
 }
 

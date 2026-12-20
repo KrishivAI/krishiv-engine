@@ -192,7 +192,7 @@ impl StreamExchangeReader {
                     }
                 } else {
                     if let Some(last) = self.last_barrier
-                        && b.epoch.0 != last.0 + 1
+                        && last.0.checked_add(1) != Some(b.epoch.0)
                     {
                         return Err(internal(format!(
                             "stream exchange: barrier {} after {}",
