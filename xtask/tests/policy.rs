@@ -407,13 +407,20 @@ fn ci_policy_wiring() {
         "the wheel legs come from `changes`"
     );
     // Tier 3: nightly and release branches only (a skipped required check passes).
-    for name in ["hack-shard", "release-dry-run", "msrv"] {
+    for name in ["hack-shard", "msrv"] {
         let condition = "    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'";
         assert!(
             job(&ci, name).lines().any(|line| line == condition),
             "{name} runs nightly only"
         );
     }
+    // release-dry-run (owner 2026-12-19) also runs in the merge queue, and on a pull request only when a manifest,
+    // the lock file, the publish script or the workflow changed (`changes.manifests`).
+    assert!(
+        job(&ci, "release-dry-run").lines().any(|line| line
+            == "    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.manifests == 'true')"),
+        "release-dry-run runs nightly, in the merge queue, and on a pull request that changes manifests"
+    );
     // The fuzz build also runs on a pull request and in the merge queue when fuzz/ or a crate it links changes
     // (nightly 48755805950: it broke on main unseen); the `docs-rust` check follows the same path filter.
     assert!(
@@ -559,7 +566,6 @@ fn ci_policy_wiring() {
         "miri-bridges",
         "udf-sandbox-docker",
         "hack-shard",
-        "release-dry-run",
         "fuzz-build",
     ] {
         assert!(
@@ -1528,7 +1534,29 @@ fn release_publishing_is_manual_and_gated() {
                 assert!(
                     publish.contains("secrets.CARGO_REGISTRY_TOKEN")
                         && publish.matches("secrets.").count() == 1,
-                    "{file}: the publish job reads exactly CARGO_REGISTRY_TOKEN"
+                    "{file}: the publish job reads exactly CARGO_REGISTRY_TOKEN (the fallback)"
+                );
+                assert!(
+                    publish.contains("id-token: write")
+                        && publish.contains("rust-lang/crates-io-auth-action@")
+                        && publish.contains("OIDC_TOKEN: ${{ steps.auth.outputs.token }}")
+                        && publish.contains(r#"200) token="$oidc""#),
+                    "{file}: crates.io trusted publishing (auth action, its token for a crate that exists)"
+                );
+                assert!(
+                    publish.contains(r#"404) token="$first_upload""#)
+                        && publish.contains(r#"CARGO_REGISTRY_TOKEN="$token" cargo"#)
+                        && !publish.contains("steps.auth.outputs.token ||")
+                        && !publish.contains("continue-on-error"),
+                    "{file}: the secret is only for a crate name crates.io does not know, and a failed exchange stops the job"
+                );
+                assert!(
+                    publish.contains("--locked --no-verify >")
+                        && publish.contains("unset OIDC_TOKEN FIRST_UPLOAD_TOKEN")
+                        && publish.contains(
+                            "env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN .github/scripts/publish-dry-run.sh --package-only"
+                        ),
+                    "{file}: no dependency build code runs where an upload token or the OIDC request variables exist"
                 );
                 assert!(
                     publish.contains("publish-crates.txt"),

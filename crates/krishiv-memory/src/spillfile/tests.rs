@@ -37,6 +37,7 @@ use super::format::{self, FILE_HEADER_LEN, FRAME_HEADER_LEN};
 use super::*;
 use crate::{ConsumerId, MemoryConfig, MemoryPool, Reservation, TreePool};
 
+mod scratch_wait;
 mod spill_dir;
 
 /// A fresh path (not created yet) inside a temporary directory of its own.

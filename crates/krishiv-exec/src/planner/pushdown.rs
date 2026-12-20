@@ -131,10 +131,10 @@ fn tr(e: &Expr, scan: &[BoundColumn], exact: bool) -> Option<PushdownExpr> {
         (Builtin::Eq | Builtin::Lt | Builtin::LtEq | Builtin::Gt | Builtin::GtEq, [l, r]) => {
             let op = cmp_op(b)?;
             if let (Some(c), Some(v)) = (column(l, scan), value(r)) {
-                Some(PushdownExpr::cmp(c, op, v))
+                Some(PushdownExpr::cmp(c, op, narrowed(l, v, scan)))
             } else {
                 let (c, v) = (column(r, scan)?, value(l)?);
-                Some(PushdownExpr::cmp(c, flip(op), v))
+                Some(PushdownExpr::cmp(c, flip(op), narrowed(r, v, scan)))
             }
         }
         // `x <=> v` is `x IS NOT NULL AND x = v` for a non-null `v` (FALSE,
@@ -245,7 +245,55 @@ pub(super) fn flip(op: CmpOp) -> CmpOp {
     }
 }
 
+/// The width of an integral type, `None` for any other.
+fn integral_width(t: &krishiv_types::DataType) -> Option<u8> {
+    use krishiv_types::DataType as T;
+    match t {
+        T::Byte => Some(1),
+        T::Short => Some(2),
+        T::Integer => Some(4),
+        T::Long => Some(8),
+        _ => None,
+    }
+}
+
+/// `v` as the type of the column under the widening cast `e`, when it fits: statistics compare
+/// values of the column's own type.
+fn narrowed(e: &Expr, v: ScalarValue, scan: &[BoundColumn]) -> ScalarValue {
+    use krishiv_types::DataType as T;
+    let ExprNode::Cast { expr, .. } = &e.node else {
+        return v;
+    };
+    let ExprNode::Resolved(ResolvedExpr::Column(c)) = &expr.node else {
+        return v;
+    };
+    let (Some(from), ScalarValue::Int64(x)) = (scan.iter().find(|s| s.id == c.id), &v) else {
+        return v;
+    };
+    match from.data_type {
+        T::Integer => i32::try_from(*x).map_or(v, ScalarValue::Int32),
+        T::Short => i16::try_from(*x).map_or(v, ScalarValue::Int16),
+        T::Byte => i8::try_from(*x).map_or(v, ScalarValue::Int8),
+        _ => v,
+    }
+}
+
 fn column(e: &Expr, scan: &[BoundColumn]) -> Option<ColumnPath> {
+    // A widening cast of an integral column (`id = 9L` on an int `id`) compares the same
+    // values as the column does: every value of the narrower type is exact in the wider one.
+    let e = match &e.node {
+        ExprNode::Cast { expr, to, .. } => {
+            let ExprNode::Resolved(ResolvedExpr::Column(c)) = &expr.node else {
+                return None;
+            };
+            let from = scan.iter().find(|s| s.id == c.id)?;
+            if integral_width(&from.data_type)? > integral_width(to)? {
+                return None;
+            }
+            &**expr
+        }
+        _ => e,
+    };
     let ExprNode::Resolved(ResolvedExpr::Column(c)) = &e.node else {
         return None;
     };

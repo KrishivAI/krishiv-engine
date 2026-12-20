@@ -950,6 +950,7 @@ fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical::ScanNode>,
             | PhysNode::SharedRead { .. }
             | PhysNode::LoopRef { .. }
             | PhysNode::ExchangeSource { .. }
+            | PhysNode::StreamExchangeSource { .. }
             // An incremental plan's stream nodes run in krishiv-stream, never as split batch tasks (batch
             // instantiation refuses them), so they add no split leaves.
             | PhysNode::StreamDeltaScan(_)
@@ -988,6 +989,7 @@ fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical::ScanNode>,
             | PhysNode::WriteFiles { input, .. }
             | PhysNode::TableWrite { input, .. } => go(input, out),
             PhysNode::Exchange(e) => go(&e.input, out),
+            PhysNode::StreamExchange(e) => go(&e.input, out),
             PhysNode::HashJoin(join) => go(&join.probe, out),
             PhysNode::SortMergeJoin(join) => go(&join.probe, out),
             PhysNode::NestedLoopJoin(join) => go(&join.probe, out),
