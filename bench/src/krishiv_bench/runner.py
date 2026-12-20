@@ -58,6 +58,11 @@ def machine_info() -> dict:
     gov = None
     with contextlib.suppress(OSError):
         gov = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text().strip()
+    profile = epp = None  # the laptop's power mode: ACPI platform profile and the CPU energy-performance preference
+    with contextlib.suppress(OSError):
+        profile = Path("/sys/firmware/acpi/platform_profile").read_text().strip()
+    with contextlib.suppress(OSError):
+        epp = Path("/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference").read_text().strip()
     return {
         "cpu_model": cpu,
         "cores_logical": os.cpu_count(),
@@ -67,6 +72,8 @@ def machine_info() -> dict:
         "os": f"{platform.system()} {platform.release()}",
         "python": platform.python_version(),
         "cpu_governor": gov,
+        "platform_profile": profile,
+        "energy_performance_preference": epp,
         "hostname": platform.node(),
     }
 

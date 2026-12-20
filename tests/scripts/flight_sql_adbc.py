@@ -160,10 +160,44 @@ def via_adbc(addr: str, token: str, ca: str | None, q1: str):
         cur.execute("SELECT x FROM adbc_v")
         if cur.fetchall() != [(7,)]:
             raise SystemExit("the temporary view did not reach the next statement")
+        check_objects(conn)
+        check_update_counts(cur)
         check_ingest(cur, temporary=True)
         check_ingest(cur, temporary=False)
         cur.execute(q1)
         return cur.fetch_arrow_table()
+
+
+def check_objects(conn) -> None:
+    """`adbc_get_objects` lists the session's temporary view under the empty catalog and schema
+    (it walks only the catalogs `GetCatalogs` lists, IE-8b)."""
+    objects = conn.adbc_get_objects(depth="tables").read_all().to_pylist()
+    found = [
+        (c["catalog_name"], s["db_schema_name"], t["table_type"])
+        for c in objects
+        for s in c["catalog_db_schemas"] or []
+        for t in s["db_schema_tables"] or []
+        if t["table_name"] == "adbc_v"
+    ]
+    if found != [("", "", "TEMPORARY VIEW")]:
+        raise SystemExit(f"adbc_get_objects: the temporary view adbc_v is listed as {found}")
+    print("adbc_get_objects: adbc_v listed")
+
+
+def check_update_counts(cur) -> None:
+    """`execute_update` (DoPut of an update) answers 0 for DDL and the rows an INSERT wrote."""
+    stmt = cur.adbc_statement
+    for sql, expected in [
+        ("DROP TABLE IF EXISTS adbc_counted", 0),
+        ("CREATE TABLE adbc_counted (n INT) USING parquet", 0),
+        ("INSERT INTO adbc_counted VALUES (1), (2), (3)", 3),
+        ("INSERT INTO adbc_counted SELECT n FROM adbc_counted", 3),
+    ]:
+        stmt.set_sql_query(sql)
+        count = stmt.execute_update()
+        if count != expected:
+            raise SystemExit(f"execute_update {sql!r}: {count}, expected {expected}")
+    print("execute_update: DDL 0, INSERT its rows")
 
 
 def check_ingest(cur, *, temporary: bool) -> None:

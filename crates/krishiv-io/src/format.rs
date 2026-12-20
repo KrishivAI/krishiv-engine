@@ -287,6 +287,9 @@ pub struct Capabilities {
     pub page_checksums: bool,
     /// Whether [`FileFormat::writer`] is implemented.
     pub write: bool,
+    /// Whether [`FileFormat::infer_schema`] answers without reading a file, so
+    /// a read that lists no files still has a schema (`binaryFile`).
+    pub fixed_schema: bool,
     /// Whether a row can be read by its position, and how much is read for
     /// it. The row index is then positional: its value doesn't depend on
     /// how much of the file was read before, so a split may be cut finer.
@@ -320,6 +323,7 @@ impl Capabilities {
             page_pruning: false,
             page_checksums: false,
             write: false,
+            fixed_schema: false,
             random_access: None,
             suffixes: CompressionSuffixes::default(),
         }
@@ -458,6 +462,15 @@ pub trait Decoder: Send {
     /// reserve it before the unit is fetched; 0 if unknown.
     fn next_decode_bytes(&self) -> usize {
         0
+    }
+
+    /// Whether the bytes the decoder asks for become the buffers of the
+    /// batch it returns, at a size no unit estimate bounds (a whole file).
+    /// The framework then reserves them before the fetch, fails when they do
+    /// not fit instead of over-committing, and keeps them reserved until it
+    /// is asked for the next batch. Default: no.
+    fn holds_batches(&self) -> bool {
+        false
     }
 
     /// Counters so far.

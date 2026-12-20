@@ -1601,6 +1601,15 @@
     "9.0"
    ]
   ],
+  "decimal_overflow": {
+   "error": "NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION",
+   "parameters": {
+    "originalValue": "12345.6",
+    "precision": "5",
+    "roundedValue": "12345.60",
+    "scale": "2"
+   }
+  },
   "empty": {
    "error": "UNABLE_TO_INFER_SCHEMA"
   },
@@ -1609,6 +1618,57 @@
    "ts": "2024-03-10 16:00:00.123456",
    "ts_micros": 1710066600123456,
    "ts_ntz": "2024-03-10 02:30:00.123456"
+  },
+  "subus_ts": [
+   [
+    0,
+    0
+   ],
+   [
+    1,
+    1000001
+   ],
+   [
+    2,
+    -1876544
+   ],
+   [
+    3,
+    999999
+   ],
+   [
+    4,
+    null
+   ]
+  ],
+  "time": {
+   "rows": [
+    [
+     0,
+     "00:00:00",
+     "00:00:00",
+     "00:00:00"
+    ],
+    [
+     1,
+     "12:34:56.123456",
+     "12:34:56.123",
+     "12:34:56"
+    ],
+    [
+     2,
+     "23:59:59.999999",
+     "23:59:59.999",
+     "23:59:59"
+    ],
+    [
+     3,
+     null,
+     null,
+     null
+    ]
+   ],
+   "schema": "struct<id:int,t6:time(6),t3:time(3),t0:time(0)>"
   },
   "truncated": {
    "error": "org.apache.orc.protobuf.InvalidProtocolBufferException$InvalidWireTypeException: Protocol message tag had invalid wire type."
