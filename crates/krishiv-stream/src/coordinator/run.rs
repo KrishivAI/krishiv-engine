@@ -7,7 +7,8 @@
 //! asks for a no-data epoch (R9), creates the record (R1, R13), sends `StartEpoch` with the task's
 //! units to every live source task (R3), then waits for the acks. Between the last ack and
 //! `Aligned` it runs the `foreachBatch` hook (R14); then the manifest is created (`Durable`) and,
-//! when it closes a commit group, the sinks commit (`Committed`).
+//! when it closes a commit group, the sinks commit and the `commits/<c>` marker is created
+//! (`Committed`).
 //!
 //! Every wait is one `select` over [`CoordinatorIo::next_event`] and the write lane (R12), so an
 //! event is read while a write is in flight. The first failure (a create that is not ours, a lost
@@ -30,6 +31,7 @@ use super::watermark::{TaskAck, WatermarkTracker};
 use super::write::{Write, WriteDone, WriteKind, WriteLane};
 use crate::checkpoint_file::WriterId;
 use crate::manifest::Manifest;
+use crate::marker::{encode_marker, marker_path};
 use crate::record::{encode_record, record_path};
 use crate::source::ReadLimit;
 use crate::task::{AckKind, SourceControl};
@@ -317,6 +319,16 @@ impl<'a> EpochBatchedLoop<'a> {
         if self.open_in_group >= self.config.commit_every.max(1) {
             self.open_in_group = 0;
             self.io.writer().commit(epoch).await?;
+            // §5.3 step 4: `commits/<c>` once every sink returned, then `Committed`.
+            let bytes = encode_marker(epoch, self.config.writer)
+                .map_err(|e| internal(format!("epoch {} commit marker: {e}", epoch.0)))?;
+            self.lane.push(Write {
+                epoch,
+                kind: WriteKind::Commit,
+                path: marker_path(epoch),
+                bytes,
+            })?;
+            self.wait_write(epoch, WriteKind::Commit).await?;
             self.tracker.committed(epoch)?;
         }
         self.next = epoch

@@ -20,6 +20,7 @@ use crate::coordinator::io::{
 use crate::coordinator::store::{CheckpointStore, MemoryCheckpointStore};
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::manifest::Manifest;
+use crate::marker::{decode_marker, marker_path};
 use crate::record::{decode_record, record_path};
 use crate::source::{ReadLimit, ReadUnit};
 use crate::task::SourceControl;
@@ -218,10 +219,18 @@ fn config(writer: WriterId) -> LoopConfig {
 }
 
 fn new_loop<'a>(io: &'a FakeIo, store: &'a MemoryCheckpointStore) -> EpochBatchedLoop<'a> {
+    new_loop_with(io, store, config(WriterId::from_random([7; 16])))
+}
+
+fn new_loop_with<'a>(
+    io: &'a FakeIo,
+    store: &'a MemoryCheckpointStore,
+    config: LoopConfig,
+) -> EpochBatchedLoop<'a> {
     EpochBatchedLoop::new(
         io,
         store,
-        config(WriterId::from_random([7; 16])),
+        config,
         WatermarkTracker::epoch_batched(MultipleWatermarkPolicy::Min, BTreeMap::new()),
         NoDataRule::new(true, false),
         EpochId::FIRST,
@@ -282,6 +291,55 @@ async fn epochs_run_from_record_to_commit_and_every_task_gets_start_epoch() {
     // Durable and Committed.
     assert!(store.get(&Manifest::path(EpochId(1))).is_some());
     assert_eq!(io.writer.commits.load(Ordering::SeqCst), 2);
+    for e in [0, 1] {
+        let marker = store
+            .get(&marker_path(EpochId(e)))
+            .map(|b| decode_marker(EpochId(e), &b));
+        assert!(
+            matches!(marker, Some(Ok(_))),
+            "commits/{e} missing or unreadable"
+        );
+    }
+}
+
+#[tokio::test]
+async fn markers_are_written_only_for_epochs_that_close_a_commit_group() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut cfg = config(WriterId::from_random([7; 16]));
+    cfg.commit_every = 2;
+    let mut run = new_loop_with(&io, &store, cfg);
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(0)))
+    );
+    assert!(store.get(&Manifest::path(EpochId(0))).is_some());
+    assert!(store.get(&marker_path(EpochId(0))).is_none());
+    assert_eq!(io.writer.commits.load(Ordering::SeqCst), 0);
+    io.end.store(9, Ordering::SeqCst);
+    let second = run.run_epoch(20, &[]).await;
+    assert!(
+        matches!(second, Ok(EpochOutcome::Ran(EpochId(1)))),
+        "{second:?}"
+    );
+    assert_eq!(io.writer.commits.load(Ordering::SeqCst), 1);
+    assert!(store.get(&marker_path(EpochId(0))).is_none());
+    assert!(store.get(&marker_path(EpochId(1))).is_some());
+}
+
+#[tokio::test]
+async fn another_writers_marker_ends_the_attempt_after_the_commit() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let theirs = store
+        .put_if_absent(&marker_path(EpochId(0)), b"not ours")
+        .await;
+    assert!(theirs.is_ok());
+    let mut run = new_loop(&io, &store);
+    assert!(run.run_epoch(10, &[]).await.is_err());
+    assert!(store.get(&Manifest::path(EpochId(0))).is_some());
+    assert_eq!(io.writer.commits.load(Ordering::SeqCst), 1);
+    assert!(run.run_epoch(20, &[]).await.is_err());
 }
 
 #[tokio::test]

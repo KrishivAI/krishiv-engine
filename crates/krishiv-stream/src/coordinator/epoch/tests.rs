@@ -107,8 +107,13 @@ fn steps_out_of_order_are_internal_errors() {
     assert!(t.durable(EpochId(6)).is_err(), "6 durable before 5");
     t.durable(EpochId(5)).unwrap();
     t.durable(EpochId(6)).unwrap();
-    assert!(t.committed(EpochId(6)).is_err(), "6 committed before 5");
     assert!(t.forget_through(EpochId(5)).is_err(), "5 is not committed");
+    assert!(t.committed(EpochId(7)).is_err(), "7 has no record");
+    // One lake commit at 6 closes the group (.., 6]: 5 is committed with it.
+    t.committed(EpochId(6)).unwrap();
+    assert_eq!(t.phase(EpochId(5)), Some(EpochPhase::Committed));
+    assert!(t.committed(EpochId(6)).is_err(), "6 is already committed");
+    t.forget_through(EpochId(6)).unwrap();
     assert!(t.forget_through(EpochId(9)).is_err(), "9 never opened");
 
     // Acks no epoch waits for.

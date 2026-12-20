@@ -441,12 +441,30 @@ impl EpochTracker {
         Ok(())
     }
 
-    /// `epoch`'s group lake commit landed.
+    /// The lake commit of the group closed by `epoch` landed (and its `commits/<c>` marker): every
+    /// durable checkpoint epoch up to `epoch` is `Committed` (S0 §5.3 step 4: a group is the
+    /// checkpoint epochs in `(previous c, c]`).
     ///
     /// # Errors
-    /// `INTERNAL_ERROR` when `epoch` is not durable or an older checkpoint epoch is not committed.
+    /// `INTERNAL_ERROR` when `epoch` is not durable (its older checkpoint epochs then are, by
+    /// [`EpochTracker::durable`]'s order).
     pub fn committed(&mut self, epoch: EpochId) -> Result<(), KrishivError> {
-        self.step(epoch, EpochPhase::Durable, EpochPhase::Committed)
+        match self.epochs.get(&epoch).map(|e| e.phase) {
+            None => return Err(internal(format!("epoch {} has no record", epoch.0))),
+            Some(EpochPhase::Durable) => {}
+            Some(phase) => {
+                return Err(internal(format!(
+                    "epoch {} moved to Committed from {phase:?}",
+                    epoch.0
+                )));
+            }
+        }
+        for entry in self.epochs.range_mut(..=epoch).map(|(_, e)| e) {
+            if entry.checkpoint && entry.phase == EpochPhase::Durable {
+                entry.phase = EpochPhase::Committed;
+            }
+        }
+        Ok(())
     }
 
     /// Drops the finished epochs up to `through`; later repeats of their acks are
