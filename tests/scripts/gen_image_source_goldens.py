@@ -87,7 +87,9 @@ def gif(transparent: bool = False) -> bytes:
 
 def tiff(channels: int) -> bytes:
     """An uncompressed little-endian TIFF, one strip: RGB (channels 3) or 8-bit gray (channels 1)."""
-    rows = b"".join(bytes((17 + 53 * x + 79 * y + 101 * c) % 256 for x in range(W) for c in range(channels)) for y in range(H))
+    rows = b"".join(
+        bytes((17 + 53 * x + 79 * y + 101 * c) % 256 for x in range(W) for c in range(channels)) for y in range(H)
+    )
     entries = [
         (256, 3, 1, W),
         (257, 3, 1, H),
