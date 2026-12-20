@@ -459,7 +459,12 @@ fn a_v3_table_gets_dvs_and_its_inserts_lineage() {
         read_back(&f.env, &f.catalog),
         rendered(&[(0, "n0"), (1, "u1"), (2, "n2")])
     );
-    // Row lineage: the inserted row got a fresh row id after the seeded rows'.
+    // Row lineage: the inserted row got a fresh row id after the seeded rows' and the commit's
+    // sequence number; the rows the delta left alone keep both.
+    let lineage = super::cow_tests::lineage_rows(&f.env, &f.catalog);
+    // `id|_row_id|_last_updated_sequence_number`: ids 0 and 2 keep their row ids and sequence 1;
+    // the replacement of id 1 takes the next row id (3) and the commit's sequence number (2).
+    assert_eq!(lineage, ["0|0|1", "1|3|2", "2|2|1"]);
     assert!(m.next_row_id() >= 4, "next-row-id {}", m.next_row_id());
 }
 
