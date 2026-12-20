@@ -5,18 +5,25 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use arrow_array::builder::BinaryViewBuilder;
 use arrow_array::{
     ArrayRef, BinaryViewArray, Int32Array, RecordBatch, RecordBatchOptions, StringViewArray,
     StructArray,
 };
+use arrow_buffer::Buffer;
 use arrow_schema::{DataType, SchemaRef};
 use bytes::Bytes;
+
+use image::ImageFormat;
 
 use super::pixels::{self, Pixels};
 use super::{IMAGE, ImageMetadata, MAX_DECODED_BYTES, MAX_PIXELS};
 use crate::error::{FormatError, FormatResult, internal};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::request::ScanRequest;
+
+/// What [`pixels::probe`] found: the format and size, or nothing for an invalid file.
+type Probe = Option<(ImageFormat, u32, u32)>;
 
 pub(super) struct ImageDecoder {
     origin: String,
@@ -25,6 +32,9 @@ pub(super) struct ImageDecoder {
     drop_invalid: bool,
     needs_file: bool,
     file: Option<Bytes>,
+    /// What the file's decode holds beyond the file, once known (the framework reserves it).
+    probed: Option<Probe>,
+    granted: bool,
     done: bool,
     metrics: ScanUnitMetrics,
 }
@@ -44,6 +54,8 @@ impl ImageDecoder {
             schema,
             drop_invalid,
             file: None,
+            probed: None,
+            granted: false,
             done: units.units.is_empty(),
             metrics: ScanUnitMetrics {
                 units: units.units.len() as u64,
@@ -52,11 +64,35 @@ impl ImageDecoder {
         })
     }
 
+    /// What decoding the probed file holds beyond the file itself.
+    fn peak(&self) -> usize {
+        let wanted = self
+            .probed
+            .flatten()
+            .map_or(0, |(_, w, h)| pixels::peak_bytes(w, h));
+        usize::try_from(wanted).unwrap_or(usize::MAX)
+    }
+
+    /// One value over the pixel buffer itself, not a copy of it.
+    fn data(data: Vec<u8>) -> FormatResult<BinaryViewArray> {
+        let len = data.len();
+        let mut b = BinaryViewBuilder::new();
+        let block = b.append_block(Buffer::from_vec(data));
+        // A view's length and offset are 32 bits; the pixel limit keeps a buffer under 256 MiB.
+        match (u32::try_from(len), len) {
+            (Ok(n), 1..) => b
+                .try_append_view(block, 0, n)
+                .map_err(|e| FormatError::Other(internal(e.to_string())))?,
+            _ => b.append_value([]),
+        }
+        Ok(b.finish())
+    }
+
     fn column(&self, t: &DataType, pixels: Option<Pixels>) -> FormatResult<ArrayRef> {
         let DataType::Struct(fields) = t else {
             return Err(FormatError::Other(internal("the image column is a struct")));
         };
-        let p = pixels.unwrap_or(Pixels {
+        let mut p = pixels.unwrap_or(Pixels {
             height: -1,
             width: -1,
             channels: -1,
@@ -72,7 +108,7 @@ impl ImageDecoder {
                 "width" => int(p.width),
                 "nChannels" => int(p.channels),
                 "mode" => int(p.mode),
-                "data" => Arc::new(BinaryViewArray::from(vec![p.data.as_slice()])),
+                "data" => Arc::new(Self::data(std::mem::take(&mut p.data))?),
                 other => return Err(FormatError::Other(internal(format!("image field {other}")))),
             });
         }
@@ -90,11 +126,21 @@ impl Decoder for ImageDecoder {
         if self.needs_file && self.file.is_none() {
             return Ok(Step::NeedData(std::iter::once(0..self.size).collect()));
         }
+        if let Some(file) = self.file.as_ref().filter(|_| self.probed.is_none()) {
+            self.probed = Some(pixels::probe(file, MAX_PIXELS));
+        }
+        // The decode's peak is reserved before it starts: a refusal is the query's memory error, not
+        // an invalid row (that would make the result depend on what else runs).
+        if self.peak() > 0 && !self.granted {
+            return Ok(Step::NeedData(Vec::new()));
+        }
         self.done = true;
+        let probed = self.probed.take().flatten();
         let pixels = self
             .file
             .take()
-            .and_then(|f| pixels::decode(&f, MAX_PIXELS, MAX_DECODED_BYTES));
+            .zip(probed)
+            .and_then(|(f, p)| pixels::decode(&f, p, MAX_DECODED_BYTES));
         if self.drop_invalid && pixels.is_none() {
             return Ok(Step::Done);
         }
@@ -113,6 +159,7 @@ impl Decoder for ImageDecoder {
     }
 
     fn push(&mut self, data: Vec<(Range<u64>, Bytes)>) -> FormatResult<()> {
+        let data_is_empty = data.is_empty();
         for (range, bytes) in data {
             if range != (0..self.size) || bytes.len() as u64 != self.size {
                 return Err(FormatError::Corrupt(format!(
@@ -124,11 +171,17 @@ impl Decoder for ImageDecoder {
             self.metrics.bytes_pushed += bytes.len() as u64;
             self.file = Some(bytes);
         }
+        // An empty push answers the empty `NeedData`: the reservation was made.
+        self.granted |= data_is_empty;
         Ok(())
     }
 
     fn buffered_bytes(&self) -> usize {
-        self.file.as_ref().map_or(0, Bytes::len)
+        self.file.as_ref().map_or(0, Bytes::len) + self.peak()
+    }
+
+    fn holds_batches(&self) -> bool {
+        true
     }
 
     fn metrics(&self) -> ScanUnitMetrics {

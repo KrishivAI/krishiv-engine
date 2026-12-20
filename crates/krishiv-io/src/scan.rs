@@ -676,6 +676,12 @@ impl ScanStream {
         let incoming = ranges.iter().map(|r| r.end - r.start).sum();
         let holds = self.decoder.as_ref().is_some_and(|d| d.holds_batches());
         if holds {
+            // A step without ranges announces what the decoder will build on top of the bytes it
+            // holds (`Decoder::buffered_bytes`, as for a decoder that does not hold batches).
+            let incoming = match (ranges.is_empty(), self.decoder.as_ref()) {
+                (true, Some(d)) => u64::try_from(d.buffered_bytes()).unwrap_or(u64::MAX),
+                _ => incoming,
+            };
             self.hold(incoming).await?;
         } else {
             self.grow_share(incoming).await?;

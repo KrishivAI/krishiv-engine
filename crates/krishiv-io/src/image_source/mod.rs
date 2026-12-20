@@ -4,6 +4,8 @@
 //! projects `image` nor drops invalid files. Goldens: `krishiv-session/tests/image_source_goldens.rs`.
 
 mod decode;
+#[cfg(test)]
+mod memory_tests;
 mod pixels;
 
 use std::sync::{Arc, LazyLock};

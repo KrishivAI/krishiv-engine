@@ -16,18 +16,35 @@ pub(super) struct Pixels {
     pub(super) data: Vec<u8>,
 }
 
-pub(super) fn decode(file: &[u8], max_pixels: u64, max_bytes: u64) -> Option<Pixels> {
-    let reader = || {
-        ImageReader::new(Cursor::new(file))
-            .with_guessed_format()
-            .ok()
-    };
-    let format = reader()?.format()?;
-    let (w, h) = reader()?.into_dimensions().ok()?;
-    if u64::from(w) * u64::from(h) > max_pixels {
-        return None;
-    }
-    let mut r = reader()?;
+/// Bytes a decode may hold at its peak, per pixel: a 16-bit RGBA PNG takes 8 decoded and 4 converted, a progressive
+/// JPEG 9 (`i16` coefficients of three components and the output). Measured on the worst files of each format.
+pub(super) const PEAK_BYTES_PER_PIXEL: u64 = 12;
+
+/// The format and size of a file, when it is an image of at most `max_pixels`.
+pub(super) fn probe(file: &[u8], max_pixels: u64) -> Option<(ImageFormat, u32, u32)> {
+    let r = ImageReader::new(Cursor::new(file))
+        .with_guessed_format()
+        .ok()?;
+    let format = r.format()?;
+    let (w, h) = r.into_dimensions().ok()?;
+    (u64::from(w) * u64::from(h) <= max_pixels).then_some((format, w, h))
+}
+
+/// What a decode of `w` x `h` pixels holds at its peak.
+pub(super) fn peak_bytes(w: u32, h: u32) -> u64 {
+    u64::from(w) * u64::from(h) * PEAK_BYTES_PER_PIXEL
+}
+
+/// Decodes a file [`probe`] accepted.
+pub(super) fn decode(
+    file: &[u8],
+    probed: (ImageFormat, u32, u32),
+    max_bytes: u64,
+) -> Option<Pixels> {
+    let (format, w, h) = probed;
+    let mut r = ImageReader::new(Cursor::new(file))
+        .with_guessed_format()
+        .ok()?;
     let mut limits = Limits::default();
     limits.max_alloc = Some(max_bytes);
     r.limits(limits);
@@ -104,7 +121,7 @@ fn gif_is_transparent(file: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::decode;
+    use super::{decode, probe};
 
     /// A 4x3 24-bit BMP, bottom-up rows of 12 bytes (no padding), every sample 7.
     fn bmp() -> Vec<u8> {
@@ -123,20 +140,31 @@ mod tests {
         f
     }
 
+    fn run(file: &[u8], max_pixels: u64, max_bytes: u64) -> Option<super::Pixels> {
+        let probed = probe(file, max_pixels)?;
+        decode(file, probed, max_bytes)
+    }
+
     #[test]
     fn decodes_within_limits() {
-        let p = decode(&bmp(), 12, 1 << 20).expect("decodes");
+        let p = run(&bmp(), 12, 1 << 20).expect("decodes");
         assert_eq!((p.height, p.width, p.channels, p.mode), (3, 4, 3, 16));
         assert_eq!(p.data.len(), 36);
     }
 
     #[test]
     fn more_pixels_than_max_pixels_is_invalid() {
-        assert!(decode(&bmp(), 11, 1 << 20).is_none());
+        assert!(run(&bmp(), 11, 1 << 20).is_none());
     }
 
     #[test]
     fn a_decode_over_max_bytes_is_invalid() {
-        assert!(decode(&bmp(), 12, 8).is_none());
+        assert!(run(&bmp(), 12, 8).is_none());
+    }
+
+    #[test]
+    fn the_peak_is_twelve_bytes_a_pixel() {
+        assert_eq!(super::peak_bytes(4, 3), 144);
+        assert_eq!(super::peak_bytes(1 << 13, 1 << 13), 12 << 26);
     }
 }
