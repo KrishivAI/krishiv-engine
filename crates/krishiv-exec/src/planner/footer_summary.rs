@@ -297,7 +297,7 @@ fn may_not_read_as_stored(t: &ArrowType) -> bool {
 fn literal(v: &ScalarValue, t: &ArrowType) -> Option<Literal> {
     use ArrowType as A;
     use ScalarValue as S;
-    if !krishiv_io::parquet::reads_as_stored(v) {
+    if !krishiv_io::calendar_switch::reads_as_stored(v) {
         return None;
     }
     Some(match (v, t) {

@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use arrow_schema::FieldRef;
 use krishiv_exec::planner::{AnswerMode, MetadataAggregate, MetadataAnswer, MetadataQuestion};
-use krishiv_io::parquet::reads_as_stored;
+use krishiv_io::calendar_switch::reads_as_stored;
 use krishiv_io::{FileConstants, FileRef, ScalarValue, scalar_column};
 use krishiv_plan::Literal;
 use krishiv_types::DataType;

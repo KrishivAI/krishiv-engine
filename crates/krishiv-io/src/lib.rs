@@ -28,6 +28,7 @@
 #![forbid(unsafe_code)]
 
 pub mod avro;
+pub mod calendar_switch;
 mod commit;
 pub mod commit_log;
 mod constants;
