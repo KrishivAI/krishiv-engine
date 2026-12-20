@@ -31,18 +31,23 @@ use krishiv_sql::{
 
 mod analysis_stage;
 mod intersection;
+mod no_paths;
 mod own_refusals;
 mod path_prefix;
+mod read_only;
 mod statement_context;
 
 pub use analysis_stage::{AnalysisStage, StageWatch};
 pub use intersection::{IntersectionPolicy, SystemOnlyPolicy};
 pub use path_prefix::PathPrefixPolicy;
 pub(crate) use path_prefix::{allowed_roots, resolve_links, same_place};
+pub use read_only::ReadOnlyPolicy;
 pub use statement_context::StatementContext;
 
 use crate::dataframe::DataFrame;
-use crate::session::{QueryEnv, Session, SessionState, sql_context};
+use crate::session::{QueryEnv, Session, SessionMode, SessionState, sql_context};
+pub(crate) use no_paths::mode_not_allowed;
+use no_paths::{no_paths_refusal, no_paths_statement, refusal_provider};
 
 /// The namespace global temporary views live in (Spark's default
 /// `spark.sql.globalTempDatabase`).
@@ -367,7 +372,7 @@ pub(crate) fn audit_read_only(
     class: StatementClass,
     e: KrishivError,
 ) -> KrishivError {
-    log_denial_by(session, class, &e, Some(READ_ONLY_PROVIDER));
+    log_denial_by(session, class, &e, Some(refusal_provider(session.mode)));
     e
 }
 
@@ -458,14 +463,20 @@ impl Session {
         class: StatementClass,
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
-        if self.state.read_only && !matches!(statement, Statement::Use(_)) {
-            read_only_statement(
+        match self.state.mode {
+            SessionMode::ReadOnly if matches!(statement, Statement::Use(_)) => {}
+            SessionMode::ReadOnly => read_only_statement(
                 class,
                 required_targets(statement, &env.parser)
                     .iter()
                     .map(|t| t.privilege),
             )
-            .map_err(|e| audit_read_only(&self.state, class, e))?;
+            .map_err(|e| audit_read_only(&self.state, class, e))?,
+            SessionMode::NoPaths => {
+                no_paths_statement(class, statement)
+                    .map_err(|e| audit_read_only(&self.state, class, e))?;
+            }
+            SessionMode::Full => {}
         }
         self.fresh_access_stage().await;
         self.check_targets(statement, env, Some(class)).await
@@ -481,11 +492,14 @@ impl Session {
     /// are; not meant as user API.
     #[must_use = "the refusal to return"]
     pub fn refuse_read_only(&self, class: StatementClass) -> KrishivError {
-        audit_read_only(
-            &self.state,
-            class,
-            statement_not_allowed(class.name().to_owned()),
-        )
+        let e = match self.state.mode {
+            SessionMode::NoPaths => mode_not_allowed(
+                SessionMode::NoPaths,
+                format!("a statement of class {}", class.name()),
+            ),
+            _ => statement_not_allowed(class.name().to_owned()),
+        };
+        audit_read_only(&self.state, class, e)
     }
 
     /// ON-E1: in a read-only session, a refusal the read-only rule made (a privilege outside
@@ -495,7 +509,9 @@ impl Session {
     /// policy denies stays `KRISHIV_INSUFFICIENT_PERMISSIONS`; any other error and any other session
     /// passes as it is.
     pub(crate) fn read_only_refusal(&self, class: StatementClass, e: KrishivError) -> KrishivError {
-        if !self.state.read_only || e.error_class() != ErrorClass::KrishivInsufficientPermissions {
+        if !self.state.mode.restricted()
+            || e.error_class() != ErrorClass::KrishivInsufficientPermissions
+        {
             return e;
         }
         let parameter = |name: &str| {
@@ -504,6 +520,10 @@ impl Session {
                 .find(|(n, _)| *n == name)
                 .map(|(_, v)| v.as_str())
         };
+        if self.state.mode == SessionMode::NoPaths {
+            let of = |name| parameter(name).unwrap_or_default().to_owned();
+            return no_paths_refusal(&of("securable"), &of("privilege"), e);
+        }
         let not_a_read = parameter("privilege")
             .filter(|p| !READ_ONLY_PRIVILEGES.iter().any(|r| r.to_string() == *p));
         // `Securable::Path`'s `Display` starts with this prefix (krishiv-plan `analyzer/catalog.rs`).
@@ -1604,116 +1624,6 @@ fn read_but_needs(privilege: &str) -> String {
 /// refuses a statement that needs any other (design `P3-T063-analyze-api.md` §3.4): `Monitor` (other
 /// principals' `system.*` rows) and `Usage` (on `system.udf`, sending code the server runs) stay out.
 pub const READ_ONLY_PRIVILEGES: [Privilege; 2] = [Privilege::Select, Privilege::Browse];
-
-/// A policy that allows `Select` as `inner` decides and denies every other
-/// privilege: the read-only surfaces (the MCP server) enforce read-only
-/// through the same [`authorize`] path as every other check, even if a
-/// statement classifier missed a write.
-///
-/// ```
-/// use std::sync::Arc;
-/// use krishiv_session::{AllowAll, ReadOnlyPolicy, Session};
-///
-/// let s = Session::builder().access_policy(Arc::new(ReadOnlyPolicy::new(Arc::new(AllowAll)))).build()?;
-/// let e = futures::executor::block_on(s.sql("CREATE TABLE t (a INT)")).unwrap_err();
-/// assert_eq!(e.error_class().name(), "KRISHIV_INSUFFICIENT_PERMISSIONS");
-/// # Ok::<(), krishiv_common::error::KrishivError>(())
-/// ```
-#[derive(Clone)]
-pub struct ReadOnlyPolicy {
-    inner: Arc<dyn AccessPolicy>,
-    /// A read-only session's wrapper ([`Self::for_session`]): every question about a path is refused
-    /// too, so an agent's session reads no file the compute can reach (ON-E1).
-    refuse_paths: bool,
-    /// Its own read-only refusals: never told to `inner`, labelled `roles` (G6 review of 7f535d472).
-    own: own_refusals::OwnRefusals,
-}
-
-impl std::fmt::Debug for ReadOnlyPolicy {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ReadOnlyPolicy").finish_non_exhaustive()
-    }
-}
-
-impl ReadOnlyPolicy {
-    /// Read-only over `inner`, which decides every `Select` and `Browse`.
-    #[must_use]
-    pub fn new(inner: Arc<dyn AccessPolicy>) -> Self {
-        Self {
-            inner,
-            refuse_paths: false,
-            own: own_refusals::OwnRefusals::default(),
-        }
-    }
-
-    /// The policy of a read-only session (ON-E1): [`Self::new`] that also refuses every privilege on a
-    /// path (a SQL read of `parquet` over a path, `spark.read.parquet(p)`, a descriptor file), whatever
-    /// `inner` would allow. The MCP server's setup lock keeps [`Self::new`], whose `--data` views read
-    /// files.
-    #[must_use]
-    pub(crate) fn for_session(inner: Arc<dyn AccessPolicy>) -> Self {
-        Self {
-            refuse_paths: true,
-            ..Self::new(inner)
-        }
-    }
-}
-
-impl AccessPolicy for ReadOnlyPolicy {
-    fn version(&self) -> PolicyVersion {
-        self.inner.version()
-    }
-
-    fn check<'a>(
-        &'a self,
-        principal: &'a Principal,
-        securable: &'a Securable,
-        privilege: Privilege,
-    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
-        // `Browse` (metadata) reads nothing a `Select` would not; the inner policy decides both.
-        if !READ_ONLY_PRIVILEGES.contains(&privilege)
-            || (self.refuse_paths && matches!(securable, Securable::Path(_)))
-        {
-            self.own.refused(securable, privilege);
-            return Box::pin(std::future::ready(Ok(AccessDecision::Deny {
-                reason: "the session is read-only".to_owned(),
-            })));
-        }
-        self.own.passed_on();
-        self.inner.check(principal, securable, privilege)
-    }
-
-    fn column_level(&self) -> bool {
-        self.inner.column_level()
-    }
-
-    fn denied(&self, principal: &Principal, securable: &Securable, privilege: Privilege) {
-        // A read-only refusal is this policy's own, not `inner`'s.
-        if self.own.take(securable, privilege) {
-            return;
-        }
-        self.inner.denied(principal, securable, privilege);
-    }
-
-    fn prefetch<'a>(
-        &'a self,
-        principal: &'a Principal,
-        items: &'a [(Securable, Privilege)],
-    ) -> BoxFuture<'a, ()> {
-        self.inner.prefetch(principal, items)
-    }
-
-    fn decides(&self, securable: &Securable) -> bool {
-        self.inner.decides(securable)
-    }
-
-    fn refusal_label(&self) -> Option<&'static str> {
-        if self.own.latest() {
-            return None;
-        }
-        self.inner.refusal_label()
-    }
-}
 
 /// The policy of a trial analysis ([`crate::session::QueryEnv::set_quiet_denials`], P3 PR-14d):
 /// decides exactly as `inner` does, but is never told of a refusal, so a trial's read denials,
