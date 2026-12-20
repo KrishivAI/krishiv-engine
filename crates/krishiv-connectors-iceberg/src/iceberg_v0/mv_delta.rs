@@ -168,6 +168,9 @@ impl IcebergMvTable {
         .boxed()
         .await?
         .with_write_target(target);
+        // The resolved set holds at most one entry per retraction and was charged to the pool while
+        // `resolve` collected it (file reference + entry bytes per candidate), so holding it whole
+        // adds no unaccounted memory; only the bitmaps staged below are settled per chunk.
         let positions = self.resolve(w, &provider, change).boxed().await?;
 
         let [query, sink, epoch] = commit.mark().iceberg_summary(commit.epoch());
