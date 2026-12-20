@@ -1488,3 +1488,18 @@ describe the table). `DESCRIBE HISTORY '<path>'` (Delta's path form) is a syntax
 `Catalog.createTable` over Spark Connect answers a lazy read of the table by the name given. A client that keeps the
 result and runs it again after a `USE` that changes the current schema reads the table of that name in the new schema;
 Spark keeps the table it created.
+
+## `nullif`'s first argument and short circuits
+
+Spark rewrites `nullif(a, b)` to `if(a = b, null, a)` with `a` as a common expression it computes for every row before
+an enclosing `AND`, `OR` or `BETWEEN` decides anything. Under ANSI mode an error in `a` therefore surfaces in Spark
+even when the short circuit would have skipped it. Observed on Spark 4.2.0 (a real run, 2026-12-16; Spark 3.5 and 4.0/4.1 were not checked and may not evaluate the argument early). With a table whose column `m` is 0 on some row:
+
+```sql
+SELECT (false AND nullif(m % m, m % i) = 0) FROM t;   -- Spark: REMAINDER_BY_ZERO; Krishiv: false
+SELECT (false AND (m % m) = 0) FROM t;                -- both: false
+```
+
+Krishiv evaluates the short circuit lazily and answers the rows. The nightly expression differential
+(`krishiv-testkit`, `expr_diff`) skips a mismatch only when Spark raised an error class and the engine answered rows,
+and the first argument of a `nullif(` in the expression, run alone on the engine, raises that same class.

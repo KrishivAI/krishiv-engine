@@ -801,7 +801,10 @@ pub struct RuntimeConf {
     store: Arc<ConfStore>,
     /// `Some` for the configuration of a read-only session (ON-E1): `set` and `unset` are refused,
     /// and the refusal is audited against the session while it lives.
-    read_only: Option<std::sync::Weak<crate::session::SessionState>>,
+    read_only: Option<(
+        std::sync::Weak<crate::session::SessionState>,
+        crate::session::SessionMode,
+    )>,
 }
 
 impl RuntimeConf {
@@ -816,21 +819,32 @@ impl RuntimeConf {
     pub(crate) fn of(session: &Arc<crate::session::SessionState>) -> Self {
         Self {
             store: Arc::clone(&session.conf),
-            read_only: session.read_only.then(|| Arc::downgrade(session)),
+            read_only: session
+                .mode
+                .restricted()
+                .then(|| (Arc::downgrade(session), session.mode)),
         }
     }
 
     /// ON-E1: `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` (`SESSION`) for a change of a read-only session's
     /// configuration, as `SET` gives it; `Ok` for any other session.
     fn refuse_read_only(&self) -> Result<(), KrishivError> {
-        let Some(state) = &self.read_only else {
+        let Some((state, mode)) = &self.read_only else {
             return Ok(());
         };
         let class = krishiv_sql::StatementClass::Session;
-        let e: KrishivError = krishiv_common::error::KrishivMcpStatementNotAllowed {
-            statement_class: class.name().to_owned(),
-        }
-        .into();
+        // A no-paths session refuses with its own class and names its mode, as every other refusal
+        // of it does; the mode is kept here, so the class holds after the session has ended.
+        let e: KrishivError = match mode {
+            crate::session::SessionMode::NoPaths => crate::access::mode_not_allowed(
+                *mode,
+                format!("a statement of class {}", class.name()),
+            ),
+            _ => krishiv_common::error::KrishivMcpStatementNotAllowed {
+                statement_class: class.name().to_owned(),
+            }
+            .into(),
+        };
         Err(match state.upgrade() {
             Some(state) => crate::access::audit_read_only(&state, class, e),
             None => e,
@@ -843,7 +857,7 @@ impl RuntimeConf {
     pub(crate) fn read_only_session_alive(&self) -> bool {
         self.read_only
             .as_ref()
-            .is_some_and(|w| w.strong_count() > 0)
+            .is_some_and(|(w, _)| w.strong_count() > 0)
     }
 
     /// The value of `key`: a set value or a registered entry's default;

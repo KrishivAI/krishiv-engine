@@ -9,7 +9,7 @@
   "properties": {
     "format": { "const": "krishiv.query-profile" },
     "version": { "const": 1 },
-    "minor": { "$ref": "#/$defs/u64", "description": "Additive revisions within version 1 (absent = 0). 1 adds `usage`, 2 adds `query.scan_reads_in_flight_mean` and the `scan_read*` operator extras, 3 adds each pipeline's `max_slice_ns` and `stalls`, 4 adds `trace`, 5 adds `usage.principal` and `usage.tags`, 6 adds `scans`, 7 adds `hints` and each plan node's `facts`, 8 adds `usage.planning_ns`. A reader ignores members it does not know." },
+    "minor": { "$ref": "#/$defs/u64", "description": "Additive revisions within version 1 (absent = 0). 1 adds `usage`, 2 adds `query.scan_reads_in_flight_mean` and the `scan_read*` operator extras, 3 adds each pipeline's `max_slice_ns` and `stalls`, 4 adds `trace`, 5 adds `usage.principal` and `usage.tags`, 6 adds `scans`, 7 adds `hints` and each plan node's `facts`, 8 adds `usage.planning_ns`, 9 adds the operators' `spill_time_ns` (taken out of `blocked_on_memory_ns`). A reader ignores members it does not know." },
     "planning": { "$ref": "#/$defs/planning", "description": "Present for EXPLAIN ANALYZE VERBOSE (added in minor 1)." },
     "trace": {
       "type": "object",
@@ -203,14 +203,15 @@
               "max_driver_compute_time_ns": { "$ref": "#/$defs/u64", "description": "The largest one driver's compute time (skew)." },
               "blocked_on_io_ns": { "$ref": "#/$defs/u64", "description": "Summed over drivers." },
               "max_driver_blocked_on_io_ns": { "$ref": "#/$defs/u64" },
-              "blocked_on_memory_ns": { "$ref": "#/$defs/u64" },
+              "blocked_on_memory_ns": { "$ref": "#/$defs/u64", "description": "Summed over drivers; from minor 9 without the time a driver spent spilling its own consumers meanwhile (spill_time_ns)." },
               "blocked_on_sink_ns": { "$ref": "#/$defs/u64" },
               "morsels": { "$ref": "#/$defs/u64" },
               "peak_reserved_bytes": { "$ref": "#/$defs/u64", "description": "Summed over drivers: an upper bound of the true peak." },
               "spills": { "$ref": "#/$defs/u64" },
               "spilled_bytes": { "$ref": "#/$defs/u64", "description": "Bytes freed by spills." },
               "spill_files": { "$ref": "#/$defs/u64", "description": "Added within v1 (absent means 0): spill files the operator wrote, requested or on its own." },
-              "spill_write_bytes": { "$ref": "#/$defs/u64", "description": "Added within v1 (absent means 0): bytes written to them, as stored." }
+              "spill_write_bytes": { "$ref": "#/$defs/u64", "description": "Added within v1 (absent means 0): bytes written to them, as stored." },
+              "spill_time_ns": { "$ref": "#/$defs/u64", "description": "Minor 9. Summed over drivers: time servicing spill requests for the operator (writing what it spilled)." }
             }
           },
           "extra": {

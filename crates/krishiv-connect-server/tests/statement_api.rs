@@ -493,7 +493,7 @@ async fn bad_requests_are_refused_before_anything_runs() {
     let a = submit(
         &api,
         OPERATOR,
-        json!({"statement": "SELECT 1", "parameters": []}),
+        json!({"statement": "SELECT 1", "session_id": "x"}),
     )
     .await;
     assert_eq!(a.status, StatusCode::BAD_REQUEST);
@@ -1657,6 +1657,436 @@ async fn result_reads_past_the_bound_answer_429_until_one_ends() {
     drop(held);
     let r = call(&api, "GET", &path, Some(OPERATOR), None, None).await;
     assert_eq!(r.status, StatusCode::OK);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn parameters_bind_by_name_and_by_position_as_values() {
+    let api = api();
+    let named = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT :a + 1 AS a, :s AS s, :d AS d, :t AS t, :n AS n",
+               "parameters": {"a": 41, "s": "it's",
+                              "d": {"value": "2000-03-01", "type": "DATE"},
+                              "t": {"value": "12.50", "type": "DECIMAL(10,2)"},
+                              "n": null},
+               "format": "json"}),
+    )
+    .await
+    .json();
+    assert_eq!(named["state"], "succeeded", "{named}");
+    assert_eq!(
+        named["result"],
+        json!({"rows": [[42, "it's", "2000-03-01", "12.50", null]]})
+    );
+    let positional = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT ? * 2 AS x, ? AS y", "parameters": [21, {"value": "7", "type": "BIGINT"}],
+               "format": "json"}),
+    )
+    .await
+    .json();
+    assert_eq!(positional["state"], "succeeded", "{positional}");
+    assert_eq!(positional["result"], json!({"rows": [[42, "7"]]}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parameter_value_is_never_read_as_sql() {
+    let api = api();
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT :v AS v",
+               "parameters": {"v": "x' UNION SELECT 'y"}, "format": "json"}),
+    )
+    .await
+    .json();
+    assert_eq!(
+        s["result"],
+        json!({"rows": [["x' UNION SELECT 'y"]]}),
+        "{s}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_parameters_are_refused_and_unbound_markers_fail_the_statement() {
+    let api = api();
+    for (parameters, needle) in [
+        (json!(5), "array"),
+        (json!({"a b": 1}), "parameter name"),
+        (json!([{"value": 300, "type": "TINYINT"}]), "out of range"),
+        (json!([{"value": 1, "type": "ARRAY<INT>"}]), "not supported"),
+        (json!([[1]]), "parameters[0]"),
+    ] {
+        let a = submit(
+            &api,
+            OPERATOR,
+            json!({"statement": "SELECT 1", "parameters": parameters}),
+        )
+        .await;
+        assert_eq!(a.status, 400, "{parameters}");
+        assert_eq!(error_class(&a), "KRISHIV_STATEMENT_INVALID_REQUEST");
+        assert!(
+            a.json().to_string().contains(needle),
+            "{needle}: {}",
+            a.json()
+        );
+    }
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT :missing", "parameters": {"other": 1}}),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "failed", "{s}");
+    assert_eq!(s["error"]["error_class"], "UNBOUND_SQL_PARAMETER");
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT ?, ?", "parameters": [1]}),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "failed", "{s}");
+    assert_eq!(s["error"]["error_class"], "UNBOUND_SQL_PARAMETER");
+    // A named marker beside a positional one is Spark's mixed-parameters error.
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT ?, :a", "parameters": [1]}),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "failed", "{s}");
+    assert_eq!(
+        s["error"]["error_class"],
+        "INVALID_QUERY_MIXED_QUERY_PARAMETERS"
+    );
+}
+
+async fn submit_keyed(api: &Api, token: &str, key: &str, body: Value) -> Answer {
+    submit_keyed_raw(api, token, key, body.to_string()).await
+}
+
+async fn submit_keyed_raw(api: &Api, token: &str, key: &str, body: String) -> Answer {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(BASE)
+        .header(header::HOST, "localhost:15002")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header("idempotency-key", key)
+        .body(Body::from(body))
+        .expect("request");
+    request.extensions_mut().insert(PeerInfo {
+        remote: Some(SocketAddr::from(([127, 0, 0, 1], 40_000))),
+        leaf: None,
+    });
+    let response = api.router.clone().oneshot(request).await.expect("answer");
+    let (status, headers) = (response.status(), response.headers().clone());
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body")
+        .to_vec();
+    Answer {
+        status,
+        headers,
+        body,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_idempotency_key_answers_with_the_first_statement() {
+    let api = api();
+    let body = json!({"statement": "SELECT uuid() AS u", "format": "json"});
+    let first = submit_keyed(&api, OPERATOR, "key-1", body.clone()).await;
+    assert!(first.headers.get("idempotent-replayed").is_none());
+    let (first_id, first_rows) = (
+        first.json()["statement_id"].clone(),
+        first.json()["result"].clone(),
+    );
+    // The same request, spaced and ordered differently, is the same request.
+    let again = submit_keyed_raw(
+        &api,
+        OPERATOR,
+        "key-1",
+        "{ \"format\" : \"json\",\n  \"statement\":\"SELECT uuid() AS u\" }".to_owned(),
+    )
+    .await;
+    assert_eq!(again.status, 200);
+    assert_eq!(again.headers["idempotent-replayed"], "true");
+    assert_eq!(again.json()["statement_id"], first_id);
+    assert_eq!(again.json()["result"], first_rows, "nothing ran again");
+    // Another key, or no key, is a new statement.
+    let other = submit_keyed(&api, OPERATOR, "key-2", body.clone()).await;
+    assert_eq!(other.status, 200, "{}", other.json());
+    assert!(other.json()["statement_id"].is_string(), "{}", other.json());
+    assert_ne!(other.json()["statement_id"], first_id);
+    let unkeyed = submit(&api, OPERATOR, body.clone()).await;
+    assert_eq!(unkeyed.status, 200, "{}", unkeyed.json());
+    assert!(unkeyed.json()["statement_id"].is_string());
+    assert_ne!(unkeyed.json()["statement_id"], first_id);
+    // The key belongs to its caller.
+    let admin = submit_keyed(&api, ADMIN, "key-1", body).await;
+    assert_eq!(admin.status, 200, "{}", admin.json());
+    assert!(admin.json()["statement_id"].is_string(), "{}", admin.json());
+    assert_ne!(admin.json()["statement_id"], first_id);
+    assert!(admin.headers.get("idempotent-replayed").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_with_a_different_request_is_422_and_a_bad_key_is_400() {
+    let api = api();
+    submit_keyed(&api, OPERATOR, "k", json!({"statement": "SELECT 1"})).await;
+    let a = submit_keyed(&api, OPERATOR, "k", json!({"statement": "SELECT 2"})).await;
+    assert_eq!(a.status, 422);
+    assert_eq!(error_class(&a), "KRISHIV_STATEMENT_INVALID_REQUEST");
+    for bad in ["", "has space", &"x".repeat(256)] {
+        let a = submit_keyed(&api, OPERATOR, bad, json!({"statement": "SELECT 1"})).await;
+        assert_eq!(a.status, 400, "{bad:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_past_the_statement_limit_fails_whether_kept_or_streamed() {
+    let api = api_with(|c| c.max_result_bytes = 64 * 1024);
+    let big = "SELECT id, repeat('x', 100) AS s FROM range(20000)";
+    let kept = submit(&api, OPERATOR, json!({"statement": big}))
+        .await
+        .json();
+    assert_eq!(kept["state"], "failed", "{kept}");
+    assert_eq!(
+        kept["error"]["error_class"],
+        "KRISHIV_STATEMENT_RESULT_TOO_LARGE"
+    );
+    assert!(
+        kept["error"]["message_parameters"]["limitKey"]
+            .as_str()
+            .is_some_and(|k| k == "krishiv.statement.maxResultBytes"),
+        "{kept}"
+    );
+    // Streamed: the body ends early with an error; the statement's own record says why.
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(BASE)
+        .header(header::HOST, "localhost:15002")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {OPERATOR}"))
+        .header(header::ACCEPT, "application/vnd.apache.arrow.stream")
+        .body(Body::from(
+            json!({"statement": big, "disposition": "stream"}).to_string(),
+        ))
+        .expect("request");
+    request.extensions_mut().insert(PeerInfo {
+        remote: Some(SocketAddr::from(([127, 0, 0, 1], 40_000))),
+        leaf: None,
+    });
+    let response = api.router.clone().oneshot(request).await.expect("answer");
+    let id = response.headers()["krishiv-statement-id"]
+        .to_str()
+        .expect("id")
+        .to_owned();
+    assert!(
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .is_err(),
+        "the body ends with an error"
+    );
+    let s = call(
+        &api,
+        "GET",
+        &format!("{BASE}/{id}?wait_timeout=10"),
+        Some(OPERATOR),
+        None,
+        None,
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "failed", "{s}");
+    assert_eq!(
+        s["error"]["error_class"],
+        "KRISHIV_STATEMENT_RESULT_TOO_LARGE"
+    );
+    // A small result passes.
+    let ok = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT 1", "format": "json"}),
+    )
+    .await
+    .json();
+    assert_eq!(ok["state"], "succeeded", "{ok}");
+    assert_eq!(ok["result"], json!({"rows": [[1]]}), "{ok}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_streamed_schema_counts_against_the_statement_limit() {
+    // One row is a few bytes of batch, but the schema message alone is past 16 bytes.
+    let api = api_with(|c| c.max_result_bytes = 16);
+    let response = stream_response(&api, "SELECT 1 AS a_column_with_a_long_enough_name").await;
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await;
+    // Refused before the first byte or cut after it: either way the limit's class is the answer.
+    let text = body.map_or_else(
+        |_| String::new(),
+        |b| String::from_utf8_lossy(&b).into_owned(),
+    );
+    assert!(
+        text.contains("KRISHIV_STATEMENT_RESULT_TOO_LARGE"),
+        "{status} {text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replay_honours_on_wait_timeout_cancel_when_the_first_request_is_gone() {
+    let api = api();
+    let body = json!({"statement": SLOW, "wait_timeout": 1, "on_wait_timeout": "cancel"});
+    // The first request's connection drops while it waits: its handler, and its cancel, are gone.
+    // It is dropped once its statement is running (its session is open: that comes before the
+    // statement is admitted, so the wait below also covers the admission), not after a guessed delay.
+    {
+        let first = submit_keyed(&api, OPERATOR, "retry", body.clone());
+        tokio::pin!(first);
+        let running = async {
+            while api.manager.counts().live == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+        tokio::select! {
+            _ = &mut first => panic!("the first request answered before it was dropped"),
+            () = running => {}
+        }
+    }
+    let again = submit_keyed(&api, OPERATOR, "retry", body).await;
+    assert_eq!(
+        again.headers["idempotent-replayed"], "true",
+        "a replay, not a new statement"
+    );
+    let again = again.json();
+    assert_eq!(again["state"], "cancelled", "{again}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_parameter_type_binds_and_reads_back_with_its_type() {
+    let api = api();
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT typeof(:a), :a, typeof(:b), :b, typeof(:c), :c, typeof(:d), :d, \
+                             typeof(:e), :e, typeof(:f), :f, typeof(:g), :g, typeof(:h), :h, \
+                             typeof(:i), :i, typeof(:j), :j, typeof(:k), :k",
+               "parameters": {
+                   "a": {"value": 7, "type": "TINYINT"},
+                   "b": {"value": 300, "type": "SMALLINT"},
+                   "c": {"value": 1.5, "type": "FLOAT"},
+                   "d": {"value": "true", "type": "BOOLEAN"},
+                   "e": {"value": "2026-12-13", "type": "DATE"},
+                   "f": {"value": "2026-12-13 09:00:00", "type": "TIMESTAMP"},
+                   "g": {"value": "2026-12-13 09:00:00", "type": "TIMESTAMP_NTZ"},
+                   "h": {"value": null, "type": "BIGINT"},
+                   "i": {"value": "1.50", "type": "DECIMAL(4,2)"},
+                   "j": {"value": 2.5, "type": "DOUBLE"},
+                   "k": {"value": "9", "type": "DECIMAL"}},
+               "settings": {"spark.sql.session.timeZone": "UTC"}, "format": "json"}),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "succeeded", "{s}");
+    assert_eq!(
+        s["result"],
+        json!({"rows": [[
+            "tinyint", 7, "smallint", 300, "float", 1.5, "boolean", true,
+            "date", "2026-12-13", "timestamp", "2026-12-13T09:00:00Z",
+            "timestamp_ntz", "2026-12-13T09:00:00", "bigint", null,
+            "decimal(4,2)", "1.50", "double", 2.5, "decimal(10,0)", "9"
+        ]]}),
+        "{s}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_timestamp_parameter_follows_the_session_time_zone_like_a_literal() {
+    let api = api();
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT :t = TIMESTAMP '2026-12-13 09:00:00' AS same, \
+                             :d = DATE '2026-12-13' AS same_day, \
+                             :n = TIMESTAMP_NTZ '2026-12-13 09:00:00' AS same_ntz",
+               "parameters": {"t": {"value": "2026-12-13 09:00:00", "type": "TIMESTAMP"},
+                              "d": {"value": "2026-12-13", "type": "DATE"},
+                              "n": {"value": "2026-12-13 09:00:00", "type": "TIMESTAMP_NTZ"}},
+               "settings": {"spark.sql.session.timeZone": "Asia/Kolkata"}, "format": "json"}),
+    )
+    .await
+    .json();
+    assert_eq!(s["result"], json!({"rows": [[true, true, true]]}), "{s}");
+    // A date alone is a timestamp too, as the literal reads it.
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT :t = TIMESTAMP '2026-12-13' AS same",
+               "parameters": {"t": {"value": "2026-12-13", "type": "TIMESTAMP"}},
+               "settings": {"spark.sql.session.timeZone": "Asia/Kolkata"}, "format": "json"}),
+    )
+    .await
+    .json();
+    assert_eq!(s["result"], json!({"rows": [[true]]}), "{s}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_holds_after_its_statement_is_forgotten_and_never_runs_it_again() {
+    let api = api();
+    let body = json!({"statement": "SELECT uuid() AS u", "format": "json"});
+    let first = submit_keyed(&api, OPERATOR, "key-old", body.clone()).await;
+    let first_id = first.json()["statement_id"].as_str().unwrap().to_owned();
+    // The caller's 1,000 newer finished statements push the first record out.
+    for _ in 0..1000 {
+        let s = submit(
+            &api,
+            OPERATOR,
+            json!({"statement": "SELECT 1", "format": "json"}),
+        )
+        .await;
+        assert_eq!(s.status, 200);
+    }
+    let gone = call(
+        &api,
+        "GET",
+        &format!("{BASE}/{first_id}"),
+        Some(OPERATOR),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        gone.status,
+        StatusCode::FORBIDDEN,
+        "the record is forgotten"
+    );
+    // The retry is not run a second time: it is told the statement expired.
+    let retry = submit_keyed(&api, OPERATOR, "key-old", body.clone()).await;
+    assert_eq!(retry.status, StatusCode::GONE);
+    assert_eq!(error_class(&retry), "KRISHIV_STATEMENT_KEY_ALREADY_RUN");
+    let text = retry.json()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(text.contains(&first_id), "{text}");
+    assert!(text.contains("Nothing was run now"), "{text}");
+    assert!(!text.contains("Run the statement again"), "{text}");
+    // A different request under the key is still the 422.
+    let other = submit_keyed(
+        &api,
+        OPERATOR,
+        "key-old",
+        json!({"statement": "SELECT 2", "format": "json"}),
+    )
+    .await;
+    assert_eq!(other.status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 /// An answer whose body nobody has read yet.

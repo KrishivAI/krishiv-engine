@@ -43,6 +43,7 @@ import datetime
 import json
 import math
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -124,6 +125,11 @@ def parse_cpu(text: str) -> Cpu:
         elif parts[0][:1] == "q" and parts[0][1:].isdigit() and len(values) == 4:
             q = int(parts[0][1:])
             cpu.queries[q], cpu.elapsed[q] = values[:2], values[2:]
+        elif parts[0][:1] == "q" and parts[0][1:].isdigit() and len(values) == 2:
+            # Before the elapsed columns a line was ``qNN <cold> <hot>``: without them no reading can be told clean,
+            # so every ratio would be missing with no word why.
+            msg = f"{parts[0]}: cpu.tsv has the old three-column form (no elapsed seconds); run the answers pass again"
+            raise ValueError(msg)
     return cpu
 
 
@@ -449,7 +455,11 @@ def main(argv: list[str] | None = None) -> int:
         runs[name] = parse_log(log.read_text(errors="replace"))
         cpu_file = a.out / "answers" / name / "cpu.tsv"
         if a.answers and cpu_file.is_file():
-            cpus[name] = parse_cpu(cpu_file.read_text())
+            try:
+                cpus[name] = parse_cpu(cpu_file.read_text())
+            except ValueError as e:
+                print(f"{cpu_file}: {e}", file=sys.stderr)
+                return 2
         template = a.checkout / name / "template.json"
         base_fields = json.loads(template.read_text()) if template.is_file() else {"system": name}
         record = board_json(base_fields, runs[name], a.machine, a.date)

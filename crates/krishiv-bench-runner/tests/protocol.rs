@@ -411,6 +411,7 @@ fn profile_reports_the_phases_and_matches_run() {
         "\"spill_files\":0",
         "\"spill_bytes\":0",
         "\"blocked_memory_seconds\":",
+        "\"spill_seconds\":",
         "\"drivers\":",
         "\"batches_in\":",
         "\"batches_out\":",
