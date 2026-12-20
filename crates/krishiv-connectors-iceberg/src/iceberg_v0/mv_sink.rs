@@ -523,6 +523,9 @@ impl IcebergMvTable {
                 return Err(e);
             }
         };
+        let set_schema = overwrite
+            .as_ref()
+            .map(|(_, schema, _)| schema.as_struct().clone());
         if let Some((_, schema, fresh_after)) = overwrite {
             new.removals = Some(Removals {
                 row_filter: Some(PushdownExpr::Constant(true)),
@@ -576,6 +579,24 @@ impl IcebergMvTable {
             .find(|s| s.summary().additional_properties.get(WRITE_ID_PROP) == Some(&write_id))
             .map(|s| s.snapshot_id());
         if let Some(id) = ours {
+            // `assert-current-schema-id` cannot see a foreign `add-schema` that took the id
+            // this write computed (CodeRabbit on #1402): the snapshot would cite that schema.
+            // Iceberg has no requirement to prevent it, so it is found here; the next check
+            // sees the snapshot's schema differ from the current one and a refresh repairs it.
+            if let Some(set) = &set_schema {
+                let cited = m
+                    .snapshot_by_id(id)
+                    .and_then(|s| s.schema_id())
+                    .and_then(|sid| m.schema_by_id(sid));
+                if cited.is_none_or(|c| c.as_struct() != set) {
+                    return Err(internal(format!(
+                        "the MV overwrite of the Iceberg table {} committed, but its snapshot \
+                         {id} cites another schema than the one it set (a concurrent schema \
+                         change took the id); the next refresh puts it right",
+                        self.committer.name()
+                    )));
+                }
+            }
             return Ok(Made::Ours(m, id));
         }
         // Not ours: the loop found this group landed by a replay (`Validation::replay_in`, as
