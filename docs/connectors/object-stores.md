@@ -17,6 +17,7 @@ did not have it; 0.3 does).
 | `http://`, `https://` | a web server (range requests) | limited, see below | no |
 | `file://` or a plain path | local disk | yes | yes |
 
+<!-- no-run: needs object-store credentials for s3://my-bucket -->
 ```python
 import krishiv
 
@@ -95,6 +96,7 @@ mkdir -p data/my-bucket
 docker run --rm -p 127.0.0.1:9000:9000 -v "$PWD/data:/data" quay.io/minio/minio server /data
 ```
 
+<!-- no-run: needs object-store credentials for s3://my-bucket -->
 ```python
 for key, value in {
     "fs.s3a.endpoint": "http://127.0.0.1:9000",
