@@ -24,7 +24,14 @@
 //!   whose [`ScanTurn`] is on (its driver holds the result's smallest key)
 //!   stops waiting for parked shares, and a turn that comes on wakes it, so
 //!   a wait never closes a cycle. Every other stream waits for parked
-//!   shares as for any other: parking does not raise the bound below.
+//!   shares as for any other: parking does not raise the bound below. The
+//!   turn is on for one driver at a time, and only while its stream reads
+//!   that driver's smallest key: the driver moves its turn when it claims
+//!   its next morsel, before the stream asks for that morsel's unit, and a
+//!   driver that has claimed none has no turn (the result's
+//!   `Sink::claimed`). A turn left on past its morsel would let each
+//!   driver in turn pass the parked shares once and park holding one unit
+//!   more (MEM-HANG review of 1f31ca8de).
 //! - **Revocation.** The shares are a last-resort spill victim
 //!   ([`Spillable::last_resort`]): when spilling everything else cannot
 //!   fund a request, the arbitrator revokes them, at once and without I/O,
@@ -36,10 +43,8 @@
 //! Over-committed bytes are what the pool does not see. Admission keeps
 //! them to about the budget, or one unit when a single unit is larger (a
 //! stream that already holds a unit's bytes grows its share without
-//! waiting), plus one unit for each stream whose turn is on while others
-//! are parked (one driver at a time, but for a fan-in member's drivers
-//! before their first morsel, which tie at the smallest key), and they are
-//! reported ([`ScanGate::overcommitted`]). The
+//! waiting), plus one unit for the stream whose turn is on while others
+//! are parked, and they are reported ([`ScanGate::overcommitted`]). The
 //! budget is a share of the query's limit rather than a per-driver
 //! constant, so it scales with the limit.
 

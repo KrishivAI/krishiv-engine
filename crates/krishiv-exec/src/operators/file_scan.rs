@@ -722,6 +722,8 @@ struct FileScanLocal {
     /// The driver's turn in an ordered result, handed to every stream it
     /// opens ([`Source::set_turn`]).
     turn: Option<Arc<krishiv_io::ScanTurn>>,
+    /// Where it reports each claim, with the turn ([`Source::set_turn`]).
+    claims: Option<crate::operator::ClaimReport>,
     /// The claimed morsel and its next piece.
     morsel: Option<(usize, usize)>,
     current: Option<Current>,
@@ -1484,6 +1486,11 @@ impl FileScanSource {
                 return Ok(None);
             };
             local.position = Some(ordinal);
+            // Before the morsel's stream asks the gate for memory: with the
+            // last morsel's turn it would pass parked shares it must not.
+            if let Some(c) = &local.claims {
+                c.claimed(ordinal);
+            }
             if m >= g.morsels.len() {
                 return Err(internal(format!("morsel {m} out of {}", g.morsels.len())));
             }
@@ -1882,6 +1889,7 @@ impl Source for FileScanSource {
             consumer: Arc::clone(ctx.consumer().consumer()),
             gate: Arc::clone(ctx.query().scan_gate()),
             turn: None,
+            claims: None,
             morsel: None,
             current: None,
             ahead: None,
@@ -1913,9 +1921,15 @@ impl Source for FileScanSource {
         true
     }
 
-    fn set_turn(&self, local: &mut LocalState, turn: Arc<krishiv_io::ScanTurn>) {
+    fn set_turn(
+        &self,
+        local: &mut LocalState,
+        turn: Arc<krishiv_io::ScanTurn>,
+        claims: crate::operator::ClaimReport,
+    ) {
         if let Some(l) = local.downcast_mut::<FileScanLocal>() {
             l.turn = Some(turn);
+            l.claims = Some(claims);
         }
     }
 

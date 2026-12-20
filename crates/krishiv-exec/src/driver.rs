@@ -605,7 +605,12 @@ impl Driver {
         );
         let local = sink.local_state(&c, &run.sink_global)?;
         if let Some(turn) = sink.scan_turn(&local) {
-            source.set_turn(&mut source_local, turn);
+            let claims = crate::operator::ClaimReport::new(
+                Arc::clone(sink),
+                Arc::clone(&run.sink_global),
+                c.partition(),
+            );
+            source.set_turn(&mut source_local, turn, claims);
         }
         slots.push(Slot {
             ctx: c,

@@ -141,9 +141,16 @@ pub trait Source: Send + Sync {
     /// The driver's turn in an ordered result ([`Sink::scan_turn`]), set
     /// once before its first batch: a source that waits for memory other
     /// drivers' sources hold passes their parked shares only while it is on.
-    /// Default: ignored.
-    fn set_turn(&self, local: &mut LocalState, turn: Arc<krishiv_io::ScanTurn>) {
-        let _ = (local, turn);
+    /// A source that waits for memory between a claim and its first batch
+    /// reports each claim through `claims` before it waits, so the turn is
+    /// the claimed morsel's, not the last one's. Default: ignored.
+    fn set_turn(
+        &self,
+        local: &mut LocalState,
+        turn: Arc<krishiv_io::ScanTurn>,
+        claims: ClaimReport,
+    ) {
+        let _ = (local, turn, claims);
     }
     /// The runtime filters this source applies: the pipeline starts after
     /// the pipelines that publish them, where the dependencies allow it.
@@ -475,6 +482,12 @@ pub trait Sink: Send + Sync {
     fn position(&self, local: &mut LocalState, global: &GlobalState, position: u64) {
         let _ = (local, global, position);
     }
+    /// A source claimed the morsel at ordinal `position` for the driver of
+    /// `partition` ([`ClaimReport`]); its first batch has not come yet.
+    /// Default: ignored.
+    fn claimed(&self, global: &GlobalState, partition: u32, position: u64) {
+        let _ = (global, partition, position);
+    }
     /// The flag that is on while this driver holds the smallest key of an
     /// ordered result ([`expect_ordered`](Self::expect_ordered)), for its
     /// source ([`Source::set_turn`]). Default: none.
@@ -535,5 +548,42 @@ pub trait Sink: Send + Sync {
     /// As [`Operator::extra_metrics`].
     fn extra_metrics(&self) -> crate::metrics::ExtraMetrics {
         Vec::new()
+    }
+}
+
+/// How a source tells its pipeline's sink that it claimed a morsel
+/// ([`Sink::claimed`]), before the morsel's first batch: an ordered result
+/// then moves the driver's turn at the claim (MEM-HANG review of
+/// 1f31ca8de), not after a batch the scan waited for with a stale turn.
+#[derive(Clone)]
+pub struct ClaimReport {
+    sink: Arc<dyn Sink>,
+    global: GlobalState,
+    partition: u32,
+}
+
+impl std::fmt::Debug for ClaimReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaimReport")
+            .field("sink", &self.sink.name())
+            .field("partition", &self.partition)
+            .finish()
+    }
+}
+
+impl ClaimReport {
+    /// The report of the driver of `partition` to `sink`.
+    #[must_use]
+    pub fn new(sink: Arc<dyn Sink>, global: GlobalState, partition: u32) -> Self {
+        Self {
+            sink,
+            global,
+            partition,
+        }
+    }
+
+    /// The driver claimed the morsel at ordinal `position`.
+    pub fn claimed(&self, position: u64) {
+        self.sink.claimed(&self.global, self.partition, position);
     }
 }

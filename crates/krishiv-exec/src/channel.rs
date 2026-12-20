@@ -10,7 +10,8 @@
 //! partition 0 first, and a `UNION ALL`'s first child before its second.
 //! Drivers that read an ordered source (the runner registers them with
 //! [`Sink::expect_ordered`]) report each morsel's claim ordinal
-//! ([`Sink::position`]); their batches reach the channel ordered by
+//! ([`Sink::position`]; a file scan at the claim, [`Sink::claimed`], before
+//! it waits for memory); their batches reach the channel ordered by
 //! `(fan-in member, ordinal)`. The driver holding the smallest such key
 //! sends straight to the channel; the others hold their batches back, in
 //! memory reserved through their consumer (taken, never awaited), at most
@@ -24,7 +25,9 @@
 //!
 //! A driver that has not claimed its first morsel holds the smallest key
 //! of its member (it may still claim any of them): every batch of the
-//! member waits until each of its drivers has started. Once the caller
+//! member waits until each of its drivers has started. Such a driver has no
+//! turn (the flag its scan passes parked decode shares with): only a
+//! driver whose reported claim is the smallest key has one. Once the caller
 //! drops the stream, held batches are dropped and their memory returned at
 //! once. A released batch keeps its memory reserved while it waits in the
 //! channel: the reservation travels with it and is returned when the caller
@@ -313,12 +316,17 @@ impl Order {
         wakers
     }
 
-    /// Turns on the turn of each live driver at the smallest key, and off
-    /// every other.
+    /// Turns on the turn of the live driver at the smallest key, and off
+    /// every other. A driver that has not claimed a morsel has no turn: its
+    /// key ties at the start of its member (so the release waits for it),
+    /// but its claim will be above every claimed ordinal, and the driver
+    /// that claimed the smallest gets the turn at its claim
+    /// ([`Sink::claimed`]; MEM-HANG review of 1f31ca8de).
     fn mark_turns(&self) {
         let min = self.min();
         for t in self.drivers.values() {
-            t.turn.set(!t.ended && Some(t.bound()) == min);
+            t.turn
+                .set(!t.ended && t.position.is_some() && Some(t.bound()) == min);
         }
     }
 }
@@ -532,6 +540,11 @@ impl Sink for ResultSink {
             // An error here means a malformed state: the next `sink` reports it.
             let _ = self.update(global, l.partition, |t| t.position = Some(position));
         }
+    }
+
+    fn claimed(&self, global: &GlobalState, partition: u32, position: u64) {
+        // An error here means a malformed state: the next `sink` reports it.
+        let _ = self.update(global, partition, |t| t.position = Some(position));
     }
 
     fn sink(
@@ -750,9 +763,9 @@ mod tests {
         assert!(received(&sink).is_empty());
     }
 
-    /// The turn is on for the driver at the smallest key only (both before
-    /// their first morsel, where they tie), and follows the key as it
-    /// moves; a driver ahead of the order that must wait says its wait is
+    /// The turn is on for the driver at the smallest key only (neither
+    /// before it claims a morsel), and moves at a claim, before the
+    /// claim's first batch; a driver ahead of the order that must wait says its wait is
     /// for its turn (MEM-HANG review: only that wait parks the scan), while
     /// a full channel is not.
     #[test]
@@ -772,9 +785,15 @@ mod tests {
         };
         assert_eq!(
             on(),
-            (true, true),
-            "before their first morsel both hold the smallest key"
+            (false, false),
+            "a driver that claimed no morsel has no turn"
         );
+        // Driver 1 claims first: the key still waits for driver 0, so no
+        // turn yet; driver 0's claim of the smallest ordinal gives it one.
+        sink.claimed(&g, 1, 1);
+        assert_eq!(on(), (false, false));
+        sink.claimed(&g, 0, 0);
+        assert_eq!(on(), (true, false));
         sink.position(&mut l0, &g, 0);
         sink.position(&mut l1, &g, 1);
         assert_eq!(on(), (true, false));
@@ -786,7 +805,12 @@ mod tests {
         );
         assert_eq!(status(&ok(sink.sink(batch(10), &mut l0, &g))), "more");
         assert!(!sink.waits_on_turn(&l0));
-        // Driver 0 moves past ordinal 1: driver 1's turn.
+        // Driver 0 claims ordinal 2: its turn goes to driver 1 at the
+        // claim, before driver 0's scan asks for memory for it (MEM-HANG
+        // review of 1f31ca8de: a turn kept until the next batch let each
+        // driver pass the parked shares once).
+        sink.claimed(&g, 0, 2);
+        assert_eq!(on(), (false, true));
         sink.position(&mut l0, &g, 2);
         assert_eq!(on(), (false, true));
         assert_eq!(received(&sink), [10, 20]);
