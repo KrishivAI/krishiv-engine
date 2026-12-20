@@ -49,8 +49,9 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 
 ### Unity Catalog
 
-- CLI release binaries (install.sh, GitHub releases), `cargo install krishiv-cli`: the CLI has no `catalog-unity` feature; the Python wheel declares Unity catalogs.
-- Container image: the image's server has no `catalog-unity` feature; the Python wheel declares Unity catalogs.
+- CLI release binaries (install.sh, GitHub releases): the release binaries are built without `catalog-unity`; the Python wheel declares Unity catalogs.
+- Container image: the image's server is built without `catalog-unity`; the Python wheel declares Unity catalogs.
+- `cargo install krishiv-cli`: the default features omit `catalog-unity`; opt in with `--features catalog-unity`; the Python wheel declares Unity catalogs.
 - `krishiv` crate (default features), `krishiv` crate (`full`): the facade has no `unity` feature; depend on `krishiv-catalogs` with feature `unity-session`.
 - npm addon (`npm install krishiv`): the addon has no catalog support yet.
 

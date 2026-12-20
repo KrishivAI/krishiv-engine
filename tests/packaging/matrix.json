@@ -211,17 +211,17 @@
         {
           "artifact": "cli-release",
           "available": false,
-          "reason": "the CLI has no `catalog-unity` feature; the Python wheel declares Unity catalogs"
+          "reason": "the release binaries are built without `catalog-unity`; the Python wheel declares Unity catalogs"
         },
         {
           "artifact": "docker",
           "available": false,
-          "reason": "the image's server has no `catalog-unity` feature; the Python wheel declares Unity catalogs"
+          "reason": "the image's server is built without `catalog-unity`; the Python wheel declares Unity catalogs"
         },
         {
           "artifact": "cargo-install",
           "available": false,
-          "reason": "the CLI has no `catalog-unity` feature; the Python wheel declares Unity catalogs"
+          "reason": "the default features omit `catalog-unity`; opt in with `--features catalog-unity`; the Python wheel declares Unity catalogs"
         },
         {
           "artifact": "crate",

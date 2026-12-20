@@ -229,15 +229,15 @@ const ROWS: &[Row] = &[
         reasons: &[
             (
                 "cargo-install",
-                "the CLI has no `catalog-unity` feature; the Python wheel declares Unity catalogs",
+                "the default features omit `catalog-unity`; opt in with `--features catalog-unity`; the Python wheel declares Unity catalogs",
             ),
             (
                 "cli-release",
-                "the CLI has no `catalog-unity` feature; the Python wheel declares Unity catalogs",
+                "the release binaries are built without `catalog-unity`; the Python wheel declares Unity catalogs",
             ),
             (
                 "docker",
-                "the image's server has no `catalog-unity` feature; the Python wheel declares Unity catalogs",
+                "the image's server is built without `catalog-unity`; the Python wheel declares Unity catalogs",
             ),
             (
                 "crate",
