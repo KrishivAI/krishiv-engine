@@ -80,6 +80,7 @@ impl FormatRegistry {
         let _ = r.register(Arc::new(crate::avro::AvroFormat));
         let _ = r.register(Arc::new(crate::json::JsonFormat));
         let _ = r.register(Arc::new(crate::text_format::TextFormat));
+        let _ = r.register(Arc::new(crate::binary_file::BinaryFileFormat));
         let _ = r.register(Arc::new(crate::orc::OrcFormat));
         let _ = r.register(Arc::new(crate::excel::ExcelFormat));
         r
@@ -200,7 +201,16 @@ mod tests {
         let r = FormatRegistry::with_defaults();
         assert_eq!(
             r.names(),
-            ["avro", "csv", "excel", "json", "orc", "parquet", "text"]
+            [
+                "avro",
+                "binaryFile",
+                "csv",
+                "excel",
+                "json",
+                "orc",
+                "parquet",
+                "text"
+            ]
         );
     }
 }

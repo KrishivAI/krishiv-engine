@@ -107,3 +107,14 @@ pub(crate) fn short_provider(written: &str) -> String {
         written.to_owned()
     }
 }
+
+/// The file formats a table can have.
+pub(crate) const PROVIDERS: &[&str] = &[
+    "parquet",
+    "csv",
+    "json",
+    "text",
+    "orc",
+    "avro",
+    "binaryfile",
+];
