@@ -582,6 +582,11 @@ fn property_changes(
             if turned_on {
                 out.push(MetadataChange::Property { key: key.clone() });
             }
+        } else if key == "delta.enableDeletionVectors" {
+            // §2.4 keeps deletion vectors on: without them a retraction cannot be applied.
+            if truthy(before, key) && !truthy(after, key) {
+                out.push(MetadataChange::Property { key: key.clone() });
+            }
         } else if key == "delta.enableRowTracking" {
             if turned_on {
                 out.push(MetadataChange::ProtocolFeature {
@@ -601,7 +606,7 @@ fn property_changes(
                 what: format!("property `{key}` changed"),
             });
         }
-        // Every other property (deletion vectors, the transaction retention, checkpoints,
+        // Every other property (the transaction retention, checkpoints,
         // `delta.columnMapping.maxColumnId`, user properties) is accepted.
     }
 }

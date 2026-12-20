@@ -452,11 +452,10 @@ fn schema_changes_and_constraints() {
 
 #[test]
 fn properties_follow_the_mv_allow_list() {
-    // Accepted when they arrive: DVs off, a new retention, a user property.
+    // Accepted when they arrive: a new retention, a user property.
     let mut env = Env::new();
-    let mut config = with(&mv_config(), "delta.enableDeletionVectors", "false");
-    config = with(
-        &config,
+    let mut config = with(
+        &mv_config(),
         "delta.setTransactionRetentionDuration",
         "interval 1 days",
     );
@@ -477,6 +476,13 @@ fn properties_follow_the_mv_allow_list() {
             "true",
             MetadataChange::Property {
                 key: "delta.appendOnly".to_owned(),
+            },
+        ),
+        (
+            "delta.enableDeletionVectors",
+            "false",
+            MetadataChange::Property {
+                key: "delta.enableDeletionVectors".to_owned(),
             },
         ),
         (
