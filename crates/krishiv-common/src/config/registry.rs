@@ -40,7 +40,9 @@ mod runtime_filter_bloom;
 mod server;
 mod spill;
 mod sql_session;
+mod state;
 mod statement;
+mod stream;
 mod stream_joins;
 mod ui_embed;
 pub use access::{
@@ -65,12 +67,12 @@ pub use connect_client::{
     REPL_EAGER_EVAL_MAX_NUM_ROWS, REPL_EAGER_EVAL_TRUNCATE, SQL_TIMESTAMP_TYPE,
 };
 pub use io::{
-    IO_BLOCKING_THREADS, IO_CACHE_BLOCK_BYTES, IO_CACHE_DISK_BYTES, IO_CACHE_ENABLED,
-    IO_CACHE_MEMORY_BYTES, IO_CACHE_PATH, IO_COALESCE_BYTES, IO_COALESCE_WASTE_BYTES,
-    IO_COALESCE_WASTE_DIVISOR, IO_CREDENTIALS_REFRESH_SKEW, IO_FOOTER_READ_BYTES,
-    IO_LATE_MATERIALIZATION, IO_LOCAL_ALLOWED_ROOTS, IO_MAX_CONCURRENT_REQUESTS,
-    IO_MAX_REQUEST_BYTES, IO_MAX_RETRIES, IO_METADATA_CACHE_BYTES, IO_MULTIPART_PART_BYTES,
-    IO_OBJECT_STORE_ALLOWED_PREFIXES, IO_PARQUET_BLOOM_FILTER_ENABLED,
+    BINARY_FILE_MAX_LENGTH, IO_BLOCKING_THREADS, IO_CACHE_BLOCK_BYTES, IO_CACHE_DISK_BYTES,
+    IO_CACHE_ENABLED, IO_CACHE_MEMORY_BYTES, IO_CACHE_PATH, IO_COALESCE_BYTES,
+    IO_COALESCE_WASTE_BYTES, IO_COALESCE_WASTE_DIVISOR, IO_CREDENTIALS_REFRESH_SKEW,
+    IO_FOOTER_READ_BYTES, IO_LATE_MATERIALIZATION, IO_LOCAL_ALLOWED_ROOTS,
+    IO_MAX_CONCURRENT_REQUESTS, IO_MAX_REQUEST_BYTES, IO_MAX_RETRIES, IO_METADATA_CACHE_BYTES,
+    IO_MULTIPART_PART_BYTES, IO_OBJECT_STORE_ALLOWED_PREFIXES, IO_PARQUET_BLOOM_FILTER_ENABLED,
     IO_PARQUET_DICTIONARY_FILTER_ENABLED, IO_PARQUET_PAGE_INDEX_ENABLED, IO_PREFETCH_BYTES,
     IO_REQUEST_TIMEOUT,
 };
@@ -100,7 +102,7 @@ pub use runtime_filter_bloom::{
     RUNTIME_FILTER_BLOOM_AT_SCALE, RUNTIME_FILTER_BLOOM_MEMORY_TIER, RUNTIME_FILTER_EQUATED_SITES,
     RUNTIME_FILTER_RESIDUAL_BOUNDS, RUNTIME_FILTER_SMALL_TABLE_WAIT,
 };
-// Every public item of `server` is a config entry (Connect, Flight SQL, server).
+// Every public item of `server` and `state` is a config entry.
 pub use server::*;
 pub use spill::{
     SPILL_COMPRESSION, SPILL_DIR, SPILL_DROP_BEHIND_BYTES, SPILL_MAX_BYTES, SPILL_ZSTD_LEVEL,
@@ -115,10 +117,16 @@ pub use sql_session::{
     SCHEMA_LEVEL_COLLATIONS_ENABLED, SESSION_TIME_ZONE, SQL_DEFAULT_PATH, SQL_PATH_ENABLED,
     STORE_ASSIGNMENT_POLICY, TIME_TRAVEL_AT_SYNTAX_ENABLED, TIME_TYPE,
 };
+pub use state::*;
 pub use statement::{
     STATEMENT_CHUNK_BYTES, STATEMENT_ENABLED, STATEMENT_MAX_ACTIVE_PER_CALLER,
     STATEMENT_MAX_RESULT_BYTES, STATEMENT_MAX_STORE_BYTES, STATEMENT_RESULT_DIR,
     STATEMENT_RESULT_TTL, STATEMENT_STREAM_IDLE_TIMEOUT,
+};
+pub use stream::{
+    EXPERIMENTAL_STREAM_ADAPT_EPOCHS, EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
+    STREAM_MAX_EPOCH_INTERVAL, STREAM_MAX_FRAME_BYTES, STREAM_MIN_INPUT_BYTES,
+    STREAM_RECEIVER_BYTES,
 };
 pub use stream_joins::{EXPERIMENTAL_LOOKUP_JOIN, EXPERIMENTAL_TEMPORAL_JOIN};
 pub use ui_embed::{
@@ -284,10 +292,18 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SPILL_COMPRESSION,
     &SPILL_ZSTD_LEVEL,
     &SPILL_DROP_BEHIND_BYTES,
+    &STATE_MAX_INSTANCES_PER_WORKER,
+    &STATE_PUT_BUFFER_BYTES,
+    &STATE_BLOCK_CACHE_BYTES,
     &EXPERIMENTAL_IVM,
     &EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
     &EXPERIMENTAL_TEMPORAL_JOIN,
     &EXPERIMENTAL_LOOKUP_JOIN,
+    &STREAM_MIN_INPUT_BYTES,
+    &STREAM_RECEIVER_BYTES,
+    &STREAM_MAX_FRAME_BYTES,
+    &STREAM_MAX_EPOCH_INTERVAL,
+    &EXPERIMENTAL_STREAM_ADAPT_EPOCHS,
     &RUNTIME_FILTER_BLOOM_AT_SCALE,
     &RUNTIME_FILTER_BLOOM_MEMORY_TIER,
     &RUNTIME_FILTER_EQUATED_SITES,
@@ -377,6 +393,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &METRICS_ENABLED,
     &AVRO_COMPRESSION_CODEC,
     &AVRO_DATETIME_REBASE_MODE_IN_READ,
+    &BINARY_FILE_MAX_LENGTH,
     &AGENT_GATE_BYTES,
     &SHARE_CTE_INSTANCES,
     &EAGER_AGGREGATION,
@@ -675,7 +692,8 @@ pub static MEMORY_SPILL_WAIT_TIMEOUT: ConfigEntry = ConfigEntry {
     default: Some(ConfigValue::Duration(Duration::from_secs(2))),
     doc: "How long the memory arbitrator waits for a consumer asked to spill to begin spilling \
           before it gives up on it and aborts the query furthest above its fair share of memory. \
-          A spill that has begun is awaited to its end.",
+          A spill that has begun is awaited to its end. Also the longest a spill write refused its \
+          scratch memory waits for other spill writes to give it back.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.1.0",
@@ -1090,18 +1108,6 @@ pub static EXPERIMENTAL_IVM: ConfigEntry = ConfigEntry {
     doc: "Experimental: incremental maintenance of materialized views.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
-    version_added: "0.1.0",
-    spark_alias: None,
-};
-
-/// Experimental: unaligned streaming checkpoints.
-pub static EXPERIMENTAL_UNALIGNED_CHECKPOINTS: ConfigEntry = ConfigEntry {
-    key: "krishiv.experimental.unalignedCheckpoints",
-    value_type: ValueType::Bool,
-    default: Some(ConfigValue::Bool(false)),
-    doc: "Experimental: allow unaligned checkpoints under sustained backpressure.",
-    scope: Scope::Cluster,
-    settable_by: SettableBy::Startup,
     version_added: "0.1.0",
     spark_alias: None,
 };

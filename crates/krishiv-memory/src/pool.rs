@@ -107,7 +107,7 @@ impl MemoryConfig {
             quantum: size(config.get(&MEMORY_RESERVATION_QUANTUM)).unwrap_or(1 << 20),
             spill_wait_timeout: duration(
                 config.get(&MEMORY_SPILL_WAIT_TIMEOUT),
-                Duration::from_secs(2),
+                DEFAULT_SPILL_WAIT_TIMEOUT,
             ),
             abort_release_timeout: duration(
                 config.get(&MEMORY_ABORT_RELEASE_TIMEOUT),
@@ -184,6 +184,9 @@ impl Drop for WaitGuard<'_> {
         self.0.waiters.fetch_sub(1, Ordering::SeqCst);
     }
 }
+
+/// `krishiv.memory.spillWaitTimeout` when unset.
+pub(crate) const DEFAULT_SPILL_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// State shared by every node of one tree.
 pub(crate) struct Shared {
@@ -1058,6 +1061,10 @@ impl TreePool {
 }
 
 impl MemoryPool for TreePool {
+    fn spill_wait_timeout(&self) -> Duration {
+        self.node.shared.spill_wait_timeout
+    }
+
     fn child(&self, name: &str, limit: Option<usize>) -> Arc<dyn MemoryPool> {
         self.child_pool(name, limit)
     }

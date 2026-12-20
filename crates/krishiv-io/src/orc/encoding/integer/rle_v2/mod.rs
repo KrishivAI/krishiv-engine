@@ -497,8 +497,9 @@ fn determine_variable_run_encoding<N: NInt, S: EncodingSign>(
     // In Java implementation, Patched Base encoding base value cannot exceed 56
     // bits in value otherwise it can overflow the maximum 8 bytes used to encode
     // the value when signed MSB encoding is used (adds an extra bit).
+    // Krishiv: `unsigned_abs` (i64::MIN has no `abs`); its magnitude is past the limit too.
     let min = min.as_i64();
-    if min.abs() >= BASE_VALUE_LIMIT && min != i64::MIN {
+    if min.unsigned_abs() >= BASE_VALUE_LIMIT.unsigned_abs() {
         for v in literals.iter_mut() {
             *v = S::zigzag_encode(*v);
         }
@@ -559,6 +560,7 @@ fn determine_variable_run_encoding<N: NInt, S: EncodingSign>(
 #[cfg(test)]
 mod tests {
 
+    use crate::orc::error::OrcError;
     use std::io::Cursor;
 
     use arrow_buffer::ToByteSlice;
@@ -732,6 +734,13 @@ mod tests {
         reader.decode(&mut actual)?;
 
         Ok(actual)
+    }
+
+    #[test]
+    fn a_run_whose_minimum_is_i64_min_encodes_without_overflow() -> Result<()> {
+        let values = [i64::MIN, i64::MIN + 2, i64::MIN + 1, i64::MIN + 3];
+        assert_eq!(roundtrip_helper::<_, SignedEncoding>(&values)?, values);
+        Ok(())
     }
 
     #[test]
@@ -930,8 +939,10 @@ mod tests {
         // Try to decode should result in empty read (no more data)
         let mut batch = vec![0; 1];
         let result = decoder.decode(&mut batch);
-        // EOF is acceptable when stream is exhausted
-        assert!(result.is_err() || batch[0] == 0);
+        assert!(
+            matches!(result, Err(OrcError::OutOfSpec { .. })),
+            "decoding past the end is an error, got {result:?}"
+        );
 
         Ok(())
     }
