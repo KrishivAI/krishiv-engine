@@ -3691,6 +3691,7 @@ dependencies = [
  "insta",
  "krishiv-common",
  "krishiv-functions",
+ "krishiv-io",
  "krishiv-kernels",
  "krishiv-plan",
  "krishiv-sql",

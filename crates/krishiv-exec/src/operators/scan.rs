@@ -143,6 +143,10 @@ pub struct ScanPushdowns {
     /// `P3-sortagg-morsel-runs.md` §2). Scans that cannot prove bounds
     /// leave the cell unfilled, which reads as no proof.
     pub sorted_bounds: Option<super::SortedBoundsTarget>,
+    /// Variant extractions (design 0.4-VS1 §3): each named variant column
+    /// is returned as the struct of its fields. Only for a scan that
+    /// [`supports_variant_requests`](ScanPushdown::supports_variant_requests).
+    pub variant_requests: Vec<krishiv_io::VariantRequest>,
 }
 
 /// The rows of one file [`ScanPushdown::take`] reads.
@@ -180,8 +184,20 @@ pub trait ScanPushdown: Send + Sync {
         let _ = referenced;
         false
     }
+    /// Whether `column` is a partition column of the table: a value per
+    /// file, so a runtime filter on it can skip whole files (Spark's dynamic
+    /// partition pruning targets only such columns). The default is false.
+    fn is_partition_column(&self, column: &ColumnPath) -> bool {
+        let _ = column;
+        false
+    }
     /// Whether [`ScanPushdowns::selection`] is honoured.
     fn supports_selection(&self) -> bool {
+        false
+    }
+    /// Whether [`ScanPushdowns::variant_requests`] is honoured. The
+    /// default is false: the scan would return the variant itself.
+    fn supports_variant_requests(&self) -> bool {
         false
     }
     /// The source reading `pushdowns`.

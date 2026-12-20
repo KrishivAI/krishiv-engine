@@ -51,6 +51,7 @@ mod row_filter;
 mod thrift_guard;
 mod variant;
 mod variant_check;
+pub(crate) mod variant_read;
 #[cfg(test)]
 mod variant_shred_tests;
 mod write;
@@ -480,6 +481,7 @@ impl FileFormat for ParquetFormat {
         c.row_index = true;
         c.selection = true;
         c.write = true;
+        c.variant_requests = true;
         c.random_access = Some(Granularity::Unit);
         c
     }
