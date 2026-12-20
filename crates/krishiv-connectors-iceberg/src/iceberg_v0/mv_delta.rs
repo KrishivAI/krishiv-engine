@@ -133,6 +133,14 @@ impl IcebergMvTable {
         let Some(head_id) = head else {
             return self.onto_empty(w, commit, &base, change).boxed().await;
         };
+        // A group that committed this epoch after the caller's mark check is on the ref already:
+        // its keys are in the table, so resolving positions would call them a mismatch. Found on
+        // the metadata loaded for this attempt, before any row is read.
+        if let Some(replay) = data_changed_since(commit, head).replay_in(&base, &self.ref_name) {
+            return Ok(DeltaAttempt::Done(SinkCommit::NoOp {
+                version: version_at(&base, &self.ref_name, Some(replay.snapshot_id())),
+            }));
+        }
         let table = w.table.at_metadata(base.clone())?;
         let target = Arc::new(WriteTarget {
             committer: Arc::clone(&self.committer),

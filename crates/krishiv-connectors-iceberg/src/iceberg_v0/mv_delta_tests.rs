@@ -713,3 +713,26 @@ fn an_insert_onto_an_empty_ref_finds_a_replay_of_its_own_epoch_in_the_window() {
     );
     assert_eq!(read_back(&f.env, &f.catalog), rendered(&[(1, "n1")]));
 }
+
+#[test]
+fn a_keyed_insert_of_an_epoch_that_landed_after_the_mark_check_is_a_noop() {
+    let f = Fixture::new(ixn_schema());
+    let sink = mv_sink(&f, "main");
+    let first = seeded(&f, &sink, &[(0, "n0")]);
+    let delta = keyed(&[(1, "n1", 1)]);
+    let landed = committed(apply(&f, &sink, &commit(own(), 2), first, &delta));
+    // The replay is the head `check` returned: resolving would call its key an existing one.
+    let out = f
+        .env
+        .rt
+        .block_on(sink.apply_delta(&commit(own(), 2), "t", landed.clone(), &delta))
+        .unwrap();
+    assert!(
+        matches!(&out, DeltaAttempt::Done(SinkCommit::NoOp { version }) if *version == landed),
+        "{out:?}"
+    );
+    assert_eq!(
+        read_back(&f.env, &f.catalog),
+        rendered(&[(0, "n0"), (1, "n1")])
+    );
+}
