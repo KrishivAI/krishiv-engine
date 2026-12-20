@@ -37,7 +37,7 @@ DOCS = pathlib.Path("docs")
 PAGES = [DOCS / "get-started" / "index.md", DOCS / "guides" / "pyspark-migration.md"]
 NO_RUN = re.compile(r"^<!-- no-run(?::\s*(.*?))?\s*-->\s*$")
 EXCEPTIONS = pathlib.Path(__file__).with_name("docs_examples_exceptions.txt")
-OPEN_FENCE = re.compile(r"^```(\S*)")
+OPEN_FENCE = re.compile(r"^(\s*)```(\S*)")
 
 
 def steps(text: str) -> list[tuple[str, str, str | None]]:
@@ -58,11 +58,12 @@ def steps(text: str) -> list[tuple[str, str, str | None]]:
             pending = None
             i += 1
             continue
-        lang = fence.group(1)
+        indent, lang = fence.group(1), fence.group(2)
         body: list[str] = []
         i += 1
-        while i < len(lines) and lines[i] != "```":
-            body.append(lines[i])
+        while i < len(lines) and lines[i].strip() != "```":
+            # A fence inside a list item is indented; strip the fence's indent from its body.
+            body.append(lines[i][len(indent) :] if lines[i].startswith(indent) else lines[i].lstrip())
             i += 1
         i += 1  # the closing fence
         kind = "python" if lang in ("python", "py") else "sql" if lang == "sql" else None
@@ -220,9 +221,11 @@ def main() -> int:
                 result = json.loads(line[len("RESULT ") :])
             else:
                 print(line)
-        if proc.returncode != 0 and result["failed"] == 0:
-            result["failed"] = 1
-            print(f"FAIL {t}: child exited {proc.returncode}")
+        if proc.returncode != 0:
+            if result["failed"] == 0:
+                result["failed"] = 1
+                print(f"FAIL {t}: child exited {proc.returncode}")
+            # Print the traceback whenever the child failed, even when it counted its own failures.
             print(proc.stderr[-2000:], file=sys.stderr)
         total["pages"] += 1
         total["run"] += result["run"]
