@@ -14,6 +14,7 @@ pub mod checkpoint_file;
 pub mod context;
 pub mod coordinator;
 pub mod delivery;
+pub mod join_bounds;
 pub mod late;
 pub mod late_rows;
 pub mod manifest;

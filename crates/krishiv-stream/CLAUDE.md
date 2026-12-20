@@ -50,6 +50,9 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   operator from `BarrierAck::late_rows`, alerted per epoch, and optionally written to `<target>__late`).
 - `propagate.rs` (+ `propagate/tests.rs`): `operator_views`, `PropNode`, `OutputWatermark`, `StatefulOpId` (S5 step B;
   each stateful operator's input watermark, Spark's `PropagateWatermarkSimulator`).
+- `join_bounds.rs` (+ `join_bounds/tests.rs`): `Conjunct`, `TimeTerm`, `JoinInputs`, `StateCleanup`, `state_value_watermark`,
+  `state_cleanup`, `watermark_bound` (S13 part A; Spark's `StreamingJoinHelper` and `getStateWatermarkPredicates` over a
+  summary of the analyzed join condition; tested against every join plan of `tests/spark-golden/streaming/join/`).
 - `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2); its JSON form lives only in the private `wire` module.
 
 ## ADRs (in `../krishiv-internal/adr/`)
