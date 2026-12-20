@@ -1951,6 +1951,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-connector-sdk"
+version = "0.0.2"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "futures-core",
+]
+
+[[package]]
 name = "krishiv-connectors-delta"
 version = "0.3.0"
 dependencies = [
@@ -1998,6 +2007,7 @@ dependencies = [
  "futures",
  "hashbrown",
  "krishiv-common",
+ "krishiv-connector-sdk",
  "krishiv-functions",
  "krishiv-io",
  "krishiv-kernels",
@@ -2207,6 +2217,7 @@ dependencies = [
  "futures",
  "iana-time-zone",
  "krishiv-common",
+ "krishiv-connector-sdk",
  "krishiv-exec",
  "krishiv-functions",
  "krishiv-io",
