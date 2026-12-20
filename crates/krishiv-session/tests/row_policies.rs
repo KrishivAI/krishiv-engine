@@ -500,3 +500,155 @@ fn projection_windows_and_caches_read_through_the_policy() {
     assert_eq!(ints(&run(&s, "SELECT a FROM t").unwrap()), [2, 3]);
     assert_eq!(ints(&run(&s, "SELECT b FROM t").unwrap()), [0, 0]);
 }
+
+/// The one text value of `EXPLAIN`.
+fn text_of(batches: &[RecordBatch]) -> String {
+    let c = batches[0].column(0);
+    c.as_string_view_opt().map_or_else(
+        || c.as_string::<i32>().value(0).to_owned(),
+        |v| v.value(0).to_owned(),
+    )
+}
+
+/// The policy of the tests below: its filter and mask hold numbers no query of theirs does.
+fn secret_policy() -> Arc<Filtered> {
+    policy(Some("a < 7919"), &[("b", "b + 6101")])
+}
+
+/// Every text form of `EXPLAIN` of a read through a policy prints the barrier and stops there.
+#[test]
+fn explain_stops_at_the_barrier() {
+    let s = session(secret_policy());
+    let query = "SELECT x.a, y.b FROM t x JOIN t y ON x.a = y.a WHERE x.a IN (SELECT a FROM t)";
+    let mut texts = Vec::new();
+    for mode in ["", "EXTENDED", "FORMATTED", "COST", "ANALYZE"] {
+        let rows = run(&s, &format!("EXPLAIN {mode} {query}")).unwrap();
+        let text = text_of(&rows);
+        texts.push((mode.to_owned(), text));
+    }
+    let df = block_on(s.sql(query)).unwrap();
+    let verbose = block_on(df.explain_verbose()).unwrap();
+    texts.push(("verbose".to_owned(), verbose.to_json()));
+    let estimate = block_on(df.estimate()).unwrap();
+    assert_eq!((estimate.scan_bytes, estimate.rows), (None, None));
+    texts.push(("estimate".to_owned(), estimate.plan.join("\n")));
+    for (mode, text) in texts {
+        assert!(text.contains("SecurityBarrier"), "{mode}: {text}");
+        for hidden in ["7919", "6101", "Statistics(", "Scan "] {
+            assert!(!text.contains(hidden), "{mode}: {hidden}: {text}");
+        }
+    }
+}
+
+/// The statistics of a table no policy guards are still shown beside a guarded one.
+#[test]
+fn explain_cost_keeps_the_numbers_of_an_open_table() {
+    let s = session(Arc::new(OnlyT(secret_policy())));
+    let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int32, false)]));
+    let batch = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![Arc::new(Int32Array::from(vec![1, 2]))],
+    )
+    .unwrap();
+    s.register_batches("o", schema, vec![batch]).unwrap();
+    let rows = run(&s, "EXPLAIN COST SELECT t.a FROM t JOIN o ON t.a = o.k").unwrap();
+    let text = text_of(&rows);
+    for line in text.lines() {
+        if line.contains("Join") || line.contains("SecurityBarrier") {
+            assert!(!line.contains("Statistics("), "{text}");
+        }
+    }
+    assert!(text.contains("Statistics("), "{text}");
+}
+
+/// A profile holds no counter of an operator under the barrier, and the query's row in
+/// `system.queries` no total or operator at all.
+#[test]
+fn a_profile_holds_nothing_below_the_barrier() {
+    // One of the three rows is admitted, so a 3 in a counter is the hidden count.
+    let s = session(Arc::new(OnlyT(policy(Some("a = 1"), &[]))));
+    let df = block_on(s.sql("SELECT a + 1 AS n FROM t")).unwrap();
+    let (rows, profile) = block_on(df.collect_with_profile()).unwrap();
+    assert_eq!(ints(&rows), [2]);
+    let seen: Vec<u64> = profile
+        .metrics
+        .operators
+        .values()
+        .flat_map(|e| [e.metrics.rows_in, e.metrics.rows_out])
+        .collect();
+    assert!(!seen.is_empty() && !seen.contains(&3), "{seen:?}");
+    let json = profile.to_json();
+    assert!(json.contains("SecurityBarrier"), "{json}");
+    assert!(!json.contains("estimated_rows"), "{json}");
+
+    let totals = run(
+        &s,
+        "SELECT count(bytes_read) + count(files_read) FROM system.queries \
+         WHERE query_text LIKE 'SELECT a + 1 AS n%'",
+    )
+    .unwrap();
+    assert_eq!(ints(&totals), [0]);
+}
+
+/// An error a policy expression raises names a value of a hidden row: the reader is told of a
+/// refusal that shows none of it, whichever place of the query reads the table.
+#[test]
+fn an_error_of_the_policy_is_a_refusal_without_its_text() {
+    for p in [
+        policy(Some("60 / (b - 20) > 0"), &[]),
+        policy(Some("CAST(concat('row', b) AS INT) > 0"), &[]),
+        policy(Some("a > 0 AND 60 / (b - 20) > 0"), &[]),
+        policy(None, &[("b", "CAST(concat('row', b) AS INT)")]),
+        policy(Some("a = 1"), &[("b", "CAST(concat('row', b) AS INT)")]),
+    ] {
+        // `system.queries` itself is read whole.
+        let s = session(Arc::new(OnlyT(p)));
+        for sql in [
+            "SELECT a, b FROM t",
+            "SELECT b, count(*) FROM t GROUP BY b",
+            "SELECT x.a FROM (SELECT 1 AS a) x WHERE x.a < (SELECT sum(b) FROM t)",
+            "WITH c AS (SELECT b FROM t) SELECT x.b FROM c x JOIN c y ON x.b = y.b",
+        ] {
+            let e = run(&s, sql).unwrap_err();
+            assert_eq!(e.error_class().name(), DENIED, "{sql}: {e}");
+            assert!(e.query_contexts().is_empty() && e.pending_site().is_none());
+            let text = format!("{e} {e:?}");
+            for hidden in ["row10", "row20", "row30", "DIVIDE", "CAST", "concat", "60"] {
+                assert!(!text.contains(hidden), "{sql}: {hidden}: {text}");
+            }
+        }
+        // The query's row in `system.queries` names the refusal, not the error's class.
+        let rows = run(
+            &s,
+            "SELECT count(*) FROM system.queries \
+             WHERE error_class LIKE 'DIVIDE%' OR error_class LIKE 'CAST%'",
+        )
+        .unwrap();
+        assert_eq!(ints(&rows), [0]);
+    }
+}
+
+/// The policy's own error handling still works, and the reader's own expression, which sees only
+/// admitted rows and masked values, raises its error as Spark does.
+#[test]
+fn errors_the_policy_handles_and_errors_of_the_reader_are_unchanged() {
+    let s = session(policy(
+        Some("coalesce(try_divide(60, b - 20), 1) <> 0"),
+        &[("b", "coalesce(try_cast(concat('row', b) AS INT), 7)")],
+    ));
+    assert_eq!(ints(&run(&s, "SELECT b FROM t").unwrap()), [7, 7, 7]);
+    let e = run(&s, "SELECT 1 / (b - 7) FROM t").unwrap_err();
+    assert_eq!(e.error_class().name(), "DIVIDE_BY_ZERO", "{e}");
+    assert!(!e.query_contexts().is_empty());
+
+    // Row 2 is hidden, so dividing by it raises nothing.
+    let s = session(policy(Some("a <> 2"), &[]));
+    assert_eq!(
+        run(&s, "SELECT 60 / (b - 20) FROM t")
+            .unwrap()
+            .iter()
+            .map(RecordBatch::num_rows)
+            .sum::<usize>(),
+        2
+    );
+}

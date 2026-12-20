@@ -29,6 +29,7 @@ use crate::metrics::QueryMetrics;
 use crate::physical::{PhysNode, PhysicalPlan, SHARED_PLAN, WITH_SHARED};
 use crate::planner::{ExplainNode, NodeFacts};
 pub use ids::{dense_ids, dense_ids_all};
+use std::ops::Range;
 use std::sync::Arc;
 
 pub use scans::{ProfileScan, ScanColumn, profile_scans};
@@ -82,7 +83,14 @@ impl ProfileNode {
     /// The tree of `plan` with node ids.
     #[must_use]
     pub fn of(plan: &PhysicalPlan) -> Self {
+        Self::with_hidden(plan).0
+    }
+
+    /// The tree of `plan`, and the ids of the nodes under its security barriers (E14), which the
+    /// tree does not show.
+    fn with_hidden(plan: &PhysicalPlan) -> (Self, Vec<Range<u32>>) {
         let mut next = 0;
+        let mut hidden = Vec::new();
         let mut children: Vec<Self> = plan
             .shared()
             .iter()
@@ -90,11 +98,11 @@ impl ProfileNode {
                 id: None,
                 name: SHARED_PLAN.to_owned(),
                 detail: format!("#{}", s.id.0),
-                children: vec![annotate(&s.plan, &s.explain, &mut next)],
+                children: vec![annotate(&s.plan, &s.explain, &mut next, &mut hidden)],
                 facts: None,
             })
             .collect();
-        let root = annotate(plan.root(), plan.explain(), &mut next);
+        let root = annotate(plan.root(), plan.explain(), &mut next, &mut hidden);
         let mut tree = if children.is_empty() {
             root
         } else {
@@ -108,7 +116,7 @@ impl ProfileNode {
             }
         };
         tree.dense_ids();
-        tree
+        (tree, hidden)
     }
 
     /// Renumbers the planner's high expression ids across every node's
@@ -159,8 +167,21 @@ const SUBQUERY: &str = "Subquery";
 /// as instantiation does) while walking `e`, the same subtree as `EXPLAIN`
 /// prints it. Where the two disagree on a node's inputs, the inputs keep
 /// their text without ids (and the numbering skips their subtrees).
-fn annotate(p: &PhysNode, e: &ExplainNode, next: &mut u32) -> ProfileNode {
+///
+/// A security barrier's line stands for `p` and everything below it: it has no id, and the ids it
+/// stands for are added to `hidden`.
+fn annotate(
+    p: &PhysNode,
+    e: &ExplainNode,
+    next: &mut u32,
+    hidden: &mut Vec<Range<u32>>,
+) -> ProfileNode {
     let id = *next;
+    if e.is_barrier() {
+        *next = id.saturating_add(size(p));
+        hidden.push(id..*next);
+        return ProfileNode::unmatched(e);
+    }
     *next = next.saturating_add(1);
     let inputs = p.children();
     let children = if inputs.len() == e.children.len() {
@@ -172,10 +193,10 @@ fn annotate(p: &PhysNode, e: &ExplainNode, next: &mut u32) -> ProfileNode {
                     id: None,
                     name: e.name.clone(),
                     detail: e.detail.clone(),
-                    children: vec![annotate(p, inner, next)],
+                    children: vec![annotate(p, inner, next, hidden)],
                     facts: None,
                 },
-                _ => annotate(p, e, next),
+                _ => annotate(p, e, next, hidden),
             })
             .collect()
     } else {
@@ -303,11 +324,17 @@ pub struct ProfileIdentity {
 }
 
 impl QueryProfile {
-    /// The profile of `plan` run with `metrics`.
+    /// The profile of `plan` run with `metrics`, without the counters of the operators under a
+    /// security barrier (E14): they count the rows its policy hides.
     #[must_use]
-    pub fn new(plan: &PhysicalPlan, metrics: QueryMetrics, detailed: bool) -> Self {
+    pub fn new(plan: &PhysicalPlan, mut metrics: QueryMetrics, detailed: bool) -> Self {
+        let (tree, hidden) = ProfileNode::with_hidden(plan);
+        metrics.operators.retain(|_, e| {
+            !e.node
+                .is_some_and(|n| hidden.iter().any(|h| h.contains(&n)))
+        });
         Self {
-            plan: ProfileNode::of(plan),
+            plan: tree,
             metrics,
             detailed,
             planning: None,
