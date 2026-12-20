@@ -42,6 +42,10 @@ env:
 #   measurement made by `budgets-measure` here, compared with the main
 #   measurement of main-measure.yml).
 # - Never use `pull_request_target` (enforced by `cargo xtask workflow-lint`).
+# - Celesto CI trial (ADR 0029, amendment 2026-12-17): text-lint, fmt, machete and layering run on `celesto-memory`
+#   on pull requests from a branch of this repository. Everything else, the merge queue included, runs on
+#   GitHub-hosted runners. The repository variable KRISHIV_CELESTO=off switches them back. `cargo xtask workflow-lint`
+#   accepts this `runs-on` value only whole and only in this file.
 
 # Every third-party action is pinned to a full commit SHA (enforced by
 # `cargo xtask workflow-lint`) with its version in a trailing comment; Renovate
@@ -56,6 +60,7 @@ jobs:
     # marking it ready starts the full run (`ready_for_review`). A skipped job satisfies a required check,
     # so a draft's green skips are NOT a pass: on a draft this job fails at once, which keeps the PR red
     # (a draft cannot merge) until `ready_for_review` re-runs it.
+    # GitHub-hosted on purpose: other jobs trust its outputs (which jobs run, the wheel matrix).
     runs-on: ubuntu-latest
     # `pull-requests: read`: the `run-full-ci` label (CI split).
     permissions:
@@ -64,6 +69,8 @@ jobs:
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
       python: ${{ steps.python.outputs.python }}
+      # Manifest, lock, publish script or this workflow changed: a pull request then also runs release-dry-run.
+      manifests: ${{ steps.python.outputs.manifests }}
       js: ${{ steps.js.outputs.js }}
       # Tier 1 (owner 2026-12-05, three CI tiers): a pull request tests only the crates it changes and their
       # dependents. `packages` is `-p a -p b`, empty for the whole workspace (merge queue, nightly, or a change
@@ -127,6 +134,12 @@ jobs:
             python=false
           fi
           echo "python=$python" >> "$GITHUB_OUTPUT"
+          manifests=true
+          if [ "$EVENT" = "pull_request" ] && ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
+            | grep -qE '(^|/)Cargo\.(toml|lock)$|^\.github/scripts/publish-dry-run\.sh$|^\.github/workflows/ci\.yml$|^rust-toolchain\.toml$'; then
+            manifests=false
+          fi
+          echo "manifests=$manifests" >> "$GITHUB_OUTPUT"
           echo "wheel targets: $python"
       # The test scope of a pull request: the changed crates and every crate that depends on them
       # (`cargo xtask coverage-scope --tests`). A path that can affect every crate (the root manifest, the lock file,
@@ -241,7 +254,7 @@ jobs:
   # Formatting and spelling of non-Rust files; no Rust toolchain needed.
   text-lint:
     if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'celesto-memory' || 'ubuntu-latest' }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -434,7 +447,9 @@ jobs:
       - name: python/public-api.txt
         run: python3 -I tests/scripts/python_public_api.py --check
       # The interface parity matrix reads public-api.txt, js/src and the generated SQL pages: this
-      # fails when one of them changes format, which would silently empty a column.
+      # fails when one of them changes format (which would silently empty a column), on a new gap
+      # on any surface (tests/parity/gap-baseline.json, exceptions.json) and when
+      # tests/parity/capabilities.json is stale (IE-5).
       - name: Parity matrix sources
         run: python3 -I tests/scripts/gen_parity_matrix.py --check
       # IE-12: every errorClass a surface raises is in a registry, and pinned SQLSTATEs match it.
@@ -444,7 +459,7 @@ jobs:
   fmt:
     needs: changes
     if: needs.changes.outputs.rust == 'true' && github.event_name != 'merge_group'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'celesto-memory' || 'ubuntu-latest' }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -746,7 +761,7 @@ jobs:
   machete:
     needs: changes
     if: needs.changes.outputs.rust == 'true' && github.event_name != 'merge_group'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'celesto-memory' || 'ubuntu-latest' }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -823,7 +838,7 @@ jobs:
   layering:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.KRISHIV_CELESTO != 'off' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'celesto-memory' || 'ubuntu-latest' }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -973,6 +988,11 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: fuzz
+      # cargo-fuzz has no --locked and rewrites a stale lock file without a word (krishiv-io's
+      # brotli-decompressor, num-traits and thiserror edges were missing for weeks). Fail instead.
+      - name: The committed fuzz/Cargo.lock is current
+        working-directory: fuzz
+        run: cargo metadata --locked --format-version 1 > /dev/null
       - name: Build every fuzz target
         working-directory: fuzz
         # cargo-fuzz builds for its own compile-time target unless told
@@ -1092,8 +1112,9 @@ jobs:
   # script runs on a scratch copy (see its header and RELEASING.md).
   release-dry-run:
     needs: changes
-    # Tier 3 (owner 2026-12-05): nightly and release branches only.
-    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    # Owner 2026-12-19: also in the merge queue (main-push.yml found a broken publish order only after the merge), and on a
+    # pull request only when a manifest, the lock file, the script or this workflow changed (`changes.manifests`).
+    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.manifests == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1621,13 +1642,25 @@ jobs:
       actions: read
     uses: $/.github/workflows/wheels.yml
 
+  # Owner 2026-12-19: the Arm wheels (abi3, cp314t) also in the merge queue, only when the wheels can change
+  # (`changes.python`: krishiv-python, python/, Cargo.toml/lock, wheels.yml, ...). The other targets stay nightly.
+  wheels-aarch64:
+    needs: changes
+    if: needs.changes.outputs.python == 'true' && github.event_name == 'merge_group'
+    permissions:
+      contents: read
+      actions: read
+    uses: $/.github/workflows/wheels.yml
+    with:
+      aarch64_only: true
+
   # Required-check summary for the `wheels` matrix: a skipped matrix job reports
   # under an unexpanded name, so the legs themselves cannot be required. This job
   # always reports and passes when the wheels passed or were skipped (no Rust change).
   # It covers building, testing and measuring the wheels; their size is gated by
   # the `wheel-sizes` job below (label-aware), which is required too.
   wheels-ok:
-    needs: [changes, wheels, wheels-targets]
+    needs: [changes, wheels, wheels-targets, wheels-aarch64]
     if: always() && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1642,6 +1675,7 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           RESULT: ${{ needs.wheels.result }}
           TARGETS: ${{ needs.wheels-targets.result }}
+          ARM: ${{ needs.wheels-aarch64.result }}
           EVENT: ${{ github.event_name }}
           RUST: ${{ needs.changes.outputs.rust }}
           PYTHON: ${{ needs.changes.outputs.python }}
@@ -1659,6 +1693,12 @@ jobs:
           case "$TARGETS" in
             success) ;;
             skipped) [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ] || [ "$PYTHON" != true ] || exit 1 ;;
+            *) exit 1 ;;
+          esac
+          # The Arm wheels run only in the merge queue with a Python change; a skip anywhere else is a pass.
+          case "$ARM" in
+            success) ;;
+            skipped) [ "$EVENT" != merge_group ] || [ "$PYTHON" != true ] || exit 1 ;;
             *) exit 1 ;;
           esac
 

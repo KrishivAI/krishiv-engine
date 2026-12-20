@@ -30,6 +30,7 @@ fn bound(id: u64) -> Expr {
 fn scan() -> LogicalPlan {
     LogicalPlan::new(PlanNode::Scan(Scan {
         source: ReadSource::Table {
+            time_travel: None,
             name: vec!["t".to_owned()],
             options: BTreeMap::new(),
         },

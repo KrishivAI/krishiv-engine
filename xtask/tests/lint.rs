@@ -102,6 +102,90 @@ fn only_github_hosted_runner_labels_pass() {
     }
 }
 
+/// The only `runs-on` that may name a Celesto runner, spelled out here so a change to the lint's constant is a change
+/// to this test too.
+const CELESTO: &str = "${{ vars.KRISHIV_CELESTO != 'off' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'celesto-memory' || 'ubuntu-latest' }}";
+
+fn celesto_job(trigger: &str, runs_on: &str) -> String {
+    format!("on:\n  {trigger}:\njobs:\n  a:\n    runs-on: {runs_on}\n")
+}
+
+#[test]
+fn the_guarded_celesto_runner_passes_in_ci_yml() {
+    let wf = celesto_job("pull_request", CELESTO);
+    for name in ["ci.yml", ".github/workflows/ci.yml"] {
+        assert_eq!(workflow_violations(name, &wf), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn the_guarded_celesto_runner_fails_in_any_other_workflow() {
+    for name in [
+        "release.yml",
+        "nightly.yml",
+        "publish-crates.yml",
+        "not-ci.yml",
+    ] {
+        let v = workflow_violations(name, &celesto_job("pull_request", CELESTO));
+        assert!(!v.is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn a_literal_celesto_label_fails() {
+    for runs_on in [
+        "celesto-memory",
+        "\"celesto-memory\"",
+        "Celesto-Memory",
+        "[celesto-memory]",
+        "\n      - celesto-memory",
+        "\n      labels: celesto-memory",
+    ] {
+        let v = workflow_violations("ci.yml", &celesto_job("pull_request", runs_on));
+        assert!(v.iter().any(|e| e.contains("Celesto")), "{runs_on}: {v:?}");
+    }
+    let matrix = "on:\n  push:\njobs:\n  a:\n    strategy:\n      matrix:\n        runner: [celesto-memory]\n    runs-on: ubuntu-latest\n";
+    assert_eq!(workflow_violations("ci.yml", matrix).len(), 1);
+}
+
+#[test]
+fn a_celesto_expression_of_any_other_shape_fails() {
+    let no_fork_guard = CELESTO.replace(
+        " && github.event.pull_request.head.repo.full_name == github.repository",
+        "",
+    );
+    let inverted = CELESTO.replace("== github.repository", "!= github.repository");
+    // ci.yml is called by the publish workflows and the nightly, with their event.
+    let push_too = CELESTO.replace(
+        "github.event_name == 'pull_request' &&",
+        "(github.event_name == 'push' || github.event_name == 'pull_request') &&",
+    );
+    let merge_queue_too = CELESTO.replace(
+        "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository",
+        "(github.event_name == 'merge_group' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)",
+    );
+    let no_switch = CELESTO.replace("vars.KRISHIV_CELESTO != 'off' && ", "");
+    let other_size = CELESTO.replace("celesto-memory", "celesto-large");
+    for bad in [
+        no_fork_guard,
+        inverted,
+        push_too,
+        merge_queue_too,
+        no_switch,
+        other_size,
+    ] {
+        assert_ne!(bad, CELESTO);
+        let v = workflow_violations("ci.yml", &celesto_job("pull_request", &bad));
+        assert!(v.iter().any(|e| e.contains("Celesto")), "{bad}: {v:?}");
+    }
+}
+
+#[test]
+fn a_comment_naming_celesto_is_no_runner() {
+    let wf = "# not celesto-memory\non:\n  push:\njobs:\n  a:\n    runs-on: ubuntu-latest\n";
+    assert!(workflow_violations("ok.yml", wf).is_empty());
+}
+
 #[test]
 fn actions_must_be_pinned_to_a_commit_sha() {
     let job = |uses: &str| {

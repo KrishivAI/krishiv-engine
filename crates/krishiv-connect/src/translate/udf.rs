@@ -13,23 +13,25 @@
 //! same host for the reference the relation node runs. A `register_function` command is
 //! read by [`translate_command`] for the server to run.
 //!
-//! Supported: the scalar eval types `SQL_BATCHED_UDF` (100, run on the Arrow-batched path as the
-//! embedded runtime does), `SQL_ARROW_BATCHED_UDF` (101), `SQL_SCALAR_PANDAS_UDF` (200) and
-//! `SQL_SCALAR_ARROW_UDF` (250). Refused with `KRISHIV_UNSUPPORTED_FEATURE`: other eval types (iterator and
-//! aggregate UDFs) and `additional_includes` (the 4.3.0 client never sets it; archives are PR-26c). A Scala
-//! or Java function answers Spark's `INVALID_ONE_OF_FIELD_NOT_SUPPORTED` naming the case of
+//! Supported: the eval types of a call in an expression. Scalar: `SQL_BATCHED_UDF` (100, run on the
+//! Arrow-batched path as the embedded runtime does), `SQL_ARROW_BATCHED_UDF` (101), `SQL_SCALAR_PANDAS_UDF`
+//! (200) and `SQL_SCALAR_ARROW_UDF` (250); scalar iterator: 204 and 251; grouped aggregate: 202 and 252
+//! (also over a window), 217 and 254 (an aggregate to the analyzer, `python_udfs::entry_of`). Refused with
+//! `KRISHIV_UNSUPPORTED_FEATURE`: every other eval type (a relation's, a window's own, a table function's)
+//! and `additional_includes` (the 4.3.0 client never sets it; archives are PR-26c). A Scala or Java function
+//! answers Spark's `INVALID_ONE_OF_FIELD_NOT_SUPPORTED` naming the case of
 //! `CommonInlineUserDefinedFunction.function` (Krishiv runs no JVM code), an unset one
-//! `INVALID_ONE_OF_FIELD_NOT_SET`. `is_distinct` is ignored, as Spark ignores it for every function that is
-//! not an aggregate.
+//! `INVALID_ONE_OF_FIELD_NOT_SET`. `is_distinct` is ignored, as Spark ignores it:
+//! `transformPythonFuncExpression` calls `toAggregateExpression()` with no distinct flag.
 
 use std::fmt;
 
-use krishiv_plan::PythonEvalType;
+use krishiv_plan::{PythonEvalType, PythonUdfKind};
 use krishiv_types::DataType;
 
 use super::Result;
 use super::errors::{not_set, unsupported, unsupported_field, unsupported_variant};
-use super::types::data_type;
+use super::udtf::PythonUdtf;
 use crate::extension::{Extension, Slot, resolve};
 use crate::proto::v4_3 as pb;
 use crate::proto::v4_3::command::CommandType;
@@ -46,8 +48,8 @@ pub struct PythonUdf {
     pub name: String,
     /// `deterministic`.
     pub deterministic: bool,
-    /// Spark's eval type as sent (100, 101, 200 or 250 for a call; a relation kind for a relation): what
-    /// the worker is told.
+    /// Spark's eval type as sent (a call's, see the module; a relation kind for a relation): what the
+    /// worker is told.
     pub eval_type: i32,
     /// The eval type the plan carries: [`SQL_BATCHED_UDF`] runs on the Arrow-batched path.
     pub plan_eval_type: PythonEvalType,
@@ -63,7 +65,7 @@ impl PythonUdf {
     /// The UDF a stored row describes (`return_type` is a Spark catalog string), as a `register_function` of it would.
     ///
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE` for an eval type the pool does not run as a scalar UDF; the DDL parser's
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for an eval type the pool does not run in an expression; the DDL parser's
     /// (or, for a `{` or `"` start, the JSON reader's) error for a return type that does not parse.
     pub fn from_stored(
         name: String,
@@ -77,7 +79,7 @@ impl PythonUdf {
             name,
             deterministic,
             eval_type,
-            plan_eval_type: scalar_eval_type(eval_type)?,
+            plan_eval_type: call_eval_type(eval_type)?,
             return_type: if return_type.starts_with(['{', '"']) {
                 // The catalog stores the lossless Spark JSON: field names, nullability and UDT identity.
                 krishiv_types::DataType::from_canonical_json(return_type)?
@@ -131,6 +133,16 @@ pub trait UdfHost: Send {
     /// # Errors
     /// Whatever the host refuses.
     fn relation_python_udf(&mut self, udf: &PythonUdf) -> Result<krishiv_plan::PythonUdfRef>;
+
+    /// The table-function name an inline call of the Python UDTF `udtf`
+    /// (`common_inline_user_defined_table_function`) resolves by: the plan becomes
+    /// `PlanNode::TableFunction` over it, analyzed as SQL's `FROM f(..)`. As for
+    /// [`Self::inline_python_udf`]: a host that runs nothing still answers, and one that will run the
+    /// plan records `udtf` for registration after the plan's privilege check.
+    ///
+    /// # Errors
+    /// Whatever the host refuses.
+    fn inline_python_udtf(&mut self, udtf: &PythonUdtf) -> Result<String>;
 }
 
 /// The host of a translation without one: every Python UDF, inline or in a relation, is refused.
@@ -152,6 +164,8 @@ pub enum Command {
         /// Remove instead of store.
         drop: bool,
     },
+    /// `register_table_function` with a Python UDTF: register `udtf` under its name in the session.
+    RegisterPythonUdtf(PythonUdtf),
     /// `checkpoint_command`: checkpoint the command's relation (translated by the server, which
     /// runs the command) and hold the result under a new id.
     Checkpoint(CheckpointSpec),
@@ -196,13 +210,22 @@ pub struct CheckpointSpec {
 /// Translates a command the server runs itself.
 ///
 /// # Errors
-/// [`python_udf`]'s errors for `register_function`, the writer-state errors of the write commands
+/// [`python_udf`]'s errors for `register_function`, [`super::python_udtf`]'s for
+/// `register_table_function`, the writer-state errors of the write commands
 /// ([`super::write::write_spec`], [`super::write::write_v2_spec`]); every other command is refused as
 /// [`super::command_not_supported`] refuses it (`INVALID_ONE_OF_FIELD_NOT_SUPPORTED`, or
 /// `INVALID_ONE_OF_FIELD_NOT_SET` for an empty one).
-pub fn translate_command(command: &pb::Command) -> Result<Command> {
+pub fn translate_command(
+    command: &pb::Command,
+    opts: &krishiv_sql::ParserOptions,
+) -> Result<Command> {
     match &command.command_type {
-        Some(CommandType::RegisterFunction(fun)) => python_udf(fun).map(Command::RegisterPythonUdf),
+        Some(CommandType::RegisterFunction(fun)) => {
+            python_udf(fun, opts).map(Command::RegisterPythonUdf)
+        }
+        Some(CommandType::RegisterTableFunction(fun)) => {
+            super::udtf::python_udtf(fun, opts).map(Command::RegisterPythonUdtf)
+        }
         Some(CommandType::CheckpointCommand(c)) => Ok(Command::Checkpoint(CheckpointSpec {
             local: c.local,
             eager: c.eager,
@@ -243,9 +266,12 @@ pub fn translate_command(command: &pb::Command) -> Result<Command> {
 ///
 /// # Errors
 /// `INVALID_ONE_OF_FIELD_NOT_SUPPORTED` for a Scala or Java function, `INVALID_ONE_OF_FIELD_NOT_SET` for none,
-/// `KRISHIV_UNSUPPORTED_FEATURE` for an eval type other than 100, 101, 200 and 250 or for
+/// `KRISHIV_UNSUPPORTED_FEATURE` for an eval type no expression calls (see the module) or for
 /// `additional_includes`, and the errors of the return type's translation.
-pub fn python_udf(fun: &pb::CommonInlineUserDefinedFunction) -> Result<PythonUdf> {
+pub fn python_udf(
+    fun: &pb::CommonInlineUserDefinedFunction,
+    opts: &krishiv_sql::ParserOptions,
+) -> Result<PythonUdf> {
     const PARENT: &str = "spark.connect.CommonInlineUserDefinedFunction";
     let udf = match &fun.function {
         Some(Function::PythonUdf(udf)) => udf,
@@ -261,8 +287,11 @@ pub fn python_udf(fun: &pb::CommonInlineUserDefinedFunction) -> Result<PythonUdf
             "additional Python includes",
         ));
     }
-    let plan_eval_type = scalar_eval_type(udf.eval_type)?;
-    let return_type = data_type(udf.output_type.as_ref().unwrap_or(&pb::DataType::default()))?;
+    let plan_eval_type = call_eval_type(udf.eval_type)?;
+    let return_type = super::udtf::transform_data_type(
+        udf.output_type.as_ref().unwrap_or(&pb::DataType::default()),
+        opts,
+    )?;
     Ok(PythonUdf {
         name: fun.function_name.clone(),
         deterministic: fun.deterministic,
@@ -274,13 +303,20 @@ pub fn python_udf(fun: &pb::CommonInlineUserDefinedFunction) -> Result<PythonUdf
     })
 }
 
-/// The plan's eval type for a scalar eval type the pool runs.
-fn scalar_eval_type(code: i32) -> Result<PythonEvalType> {
+/// The plan's eval type for an eval type a call in an expression can have.
+fn call_eval_type(code: i32) -> Result<PythonEvalType> {
     if code == SQL_BATCHED_UDF {
         return Ok(PythonEvalType::ArrowBatched);
     }
     match PythonEvalType::from_code(code) {
-        Some(t) if t.is_scalar() => Ok(t),
+        Some(t)
+            if matches!(
+                t.kind(),
+                PythonUdfKind::Scalar | PythonUdfKind::ScalarIter | PythonUdfKind::GroupedAgg
+            ) =>
+        {
+            Ok(t)
+        }
         _ => Err(unsupported(format!(
             "Python UDFs of eval type {code} over Spark Connect (spark.connect.PythonUDF.eval_type)"
         ))),

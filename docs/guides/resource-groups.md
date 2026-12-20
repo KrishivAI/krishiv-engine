@@ -91,7 +91,7 @@ it did before resource groups.
 `system.queries` shows each query's group and wait:
 
 ```sql
-SELECT query_id, resource_group, queued_ns, status
+SELECT query_id, resource_group, queued_ns, state
 FROM system.queries
 ORDER BY queued_ns DESC;
 ```
