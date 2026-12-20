@@ -347,6 +347,7 @@ fn barrier_request(epoch: u64) -> SourceControl {
         kind: BarrierKind::EpochOnly,
         next: context(epoch + 1),
         units: Vec::new(),
+        at_units_end: false,
     }
 }
 
@@ -388,6 +389,7 @@ async fn continuous_control_protocol_violations_are_internal_errors() {
                 kind: BarrierKind::Checkpoint,
                 next: context(3),
                 units: Vec::new(),
+                at_units_end: false,
             }],
             "(next EpochId(3))",
         ),
@@ -748,6 +750,7 @@ async fn r2_a_continuous_input_reads_its_units_and_opens_an_assigned_one_at_the_
         kind: BarrierKind::Checkpoint,
         next: context(2),
         units: vec![c.clone()],
+        at_units_end: false,
     };
     let script = after(8, request)
         .chain(after(8, barrier_request(2)))
@@ -850,6 +853,7 @@ async fn continuous_input_protocol_violations_are_internal_errors() {
         kind: BarrierKind::EpochOnly,
         next: context(2),
         units: vec![foreign],
+        at_units_end: false,
     };
     let (mut input, _) = continuous_input(Vec::new(), after(0, assigning));
     let err = drain(&mut input).await.unwrap_err().to_string();
@@ -858,4 +862,63 @@ async fn continuous_input_protocol_violations_are_internal_errors() {
     let (mut skipping, _) = continuous_input(Vec::new(), after(0, barrier_request(2)));
     let err = drain(&mut skipping).await.unwrap_err().to_string();
     assert!(err.contains("BarrierRequest EpochId(2)"), "{err}");
+}
+
+/// R10 replay, task side: an `at_units_end` request is held until every unit open in the epoch
+/// ended, though it arrives before any row; its cut holds each unit's end, then the units that
+/// ended are dropped; the unit it assigns is read from the next epoch on. A timer's request
+/// (`false`) closes the epoch at once.
+#[tokio::test]
+async fn r10_a_replay_barrier_waits_for_the_epochs_units_to_end() {
+    let (a, b, c) = (
+        unit("a", 0, 3, UNIT_END),
+        unit("b", 0, 2, SPLIT_END),
+        unit("c", 0, 1, UNIT_END),
+    );
+    let replay = SourceControl::BarrierRequest {
+        epoch: EpochId(1),
+        kind: BarrierKind::EpochOnly,
+        next: context(2),
+        units: vec![c.clone()],
+        at_units_end: true,
+    };
+    let script = after(0, replay)
+        .chain(after(8, barrier_request(2)))
+        .chain(after(0, SourceControl::End));
+    let (mut input, _) = continuous_input(vec![a.clone(), b.clone()], script);
+    let (frames, cuts) = drain(&mut input).await.unwrap();
+    let barrier1 = frames.iter().position(|f| f == "barrier1").unwrap();
+    let mut first: Vec<_> = frames[1..barrier1].to_vec();
+    first.sort();
+    assert_eq!(first, ["data[0, 1, 2]", "data[0, 1]"]);
+    assert_eq!(
+        frames[barrier1..],
+        ["barrier1", "start2", "data[0]", "barrier2", "start3", "end"]
+    );
+    let with = |(s, u): (SourceSplit, ReadUnit)| (s, u, position(0));
+    assert_eq!(
+        cuts,
+        [
+            SourceCut {
+                positions: vec![with(a), with(b)],
+                ended_splits: vec![split("b")],
+            },
+            SourceCut {
+                positions: vec![with(c.clone())],
+                ended_splits: Vec::new(),
+            },
+            SourceCut {
+                positions: vec![with(c)],
+                ended_splits: Vec::new(),
+            },
+        ]
+    );
+    assert_eq!(input.splits(), [split("c")]);
+
+    // The same request from the timer closes epoch 1 before any row.
+    let (a, b) = (unit("a", 0, 3, UNIT_END), unit("b", 0, 2, SPLIT_END));
+    let script = after(0, barrier_request(1)).chain(after(8, SourceControl::End));
+    let (mut input, _) = continuous_input(vec![a, b], script);
+    let (frames, _) = drain(&mut input).await.unwrap();
+    assert_eq!(frames[..3], ["start1", "barrier1", "start2"]);
 }

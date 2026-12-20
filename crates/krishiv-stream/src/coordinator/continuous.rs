@@ -530,6 +530,7 @@ impl<'a> ContinuousLoop<'a> {
                         kind,
                         next: Arc::clone(&next),
                         units: assigning.remove(&task).unwrap_or_default(),
+                        at_units_end: false,
                     },
                 )
                 .await?;

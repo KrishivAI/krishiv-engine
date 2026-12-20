@@ -242,9 +242,15 @@ pub enum SourceControl {
         kind: BarrierKind,
         /// The next epoch's context, sent on in `EpochStart`; its epoch is `epoch + 1`.
         next: Arc<EpochContext>,
-        /// Splits newly assigned to the task (R2): read from `next` on, open-ended. Their
-        /// starts are in `next`'s record; usually empty.
+        /// Splits newly assigned to the task (R2): read from `next` on. Their starts are in
+        /// `next`'s record; usually empty. Open-ended, except in a replay epoch (R10): there
+        /// they end at `next`'s cut.
         units: Vec<(SourceSplit, ReadUnit)>,
+        /// R10 replay: the barrier waits until every unit open in `epoch` reported `End` or
+        /// `SplitEnd` (bounded units that end at the epoch's cut), and the units that ended are
+        /// dropped after its cut. Only [`ContinuousSourceInput`](super::ContinuousSourceInput)
+        /// holds it; a timer's request is `false`.
+        at_units_end: bool,
     },
     /// The manifest of `epoch` left retention (R16 (b)): the task may drop its state snapshots
     /// up to it. Kept as [`released_through`](EpochSourceInput::released_through) until S7's
@@ -488,6 +494,7 @@ pub struct ContinuousControl<C> {
     open_epoch: Option<EpochId>,
     released_through: Option<EpochId>,
     assigned: Vec<(SourceSplit, ReadUnit)>,
+    at_units_end: bool,
 }
 
 impl<C> std::fmt::Debug for ContinuousControl<C> {
@@ -509,6 +516,7 @@ impl<C: ControlInput> ContinuousControl<C> {
             open_epoch: None,
             released_through: None,
             assigned: Vec::new(),
+            at_units_end: false,
         }
     }
 
@@ -526,6 +534,11 @@ impl<C: ControlInput> ContinuousControl<C> {
     /// task reads them from the `EpochStart` that followed their request on.
     pub fn take_assigned(&mut self) -> Vec<(SourceSplit, ReadUnit)> {
         std::mem::take(&mut self.assigned)
+    }
+
+    /// Whether the last `Barrier` returned waits for the epoch's units to end (R10 replay).
+    pub(super) fn at_units_end(&self) -> bool {
+        self.at_units_end
     }
 
     /// The newest epoch a [`SourceControl::Release`] named (R16 (b)).
@@ -559,6 +572,7 @@ impl<C: ControlInput> ContinuousControl<C> {
                     kind,
                     next,
                     units,
+                    at_units_end,
                 } => {
                     if self.last_epoch.is_some_and(|last| epoch <= last)
                         || self.open_epoch.is_some_and(|open| epoch != open)
@@ -576,6 +590,7 @@ impl<C: ControlInput> ContinuousControl<C> {
                     self.open_epoch = Some(next.epoch);
                     self.pending = Some(next);
                     self.assigned.extend(units);
+                    self.at_units_end = at_units_end;
                     Ok(Some(StreamFrame::Barrier(BarrierFrame { epoch, kind })))
                 }
             };

@@ -20,6 +20,11 @@
 //! reported [`SplitEvent::SplitEnd`] is in that cut once, with its split in `ended_splits`, and
 //! is then dropped. A unit that reported [`SplitEvent::End`] keeps its last position in every
 //! cut.
+//!
+//! A request with `at_units_end` (R10 replay: the epoch's units are bounded, ending at its cut)
+//! is held: the control input is not read again and the units are read until every one reported
+//! `End` or `SplitEnd`; then its `Barrier` is returned, and after that barrier's cut every unit
+//! that ended is dropped.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -70,6 +75,10 @@ pub struct ContinuousSourceInput<C> {
     opening: Option<Opening>,
     started: bool,
     first: usize,
+    /// An `at_units_end` barrier waiting for the epoch's units to end.
+    held: Option<StreamFrame>,
+    /// The next cut drops every unit that ended (it closes a held barrier's epoch).
+    drop_ended: bool,
 }
 
 impl<C> std::fmt::Debug for ContinuousSourceInput<C> {
@@ -80,6 +89,7 @@ impl<C> std::fmt::Debug for ContinuousSourceInput<C> {
             .field("units", &units)
             .field("to_open", &self.to_open.len())
             .field("started", &self.started)
+            .field("held", &self.held.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -107,6 +117,8 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
             opening: None,
             started: false,
             first: 0,
+            held: None,
+            drop_ended: false,
         })
     }
 
@@ -167,19 +179,28 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
         }
     }
 
-    /// Takes the control input's frame: an `EpochStart` queues the units its request assigned.
+    /// Takes the control input's frame: an `EpochStart` queues the units its request assigned;
+    /// an `at_units_end` barrier is held (`None`) until the epoch's units ended.
     fn control_frame(
         &mut self,
         next: Result<Option<(usize, StreamFrame)>, KrishivError>,
-    ) -> Result<Option<StreamFrame>, KrishivError> {
+    ) -> Result<Option<Option<StreamFrame>>, KrishivError> {
         let frame = next?.map(|(_, frame)| frame);
-        if let Some(StreamFrame::EpochStart(_)) = &frame {
-            let assigned = self.control.take_assigned();
-            check_units(self.source.id(), &assigned)?;
-            self.to_open.extend(assigned);
-            self.started = true;
+        match &frame {
+            Some(StreamFrame::EpochStart(_)) => {
+                let assigned = self.control.take_assigned();
+                check_units(self.source.id(), &assigned)?;
+                self.to_open.extend(assigned);
+                self.started = true;
+            }
+            Some(StreamFrame::Barrier(_)) if self.control.at_units_end() => {
+                self.held = frame;
+                self.drop_ended = true;
+                return Ok(None);
+            }
+            _ => {}
         }
-        Ok(frame)
+        Ok(Some(frame))
     }
 
     async fn next_frame(&mut self) -> Result<Option<StreamFrame>, KrishivError> {
@@ -187,7 +208,10 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
         loop {
             if !self.started {
                 let next = self.control.next().await;
-                return self.control_frame(next);
+                match self.control_frame(next)? {
+                    Some(frame) => return Ok(frame),
+                    None => continue,
+                }
             }
             self.open_pending().await?;
             let live: Vec<usize> = (0..self.units.len())
@@ -195,8 +219,14 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
                 .filter(|&i| !self.units[i].done)
                 .collect();
             if live.is_empty() {
+                if let Some(held) = self.held.take() {
+                    return Ok(Some(held));
+                }
                 let next = self.control.next().await;
-                return self.control_frame(next);
+                match self.control_frame(next)? {
+                    Some(frame) => return Ok(frame),
+                    None => continue,
+                }
             }
             self.first = self.first.wrapping_add(1);
             let outcome = {
@@ -206,14 +236,22 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
                     .iter()
                     .filter_map(|&i| slots.get_mut(i)?.take().map(|open| Box::pin(read(i, open))))
                     .collect();
-                // The control input first, so a pending barrier is not starved.
-                match select(self.control.next(), select_all(reads)).await {
-                    Either::Left((control, _)) => Either::Left(control),
-                    Either::Right(((read, _, _), _)) => Either::Right(read),
+                if self.held.is_some() {
+                    // A held barrier: the control input waits until the units ended.
+                    Either::Right(select_all(reads).await.0)
+                } else {
+                    // The control input first, so a pending barrier is not starved.
+                    match select(self.control.next(), select_all(reads)).await {
+                        Either::Left((control, _)) => Either::Left(control),
+                        Either::Right(((read, _, _), _)) => Either::Right(read),
+                    }
                 }
             };
             let (index, event) = match outcome {
-                Either::Left(control) => return self.control_frame(control),
+                Either::Left(control) => match self.control_frame(control)? {
+                    Some(frame) => return Ok(frame),
+                    None => continue,
+                },
                 Either::Right(read) => read,
             };
             // `index` is one of `live`, so in range.
@@ -267,7 +305,11 @@ impl<C: ControlInput> FrameInput for ContinuousSourceInput<C> {
                 cut.ended_splits.push(open.split.clone());
             }
         }
-        self.units.retain(|open| !open.split_ended);
+        if std::mem::take(&mut self.drop_ended) {
+            self.units.retain(|open| !open.done);
+        } else {
+            self.units.retain(|open| !open.split_ended);
+        }
         cut
     }
 }

@@ -276,6 +276,7 @@ impl CoordinatorIo for FakeIo {
             kind,
             next,
             units,
+            ..
         } = &msg
         {
             let _n = self.requests.fetch_add(1, Ordering::SeqCst);
