@@ -38,6 +38,28 @@ pub enum CompareOp {
 }
 
 /// A predicate over columns. A column is a path (`["a", "b"]` is `a.b`).
+///
+/// # Semantics
+///
+/// A filter is SQL, evaluated the way Spark evaluates it; a connector that answers
+/// [`FilterSupport::Exact`] must return exactly the rows for which the filter is **TRUE**:
+///
+/// - **Three-valued logic.** A comparison or `IN` with a NULL operand is unknown, not false. A row
+///   whose filter is unknown is not returned. `And` is false when any part is false, `Or` is true when
+///   any part is true, `Not` of unknown is unknown (so `Not(a > 3)` does not return rows where `a` is
+///   NULL). `IN` is true when a value equals the column, otherwise unknown when the column or a listed
+///   value is NULL, otherwise false.
+/// - **Floating point** follows Spark: `NaN = NaN` is true, NaN sorts above every other value
+///   (infinity included), and `-0.0 = 0.0`.
+/// - **Strings** compare by their UTF-8 bytes; **bytes** compare lexicographically; `false < true`.
+/// - **Mixed numbers.** An [`Literal::Int`] against a float column (or a [`Literal::Float`] against an
+///   integer column) compares as `f64`; integers compare exactly.
+///
+/// [`Filter::evaluate`] is the reference implementation of these rules over an Arrow batch.
+///
+/// The engine offers no `Not`, no `NotEq` and no [`Literal::Null`] in 0.4 (they are the cases a
+/// store's own null handling gets wrong); a connector should still answer them correctly or say
+/// [`FilterSupport::Unsupported`].
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Filter {
@@ -73,7 +95,10 @@ pub enum Filter {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FilterSupport {
-    /// Every returned row matches; the engine does not re-check.
+    /// Every returned row matches and every matching row is returned; the engine drops the filter, so
+    /// the connector's evaluation is the query's result. "Matches" means the filter is TRUE under the
+    /// rules in [`Filter`] (SQL three-valued logic, Spark's NaN ordering, UTF-8 byte order); answer
+    /// `Inexact` when the store cannot guarantee them.
     Exact,
     /// The connector may return extra rows; the engine re-checks.
     Inexact,

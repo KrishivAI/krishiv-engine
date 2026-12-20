@@ -16,8 +16,9 @@ pub enum OptionKind {
     Integer,
 }
 
-/// One declared option. `sensitive` options are resolved as secrets and never shown in EXPLAIN or errors.
-#[derive(Clone, Debug)]
+/// One declared option. `sensitive` options are resolved as secrets and never shown in EXPLAIN or errors;
+/// `Debug` hides the default of a sensitive option.
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct OptionSpec {
     /// Option name (matched case-insensitively).
@@ -60,6 +61,32 @@ impl OptionSpec {
     }
 }
 
+impl std::fmt::Debug for OptionSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let default: Option<&dyn std::fmt::Debug> = match &self.default {
+            None => None,
+            Some(_) if self.sensitive => Some(&Redacted),
+            Some(d) => Some(d),
+        };
+        f.debug_struct("OptionSpec")
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field("sensitive", &self.sensitive)
+            .field("default", &default)
+            .field("doc", &self.doc)
+            .finish()
+    }
+}
+
+/// What `Debug` prints in place of a sensitive default.
+struct Redacted;
+
+impl std::fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("..")
+    }
+}
+
 /// A classified option value.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -72,6 +99,7 @@ pub enum OptionValue {
 
 /// The options of one open: keys are lower-cased.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct Options(BTreeMap<String, OptionValue>);
 
 impl Options {
@@ -169,5 +197,22 @@ mod tests {
             .with_default("");
         assert!(s.sensitive);
         assert_eq!(s.default.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn debug_hides_a_sensitive_default_in_either_builder_order() {
+        let a = OptionSpec::new("password", OptionKind::String, "db password")
+            .sensitive()
+            .with_default("canary-secret");
+        let b = OptionSpec::new("password", OptionKind::String, "db password")
+            .with_default("canary-secret")
+            .sensitive();
+        for s in [a, b] {
+            let shown = format!("{s:?} {s:#?}");
+            assert!(!shown.contains("canary-secret"), "{shown}");
+            assert!(shown.contains("password"), "{shown}");
+        }
+        let plain = OptionSpec::new("rows", OptionKind::Integer, "row count").with_default("10");
+        assert!(format!("{plain:?}").contains("\"10\""));
     }
 }

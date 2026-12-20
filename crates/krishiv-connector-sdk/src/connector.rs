@@ -18,11 +18,20 @@ type BeganWrite = (Box<dyn Write>, WriteHandle);
 
 /// A connector's version; a major bump means opaque bytes (partitions, commit messages) changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ConnectorVersion {
     /// Major.
     pub major: u16,
     /// Minor.
     pub minor: u16,
+}
+
+impl ConnectorVersion {
+    /// Version `major.minor`.
+    #[must_use]
+    pub const fn new(major: u16, minor: u16) -> Self {
+        Self { major, minor }
+    }
 }
 
 /// Why a table is being opened.
@@ -280,7 +289,7 @@ mod tests {
             Cow::Borrowed("bare")
         }
         fn version(&self) -> ConnectorVersion {
-            ConnectorVersion { major: 1, minor: 2 }
+            ConnectorVersion::new(1, 2)
         }
         fn open<'a>(
             &'a self,

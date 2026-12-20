@@ -33,7 +33,7 @@ impl Connector for Range {
         Cow::Borrowed("range")
     }
     fn version(&self) -> ConnectorVersion {
-        ConnectorVersion { major: 0, minor: 1 }
+        ConnectorVersion::new(0, 1)
     }
     fn open<'a>(
         &'a self,

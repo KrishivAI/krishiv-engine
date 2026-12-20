@@ -56,7 +56,7 @@ impl Connector for Named {
         Cow::Borrowed(self.0)
     }
     fn version(&self) -> ConnectorVersion {
-        ConnectorVersion { major: 0, minor: 1 }
+        ConnectorVersion::new(0, 1)
     }
     fn open<'a>(
         &'a self,

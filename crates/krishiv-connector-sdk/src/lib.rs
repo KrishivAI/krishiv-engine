@@ -13,6 +13,7 @@
 mod connector;
 mod context;
 mod error;
+mod eval;
 mod filter;
 mod options;
 mod scan;

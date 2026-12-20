@@ -38,7 +38,7 @@ impl Connector for Range {
         Cow::Borrowed("range")
     }
     fn version(&self) -> ConnectorVersion {
-        ConnectorVersion { major: 0, minor: 1 }
+        ConnectorVersion::new(0, 1)
     }
     fn open<'a>(
         &'a self,
@@ -195,7 +195,7 @@ fn a_connector_may_not_shadow_a_builtin_format() {
             Cow::Borrowed("parquet")
         }
         fn version(&self) -> ConnectorVersion {
-            ConnectorVersion { major: 0, minor: 1 }
+            ConnectorVersion::new(0, 1)
         }
         fn open<'a>(
             &'a self,
@@ -224,7 +224,7 @@ impl Connector for Pushy {
         Cow::Borrowed("pushy")
     }
     fn version(&self) -> ConnectorVersion {
-        ConnectorVersion { major: 0, minor: 1 }
+        ConnectorVersion::new(0, 1)
     }
     fn open<'a>(
         &'a self,
@@ -403,7 +403,7 @@ impl Connector for Sink {
         Cow::Borrowed("sink")
     }
     fn version(&self) -> ConnectorVersion {
-        ConnectorVersion { major: 0, minor: 1 }
+        ConnectorVersion::new(0, 1)
     }
     fn open<'a>(
         &'a self,

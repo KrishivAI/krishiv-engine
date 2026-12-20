@@ -81,11 +81,29 @@ impl WriteRequest {
 
 /// Opaque per-job write state, handed to every task writer.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct WriteHandle(pub Vec<u8>);
+
+impl WriteHandle {
+    /// A handle holding `bytes`.
+    #[must_use]
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+}
 
 /// What one task reports on `finish`; opaque to the engine.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct CommitMessage(pub Vec<u8>);
+
+impl CommitMessage {
+    /// A message holding `bytes`.
+    #[must_use]
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+}
 
 /// A commit failure.
 #[derive(Debug)]
@@ -149,6 +167,13 @@ mod tests {
         c.append = true;
         assert!(c.allows(WriteMode::Append));
         assert!(!c.allows(WriteMode::Overwrite));
+    }
+
+    #[test]
+    fn opaque_write_values_are_built_from_bytes() {
+        assert_eq!(WriteHandle::new(vec![1, 2]).0, [1, 2]);
+        assert_eq!(CommitMessage::new(vec![3]).0, [3]);
+        assert!(CommitMessage::default().0.is_empty());
     }
 
     #[test]

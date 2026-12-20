@@ -28,9 +28,12 @@ pub enum ConnectorErrorKind {
 pub struct ConnectorError {
     /// Coarse kind.
     pub kind: ConnectorErrorKind,
-    /// Error class (Spark class names or `KRISHIV_*`); the adapter checks it against its registry.
+    /// Error class (Spark class names or `KRISHIV_*`), for the connector's own logs and tests. The engine
+    /// does not carry it to the caller: it maps the error by [`kind`](Self::kind) to a registered class
+    /// (`Unsupported` to `KRISHIV_UNSUPPORTED_FEATURE`, `InvalidOption`, `NotFound` and `Cancelled` to
+    /// `KRISHIV_CONNECTOR_*`, `Io` and `Other` to `KRISHIV_CONNECTOR_IO`) and keeps the message.
     pub class: String,
-    /// SQLSTATE.
+    /// SQLSTATE; like [`class`](Self::class), not carried to the caller (the mapped class has its own).
     pub sqlstate: String,
     /// Human-readable message.
     pub message: String,
@@ -109,7 +112,8 @@ impl ConnectorError {
         )
     }
 
-    /// A free-form error with an explicit class and SQLSTATE.
+    /// A free-form error with an explicit class and SQLSTATE. The engine reports it as
+    /// `KRISHIV_CONNECTOR_IO` with this message (see [`ConnectorError::class`]).
     #[must_use]
     pub fn other(class: &str, sqlstate: &str, message: impl Into<String>) -> Self {
         Self::new(ConnectorErrorKind::Other, class, sqlstate, message)

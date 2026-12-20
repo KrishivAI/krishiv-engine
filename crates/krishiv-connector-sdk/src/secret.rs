@@ -5,6 +5,7 @@ use std::fmt;
 
 /// A resolved secret value. No `Display`, `Debug` prints `Secret(..)`, the bytes are overwritten on drop (best
 /// effort: safe Rust cannot stop the allocator copying), and the only read is [`Secret::expose`].
+#[non_exhaustive]
 pub struct Secret(String);
 
 impl Secret {

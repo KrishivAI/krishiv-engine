@@ -5,6 +5,7 @@ use crate::{BoxFuture, ConnectorError};
 use std::sync::{Arc, Mutex};
 
 /// A memory reservation; dropping it releases the bytes.
+#[non_exhaustive]
 pub struct Lease(Box<dyn Send + Sync>);
 
 impl Lease {
@@ -41,6 +42,7 @@ macro_rules! context {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
         #[derive(Clone)]
+        #[non_exhaustive]
         pub struct $name {
             host: Arc<dyn ContextHost>,
         }
