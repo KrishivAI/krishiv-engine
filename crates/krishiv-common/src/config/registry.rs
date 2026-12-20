@@ -676,7 +676,8 @@ pub static MEMORY_SPILL_WAIT_TIMEOUT: ConfigEntry = ConfigEntry {
     default: Some(ConfigValue::Duration(Duration::from_secs(2))),
     doc: "How long the memory arbitrator waits for a consumer asked to spill to begin spilling \
           before it gives up on it and aborts the query furthest above its fair share of memory. \
-          A spill that has begun is awaited to its end.",
+          A spill that has begun is awaited to its end. Also the longest a spill write refused its \
+          scratch memory waits for other spill writes to give it back.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.1.0",
