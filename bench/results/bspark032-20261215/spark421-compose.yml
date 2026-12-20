@@ -1,0 +1,99 @@
+# Krishiv baselines (P0-T17). Project name: krishiv-bench. Never touches bench-minio / other stacks.
+#   export KRISHIV_DATA=${KRISHIV_DATA:-$HOME/krishiv-data}
+#   docker compose -f bench/baselines/docker-compose.yml up -d              # spark + minio
+#   docker compose -f bench/baselines/docker-compose.yml --profile kafka up -d   # + kafka
+#   docker compose -f bench/baselines/docker-compose.yml stop                # stop (agents: never `down`)
+# Host ports (chosen to avoid existing containers): spark-connect 15002, spark UI 14040,
+# minio 19100 (S3) / 19101 (console), kafka 19092.
+# Spark memory: SPARK_DRIVER_MEMORY (default 8g) and SPARK_MEM_LIMIT (container cap, default 12g); the TPC-H
+# baseline on the benchmarks page runs with SPARK_DRIVER_MEMORY=20g SPARK_MEM_LIMIT=28g (Krishiv's engine memory and scope).
+name: bspark032
+
+x-common: &common
+  image: apache/spark:4.2.1
+  user: root
+  entrypoint: []
+  volumes:
+    - ${KRISHIV_DATA:-${HOME}/krishiv-data}:/data:ro
+    - ${BS_JARS:-${HOME}/krishiv-data/bspark032/jars}:/jars:ro
+    - bs-spark-tmp421:/tmp/spark
+    - ${HOME}/krishiv-data/bspark032/pylib:/pylib:ro
+    - ${HOME}/.local/share/uv/python/cpython-3.13.16-linux-x86_64-gnu:/py313:ro
+  environment:
+    PYTHONPATH: /pylib
+    PYSPARK_PYTHON: /py313/bin/python3.13
+  mem_limit: ${SPARK_MEM_LIMIT:-12g}
+  healthcheck:
+    test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/15002'"]
+    interval: 5s
+    timeout: 3s
+    retries: 30
+    start_period: 10s
+
+services:
+  spark421:
+    <<: *common
+    container_name: bspark032-spark421
+    command:
+      - /opt/spark/sbin/start-connect-server.sh
+      - --wait
+      - --master
+      - local[*]
+      - --driver-memory
+      - ${SPARK_DRIVER_MEMORY:-8g}
+      - --conf
+      - spark.sql.shuffle.partitions=24
+      - --conf
+      - spark.local.dir=/tmp/spark
+      - --conf
+      - spark.connect.grpc.binding.port=15002
+      - --conf
+      - spark.connect.grpc.maxInboundMessageSize=268435456
+    ports:
+      - "127.0.0.1:${SPARK421_PORT:-15421}:15002"
+      - "127.0.0.1:${SPARK421_UI:-14421}:4040"
+
+  comet421:
+    <<: *common
+    container_name: bspark032-comet421
+    command:
+      - /opt/spark/sbin/start-connect-server.sh
+      - --wait
+      - --master
+      - local[*]
+      - --driver-memory
+      - ${SPARK_DRIVER_MEMORY:-8g}
+      - --jars
+      - /jars/comet-spark-spark4.2_2.13-1.2.0.jar
+      - --conf
+      - spark.driver.extraClassPath=/jars/comet-spark-spark4.2_2.13-1.2.0.jar
+      - --conf
+      - spark.plugins=org.apache.spark.CometPlugin
+      - --conf
+      - spark.shuffle.manager=org.apache.spark.sql.comet.execution.shuffle.CometShuffleManager
+      - --conf
+      - spark.comet.enabled=true
+      - --conf
+      - spark.comet.exec.enabled=true
+      - --conf
+      - spark.comet.exec.shuffle.enabled=true
+      - --conf
+      - spark.comet.explainFallback.enabled=true
+      - --conf
+      - spark.memory.offHeap.enabled=true
+      - --conf
+      - spark.memory.offHeap.size=${COMET_OFFHEAP:-3g}
+      - --conf
+      - spark.sql.shuffle.partitions=24
+      - --conf
+      - spark.local.dir=/tmp/spark
+      - --conf
+      - spark.connect.grpc.binding.port=15002
+      - --conf
+      - spark.connect.grpc.maxInboundMessageSize=268435456
+    ports:
+      - "127.0.0.1:${COMET421_PORT:-15422}:15002"
+      - "127.0.0.1:${COMET421_UI:-14422}:4040"
+
+volumes:
+  bs-spark-tmp421:
