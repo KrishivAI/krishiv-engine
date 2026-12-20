@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use futures::stream::TryStreamExt as _;
+use krishiv_common::error::ErrorClass;
 use krishiv_types::stream::QueryId;
 
 use super::*;
-use crate::key::{encode_key, encode_window_key, group_start, window_bound};
+use crate::key::{MAX_KEY_BYTES, encode_key, encode_window_key, group_start, window_bound};
 use crate::snapshot::{KeyGroup, StateOperatorId};
 
 fn ns(name: &str) -> StateNamespace {
@@ -200,11 +201,24 @@ fn restore_refuses_a_foreign_snapshot() {
     let mut bad = snap.clone();
     bad.handle = Arc::from(&b"tampered-handle!"[..]);
     assert!(refused(&bad, 0..8, &n), "checksum");
-    let mut other = snap.clone();
-    other.backend = Arc::from("slatedb");
+    let mut flipped = snap.clone();
+    flipped.format_version = MEMORY_FORMAT_VERSION + 1;
+    assert!(refused(&flipped, 0..8, &n), "version outside the checksum");
+    let other = StateSnapshot::new(
+        n.clone(),
+        0..8,
+        "slatedb",
+        snap.format_version,
+        &snap.handle,
+    );
     assert!(refused(&other, 0..8, &n), "backend");
-    let mut newer = snap;
-    newer.format_version = MEMORY_FORMAT_VERSION + 1;
+    let newer = StateSnapshot::new(
+        n.clone(),
+        0..8,
+        MEMORY_BACKEND,
+        MEMORY_FORMAT_VERSION + 1,
+        &snap.handle,
+    );
     assert!(refused(&newer, 0..8, &n), "format version");
     let short = StateSnapshot::new(
         n.clone(),
@@ -275,6 +289,56 @@ fn ranges_of_one_namespace_are_independent() {
     // Reopening range 0..2 empty leaves 2..4 alone.
     let _a = open(&be, &n, 0..2, None);
     assert_eq!(get(&*c, &kc, 1), Some(b("c")));
+}
+
+#[test]
+fn a_key_over_max_key_bytes_fails_flush_and_every_commit() {
+    let be = MemoryBackend::new();
+    let n = ns("agg");
+    let mut h = open(&be, &n, 0..4, None);
+    // The whole encoded key counts: 2 bytes of key group plus the user key.
+    let at_limit = encode_key(g(1), &vec![b'a'; MAX_KEY_BYTES - 2]);
+    assert_eq!(at_limit.len(), MAX_KEY_BYTES);
+    h.put(at_limit.clone(), b("v"));
+    commit(&mut *h, 1);
+    assert_eq!(get(&*h, &at_limit, 1), Some(b("v")));
+
+    let over = encode_key(g(1), &vec![b'a'; MAX_KEY_BYTES - 1]);
+    assert_eq!(over.len(), MAX_KEY_BYTES + 1);
+    h.delete(over);
+    h.put(encode_key(g(2), b"k"), b("w"));
+    let class =
+        |r: Result<(), krishiv_common::error::KrishivError>| r.err().map(|e| e.error_class());
+    assert_eq!(
+        class(block_on(h.flush())),
+        Some(ErrorClass::KrishivStateKeyTooLarge)
+    );
+    for attempt in ["commit", "retried commit"] {
+        assert_eq!(
+            class(block_on(h.commit_epoch(EpochId(2))).map(drop)),
+            Some(ErrorClass::KrishivStateKeyTooLarge),
+            "{attempt}"
+        );
+    }
+    // Nothing of the refused epoch is visible; epoch 1 is intact.
+    assert_eq!(get(&*h, &encode_key(g(2), b"k"), 2), None);
+    assert_eq!(get(&*h, &at_limit, 2), Some(b("v")));
+}
+
+#[test]
+fn a_namespace_leaves_the_live_list_when_its_last_handle_drops() {
+    let be = MemoryBackend::new();
+    let live = |be: &MemoryBackend| lock(&be.store).unwrap_or_else(|e| panic!("{e}")).live.len();
+    let a = open(&be, &ns("a"), 0..4, None);
+    let b1 = open(&be, &ns("b"), 0..4, None);
+    let b2 = open(&be, &ns("b"), 4..8, None);
+    assert_eq!(live(&be), 2);
+    drop(b1);
+    assert_eq!(live(&be), 2, "b still has a handle");
+    drop(b2);
+    assert_eq!(live(&be), 1);
+    drop(a);
+    assert_eq!(live(&be), 0);
 }
 
 #[test]

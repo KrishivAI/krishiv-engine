@@ -66,6 +66,27 @@ Registering a function (`CREATE FUNCTION`, a Python UDF) is refused in a read-on
 still be called. Flight SQL's `GetSqlInfo` reports `FLIGHT_SQL_SERVER_READ_ONLY = true` to such a caller, so a driver
 can tell before it sends a write.
 
+## No-paths sessions
+
+A caller that needs to write, but must not reach a file or run code, sends the gRPC header `x-krishiv-no-paths: true` on
+every request. The server then gives it a session that runs `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE`,
+`CREATE TABLE`, `CREATE TABLE AS` and `DROP TABLE` under the caller's own grants, so nothing is widened, and that refuses:
+
+- every read or write by path (`parquet.`/p``, a glob, `file:` paths, `LOCATION`, `INSERT OVERWRITE DIRECTORY`, DataFrame
+  `load` and `save`, `ADD FILE`), also a path inside the directory of the table the statement writes;
+- a write to an external table, whose files are at a path outside the warehouse (reading it follows the grants);
+- client code (Python UDFs, artifacts);
+- the privileges `MONITOR` and `OPERATE`, whatever the caller's role: `system.queries`, `system.sessions` and
+  `system.operators` hold the caller's own rows only;
+- every change of the session itself, such as `SET`, temporary views and variables, `CACHE TABLE`; the one exception is
+  `USE`, which moves only the session's own current catalog and namespace.
+
+A refusal is `KRISHIV_SESSION_MODE_NOT_ALLOWED` and names the mode: "This session runs in no-paths mode, which does not
+allow a read or write by path". A statement the caller's grants refuse is still `KRISHIV_INSUFFICIENT_PERMISSIONS`. The value
+must be exactly `true`, as for read-only. If a request sends both headers, the session is read-only. Every response to a
+request whose header was applied carries `x-krishiv-no-paths: applied`; a server that does not support the header
+ignores it, so a client must check for `applied` and discard the answer when it is missing.
+
 ## Grants in a library session
 
 A Rust program that embeds the `krishiv-session` crate can enforce grants itself. Give the session builder the same
@@ -74,6 +95,7 @@ statements below need such a session. There is no Python or server setting for i
 
 ### Grant and revoke
 
+<!-- no-run: needs krishiv.access.provider configured -->
 ```sql
 GRANT SELECT ON TABLE sales.orders TO user:ana;
 GRANT MODIFY ON sales.orders TO user:bob;
@@ -85,6 +107,7 @@ REVOKE SELECT ON TABLE sales.orders FROM user:ana;
 
 A principal is `user:<name>`, `group:<name>` or `role:<name>`. Roles group privileges:
 
+<!-- no-run: needs krishiv.access.provider configured -->
 ```sql
 CREATE ROLE analysts;
 GRANT SELECT ON TABLE sales.orders TO role:analysts;
@@ -103,6 +126,7 @@ effective grants, so an empty result is not an audit that nobody else has access
 A view runs with its **invoker's** rights by default. `SQL SECURITY DEFINER` makes it run with its definer's rights, so
 a view can expose some columns or rows of a table its readers cannot read:
 
+<!-- no-run: needs krishiv.access.provider configured -->
 ```sql
 CREATE OR REPLACE VIEW sales.my_orders SQL SECURITY DEFINER AS
 SELECT id, total FROM sales.orders WHERE owner = 'ana';

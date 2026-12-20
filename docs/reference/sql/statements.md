@@ -13,6 +13,7 @@ statement forms that were checked by running them with `krishiv sql -e`. Functio
 `SELECT`, `WITH` (CTEs), joins, aggregates, window functions, `VALUES`, `LATERAL`, set operations and table
 functions such as `range(5)` run as in Spark.
 
+<!-- no-run: reads the table t that a later block of this page creates -->
 ```sql
 SELECT * FROM t ORDER BY id;
 ```
@@ -20,6 +21,7 @@ SELECT * FROM t ORDER BY id;
 `EXPLAIN` prints the physical plan; `EXPLAIN ANALYZE` runs the query and adds per-operator rows, time and bytes
 (see [EXPLAIN ANALYZE](../explain-analyze.md)).
 
+<!-- no-run: reads the table t that a later block of this page creates -->
 ```sql
 EXPLAIN SELECT * FROM t;
 EXPLAIN ANALYZE SELECT * FROM t;
@@ -74,6 +76,7 @@ listed yet.
 
 ## Writing data
 
+<!-- no-run: reads the table t that a later block of this page creates -->
 ```sql
 INSERT INTO t VALUES (1, 'a'), (2, 'b');
 INSERT OVERWRITE t SELECT 9, 'z';
@@ -85,6 +88,7 @@ support. They need a table format that supports row-level changes.
 
 ## Views
 
+<!-- no-run: reads the table t that a later block of this page creates -->
 ```sql
 CREATE TEMPORARY VIEW v AS SELECT * FROM t;
 CREATE VIEW pv AS SELECT id FROM t;
@@ -108,6 +112,7 @@ EXECUTE IMMEDIATE 'SELECT 1';
 
 ## Caching and statistics
 
+<!-- no-run: reads the table t that a later block of this page creates -->
 ```sql
 CACHE TABLE t;
 REFRESH TABLE t;
