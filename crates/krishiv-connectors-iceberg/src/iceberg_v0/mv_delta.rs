@@ -74,6 +74,10 @@ const READ_SLOTS: u64 = 4;
 /// Positions staged in the task between two charges to the pool.
 const SETTLE_EVERY: usize = 65_536;
 
+/// Bytes charged per hash entry or row id on top of its key and file reference bytes (an
+/// over-estimate of the table slot, the `Vec` header and the position).
+const ENTRY_BYTES: usize = 64;
+
 impl IcebergMvTable {
     /// This sink resolving an incremental MERGE's positions (`apply_delta`) by a query on
     /// `executor` (the session's). Without one, `apply_delta` is an internal error. A
@@ -334,17 +338,36 @@ impl IcebergMvTable {
         change: &MvDelta,
     ) -> Result<Vec<RowId>, KrishivError> {
         let enc = change.encoder()?;
+        // Every buffer of the resolution is charged to the sink's pool as it grows, so a
+        // refusal comes before the buffers outgrow it.
+        let mut mem =
+            ConsumerHandle::register(Arc::clone(&w.pool), "iceberg MV MERGE resolve", None)
+                .reservation();
         let mut wanted: HashMap<Vec<u8>, u64> = HashMap::new();
         let mut remaining = 0_u64;
         for b in change.retractions() {
+            let mut bytes = 0_usize;
             for k in enc.encode_batch(b)? {
-                *wanted.entry(k).or_default() += 1;
+                let len = k.len();
+                let e = wanted.entry(k).or_default();
+                if *e == 0 {
+                    bytes += len + ENTRY_BYTES;
+                }
+                *e += 1;
                 remaining += 1;
             }
+            mem.grow(bytes).await?;
         }
         let mut fresh: HashSet<Vec<u8>> = HashSet::new();
         for b in change.fresh() {
-            fresh.extend(enc.encode_batch(b)?);
+            let mut bytes = 0_usize;
+            for k in enc.encode_batch(b)? {
+                let len = k.len();
+                if fresh.insert(k) {
+                    bytes += len + ENTRY_BYTES;
+                }
+            }
+            mem.grow(bytes).await?;
         }
         if remaining == 0 && fresh.is_empty() {
             return Ok(Vec::new());
@@ -398,19 +421,24 @@ impl IcebergMvTable {
                     .collect::<Result<Vec<ArrayRef>, KrishivError>>()?;
                 let keys = enc.encode(&columns, n)?;
                 let (files, positions) = row_ids(data)?;
+                let mut bytes = 0_usize;
                 for (i, k) in keys.into_iter().enumerate() {
                     if wanted.contains_key(&k) {
                         if positions.is_null(i) {
                             return Err(internal("an MV table row without its row id".to_owned()));
                         }
-                        found
-                            .entry(k)
-                            .or_default()
-                            .push((files(i), positions.value(i)));
+                        let file = files(i);
+                        bytes += file.len() + ENTRY_BYTES;
+                        let rows = found.entry(k).or_default();
+                        if rows.is_empty() {
+                            bytes += ENTRY_BYTES;
+                        }
+                        rows.push((file, positions.value(i)));
                     } else if fresh.contains(&k) {
                         fresh_hits += 1;
                     }
                 }
+                mem.grow(bytes).await?;
             }
             Ok::<(), KrishivError>(())
         }
