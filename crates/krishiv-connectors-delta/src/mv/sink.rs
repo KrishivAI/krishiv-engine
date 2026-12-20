@@ -59,6 +59,7 @@ use krishiv_exec::mv_table::{
 use krishiv_memory::{ConsumerHandle, MemoryPool};
 use serde_json::Value;
 
+use super::delta_apply::FileGuard;
 use super::revert::{MV_PROPERTIES, RETENTION, revert_metadata};
 use super::{DeltaMvTable, LogState, delta, internal};
 use crate::commit::metadata::landed;
@@ -306,6 +307,15 @@ impl DeltaMvTable {
         let started = Instant::now();
         // The files of the last attempt and the write context they were written under.
         let mut files: Option<(WriteKey, Written)> = None;
+        // Deletes the files in `files` when this future is dropped before a commit starts
+        // (a cancelled query); disarmed at each commit attempt, armed again after a known
+        // lost race.
+        let mut guard = FileGuard {
+            engine: self.engine.clone(),
+            paths: Vec::new(),
+            dv_files: Arc::new(std::sync::Mutex::new(Vec::new())),
+            armed: false,
+        };
         let mut attempt = 0_u64;
         // A failure deletes the files an earlier attempt kept for this one.
         macro_rules! or_discard {
@@ -314,6 +324,7 @@ impl DeltaMvTable {
                     Ok(v) => v,
                     Err(err) => {
                         discard(&self.engine, files.take()).await;
+                        guard.armed = false;
                         return Err(err);
                     }
                 }
@@ -332,6 +343,7 @@ impl DeltaMvTable {
             // constraint refusals stay after the replay shortcut.
             if state.id == table_id && or_discard!(self.holds_mark(&snapshot, &txn).await) {
                 discard(&self.engine, files.take()).await;
+                guard.armed = false;
                 let marked = self
                     .marked_version(&txn.app_id, txn.version, snapshot.version())
                     .await;
@@ -343,6 +355,7 @@ impl DeltaMvTable {
             let allowed = check_write(&name, &WriteProtocol::of(&snapshot));
             if refused.is_some() || allowed.is_err() {
                 discard(&self.engine, files.take()).await;
+                guard.armed = false;
             }
             if let Some(change) = refused {
                 return Ok(SinkCommit::NotClean(TableCheck::MetadataChanged {
@@ -375,6 +388,7 @@ impl DeltaMvTable {
                     let v = or_discard!(virtual_snapshot(&e, &name, at).await);
                     if let Err(err) = check_write(&name, &WriteProtocol::of(&v)) {
                         discard(&self.engine, files.take()).await;
+                        guard.armed = false;
                         return Err(err);
                     }
                     (e, v)
@@ -383,12 +397,16 @@ impl DeltaMvTable {
             let key = WriteKey::of(&target);
             if files.as_ref().is_some_and(|(k, _)| *k != key) {
                 discard(&self.engine, files.take()).await;
+                guard.armed = false;
             }
             let written = match files.take() {
                 Some((_, written)) => written,
                 None => {
                     let plan = self.plan_on(&engine, &target).await?;
-                    Self::write_rows(&engine, w, &plan, &rows).await?
+                    let written = Self::write_rows(&engine, w, &plan, &rows).await?;
+                    guard.paths.clone_from(&written.paths);
+                    guard.armed = true;
+                    written
                 }
             };
             let removes = {
@@ -403,6 +421,7 @@ impl DeltaMvTable {
                 Ok(r) => r,
                 Err(e) => {
                     delete_files(&self.engine, &written.paths).await;
+                    guard.armed = false;
                     return Err(e);
                 }
             };
@@ -442,10 +461,13 @@ impl DeltaMvTable {
             if revert.is_none() {
                 crate::commit::revert::test_hooks::before_commit(self.engine.table_root());
             }
+            // From here the commit may land: no cleanup on drop.
+            guard.armed = false;
             let lost = match revert {
                 None => match commit(&self.engine, snapshot, staged, w.retry).await {
                     Ok(done) if done.deduplicated => {
                         delete_files(&self.engine, &written.paths).await;
+                        guard.armed = false;
                         let marked = self
                             .marked_version(&txn.app_id, txn.version, done.version)
                             .await;
@@ -505,8 +527,11 @@ impl DeltaMvTable {
             };
             if attempt > w.retry.max_attempts || started.elapsed() >= w.retry.timeout {
                 delete_files(&self.engine, &written.paths).await;
+                guard.armed = false;
                 return Err(lost);
             }
+            guard.paths.clone_from(&written.paths);
+            guard.armed = true;
             files = Some((key, written));
         }
     }
