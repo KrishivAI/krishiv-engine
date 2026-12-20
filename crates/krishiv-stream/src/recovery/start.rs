@@ -15,12 +15,14 @@
 //! records and source logs). The background `Full` check a `Structure` start owes is
 //! [`Started::background`] ([`super::background`]).
 //!
-//! A refused start writes its end record itself, with `state_removed: true` (it cloned nothing)
-//! and the `verify` it owed, so it is not counted as a failed start (D3) and a `Full` check that
+//! A refused start, and one that fails after it took its generation (a store error, a concurrent
+//! update, a failed `.restore`), writes its end record itself, with `state_removed: true` (it
+//! cloned nothing) and the `verify` it owed, so it is not counted as a failed start (D3) and a `Full` check that
 //! was due stays due (D2's rule). If that write fails, the next start counts the generation as
 //! unexplained, the safe side.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use krishiv_common::error::{
     CannotLoadStateStoreUncategorized, InternalError, InvalidLogVersionMaxSupportedVersion,
@@ -240,8 +242,26 @@ pub async fn start<C: StartChecks + Sync>(
         } else {
             VerifyOutcome::NotNeeded
         },
+        ended: AtomicBool::new(false),
     };
+    match restore_point(log, config, checks, generation, verify, &refusal).await {
+        // A store error, a concurrent update or a failed `.restore` after the generation was
+        // taken: nothing was cloned, so the same end record as a refusal (Fable r1 P3 4).
+        Err(e) if !refusal.ended.load(Ordering::Relaxed) => Err(refusal.failed(e).await),
+        r => r,
+    }
+}
 
+/// Steps 3 and 3a of [`start`], once generation `generation` is taken with `verify`. A refusal
+/// writes its end record through `refusal`; an error returned otherwise has none yet.
+async fn restore_point<C: StartChecks + Sync>(
+    log: &CheckpointLog,
+    config: &StartConfig,
+    checks: &C,
+    generation: u32,
+    verify: VerifyDepth,
+    refusal: &Refusal<'_>,
+) -> Result<Started, KrishivError> {
     // Step 3.
     let epochs = log.manifest_epochs().await?;
     let b_max = epochs.last().copied();
@@ -626,6 +646,8 @@ struct Refusal<'a> {
     log: &'a CheckpointLog,
     generation: u32,
     owed: VerifyOutcome,
+    /// Set once an end record was attempted.
+    ended: AtomicBool,
 }
 
 impl Refusal<'_> {
@@ -660,6 +682,7 @@ impl Refusal<'_> {
     }
 
     async fn end(&self, reason: EndReason, verify: VerifyOutcome) {
+        self.ended.store(true, Ordering::Relaxed);
         let end = GenerationEnd {
             reason,
             verify,

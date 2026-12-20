@@ -26,6 +26,9 @@ enum Bad {
     /// Missing, and a newer manifest appears while the start runs (a live older coordinator).
     MissingWhileWritten,
     Store,
+    /// Damaged, and `manifests/1.json` is retired while the start runs (a live older
+    /// coordinator), so the fall-back's read of it fails.
+    DamagedWhileRetired,
 }
 
 #[derive(Default)]
@@ -95,6 +98,15 @@ impl StartChecks for Fake {
                             .await;
                     }
                     Err(VerifyError::Missing { file })
+                }
+                Some(Bad::DamagedWhileRetired) => {
+                    if let Some(store) = store {
+                        let _ = store.delete(&Path::from("q/manifests/1.json")).await;
+                    }
+                    Err(VerifyError::Damaged {
+                        file,
+                        cause: "block checksum".to_owned(),
+                    })
                 }
                 Some(Bad::Store) => Err(VerifyError::Store(
                     InternalError {
@@ -1033,4 +1045,31 @@ async fn another_key_group_hash_or_count_is_refused() {
             assert!(generations.iter().all(|g| !g.restored));
         }
     }
+}
+
+/// Fable r1 P3 4: a start that fails after it took its generation, on an error that is no
+/// refusal (here the concurrent update of a fall-back whose manifest was retired), writes the
+/// same end record as a refusal, so the next start does not count it or run `Full` for it.
+#[tokio::test]
+async fn an_error_after_the_generation_is_taken_ends_it_like_a_refusal() {
+    let (store, log) = ran(&[1, 2]).await;
+    let fake = Fake {
+        store: Some(store),
+        bad: HashMap::from([(handle(2), Bad::DamagedWhileRetired)]),
+        ..Fake::default()
+    };
+    let r = start(&log, &config(), &fake).await;
+    assert_eq!(class(&r), Some(ErrorClass::ConcurrentStreamLogUpdate));
+    let ended = log.end(1).await.unwrap().unwrap().unwrap();
+    assert_eq!(
+        ended.reason,
+        EndReason::Failed {
+            error_class: "CONCURRENT_STREAM_LOG_UPDATE".to_owned()
+        }
+    );
+    assert!(ended.state_removed);
+    assert_eq!(ended.verify, VerifyOutcome::NotNeeded);
+    let s = start(&log, &config(), &Fake::default()).await.unwrap();
+    assert_eq!((s.generation, s.verify), (2, VerifyDepth::Structure));
+    assert_eq!(s.failed_starts.count, 0);
 }
