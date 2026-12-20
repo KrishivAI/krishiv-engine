@@ -9,7 +9,7 @@
 //! declared hosts with no redirect followed (§5.2). `table` maps a loaded table to the
 //! analyzer's metadata and opens its scans through the Iceberg connector (PR-58b), and, with
 //! `option.write = true` (default `false`), commits its writes through the catalog (PR-36c
-//! part 2). [`UnityFactory`] (`unity-session`), [`HiveFactory`] (`hive-session`) and [`GlueFactory`]
+//! part 2). `UnityFactory` (`unity-session`), `HiveFactory` (`hive-session`) and `GlueFactory`
 //! (`glue-session`) build the other declared types.
 
 use std::sync::Arc;
