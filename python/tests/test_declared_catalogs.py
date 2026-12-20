@@ -177,7 +177,6 @@ def test_the_wheel_builds_declared_unity_catalogs() -> None:
     for k, v in {
         "type": "unity",
         "uri": "http://127.0.0.1:9/api/2.1/unity-catalog",
-        "token": "",
         "storage": "allowed-prefixes",
     }.items():
         b = b.config(f"krishiv.catalog.uc.{k}", v)
