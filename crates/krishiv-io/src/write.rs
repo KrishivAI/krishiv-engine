@@ -580,6 +580,14 @@ impl FileWriter {
                 // Under pressure: encode what is buffered and ship it, let
                 // the parts in flight complete (freeing their bytes), then
                 // wait for what is still needed.
+                if f.encoder.sampling() {
+                    let early = &self.io.counters().variant_inference_early;
+                    early.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    tracing::debug!(
+                        rows = f.rows,
+                        "variant shredding inferred early: short of memory"
+                    );
+                }
                 f.encoder.flush().map_err(|e| e.into_error(&display))?;
                 drain(f).await?;
                 f.upload.wait_idle().await?;

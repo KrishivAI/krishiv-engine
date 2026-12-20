@@ -586,7 +586,7 @@ impl Session {
     pub fn bind_sql_args(&self, sql: &str, args: &SqlArgs) -> Result<String, KrishivError> {
         // Spark substitutes `${..}` in the statement before it binds: a marker the substitution
         // writes is bound, and `render_literal` keeps a value from being substituted.
-        bind_arguments(&self.substituted(sql), args, self.query_env().parser)
+        bind_arguments(&self.substituted(sql)?, args, self.query_env().parser)
     }
 
     /// [`Self::bind_sql_args`] over DataFrame columns, as the embedded

@@ -44,6 +44,10 @@ kurtosis(expr)
 -- Spark documents: 0.19432323191699075
 ```
 
+## Notes
+
+The examples' `VALUES` lists are evaluated in one partition. Spark splits such a list over partitions and merges the partial results, so its documented value can differ from Krishiv's in the last digits.
+
 ## Version history
 
 - Added in Spark 1.6.0.

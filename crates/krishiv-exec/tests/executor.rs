@@ -941,8 +941,8 @@ async fn a_memory_abort_wakes_a_parked_driver() {
 }
 
 /// Grows its reservation by every input's size; `NeedMemory` when the pool
-/// refuses; spills everything when asked.
-struct Greedy;
+/// refuses; spills everything when asked, taking the given time to write it.
+struct Greedy(Duration);
 
 impl Operator for Greedy {
     fn schema(&self) -> SchemaRef {
@@ -989,7 +989,13 @@ impl Operator for Greedy {
         let freed = r.size();
         r.shrink(freed);
         signal.set_spillable_bytes(0);
-        Box::pin(async move { Ok(freed) })
+        let write = self.0;
+        Box::pin(async move {
+            if !write.is_zero() {
+                tokio::time::sleep(write).await;
+            }
+            Ok(freed)
+        })
     }
 }
 
@@ -1004,7 +1010,7 @@ async fn need_memory_self_spills_and_retries() {
     let (_, scan) = scan(100 * DEFAULT_BATCH_SIZE as u64); // ~3 MiB through each
     let buffer = Buffer::new(true, None);
     let plan = Arc::new(Break(
-        pipe(scan, Arc::new(Greedy)),
+        pipe(scan, Arc::new(Greedy(Duration::ZERO))),
         Arc::clone(&buffer),
         false,
     ));
@@ -1024,6 +1030,41 @@ async fn need_memory_self_spills_and_retries() {
         "never double-reserved"
     );
     assert!(!buffer.spilled_at().is_empty());
+    assert_released(&root);
+}
+
+/// A driver's own spill writes, run while it waits for memory, count as
+/// the operator's spill time, not as waiting for memory.
+#[tokio::test(start_paused = true)]
+async fn a_self_spill_counts_as_spill_time_not_memory_wait() {
+    let runner = QueryRunner::new(TokioExecutor::deterministic(1).unwrap());
+    let root = root(MIB);
+    let q = query(&root, 1, ExecConfig::default());
+    let (_, scan) = scan(100 * DEFAULT_BATCH_SIZE as u64);
+    let write = Duration::from_millis(50);
+    let plan = Arc::new(Break(
+        pipe(scan, Arc::new(Greedy(write))),
+        Buffer::new(true, None),
+        false,
+    ));
+    let out = run(&runner, plan, &q).await.unwrap();
+    assert_eq!(rows(&out), 100 * DEFAULT_BATCH_SIZE);
+    let m = q.metrics();
+    let greedy = &m
+        .operators
+        .values()
+        .find(|e| e.name.ends_with("Greedy"))
+        .unwrap()
+        .metrics;
+    let spills = u32::try_from(greedy.spills).unwrap();
+    assert!(spills > 0);
+    assert!(greedy.spill_time >= write * spills, "{greedy:?}");
+    // The paused clock moves only through the spill writes, so what is
+    // left of every wait (the sink's, whose `NeedMemory` made Greedy
+    // spill) is no time at all.
+    for e in m.operators.values() {
+        assert_eq!(e.metrics.blocked_on_memory, Duration::ZERO, "{}", e.name);
+    }
     assert_released(&root);
 }
 
