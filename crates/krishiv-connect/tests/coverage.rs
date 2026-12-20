@@ -109,7 +109,7 @@ fn coverage_matches_translator() {
         let answer = if row.field == "sql_command" {
             translate_plan(&decoded, &conf).map(|_| ())
         } else {
-            translate_command(command).map(|_| ())
+            translate_command(command, &krishiv_sql::ParserOptions::default()).map(|_| ())
         };
         refused(&answer, row);
     }
