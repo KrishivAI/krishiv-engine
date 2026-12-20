@@ -253,13 +253,26 @@ impl VirtualCommit {
     }
 
     /// Whether `url` is a log file of a version past `head` (a commit, checkpoint, CRC or
-    /// compaction file is named by its leading version).
+    /// compaction file is named by its leading version; a compaction also by its end version).
     fn past_head(&self, url: &Url) -> bool {
         let Some(name) = url.as_str().strip_prefix(self.log.as_str()) else {
             return false;
         };
-        let digits: String = name.chars().take_while(char::is_ascii_digit).collect();
-        digits.len() == 20 && digits.parse::<u64>().is_ok_and(|v| v > self.head)
+        let version = |s: &str| -> Option<u64> {
+            let digits: String = s.chars().take_while(char::is_ascii_digit).collect();
+            (digits.len() == 20)
+                .then(|| digits.parse::<u64>().ok())
+                .flatten()
+        };
+        if version(name).is_some_and(|v| v > self.head) {
+            return true;
+        }
+        // A compaction `<start>.<end>.compacted.json` holds actions up to `end`.
+        name.ends_with(".compacted.json")
+            && name
+                .split_once('.')
+                .and_then(|(_, rest)| version(rest))
+                .is_some_and(|end| end > self.head)
     }
 }
 
@@ -432,6 +445,31 @@ impl JsonHandler for VirtualJson {
 /// Test-only hooks of the revert's put, keyed by table root: a test writes a foreign commit at
 /// the revert's version before its put (a lost race), or makes the store fail before or after
 /// it.
+#[cfg(test)]
+mod past_head_tests {
+    use super::*;
+
+    #[test]
+    fn a_compaction_ending_past_the_head_is_past_it() {
+        let log = Url::parse("memory:///t/_delta_log/").unwrap();
+        let commit = VirtualCommit {
+            log: log.clone(),
+            head: 10,
+            meta: FileMeta::new(log.join("00000000000000000011.json").unwrap(), 0, 0),
+            bytes: Bytes::new(),
+        };
+        let at = |n: &str| commit.past_head(&log.join(n).unwrap());
+        assert!(!at("00000000000000000010.json"));
+        assert!(at("00000000000000000011.json"));
+        assert!(!at(
+            "00000000000000000008.00000000000000000010.compacted.json"
+        ));
+        assert!(at(
+            "00000000000000000009.00000000000000000011.compacted.json"
+        ));
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod test_hooks {
     use std::collections::BTreeMap;
