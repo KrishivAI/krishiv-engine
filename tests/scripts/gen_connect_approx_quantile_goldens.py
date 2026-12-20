@@ -37,6 +37,7 @@ import socket
 import subprocess
 import sys
 import time
+from typing import Any
 
 from pyspark.sql.connect import plan as P
 from pyspark.sql.connect.dataframe import DataFrame
@@ -229,7 +230,7 @@ def run_case(s, case):
         arr = (
             "array(" + ", ".join(f"double('{p!r}')" for p in probs) + ")" if probs else "CAST(array() AS array<double>)"
         )
-        pa = {"accuracy": acc, "all_rows": [], "nan_filtered": []}
+        pa: dict[str, Any] = {"accuracy": acc, "all_rows": [], "nan_filtered": []}
         for c in case["cols"]:
             v = f"CAST({c} AS DOUBLE)"
             for key, where in [("all_rows", ""), ("nan_filtered", f" WHERE NOT isnan({v})")]:
