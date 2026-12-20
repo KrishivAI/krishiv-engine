@@ -260,6 +260,20 @@ impl RowLevelWrite {
         });
         super::pushdown::translate(filter, &columns)
     }
+
+    /// [`Self::read_filter`] as the typed predicate a metadata-only `DELETE`
+    /// ([`RowLevelTable::delete_where`], marked by [`DELETE_WHERE_OPTION`]) removes by, keeping
+    /// **exactly** the rows it keeps: `None` when any part of it does not translate (the
+    /// statement then rewrites). No filter is a `DELETE` of every row (`true`).
+    #[must_use]
+    pub fn delete_where_filter(&self) -> Option<krishiv_io::PushdownExpr> {
+        let Some(filter) = self.read_filter.as_ref() else {
+            return Some(krishiv_io::PushdownExpr::Constant(true));
+        };
+        let mut columns = Vec::new();
+        bound_columns(filter, &mut columns);
+        super::pushdown::translate_exact(filter, &columns)
+    }
 }
 
 /// The resolved columns of `e`'s function tree, each once.
@@ -283,6 +297,13 @@ pub(super) fn bound_columns(e: &Expr, out: &mut Vec<krishiv_plan::BoundColumn>) 
 
 /// The `RowLevelWrite` option carrying a compaction group's output file size ceiling in bytes.
 pub const REWRITE_WRITE_MAX_OPTION: &str = "__krishiv_rewrite_write_max_file_size";
+
+/// The `RowLevelWrite` option marking a metadata-only `DELETE` (Spark's
+/// `SupportsDeleteV2.deleteWhere`, chosen at planning by
+/// [`RowLevelTable::can_delete_where`]): the write goes to the table's
+/// [`RowLevelTable::delete_where`] with [`RowLevelWrite::delete_where_filter`], and its input
+/// has no rows.
+pub const DELETE_WHERE_OPTION: &str = "__krishiv_delete_where";
 
 /// The `RowLevelWrite` option marking a `rewrite_data_files` group: the write goes to the table's
 /// [`RowLevelTable::group_rewriter`], not its statement rewriter.
@@ -467,6 +488,13 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
     /// The default is `false`: copy-on-write.
     fn merge_on_read(&self, condition: Option<&Expr>, qualifier: Option<&str>) -> bool {
         let _ = (condition, qualifier);
+        false
+    }
+
+    /// Whether this table ever takes a metadata-only `DELETE`. A table that says `false` (the
+    /// default) is never asked [`can_delete_where`](Self::can_delete_where), so a `DELETE` of it
+    /// pays no second analysis or load.
+    fn supports_delete_where(&self) -> bool {
         false
     }
 
@@ -1073,5 +1101,65 @@ mod tests {
             .err()
             .expect("refused");
         assert_eq!(err.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    }
+
+    #[test]
+    fn a_metadata_only_delete_takes_the_read_filter_only_when_it_translates_exactly() {
+        use krishiv_plan::{
+            AttrId, BoundColumn, Builtin, ExprNode, FunctionId, FunctionKind, ResolvedExpr,
+            ResolvedFunction,
+        };
+        let a = BoundColumn {
+            id: AttrId(1),
+            name: "a".to_owned(),
+            data_type: krishiv_types::DataType::Integer,
+            nullable: true,
+        };
+        let call = |b: Builtin, args: Vec<Expr>| {
+            Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+                ResolvedFunction {
+                    id: FunctionId::Builtin(b),
+                    kind: FunctionKind::Scalar,
+                    args: args.into_iter().map(Arc::new).collect(),
+                    distinct: false,
+                    filter: None,
+                    within_group: Vec::new(),
+                    data_type: krishiv_types::DataType::Boolean,
+                    nullable: true,
+                    deterministic: true,
+                },
+            )))
+        };
+        let column = || Expr::new(ExprNode::Resolved(ResolvedExpr::Column(a.clone())));
+        let request = |filter: Option<Expr>| {
+            RowLevelWrite::new(
+                RowLevelOperation::Delete,
+                "t",
+                table_schema(),
+                Vec::new(),
+                filter.map(Arc::new),
+            )
+        };
+        // No condition: every row goes.
+        assert_eq!(
+            request(None).delete_where_filter(),
+            Some(krishiv_io::PushdownExpr::Constant(true))
+        );
+        let is_null = call(Builtin::IsNull, vec![column()]);
+        assert_eq!(
+            request(Some(is_null.clone())).delete_where_filter(),
+            Some(krishiv_io::PushdownExpr::IsNull(ColumnPath::new("a")))
+        );
+        // `a IS NULL AND (NOT a) IS NULL`: the second conjunct does not translate. The conflict
+        // check may keep the superset `a IS NULL`; a delete by it would remove too many rows.
+        let partly = request(Some(call(
+            Builtin::And,
+            vec![
+                is_null,
+                call(Builtin::IsNull, vec![call(Builtin::Not, vec![column()])]),
+            ],
+        )));
+        assert!(partly.read_filter_pushdown().is_some());
+        assert_eq!(partly.delete_where_filter(), None);
     }
 }
