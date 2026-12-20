@@ -3,7 +3,8 @@
 //! [`cadence`], the cadences and bounds (§4.3); [`cut`], the cut decisions (R2, R3, R8-R10);
 //! [`epoch`], the epoch state machine (R11, R15);
 //! [`store`], the checkpoint store it writes through
-//! (R13); [`watermark`], the watermark tracker (R6, R7).
+//! (R13); [`watermark`], the watermark tracker (R6, R7); [`write`], the one-in-flight write
+//! lane (R12).
 
 pub mod adapt;
 pub mod cadence;
@@ -11,3 +12,4 @@ pub mod cut;
 pub mod epoch;
 pub mod store;
 pub mod watermark;
+pub mod write;

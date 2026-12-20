@@ -48,6 +48,9 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   `watermark.rs` `WatermarkTracker` (R6, R7): epoch-batched Spark's rule (per id `max - delay` over acks with rows,
   only up, unseen = 0, global by `MultipleWatermarkPolicy`, record view = previous eviction / new global); continuous
   the min over tasks neither `Idle` nor ended, monotone; `restore` seeds only the global (record vs manifest max).
+  `write.rs` `WriteLane` (R12): one checkpoint create in flight, queued in push order and per kind in epoch order;
+  a failed create or `fail` drops the queue and refuses pushes while the write in flight finishes (`is_quiet`: the
+  generation may change); `next` keeps its future in the lane, so it is cancel-safe in the loop's `select`.
 - `checkpoint_file.rs`: the file form of every checkpoint file (header line: kind, format version, length, CRC32C).
 - `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2); its JSON form lives only in the private `wire` module.
 
