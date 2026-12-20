@@ -8,13 +8,15 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, SplitId, TaskId};
+use krishiv_types::stream::{
+    EpochId, NoDataEpoch, SourceId, SourceOffset, SourceSplit, SplitId, TaskId,
+};
 use tokio::sync::mpsc;
 
 use super::{CloseOutcome, EpochBatchedLoop, EpochOutcome, LoopConfig};
 use crate::ack::BarrierAck;
 use crate::checkpoint_file::WriterId;
-use crate::coordinator::cut::NoDataRule;
+use crate::coordinator::cut::{NoDataRule, OperatorNoData};
 use crate::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
 };
@@ -957,4 +959,185 @@ async fn listed_manifests_count_and_an_unreadable_one_is_only_deleted() {
         "1 was never released"
     );
     assert!(!io.releases().iter().any(|(_, e)| *e == EpochId(1)));
+}
+
+/// A store whose create of `trigger` reports a task lost while that create is in flight: the
+/// event is sent from inside the put, which then takes a second before it lands.
+struct LoseDuringPut {
+    inner: MemoryCheckpointStore,
+    trigger: String,
+    event: Mutex<Option<(mpsc::UnboundedSender<CoordinatorEvent>, CoordinatorEvent)>>,
+    puts: Mutex<Vec<String>>,
+}
+
+impl CheckpointStore for LoseDuringPut {
+    fn put_if_absent<'a>(
+        &'a self,
+        path: &'a str,
+        bytes: &'a [u8],
+    ) -> BoxFuture<'a, Result<crate::coordinator::store::PutOutcome, KrishivError>> {
+        Box::pin(async move {
+            if let Ok(mut puts) = self.puts.lock() {
+                puts.push(path.to_owned());
+            }
+            if path == self.trigger {
+                let event = self.event.lock().ok().and_then(|mut e| e.take());
+                if let Some((tx, event)) = event {
+                    let _sent = tx.send(event);
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
+            self.inner.put_if_absent(path, bytes).await
+        })
+    }
+
+    fn read<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>, KrishivError>> {
+        self.inner.read(path)
+    }
+
+    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<String>, KrishivError>> {
+        self.inner.list(prefix)
+    }
+
+    fn delete<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<(), KrishivError>> {
+        self.inner.delete(path)
+    }
+}
+
+// T13 (R12): a failure read while e's manifest create is in flight lets that create finish, starts
+// no later write (no sink commit, no marker, no next record) and ends the generation's run.
+#[tokio::test(start_paused = true)]
+async fn a_failure_during_the_manifest_write_lets_it_finish_and_starts_no_new_write() {
+    let io = FakeIo::new(5);
+    let manifest = Manifest::path(EpochId(0));
+    let store = LoseDuringPut {
+        inner: MemoryCheckpointStore::new(),
+        trigger: manifest.clone(),
+        event: Mutex::new(Some((io.tx.clone(), lost(task(1))))),
+        puts: Mutex::new(Vec::new()),
+    };
+    let mut run = EpochBatchedLoop::new(
+        &io,
+        &store,
+        config(WriterId::from_random([7; 16])),
+        WatermarkTracker::epoch_batched(MultipleWatermarkPolicy::Min, BTreeMap::new()),
+        NoDataRule::new(true, false),
+        EpochId::FIRST,
+    );
+    let failed = run.run_epoch(10, &[]).await;
+    let Err(error) = failed else {
+        panic!("the loss fails the epoch: {failed:?}");
+    };
+    assert!(
+        message(&error).contains("worker lost"),
+        "{}",
+        message(&error)
+    );
+    assert!(
+        store.inner.get(&manifest).is_some(),
+        "the manifest create in flight finished before the run returned"
+    );
+    assert!(store.inner.get(&marker_path(EpochId(0))).is_none());
+    assert_eq!(
+        io.writer.commits.load(Ordering::SeqCst),
+        0,
+        "no sink commit"
+    );
+    io.end.store(9, Ordering::SeqCst);
+    assert!(
+        run.run_epoch(20, &[]).await.is_err(),
+        "the failed generation takes no epoch"
+    );
+    let puts = store.puts.lock().map(|p| p.clone()).unwrap_or_default();
+    assert_eq!(puts, vec![record_path(EpochId(0)), manifest]);
+    assert_eq!(
+        run.close_outcome(),
+        CloseOutcome {
+            tried: true,
+            all_closed: Some(true)
+        }
+    );
+}
+
+fn loop_with_rule<'a>(
+    io: &'a FakeIo,
+    store: &'a MemoryCheckpointStore,
+    rule: NoDataRule,
+) -> EpochBatchedLoop<'a> {
+    EpochBatchedLoop::new(
+        io,
+        store,
+        config(WriterId::from_random([7; 16])),
+        WatermarkTracker::epoch_batched(MultipleWatermarkPolicy::Min, BTreeMap::new()),
+        rule,
+        EpochId::FIRST,
+    )
+}
+
+const ALWAYS: [OperatorNoData; 1] = [OperatorNoData {
+    policy: NoDataEpoch::Always,
+    input_watermark_us: 0,
+}];
+
+// T10 (R3, R8): an operator that asks for a no-data epoch gets one: every source task gets
+// `StartEpoch` with empty `units` and acks, and the epoch runs to its manifest and commit.
+#[tokio::test]
+async fn a_no_data_epoch_starts_every_task_with_no_units_and_runs_to_its_commit() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut run = loop_with_rule(&io, &store, NoDataRule::new(true, false));
+    assert_eq!(
+        run.run_epoch(10, &ALWAYS).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(0)))
+    );
+    assert_eq!(
+        run.run_epoch(20, &ALWAYS).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(1)))
+    );
+    let starts: Vec<(TaskId, usize)> = io
+        .start_epochs()
+        .into_iter()
+        .filter(|(_, e, _)| *e == EpochId(1))
+        .map(|(t, _, n)| (t, n))
+        .collect();
+    assert_eq!(starts, vec![(task(0), 0), (task(1), 0)]);
+    assert_eq!(
+        store.get(&Manifest::path(EpochId(1))),
+        Some(b"manifest 1 of 2 acks".to_vec())
+    );
+    assert!(store.get(&marker_path(EpochId(1))).is_some());
+    let record = store
+        .get(&record_path(EpochId(1)))
+        .and_then(|b| decode_record(&b).ok());
+    assert!(record.is_some_and(|r| r.body.start_offsets.is_empty()));
+    assert_eq!(io.writer.commits.load(Ordering::SeqCst), 2);
+    // A `Never` operator asks for none.
+    let never = [OperatorNoData {
+        policy: NoDataEpoch::Never,
+        input_watermark_us: 0,
+    }];
+    assert_eq!(
+        run.run_epoch(30, &never).await.ok(),
+        Some(EpochOutcome::NoData)
+    );
+}
+
+// T10 (R8): off by conf, and none after a `Once` trigger's epoch, even when asked for.
+#[tokio::test]
+async fn no_data_epoch_is_off_by_conf_and_after_once() {
+    for rule in [NoDataRule::new(false, false), NoDataRule::new(true, true)] {
+        let io = FakeIo::new(5);
+        let store = MemoryCheckpointStore::new();
+        let mut run = loop_with_rule(&io, &store, rule);
+        assert_eq!(
+            run.run_epoch(10, &ALWAYS).await.ok(),
+            Some(EpochOutcome::Ran(EpochId(0)))
+        );
+        assert_eq!(
+            run.run_epoch(20, &ALWAYS).await.ok(),
+            Some(EpochOutcome::NoData)
+        );
+        assert!(store.get(&record_path(EpochId(1))).is_none());
+        assert!(io.start_epochs().iter().all(|(_, e, _)| *e == EpochId(0)));
+    }
 }

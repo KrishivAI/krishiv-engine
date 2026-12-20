@@ -340,6 +340,11 @@ impl<'a> EpochBatchedLoop<'a> {
                 let (Some(from), Some(to)) = (starts.get(&split), ends.get(&split)) else {
                     continue;
                 };
+                // A split whose end did not move has nothing to read: a no-data epoch's tasks
+                // get empty `units` (R3) whatever the source would cut from an empty range.
+                if from == to {
+                    continue;
+                }
                 for unit in self.core.io.read_units(&split, from, Some(to)).await? {
                     units.push((split.clone(), unit));
                 }
