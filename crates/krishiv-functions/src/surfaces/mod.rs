@@ -4,8 +4,9 @@
 //! One signature table (`table.rs`, `table_catalog.rs`: PySpark's name and parameters for every registry
 //! function `pyspark.sql.functions` also has) feeds a back end per surface. The parameters are PySpark's
 //! declaration text, parsed once here into neutral [`Param`]s; a back end renders them in its language.
-//! The back ends are Python (`python.rs`: `python/krishiv/sql/_generated_functions.py` and `.pyi`) and Rust
-//! (`rust.rs`: `crates/krishiv-session/src/functions/generated/`).
+//! The back ends are Python (`python.rs`: `python/krishiv/sql/_generated_functions.py` and `.pyi`), Rust
+//! (`rust.rs`: `crates/krishiv-session/src/functions/generated/`) and JS/TS (`js.rs`:
+//! `js/src/functions/generated.ts`).
 //!
 //! A registry name must be covered, for each surface, by a row or by an [`Exclusion`] with a reason
 //! (`table.rs` `EXCLUSIONS`); each back end's `generate` fails otherwise, so a new registry entry cannot be
@@ -16,7 +17,9 @@
 //! `KRISHIV_REGENERATE_SURFACES=1 cargo test -p krishiv-functions surfaces` rewrites them
 //! (`KRISHIV_REGENERATE_PYTHON` is the older name, kept as an alias for one release).
 
+mod js;
 mod python;
+mod released;
 mod rust;
 #[cfg(test)]
 mod rust_tests;
@@ -42,6 +45,8 @@ pub(crate) enum Surface {
     Python,
     /// `krishiv_session::functions`.
     Rust,
+    /// `@krishivai/krishiv` (`js/src/functions`).
+    Js,
 }
 
 /// The surfaces an [`Exclusion`] applies to.
@@ -74,6 +79,7 @@ impl Surfaces {
         match surface {
             Surface::Python => self.python,
             Surface::Rust => self.rust,
+            Surface::Js => self.js,
         }
     }
 }
@@ -108,15 +114,12 @@ impl Exclusion {
         }
     }
 
-    /// Excluded from Python and Rust (JS still generates it).
+    /// Excluded from every generated surface until IE-1 slice 2b gives Rust and JS the form it needs
+    /// (lambdas, `stack`, `log`, `unix_timestamp`); Python's is written by hand.
     pub(crate) const fn python_rust(name: &'static str, reason: &'static str) -> Self {
         Self {
             name,
-            surfaces: Surfaces {
-                python: true,
-                rust: true,
-                js: false,
-            },
+            surfaces: Surfaces::ALL,
             reason,
         }
     }

@@ -1272,7 +1272,8 @@ pub(crate) fn outcome_state(class: &str) -> &'static str {
         "OPERATION_CANCELED"
         | "KRISHIV_QUERY_TIMEOUT"
         | "KRISHIV_QUERY_KILLED"
-        | "KRISHIV_QUERY_SCAN_LIMIT" => "cancelled",
+        | "KRISHIV_QUERY_SCAN_LIMIT"
+        | "KRISHIV_QUERY_RESULT_LIMIT" => "cancelled",
         _ => "failed",
     }
 }

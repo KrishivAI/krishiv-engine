@@ -36,3 +36,12 @@ reason = "unmaintained; required by every Arrow crate; no safe upgrade"
 id = "RUSTSEC-2026-0542"
 ignoreUntil = 2027-01-31
 reason = "unmaintained; through krishiv-store (cloud), object_store 0.14 and sqllogictest 0.29; no safe upgrade"
+
+# unsafe-libyaml is unmaintained (archived) and has no successor release. It comes only from
+# serde_yaml 0.9 through figment's `yaml` feature, which SlateDB 0.18.1 (krishiv-state's `slatedb`
+# feature) enables unconditionally; Krishiv never calls figment, so no YAML is parsed. Mirrors the
+# deny.toml ignore.
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0449"
+ignoreUntil = 2027-03-31
+reason = "unmaintained; only through SlateDB 0.18.1's figment yaml feature, never called; no safe upgrade"

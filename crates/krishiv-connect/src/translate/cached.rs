@@ -120,7 +120,8 @@ mod tests {
             local,
             eager,
             storage_level,
-        }) = translate_command(&checkpoint).expect("a checkpoint")
+        }) = translate_command(&checkpoint, &krishiv_sql::ParserOptions::default())
+            .expect("a checkpoint")
         else {
             panic!("not a checkpoint");
         };
@@ -136,7 +137,7 @@ mod tests {
             )),
         };
         assert_eq!(
-            translate_command(&remove).expect("a removal"),
+            translate_command(&remove, &krishiv_sql::ParserOptions::default()).expect("a removal"),
             Command::RemoveCachedRemoteRelation {
                 relation_id: "x".to_owned()
             }

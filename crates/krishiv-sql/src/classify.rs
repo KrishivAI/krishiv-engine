@@ -168,7 +168,8 @@ fn class_of(
             | ExplainMode::Codegen
             | ExplainMode::Cost
             | ExplainMode::Verbose
-            | ExplainMode::Json => StatementClass::Read,
+            | ExplainMode::Json
+            | ExplainMode::Incremental => StatementClass::Read,
         },
         // A script has the class of the strongest statement anywhere in it.
         Statement::Script(c) => script_class(c, options, dynamic),
@@ -586,7 +587,8 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
             | ExplainMode::Codegen
             | ExplainMode::Cost
             | ExplainMode::Verbose
-            | ExplainMode::Json => Vec::new(),
+            | ExplainMode::Json
+            | ExplainMode::Incremental => Vec::new(),
         },
         Statement::CreateTable(c) => {
             if c.temporary {
@@ -614,6 +616,9 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         }
         Statement::CreatePipelineDataset(c) => {
             let mut out = vec![t(O::ParentOf(&c.table.name), Create)];
+            if c.table.or_replace {
+                out.push(t(O::Table(&c.table.name), Drop));
+            }
             if c.table.as_query.is_some() {
                 out.push(t(O::Table(&c.table.name), Modify));
             }
@@ -718,7 +723,9 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
                 | AlterTableAction::SetPartitionSerdeProperties { .. }
                 | AlterTableAction::DropPartition { .. }
                 | AlterTableAction::RenamePartition { .. }
-                | AlterTableAction::RecoverPartitions => {}
+                | AlterTableAction::RecoverPartitions
+                | AlterTableAction::CreateRef(_)
+                | AlterTableAction::DropRef { .. } => {}
             }
             out
         }
@@ -832,7 +839,7 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
             CacheKind::Clear => vec![t(O::Cluster, Manage)],
         },
         Statement::Refresh(r) => match &r.kind {
-            RefreshKind::Table { name, .. } => {
+            RefreshKind::Table { name, .. } | RefreshKind::MaterializedView { name, .. } => {
                 vec![t(O::Table(name), Select), t(O::Cluster, Manage)]
             }
             RefreshKind::Function { .. } | RefreshKind::Path { .. } => vec![t(O::Cluster, Manage)],

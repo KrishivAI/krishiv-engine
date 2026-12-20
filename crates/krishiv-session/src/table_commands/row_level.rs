@@ -325,6 +325,7 @@ impl Session {
         );
         let found = self
             .hidden_frame(&whole, whole_entry, &with_row_id)
+            .internal()
             .alias(alias)
             .filter(crate::functions::expr_with(&hit, parser)?)
             .group_by([crate::functions::col(ROW_FILE_COLUMN)])
@@ -540,7 +541,7 @@ impl Session {
         let plan =
             physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
         let written = async {
-            let mut stream = self.run(&plan, &analysis.env).await?;
+            let mut stream = self.run_internal(&plan, &analysis.env).await?;
             while let Some(batch) = stream.next().await {
                 batch?;
             }
@@ -652,7 +653,7 @@ impl Session {
             .extend(key_options.iter().map(|(k, v)| (k.clone(), v.clone())));
         let plan =
             physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
-        let mut stream = self.run(&plan, &analysis.env).await?;
+        let mut stream = self.run_internal(&plan, &analysis.env).await?;
         while let Some(batch) = stream.next().await {
             batch?;
         }
@@ -764,6 +765,7 @@ impl Session {
         let plan =
             krishiv_plan::LogicalPlan::new(krishiv_plan::PlanNode::Scan(krishiv_plan::Scan {
                 source: krishiv_plan::ReadSource::Table {
+                    time_travel: None,
                     name: vec![name.to_owned()],
                     options: std::collections::BTreeMap::new(),
                 },
