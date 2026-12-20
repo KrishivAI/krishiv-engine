@@ -233,8 +233,32 @@ pub enum SourceControl {
         /// The kind of the epoch's barrier (the record fixes it).
         kind: BarrierKind,
     },
+    /// Continuous (R3): emit `Barrier(epoch)` of `kind` at the current position, then
+    /// `EpochStart` with `next`. An epoch-batched input refuses it (`INTERNAL_ERROR`).
+    BarrierRequest {
+        /// The epoch the barrier closes.
+        epoch: EpochId,
+        /// The barrier's kind (the record fixes it).
+        kind: BarrierKind,
+        /// The next epoch's context, sent on in `EpochStart`; its epoch is `epoch + 1`.
+        next: Arc<EpochContext>,
+    },
+    /// The manifest of `epoch` left retention (R16 (b)): the task may drop its state snapshots
+    /// up to it. Kept as [`released_through`](EpochSourceInput::released_through) until S7's
+    /// state hand-off reads it.
+    Release {
+        /// The newest epoch released.
+        epoch: EpochId,
+    },
     /// No more epochs: the task sends `End` (only between epochs).
     End,
+}
+
+/// Keeps the newest released epoch (R16 (b)).
+fn release(through: &mut Option<EpochId>, epoch: EpochId) {
+    if through.is_none_or(|t| epoch > t) {
+        *through = Some(epoch);
+    }
 }
 
 /// Where an epoch-batched source task's [`SourceControl`] messages come from; `None` once the
@@ -257,6 +281,7 @@ pub struct EpochSourceInput<C> {
     last_epoch: Option<EpochId>,
     cut: SourceCut,
     watermark_hint_us: Option<i64>,
+    released_through: Option<EpochId>,
 }
 
 /// Where an [`EpochSourceInput`] is.
@@ -296,6 +321,7 @@ impl<C: ControlInput> EpochSourceInput<C> {
             last_epoch: None,
             cut: SourceCut::default(),
             watermark_hint_us: None,
+            released_through: None,
         }
     }
 
@@ -309,6 +335,11 @@ impl<C: ControlInput> EpochSourceInput<C> {
     /// The source's latest watermark hint, microseconds (S5 turns it into frames).
     pub fn watermark_hint_us(&self) -> Option<i64> {
         self.watermark_hint_us
+    }
+
+    /// The newest epoch a [`SourceControl::Release`] named (R16 (b)).
+    pub fn released_through(&self) -> Option<EpochId> {
+        self.released_through
     }
 
     async fn next_frame(&mut self) -> Result<Option<StreamFrame>, KrishivError> {
@@ -365,49 +396,61 @@ impl<C: ControlInput> EpochSourceInput<C> {
 
     /// Between epochs: the next control message as a frame.
     async fn start(&mut self) -> Result<StreamFrame, KrishivError> {
-        let message = self.control.next().await?.ok_or_else(|| InternalError {
-            message: "stream source: the control input closed before End".into(),
-        })?;
-        match message {
-            SourceControl::End => {
-                self.state = EpochState::Ended;
-                Ok(StreamFrame::End)
-            }
-            SourceControl::StartEpoch {
-                context,
-                units,
-                kind,
-            } => {
-                let epoch = context.epoch;
-                if self.last_epoch.is_some_and(|last| epoch <= last) {
-                    return Err(InternalError {
-                        message: format!(
-                            "stream source: StartEpoch {epoch:?} after epoch {:?}",
-                            self.last_epoch
-                        ),
-                    }
-                    .into());
+        loop {
+            let message = self.control.next().await?.ok_or_else(|| InternalError {
+                message: "stream source: the control input closed before End".into(),
+            })?;
+            return match message {
+                SourceControl::Release { epoch } => {
+                    release(&mut self.released_through, epoch);
+                    continue;
                 }
-                let id = self.source.id();
-                if let Some((split, unit)) = units
-                    .iter()
-                    .find(|(split, unit)| split.source != id || split.split != unit.split)
-                {
-                    return Err(InternalError {
+                SourceControl::BarrierRequest { epoch, .. } => Err(InternalError {
+                    message: format!(
+                        "stream source: BarrierRequest {epoch:?} in the epoch-batched profile"
+                    ),
+                }
+                .into()),
+                SourceControl::End => {
+                    self.state = EpochState::Ended;
+                    Ok(StreamFrame::End)
+                }
+                SourceControl::StartEpoch {
+                    context,
+                    units,
+                    kind,
+                } => {
+                    let epoch = context.epoch;
+                    if self.last_epoch.is_some_and(|last| epoch <= last) {
+                        return Err(InternalError {
+                            message: format!(
+                                "stream source: StartEpoch {epoch:?} after epoch {:?}",
+                                self.last_epoch
+                            ),
+                        }
+                        .into());
+                    }
+                    let id = self.source.id();
+                    if let Some((split, unit)) = units
+                        .iter()
+                        .find(|(split, unit)| split.source != id || split.split != unit.split)
+                    {
+                        return Err(InternalError {
                         message: format!(
                             "stream source: unit {unit:?} of split {split:?} is not one of source {id:?}'s"
                         ),
                     }
                     .into());
+                    }
+                    self.last_epoch = Some(epoch);
+                    self.state = EpochState::Reading {
+                        barrier: BarrierFrame { epoch, kind },
+                        units: units.into(),
+                        reader: None,
+                    };
+                    Ok(StreamFrame::EpochStart(context))
                 }
-                self.last_epoch = Some(epoch);
-                self.state = EpochState::Reading {
-                    barrier: BarrierFrame { epoch, kind },
-                    units: units.into(),
-                    reader: None,
-                };
-                Ok(StreamFrame::EpochStart(context))
-            }
+            };
         }
     }
 }
@@ -419,5 +462,90 @@ impl<C: ControlInput> FrameInput for EpochSourceInput<C> {
 
     fn barrier_cut(&mut self) -> SourceCut {
         std::mem::take(&mut self.cut)
+    }
+}
+
+/// A continuous source task's control input (R3): turns the coordinator's
+/// [`SourceControl::BarrierRequest`] into `Barrier(e)` then `EpochStart(e+1)` for a
+/// [`SourceInput`], `End` into `End`, and keeps the newest [`SourceControl::Release`]. A
+/// `StartEpoch` is the epoch-batched profile's and is refused (`INTERNAL_ERROR`). Cancel safe
+/// when its [`ControlInput`] is: the `EpochStart` waits in the input until the next call.
+pub struct ContinuousControl<C> {
+    control: C,
+    pending: Option<Arc<EpochContext>>,
+    last_epoch: Option<EpochId>,
+    released_through: Option<EpochId>,
+}
+
+impl<C> std::fmt::Debug for ContinuousControl<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ContinuousControl")
+            .field("last_epoch", &self.last_epoch)
+            .field("released_through", &self.released_through)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<C: ControlInput> ContinuousControl<C> {
+    /// Frames from `control`'s messages.
+    pub fn new(control: C) -> Self {
+        Self {
+            control,
+            pending: None,
+            last_epoch: None,
+            released_through: None,
+        }
+    }
+
+    /// The newest epoch a [`SourceControl::Release`] named (R16 (b)).
+    pub fn released_through(&self) -> Option<EpochId> {
+        self.released_through
+    }
+
+    async fn next_frame(&mut self) -> Result<Option<StreamFrame>, KrishivError> {
+        if let Some(next) = self.pending.take() {
+            return Ok(Some(StreamFrame::EpochStart(next)));
+        }
+        loop {
+            let Some(message) = self.control.next().await? else {
+                return Ok(None);
+            };
+            return match message {
+                SourceControl::Release { epoch } => {
+                    release(&mut self.released_through, epoch);
+                    continue;
+                }
+                SourceControl::End => Ok(Some(StreamFrame::End)),
+                SourceControl::StartEpoch { context, .. } => Err(InternalError {
+                    message: format!(
+                        "stream source: StartEpoch {:?} in the continuous profile",
+                        context.epoch
+                    ),
+                }
+                .into()),
+                SourceControl::BarrierRequest { epoch, kind, next } => {
+                    if self.last_epoch.is_some_and(|last| epoch <= last)
+                        || epoch.next() != Some(next.epoch)
+                    {
+                        return Err(InternalError {
+                            message: format!(
+                                "stream source: BarrierRequest {epoch:?} (next {:?}) after epoch {:?}",
+                                next.epoch, self.last_epoch
+                            ),
+                        }
+                        .into());
+                    }
+                    self.last_epoch = Some(epoch);
+                    self.pending = Some(next);
+                    Ok(Some(StreamFrame::Barrier(BarrierFrame { epoch, kind })))
+                }
+            };
+        }
+    }
+}
+
+impl<C: ControlInput> FrameInput for ContinuousControl<C> {
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<(usize, StreamFrame)>, KrishivError>> {
+        Box::pin(async move { Ok(self.next_frame().await?.map(|frame| (0, frame))) })
     }
 }

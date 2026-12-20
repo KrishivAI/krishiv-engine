@@ -22,5 +22,6 @@ pub use run::{
     StepInput, StreamTask, TaskMeter, TaskTimes,
 };
 pub use source::{
-    ControlInput, DEFAULT_IDLE_BACKOFF, EpochSourceInput, SourceControl, SourceInput,
+    ContinuousControl, ControlInput, DEFAULT_IDLE_BACKOFF, EpochSourceInput, SourceControl,
+    SourceInput,
 };

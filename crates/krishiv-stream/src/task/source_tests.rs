@@ -18,8 +18,9 @@ use krishiv_types::stream::{
 
 use super::tests::{batch, pool, query, schema, values};
 use super::{
-    AckKind, AckSink, BarrierStep, ControlInput, EpochSourceInput, FrameInput, FrameOutput,
-    SourceControl, SourceCut, SourceInput, Stage, StreamTask, TaskAligner, WatermarkFrom,
+    AckKind, AckSink, BarrierStep, ContinuousControl, ControlInput, EpochSourceInput, FrameInput,
+    FrameOutput, SourceControl, SourceCut, SourceInput, Stage, StreamTask, TaskAligner,
+    WatermarkFrom,
 };
 use crate::ack::BarrierAck;
 use crate::context::StreamTaskContext;
@@ -315,6 +316,83 @@ async fn t5_a_task_without_units_still_starts_and_ends_each_epoch() {
     assert_eq!(frames, ["start1", "barrier1", "start2", "barrier2", "end"]);
     assert!(cuts.iter().all(|c| *c == SourceCut::default()));
     assert!(source.opened.lock().unwrap().is_empty());
+}
+
+/// R16 (b): a `Release` between epochs is kept (the newest), not a frame; a `BarrierRequest` is
+/// the continuous profile's and the epoch-batched input refuses it.
+#[tokio::test]
+async fn epoch_batched_input_keeps_releases_and_refuses_barrier_requests() {
+    let (mut kept, _) = input([
+        SourceControl::Release { epoch: EpochId(4) },
+        start_epoch(1, Vec::new()),
+        SourceControl::Release { epoch: EpochId(2) },
+        SourceControl::End,
+    ]);
+    let (frames, _) = drain(&mut kept).await.unwrap();
+    assert_eq!(frames, ["start1", "barrier1", "end"]);
+    assert_eq!(kept.released_through(), Some(EpochId(4)));
+
+    let (mut refused, _) = input([barrier_request(1)]);
+    let err = drain(&mut refused).await.unwrap_err().to_string();
+    assert!(
+        err.contains("BarrierRequest EpochId(1) in the epoch-batched"),
+        "{err}"
+    );
+}
+
+fn barrier_request(epoch: u64) -> SourceControl {
+    SourceControl::BarrierRequest {
+        epoch: EpochId(epoch),
+        kind: BarrierKind::EpochOnly,
+        next: context(epoch + 1),
+    }
+}
+
+/// R3 continuous: a `BarrierRequest` becomes `Barrier(e)` then `EpochStart(e+1)`, a `Release` is
+/// kept, `End` is `End`; a closed channel ends the frames.
+#[tokio::test]
+async fn continuous_control_turns_barrier_requests_into_frames() {
+    let mut control = ContinuousControl::new(Messages(
+        [
+            barrier_request(1),
+            SourceControl::Release { epoch: EpochId(1) },
+            barrier_request(2),
+            SourceControl::End,
+        ]
+        .into(),
+    ));
+    let (frames, _) = drain(&mut control).await.unwrap();
+    assert_eq!(frames, ["barrier1", "start2", "barrier2", "start3", "end"]);
+    assert_eq!(control.released_through(), Some(EpochId(1)));
+    assert!(format!("{control:?}").contains("last_epoch: Some(EpochId(2))"));
+}
+
+/// The continuous protocol errors: a `StartEpoch`, an epoch that does not grow, a `next` that is
+/// not the epoch after.
+#[tokio::test]
+async fn continuous_control_protocol_violations_are_internal_errors() {
+    for (messages, needle) in [
+        (
+            vec![start_epoch(1, Vec::new())],
+            "StartEpoch EpochId(1) in the continuous",
+        ),
+        (
+            vec![barrier_request(2), barrier_request(2)],
+            "BarrierRequest EpochId(2)",
+        ),
+        (
+            vec![SourceControl::BarrierRequest {
+                epoch: EpochId(1),
+                kind: BarrierKind::Checkpoint,
+                next: context(3),
+            }],
+            "(next EpochId(3))",
+        ),
+    ] {
+        let mut control = ContinuousControl::new(Messages(messages.into()));
+        let err = drain(&mut control).await.unwrap_err().to_string();
+        assert!(err.contains(needle), "{err}");
+    }
 }
 
 /// The protocol errors: an epoch that does not grow, a unit of another source or another split,
