@@ -207,7 +207,6 @@ class NoSupportFreqItems(P.StatFreqItems):
         return plan
 
 
-
 def run_case(s, case):
     out = dict(case)
     out["support"] = None if case["support"] is None else repr(case["support"])
@@ -285,7 +284,8 @@ def main(path):
         doc["ansi_false"] = [
             run_case(s, c)
             for c in CASES
-            if c["name"] in ("default_support_absent", "nulls", "doubles_nan_zero_inf", "support_invalid_2", "type_date")
+            if c["name"]
+            in ("default_support_absent", "nulls", "doubles_nan_zero_inf", "support_invalid_2", "type_date")
         ]
         s.conf.unset("spark.sql.ansi.enabled")
         s.conf.set("spark.sql.caseSensitive", "true")
