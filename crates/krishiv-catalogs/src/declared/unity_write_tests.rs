@@ -21,9 +21,10 @@ use krishiv_session::catalog_registry::{
 use krishiv_store::egress::PrivateAddresses;
 
 use super::UnityFactory;
+use super::delta_test_tables::{PLAIN, write_log, write_rows};
 use super::read_tests::{pairs, rows};
 use super::tests::{FORM, deps, ident, path};
-use super::unity_read_tests::{PLAIN, id_name, url, write_log, write_rows};
+use super::unity_read_tests::{id_name, url};
 use super::unity_vended_read_tests::{ids, session, write_s3_table_at};
 use super::vended::{VendedCache, VendedClock};
 use crate::http_test_server::{Reply, Server, serve};
