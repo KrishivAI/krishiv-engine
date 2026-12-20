@@ -87,7 +87,35 @@ pub(crate) fn revert_metadata(
     if mapped {
         config.insert(MAX_ID.to_owned(), Value::String(ids.max.to_string()));
     }
+    // A column Q spells in another case is a field under Q's name: the partition list
+    // follows it, or the table cannot be reopened (`partition column K is not in the schema`).
+    let field_names: Vec<&str> = schema
+        .get("fields")
+        .and_then(Value::as_array)
+        .map(|fs| {
+            fs.iter()
+                .filter_map(|f| f.get("name").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    let partitions: Option<Vec<Value>> =
+        out.get("partitionColumns")
+            .and_then(Value::as_array)
+            .map(|cols| {
+                cols.iter()
+                    .map(|c| {
+                        let name = c.as_str().unwrap_or_default();
+                        field_names
+                            .iter()
+                            .find(|n| n.eq_ignore_ascii_case(name))
+                            .map_or_else(|| c.clone(), |n| Value::String((*n).to_owned()))
+                    })
+                    .collect()
+            });
     if let Value::Object(m) = &mut out {
+        if let Some(p) = partitions {
+            m.insert("partitionColumns".to_owned(), Value::Array(p));
+        }
         m.insert("schemaString".to_owned(), Value::String(schema.to_string()));
         m.insert("configuration".to_owned(), Value::Object(config));
     }

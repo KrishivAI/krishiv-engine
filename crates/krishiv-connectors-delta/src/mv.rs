@@ -178,6 +178,16 @@ impl DeltaMvTable {
         }
         // (5) The walk.
         let mut state = self.state_at(since).await?;
+        // The head may not have loaded (a failed read above): a table replaced at the
+        // same version must still be seen, so the id is checked on `since` too.
+        if state.id != table_id {
+            return Ok(TableCheck::MetadataChanged {
+                head: delta(since),
+                version: delta(since),
+                change: MetadataChange::TableReplaced,
+                writer: None,
+            });
+        }
         let own_app = own.delta_app_id();
         let mut version = since;
         loop {

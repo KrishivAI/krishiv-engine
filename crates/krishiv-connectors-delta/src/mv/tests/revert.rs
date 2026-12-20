@@ -187,3 +187,16 @@ fn a_max_column_id_at_i64_max_refuses_a_new_column() {
     let err = revert_metadata(&h, &q, None, &mut next).unwrap_err();
     assert!(err.contains("maxColumnId"), "{err}");
 }
+
+#[test]
+fn a_partition_column_q_spells_in_another_case_is_listed_under_q_name() {
+    let mut h = head(
+        &json!({ "type": "struct", "fields": [field("K", json!("integer"), json!({}))] }),
+        &json!({}),
+    );
+    h["partitionColumns"] = json!(["K"]);
+    let q = json!({ "type": "struct", "fields": [field("k", json!("integer"), json!({}))] });
+    let (out, schema) = run(&h, &q, None);
+    assert_eq!(schema["fields"][0]["name"], "k");
+    assert_eq!(out["partitionColumns"], json!(["k"]));
+}
