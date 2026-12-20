@@ -124,6 +124,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [The relation cache is per session](../concepts/known-differences.md#the-relation-cache-is-per-session) |
 | [Checkpoint files and where a checkpoint lives](../concepts/known-differences.md#checkpoint-files-and-where-a-checkpoint-lives) |
 | [`${env:NAME}` and `${system:NAME}` in a server's SQL stay as written](../concepts/known-differences.md#envname-and-systemname-in-a-servers-sql-stay-as-written) |
+| [`${key}` of an unset typed Spark key under the 3.5 profile](../concepts/known-differences.md#key-of-an-unset-typed-spark-key-under-the-35-profile) |
 | [A second catalog, `system`, next to `spark_catalog`](../concepts/known-differences.md#a-second-catalog-system-next-to-spark_catalog) |
 | [`remote("local")` is not supported](../concepts/known-differences.md#remotelocal-is-not-supported) |
 | [A declared schema on a Delta read](../concepts/known-differences.md#a-declared-schema-on-a-delta-read) |
@@ -146,6 +147,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Found in the 0.3.0 acceptance tests](../concepts/known-differences.md#found-in-the-030-acceptance-tests) |
 | [Not in 0.3](../concepts/known-differences.md#not-in-03) |
 | [`UNDROP`, `SHOW .. DROPPED` and `DESCRIBE HISTORY` (Krishiv extensions)](../concepts/known-differences.md#undrop-show--dropped-and-describe-history-krishiv-extensions) |
+| [`nullif`'s first argument and short circuits](../concepts/known-differences.md#nullifs-first-argument-and-short-circuits) |
 
 ## Where it runs
 
