@@ -94,6 +94,8 @@ mod avro_goldens;
 mod batch_source;
 #[path = "benchmark_query_goldens.rs"]
 mod benchmark_query_goldens;
+#[path = "binary_file_goldens.rs"]
+mod binary_file_goldens;
 #[path = "binary_math_null_left.rs"]
 mod binary_math_null_left;
 #[path = "binary_output_style.rs"]
