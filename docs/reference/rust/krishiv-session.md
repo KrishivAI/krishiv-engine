@@ -8283,6 +8283,18 @@ rows or its time is up; one call renders whatever it read.
 pub fn render_batches(schema: &arrow_schema::Schema, batches: &[arrow_array::RecordBatch], opts: &AgentRender<'_>) -> AgentResult { /* ... */ }
 ```
 
+#### Function `render_counted`
+
+Renders a result that was read to its end but of which only the first
+and last rows were kept: `head` holds the first rows, `tail` the last
+ones (together at most `max_rows`) and `total` is the exact row count.
+The status is [`AgentStatus::Truncated`] with the rows that fit
+`max_bytes`; no hash (the rows in between were dropped).
+
+```rust
+pub fn render_counted(schema: &arrow_schema::Schema, head: &[arrow_array::RecordBatch], tail: &[arrow_array::RecordBatch], total: usize, opts: &AgentRender<'_>) -> AgentResult { /* ... */ }
+```
+
 #### Function `escape_text`
 
 **Attributes:**
