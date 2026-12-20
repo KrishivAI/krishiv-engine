@@ -872,6 +872,7 @@ fn table_request(scan: &FileScan, p: &ScanPushdowns) -> Result<TableRequest> {
         _ => Some(PushdownExpr::And(exprs)),
     };
     request.row_level = scan_row_level(&p.filters, usable.len());
+    request.partition_columns = partition_fields.iter().map(|f| f.name().clone()).collect();
     request.limit = p.limit.filter(|_| p.filters.is_empty());
     request.metadata_cols = p.metadata;
     request.metadata_cols.row_index |= p.row_id;

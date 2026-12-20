@@ -10,6 +10,7 @@ server built with the `catalog-iceberg-rest` feature. The 0.3.0 release binary h
 A catalog is declared by settings: startup settings in server mode, the session builder in an embedded session. The same keys under
 Spark's `spark.sql.catalog.<name>` prefix are accepted. Declaring never connects: a catalog that is down does not stop the server.
 
+<!-- no-run: needs LAKE_TOKEN set and a running Iceberg REST catalog -->
 ```python
 from krishiv.sql import SparkSession
 
@@ -39,7 +40,7 @@ spark.sql("SELECT * FROM lake.sales.orders LIMIT 10").show()
 | `storage` | `vended` | `vended`: reads use the credentials the catalog hands out; a table the catalog gives no vended credential for, and a file outside the vended prefixes, are refused |
 | `tenants` | every tenant | the tenants that may use the catalog |
 | `allowInsecure` | `false` | allows an `http://` uri; server mode only |
-| `allowConfigKeys` | none | catalog-supplied config keys that may be applied (for example `s3.endpoint`) |
+| `allowConfigKeys` | none | catalog-supplied config keys that may be applied. The declaration accepts it, but no key is applied yet: a vended `s3.endpoint` is ignored, so set the store's endpoint in the session (`fs.s3a.endpoint`) |
 | `option.prefix` | none | not supported: declaring it fails; the REST path prefix comes from the catalog's `/v1/config` |
 | `option.write` | `false` | `true` lets `INSERT` and the DataFrame appends write the catalog's tables; `false` keeps every table read-only |
 
