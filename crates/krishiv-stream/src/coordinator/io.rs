@@ -6,6 +6,7 @@
 //! read even while a `foreachBatch` call runs (R14, S0 §2.7).
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
@@ -25,8 +26,14 @@ pub enum CoordinatorEvent {
     Ack(BarrierAck),
     /// An ended task's last ack, a checkpoint for the epoch it was in (R15).
     Ended(BarrierAck),
-    /// A task closed its state writer (R16 (a)).
-    Closed(TaskId),
+    /// A task closed its state writer (R16 (a)). Task ids repeat across generations, so the
+    /// event names the generation it ran in.
+    Closed {
+        /// The task.
+        task: TaskId,
+        /// The generation the task ran in.
+        generation: u32,
+    },
     /// A task failed or its worker was lost (S0 §2.7).
     TaskLost {
         /// The task.
@@ -98,6 +105,10 @@ pub trait CoordinatorIo: Send + Sync {
 
     /// Builds what makes an epoch `Durable` and `Committed`.
     fn writer(&self) -> &dyn CheckpointWriter;
+
+    /// Resolves once `duration` has passed on the run's clock; the loop's timeouts (R16 (a))
+    /// race it. Cancel safe.
+    fn sleep(&self, duration: Duration) -> BoxFuture<'_, ()>;
 }
 
 /// The `foreachBatch` call between "all acks of e" and `Aligned` (R14): one call at a time, in

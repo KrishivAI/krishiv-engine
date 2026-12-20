@@ -4,7 +4,8 @@
 //! trigger's interval), the checkpoint interval `krishiv.checkpointInterval` (a time rule, S3-B:
 //! [`CheckpointTimer`]), the lake commit grouping `krishiv.stream.commitEveryCheckpoints`, the
 //! bound `krishiv.stream.maxInFlightCheckpoints` (R11), `krishiv.stream.maxEpochAttempts` and
-//! `krishiv.stream.cancelGracePeriod` (R17). Epoch-batched: every barrier is a checkpoint barrier,
+//! `krishiv.stream.cancelGracePeriod` (R17), and
+//! `krishiv.stream.recovery.closeTimeout` (R16 (a)). Epoch-batched: every barrier is a checkpoint barrier,
 //! as Spark commits each micro-batch.
 
 use std::collections::BTreeMap;
@@ -13,7 +14,7 @@ use std::time::Duration;
 use krishiv_common::config::{
     ConfigEntry, ConfigValue, STREAM_CANCEL_GRACE_PERIOD, STREAM_CHECKPOINT_INTERVAL,
     STREAM_COMMIT_EVERY_CHECKPOINTS, STREAM_EPOCH_INTERVAL, STREAM_MAX_EPOCH_ATTEMPTS,
-    STREAM_MAX_IN_FLIGHT_CHECKPOINTS,
+    STREAM_MAX_IN_FLIGHT_CHECKPOINTS, STREAM_RECOVERY_CLOSE_TIMEOUT,
 };
 use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue};
 use krishiv_exec::exchange::stream::BarrierKind;
@@ -52,6 +53,8 @@ pub struct Cadence {
     pub max_epoch_attempts: u32,
     /// `krishiv.stream.cancelGracePeriod` (R17).
     pub cancel_grace_period: Duration,
+    /// `krishiv.stream.recovery.closeTimeout` (R16 (a)).
+    pub close_timeout: Duration,
 }
 
 impl Cadence {
@@ -89,6 +92,7 @@ impl Cadence {
             max_in_flight_checkpoints: count(conf, &STREAM_MAX_IN_FLIGHT_CHECKPOINTS)?,
             max_epoch_attempts: count(conf, &STREAM_MAX_EPOCH_ATTEMPTS)?,
             cancel_grace_period: duration(conf, &STREAM_CANCEL_GRACE_PERIOD)?,
+            close_timeout: duration(conf, &STREAM_RECOVERY_CLOSE_TIMEOUT)?,
         })
     }
 

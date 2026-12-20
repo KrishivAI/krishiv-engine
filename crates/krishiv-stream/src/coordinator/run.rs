@@ -14,9 +14,17 @@
 //! event is read while a write is in flight. The first failure (a create that is not ours, a lost
 //! task) stops the lane; the loop lets the write in flight finish and returns the error, so the
 //! caller starts the next generation. After an error the loop refuses every call (R12).
+//!
+//! R16 (a): before the generation's first manifest create, the loop waits until every task of
+//! the previous generation reported `Closed`, or `krishiv.stream.recovery.closeTimeout` passed; a
+//! task on a dead worker is not waited for. "Tried" is recorded before that create is sent, so a
+//! create whose outcome is unknown counts as tried. [`EpochBatchedLoop::wait_for_close`] waits
+//! the same way for this generation's own tasks, for a generation that ends without a manifest
+//! (S7's own cleanup); [`EpochBatchedLoop::close_outcome`] is what its `state_removed` reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::future::{Either, join, select};
 use krishiv_common::error::{InternalError, KrishivError};
@@ -68,6 +76,21 @@ pub struct LoopConfig {
     pub conf: BTreeMap<String, String>,
     /// `krishiv.stream.commitEveryCheckpoints` (at least 1).
     pub commit_every: u32,
+    /// `krishiv.stream.recovery.closeTimeout`: the longest wait for the tasks' `Closed` (R16 (a)).
+    pub close_timeout: Duration,
+    /// The previous generation's tasks whose `Closed` the first manifest waits for (R16 (a)):
+    /// empty for a new query; the driver leaves out tasks whose worker it knows is dead.
+    pub previous_tasks: Vec<TaskId>,
+}
+
+/// The R16 (a) state S7's end record reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CloseOutcome {
+    /// A manifest create of this generation was sent (or about to be: set before the send).
+    pub tried: bool,
+    /// The last close wait's result: `Some(true)` when every task waited for reported `Closed`,
+    /// `Some(false)` when the timeout passed first, `None` when no wait ran.
+    pub all_closed: Option<bool>,
 }
 
 /// The epoch-batched coordinator loop; see the module docs.
@@ -88,6 +111,11 @@ pub struct EpochBatchedLoop<'a> {
     last_eviction_us: i64,
     open_in_group: u32,
     closed: BTreeSet<TaskId>,
+    /// The previous generation's tasks that reported `Closed` (R16 (a)).
+    closed_previous: BTreeSet<TaskId>,
+    /// Tasks whose worker is dead: not waited for (R16 (a)).
+    dead: BTreeSet<TaskId>,
+    close: CloseOutcome,
     poisoned: bool,
 }
 
@@ -99,6 +127,15 @@ impl std::fmt::Debug for EpochBatchedLoop<'_> {
             .field("poisoned", &self.poisoned)
             .finish_non_exhaustive()
     }
+}
+
+/// Whose tasks a close wait waits for (R16 (a)).
+#[derive(Debug, Clone, Copy)]
+enum Generation {
+    /// The previous generation's, before this one's first manifest.
+    Previous,
+    /// This generation's, when it ends.
+    Own,
 }
 
 /// What the `select` yielded.
@@ -136,11 +173,110 @@ impl<'a> EpochBatchedLoop<'a> {
             last_eviction_us: 0,
             open_in_group: 0,
             closed: BTreeSet::new(),
+            closed_previous: BTreeSet::new(),
+            dead: BTreeSet::new(),
+            close: CloseOutcome {
+                tried: false,
+                all_closed: None,
+            },
             poisoned: false,
         }
     }
 
-    /// The tasks that closed their state writer (R16 (a)).
+    /// Whether a manifest create was tried and how the last close wait ended (R16 (a)).
+    #[must_use]
+    pub fn close_outcome(&self) -> CloseOutcome {
+        self.close
+    }
+
+    /// Whether a task `which` waits for has not reported `Closed` and is not on a dead worker.
+    fn any_unclosed(&self, which: Generation) -> bool {
+        let (tasks, closed) = match which {
+            Generation::Previous => (&self.config.previous_tasks, &self.closed_previous),
+            Generation::Own => (&self.config.tasks, &self.closed),
+        };
+        tasks
+            .iter()
+            .any(|t| !closed.contains(t) && !self.dead.contains(t))
+    }
+
+    /// Records a `Closed`: this generation's, or an older one's (R16 (a)).
+    fn on_closed(&mut self, task: TaskId, generation: u32) {
+        let _new = if generation == self.config.generation {
+            self.closed.insert(task)
+        } else {
+            self.closed_previous.insert(task)
+        };
+    }
+
+    /// R16 (a) after a failure or at the generation's end: waits until every task of this
+    /// generation not on a dead worker reported `Closed` or the timeout passed, reading only
+    /// `Closed` and dead-worker losses (the attempt already ended). Returns whether all closed.
+    pub async fn wait_for_close(&mut self) -> bool {
+        // Not strict, so no error and no `Cancel` stop it.
+        let all = matches!(
+            self.close_wait(Generation::Own, false).await,
+            Ok(Some(true))
+        );
+        self.close.all_closed = Some(all);
+        all
+    }
+
+    /// The close wait (R16 (a)) for `which`'s tasks: `Some(all closed)`; `None` on `Cancel` when
+    /// `strict`. A strict wait handles every event as the epoch does (a lost task fails the
+    /// attempt); a lenient one only records `Closed` and dead workers.
+    async fn close_wait(
+        &mut self,
+        which: Generation,
+        strict: bool,
+    ) -> Result<Option<bool>, KrishivError> {
+        if !self.any_unclosed(which) {
+            return Ok(Some(true));
+        }
+        let io = self.io;
+        let mut timer = io.sleep(self.config.close_timeout);
+        loop {
+            let step = {
+                let step = self.step();
+                futures::pin_mut!(step);
+                match select(step, &mut timer).await {
+                    Either::Left((step, _)) => step,
+                    Either::Right(((), _)) => return Ok(Some(false)),
+                }
+            };
+            match step {
+                Step::Event(event) if strict => {
+                    if !self.on_event(event)? {
+                        self.drain().await;
+                        return Ok(None);
+                    }
+                }
+                Step::Event(event) => match event {
+                    CoordinatorEvent::Closed { task, generation } => {
+                        self.on_closed(task, generation);
+                    }
+                    CoordinatorEvent::TaskLost {
+                        task,
+                        worker_dead: true,
+                        ..
+                    } => {
+                        let _new = self.dead.insert(task);
+                    }
+                    _ => {}
+                },
+                Step::Write(done) => {
+                    if strict {
+                        let _ = Self::on_write(done)?;
+                    }
+                }
+            }
+            if !self.any_unclosed(which) {
+                return Ok(Some(true));
+            }
+        }
+    }
+
+    /// This generation's tasks that closed their state writer (R16 (a)).
     #[must_use]
     pub fn closed(&self) -> &BTreeSet<TaskId> {
         &self.closed
@@ -309,6 +445,17 @@ impl<'a> EpochBatchedLoop<'a> {
         }
         self.last_eviction_us = view.for_eviction_us;
         self.previous_end = Some(ends);
+        // R16 (a): the first manifest create of the generation waits for the tasks' close, and
+        // is "tried" from before it is sent.
+        if !self.close.tried {
+            let Some(all) = self.close_wait(Generation::Previous, true).await? else {
+                return Ok(EpochOutcome::Cancelled);
+            };
+            self.close = CloseOutcome {
+                tried: true,
+                all_closed: Some(all),
+            };
+        }
         // `Durable`.
         let manifest = {
             let acks: Vec<_> = self.tracker.acks(epoch).collect();
@@ -400,10 +547,17 @@ impl<'a> EpochBatchedLoop<'a> {
                 let _outcome: AckOutcome = self.tracker.ack(ack, AckKind::Ended)?;
                 let _held = self.assignment.remove_task(task);
             }
-            CoordinatorEvent::Closed(task) => {
-                let _new = self.closed.insert(task);
+            CoordinatorEvent::Closed { task, generation } => self.on_closed(task, generation),
+            CoordinatorEvent::TaskLost {
+                task,
+                worker_dead,
+                error,
+            } => {
+                if worker_dead {
+                    let _new = self.dead.insert(task);
+                }
+                return Err(error);
             }
-            CoordinatorEvent::TaskLost { error, .. } => return Err(error),
             CoordinatorEvent::Cancel => return Ok(false),
         }
         Ok(true)

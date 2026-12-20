@@ -44,6 +44,7 @@ fn continuous_defaults() {
             max_in_flight_checkpoints: 1,
             max_epoch_attempts: 4,
             cancel_grace_period: ms(30_000),
+            close_timeout: ms(10_000),
         }
     );
 }
@@ -59,6 +60,7 @@ fn continuous_set_values() {
             ("krishiv.stream.maxInFlightCheckpoints", "2"),
             ("krishiv.stream.maxEpochAttempts", "1"),
             ("krishiv.stream.cancelGracePeriod", "0s"),
+            ("krishiv.stream.recovery.closeTimeout", "1500ms"),
         ]),
         Profile::Continuous,
     )
@@ -76,6 +78,7 @@ fn continuous_set_values() {
         (3, 2, 1)
     );
     assert_eq!(c.cancel_grace_period, Duration::ZERO);
+    assert_eq!(c.close_timeout, ms(1500));
     // The default ceiling is lowered to a shorter checkpoint interval.
     let c = Cadence::from_conf(
         &conf(&[("krishiv.checkpointInterval", "3s")]),

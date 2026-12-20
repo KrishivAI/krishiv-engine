@@ -550,6 +550,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STATEMENT_MAX_ACTIVE_PER_CALLER,
     ),
     (
+        "krishiv.stream.recovery.closeTimeout",
+        &STREAM_RECOVERY_CLOSE_TIMEOUT,
+    ),
+    (
         "krishiv.workload.resourceGroups.file",
         &WORKLOAD_RESOURCE_GROUPS_FILE,
     ),

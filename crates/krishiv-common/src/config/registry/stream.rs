@@ -191,6 +191,22 @@ pub static STREAM_MAX_EPOCH_ATTEMPTS: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// How long a recovering streaming query waits for its old tasks to close (S2 R16 (a)).
+pub static STREAM_RECOVERY_CLOSE_TIMEOUT: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.recovery.closeTimeout",
+    value_type: ValueType::Duration,
+    default: Some(ConfigValue::Duration(Duration::from_secs(10))),
+    doc: "Time a streaming query that restarts after a failure waits for the tasks of its \
+          previous attempt to report that they closed before it starts the new attempt. A task \
+          on a worker known to be dead is not waited for. When the time runs out the new \
+          attempt starts anyway. Fixed for a run when it starts. Nothing reads it yet: it takes \
+          effect when streaming queries run on the epoch coordinator (0.4).",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// How long a cancelled streaming task has to stop (S0 §2.7, S2 R17).
 pub static STREAM_CANCEL_GRACE_PERIOD: ConfigEntry = ConfigEntry {
     key: "krishiv.stream.cancelGracePeriod",
