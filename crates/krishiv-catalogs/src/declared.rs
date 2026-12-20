@@ -381,14 +381,14 @@ mod act_as_tests;
 mod call_tests;
 #[cfg(all(test, any(feature = "unity-session", feature = "hive-session")))]
 mod delta_test_tables;
+#[cfg(test)]
+mod dml_tests;
 #[cfg(all(test, feature = "glue-session"))]
 mod glue_tests;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_tests;
 #[cfg(all(test, any(feature = "hive-session", feature = "glue-session")))]
 mod metastore_test_tables;
-#[cfg(test)]
-mod dml_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]
