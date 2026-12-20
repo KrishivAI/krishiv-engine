@@ -3,6 +3,9 @@
 //! run's confs.
 
 mod align;
+mod barrier;
+#[cfg(test)]
+mod barrier_tests;
 mod config;
 mod run;
 mod source;
@@ -10,6 +13,7 @@ mod source;
 mod tests;
 
 pub use align::TaskAligner;
+pub use barrier::{BarrierStep, EpochContexts, Stage, WatermarkFrom};
 pub use config::channel_config;
 pub use run::{
     AckKind, AckSink, FrameInput, FrameOutput, FrameStep, PassThrough, SourcePositions, StepInput,

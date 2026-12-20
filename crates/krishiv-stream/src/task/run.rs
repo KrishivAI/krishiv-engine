@@ -573,7 +573,7 @@ fn frame_kind(frame: &StreamFrame) -> &'static str {
 }
 
 /// `work`, or the query's cancellation error once the query is cancelled first.
-async fn cancellable<T>(
+pub(super) async fn cancellable<T>(
     query: &QueryContext,
     work: BoxFuture<'_, Result<T, KrishivError>>,
 ) -> Result<T, KrishivError> {

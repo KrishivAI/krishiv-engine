@@ -28,11 +28,11 @@ use crate::source::{ReadUnit, SplitEvent, SplitReader};
 
 use super::*;
 
-fn schema() -> SchemaRef {
+pub(super) fn schema() -> SchemaRef {
     Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, false)]))
 }
 
-fn batch(rows: i64) -> Batch {
+pub(super) fn batch(rows: i64) -> Batch {
     let col = Int64Array::from_iter_values(0..rows);
     Batch::new(RecordBatch::try_new(schema(), vec![Arc::new(col)]).unwrap())
 }
@@ -44,7 +44,7 @@ fn batch_from(start: i64, rows: i64) -> Batch {
 }
 
 /// The values of a `batch` column, in order.
-fn values(batch: &Batch) -> Vec<i64> {
+pub(super) fn values(batch: &Batch) -> Vec<i64> {
     batch
         .data()
         .column(0)
@@ -55,7 +55,7 @@ fn values(batch: &Batch) -> Vec<i64> {
         .to_vec()
 }
 
-fn query(pool: Arc<dyn MemoryPool>) -> Arc<QueryContext> {
+pub(super) fn query(pool: Arc<dyn MemoryPool>) -> Arc<QueryContext> {
     QueryContext::new(
         QueryId(1),
         WorkloadClass::Interactive,
@@ -64,7 +64,7 @@ fn query(pool: Arc<dyn MemoryPool>) -> Arc<QueryContext> {
     )
 }
 
-fn pool(limit: usize) -> Arc<dyn MemoryPool> {
+pub(super) fn pool(limit: usize) -> Arc<dyn MemoryPool> {
     TreePool::new(&MemoryConfig {
         limit: Some(limit),
         ..MemoryConfig::default()
