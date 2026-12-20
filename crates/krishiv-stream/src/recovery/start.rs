@@ -101,6 +101,11 @@ pub trait StartChecks {
 
     /// D4: verifies `snapshot` at `depth`. Under `Full` an implementation reads a file once per
     /// start: candidates share most of their files.
+    ///
+    /// It must write nothing to state (D5 relies on no write before `.restore`; Fable r5 nit 3):
+    /// a SlateDB `DbReader` opened without a checkpoint id creates one and rewrites the
+    /// instance's manifest, so open readers only at the snapshot's own checkpoint, and test that the
+    /// instance's manifest list is unchanged after a verify.
     fn verify(
         &self,
         snapshot: &StateSnapshot,
@@ -299,18 +304,20 @@ pub async fn start<C: StartChecks + Sync>(
                 if let Err(e) = checks.check_plan(manifest) {
                     return Err(refusal.failed(e).await);
                 }
-                let depth = clone_depth(checks, manifest);
-                if config.max_ancestors != 0 && u32::from(depth.0) > config.max_ancestors {
-                    let err = KrishivStreamStateAncestryLimit {
-                        depth: depth.0.to_string(),
-                        instance: depth.1,
-                        key: "`krishiv.stream.recovery.maxAncestors`".to_owned(),
-                        limit: config.max_ancestors.to_string(),
-                    };
-                    return Err(refusal.failed(err.into()).await);
-                }
                 match verify_all(checks, manifest, verify).await {
                     Ok(()) => {
+                        // The limit applies to the manifest the start restores from, so after a
+                        // fall-back to A's depth, never M's (Fable r5 nit 4). Nothing is cloned yet.
+                        let depth = clone_depth(checks, manifest);
+                        if config.max_ancestors != 0 && u32::from(depth.0) > config.max_ancestors {
+                            let err = KrishivStreamStateAncestryLimit {
+                                depth: depth.0.to_string(),
+                                instance: depth.1,
+                                key: "`krishiv.stream.recovery.maxAncestors`".to_owned(),
+                                limit: config.max_ancestors.to_string(),
+                            };
+                            return Err(refusal.failed(err.into()).await);
+                        }
                         chosen = Some((manifest.clone(), depth.0));
                         break;
                     }

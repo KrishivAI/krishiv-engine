@@ -35,6 +35,8 @@ struct Fake {
     /// When set, `check_plan` is the real D1/D2 check of these operators (ordinal matching).
     plan: Option<Vec<OperatorDescriptor>>,
     depth: Option<u16>,
+    /// Per-handle depths, over `depth`.
+    depth_of: HashMap<Vec<u8>, u16>,
     bad: HashMap<Vec<u8>, Bad>,
     verified: Mutex<Vec<(Vec<u8>, VerifyDepth)>>,
 }
@@ -56,8 +58,11 @@ impl StartChecks for Fake {
         }
     }
 
-    fn ancestry_depth(&self, _: &StateSnapshot) -> Option<u16> {
-        self.depth
+    fn ancestry_depth(&self, snapshot: &StateSnapshot) -> Option<u16> {
+        self.depth_of
+            .get(snapshot.handle.as_ref())
+            .copied()
+            .or(self.depth)
     }
 
     fn verify(
@@ -537,7 +542,11 @@ async fn max_ancestors_refuses_a_clone_above_the_limit_and_warns_above_32() {
         let r = start(&log, &config(), &fake).await;
         if refused {
             assert_eq!(class(&r), Some(ErrorClass::KrishivStreamStateAncestryLimit));
-            assert!(fake.verified.lock().unwrap().is_empty());
+            assert!(
+                r.unwrap_err()
+                    .to_string()
+                    .contains(&(depth + 1).to_string())
+            );
             assert!(log.end(1).await.unwrap().unwrap().unwrap().state_removed);
         } else {
             let s = r.unwrap();
@@ -555,6 +564,34 @@ async fn max_ancestors_refuses_a_clone_above_the_limit_and_warns_above_32() {
         ..config()
     };
     assert!(start(&log, &open, &fake).await.is_ok());
+}
+
+#[tokio::test]
+async fn the_ancestry_limit_is_checked_on_the_manifest_restored_after_a_fall_back() {
+    // M (epoch 2) is over the limit but has a damaged file; A (epoch 1) is within it.
+    let (_, log) = ran(&[1, 2]).await;
+    let fake = Fake {
+        depth_of: HashMap::from([(handle(2), 100), (handle(1), 3)]),
+        bad: HashMap::from([(handle(2), Bad::Damaged)]),
+        ..Fake::default()
+    };
+    let s = start(&log, &config(), &fake).await.unwrap();
+    assert_eq!(s.restored, Some(manifest(1, 0)));
+    assert_eq!(s.depth, 4);
+
+    // Over the limit on the manifest that verifies: refused, nothing restored.
+    let (_, log) = ran(&[1, 2]).await;
+    let fake = Fake {
+        depth_of: HashMap::from([(handle(2), 3), (handle(1), 100)]),
+        bad: HashMap::from([(handle(2), Bad::Damaged)]),
+        ..Fake::default()
+    };
+    let r = start(&log, &config(), &fake).await;
+    assert_eq!(class(&r), Some(ErrorClass::KrishivStreamStateAncestryLimit));
+    let ended = log.end(1).await.unwrap().unwrap().unwrap();
+    assert!(ended.state_removed);
+    let r = log.generations(Some(0)).await.unwrap();
+    assert!(!r[0].restored);
 }
 
 #[tokio::test]
