@@ -501,6 +501,50 @@ fn projection_windows_and_caches_read_through_the_policy() {
     assert_eq!(ints(&run(&s, "SELECT b FROM t").unwrap()), [0, 0]);
 }
 
+/// P5-T045 bypass matrix: joins (a self-join and a join with an unfiltered table), aggregates,
+/// a view, a CTE read twice or inlined, a set operation and a scalar subquery all read through
+/// the policy: every appearance of the table is guarded, none reads around it.
+#[test]
+fn joins_aggregates_views_and_ctes_read_through_the_policy() {
+    let s = session(policy(Some("a > 1"), &[("b", "b * 0")]));
+    // Two rows admitted: a 2 and 3, b masked to 0.
+    let cases: &[(&str, &[i64])] = &[
+        ("SELECT count(*) FROM t", &[2]),
+        ("SELECT sum(a) FROM t", &[5]),
+        ("SELECT sum(b) FROM t", &[0]),
+        ("SELECT max(b) FROM t GROUP BY a", &[0, 0]),
+        ("SELECT x.a FROM t x JOIN t y ON x.a = y.a", &[2, 3]),
+        ("SELECT y.b FROM t x JOIN t y ON x.a + 1 = y.a", &[0]),
+        ("SELECT count(*) FROM t x CROSS JOIN t y", &[4]),
+        (
+            "SELECT a FROM t WHERE a NOT IN (SELECT a FROM t WHERE a > 2)",
+            &[2],
+        ),
+        ("SELECT (SELECT max(a) FROM t)", &[3]),
+        ("SELECT a FROM t UNION ALL SELECT a FROM t", &[2, 2, 3, 3]),
+        ("SELECT a FROM t EXCEPT SELECT 2", &[3]),
+        (
+            "WITH c AS (SELECT a, b FROM t) SELECT x.a FROM c x JOIN c y ON x.a = y.a",
+            &[2, 3],
+        ),
+        ("WITH c AS (SELECT b FROM t) SELECT sum(b) FROM c", &[0]),
+        ("SELECT a FROM (SELECT * FROM t) WHERE b = 0", &[2, 3]),
+        // The reader's predicate cannot reach the filtered-out rows: a = 1 has none.
+        ("SELECT count(*) FROM t WHERE a = 1", &[0]),
+        ("SELECT count(*) FROM t WHERE b = 10", &[0]),
+    ];
+    for (sql, want) in cases {
+        assert_eq!(ints(&run(&s, sql).unwrap()), *want, "{sql}");
+    }
+    run(&s, "CREATE TEMPORARY VIEW v AS SELECT a, b FROM t").unwrap();
+    assert_eq!(ints(&run(&s, "SELECT a FROM v").unwrap()), [2, 3]);
+    assert_eq!(ints(&run(&s, "SELECT b FROM v").unwrap()), [0, 0]);
+    assert_eq!(
+        ints(&run(&s, "SELECT v.a FROM v JOIN t ON v.a = t.a").unwrap()),
+        [2, 3]
+    );
+}
+
 /// The one text value of `EXPLAIN`.
 fn text_of(batches: &[RecordBatch]) -> String {
     let c = batches[0].column(0);
