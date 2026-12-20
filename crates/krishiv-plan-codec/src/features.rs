@@ -44,7 +44,7 @@ use krishiv_exec::physical::{
     HashScheme, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan, StreamAggregatePlan,
     StreamExchangePlan, TableWriteRequest,
 };
-use krishiv_exec::planner::{TableBase, TableVersion, WriteMode};
+use krishiv_exec::planner::{DELETE_WHERE_OPTION, TableBase, TableVersion, WriteMode};
 use krishiv_exec::window::{FrameBound, WindowFrame, WindowFunction};
 use krishiv_plan::{Expr, ExprNode, FunctionId, Literal, ResolvedExpr};
 use krishiv_types::DataType;
@@ -192,6 +192,7 @@ registry! {
     (spark_version, SparkVersion, POST_MIGRATION_READER_VERSION, Semantic, "The `spark_version` expression environment setting (the session's Spark profile when it is not 4.2, which every default 0.3 session sets as 4.3; absent is 4.2, what plans written before the feature ran, so a 0.2 writer's plan keeps its meaning on a 0.3 reader): the kernels and function bindings reproduce that release, e.g. a Spark 4.2 `from_json`/`from_csv`/`from_xml` `TIME(p)` read keeps six fraction digits whatever `p`, and Spark 4.3 cuts a string cast to `TIME(p)` to `p` digits."),
     (stream_exchange, StreamExchange, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamExchange` and `StreamExchangeSource` nodes: a stream plan's exchange over a stream edge, routed by key group (0.4 S1)."),
     (struct_field, StructField, POST_MIGRATION_READER_VERSION, Semantic, "A struct field access (`GetStructField`: the analyzer-resolved field of a struct)."),
+    (table_delete_where, TableDeleteWhere, POST_MIGRATION_READER_VERSION, Semantic, "A metadata-only `DELETE` (`RowLevelWrite` with the `__krishiv_delete_where` option, Spark's `SupportsDeleteV2.deleteWhere`, design 0.4-commit-protocol §3): the table removes the whole files its exactly translated read filter selects, with no input rows. A reader without it would run the table's rewriter over no rows and delete nothing."),
     (table_write, TableWrite, POST_MIGRATION_READER_VERSION, Semantic, "The `TableWrite` node: rows written into a table provider's sink (its writer, or the rewriter of its row-level table), resolved at instantiation; design P3-PR-DML §7."),
     (table_write_base, TableWriteBase, POST_MIGRATION_READER_VERSION, Semantic, "A `TableWrite` request's pinned table state and read context (`WriteRequest`/`RowLevelWrite` `base` and `read`, design 0.4-commit-protocol §4): the version, ids and isolation level the write was planned against, and what the statement read of its own target, for the commit's conflict check. A reader without it would commit against the table's head with no validation; a sink must read them in the same step that has the session pin a base."),
     (tail, Tail, POST_MIGRATION_READER_VERSION, Semantic, "The `Tail` node (the last rows of the input in plan order, Spark's `Dataset.tail`)."),
@@ -297,6 +298,8 @@ pub enum Construct<'a> {
     NestedLiteralType,
     /// The schema a file read declares (`ReadSource::Files.schema`).
     FileSourceSchema,
+    /// A metadata-only `DELETE` (`DELETE_WHERE_OPTION` on a row-level write).
+    TableDeleteWhere,
     /// A table write's pinned base (a version other than absent, or any id) or read context.
     TableWriteBase,
     /// A scan of a local relation (`ReadSource::Local`).
@@ -673,6 +676,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::WriteColumnTypes => Some(Feature::WriteColumnTypes),
         Construct::NestedLiteralType | Construct::SchemaType => Some(Feature::NestedTypes),
         Construct::FileSourceSchema => Some(Feature::FileSourceSchema),
+        Construct::TableDeleteWhere => Some(Feature::TableDeleteWhere),
         Construct::TableWriteBase => Some(Feature::TableWriteBase),
         Construct::LocalRelationSource => Some(Feature::LocalRelationSource),
         Construct::ProbeSelect => Some(Feature::FusedProbe),
@@ -952,6 +956,11 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
             visit_read_source(&table.source, f);
             if request.read().is_some() || *request.base() != TableBase::new(TableVersion::Absent) {
                 f(Construct::TableWriteBase);
+            }
+            if let TableWriteRequest::RowLevel(r) = request
+                && r.options.contains_key(DELETE_WHERE_OPTION)
+            {
+                f(Construct::TableDeleteWhere);
             }
             request
                 .input_schema()

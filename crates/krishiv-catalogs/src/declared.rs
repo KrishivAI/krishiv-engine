@@ -388,6 +388,8 @@ mod hive_tests;
 #[cfg(all(test, any(feature = "hive-session", feature = "glue-session")))]
 mod metastore_test_tables;
 #[cfg(test)]
+mod dml_tests;
+#[cfg(test)]
 mod read_tests;
 #[cfg(test)]
 mod rewrite_sort_tests;

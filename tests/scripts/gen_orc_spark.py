@@ -160,6 +160,43 @@ try:
 except Exception as e:
     result["probes"]["decimal_narrowing"] = {"error": condition(e)}
 
+# (g): TIME(p) (Spark 4.1+, behind spark.sql.timeType.enabled): a LONG of
+# nanoseconds since midnight tagged `spark.sql.catalyst.type` = time(p).
+spark.conf.set("spark.sql.timeType.enabled", "true")
+times = spark.sql("""
+SELECT id, CAST(t AS TIME(6)) t6, CAST(t AS TIME(3)) t3, CAST(t AS TIME(0)) t0
+FROM VALUES (0, TIME'00:00:00'), (1, TIME'12:34:56.123456'), (2, TIME'23:59:59.999999'),
+  (3, CAST(NULL AS TIME(6))) AS v(id, t)""")
+write_one(times, "time")
+r = spark.read.orc(os.path.join(out, "time.orc"))
+result["probes"]["time"] = {
+    "schema": r.schema.simpleString(),
+    "rows": [
+        list(x)
+        for x in r.orderBy("id")
+        .selectExpr("id", "CAST(t6 AS STRING)", "CAST(t3 AS STRING)", "CAST(t0 AS STRING)")
+        .collect()
+    ],
+}
+spark.conf.unset("spark.sql.timeType.enabled")
+
+# (h) + (i): files Spark does not write, made by gen_orc_pyorc.py (run it
+# into OUT first): sub-microsecond timestamps (floored to microseconds) and
+# a decimal(5,2) column holding a seven-digit value.
+r = spark.read.orc(os.path.join(out, "subus_ts.orc"))
+result["probes"]["subus_ts"] = [list(x) for x in r.orderBy("id").selectExpr("id", "unix_micros(ts)").collect()]
+try:
+    r = spark.read.orc(os.path.join(out, "decimal_overflow.orc"))
+    result["probes"]["decimal_overflow"] = [
+        list(x) for x in r.orderBy("id").selectExpr("id", "CAST(d AS STRING)").collect()
+    ]
+except Exception as e:
+    params = getattr(e, "getMessageParameters", None)
+    result["probes"]["decimal_overflow"] = {
+        "error": condition(e),
+        "parameters": params() if params else None,
+    }
+
 with open(os.path.join(out, "spark.json"), "w") as fh:
     json.dump(result, fh, indent=1, sort_keys=True)
     fh.write("\n")

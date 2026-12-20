@@ -176,7 +176,9 @@ class DataFrameReader:
 
     def orc(self, path: str | list[str], **options: object) -> DataFrame:
         """Reads ORC file(s) at ``path``."""
-        return self.load(path, format="orc", **options)
+        # As PySpark: an option given as ``None`` is not set.
+        given = {k: v for k, v in options.items() if v is not None}
+        return self.load(path, format="orc", **given)
 
     def xml(self, path: str | list[str], **options: object) -> DataFrame:
         """Not supported: the engine reads no XML (``KRISHIV_UNSUPPORTED_FEATURE``)."""
