@@ -70,6 +70,7 @@ impl Session {
         env: &crate::session::QueryEnv,
     ) -> Option<Statement> {
         if !is_global_key(&v.name.value)
+            && !crate::python_sources::is_python_source_name(&v.name.value)
             && self
                 .state
                 .catalog

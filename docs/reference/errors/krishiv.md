@@ -347,6 +347,22 @@ SQLSTATE `42P01`.
 Couldn't load table <table> in catalog <catalog>.
 ~~~
 
+## KRISHIV_ICEBERG_REFS_COMMIT_FAILED
+
+SQLSTATE `40001`.
+
+~~~text
+The change of the ref <ref> of the Iceberg table <table> was not applied in any of <attempts> requests: other commits moved the ref each time. Nothing was changed. Raising "commit.retry.num-retries" or "commit.retry.total-timeout-ms" on the table allows more attempts.
+~~~
+
+## KRISHIV_ICEBERG_REFS_COMMIT_STATE_UNKNOWN
+
+SQLSTATE `40003`.
+
+~~~text
+The change of the ref <ref> of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's refs before running it again.
+~~~
+
 ## KRISHIV_IDEMPOTENCY_KEY_REUSED
 
 SQLSTATE `22023`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -608,7 +624,7 @@ The Python artifact <name> cannot be used by UDF workers: <reason>. Add a smalle
 SQLSTATE `53400`.
 
 ~~~text
-The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of this embedded read path, which holds a source's rows in memory when a scan runs. Read less of it per query (narrow the source's options or split it into smaller sources).
+The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of a read, whose rows are held in memory. Read less of it per query (narrow the source's options or split it into smaller sources).
 ~~~
 
 ## KRISHIV_PYTHON_UDF_EVAL_TYPE_MISMATCH
@@ -649,6 +665,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 Python UDFs cannot run on this server: no interpreter for UDF workers has <modules> installed. Install pyspark-client (Spark 4.0 and later) or pyspark (3.5), of the clients' version, and pyarrow in an interpreter listed in "krishiv.python.worker.executables".
+~~~
+
+## KRISHIV_PYTHON_WORKER_UNAVAILABLE
+
+SQLSTATE `0A000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+This server has no Python interpreter that can run Python UDFs: <reason>. Have an administrator install "pyspark-client" (of the clients' PySpark version), "pyarrow" and "pandas" for a Python 3.11 or later on the server, list that interpreter in "krishiv.python.worker.executables" and restart the server.
 ~~~
 
 ## KRISHIV_QUERY_ABORTED_OUT_OF_MEMORY
@@ -712,7 +736,7 @@ The name <name> is reserved for the engine's own <kind>: nothing can be created,
 SQLSTATE `42602`.
 
 ~~~text
-The temporary view name <relationName> is reserved: names starting with <prefix> (in any letter case) are reserved for internal snapshots. Choose a different name.
+The temporary view name <relationName> is reserved: names starting with <prefix> (in any letter case) are reserved for internal use. Choose a different name.
 ~~~
 
 ## KRISHIV_RESOURCE_GROUP_CONFIG_INVALID
@@ -795,6 +819,14 @@ SQLSTATE `53400`.
 Cannot open a new session: <limitName> allows at most <limit> live sessions. Release a session (ReleaseSession, or spark.stop() in the client) or raise "<limitName>".
 ~~~
 
+## KRISHIV_SESSION_MODE_NOT_ALLOWED
+
+SQLSTATE `42501`.
+
+~~~text
+This session runs in <mode> mode, which does not allow <what>. Ask for a session without this mode, or run something the mode allows.
+~~~
+
 ## KRISHIV_SPILL_CAP_EXCEEDED
 
 SQLSTATE `53100`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -819,12 +851,148 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 Spill I/O failed while trying to <operation> <path>: <reason>.
 ~~~
 
+## KRISHIV_STATEMENT_ACCESS_DENIED
+
+SQLSTATE `42501`.
+
+~~~text
+The statement <statementId> does not exist or belongs to another caller.
+~~~
+
+## KRISHIV_STATEMENT_EXPIRED
+
+SQLSTATE `24000`.
+
+~~~text
+The result of statement <statementId> is no longer kept ("krishiv.statement.resultTtl"). Run the statement again.
+~~~
+
+## KRISHIV_STATEMENT_INVALID_REQUEST
+
+SQLSTATE `22023`.
+
+~~~text
+The statement request is invalid: <reason>.
+~~~
+
+## KRISHIV_STATEMENT_KEY_ALREADY_RUN
+
+SQLSTATE `24000`.
+
+~~~text
+A statement with this Idempotency-Key already ran as statement <statementId>, which has finished and is no longer kept, so its outcome cannot be reported. Nothing was run now. Send the request under a new Idempotency-Key only if running it twice is safe.
+~~~
+
+## KRISHIV_STATEMENT_NOT_FINISHED
+
+SQLSTATE `55000`.
+
+~~~text
+The statement <statementId> is <state>; its result can be read once it has succeeded.
+~~~
+
+## KRISHIV_STATEMENT_RESULT_TOO_LARGE
+
+SQLSTATE `54000`.
+
+~~~text
+The result of the statement passed the limit of <limitBytes> bytes ("<limitKey>"). Write large results with INSERT INTO or an export instead.
+~~~
+
+## KRISHIV_STATEMENT_RESULT_TOO_LARGE_FOR_JSON
+
+SQLSTATE `54000`.
+
+~~~text
+The result has <rows> rows and <bytes> bytes; JSON serves at most <maxRows> rows and <maxBytes> bytes. Ask for application/vnd.apache.arrow.stream.
+~~~
+
+## KRISHIV_STATEMENT_TOO_LARGE
+
+SQLSTATE `54000`.
+
+~~~text
+The statement text is <bytes> bytes long, over the limit of <limit> bytes.
+~~~
+
+## KRISHIV_STATEMENT_TOO_MANY
+
+SQLSTATE `53400`.
+
+~~~text
+The caller has <active> statements pending or running, the limit of "krishiv.statement.maxActivePerCaller". Retry when one has finished.
+~~~
+
+## KRISHIV_STATEMENT_TOO_MANY_KEYS
+
+SQLSTATE `53400`.
+
+~~~text
+The caller holds <keys> Idempotency-Keys, the most kept. A key ages out 24 hours after its first use; a request without an Idempotency-Key is still admitted.
+~~~
+
+## KRISHIV_STATEMENT_TOO_MANY_READS
+
+SQLSTATE `53400`.
+
+~~~text
+The caller has <reads> result reads of the statement API in progress, the most served at once. Retry when one has been read.
+~~~
+
+## KRISHIV_STATEMENT_UNAUTHENTICATED
+
+SQLSTATE `28000`.
+
+~~~text
+The statement API needs a valid bearer token: <reason>.
+~~~
+
+## KRISHIV_STATEMENT_UNAVAILABLE
+
+SQLSTATE `08001`.
+
+~~~text
+The statement API cannot serve the request now: <reason>. Retry later.
+~~~
+
+## KRISHIV_STATEMENT_UNSUPPORTED_FORMAT
+
+SQLSTATE `0A000`.
+
+~~~text
+The statement API cannot answer in <format>: <reason>.
+~~~
+
+## KRISHIV_STATE_KEY_TOO_LARGE
+
+SQLSTATE `54000`.
+
+~~~text
+A streaming state key of <keyBytes> bytes in <namespace> is longer than the limit of <maxBytes> bytes. The key holds the grouping, join or deduplication columns of a stateful operator: use shorter key values, or group by a hash of the long column.
+~~~
+
 ## KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE
 
 SQLSTATE `22023`.
 
 ~~~text
 requirement failed: Percentiles must be in the range [0, 1]
+~~~
+
+## KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: Circular reference in <text>: <reference>
+~~~
+
+## KRISHIV_SUBSTITUTION_LIMIT
+
+SQLSTATE `54000`.
+
+~~~text
+The <what> of a ${..} substitution exceeds <limit>.
 ~~~
 
 ## KRISHIV_TIME_TRAVEL_NOT_FOUND

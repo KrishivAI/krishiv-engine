@@ -265,6 +265,18 @@
     ],
     "sqlState" : "42P01"
   },
+  "KRISHIV_ICEBERG_REFS_COMMIT_FAILED" : {
+    "message" : [
+      "The change of the ref <ref> of the Iceberg table <table> was not applied in any of <attempts> requests: other commits moved the ref each time. Nothing was changed. Raising \"commit.retry.num-retries\" or \"commit.retry.total-timeout-ms\" on the table allows more attempts."
+    ],
+    "sqlState" : "40001"
+  },
+  "KRISHIV_ICEBERG_REFS_COMMIT_STATE_UNKNOWN" : {
+    "message" : [
+      "The change of the ref <ref> of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's refs before running it again."
+    ],
+    "sqlState" : "40003"
+  },
   "KRISHIV_IDEMPOTENCY_KEY_REUSED" : {
     "message" : [
       "The request id <requestId> was already used for another request. Send a new request id for a different request."
@@ -462,7 +474,7 @@
   },
   "KRISHIV_PYTHON_DATA_SOURCE_LIMIT" : {
     "message" : [
-      "The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of this embedded read path, which holds a source's rows in memory when a scan runs. Read less of it per query (narrow the source's options or split it into smaller sources)."
+      "The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of a read, whose rows are held in memory. Read less of it per query (narrow the source's options or split it into smaller sources)."
     ],
     "sqlState" : "53400"
   },
@@ -495,6 +507,13 @@
       "Python UDFs cannot run on this server: no interpreter for UDF workers has <modules> installed. Install pyspark-client (Spark 4.0 and later) or pyspark (3.5), of the clients' version, and pyarrow in an interpreter listed in \"krishiv.python.worker.executables\"."
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_PYTHON_WORKER_UNAVAILABLE" : {
+    "message" : [
+      "This server has no Python interpreter that can run Python UDFs: <reason>. Have an administrator install \"pyspark-client\" (of the clients' PySpark version), \"pyarrow\" and \"pandas\" for a Python 3.11 or later on the server, list that interpreter in \"krishiv.python.worker.executables\" and restart the server."
+    ],
+    "sqlState" : "0A000",
+    "audience" : "operator"
   },
   "KRISHIV_QUERY_ABORTED_OUT_OF_MEMORY" : {
     "message" : [
@@ -540,7 +559,7 @@
   },
   "KRISHIV_RESERVED_TEMP_VIEW_NAME" : {
     "message" : [
-      "The temporary view name <relationName> is reserved: names starting with <prefix> (in any letter case) are reserved for internal snapshots. Choose a different name."
+      "The temporary view name <relationName> is reserved: names starting with <prefix> (in any letter case) are reserved for internal use. Choose a different name."
     ],
     "sqlState" : "42602"
   },
@@ -606,6 +625,12 @@
     ],
     "sqlState" : "53400"
   },
+  "KRISHIV_SESSION_MODE_NOT_ALLOWED" : {
+    "message" : [
+      "This session runs in <mode> mode, which does not allow <what>. Ask for a session without this mode, or run something the mode allows."
+    ],
+    "sqlState" : "42501"
+  },
   "KRISHIV_SPILL_CAP_EXCEEDED" : {
     "message" : [
       "Spilling <requestedBytes> more bytes would exceed the spill limit of <capBytes> bytes (<usedBytes> bytes are in use). Increase \"krishiv.spill.maxBytes\" or run fewer spilling queries at once."
@@ -627,9 +652,111 @@
     "sqlState" : "58030",
     "audience" : "operator"
   },
+  "KRISHIV_STATEMENT_ACCESS_DENIED" : {
+    "message" : [
+      "The statement <statementId> does not exist or belongs to another caller."
+    ],
+    "sqlState" : "42501"
+  },
+  "KRISHIV_STATEMENT_EXPIRED" : {
+    "message" : [
+      "The result of statement <statementId> is no longer kept (\"krishiv.statement.resultTtl\"). Run the statement again."
+    ],
+    "sqlState" : "24000"
+  },
+  "KRISHIV_STATEMENT_INVALID_REQUEST" : {
+    "message" : [
+      "The statement request is invalid: <reason>."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STATEMENT_KEY_ALREADY_RUN" : {
+    "message" : [
+      "A statement with this Idempotency-Key already ran as statement <statementId>, which has finished and is no longer kept, so its outcome cannot be reported. Nothing was run now. Send the request under a new Idempotency-Key only if running it twice is safe."
+    ],
+    "sqlState" : "24000"
+  },
+  "KRISHIV_STATEMENT_NOT_FINISHED" : {
+    "message" : [
+      "The statement <statementId> is <state>; its result can be read once it has succeeded."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_STATEMENT_RESULT_TOO_LARGE" : {
+    "message" : [
+      "The result of the statement passed the limit of <limitBytes> bytes (\"<limitKey>\"). Write large results with INSERT INTO or an export instead."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STATEMENT_RESULT_TOO_LARGE_FOR_JSON" : {
+    "message" : [
+      "The result has <rows> rows and <bytes> bytes; JSON serves at most <maxRows> rows and <maxBytes> bytes. Ask for application/vnd.apache.arrow.stream."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STATEMENT_TOO_LARGE" : {
+    "message" : [
+      "The statement text is <bytes> bytes long, over the limit of <limit> bytes."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STATEMENT_TOO_MANY" : {
+    "message" : [
+      "The caller has <active> statements pending or running, the limit of \"krishiv.statement.maxActivePerCaller\". Retry when one has finished."
+    ],
+    "sqlState" : "53400"
+  },
+  "KRISHIV_STATEMENT_TOO_MANY_KEYS" : {
+    "message" : [
+      "The caller holds <keys> Idempotency-Keys, the most kept. A key ages out 24 hours after its first use; a request without an Idempotency-Key is still admitted."
+    ],
+    "sqlState" : "53400"
+  },
+  "KRISHIV_STATEMENT_TOO_MANY_READS" : {
+    "message" : [
+      "The caller has <reads> result reads of the statement API in progress, the most served at once. Retry when one has been read."
+    ],
+    "sqlState" : "53400"
+  },
+  "KRISHIV_STATEMENT_UNAUTHENTICATED" : {
+    "message" : [
+      "The statement API needs a valid bearer token: <reason>."
+    ],
+    "sqlState" : "28000"
+  },
+  "KRISHIV_STATEMENT_UNAVAILABLE" : {
+    "message" : [
+      "The statement API cannot serve the request now: <reason>. Retry later."
+    ],
+    "sqlState" : "08001"
+  },
+  "KRISHIV_STATEMENT_UNSUPPORTED_FORMAT" : {
+    "message" : [
+      "The statement API cannot answer in <format>: <reason>."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_STATE_KEY_TOO_LARGE" : {
+    "message" : [
+      "A streaming state key of <keyBytes> bytes in <namespace> is longer than the limit of <maxBytes> bytes. The key holds the grouping, join or deduplication columns of a stateful operator: use shorter key values, or group by a hash of the long column."
+    ],
+    "sqlState" : "54000"
+  },
   "KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE" : {
     "message" : [
       "requirement failed: Percentiles must be in the range [0, 1]"
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_SUBSTITUTION_LIMIT" : {
+    "message" : [
+      "The <what> of a ${..} substitution exceeds <limit>."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE" : {
+    "message" : [
+      "requirement failed: Circular reference in <text>: <reference>"
     ],
     "sqlState" : "22023"
   },
