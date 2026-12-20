@@ -343,6 +343,36 @@ fn a_ref_dropped_after_the_check_is_a_conflict_not_a_new_ref() {
     );
 }
 
+/// Review of #1402 (`mv_sink.rs:483`): a `SET NOT NULL` landing after the check leaves the ref
+/// where it is, so the append's request asserts the schema it was checked against; the append is
+/// refused and no snapshot is added.
+#[test]
+fn a_field_made_required_after_the_check_refuses_the_append() {
+    let f = Fixture::new(ixn_schema());
+    let sink = f.sink("main");
+    let head = f
+        .append(&sink, &commit(own(), 1), vec![range(0, 2)])
+        .unwrap();
+    let required = foreign_change(&f.catalog, |b| {
+        b.add_current_schema(super::sink_tests::required_id_schema())
+            .unwrap()
+    });
+    let snapshots = f.catalog.metadata().snapshots().count();
+    let fired = in_the_window(&f.catalog, required);
+
+    let err = f
+        .env
+        .rt
+        .block_on(sink.append(&commit(own(), 2), "t", head, vec![range(2, 4)]))
+        .unwrap_err();
+    assert!(
+        fired.load(Ordering::SeqCst),
+        "the schema changed in the window"
+    );
+    assert!(format!("{err:?}").contains("required"), "{err:?}");
+    assert_eq!(f.catalog.metadata().snapshots().count(), snapshots);
+}
+
 /// Review of 0a3a8ada6 finding 2: the refresh maps Q again on the new head and commits, `y`
 /// taking the id after the foreign `z`; no id is used twice.
 #[test]

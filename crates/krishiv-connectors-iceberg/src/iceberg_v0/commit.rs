@@ -525,6 +525,21 @@ impl Loop<'_> {
                 }
                 Err(FilterError::Error(e)) => return Err(End::Error(e)),
             };
+            // An MV commit keeps every field optional: a `SET NOT NULL` that lands between the
+            // check and the catalog applying this request leaves the ref where it is, so the
+            // request itself asserts the schema the rows were checked against.
+            if self.validation.no_required_fields
+                && !attempt
+                    .requirements
+                    .iter()
+                    .any(|r| matches!(r, TableRequirement::CurrentSchemaIdMatch { .. }))
+            {
+                attempt
+                    .requirements
+                    .push(TableRequirement::CurrentSchemaIdMatch {
+                        current_schema_id: current.current_schema_id(),
+                    });
+            }
             self.lists.push(attempt.snapshot.manifest_list().to_owned());
             let base = attempt_base(&attempt);
             let mut unknown = false;

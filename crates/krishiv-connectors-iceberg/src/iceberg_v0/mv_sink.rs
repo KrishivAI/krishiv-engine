@@ -149,6 +149,9 @@ pub(super) fn data_changed_since(commit: &MvCommit, head: Option<i64>) -> Valida
         },
         start: Some(head),
         own_mark: Some((commit.mark().clone(), commit.epoch())),
+        // The MV table keeps every field optional: the rows were not checked for NULLs, so a head
+        // with a `required` field is refused, and the request asserts the schema it was built on.
+        no_required_fields: true,
         ..Validation::none()
     }
 }

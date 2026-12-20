@@ -440,6 +440,8 @@ impl MergeOnReadWrite {
             start: mv.map(|m| m.start),
             own_mark: mv.map(|m| m.own_mark.clone()),
             own_conflicts: mv.is_some(),
+            // The MV table keeps every field optional (`mv_sink.rs`'s `data_changed_since`).
+            no_required_fields: mv.is_some(),
             ..Validation::none()
         };
         // From here the commit loop owns cleanup (design note §7.4).
