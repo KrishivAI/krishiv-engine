@@ -15,6 +15,13 @@
 //! krishiv.auth.oidc.allowInsecureIssuer = false                     (http:// issuer and JWKS; tests only)
 //! ```
 //!
+//! Besides `audience`, a token may name the compute audience `krishiv:cmp:<krishiv.compute.id>`
+//! (HQ-E11; review p2-t8-router edb10bd04 finding 2): the platform mints a token bound to one
+//! compute with it, and an engine without HQ-E11 refuses that token on its audience. The engine
+//! derives it from `krishiv.compute.id`; with no id (or an empty one) there is none. It is never
+//! configured: an `audience` that starts with `krishiv:cmp:` is refused at startup, so a token
+//! for one compute cannot be made valid on every compute of a configuration.
+//!
 //! The OIDC role lists are separate from `krishiv.auth.roles.*`, which name certificate
 //! principals: a group value and a certificate name never share a namespace, so an identity
 //! provider group cannot be named like a certificate principal to take its role, nor the reverse.
@@ -35,6 +42,8 @@ use super::secret_ref::invalid;
 const PREFIX: &str = "krishiv.auth.oidc.";
 /// The prefix of the signed act-as assertion's verifier (P3-T061 §4.1, unit I3).
 pub(crate) const ASSERTION_PREFIX: &str = "krishiv.auth.impersonation.assertion.";
+/// The prefix of the audience derived from `krishiv.compute.id` (HQ-E11).
+pub(crate) const COMPUTE_AUDIENCE_PREFIX: &str = "krishiv:cmp:";
 
 /// The OIDC settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +74,8 @@ pub struct OidcConfig {
     /// The key prefix these settings are read from: OIDC access tokens, or signed act-as
     /// assertions.
     prefix: &'static str,
+    /// `krishiv:cmp:<krishiv.compute.id>`, accepted besides `audience` (HQ-E11).
+    compute_audience: Option<String>,
 }
 
 impl Default for OidcConfig {
@@ -82,6 +93,7 @@ impl Default for OidcConfig {
             jwks_refresh: Duration::from_mins(10),
             allow_insecure_issuer: false,
             prefix: PREFIX,
+            compute_audience: None,
         }
     }
 }
@@ -100,13 +112,30 @@ impl OidcConfig {
         }
     }
 
-    /// These settings, unset (the default of their prefix).
+    /// These settings, unset (the default of their prefix). The compute audience is kept: it
+    /// comes from `krishiv.compute.id`, not from an OIDC key.
     fn unset(&self) -> Self {
-        if self.prefix == ASSERTION_PREFIX {
+        let unset = if self.prefix == ASSERTION_PREFIX {
             Self::assertion()
         } else {
             Self::default()
+        };
+        Self {
+            compute_audience: self.compute_audience.clone(),
+            ..unset
         }
+    }
+
+    /// The audience derived from `krishiv.compute.id`, accepted besides `audience` (HQ-E11).
+    #[must_use]
+    pub fn compute_audience(&self) -> Option<&str> {
+        self.compute_audience.as_deref()
+    }
+
+    /// Derives the compute audience from `krishiv.compute.id`; a blank id derives none.
+    pub(crate) fn set_compute_id(&mut self, id: &str) {
+        let id = id.trim();
+        self.compute_audience = (!id.is_empty()).then(|| format!("{COMPUTE_AUDIENCE_PREFIX}{id}"));
     }
 
     /// Applies `key = raw` if it is one of these settings; returns whether it was.
@@ -236,7 +265,7 @@ impl OidcConfig {
     }
 
     /// The checks of the values themselves: an issuer with any other OIDC key, an audience
-    /// with the issuer, and `https://` locations unless `allowInsecureIssuer` (design §3.5's
+    /// with the issuer and not a compute audience, and `https://` locations unless `allowInsecureIssuer` (design §3.5's
     /// fourth refusal).
     pub(crate) fn validate_values(&self) -> Result<(), KrishivError> {
         let prefix = self.prefix;
@@ -250,11 +279,21 @@ impl OidcConfig {
             }
             return Ok(());
         };
-        if self.audience.is_none() {
+        let Some(audience) = &self.audience else {
             return Err(invalid(
                 &format!("{prefix}audience"),
                 "",
                 &format!("required with {prefix}issuer"),
+            ));
+        };
+        if audience.starts_with(COMPUTE_AUDIENCE_PREFIX) {
+            return Err(invalid(
+                &format!("{prefix}audience"),
+                audience,
+                &format!(
+                    "a {COMPUTE_AUDIENCE_PREFIX} audience is derived from krishiv.compute.id, \
+                     never configured"
+                ),
             ));
         }
         let https_only = format!(
