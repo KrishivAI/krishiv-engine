@@ -111,6 +111,8 @@ mod sink_tests;
 #[cfg(test)]
 mod statistics_tests;
 #[cfg(test)]
+mod summary_golden_tests;
+#[cfg(test)]
 mod table_tests;
 #[cfg(test)]
 mod tests;
