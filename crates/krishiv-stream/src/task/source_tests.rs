@@ -345,6 +345,7 @@ fn barrier_request(epoch: u64) -> SourceControl {
         epoch: EpochId(epoch),
         kind: BarrierKind::EpochOnly,
         next: context(epoch + 1),
+        units: Vec::new(),
     }
 }
 
@@ -385,6 +386,7 @@ async fn continuous_control_protocol_violations_are_internal_errors() {
                 epoch: EpochId(1),
                 kind: BarrierKind::Checkpoint,
                 next: context(3),
+                units: Vec::new(),
             }],
             "(next EpochId(3))",
         ),

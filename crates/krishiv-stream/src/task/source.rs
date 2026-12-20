@@ -242,6 +242,9 @@ pub enum SourceControl {
         kind: BarrierKind,
         /// The next epoch's context, sent on in `EpochStart`; its epoch is `epoch + 1`.
         next: Arc<EpochContext>,
+        /// Splits newly assigned to the task (R2): read from `next` on, open-ended. Their
+        /// starts are in `next`'s record; usually empty.
+        units: Vec<(SourceSplit, ReadUnit)>,
     },
     /// The manifest of `epoch` left retention (R16 (b)): the task may drop its state snapshots
     /// up to it. Kept as [`released_through`](EpochSourceInput::released_through) until S7's
@@ -475,6 +478,7 @@ pub struct ContinuousControl<C> {
     pending: Option<Arc<EpochContext>>,
     last_epoch: Option<EpochId>,
     released_through: Option<EpochId>,
+    assigned: Vec<(SourceSplit, ReadUnit)>,
 }
 
 impl<C> std::fmt::Debug for ContinuousControl<C> {
@@ -494,7 +498,14 @@ impl<C: ControlInput> ContinuousControl<C> {
             pending: None,
             last_epoch: None,
             released_through: None,
+            assigned: Vec::new(),
         }
+    }
+
+    /// Takes the units newly assigned by the requests read so far (R2), in arrival order: the
+    /// task reads them from the `EpochStart` that followed their request on.
+    pub fn take_assigned(&mut self) -> Vec<(SourceSplit, ReadUnit)> {
+        std::mem::take(&mut self.assigned)
     }
 
     /// The newest epoch a [`SourceControl::Release`] named (R16 (b)).
@@ -523,7 +534,12 @@ impl<C: ControlInput> ContinuousControl<C> {
                     ),
                 }
                 .into()),
-                SourceControl::BarrierRequest { epoch, kind, next } => {
+                SourceControl::BarrierRequest {
+                    epoch,
+                    kind,
+                    next,
+                    units,
+                } => {
                     if self.last_epoch.is_some_and(|last| epoch <= last)
                         || epoch.next() != Some(next.epoch)
                     {
@@ -537,6 +553,7 @@ impl<C: ControlInput> ContinuousControl<C> {
                     }
                     self.last_epoch = Some(epoch);
                     self.pending = Some(next);
+                    self.assigned.extend(units);
                     Ok(Some(StreamFrame::Barrier(BarrierFrame { epoch, kind })))
                 }
             };

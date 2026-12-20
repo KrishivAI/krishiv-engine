@@ -206,6 +206,10 @@ struct FakeIo {
     auto_ack: AtomicBool,
     requests: AtomicUsize,
     owned: Mutex<BTreeMap<TaskId, Vec<SourceSplit>>>,
+    /// Per epoch, a split the first ack of that epoch reports as found (`new_splits`).
+    finds: Mutex<BTreeMap<u64, SourceSplit>>,
+    /// Each request's new units: (request epoch, task partition, split).
+    assigned: Mutex<Vec<(u64, u32, SourceSplit)>>,
     writer: FakeWriter,
     hook: Option<NoHook>,
 }
@@ -220,6 +224,8 @@ impl FakeIo {
             auto_ack: AtomicBool::new(true),
             requests: AtomicUsize::new(0),
             owned: Mutex::new(BTreeMap::new()),
+            finds: Mutex::new(BTreeMap::new()),
+            assigned: Mutex::new(Vec::new()),
             writer: FakeWriter {
                 log: Arc::clone(log),
                 commit_takes: Duration::ZERO,
@@ -243,8 +249,20 @@ impl FakeIo {
 
 impl CoordinatorIo for FakeIo {
     fn send(&self, task: TaskId, msg: SourceControl) -> BoxFuture<'_, Result<(), KrishivError>> {
-        if let SourceControl::BarrierRequest { epoch, kind, next } = &msg {
+        if let SourceControl::BarrierRequest {
+            epoch,
+            kind,
+            next,
+            units,
+        } = &msg
+        {
             let _n = self.requests.fetch_add(1, Ordering::SeqCst);
+            if let (Ok(mut assigned), Ok(mut owned)) = (self.assigned.lock(), self.owned.lock()) {
+                for (s, _) in units {
+                    assigned.push((epoch.0, task.partition, s.clone()));
+                    owned.entry(task).or_default().push(s.clone());
+                }
+            }
             note(
                 &self.log,
                 format!(
@@ -266,9 +284,13 @@ impl CoordinatorIo for FakeIo {
                         (s, u, off(at))
                     })
                     .collect();
-                let _sent = self
-                    .tx
-                    .send(CoordinatorEvent::Ack(ack(*epoch, task, positions)));
+                let mut acked = ack(*epoch, task, positions);
+                if let Ok(mut finds) = self.finds.lock()
+                    && let Some(found) = finds.remove(&epoch.0)
+                {
+                    acked.new_splits.push(found);
+                }
+                let _sent = self.tx.send(CoordinatorEvent::Ack(acked));
             }
         }
         Box::pin(async { Ok(()) })
@@ -556,4 +578,47 @@ async fn a_foreach_batch_sink_is_refused_at_the_start() {
     assert!(started.is_err(), "foreachBatch has no continuous form");
     assert!(store.inner.get(&record_path(EpochId::FIRST)).is_none());
     assert!(lp.run().await.is_err(), "no run without a start");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_split_found_in_epoch_e_starts_in_record_e_plus_2_and_goes_to_one_task() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    if let Ok(mut finds) = io.finds.lock() {
+        // Found in e1 and reported twice (e1 and e2): one start, one owner.
+        let _e1 = finds.insert(1, split(7));
+        let _e2 = finds.insert(2, split(7));
+    }
+    let cadence = cadence(Duration::from_secs(60), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    run_for(&mut lp, Duration::from_millis(4_500)).await;
+    let starts = |e: u64| {
+        let bytes = store
+            .inner
+            .get(&record_path(EpochId(e)))
+            .unwrap_or_default();
+        let record = decode_record(&bytes).unwrap_or_else(|e| panic!("{e}"));
+        record
+            .body
+            .start_offsets
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        starts(2),
+        Vec::<SourceSplit>::new(),
+        "e2's record existed before e1's ack"
+    );
+    assert_eq!(starts(3), vec![split(7)]);
+    assert_eq!(
+        starts(4),
+        Vec::<SourceSplit>::new(),
+        "a start is resolved once"
+    );
+    let assigned = io.assigned.lock().map(|a| a.clone()).unwrap_or_default();
+    // Sent with the request that opens e3 (the request of e2), to one task.
+    assert_eq!(assigned.len(), 1, "{assigned:?}");
+    assert_eq!((assigned[0].0, &assigned[0].2), (2, &split(7)));
 }

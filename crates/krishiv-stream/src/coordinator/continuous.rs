@@ -107,6 +107,11 @@ pub struct ContinuousLoop<'a> {
     injected: VecDeque<EpochId>,
     /// The oldest epoch not forgotten.
     oldest: EpochId,
+    /// Splits a task found mid-epoch (an ack's `new_splits`, R2), not yet in a record.
+    found: BTreeSet<SourceSplit>,
+    /// Per open epoch, the units of the splits its record starts, per task: sent with the
+    /// request that opens the epoch (R2).
+    assigning: BTreeMap<EpochId, BTreeMap<TaskId, Vec<(SourceSplit, ReadUnit)>>>,
     /// A barrier is due and waits at an R11 bound.
     due: bool,
     timer: Option<BoxFuture<'a, ()>>,
@@ -160,6 +165,8 @@ impl<'a> ContinuousLoop<'a> {
             landed: BTreeSet::new(),
             injected: VecDeque::new(),
             oldest: first,
+            found: BTreeSet::new(),
+            assigning: BTreeMap::new(),
             due: false,
             timer: None,
             to_commit: VecDeque::new(),
@@ -310,6 +317,11 @@ impl<'a> ContinuousLoop<'a> {
         loop {
             match self.turn().await {
                 Turn::Event(event) => {
+                    if let CoordinatorEvent::Ack(ack) | CoordinatorEvent::Ended(ack) = &event
+                        && ack.generation == self.core.config.generation
+                    {
+                        self.found.extend(ack.new_splits.iter().cloned());
+                    }
                     if !self.core.on_event(event)? {
                         return Ok(EpochOutcome::Cancelled);
                     }
@@ -414,6 +426,32 @@ impl<'a> ContinuousLoop<'a> {
         Ok(context)
     }
 
+    /// Opens `epoch` with the splits found since the last record (R2: an ack of e lands in
+    /// record e+2 at the earliest, since e+1's exists before e's request, R10): each start is
+    /// resolved once into the record, and the split goes to the task with the fewest, which
+    /// reads it from `epoch` on.
+    async fn open_with_found(&mut self, epoch: EpochId) -> Result<(), KrishivError> {
+        let io = self.core.io;
+        let mut starts = Offsets::new();
+        let mut units: BTreeMap<TaskId, Vec<(SourceSplit, ReadUnit)>> = BTreeMap::new();
+        for split in std::mem::take(&mut self.found) {
+            if self.core.assignment.owner(&split).is_some() {
+                continue;
+            }
+            let at = io.initial_offset(&split, false).await?;
+            let task = self.core.assignment.assign(split.clone())?;
+            for unit in io.read_units(&split, &at, None).await? {
+                units.entry(task).or_default().push((split.clone(), unit));
+            }
+            let _new = starts.insert(split, at);
+        }
+        let _context = self.open(epoch, starts)?;
+        if !units.is_empty() {
+            let _old = self.assigning.insert(epoch, units);
+        }
+        Ok(())
+    }
+
     /// Sends the due barrier when R11 allows, once e+1's record landed (R10): its create is
     /// queued first, and the request waits for it.
     async fn request(&mut self) -> Result<(), KrishivError> {
@@ -427,7 +465,7 @@ impl<'a> ContinuousLoop<'a> {
             .next()
             .ok_or_else(|| internal("the epoch id ran out".to_owned()))?;
         if self.next == following {
-            let _context = self.open(following, Offsets::new())?;
+            self.open_with_found(following).await?;
         }
         if !self.landed.contains(&following) {
             return Ok(());
@@ -448,6 +486,7 @@ impl<'a> ContinuousLoop<'a> {
         let _landed = self.landed.remove(&epoch);
         self.injected.push_back(epoch);
         self.due = false;
+        let mut assigning = self.assigning.remove(&following).unwrap_or_default();
         for task in tasks {
             self.core
                 .io
@@ -457,6 +496,7 @@ impl<'a> ContinuousLoop<'a> {
                         epoch,
                         kind,
                         next: Arc::clone(&next),
+                        units: assigning.remove(&task).unwrap_or_default(),
                     },
                 )
                 .await?;
