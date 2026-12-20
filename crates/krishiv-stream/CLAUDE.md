@@ -37,7 +37,7 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   passed, S0 §2.4 as amended), `epoch_ceiling` (`krishiv.stream.maxEpochInterval`, at most the checkpoint interval),
   `epoch_batched_adapts` (`krishiv.experimental.stream.adaptEpochs`); `cadence.rs` `Cadence::from_conf` (S2 §4.3: the run's
   intervals and bounds from its fixed confs; epoch-batched uses its trigger and checkpoints every barrier),
-  `BarrierKinds` (each barrier's kind), `CommitGroups` (`commitEveryCheckpoints` per lake commit); `epoch.rs` `EpochTracker`
+  `BarrierKinds` (each barrier's kind), `CommitGroups` (`commitEveryCheckpoints` per lake commit); `cut.rs` (R2, R3, R8-R10, pure: `Assignment` gives a new split to the source task with the fewest, stable while it lives; `first_seen` / `read_starts`: a split's start resolved once into the record that first assigns it, then the previous end; `has_new_data`: a moved end, a new split or epoch 0; `NoDataRule`: per `NoDataEpoch`, off by conf, none after `Once` or before an epoch ran in this run; `barrier_positions`: continuous per-unit positions grouped per split); `epoch.rs` `EpochTracker`
   (R11, R15, pure: `Open → Injected → Aligned → Durable → Committed` in epoch order; acks keyed (generation, epoch,
   task): another generation or an equal repeat dropped and counted, a different repeat `INTERNAL_ERROR` until the epoch
   is forgotten; `may_inject`: `maxInFlightCheckpoints` over checkpoint epochs not yet durable and `MAX_QUEUED_BARRIERS`
