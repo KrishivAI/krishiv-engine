@@ -8,6 +8,7 @@ description: "Read and write Avro container files: codecs, schema, and the optio
 
 The block codec is `snappy` by default; `compression` (or the session setting `spark.sql.avro.compression.codec`) takes `uncompressed`, `snappy`, `deflate`, `bzip2`, `xz` or `zstandard`.
 
+<!-- no-run: needs the reader's own events.avro -->
 ```python
 df = spark.read.format("avro").load("events.avro")
 df.write.format("avro").mode("overwrite").save("out/")

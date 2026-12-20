@@ -124,6 +124,51 @@ pub fn variant_field(name: &str, nullable: bool) -> Field {
     Field::new(name, ArrowType::Struct(variant_children()), nullable)
 }
 
+/// Row `row` of a variant column as text, with a timestamp inside the variant written in UTC;
+/// `None` for SQL `NULL`. `cast` picks the form: Spark's `cast(v AS STRING)` (an object or array
+/// as JSON text, a string as itself, a JSON `null` as SQL `NULL`), or else the JSON text of every
+/// value (`"s"`, `null`), the form Spark gives a variant nested in a struct, array or map cast to
+/// a string. `column` is a variant struct in either shape: the engine's (`BinaryView` children)
+/// or the result's ([`variant_column`], `Binary` children).
+///
+/// # Errors
+/// `MALFORMED_VARIANT` for bytes that fail validation; `INTERNAL_ERROR` when `column` is not a
+/// variant struct.
+pub fn variant_text(
+    column: &dyn Array,
+    row: usize,
+    cast: bool,
+) -> Result<Option<String>, KrishivError> {
+    use arrow_array::cast::AsArray as _;
+    if row >= column.len() {
+        return Err(InternalError {
+            message: format!("row {row} of a variant column of {} rows", column.len()),
+        }
+        .into());
+    }
+    let one = column.slice(row, 1);
+    let utc = krishiv_kernels::cast::FixedOffset(0);
+    let text = if cast {
+        krishiv_kernels::variant::cast_from_variant(one.as_ref(), &DataType::String, false, &utc)?
+    } else {
+        krishiv_kernels::variant::to_json(one.as_ref(), &utc)?
+    };
+    if !text.is_valid(0) {
+        return Ok(None);
+    }
+    Ok(Some(match text.data_type() {
+        ArrowType::Utf8View => text.as_string_view().value(0).to_owned(),
+        ArrowType::Utf8 => text.as_string::<i32>().value(0).to_owned(),
+        ArrowType::LargeUtf8 => text.as_string::<i64>().value(0).to_owned(),
+        other => {
+            return Err(InternalError {
+                message: format!("a variant's text as {other}"),
+            }
+            .into());
+        }
+    }))
+}
+
 /// Converts a variant column from its in-memory form to the form Spark
 /// Connect sends (see the module docs): the same rows and nulls, the
 /// children swapped into `value, metadata` order and copied to `Binary`.

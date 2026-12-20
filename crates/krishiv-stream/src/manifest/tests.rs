@@ -178,3 +178,68 @@ fn reframe(body: &str) -> Vec<u8> {
     let value: serde_json::Value = serde_json::from_str(body).unwrap();
     crate::checkpoint_file::encode("manifest", MANIFEST_FORMAT_VERSION, &value).unwrap()
 }
+
+/// `sample`'s body as JSON, changed by `f`, refused as a body error naming `why`.
+fn assert_refused(f: impl FnOnce(&mut serde_json::Value), why: &str) {
+    let good = String::from_utf8(sample().encode().unwrap()).unwrap();
+    let mut value: serde_json::Value =
+        serde_json::from_str(good.split_once('\n').unwrap().1).unwrap();
+    f(&mut value);
+    let bytes = reframe(&value.to_string());
+    match Manifest::decode(&bytes) {
+        Err(e @ CheckpointFileError::Body { .. }) => {
+            assert!(e.to_string().contains(why), "{why}: {e}");
+        }
+        other => panic!("{why}: {other:?}"),
+    }
+}
+
+#[test]
+fn a_repeated_entry_in_any_list_is_refused() {
+    for list in [
+        "source_offsets",
+        "state",
+        "sinks",
+        "watermarks",
+        "split_watermarks",
+        "ended_splits",
+        "cleaned_through",
+    ] {
+        assert_refused(
+            |v| {
+                let entries = v[list].as_array_mut().unwrap();
+                let first = entries[0].clone();
+                entries.push(first);
+            },
+            &format!("{list}: duplicate entry"),
+        );
+    }
+    assert_refused(
+        |v| {
+            let splits = v["ended_splits"][0]["splits"].as_array_mut().unwrap();
+            let first = splits[0].clone();
+            splits.push(first);
+        },
+        "duplicate split",
+    );
+}
+
+#[test]
+fn sink_commit_groups_must_increase() {
+    for c in [10, 9] {
+        assert_refused(
+            |v| {
+                let sinks = v["sinks"].as_array_mut().unwrap();
+                let sink = sinks
+                    .iter_mut()
+                    .find(|s| !s["groups"].as_array().unwrap().is_empty())
+                    .unwrap();
+                let groups = sink["groups"].as_array_mut().unwrap();
+                let mut next = groups[0].clone();
+                next["c"] = c.into();
+                groups.push(next);
+            },
+            "groups must increase",
+        );
+    }
+}
