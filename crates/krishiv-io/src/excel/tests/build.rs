@@ -12,6 +12,9 @@ pub(super) struct Part {
     /// A declared inflated size other than the real one.
     pub declared: Option<u32>,
     pub encrypted: bool,
+    /// Stored under this name, with an Info-ZIP Unicode Path extra field
+    /// (0x7075) carrying `name`: in both headers, or only in the local one.
+    pub unicode_path: Option<(String, bool)>,
 }
 
 pub(super) fn part(name: &str, data: impl Into<Vec<u8>>) -> Part {
@@ -21,6 +24,7 @@ pub(super) fn part(name: &str, data: impl Into<Vec<u8>>) -> Part {
         deflate: false,
         declared: None,
         encrypted: false,
+        unicode_path: None,
     }
 }
 
@@ -57,20 +61,37 @@ pub(super) fn zip(parts: &[Part]) -> Vec<u8> {
             .unwrap_or_else(|| u32::try_from(p.data.len()).unwrap());
         let compressed = u32::try_from(body.len()).unwrap();
         let offset = u32::try_from(out.len()).unwrap();
-        let name = p.name.as_bytes();
+        let (name, local_extra, central_extra) = match &p.unicode_path {
+            Some((stored, local_only)) => {
+                let mut c = flate2::Crc::new();
+                c.update(stored.as_bytes());
+                let mut x = Vec::new();
+                le16(&mut x, &[0x7075, u16::try_from(5 + p.name.len()).unwrap()]);
+                x.push(1);
+                le32(&mut x, &[c.sum()]);
+                x.extend_from_slice(p.name.as_bytes());
+                let central = if *local_only { Vec::new() } else { x.clone() };
+                (stored.as_bytes(), x, central)
+            }
+            None => (p.name.as_bytes(), Vec::new(), Vec::new()),
+        };
         let name_len = u16::try_from(name.len()).unwrap();
+        let local_len = u16::try_from(local_extra.len()).unwrap();
+        let central_len = u16::try_from(central_extra.len()).unwrap();
         le32(&mut out, &[0x0403_4b50]);
         le16(&mut out, &[20, flags, method, 0, 0]);
         le32(&mut out, &[crc.sum(), compressed, inflated]);
-        le16(&mut out, &[name_len, 0]);
+        le16(&mut out, &[name_len, local_len]);
         out.extend_from_slice(name);
+        out.extend_from_slice(&local_extra);
         out.extend_from_slice(&body);
         le32(&mut central, &[0x0201_4b50]);
         le16(&mut central, &[20, 20, flags, method, 0, 0]);
         le32(&mut central, &[crc.sum(), compressed, inflated]);
-        le16(&mut central, &[name_len, 0, 0, 0, 0]);
+        le16(&mut central, &[name_len, central_len, 0, 0, 0]);
         le32(&mut central, &[0, offset]);
         central.extend_from_slice(name);
+        central.extend_from_slice(&central_extra);
     }
     let cd_offset = u32::try_from(out.len()).unwrap();
     let count = u16::try_from(parts.len()).unwrap();

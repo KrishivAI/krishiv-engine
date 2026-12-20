@@ -430,8 +430,10 @@ impl<'o> Collect<'o> {
                 };
                 Value::Shared(index)
             }
-            // Exact: the whole numbers calamine makes come from 30-bit
-            // values (`Rk`), and an .xlsx number is always a float.
+            // Exact: calamine 0.40.0 makes `Int` only from an `.xls`/`.xlsb`
+            // RK record's 30-bit value (`xls.rs:1207`, through
+            // `formats.rs` `format_excel_i64_ref`); its `.xlsx` reader never
+            // calls that, so an `.xlsx` number is always a float.
             DataRef::Int(i) => Value::Number(i as f64),
             DataRef::Float(f) => Value::Number(f),
             DataRef::String(s) | DataRef::DurationIso(s) => Value::Text(s.into()),

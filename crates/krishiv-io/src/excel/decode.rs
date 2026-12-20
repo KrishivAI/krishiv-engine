@@ -16,7 +16,10 @@
 //! over-commits), which a format reading one block at a time can afford and
 //! a whole workbook cannot. So once the room is made the decoder takes the
 //! bytes into a reservation of its own, from the query's pool, and the read
-//! fails when the pool does not have them.
+//! fails when the pool does not have them. The file itself is fetched under
+//! the scan's share, before that reservation exists: a very large file is
+//! held on a share that may be over-committed for as long as the zip check
+//! takes (review of 5e8ce8b25, nit).
 
 use std::ops::Range;
 use std::sync::Arc;

@@ -166,7 +166,7 @@ fn entries_that_share_bytes_are_refused() {
     b[end + 8..end + 10].copy_from_slice(&count);
     b[end + 10..end + 12].copy_from_slice(&count);
     set_word(&mut b, end + 12, end - start);
-    refused(&b, "share bytes");
+    refused(&b, "larger in sum");
 }
 
 /// Two whole archives in one file, the second in the first one's comment.
@@ -458,4 +458,159 @@ fn the_xls_limit_counts_every_sheets_rectangle() {
         )
         .unwrap_err();
     assert!(e.to_string().contains("krishiv.excel.maxCells"), "{e}");
+}
+
+/// The workbook of `whole_parts_under_worksheets_count` with its main part
+/// and the parts beside it moved under `xl/worksheets/`, `_rels/.rels`
+/// pointing there, and each shared string inside a `c` element (calamine
+/// takes `si` at any depth), so a sheet's longest cell is short.
+fn hidden_strings() -> Vec<Part> {
+    let strings: Vec<String> = (0..20_000).map(|i| format!("text {i:0100}")).collect();
+    let strings: Vec<&str> = strings.iter().map(String::as_str).collect();
+    let mut parts = workbook_parts(&[("S", &row(1, &[shared("A1", 7)]))], &strings);
+    for p in &mut parts {
+        let text = String::from_utf8(p.data.clone()).unwrap();
+        if p.name == "_rels/.rels" {
+            p.data = text
+                .replace("xl/workbook.xml", "xl/worksheets/workbook.xml")
+                .into_bytes();
+        } else if let Some(rest) = p.name.strip_prefix("xl/")
+            && !rest.starts_with("worksheets/")
+        {
+            p.name = format!("xl/worksheets/{rest}");
+        }
+        if p.name.ends_with("workbook.xml.rels") {
+            p.data = text.replace("worksheets/sheet1", "sheet1").into_bytes();
+        }
+        if p.name.ends_with("sharedStrings.xml") {
+            p.data = text
+                .replace("<si>", "<c><si>")
+                .replace("</si>", "</si></c>")
+                .into_bytes();
+        }
+        p.deflate = true;
+    }
+    parts
+}
+
+/// An Info-ZIP Unicode Path field renames an entry for the zip crate and
+/// calamine, so the guard would check one name and calamine read another:
+/// `_rels~1/.rels` is an 8.3 alias of `_rels/.rels` that zip 9.10.0 accepts
+/// (review of 5e8ce8b25, P1: 77 MB of shared strings held behind a 4.2 MB
+/// reservation). Refused in either header, and the plain rename zip itself
+/// refuses is refused too.
+#[test]
+fn a_unicode_path_field_is_refused() {
+    for local_only in [false, true] {
+        for alias in ["_rels~1/.rels", "_RELS~1/.rels"] {
+            let mut parts = hidden_strings();
+            for p in &mut parts {
+                if p.name == "_rels/.rels" {
+                    p.unicode_path = Some((alias.to_owned(), local_only));
+                }
+            }
+            let b = zip(&parts);
+            // calamine reads it as the real name: the guard must not pass it.
+            if !local_only {
+                assert_eq!(calamine_names(&b), Some(vec!["S".to_owned()]), "{alias}");
+            }
+            refused(&b, "Unicode path");
+        }
+    }
+    let mut parts = workbook_parts(&[("S", &row(1, &[shared("A1", 0)]))], &["a"]);
+    for p in &mut parts {
+        if p.name == "xl/sharedStrings.xml" {
+            p.unicode_path = Some(("xl/worksheets/zz.xml".to_owned(), false));
+        }
+    }
+    refused(&zip(&parts), "Unicode path");
+}
+
+/// Without exactly one entry stored as `_rels/.rels` that is plain, every
+/// part counts as read whole (calamine cannot open such a package, so this
+/// only keeps the bound when a name the guard does not see is the one read).
+#[test]
+fn parts_count_whole_without_one_plain_rels() {
+    let parts = hidden_strings();
+    let usual = {
+        let mut plain = hidden_strings();
+        for p in &mut plain {
+            if p.name == "_rels/.rels" {
+                p.data = String::from_utf8(p.data.clone())
+                    .unwrap()
+                    .replace("xl/worksheets/workbook.xml", "xl/workbook.xml")
+                    .into_bytes();
+            }
+        }
+        zip_guard::check(&zip(&plain)).unwrap()
+    };
+    let rels = |p: &Part| p.name == "_rels/.rels";
+    let whole = zip_guard::check(&zip(&parts)).unwrap();
+    // None: the rels part under another stored name.
+    let mut none = hidden_strings();
+    for p in &mut none {
+        if rels(p) {
+            p.name = "_rels~1/.rels".to_owned();
+        }
+    }
+    let none = zip_guard::check(&zip(&none)).unwrap();
+    // Two, both plain, beside a large worksheet: streamed with one, whole
+    // with two.
+    let body: String = (1..20_000)
+        .map(|r| row(r, &[num(&format!("A{r}"), "1")]))
+        .collect();
+    let mut two = workbook_parts(&[("S", &body)], &[]);
+    let copy = part(
+        "_rels/.rels",
+        two.iter().find(|p| rels(p)).unwrap().data.clone(),
+    );
+    let one = zip_guard::check(&zip(&two)).unwrap();
+    two.insert(0, copy);
+    let two = zip_guard::check(&zip(&two)).unwrap();
+    for got in [whole, none] {
+        assert!(got.opened > usual.opened + (1 << 20), "{got:?} {usual:?}");
+    }
+    assert!(one.opened < 1 << 20, "{one:?}");
+    assert!(two.opened > one.opened + (1 << 20), "{two:?} {one:?}");
+}
+
+/// Sheet records that all point into one long substream would make the
+/// `.xls` cost pass quadratic in the file's size (review of 5e8ce8b25, P3):
+/// past twice the stream the file is corrupt.
+#[test]
+fn sheets_that_overlap_are_refused() {
+    let bof = |kind: u16| {
+        let mut d = Vec::new();
+        le16(&mut d, &[0x0600, kind, 0, 0, 0, 0, 0, 0]);
+        record(0x0809, &d)
+    };
+    let eof = record(0x000A, &[]);
+    let filler = record(0x0200, &[0; 8]);
+    let n = 2_000;
+    let bound = |at: usize| {
+        let mut d = Vec::new();
+        le32(&mut d, &[u32::try_from(at).unwrap()]);
+        d.extend_from_slice(&[0, 0, 2, 0, b'S', b'x']);
+        record(0x0085, &d)
+    };
+    let table = sst(&["a"]);
+    let start = bof(5).len() + n * bound(0).len() + table.len() + eof.len();
+    let first = start + bof(0x10).len();
+    let mut stream = bof(5);
+    for k in 0..n {
+        stream.extend(bound(first + k * filler.len()));
+    }
+    stream.extend_from_slice(&table);
+    stream.extend_from_slice(&eof);
+    assert_eq!(stream.len(), start);
+    stream.extend(bof(0x10));
+    for _ in 0..n {
+        stream.extend_from_slice(&filler);
+    }
+    stream.extend(eof);
+    let e = crate::excel::xls_cost::opening(&compound("Workbook", &stream)).unwrap_err();
+    assert!(e.to_string().contains("overlap"), "{e}");
+    // A plain workbook is not refused.
+    let twice = xls(&table, &[label_sst(0, 0, 0)]);
+    assert!(crate::excel::xls_cost::opening(&twice).is_ok());
 }

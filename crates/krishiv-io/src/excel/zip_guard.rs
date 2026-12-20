@@ -19,8 +19,22 @@
 //! holds exactly the stated entries. An archive with bytes in front of it
 //! (a shifted directory) is refused.
 //!
-//! Entries that share bytes are refused too: many of them naming one stream
-//! would make the check inflate it once for each.
+//! Entries whose sizes sum past the bytes before the directory are refused
+//! too, so inflating every entry reads the file at most once: many entries
+//! naming one stream would make the check inflate it once for each. (Two
+//! entries can still name one stream when the file has room for both: the
+//! work stays bounded by the file's size.)
+//!
+//! Names matter as much: calamine finds a part by the name the zip crate
+//! gives it, and the crate renames an entry from an Info-ZIP Unicode Path
+//! extra field (it allows a DOS 8.3 alias such as `_rels~1` for `_rels`).
+//! No Excel writer emits that field or its comment twin, so an entry with
+//! either, in its directory or its local header, is refused, and the name
+//! checked here is the stored one calamine sees.
+//!
+//! Read against zip 9.10.0 (`find_central_directory.rs`,
+//! `read/zip_archive.rs`, `extra_fields/extra_field.rs`), pinned in the root
+//! `Cargo.toml`: a bump is reread against this module.
 
 use std::io::Read;
 
@@ -37,6 +51,9 @@ const CENTRAL: u32 = 0x0201_4b50;
 /// Local file header, and its fixed part.
 const LOCAL: u32 = 0x0403_4b50;
 const LOCAL_LEN: u64 = 30;
+/// Info-ZIP Unicode Path and Unicode Comment extra fields.
+const UNICODE_PATH: u16 = 0x7075;
+const UNICODE_COMMENT: u16 = 0x6375;
 
 /// The fixed part of the end-of-central-directory record.
 const EOCD_LEN: usize = 22;
@@ -244,6 +261,24 @@ fn zip64_extra(extra: &[u8], e: &mut Entry, saturated: (bool, bool, bool)) -> Fo
     }
 }
 
+/// Refuses an extra-field block that carries a Unicode Path or Unicode
+/// Comment field (module docs). Ends early at a malformed block: the zip
+/// crate reads the same block and fails there.
+fn refuse_unicode_fields(extra: &[u8], name: &str) -> FormatResult<()> {
+    let mut at = 0;
+    while at + 4 <= extra.len() {
+        let id = u16_at(extra, at)?;
+        let len = usize::from(u16_at(extra, at + 2)?);
+        if id == UNICODE_PATH || id == UNICODE_COMMENT {
+            return Err(corrupt(format!(
+                "{name} carries a Unicode path or comment field, which no Excel writer emits"
+            )));
+        }
+        at += 4 + len;
+    }
+    Ok(())
+}
+
 /// Hands each entry of `dir` to `each`, in order.
 fn for_each_entry(
     b: &[u8],
@@ -285,10 +320,11 @@ fn for_each_entry(
             compressed == 0xFFFF_FFFF,
             local == 0xFFFF_FFFF,
         );
+        let extra = b
+            .get(at + 46 + name_len..at + 46 + name_len + extra_len)
+            .ok_or_else(|| corrupt("a truncated zip extra field"))?;
+        refuse_unicode_fields(extra, &e.name)?;
         if saturated.0 || saturated.1 || saturated.2 {
-            let extra = b
-                .get(at + 46 + name_len..at + 46 + name_len + extra_len)
-                .ok_or_else(|| corrupt("a truncated zip extra field"))?;
             zip64_extra(extra, &mut e, saturated)?;
         }
         at += 46 + name_len + extra_len + comment_len;
@@ -311,6 +347,10 @@ fn data<'b>(b: &'b [u8], e: &Entry) -> FormatResult<&'b [u8]> {
     }
     let name_len = usize::from(u16_at(b, at + 26)?);
     let extra_len = usize::from(u16_at(b, at + 28)?);
+    let extra = b
+        .get(at + 30 + name_len..at + 30 + name_len + extra_len)
+        .ok_or_else(|| corrupt(format!("a truncated local header for {}", e.name)))?;
+    refuse_unicode_fields(extra, &e.name)?;
     // `at` is inside the file (its header was read), so this cannot overflow.
     let start = at + 30 + name_len + extra_len;
     let end = start
@@ -405,8 +445,11 @@ pub(crate) fn check(b: &[u8]) -> FormatResult<Package> {
     // Parts under `worksheets/` are streamed, unless calamine reads one of
     // them whole: it takes the workbook, the shared strings, the styles and
     // the theme from the folder `_rels/.rels` names. When that folder could
-    // be under `worksheets/`, every part counts as read whole.
+    // be under `worksheets/`, every part counts as read whole: unless exactly
+    // one entry is stored as `_rels/.rels` and it is plain (calamine cannot
+    // open a package without one; review of 5e8ce8b25, P1).
     let mut streamed = 0_u64;
+    let mut rels_entries = 0_u32;
     let mut plain_rels = true;
     // The bytes the entries so far take, all of them before the directory:
     // so inflating every entry reads the file at most once.
@@ -414,7 +457,9 @@ pub(crate) fn check(b: &[u8]) -> FormatResult<Package> {
     for_each_entry(b, &dir, |e| {
         taken = taken.saturating_add(LOCAL_LEN).saturating_add(e.compressed);
         if taken > dir.start as u64 {
-            return Err(corrupt("zip entries that share bytes"));
+            return Err(corrupt(
+                "zip entries larger in sum than the bytes before the directory",
+            ));
         }
         // calamine finds parts in any case and with either separator.
         let name = e.name.replace('\\', "/").to_ascii_lowercase();
@@ -430,7 +475,10 @@ pub(crate) fn check(b: &[u8]) -> FormatResult<Package> {
                 rels.see(chunk);
             }
         })?;
-        plain_rels &= rels.plain;
+        if is_rels {
+            rels_entries += 1;
+            plain_rels &= rels.plain;
+        }
         let seen = markup.finish();
         let element = if name.ends_with("/styles.xml") || name == "styles.xml" {
             // A style copies its font's name and its number format.
@@ -449,7 +497,7 @@ pub(crate) fn check(b: &[u8]) -> FormatResult<Package> {
         }
         Ok(())
     })?;
-    if !plain_rels {
+    if rels_entries != 1 || !plain_rels {
         p.opened = p.opened.saturating_add(streamed);
     }
     Ok(p)

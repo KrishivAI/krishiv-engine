@@ -236,13 +236,21 @@ fn globals(stream: &[u8]) -> FormatResult<Globals> {
 }
 
 /// What a sheet's records become.
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct SheetCost {
     cells: usize,
     formulas: usize,
     /// The bytes of the cells' and formulas' text.
     text: usize,
+    /// The bytes of the stream read to find them.
+    scanned: usize,
 }
+
+/// The most the sheet passes may read, in streams: a workbook's sheets are
+/// disjoint substreams, so their passes read it about once. Sheet records
+/// that all point into one long substream would make them quadratic (review
+/// of 5e8ce8b25, P3).
+const SCAN_STREAMS: usize = 2;
 
 fn sheet(stream: &[u8], g: &Globals) -> SheetCost {
     let mut s = SheetCost::default();
@@ -307,6 +315,7 @@ fn sheet(stream: &[u8], g: &Globals) -> SheetCost {
             .text
             .saturating_add(uses.saturating_mul(spelled(longest_shared)));
     }
+    s.scanned = stream.len() - records.stream.len();
     s
 }
 
@@ -346,11 +355,26 @@ pub(super) fn opening(bytes: &[u8]) -> FormatResult<usize> {
     }
     let g = globals(&stream)?;
     let (mut listed, mut text, mut longest_text) = (0, 0_usize, 0);
+    // A sheet listed twice is read once here; calamine reads it twice, so
+    // its text still counts twice below.
+    let mut seen: std::collections::HashMap<usize, SheetCost> = std::collections::HashMap::new();
+    let mut scanned = 0_usize;
     for at in &g.sheets {
         let Some(records) = stream.get(*at..) else {
             break;
         };
-        let s = sheet(records, &g);
+        let s = match seen.get(at) {
+            Some(s) => *s,
+            None => {
+                let s = sheet(records, &g);
+                scanned = scanned.saturating_add(s.scanned);
+                if scanned > stream.len().saturating_mul(SCAN_STREAMS) {
+                    return Err(corrupt("sheets whose records overlap"));
+                }
+                seen.insert(*at, s);
+                s
+            }
+        };
         listed = listed.max(
             s.cells
                 .saturating_mul(LISTED_CELL)

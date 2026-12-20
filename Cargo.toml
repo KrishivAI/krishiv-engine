@@ -125,7 +125,13 @@ apache-avro = { version = "=0.22.0", default-features = false, features = ["bzip
 calamine = { version = "=0.40.0", default-features = false }
 # The container of .xls files (MIT), already in the tree through calamine, which opens them with it: the reader counts a
 # workbook's cells before calamine parses them (`krishiv-io` `excel/xls_cost.rs`). Keep calamine's version.
-cfb = { version = "0.17", default-features = false }
+cfb = { version = "=0.17.0", default-features = false }
+# The zip reader calamine opens .xlsx/.xlsm packages with, pinned exactly: `krishiv-io` `excel/zip_guard.rs` proves
+# what a package can hold by reading the archive as zip 9.10.0 reads it (which end record and directory, ZIP64 values,
+# entry names), so a bump is behaviour to review, not a lock refresh (review of #1315 at 5e8ce8b25, P2). Keep
+# calamine's major. Not used in code: listed only to hold the version (cargo-machete ignores it in krishiv-io).
+# calamine 0.40.0 parses parts with quick-xml 0.42, which `excel/markup.rs` mirrors: a calamine bump rereads both.
+zip = { version = "=9.10.0", default-features = false }
 # Implementing `object_store::ObjectStore` (an `async_trait` trait) for store
 # wrappers; already in the tree through object_store itself.
 async-trait = { version = "0.1.89", default-features = false }
