@@ -21,12 +21,19 @@
 //! create whose outcome is unknown counts as tried. [`EpochBatchedLoop::wait_for_close`] waits
 //! the same way for this generation's own tasks, for a generation that ends without a manifest
 //! (S7's own cleanup); [`EpochBatchedLoop::close_outcome`] is what its `state_removed` reads.
+//!
+//! S0 §2.7: a `foreachBatch` call cancelled by a failure is waited for at most twice
+//! `krishiv.stream.cancelGracePeriod`; one still running then makes the failure not retryable
+//! ([`EpochBatchedLoop::retryable`]) and is kept until it returns
+//! ([`EpochBatchedLoop::wait_straggler`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::poll_fn;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
-use futures::future::{Either, join, select};
+use futures::future::{BoxFuture, Either, select};
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_types::stream::{EpochContext, EpochId, EpochRecord, SourceId, SourceSplit, TaskId};
@@ -81,6 +88,9 @@ pub struct LoopConfig {
     /// The previous generation's tasks whose `Closed` the first manifest waits for (R16 (a)):
     /// empty for a new query; the driver leaves out tasks whose worker it knows is dead.
     pub previous_tasks: Vec<TaskId>,
+    /// `krishiv.stream.cancelGracePeriod`: after a failure cancels the `foreachBatch` call, the
+    /// call is waited for twice this long before the query fails instead of retrying (S0 §2.7).
+    pub cancel_grace_period: Duration,
 }
 
 /// The R16 (a) state S7's end record reads.
@@ -116,6 +126,9 @@ pub struct EpochBatchedLoop<'a> {
     /// Tasks whose worker is dead: not waited for (R16 (a)).
     dead: BTreeSet<TaskId>,
     close: CloseOutcome,
+    /// A cancelled `foreachBatch` call that did not return within its grace (S0 §2.7): the
+    /// attempt is not retried, and a new start waits for it.
+    straggler: Option<BoxFuture<'a, Result<(), KrishivError>>>,
     poisoned: bool,
 }
 
@@ -179,7 +192,24 @@ impl<'a> EpochBatchedLoop<'a> {
                 tried: false,
                 all_closed: None,
             },
+            straggler: None,
             poisoned: false,
+        }
+    }
+
+    /// Whether the failure this loop returned may be retried by a restore in place (S0 §2.7):
+    /// `false` while a cancelled `foreachBatch` call has not returned within twice
+    /// `cancelGracePeriod`; the query then fails with that failure.
+    #[must_use]
+    pub fn retryable(&self) -> bool {
+        self.straggler.is_none()
+    }
+
+    /// Waits until a `foreachBatch` call left running past its grace returns (S0 §2.7: the
+    /// query stays active until then, so a new start of it waits here); its outcome is dropped.
+    pub async fn wait_straggler(&mut self) {
+        if let Some(call) = self.straggler.take() {
+            let _dropped_outcome = call.await;
         }
     }
 
@@ -511,12 +541,13 @@ impl<'a> EpochBatchedLoop<'a> {
     /// recorded before the call returns (a lost task, a refused ack) or a `Cancel` cancels the
     /// call's actions; the call is still waited for, since it holds the retry, and its outcome,
     /// an error or a normal return, is dropped: the failure is returned, or `None` on `Cancel`.
-    /// With no such event the call's own result is returned; its error is the user's. No write
-    /// is in flight here: the record's create finished and the previous epoch's writes were
-    /// waited for.
+    /// That wait lasts at most twice `cancelGracePeriod`; a call still running then is kept as
+    /// the straggler, so the failure is not retryable ([`Self::retryable`]). With no such event
+    /// the call's own result is returned; its error is the user's. No write is in flight here:
+    /// the record's create finished and the previous epoch's writes were waited for.
     async fn call_hook(
         &mut self,
-        hook: &dyn BatchSinkHook,
+        hook: &'a dyn BatchSinkHook,
         epoch: EpochId,
     ) -> Result<Option<()>, KrishivError> {
         let mut call = hook.call(epoch);
@@ -532,7 +563,30 @@ impl<'a> EpochBatchedLoop<'a> {
         };
         // The cancel's own error is not the attempt's failure: the failure recorded first is
         // (S0 §2.7), and a cancelled query stays cancelled.
-        let (_cancel, _dropped_outcome) = join(hook.cancel(epoch), call).await;
+        let mut cancel = Some(hook.cancel(epoch));
+        let mut timer = self
+            .io
+            .sleep(self.config.cancel_grace_period.saturating_mul(2));
+        let mut returned = false;
+        poll_fn(|cx| {
+            if let Some(c) = cancel.as_mut()
+                && c.as_mut().poll(cx).is_ready()
+            {
+                cancel = None;
+            }
+            if !returned && call.as_mut().poll(cx).is_ready() {
+                returned = true;
+            }
+            if (returned && cancel.is_none()) || timer.as_mut().poll(cx).is_ready() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        if !returned {
+            self.straggler = Some(call);
+        }
         failure.map_or(Ok(None), Err)
     }
 

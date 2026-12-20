@@ -107,7 +107,12 @@ struct FakeHook {
     tx: mpsc::UnboundedSender<CoordinatorEvent>,
     during: Mutex<Option<CoordinatorEvent>>,
     user_error: bool,
+    /// The call goes on after its cancel until `released` (S0 §2.7's straggler).
+    ignores_cancel: bool,
+    /// The cancel itself never finishes.
+    cancel_hangs: bool,
     cancelled: tokio::sync::Notify,
+    released: tokio::sync::Notify,
     log: Mutex<Vec<String>>,
 }
 
@@ -117,7 +122,10 @@ impl FakeHook {
             tx,
             during: Mutex::new(during),
             user_error: false,
+            ignores_cancel: false,
+            cancel_hangs: false,
             cancelled: tokio::sync::Notify::new(),
+            released: tokio::sync::Notify::new(),
             log: Mutex::new(Vec::new()),
         }
     }
@@ -141,6 +149,9 @@ impl BatchSinkHook for FakeHook {
             if let Some(event) = during {
                 let _sent = self.tx.send(event);
                 self.cancelled.notified().await;
+                if self.ignores_cancel {
+                    self.released.notified().await;
+                }
             }
             self.note(format!("returned {}", epoch.0));
             if self.user_error {
@@ -157,7 +168,11 @@ impl BatchSinkHook for FakeHook {
     fn cancel(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
         self.note(format!("cancel {}", epoch.0));
         self.cancelled.notify_one();
-        Box::pin(async { Ok(()) })
+        if self.cancel_hangs {
+            Box::pin(std::future::pending())
+        } else {
+            Box::pin(async { Ok(()) })
+        }
     }
 }
 
@@ -295,6 +310,7 @@ fn config(writer: WriterId) -> LoopConfig {
         commit_every: 1,
         close_timeout: Duration::from_secs(10),
         previous_tasks: Vec::new(),
+        cancel_grace_period: Duration::from_secs(30),
     }
 }
 
@@ -581,8 +597,59 @@ async fn a_worker_lost_during_the_call_drops_its_outcome_and_fails_with_the_loss
         );
         assert!(store.get(&Manifest::path(EpochId(0))).is_none());
         assert_eq!(io.writer.commits.load(Ordering::SeqCst), 0);
+        assert!(run.retryable(), "user_error {user_error}");
         assert!(run.run_epoch(20, &[]).await.is_err());
     }
+}
+
+/// S0 §2.7: a call that does not return after its cancel holds the retry for twice
+/// `cancelGracePeriod`; then the attempt fails with the primary failure, not retryable, and
+/// the call is kept until it returns.
+#[tokio::test(start_paused = true)]
+async fn a_call_still_running_after_its_grace_fails_the_query_and_is_kept_until_it_returns() {
+    let mut io = hooked(Some(lost(task(1))), false);
+    if let Some(hook) = io.hook.as_mut() {
+        hook.ignores_cancel = true;
+    }
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    let started = tokio::time::Instant::now();
+    let outcome = run.run_epoch(10, &[]).await;
+    let Err(error) = outcome else {
+        panic!("the epoch ran: {outcome:?}");
+    };
+    assert!(message(&error).contains("worker lost"), "{error}");
+    assert_eq!(started.elapsed(), Duration::from_secs(60));
+    assert!(!run.retryable());
+    assert_eq!(hook_log(&io), vec!["call 0", "cancel 0"]);
+    assert!(store.get(&Manifest::path(EpochId(0))).is_none());
+
+    if let Some(hook) = io.hook.as_ref() {
+        hook.released.notify_one();
+    }
+    run.wait_straggler().await;
+    assert!(run.retryable());
+    assert_eq!(hook_log(&io), vec!["call 0", "cancel 0", "returned 0"]);
+    // Nothing left to wait for.
+    run.wait_straggler().await;
+}
+
+/// A call that returns while its cancel hangs is not a straggler: the wait ends at the grace
+/// bound and the failure stays retryable.
+#[tokio::test(start_paused = true)]
+async fn a_hanging_cancel_after_the_call_returned_leaves_the_failure_retryable() {
+    let mut io = hooked(Some(lost(task(1))), false);
+    if let Some(hook) = io.hook.as_mut() {
+        hook.cancel_hangs = true;
+    }
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    let started = tokio::time::Instant::now();
+    let outcome = run.run_epoch(10, &[]).await;
+    assert!(outcome.is_err(), "{outcome:?}");
+    assert_eq!(started.elapsed(), Duration::from_secs(60));
+    assert!(run.retryable());
+    assert_eq!(hook_log(&io), vec!["call 0", "cancel 0", "returned 0"]);
 }
 
 #[tokio::test]
