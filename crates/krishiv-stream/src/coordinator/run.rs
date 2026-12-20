@@ -151,7 +151,7 @@ impl<'a> EpochBatchedLoop<'a> {
     ///
     /// # Errors
     /// A source's, a task's or a write's failure (the write in flight finished first), or any
-    /// call after one of those (R12).
+    /// call after one of those (R12) or after `Cancelled`.
     pub async fn run_epoch(
         &mut self,
         batch_timestamp_us: i64,
@@ -159,16 +159,19 @@ impl<'a> EpochBatchedLoop<'a> {
     ) -> Result<EpochOutcome, KrishivError> {
         if self.poisoned {
             return Err(internal(
-                "the coordinator loop was called after it failed".to_owned(),
+                "the coordinator loop was called after it failed or was cancelled".to_owned(),
             ));
         }
         self.poisoned = true;
         let outcome = self.epoch(batch_timestamp_us, operators).await;
-        if outcome.is_err() {
-            let _dropped = self.lane.fail();
-            self.drain().await;
-        } else {
-            self.poisoned = false;
+        match outcome {
+            Err(_) => {
+                let _dropped = self.lane.fail();
+                self.drain().await;
+            }
+            // The query is cancelled: no later epoch of it runs.
+            Ok(EpochOutcome::Cancelled) => {}
+            Ok(_) => self.poisoned = false,
         }
         outcome
     }
@@ -243,7 +246,9 @@ impl<'a> EpochBatchedLoop<'a> {
             path: record_path(epoch),
             bytes,
         })?;
-        self.wait_write(epoch, WriteKind::Record).await?;
+        let Some(()) = self.wait_write(epoch, WriteKind::Record).await? else {
+            return Ok(EpochOutcome::Cancelled);
+        };
         self.resolved.extend(new_starts);
         // R3: every live source task gets `StartEpoch`, its units in split order.
         for split in ends.keys() {
@@ -312,7 +317,9 @@ impl<'a> EpochBatchedLoop<'a> {
             path: Manifest::path(epoch),
             bytes: manifest,
         })?;
-        self.wait_write(epoch, WriteKind::Manifest).await?;
+        let Some(()) = self.wait_write(epoch, WriteKind::Manifest).await? else {
+            return Ok(EpochOutcome::Cancelled);
+        };
         self.tracker.durable(epoch)?;
         // `Committed` when the group closes.
         self.open_in_group += 1;
@@ -328,7 +335,9 @@ impl<'a> EpochBatchedLoop<'a> {
                 path: marker_path(epoch),
                 bytes,
             })?;
-            self.wait_write(epoch, WriteKind::Commit).await?;
+            let Some(()) = self.wait_write(epoch, WriteKind::Commit).await? else {
+                return Ok(EpochOutcome::Cancelled);
+            };
             self.tracker.committed(epoch)?;
         }
         self.next = epoch
@@ -380,21 +389,25 @@ impl<'a> EpochBatchedLoop<'a> {
         }
     }
 
-    /// Waits for the write `(epoch, kind)`, reading events meanwhile.
-    async fn wait_write(&mut self, epoch: EpochId, kind: WriteKind) -> Result<(), KrishivError> {
+    /// Waits for the write `(epoch, kind)`, reading events meanwhile; `None` on `Cancel`, once the
+    /// write in flight finished (R12).
+    async fn wait_write(
+        &mut self,
+        epoch: EpochId,
+        kind: WriteKind,
+    ) -> Result<Option<()>, KrishivError> {
         loop {
             match self.step().await {
                 Step::Event(event) => {
                     if !self.on_event(event)? {
-                        return Err(internal(format!(
-                            "cancelled while the {kind:?} write of epoch {} was in flight",
-                            epoch.0
-                        )));
+                        let _dropped = self.lane.fail();
+                        self.drain().await;
+                        return Ok(None);
                     }
                 }
                 Step::Write(done) => {
                     if Self::on_write(done)? == (epoch, kind) {
-                        return Ok(());
+                        return Ok(Some(()));
                     }
                 }
             }

@@ -68,6 +68,8 @@ fn ack(epoch: EpochId, task: TaskId) -> BarrierAck {
 
 struct FakeWriter {
     commits: AtomicUsize,
+    /// Sends `Cancel` on the commit, once.
+    cancel_on_commit: Mutex<Option<mpsc::UnboundedSender<CoordinatorEvent>>>,
 }
 
 impl CheckpointWriter for FakeWriter {
@@ -77,6 +79,9 @@ impl CheckpointWriter for FakeWriter {
 
     fn commit(&self, _epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
         self.commits.fetch_add(1, Ordering::SeqCst);
+        if let Some(tx) = self.cancel_on_commit.lock().ok().and_then(|mut c| c.take()) {
+            let _sent = tx.send(CoordinatorEvent::Cancel);
+        }
         Box::pin(async { Ok(()) })
     }
 }
@@ -105,6 +110,7 @@ impl FakeIo {
             sent: Mutex::new(Vec::new()),
             writer: FakeWriter {
                 commits: AtomicUsize::new(0),
+                cancel_on_commit: Mutex::new(None),
             },
         }
     }
@@ -391,4 +397,51 @@ async fn a_task_lost_before_its_ack_fails_the_epoch_before_its_manifest() {
     assert!(store.get(&record_path(EpochId(0))).is_some());
     assert!(store.get(&Manifest::path(EpochId(0))).is_none());
     assert_eq!(io.writer.commits.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_cancel_before_the_record_create_starts_drops_it_and_ends_the_run() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    // Queued before the record's create: the `select` reads the event first, so the create is
+    // still queued and is dropped (only a create already in flight finishes, R12).
+    assert!(io.tx.send(CoordinatorEvent::Cancel).is_ok());
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Cancelled)
+    );
+    assert!(store.get(&record_path(EpochId(0))).is_none());
+    assert!(
+        io.start_epochs().is_empty(),
+        "no task started after the cancel"
+    );
+    assert!(store.get(&Manifest::path(EpochId(0))).is_none());
+    assert!(
+        run.run_epoch(20, &[]).await.is_err(),
+        "a cancelled run takes no epoch"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_after_the_sink_commit_leaves_the_group_without_its_marker() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store);
+    // The sink commit queues the cancel, so the loop reads it before `commits/0` starts: the group
+    // stays uncommitted (a restart commits it again, S0 §5.3).
+    if let Ok(mut cancel) = io.writer.cancel_on_commit.lock() {
+        *cancel = Some(io.tx.clone());
+    }
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Cancelled)
+    );
+    assert_eq!(io.writer.commits.load(Ordering::SeqCst), 1);
+    assert!(store.get(&Manifest::path(EpochId(0))).is_some());
+    assert!(store.get(&marker_path(EpochId(0))).is_none());
+    assert!(
+        run.run_epoch(20, &[]).await.is_err(),
+        "a cancelled run takes no epoch"
+    );
 }
