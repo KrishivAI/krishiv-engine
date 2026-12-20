@@ -100,6 +100,17 @@ pub trait CoordinatorIo: Send + Sync {
         to: Option<&'a SourceOffset>,
     ) -> BoxFuture<'a, Result<Vec<ReadUnit>, KrishivError>>;
 
+    /// The source's `combine_positions` for `split`: its units' barrier positions as one offset,
+    /// the continuous cut file's entry (R10).
+    ///
+    /// # Errors
+    /// The source's error, e.g. a position that does not belong to `split`.
+    fn combine_positions(
+        &self,
+        split: &SourceSplit,
+        units: &[(ReadUnit, SourceOffset)],
+    ) -> Result<SourceOffset, KrishivError>;
+
     /// The `foreachBatch` hook, if the query has one (R14).
     fn batch_sink(&self) -> Option<&dyn BatchSinkHook>;
 

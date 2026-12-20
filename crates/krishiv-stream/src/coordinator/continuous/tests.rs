@@ -1,0 +1,559 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The continuous loop over a fake io and a logging store, on a paused clock.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures::future::BoxFuture;
+use krishiv_common::error::KrishivError;
+use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, SplitId, TaskId};
+use tokio::sync::{Notify, mpsc};
+
+use super::{ContinuousLoop, ContinuousStart};
+use crate::ack::BarrierAck;
+use crate::checkpoint_file::WriterId;
+use crate::coordinator::cadence::{Cadence, Profile};
+use crate::coordinator::io::{
+    BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
+};
+use crate::coordinator::run::{EpochOutcome, LoopConfig};
+use crate::coordinator::store::{CheckpointStore, MemoryCheckpointStore, PutOutcome};
+use crate::coordinator::watermark::WatermarkTracker;
+use crate::manifest::Manifest;
+use crate::marker::marker_path;
+use crate::record::{EpochCut, cut_path, decode_record, record_path};
+use crate::source::{ReadLimit, ReadUnit};
+use crate::task::SourceControl;
+
+const GEN: u32 = 1;
+
+fn task(partition: u32) -> TaskId {
+    TaskId {
+        fragment: 0,
+        partition,
+    }
+}
+
+fn split(n: u32) -> SourceSplit {
+    SourceSplit {
+        source: SourceId(0),
+        split: SplitId::new(&format!("s{n}")),
+    }
+}
+
+fn off(n: u8) -> SourceOffset {
+    SourceOffset {
+        version: 1,
+        bytes: Arc::from(vec![n]),
+    }
+}
+
+fn unit(split: &SourceSplit, index: u32) -> ReadUnit {
+    ReadUnit {
+        split: split.split.clone(),
+        index,
+        version: 1,
+        descriptor: Arc::from(Vec::new()),
+    }
+}
+
+fn ack(
+    epoch: EpochId,
+    task: TaskId,
+    positions: Vec<(SourceSplit, ReadUnit, SourceOffset)>,
+) -> BarrierAck {
+    BarrierAck {
+        epoch,
+        generation: GEN,
+        task,
+        source_positions: positions,
+        event_time: Vec::new(),
+        watermarks: Vec::new(),
+        split_watermarks: Vec::new(),
+        ended_splits: Vec::new(),
+        new_splits: Vec::new(),
+        state: Vec::new(),
+        prepared: Vec::new(),
+        rows_in: 0,
+        rows_out: 0,
+    }
+}
+
+type Log = Arc<Mutex<Vec<String>>>;
+
+fn note(log: &Log, line: String) {
+    if let Ok(mut log) = log.lock() {
+        log.push(line);
+    }
+}
+
+fn lines(log: &Log) -> Vec<String> {
+    log.lock().map(|l| l.clone()).unwrap_or_default()
+}
+
+fn index_of(log: &[String], line: &str) -> usize {
+    log.iter()
+        .position(|l| l == line)
+        .unwrap_or_else(|| panic!("{line:?} not in {log:?}"))
+}
+
+/// The memory store, logging each landed put; a put at a held path waits for `release`.
+struct LogStore {
+    inner: MemoryCheckpointStore,
+    log: Log,
+    held: Mutex<BTreeSet<String>>,
+    release: Notify,
+}
+
+impl LogStore {
+    fn new(log: Log) -> Self {
+        Self {
+            inner: MemoryCheckpointStore::new(),
+            log,
+            held: Mutex::new(BTreeSet::new()),
+            release: Notify::new(),
+        }
+    }
+
+    fn hold(&self, path: String) {
+        if let Ok(mut held) = self.held.lock() {
+            let _new = held.insert(path);
+        }
+    }
+
+    fn release_all(&self) {
+        if let Ok(mut held) = self.held.lock() {
+            held.clear();
+        }
+        self.release.notify_waiters();
+    }
+
+    fn is_held(&self, path: &str) -> bool {
+        self.held.lock().is_ok_and(|h| h.contains(path))
+    }
+}
+
+impl CheckpointStore for LogStore {
+    fn put_if_absent<'a>(
+        &'a self,
+        path: &'a str,
+        bytes: &'a [u8],
+    ) -> BoxFuture<'a, Result<PutOutcome, KrishivError>> {
+        Box::pin(async move {
+            while self.is_held(path) {
+                self.release.notified().await;
+            }
+            let outcome = self.inner.put_if_absent(path, bytes).await;
+            note(&self.log, format!("put {path}"));
+            outcome
+        })
+    }
+
+    fn read<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>, KrishivError>> {
+        self.inner.read(path)
+    }
+
+    fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<String>, KrishivError>> {
+        self.inner.list(prefix)
+    }
+
+    fn delete<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<(), KrishivError>> {
+        self.inner.delete(path)
+    }
+}
+
+/// The sinks' commit takes `commit_takes` on the paused clock.
+struct FakeWriter {
+    log: Log,
+    commit_takes: Duration,
+}
+
+impl CheckpointWriter for FakeWriter {
+    fn manifest(&self, epoch: EpochId, acks: &[&BarrierAck]) -> Result<Vec<u8>, KrishivError> {
+        Ok(format!("manifest {} of {} acks", epoch.0, acks.len()).into_bytes())
+    }
+
+    fn commit(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+        Box::pin(async move {
+            note(&self.log, format!("commit start {}", epoch.0));
+            tokio::time::sleep(self.commit_takes).await;
+            note(&self.log, format!("commit end {}", epoch.0));
+            Ok(())
+        })
+    }
+}
+
+struct NoHook;
+
+impl BatchSinkHook for NoHook {
+    fn call(&self, _epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn cancel(&self, _epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// One source with splits `s0` and `s1`. A `BarrierRequest` is acked at once while `auto_ack`,
+/// each task reporting the position `epoch + 1` for its splits' units.
+struct FakeIo {
+    tx: mpsc::UnboundedSender<CoordinatorEvent>,
+    rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<CoordinatorEvent>>,
+    log: Log,
+    auto_ack: AtomicBool,
+    requests: AtomicUsize,
+    owned: Mutex<BTreeMap<TaskId, Vec<SourceSplit>>>,
+    writer: FakeWriter,
+    hook: Option<NoHook>,
+}
+
+impl FakeIo {
+    fn new(log: &Log) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
+        Self {
+            tx,
+            rx: tokio::sync::Mutex::new(rx),
+            log: Arc::clone(log),
+            auto_ack: AtomicBool::new(true),
+            requests: AtomicUsize::new(0),
+            owned: Mutex::new(BTreeMap::new()),
+            writer: FakeWriter {
+                log: Arc::clone(log),
+                commit_takes: Duration::ZERO,
+            },
+            hook: None,
+        }
+    }
+
+    fn requests(&self) -> usize {
+        self.requests.load(Ordering::SeqCst)
+    }
+
+    fn owns(&self, start: &ContinuousStart) {
+        if let Ok(mut owned) = self.owned.lock() {
+            for (task, units) in &start.units {
+                owned.insert(*task, units.iter().map(|(s, _)| s.clone()).collect());
+            }
+        }
+    }
+}
+
+impl CoordinatorIo for FakeIo {
+    fn send(&self, task: TaskId, msg: SourceControl) -> BoxFuture<'_, Result<(), KrishivError>> {
+        if let SourceControl::BarrierRequest { epoch, kind, next } = &msg {
+            let _n = self.requests.fetch_add(1, Ordering::SeqCst);
+            note(
+                &self.log,
+                format!(
+                    "request {} {:?} next {} to {}",
+                    epoch.0, kind, next.epoch.0, task.partition
+                ),
+            );
+            if self.auto_ack.load(Ordering::SeqCst) {
+                let owned = self
+                    .owned
+                    .lock()
+                    .map(|o| o.get(&task).cloned().unwrap_or_default())
+                    .unwrap_or_default();
+                let at = u8::try_from(epoch.0 + 1).unwrap_or(u8::MAX);
+                let positions = owned
+                    .into_iter()
+                    .map(|s| {
+                        let u = unit(&s, 0);
+                        (s, u, off(at))
+                    })
+                    .collect();
+                let _sent = self
+                    .tx
+                    .send(CoordinatorEvent::Ack(ack(*epoch, task, positions)));
+            }
+        }
+        Box::pin(async { Ok(()) })
+    }
+
+    fn next_event(&self) -> BoxFuture<'_, CoordinatorEvent> {
+        Box::pin(async move {
+            match self.rx.lock().await.recv().await {
+                Some(event) => event,
+                None => std::future::pending().await,
+            }
+        })
+    }
+
+    fn initial_offset<'a>(
+        &'a self,
+        _split: &'a SourceSplit,
+        _at_start: bool,
+    ) -> BoxFuture<'a, Result<SourceOffset, KrishivError>> {
+        Box::pin(async { Ok(off(0)) })
+    }
+
+    fn latest_offset<'a>(
+        &'a self,
+        _source: SourceId,
+        _start: &'a Offsets,
+        _limit: &'a ReadLimit,
+    ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
+        Box::pin(async { Ok(Offsets::new()) })
+    }
+
+    fn splits(&self, _source: SourceId) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>> {
+        Box::pin(async { Ok(vec![split(0), split(1)]) })
+    }
+
+    fn read_units<'a>(
+        &'a self,
+        split: &'a SourceSplit,
+        _from: &'a SourceOffset,
+        to: Option<&'a SourceOffset>,
+    ) -> BoxFuture<'a, Result<Vec<ReadUnit>, KrishivError>> {
+        assert!(to.is_none(), "continuous units are open-ended");
+        Box::pin(async move { Ok(vec![unit(split, 0)]) })
+    }
+
+    fn combine_positions(
+        &self,
+        _split: &SourceSplit,
+        units: &[(ReadUnit, SourceOffset)],
+    ) -> Result<SourceOffset, KrishivError> {
+        Ok(units.last().map_or_else(|| off(0), |(_, o)| o.clone()))
+    }
+
+    fn batch_sink(&self) -> Option<&dyn BatchSinkHook> {
+        self.hook.as_ref().map(|h| h as &dyn BatchSinkHook)
+    }
+
+    fn writer(&self) -> &dyn CheckpointWriter {
+        &self.writer
+    }
+
+    fn sleep(&self, duration: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(tokio::time::sleep(duration))
+    }
+}
+
+fn config() -> LoopConfig {
+    LoopConfig {
+        generation: GEN,
+        writer: WriterId::from_random([7; 16]),
+        sources: vec![SourceId(0)],
+        tasks: vec![task(0), task(1)],
+        limit: ReadLimit::All,
+        conf: BTreeMap::new(),
+        commit_every: 1,
+        close_timeout: Duration::from_secs(10),
+        previous_tasks: Vec::new(),
+        cancel_grace_period: Duration::from_secs(30),
+    }
+}
+
+/// A 1 s epoch interval; `checkpoint` the checkpoint interval.
+fn cadence(checkpoint: Duration, max_in_flight: u32, commit_every: u32) -> Cadence {
+    Cadence {
+        profile: Profile::Continuous,
+        epoch_interval: Duration::from_secs(1),
+        epoch_ceiling: Duration::from_secs(1),
+        checkpoint_interval: checkpoint,
+        commit_every,
+        max_in_flight_checkpoints: max_in_flight,
+        max_epoch_attempts: 3,
+        cancel_grace_period: Duration::from_secs(30),
+        close_timeout: Duration::from_secs(10),
+    }
+}
+
+fn new_loop<'a>(io: &'a FakeIo, store: &'a LogStore, cadence: &Cadence) -> ContinuousLoop<'a> {
+    ContinuousLoop::new(
+        io,
+        store,
+        config(),
+        cadence,
+        WatermarkTracker::continuous([]),
+        EpochId::FIRST,
+    )
+}
+
+async fn started(lp: &mut ContinuousLoop<'_>, io: &FakeIo) -> ContinuousStart {
+    let start = lp
+        .start(&Offsets::new(), 1_000)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| panic!("the start failed"));
+    io.owns(&start);
+    start
+}
+
+/// Runs the loop for `for_` on the paused clock, then drops it mid-run.
+async fn run_for(lp: &mut ContinuousLoop<'_>, for_: Duration) {
+    let outcome = tokio::time::timeout(for_, lp.run()).await;
+    assert!(outcome.is_err(), "the loop ended early: {outcome:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_start_creates_e0s_record_and_hands_each_task_an_open_ended_unit() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    let cadence = cadence(Duration::from_secs(60), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let start = started(&mut lp, &io).await;
+    assert_eq!(start.context.epoch, EpochId::FIRST);
+    assert_eq!(start.context.batch_timestamp_us, 1_000);
+    let per_task: Vec<usize> = start.units.values().map(Vec::len).collect();
+    assert_eq!(
+        per_task,
+        vec![1, 1],
+        "each task reads one of the two splits"
+    );
+    let bytes = store.inner.get(&record_path(EpochId::FIRST));
+    let record = decode_record(&bytes.unwrap_or_default()).map(|d| d.body);
+    let record = record.unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(record.end_offsets, None, "a continuous record has no end");
+    assert_eq!(
+        record.start_offsets.len(),
+        2,
+        "both starts resolved once (R2)"
+    );
+    assert!(
+        !record.checkpoint,
+        "e0's barrier comes before any checkpoint interval"
+    );
+    assert_eq!(io.requests(), 0, "no barrier before the first tick");
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_request_follows_the_landed_record_of_the_next_epoch() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    let cadence = cadence(Duration::from_secs(60), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    run_for(&mut lp, Duration::from_millis(3_500)).await;
+    let log = lines(&log);
+    for e in 0..3_u64 {
+        let record = index_of(&log, &format!("put {}", record_path(EpochId(e + 1))));
+        let request = index_of(&log, &format!("request {e} EpochOnly next {} to 0", e + 1));
+        assert!(
+            record < request,
+            "R10: record {} before request {e}: {log:?}",
+            e + 1
+        );
+    }
+    assert_eq!(io.requests(), 6, "three ticks, two tasks each");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_cut_file_holds_each_splits_barrier_position() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    let cadence = cadence(Duration::from_secs(60), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    run_for(&mut lp, Duration::from_millis(2_500)).await;
+    let bytes = store.inner.get(&cut_path(EpochId(1))).unwrap_or_default();
+    let cut = EpochCut::decode(&bytes).map(|d| d.body);
+    let cut = cut.unwrap_or_else(|e| panic!("{e}"));
+    let expected: BTreeMap<SourceSplit, SourceOffset> =
+        [(split(0), off(2)), (split(1), off(2))].into();
+    assert_eq!(cut.epoch, EpochId(1));
+    assert_eq!(cut.positions, expected);
+    assert!(
+        store.inner.get(&Manifest::path(EpochId(1))).is_none(),
+        "an EpochOnly epoch has no manifest"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_sink_commit_does_not_delay_epoch_only_barriers() {
+    // T11: a 5 s commit, a 1 s interval, a checkpoint every 3 s.
+    let log = Log::default();
+    let mut io = FakeIo::new(&log);
+    io.writer.commit_takes = Duration::from_secs(5);
+    let store = LogStore::new(Arc::clone(&log));
+    let cadence = cadence(Duration::from_secs(3), 4, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    run_for(&mut lp, Duration::from_millis(8_500)).await;
+    let log = lines(&log);
+    let commit_start = index_of(&log, "commit start 3");
+    let during = log[commit_start..]
+        .iter()
+        .take_while(|l| *l != "commit end 3")
+        .filter(|l| l.starts_with("request") && l.ends_with("to 0"))
+        .count();
+    assert!(during >= 4, "barriers went on during the commit: {log:?}");
+    assert_eq!(io.requests(), 16, "one barrier a second, two tasks");
+}
+
+#[tokio::test(start_paused = true)]
+async fn requests_wait_at_max_in_flight_checkpoints_and_resume_when_durable() {
+    // T16: `maxInFlightCheckpoints` 1, `commitEveryCheckpoints` 3, a checkpoint every barrier
+    // after e0.
+    let log = Log::default();
+    let io = FakeIo::new(&log);
+    let store = Arc::new(LogStore::new(Arc::clone(&log)));
+    store.hold(Manifest::path(EpochId(1)));
+    let cadence = cadence(Duration::from_secs(1), 1, 3);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    let (held, held_log) = (Arc::clone(&store), Arc::clone(&log));
+    let _release = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(5_500)).await;
+        note(&held_log, "released".to_owned());
+        held.release_all();
+    });
+    run_for(&mut lp, Duration::from_secs(12)).await;
+    let log = lines(&log);
+    let released = index_of(&log, "released");
+    let requests = |lines: &[String]| lines.iter().filter(|l| l.starts_with("request")).count();
+    // e0 (EpochOnly) and e1 (a checkpoint whose manifest hangs) were requested; e2 waited.
+    assert_eq!(requests(&log[..released]), 4, "{log:?}");
+    assert!(requests(&log[released..]) > 4, "requests resumed: {log:?}");
+    let _marker = index_of(&log, &format!("put {}", marker_path(EpochId(3))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn at_most_64_barriers_wait_for_their_acks() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    io.auto_ack.store(false, Ordering::SeqCst);
+    let cadence = cadence(Duration::from_secs(3_600), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    run_for(&mut lp, Duration::from_secs(100)).await;
+    assert_eq!(io.requests(), 2 * 64, "the 65th barrier waits (R11)");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_ends_the_run_and_later_calls_are_refused() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    let cadence = cadence(Duration::from_secs(60), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    let tx = io.tx.clone();
+    let _cancel = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        let _sent = tx.send(CoordinatorEvent::Cancel);
+    });
+    let outcome = lp.run().await.map_err(|e| e.to_string());
+    assert_eq!(outcome, Ok(EpochOutcome::Cancelled));
+    assert!(lp.run().await.is_err(), "a run after its end is refused");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_foreach_batch_sink_is_refused_at_the_start() {
+    let log = Log::default();
+    let mut io = FakeIo::new(&log);
+    io.hook = Some(NoHook);
+    let store = LogStore::new(Arc::clone(&log));
+    let cadence = cadence(Duration::from_secs(60), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let started = lp.start(&Offsets::new(), 0).await;
+    assert!(started.is_err(), "foreachBatch has no continuous form");
+    assert!(store.inner.get(&record_path(EpochId::FIRST)).is_none());
+    assert!(lp.run().await.is_err(), "no run without a start");
+}

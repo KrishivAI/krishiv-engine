@@ -287,6 +287,14 @@ impl CoordinatorIo for FakeIo {
         })
     }
 
+    fn combine_positions(
+        &self,
+        _split: &SourceSplit,
+        units: &[(ReadUnit, SourceOffset)],
+    ) -> Result<SourceOffset, KrishivError> {
+        Ok(units.last().map_or_else(|| off(0), |(_, o)| o.clone()))
+    }
+
     fn batch_sink(&self) -> Option<&dyn BatchSinkHook> {
         self.hook.as_ref().map(|h| h as &dyn BatchSinkHook)
     }
