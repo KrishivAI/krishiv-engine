@@ -938,20 +938,22 @@ fn resnapshot(s: &mut StateSnapshot, backend: &str, format_version: u16) {
 #[tokio::test]
 async fn a_newer_builds_state_is_the_version_error_never_fallen_back_from() {
     type Edit = fn(&mut StateSnapshot);
-    let cases: [(&str, Edit, &str); 2] = [
+    let cases: [(&str, Edit, ErrorClass, &str); 2] = [
         (
             "format",
             |s| resnapshot(s, "memory", 7),
+            ErrorClass::InvalidLogVersionMaxSupportedVersion,
             "in state format 7; this build reads up to 1",
         ),
         (
             "backend",
             |s| resnapshot(s, "backend_of_a_newer_build", 1),
+            ErrorClass::InternalError,
             "state backend `backend_of_a_newer_build`, which this build does not have (it has \
              memory, slatedb)",
         ),
     ];
-    for (what, edit, text) in cases {
+    for (what, edit, expected, text) in cases {
         for config in [config(), fail()] {
             let log = with_snapshot(edit).await;
             let fake = Fake {
@@ -959,12 +961,14 @@ async fn a_newer_builds_state_is_the_version_error_never_fallen_back_from() {
                 ..Fake::default()
             };
             let r = start(&log, &config, &fake).await;
-            assert_eq!(
-                class(&r),
-                Some(ErrorClass::InvalidLogVersionMaxSupportedVersion),
-                "{what}"
-            );
-            let msg = format!("{:?}", r.unwrap_err());
+            assert_eq!(class(&r), Some(expected), "{what}");
+            let err = r.unwrap_err();
+            // The backend's text is the message a user sees, not only a cause (Fable delta P3).
+            let msg = if expected == ErrorClass::InternalError {
+                err.to_string()
+            } else {
+                format!("{err:?}")
+            };
             assert!(msg.contains(text), "{what}: {msg}");
             assert!(msg.contains("Krishiv 0.9.0"), "{what}: {msg}");
             assert!(msg.contains("`manifests/2.json`"), "{what}: {msg}");
@@ -975,11 +979,7 @@ async fn a_newer_builds_state_is_the_version_error_never_fallen_back_from() {
             assert!(generations.iter().all(|g| !g.restored), "{what}");
             // Not counted: the next start with this build is refused the same way, not by a limit.
             let again = start(&log, &config, &fake).await;
-            assert_eq!(
-                class(&again),
-                Some(ErrorClass::InvalidLogVersionMaxSupportedVersion),
-                "{what}"
-            );
+            assert_eq!(class(&again), Some(expected), "{what}");
         }
     }
 }

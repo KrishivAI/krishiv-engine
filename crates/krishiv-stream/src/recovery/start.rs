@@ -66,9 +66,11 @@ pub struct StartConfig {
     /// `slatedb`); a snapshot of another backend is a hard error, never fallen back from (D5).
     pub state_backends: Vec<String>,
     /// The `H_kg` version this build hashes keys with; a manifest of another is refused (D5).
+    /// Always the build's constant, never a session setting: a conf here would let one start
+    /// read another's key groups.
     pub key_group_hash: u32,
-    /// The number of key groups this build routes to; a manifest with another count is refused
-    /// (D5).
+    /// The number of key groups this build routes to (`KEY_GROUPS`); a manifest with another
+    /// count is refused (D5). Always the build's constant, never a session setting.
     pub key_groups: u32,
     /// The ADR 0040 plan features this build implements (E22); a manifest that needs another one
     /// is refused, never fallen back from (D5). `ReaderFeatures::all()` outside tests.
@@ -515,7 +517,9 @@ fn intact_unreadable(config: &StartConfig, epoch: u64, e: &CheckpointFileError) 
 }
 
 /// D5: a manifest whose key groups another hash version or count produced is refused, never
-/// fallen back from (every retained manifest has the same ones).
+/// fallen back from (every retained manifest has the same ones). Both sides of the comparison in
+/// `config` are the build's constants (`KEY_GROUPS` and the `H_kg` version), never a session
+/// setting.
 fn check_key_groups(config: &StartConfig, manifest: &Manifest) -> Result<(), KrishivError> {
     if manifest.key_group_hash == config.key_group_hash && manifest.key_groups == config.key_groups
     {
@@ -587,22 +591,18 @@ fn check_snapshots(
             .iter()
             .any(|b| b.as_str() == &*snapshot.backend)
         {
-            return Err(KrishivError::from(InvalidLogVersionMaxSupportedVersion {
-                max_supported_version: config.state_format_version.to_string(),
-                version: snapshot.format_version.to_string(),
-            })
-            .with_cause(
-                InternalError {
-                    message: format!(
-                        "{what} was written by Krishiv {} with state backend `{}`, which this \
-                         build does not have (it has {})",
-                        manifest.engine_version,
-                        snapshot.backend,
-                        config.state_backends.join(", ")
-                    ),
-                }
-                .into(),
-            ));
+            // Not the version error: its message would name two equal format versions (Fable
+            // delta P3). The top-level message carries the backend and the build's list.
+            return Err(InternalError {
+                message: format!(
+                    "{what} was written by Krishiv {} with state backend `{}`, which this build \
+                     does not have (it has {}): start the query with a build that has it",
+                    manifest.engine_version,
+                    snapshot.backend,
+                    config.state_backends.join(", ")
+                ),
+            }
+            .into());
         }
     }
     Ok(damaged)

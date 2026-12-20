@@ -269,3 +269,27 @@ async fn an_ended_generation_listed_without_its_restore_is_read_again() {
         Some(ErrorClass::InvalidLogVersionMaxSupportedVersion)
     );
 }
+
+/// Fable delta P3 2: an intact generation record that does not decode (one more body field, a
+/// valid checksum) is a hard error that names the file and the generation, under both values.
+#[tokio::test]
+async fn an_intact_record_that_does_not_decode_is_named() {
+    let (store, log) = log();
+    let mut body = serde_json::to_value(start(N)).unwrap_or_default();
+    if let Some(o) = body.as_object_mut() {
+        o.insert("field_of_a_newer_build".to_owned(), serde_json::json!(1));
+    }
+    let bytes = crate::checkpoint_file::encode("generation", 1, W, &body).unwrap_or_default();
+    let _ = store
+        .put(&Path::from("q/generations/1"), PutPayload::from(bytes))
+        .await;
+    let r = log.check_downgrade(None, N).await;
+    let class = r.as_ref().err().map(KrishivError::error_class);
+    let message = r.err().map(|e| e.to_string()).unwrap_or_default();
+    assert_eq!(class, Some(ErrorClass::InternalError));
+    assert!(
+        message.contains("generation 1 (`generations/1`)"),
+        "{message}"
+    );
+    assert!(message.contains("field_of_a_newer_build"), "{message}");
+}

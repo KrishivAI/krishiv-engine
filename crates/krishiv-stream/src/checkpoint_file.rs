@@ -12,6 +12,13 @@
 //! A file that passes the checksum was written as it reads: a wrong kind, a newer version or a
 //! body this build does not decode is a hard error, never damage (Fable r1 P1).
 //!
+//! **The header line and the digest are frozen for every format version** (design D5). The five
+//! fields, their names and the bytes [`digest`] covers never change: a format change goes in the
+//! body, under a higher `format_version`. Every build reads a header and a checksum it does not
+//! understand as damage and falls back past the file, so a newer build's header would be fallen
+//! back past by every older build in the field, silently, where D5 asks for the version error
+//! (Fable delta P2). The test `the_header_and_the_digest_are_frozen` pins one file's bytes.
+//!
 //! `writer` (D6) is drawn per generation. A create answered "already exists" may be the writer's
 //! own create, landed before a retried PUT; only identical bytes, `writer` included, are its own
 //! ([`is_own_create`]).

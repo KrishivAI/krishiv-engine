@@ -201,11 +201,14 @@ impl GenerationFiles {
 /// an `.end` and no `.restore` cloned and pinned nothing, and is skipped: a rollback after a
 /// refused upgrade starts. Any other one whose `state_format_version` is above `reads` is the
 /// hard version error, under both `onCorruptCheckpoint` values. A generation record that does not
-/// decode is a damaged file: a hard error that names the file, and not the version error.
+/// read is a hard error that names the file and the generation: a damaged record (bad header or
+/// checksum) and an intact one this build cannot use (another kind, a body that does not decode)
+/// alike; a record of a newer format version is the version error.
 ///
 /// # Errors
-/// `INVALID_LOG_VERSION.MAX_SUPPORTED_VERSION` for a newer build's live or unexplained generation;
-/// an internal error naming the file for a damaged record.
+/// `INVALID_LOG_VERSION.MAX_SUPPORTED_VERSION` for a newer build's live or unexplained generation
+/// or a record of a newer format; an internal error naming the file for any other record that
+/// does not read.
 pub fn check_downgrade(
     generations: &[GenerationFiles],
     after: Option<u32>,
@@ -224,7 +227,18 @@ pub fn check_downgrade(
                 }
                 .into());
             }
-            Err(e) => return Err(e.clone().into()),
+            Err(e @ CheckpointFileError::Version { found, max, .. }) if found > max => {
+                return Err(e.clone().into());
+            }
+            Err(e) => {
+                return Err(InternalError {
+                    message: format!(
+                        "generation {} (`{path}`) is intact but this build cannot read it: {e}",
+                        g.generation
+                    ),
+                }
+                .into());
+            }
         };
         if g.ended() && !g.restored {
             continue;

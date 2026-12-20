@@ -142,3 +142,22 @@ fn a_create_is_its_own_only_with_its_own_writer() {
         ErrorClass::ConcurrentStreamLogUpdate
     );
 }
+
+/// The header's five fields and the digest's input are frozen for every format version (module
+/// doc; Fable delta P2): a change here makes every older build fall back past the newer build's
+/// files. A format change goes in the body under a higher `format_version`, never here.
+#[test]
+fn the_header_and_the_digest_are_frozen() {
+    let bytes = encode("manifest", 3, W, &Body { a: 7 }).unwrap_or_default();
+    assert_eq!(
+        String::from_utf8_lossy(&bytes),
+        concat!(
+            r#"{"kind":"manifest","format_version":3,"length":7,"#,
+            r#""writer":"07070707070707070707070707070707","crc32c":"c0e1ba65"}"#,
+            "\n",
+            r#"{"a":7}"#
+        )
+    );
+    let (version, body) = decode::<Body>("manifest", 1..=3, &bytes).unwrap();
+    assert_eq!((version, body), (3, Body { a: 7 }));
+}
