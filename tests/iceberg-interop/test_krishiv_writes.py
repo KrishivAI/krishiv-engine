@@ -165,17 +165,18 @@ def test_a_session_without_the_write_option_cannot_write(pyiceberg_catalog, ns, 
 
 @pytest.mark.parametrize(
     "ddl",
-    ["CREATE TABLE lake.{ns}.c (id BIGINT)", "CREATE TABLE lake.{ns}.c (id BIGINT) USING iceberg"],
+    [
+        "CREATE TABLE lake.{ns}.c (id BIGINT)",
+        "CREATE TABLE lake.{ns}.c (id BIGINT) USING iceberg",
+    ],
 )
 def test_create_table_is_refused_in_0_3(ns, krishiv_writer, pyiceberg_catalog, ddl):
     """Krishiv creates no Iceberg table in 0.3, so PyIceberg makes the tables above. A fix fails this test."""
     with pytest.raises(PySparkException) as e:
         krishiv_writer.sql(ddl.format(ns=ns))
     condition = e.value.getCondition()
-    if condition != "KRISHIV_UNSUPPORTED_FEATURE":
-        pytest.fail(f"refused with {condition}, not the class docs/connectors/iceberg.md states: {e.value}")
-    if pyiceberg_catalog.table_exists(f"{ns}.c"):
-        pytest.fail(f"the refused CREATE TABLE left table {ns}.c in the catalog")
+    assert not pyiceberg_catalog.table_exists(f"{ns}.c")
+    assert condition == "KRISHIV_UNSUPPORTED_FEATURE"
 
 
 def test_arrow_schema_matches_the_iceberg_schema():
