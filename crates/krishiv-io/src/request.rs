@@ -361,6 +361,61 @@ impl PushdownExpr {
         out
     }
 
+    /// The expression with every column path replaced by `f` of it.
+    #[must_use]
+    pub fn map_columns(&self, f: &dyn Fn(&ColumnPath) -> ColumnPath) -> Self {
+        match self {
+            Self::Cmp {
+                column,
+                op,
+                value,
+                collation,
+            } => Self::Cmp {
+                column: f(column),
+                op: *op,
+                value: value.clone(),
+                collation: collation.clone(),
+            },
+            Self::In {
+                column,
+                values,
+                collation,
+            } => Self::In {
+                column: f(column),
+                values: values.clone(),
+                collation: collation.clone(),
+            },
+            Self::StartsWith {
+                column,
+                prefix,
+                collation,
+            } => Self::StartsWith {
+                column: f(column),
+                prefix: prefix.clone(),
+                collation: collation.clone(),
+            },
+            Self::Contains {
+                column,
+                needle,
+                collation,
+            } => Self::Contains {
+                column: f(column),
+                needle: needle.clone(),
+                collation: collation.clone(),
+            },
+            Self::Membership { column, filter } => Self::Membership {
+                column: f(column),
+                filter: filter.clone(),
+            },
+            Self::IsNull(c) => Self::IsNull(f(c)),
+            Self::IsNotNull(c) => Self::IsNotNull(f(c)),
+            Self::And(xs) => Self::And(xs.iter().map(|x| x.map_columns(f)).collect()),
+            Self::Or(xs) => Self::Or(xs.iter().map(|x| x.map_columns(f)).collect()),
+            Self::Not(x) => Self::Not(Box::new(x.map_columns(f))),
+            Self::Constant(b) => Self::Constant(*b),
+        }
+    }
+
     fn collect_columns<'a>(&'a self, out: &mut Vec<&'a ColumnPath>) {
         match self {
             Self::Cmp { column, .. }
@@ -636,6 +691,10 @@ pub struct ScanRequest {
     pub metadata_cols: MetadataCols,
     /// Column resolution between table and file.
     pub mapping: FieldMapping,
+    /// The table's partition columns, which are not in `table_schema` (a
+    /// format that checks its data schema needs to know which columns a
+    /// partition column replaced).
+    pub partition_columns: Vec<String>,
 }
 
 impl ScanRequest {
@@ -655,6 +714,7 @@ impl ScanRequest {
             limit: None,
             metadata_cols: MetadataCols::default(),
             mapping: FieldMapping::default(),
+            partition_columns: Vec::new(),
         }
     }
 

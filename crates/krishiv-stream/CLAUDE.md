@@ -21,6 +21,23 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
   `Delivery` (S0 §6.2).
 - `sources.rs` + `sources/`: the built-in sources; `rate.rs` is `rate-micro-batch`, `memory.rs` the in-process memory source, `file.rs` the file directory source (`FileSource` over a caller's `FileStore` and `FileDecoder`; its log is in memory, `log()`/`restore()` are how the coordinator persists it).
 - `sinks.rs` + `sinks/`: `console.rs` (Spark's `show` text), `memory.rs` (named in-process tables, output modes, restart rule), `foreach.rs` (`foreach` row-scoped, `foreachBatch` batch-scoped).
+- `task/` (S3): `run.rs` `StreamTask` (the long-running loop: `FrameInput` -> `FrameStep` -> `FrameOutput`, the S2 §2
+  seam: `FrameInput::next` yields `(input index, frame)` and `barrier_positions`; `FrameStep::accept` then `next_output`
+  one output at a time, each sent before the next is asked for (one output in flight per task); after a sent `Barrier`
+  or `End` the step's `take_ack` goes to the `AckSink` (`with_acks`) as `AckKind::Barrier` / `Ended`, and an ack with
+  no sink is an `INTERNAL_ERROR`; it sends
+  before it reads again, so backpressure reaches the sources through the awaits; every wait races the query's
+  cancellation; `TaskMeter` times reads as idle, the step as busy and sends as backpressured on the executor's
+  `Clock`, ST-8(a), with the barrier step's share and a held-bytes gauge; a pending send is raced only against
+  cancellation, never dropped otherwise; `with_in_flight` charges the unsent output to a reservation; `for_operator` also counts the step's busy time, rows and batches as an operator's `OperatorMetrics` (`compute_time`), merged once into the query's metrics when `run` returns (`QueryContext::merge_operator_metrics`);
+  `PassThrough` until S2's barrier step), `source.rs` `SourceInput` (a source task's input: the `SplitReader`
+  raced against a control input for barriers, `Idle` backs off on the clock, `position()` is the barrier's cut, `with_unit` makes it the unit's `barrier_positions`), `config.rs` `channel_config` (the channel budget from
+  the run's confs, `krishiv.stream.*`), `tests.rs`.
+- `coordinator/` (S2, S3-B): `adapt.rs` the adaptive epoch policy, pure (`EpochSizer`: doubles while the bottleneck's
+  per-epoch work is over half the interval and a task is backpressured, halves back after 3 calm epochs under a tenth;
+  integer shares so replays agree), `CheckpointTimer` (a checkpoint barrier once `krishiv.checkpointInterval` has
+  passed, S0 §2.4 as amended), `epoch_ceiling` (`krishiv.stream.maxEpochInterval`, at most the checkpoint interval),
+  `epoch_batched_adapts` (`krishiv.experimental.stream.adaptEpochs`).
 - `checkpoint_file.rs`: the file form of every checkpoint file (header line: kind, format version, length, CRC32C).
 - `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2); its JSON form lives only in the private `wire` module.
 

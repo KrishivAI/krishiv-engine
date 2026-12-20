@@ -11,9 +11,6 @@ publish = false
 [lints]
 workspace = true
 
-[dev-dependencies]
-krishiv-memory = { path = "../krishiv-memory" }
-
 [dependencies]
 arrow-array.workspace = true
 arrow-cast.workspace = true
@@ -21,6 +18,7 @@ arrow-schema.workspace = true
 futures = { workspace = true, features = ["alloc"] }
 krishiv-common = { path = "../krishiv-common" }
 krishiv-exec = { path = "../krishiv-exec" }
+krishiv-memory = { path = "../krishiv-memory" }
 # No SlateDB backend yet (krishiv-state `slatedb` feature): the stream runtime opens `Memory` state only.
 krishiv-state = { path = "../krishiv-state", default-features = false }
 krishiv-types = { path = "../krishiv-types" }
@@ -28,3 +26,7 @@ krishiv-types = { path = "../krishiv-types" }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
 thiserror.workspace = true
+
+[dev-dependencies]
+arrow-array.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }

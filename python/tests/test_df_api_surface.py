@@ -342,6 +342,8 @@ def test_orc_reads_and_unsupported_writers(spark: SparkSession, df, tmp_path) ->
     # ORC reads (F7): the Spark 4.2.0 fixture file has 64 rows.
     orc = Path(__file__).resolve().parents[2] / "tests/fixtures/orc/spark-4.2.0/zstd.orc"
     assert spark.read.orc(str(orc)).count() == 64
+    # As PySpark: an option given as None is not set (it would be the glob "None").
+    assert spark.read.orc(str(orc), pathGlobFilter=None, modifiedBefore=None).count() == 64
     assert spark.read.format("orc").load(str(orc)).count() == 64
     with pytest.raises(errors.UnsupportedOperationException, match="KRISHIV_UNSUPPORTED_FEATURE"):
         df.write.xml(str(tmp_path / "x"))

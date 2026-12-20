@@ -12,12 +12,14 @@
 pub mod ack;
 pub mod checkpoint_file;
 pub mod context;
+pub mod coordinator;
 pub mod manifest;
 pub mod operator;
 pub mod sink;
 pub mod sinks;
 pub mod source;
 pub mod sources;
+pub mod task;
 
 pub use ack::{BarrierAck, EventTimeStats};
 pub use context::StreamTaskContext;
