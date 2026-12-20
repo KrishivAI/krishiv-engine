@@ -5,13 +5,13 @@
 //!
 //! [`super::run::EpochBatchedLoop`] and the continuous loop each hold one [`LoopCore`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::poll_fn;
 use std::task::Poll;
 
 use futures::future::{BoxFuture, Either, select};
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_types::stream::{EpochId, TaskId};
+use krishiv_types::stream::{EpochId, SourceOffset, SourceSplit, TaskId};
 
 use super::cut::Assignment;
 use super::epoch::{AckOutcome, EpochTracker};
@@ -20,7 +20,9 @@ use super::retention::{Leaving, Retention};
 use super::run::{CloseOutcome, LoopConfig};
 use super::store::{CheckpointStore, CreateOutcome};
 use super::write::{WriteDone, WriteKind, WriteLane};
+use crate::ack::BarrierAck;
 use crate::manifest::Manifest;
+use crate::source::ReadUnit;
 use crate::task::{AckKind, SourceControl};
 
 pub(crate) fn internal(message: String) -> KrishivError {
@@ -57,6 +59,9 @@ pub(crate) struct LoopCore<'a> {
     pub(crate) closed_previous: BTreeSet<TaskId>,
     /// Tasks whose worker is dead: not waited for (R16 (a)).
     pub(crate) dead: BTreeSet<TaskId>,
+    /// Splits an ended task held that had not ended, with its last position of each, if it read
+    /// one (R15): the loop gives them to a live task.
+    pub(crate) orphaned: Vec<(SourceSplit, Vec<(ReadUnit, SourceOffset)>)>,
     pub(crate) close: CloseOutcome,
     /// A cancelled `foreachBatch` call that did not return within its grace (S0 §2.7): the
     /// attempt is not retried, and a new start waits for it.
@@ -86,6 +91,7 @@ impl<'a> LoopCore<'a> {
             closed: BTreeSet::new(),
             closed_previous: BTreeSet::new(),
             dead: BTreeSet::new(),
+            orphaned: Vec::new(),
             close: CloseOutcome {
                 tried: false,
                 all_closed: None,
@@ -278,6 +284,16 @@ impl<'a> LoopCore<'a> {
         failure.map_or(Ok(None), Err)
     }
 
+    /// Checkpoint `epoch`'s manifest bytes: its acks and the ended tasks' carried ones (R15),
+    /// without the positions of splits a live task reads now.
+    pub(crate) fn manifest(&self, epoch: EpochId) -> Result<Vec<u8>, KrishivError> {
+        let carried = self
+            .tracker
+            .carried_acks(epoch, |split| self.assignment.owner(split).is_none());
+        let acks: Vec<&BarrierAck> = self.tracker.acks(epoch).chain(&carried).collect();
+        self.io.writer().manifest(epoch, &acks)
+    }
+
     /// Handles an event; `Ok(false)` on `Cancel`.
     pub(crate) fn on_event(&mut self, event: CoordinatorEvent) -> Result<bool, KrishivError> {
         match event {
@@ -285,9 +301,24 @@ impl<'a> LoopCore<'a> {
                 let _outcome: AckOutcome = self.tracker.ack(ack, AckKind::Barrier)?;
             }
             CoordinatorEvent::Ended(ack) => {
-                let task = ack.task;
-                let _outcome: AckOutcome = self.tracker.ack(ack, AckKind::Ended)?;
-                let _held = self.assignment.remove_task(task);
+                let (task, ended) = (ack.task, ack.ended_splits.clone());
+                let mut positions: BTreeMap<SourceSplit, Vec<(ReadUnit, SourceOffset)>> =
+                    BTreeMap::new();
+                for (split, unit, at) in &ack.source_positions {
+                    positions
+                        .entry(split.clone())
+                        .or_default()
+                        .push((unit.clone(), at.clone()));
+                }
+                // R15: only a taken end drops the task (another generation's is dropped).
+                if let AckOutcome::Taken { .. } = self.tracker.ack(ack, AckKind::Ended)? {
+                    for split in self.assignment.remove_task(task) {
+                        if !ended.contains(&split) {
+                            let at = positions.remove(&split).unwrap_or_default();
+                            self.orphaned.push((split, at));
+                        }
+                    }
+                }
             }
             CoordinatorEvent::Closed { task, generation } => self.on_closed(task, generation),
             CoordinatorEvent::TaskLost {

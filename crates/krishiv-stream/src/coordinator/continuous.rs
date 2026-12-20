@@ -64,7 +64,7 @@ use crate::manifest::Manifest;
 use crate::marker::{encode_marker, marker_path};
 use crate::record::{EpochCut, cut_path, encode_record, record_path};
 use crate::source::ReadUnit;
-use crate::task::SourceControl;
+use crate::task::{AckKind, SourceControl};
 
 /// `krishiv.stream.minEpochsToRetain`'s default (Spark's `minBatchesToRetain`).
 const DEFAULT_MIN_EPOCHS_TO_RETAIN: u32 = 100;
@@ -112,6 +112,11 @@ pub struct ContinuousLoop<'a> {
     /// Per open epoch, the units of the splits its record starts, per task: sent with the
     /// request that opens the epoch (R2).
     assigning: BTreeMap<EpochId, BTreeMap<TaskId, Vec<(SourceSplit, ReadUnit)>>>,
+    /// Per split, its newest known position: its start, then each cut (R10).
+    positions: Offsets,
+    /// Splits of an ended task that had not ended, with where the next owner reads from (R15):
+    /// given out with the next record opened, as found splits are.
+    moved: Offsets,
     /// A barrier is due and waits at an R11 bound.
     due: bool,
     timer: Option<BoxFuture<'a, ()>>,
@@ -167,6 +172,8 @@ impl<'a> ContinuousLoop<'a> {
             oldest: first,
             found: BTreeSet::new(),
             assigning: BTreeMap::new(),
+            positions: Offsets::new(),
+            moved: Offsets::new(),
             due: false,
             timer: None,
             to_commit: VecDeque::new(),
@@ -276,6 +283,7 @@ impl<'a> ContinuousLoop<'a> {
         };
         // R3 continuous: each task reads its splits' units from their starts, open-ended.
         let mut units: BTreeMap<TaskId, Vec<(SourceSplit, ReadUnit)>> = BTreeMap::new();
+        self.positions.clone_from(&starts);
         for (split, from) in &starts {
             let task = self.core.assignment.assign(split.clone())?;
             for unit in io.read_units(split, from, None).await? {
@@ -325,6 +333,7 @@ impl<'a> ContinuousLoop<'a> {
                     if !self.core.on_event(event)? {
                         return Ok(EpochOutcome::Cancelled);
                     }
+                    self.take_orphans()?;
                     self.align_ready()?;
                 }
                 Turn::Write(done) => {
@@ -426,6 +435,22 @@ impl<'a> ContinuousLoop<'a> {
         Ok(context)
     }
 
+    /// Keeps an ended task's unfinished splits for the next record opened, each from its position
+    /// in the task's last ack, else from its newest cut or start (R15).
+    fn take_orphans(&mut self) -> Result<(), KrishivError> {
+        for (split, units) in std::mem::take(&mut self.core.orphaned) {
+            let at = if units.is_empty() {
+                self.positions.get(&split).cloned().ok_or_else(|| {
+                    internal(format!("split {split:?} of an ended task has no position"))
+                })?
+            } else {
+                self.core.io.combine_positions(&split, &units)?
+            };
+            let _old = self.moved.insert(split, at);
+        }
+        Ok(())
+    }
+
     /// Opens `epoch` with the splits found since the last record (R2: an ack of e lands in
     /// record e+2 at the earliest, since e+1's exists before e's request, R10): each start is
     /// resolved once into the record, and the split goes to the task with the fewest, which
@@ -443,7 +468,15 @@ impl<'a> ContinuousLoop<'a> {
             for unit in io.read_units(&split, &at, None).await? {
                 units.entry(task).or_default().push((split.clone(), unit));
             }
+            let _known = self.positions.insert(split.clone(), at.clone());
             let _new = starts.insert(split, at);
+        }
+        // R15: an ended task's splits are no new splits; their starts are in earlier records.
+        for (split, at) in std::mem::take(&mut self.moved) {
+            let task = self.core.assignment.assign(split.clone())?;
+            for unit in io.read_units(&split, &at, None).await? {
+                units.entry(task).or_default().push((split.clone(), unit));
+            }
         }
         let _context = self.open(epoch, starts)?;
         if !units.is_empty() {
@@ -523,8 +556,11 @@ impl<'a> ContinuousLoop<'a> {
             let acks: Vec<TaskAck<'_>> = self
                 .core
                 .tracker
-                .acks(epoch)
-                .map(|ack| TaskAck { ack, ended: false })
+                .acks_with_kind(epoch)
+                .map(|(ack, kind)| TaskAck {
+                    ack,
+                    ended: kind == AckKind::Ended,
+                })
                 .collect();
             self.watermarks.observe(&acks)?;
         }
@@ -532,6 +568,7 @@ impl<'a> ContinuousLoop<'a> {
         let mut positions = BTreeMap::new();
         for (split, units) in barrier_positions(self.core.tracker.acks(epoch))? {
             let at = self.core.io.combine_positions(&split, &units)?;
+            let _known = self.positions.insert(split.clone(), at.clone());
             let _old = positions.insert(split, at);
         }
         let bytes = EpochCut { epoch, positions }
@@ -546,10 +583,7 @@ impl<'a> ContinuousLoop<'a> {
         if self.core.tracker.is_checkpoint(epoch) == Some(true) {
             // R16 (a): the close wait ran at the start; "tried" from before the create is sent.
             self.core.close.tried = true;
-            let manifest = {
-                let acks: Vec<_> = self.core.tracker.acks(epoch).collect();
-                self.core.io.writer().manifest(epoch, &acks)?
-            };
+            let manifest = self.core.manifest(epoch)?;
             self.core.lane.push(Write {
                 epoch,
                 kind: WriteKind::Manifest,

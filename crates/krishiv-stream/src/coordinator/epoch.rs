@@ -22,7 +22,7 @@
 //! An ended task (R15) sends its last ack as `Ended` for the epoch it was in: that ack is its ack of
 //! that epoch, and no later epoch waits for it. Its positions and state go into every later manifest
 //! ([`EpochTracker::ended`]); its prepared txns go once, into the first checkpoint epoch from its
-//! epoch on ([`EpochTracker::ended_prepared_for`]).
+//! epoch on ([`EpochTracker::carried_acks`]).
 //!
 //! The tracker does no I/O: the coordinator's loop (`coordinator.rs`) drives it.
 
@@ -30,10 +30,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::stream::MAX_QUEUED_BARRIERS;
-use krishiv_types::stream::{EpochId, TaskId};
+use krishiv_types::stream::{EpochId, SourceSplit, TaskId};
 
 use crate::ack::BarrierAck;
-use crate::sink::PreparedTxn;
+
 use crate::task::AckKind;
 
 /// Where an epoch is (R11).
@@ -500,14 +500,57 @@ impl EpochTracker {
         &self.ended
     }
 
-    /// The prepared txns of ended tasks that go into checkpoint `epoch`'s manifest: those of tasks
-    /// that ended in `epoch` or before and that no earlier durable manifest holds. The answer does
-    /// not change until [`Self::durable`] marks them held, so a retried write gets the same txns.
-    pub fn ended_prepared_for(&self, epoch: EpochId) -> impl Iterator<Item = &PreparedTxn> {
+    /// The acks of `epoch` with their kinds: an `Ended` ack is its task's last.
+    pub fn acks_with_kind(&self, epoch: EpochId) -> impl Iterator<Item = (&BarrierAck, AckKind)> {
+        self.epochs
+            .get(&epoch)
+            .into_iter()
+            .flat_map(|e| e.acks.values().map(|(ack, kind)| (ack, *kind)))
+    }
+
+    /// The acks of tasks that ended before `epoch`, carried into `epoch`'s manifest (R15): their
+    /// positions (those `keep` holds; a split another task reads now is left out), watermarks and
+    /// state. Their prepared txns are in only for the first checkpoint epoch from the end on, so
+    /// they go once; a retried write gets the same acks. The epoch's own rows and the splits it
+    /// found or ended are not repeated.
+    pub fn carried_acks(
+        &self,
+        epoch: EpochId,
+        keep: impl Fn(&SourceSplit) -> bool,
+    ) -> Vec<BarrierAck> {
         self.ended
             .values()
-            .filter(move |t| t.ack.epoch <= epoch && t.prepared_in.is_none_or(|held| held == epoch))
-            .flat_map(|t| t.ack.prepared.iter())
+            .filter(|t| t.ack.epoch < epoch)
+            .map(|t| {
+                let mut ack = t.ack.clone();
+                ack.source_positions.retain(|(split, _, _)| keep(split));
+                if !self.holds_prepared(t, epoch) {
+                    ack.prepared.clear();
+                }
+                ack.event_time.clear();
+                ack.ended_splits.clear();
+                ack.new_splits.clear();
+                ack.rows_in = 0;
+                ack.rows_out = 0;
+                ack
+            })
+            .collect()
+    }
+
+    /// Whether checkpoint `epoch`'s manifest holds `ended`'s prepared txns: a durable one marked
+    /// it, or none did yet and `epoch` is the first checkpoint epoch from the end on (an epoch
+    /// forgotten is finished, so a checkpoint among them marked it).
+    fn holds_prepared(&self, ended: &EndedTask, epoch: EpochId) -> bool {
+        match ended.prepared_in {
+            Some(held) => held == epoch,
+            None => {
+                self.is_checkpoint(epoch) == Some(true)
+                    && !self
+                        .epochs
+                        .range(ended.ack.epoch..epoch)
+                        .any(|(_, e)| e.checkpoint)
+            }
+        }
     }
 
     /// A new generation after a failure: epochs after `durable_through` (the newest durable

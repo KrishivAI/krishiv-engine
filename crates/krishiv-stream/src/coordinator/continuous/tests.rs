@@ -164,14 +164,29 @@ impl CheckpointStore for LogStore {
     }
 }
 
+/// One ack a fake manifest got: its task partition and its positions' splits.
+type ManifestAck = (u32, Vec<SourceSplit>);
+
 /// The sinks' commit takes `commit_takes` on the paused clock.
 struct FakeWriter {
     log: Log,
     commit_takes: Duration,
+    /// Per manifest built: its epoch and, per ack, the task partition and its positions' splits.
+    manifests: Mutex<Vec<(u64, Vec<ManifestAck>)>>,
 }
 
 impl CheckpointWriter for FakeWriter {
     fn manifest(&self, epoch: EpochId, acks: &[&BarrierAck]) -> Result<Vec<u8>, KrishivError> {
+        if let Ok(mut manifests) = self.manifests.lock() {
+            let tasks = acks
+                .iter()
+                .map(|a| {
+                    let splits = a.source_positions.iter().map(|(s, _, _)| s.clone());
+                    (a.task.partition, splits.collect())
+                })
+                .collect();
+            manifests.push((epoch.0, tasks));
+        }
         Ok(format!("manifest {} of {} acks", epoch.0, acks.len()).into_bytes())
     }
 
@@ -210,6 +225,10 @@ struct FakeIo {
     finds: Mutex<BTreeMap<u64, SourceSplit>>,
     /// Each request's new units: (request epoch, task partition, split).
     assigned: Mutex<Vec<(u64, u32, SourceSplit)>>,
+    /// Per request epoch, a task partition that answers it with `Ended` (R15).
+    ends: Mutex<BTreeMap<u64, u32>>,
+    /// Each `read_units` call: the split and where its units start.
+    reads: Mutex<Vec<(SourceSplit, SourceOffset)>>,
     writer: FakeWriter,
     hook: Option<NoHook>,
 }
@@ -226,9 +245,12 @@ impl FakeIo {
             owned: Mutex::new(BTreeMap::new()),
             finds: Mutex::new(BTreeMap::new()),
             assigned: Mutex::new(Vec::new()),
+            ends: Mutex::new(BTreeMap::new()),
+            reads: Mutex::new(Vec::new()),
             writer: FakeWriter {
                 log: Arc::clone(log),
                 commit_takes: Duration::ZERO,
+                manifests: Mutex::new(Vec::new()),
             },
             hook: None,
         }
@@ -290,7 +312,16 @@ impl CoordinatorIo for FakeIo {
                 {
                     acked.new_splits.push(found);
                 }
-                let _sent = self.tx.send(CoordinatorEvent::Ack(acked));
+                let ends = self
+                    .ends
+                    .lock()
+                    .is_ok_and(|e| e.get(&epoch.0) == Some(&task.partition));
+                let event = if ends {
+                    CoordinatorEvent::Ended(acked)
+                } else {
+                    CoordinatorEvent::Ack(acked)
+                };
+                let _sent = self.tx.send(event);
             }
         }
         Box::pin(async { Ok(()) })
@@ -329,10 +360,13 @@ impl CoordinatorIo for FakeIo {
     fn read_units<'a>(
         &'a self,
         split: &'a SourceSplit,
-        _from: &'a SourceOffset,
+        from: &'a SourceOffset,
         to: Option<&'a SourceOffset>,
     ) -> BoxFuture<'a, Result<Vec<ReadUnit>, KrishivError>> {
         assert!(to.is_none(), "continuous units are open-ended");
+        if let Ok(mut reads) = self.reads.lock() {
+            reads.push((split.clone(), from.clone()));
+        }
         Box::pin(async move { Ok(vec![unit(split, 0)]) })
     }
 
@@ -621,4 +655,71 @@ async fn a_split_found_in_epoch_e_starts_in_record_e_plus_2_and_goes_to_one_task
     // Sent with the request that opens e3 (the request of e2), to one task.
     assert_eq!(assigned.len(), 1, "{assigned:?}");
     assert_eq!((assigned[0].0, &assigned[0].2), (2, &split(7)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ended_tasks_unread_split_goes_to_a_live_task_and_its_ack_is_carried() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    // Task 1 ends at e1's barrier still holding s1 (no `ended_splits`), at position 2.
+    if let Ok(mut ends) = io.ends.lock() {
+        let _e1 = ends.insert(1, 1);
+    }
+    let cadence = cadence(Duration::from_secs(1), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    run_for(&mut lp, Duration::from_millis(5_500)).await;
+
+    let lines = lines(&log);
+    assert!(
+        !lines.iter().any(|l| l.starts_with("request ")
+            && l.ends_with(" to 1")
+            && !l.starts_with("request 0 ")
+            && !l.starts_with("request 1 ")),
+        "no request after the end: {lines:?}"
+    );
+    let assigned = io.assigned.lock().map(|a| a.clone()).unwrap_or_default();
+    assert_eq!(assigned.len(), 1, "{assigned:?}");
+    assert_eq!(
+        (assigned[0].1, &assigned[0].2),
+        (0, &split(1)),
+        "to the live task"
+    );
+    let reads = io.reads.lock().map(|r| r.clone()).unwrap_or_default();
+    assert_eq!(
+        reads.last(),
+        Some(&(split(1), off(2))),
+        "from its last position, not a new start: {reads:?}"
+    );
+    for e in 2..=4 {
+        let bytes = store
+            .inner
+            .get(&record_path(EpochId(e)))
+            .unwrap_or_default();
+        let record = decode_record(&bytes).unwrap_or_else(|e| panic!("{e}"));
+        assert!(record.body.start_offsets.is_empty(), "no new start in e{e}");
+    }
+    let manifests = io
+        .writer
+        .manifests
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_default();
+    let later: Vec<_> = manifests.iter().filter(|(e, _)| *e >= 2).collect();
+    assert!(!later.is_empty(), "{manifests:?}");
+    for (epoch, acks) in later {
+        let tasks: Vec<u32> = acks.iter().map(|(t, _)| *t).collect();
+        assert_eq!(
+            tasks,
+            [0, 1],
+            "e{epoch}: its ack and the ended task's carried one"
+        );
+        let s1 = acks
+            .iter()
+            .flat_map(|(_, splits)| splits)
+            .filter(|s| **s == split(1))
+            .count();
+        assert!(s1 <= 1, "e{epoch}: s1 has one position at most: {acks:?}");
+        assert!(acks[1].1.is_empty(), "e{epoch}: s1 is read by task 0 now");
+    }
 }

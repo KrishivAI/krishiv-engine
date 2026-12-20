@@ -2,11 +2,16 @@
 //! The epoch state machine (S2 R11, R15): T14, T16 and the ended-task rules.
 
 use krishiv_exec::exchange::stream::MAX_QUEUED_BARRIERS;
-use krishiv_types::stream::{EpochId, SinkId, TaskId};
+use std::sync::Arc;
+
+use krishiv_types::stream::{
+    EpochId, SinkId, SourceId, SourceOffset, SourceSplit, SplitId, TaskId,
+};
 
 use super::{AckOutcome, DropCounts, Dropped, EpochPhase, EpochTracker};
 use crate::ack::BarrierAck;
 use crate::sink::{PreparedTxn, TxnPayload};
+use crate::source::ReadUnit;
 use crate::task::AckKind;
 
 const GEN: u32 = 3;
@@ -33,6 +38,29 @@ fn ack(epoch: u64, partition: u32) -> BarrierAck {
         prepared: Vec::new(),
         rows_in: 0,
         rows_out: 0,
+    }
+}
+
+fn split(name: &str) -> SourceSplit {
+    SourceSplit {
+        source: SourceId(0),
+        split: SplitId::new(name),
+    }
+}
+
+fn unit(name: &str) -> ReadUnit {
+    ReadUnit {
+        split: SplitId::new(name),
+        index: 0,
+        version: 1,
+        descriptor: Arc::from(Vec::new()),
+    }
+}
+
+fn off(n: u8) -> SourceOffset {
+    SourceOffset {
+        version: 1,
+        bytes: Arc::from(vec![n]),
     }
 }
 
@@ -275,18 +303,50 @@ fn an_ended_task_is_not_waited_for_and_its_txns_go_once() {
     assert_eq!(t.ended()[&task(1)].ack, last, "carried into every manifest");
 
     // Epochs 0 and 1 are no checkpoints: checkpoint 2 holds the txn, the same on a retried write.
-    assert_eq!(t.ended_prepared_for(EpochId(1)).count(), 1);
+    let carried = |t: &EpochTracker, e: u64| t.carried_acks(EpochId(e), |_| true);
+    assert_eq!(carried(&t, 1)[0].prepared, [], "1 is no checkpoint");
     for _ in 0..2 {
-        assert_eq!(
-            t.ended_prepared_for(EpochId(2)).collect::<Vec<_>>(),
-            [&txn(0)]
-        );
+        let two = carried(&t, 2);
+        assert_eq!(two.len(), 1);
+        assert_eq!(two[0].prepared, [txn(0)]);
+        assert_eq!(two[0].rows_in, 0, "its rows count once, in its own epoch");
     }
     t.durable(EpochId(2)).unwrap();
     assert_eq!(t.ended()[&task(1)].prepared_in, Some(EpochId(2)));
-    assert_eq!(t.ended_prepared_for(EpochId(2)).count(), 1, "2's own write");
+    assert_eq!(carried(&t, 2)[0].prepared, [txn(0)], "2's own write");
     start(&mut t, 3, true);
-    assert_eq!(t.ended_prepared_for(EpochId(3)).count(), 0, "once");
+    let three = carried(&t, 3);
+    assert_eq!(three[0].prepared, [], "once");
+    assert_eq!(three[0].task, task(1), "still carried");
+}
+
+#[test]
+fn an_ended_tasks_txns_go_into_the_first_checkpoint_while_two_are_in_flight() {
+    let mut t = EpochTracker::new(GEN, 2);
+    start(&mut t, 0, false);
+    let mut last = ack(0, 1);
+    last.prepared = vec![txn(0)];
+    let (a, b) = (split("a"), split("b"));
+    last.source_positions = vec![
+        (a.clone(), unit("a"), off(1)),
+        (b.clone(), unit("b"), off(2)),
+    ];
+    t.ack(last, AckKind::Ended).unwrap();
+    t.ack(ack(0, 0), AckKind::Barrier).unwrap();
+    t.align(EpochId(0)).unwrap();
+    for e in 1..=2 {
+        start(&mut t, e, true);
+        t.ack(ack(e, 0), AckKind::Barrier).unwrap();
+        t.align(EpochId(e)).unwrap();
+    }
+    // Checkpoint 2's manifest is built before 1's is durable: 1 holds the txn, 2 does not.
+    assert_eq!(t.carried_acks(EpochId(1), |_| true)[0].prepared, [txn(0)]);
+    assert_eq!(t.carried_acks(EpochId(2), |_| true)[0].prepared, []);
+    // A split another task reads now leaves the carried positions.
+    let kept = t.carried_acks(EpochId(2), |s| *s != b);
+    assert_eq!(kept[0].source_positions, [(a, unit("a"), off(1))]);
+    let kinds: Vec<AckKind> = t.acks_with_kind(EpochId(0)).map(|(_, k)| k).collect();
+    assert_eq!(kinds, [AckKind::Barrier, AckKind::Ended]);
 }
 
 #[test]

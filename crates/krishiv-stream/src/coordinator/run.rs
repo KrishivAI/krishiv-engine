@@ -55,7 +55,7 @@ use crate::manifest::Manifest;
 use crate::marker::{encode_marker, marker_path};
 use crate::record::{encode_record, record_path};
 use crate::source::ReadLimit;
-use crate::task::SourceControl;
+use crate::task::{AckKind, SourceControl};
 
 /// `krishiv.stream.minEpochsToRetain`'s default (Spark's `minBatchesToRetain`).
 const DEFAULT_MIN_EPOCHS_TO_RETAIN: u32 = 100;
@@ -233,6 +233,9 @@ impl<'a> EpochBatchedLoop<'a> {
             ));
         }
         self.poisoned = true;
+        // R15: an ended task's unfinished splits have no owner now; the next epoch's split list
+        // gives each to a live task from the previous end.
+        self.core.orphaned.clear();
         let outcome = self.epoch(batch_timestamp_us, operators).await;
         match outcome {
             Err(_) => {
@@ -369,8 +372,11 @@ impl<'a> EpochBatchedLoop<'a> {
             let acks: Vec<TaskAck<'_>> = self
                 .core
                 .tracker
-                .acks(epoch)
-                .map(|ack| TaskAck { ack, ended: false })
+                .acks_with_kind(epoch)
+                .map(|(ack, kind)| TaskAck {
+                    ack,
+                    ended: kind == AckKind::Ended,
+                })
                 .collect();
             self.watermarks.observe(&acks)?;
         }
@@ -394,10 +400,7 @@ impl<'a> EpochBatchedLoop<'a> {
             };
         }
         // `Durable`.
-        let manifest = {
-            let acks: Vec<_> = self.core.tracker.acks(epoch).collect();
-            self.core.io.writer().manifest(epoch, &acks)?
-        };
+        let manifest = self.core.manifest(epoch)?;
         self.core.lane.push(Write {
             epoch,
             kind: WriteKind::Manifest,
