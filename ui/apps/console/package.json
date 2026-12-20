@@ -25,6 +25,6 @@
     "svelte": "5.57.2",
     "svelte-check": "4.7.7",
     "typescript": "5.9.3",
-    "vite": "8.3.4"
+    "vite": "8.3.7"
   }
 }
