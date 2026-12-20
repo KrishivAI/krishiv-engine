@@ -71,6 +71,9 @@ type RowId = (Vec<u8>, i64);
 /// The drivers the position read plans for.
 const READ_SLOTS: u64 = 4;
 
+/// Positions staged in the task between two charges to the pool.
+const SETTLE_EVERY: usize = 65_536;
+
 impl IcebergMvTable {
     /// This sink resolving an incremental MERGE's positions (`apply_delta`) by a query on
     /// `executor` (the session's). Without one, `apply_delta` is an internal error. A
@@ -184,10 +187,14 @@ impl IcebergMvTable {
         let consumer = ConsumerHandle::register(Arc::clone(&w.pool), "iceberg MV MERGE", None);
         let mut task = write.task(0, consumer);
         let staged = async {
-            for (file, pos) in &positions {
-                task.delete(file, *pos)?;
+            // Charged per chunk: a refusal comes after at most `SETTLE_EVERY` staged positions,
+            // not after the whole set is in the bitmaps.
+            for chunk in positions.chunks(SETTLE_EVERY) {
+                for (file, pos) in chunk {
+                    task.delete(file, *pos)?;
+                }
+                task.settle().await?;
             }
-            task.settle().await?;
             for batch in change.inserts() {
                 if batch.num_rows() == 0 {
                     continue;
