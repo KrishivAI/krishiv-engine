@@ -108,6 +108,19 @@ pub struct CloseOutcome {
     pub all_closed: Option<bool>,
 }
 
+/// What a restart resumes from (the driver reads it from S7's restore point); a retry in place
+/// resumes the same way, from what is stored.
+#[derive(Debug, Clone, Default)]
+pub struct Resume {
+    /// The stored records, any order. Their `start_offsets` are the starts already resolved
+    /// (R2); the record past `durable`, if any, is replayed as it is.
+    pub records: Vec<EpochRecord>,
+    /// The newest durable manifest's epoch; `None` when no manifest is durable.
+    pub durable: Option<EpochId>,
+    /// The splits the durable manifests report ended.
+    pub ended_splits: BTreeSet<SourceSplit>,
+}
+
 /// The epoch-batched coordinator loop; see the module docs.
 pub struct EpochBatchedLoop<'a> {
     core: LoopCore<'a>,
@@ -119,6 +132,8 @@ pub struct EpochBatchedLoop<'a> {
     previous_end: Option<Offsets>,
     resolved: Offsets,
     ended_splits: BTreeSet<SourceSplit>,
+    /// A restart's record of the next epoch, replayed as it is.
+    replay: Option<EpochRecord>,
     last_eviction_us: i64,
     open_in_group: u32,
     poisoned: bool,
@@ -160,10 +175,74 @@ impl<'a> EpochBatchedLoop<'a> {
             previous_end: None,
             resolved: Offsets::new(),
             ended_splits: BTreeSet::new(),
+            replay: None,
             last_eviction_us: 0,
             open_in_group: 0,
             poisoned: false,
         }
+    }
+
+    /// Resumes after a failure (a retry in place or a new process): the next epoch follows
+    /// `durable` and reads from its record's ends; every stored start is known, so no split's
+    /// start is asked again (R2); a record of the next epoch is replayed with its own ends, batch
+    /// timestamp and watermark, and not created again. The watermark seed (R7) and the no-data
+    /// rule (R8) are the caller's, through [`EpochBatchedLoop::new`].
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when `durable`'s record is missing, a record has no end offsets, or a
+    /// record is past the next epoch.
+    pub fn resume(mut self, resume: Resume) -> Result<Self, KrishivError> {
+        let next = match resume.durable {
+            Some(durable) => durable
+                .next()
+                .ok_or_else(|| internal("the epoch id ran out".to_owned()))?,
+            None => EpochId::FIRST,
+        };
+        let mut records = resume.records;
+        records.sort_by_key(|r| r.context.epoch);
+        let mut resolved = Offsets::new();
+        let mut previous_end = None;
+        let mut replay = None;
+        for record in records {
+            let epoch = record.context.epoch;
+            let Some(ends) = record.end_offsets.as_ref() else {
+                return Err(internal(format!(
+                    "the stored record of epoch {} has no end offsets",
+                    epoch.0
+                )));
+            };
+            if epoch > next {
+                return Err(internal(format!(
+                    "the stored record of epoch {} is past the next epoch {}",
+                    epoch.0, next.0
+                )));
+            }
+            for (split, start) in &record.start_offsets {
+                resolved
+                    .entry(split.clone())
+                    .or_insert_with(|| start.clone());
+            }
+            if Some(epoch) == resume.durable {
+                previous_end = Some(ends.clone());
+            } else if epoch == next {
+                replay = Some(record);
+            }
+        }
+        if let (Some(durable), None) = (resume.durable, &previous_end) {
+            return Err(internal(format!(
+                "the record of the durable epoch {} is missing",
+                durable.0
+            )));
+        }
+        for split in &resume.ended_splits {
+            self.core.assignment.retire(split);
+        }
+        self.ended_splits = resume.ended_splits;
+        self.resolved = resolved;
+        self.previous_end = previous_end;
+        self.replay = replay;
+        self.next = next;
+        Ok(self)
     }
 
     /// The run's manifest retention (R16 (b)), built from `krishiv.stream.minEpochsToRetain`
@@ -208,6 +287,12 @@ impl<'a> EpochBatchedLoop<'a> {
     /// `Closed` and dead-worker losses (the attempt already ended). Returns whether all closed.
     pub async fn wait_for_close(&mut self) -> bool {
         self.core.wait_for_close().await
+    }
+
+    /// Losses of an older generation's tasks this loop read and dropped (R11).
+    #[must_use]
+    pub fn stale_losses(&self) -> u64 {
+        self.core.stale_losses
     }
 
     /// This generation's tasks that closed their state writer (R16 (a)).
@@ -255,75 +340,43 @@ impl<'a> EpochBatchedLoop<'a> {
         operators: &[OperatorNoData],
     ) -> Result<EpochOutcome, KrishivError> {
         let epoch = self.next;
-        // R2: list, resolve each new split's start once.
-        let mut listed = Vec::new();
-        for source in &self.core.config.sources {
-            listed.extend(self.core.io.splits(*source).await?);
-        }
-        let known: Offsets = self
-            .resolved
-            .iter()
-            .map(|(s, o)| (s.clone(), o.clone()))
-            .collect();
-        let mut new_starts = Offsets::new();
-        let at_start = self.previous_end.is_none();
-        for split in first_seen(&known, &self.ended_splits, listed) {
-            let start = self.core.io.initial_offset(&split, at_start).await?;
-            new_starts.insert(split, start);
-        }
-        let previous_end = self.previous_end.clone().unwrap_or_default();
-        let mut all_starts = self.resolved.clone();
-        all_starts.extend(new_starts.iter().map(|(s, o)| (s.clone(), o.clone())));
-        let starts = read_starts(&previous_end, &all_starts, &self.ended_splits);
-        // The cut, per source.
-        let mut ends = Offsets::new();
-        for source in &self.core.config.sources {
-            let from: Offsets = starts
-                .iter()
-                .filter(|(s, _)| s.source == *source)
-                .map(|(s, o)| (s.clone(), o.clone()))
-                .collect();
-            ends.extend(
-                self.core
-                    .io
-                    .latest_offset(*source, &from, &self.core.config.limit)
-                    .await?,
-            );
-        }
-        // R9 / R8.
-        let first_epoch = self.previous_end.is_none() && epoch == EpochId::FIRST;
-        let data = has_new_data(first_epoch, &new_starts, &starts, &ends);
-        let wanted_no_data = !data && self.no_data.wants(operators, self.last_eviction_us);
-        if !data && !wanted_no_data {
-            return Ok(EpochOutcome::NoData);
-        }
-        let view = self.watermarks.next_record_view();
-        // R1: the record, created once.
-        let record = EpochRecord {
-            context: EpochContext {
-                epoch,
-                batch_timestamp_us,
-                watermark: view,
+        // A restart's pending record is replayed as it is (R2: no start asked again, no new cut,
+        // its batch timestamp and watermark kept); otherwise the epoch is cut now.
+        let (record, written) = match self.replay.take() {
+            Some(record) => (record, true),
+            None => match self.cut(epoch, batch_timestamp_us, operators).await? {
+                Some(record) => (record, false),
+                None => return Ok(EpochOutcome::NoData),
             },
-            end_offsets: Some(ends.clone()),
-            start_offsets: new_starts.clone(),
-            static_versions: BTreeMap::new(),
-            checkpoint: true,
-            conf: self.core.config.conf.clone(),
         };
-        let bytes = encode_record(&record, self.core.config.writer)
-            .map_err(|e| internal(format!("epoch {} record: {e}", epoch.0)))?;
-        self.core.tracker.open(epoch, true)?;
-        self.core.lane.push(Write {
-            epoch,
-            kind: WriteKind::Record,
-            path: record_path(epoch),
-            bytes,
-        })?;
-        let Some(()) = self.core.wait_write(epoch, WriteKind::Record).await? else {
-            return Ok(EpochOutcome::Cancelled);
-        };
-        self.resolved.extend(new_starts);
+        let new_starts = record.start_offsets.clone();
+        let ends = record
+            .end_offsets
+            .clone()
+            .ok_or_else(|| internal(format!("epoch {} record has no end offsets", epoch.0)))?;
+        let view = record.context.watermark;
+        self.resolved
+            .extend(new_starts.iter().map(|(s, o)| (s.clone(), o.clone())));
+        let starts = read_starts(
+            &self.previous_end.clone().unwrap_or_default(),
+            &self.resolved,
+            &self.ended_splits,
+        );
+        self.core.tracker.open(epoch, record.checkpoint)?;
+        if !written {
+            // R1: the record, created once.
+            let bytes = encode_record(&record, self.core.config.writer)
+                .map_err(|e| internal(format!("epoch {} record: {e}", epoch.0)))?;
+            self.core.lane.push(Write {
+                epoch,
+                kind: WriteKind::Record,
+                path: record_path(epoch),
+                bytes,
+            })?;
+            let Some(()) = self.core.wait_write(epoch, WriteKind::Record).await? else {
+                return Ok(EpochOutcome::Cancelled);
+            };
+        }
         // R3: every live source task gets `StartEpoch`, its units in split order.
         for split in ends.keys() {
             if self.core.assignment.owner(split).is_none() {
@@ -440,6 +493,64 @@ impl<'a> EpochBatchedLoop<'a> {
             .next()
             .ok_or_else(|| internal("the epoch id ran out".to_owned()))?;
         Ok(EpochOutcome::Ran(epoch))
+    }
+
+    /// Cuts epoch `epoch` (R2, R9, R8): the record to create, or `None` when no epoch runs.
+    async fn cut(
+        &mut self,
+        epoch: EpochId,
+        batch_timestamp_us: i64,
+        operators: &[OperatorNoData],
+    ) -> Result<Option<EpochRecord>, KrishivError> {
+        // R2: list, resolve each new split's start once.
+        let mut listed = Vec::new();
+        for source in &self.core.config.sources {
+            listed.extend(self.core.io.splits(*source).await?);
+        }
+        let mut new_starts = Offsets::new();
+        let at_start = self.previous_end.is_none();
+        for split in first_seen(&self.resolved, &self.ended_splits, listed) {
+            let start = self.core.io.initial_offset(&split, at_start).await?;
+            new_starts.insert(split, start);
+        }
+        let previous_end = self.previous_end.clone().unwrap_or_default();
+        let mut all_starts = self.resolved.clone();
+        all_starts.extend(new_starts.iter().map(|(s, o)| (s.clone(), o.clone())));
+        let starts = read_starts(&previous_end, &all_starts, &self.ended_splits);
+        // The cut, per source.
+        let mut ends = Offsets::new();
+        for source in &self.core.config.sources {
+            let from: Offsets = starts
+                .iter()
+                .filter(|(s, _)| s.source == *source)
+                .map(|(s, o)| (s.clone(), o.clone()))
+                .collect();
+            ends.extend(
+                self.core
+                    .io
+                    .latest_offset(*source, &from, &self.core.config.limit)
+                    .await?,
+            );
+        }
+        // R9 / R8.
+        let first_epoch = self.previous_end.is_none() && epoch == EpochId::FIRST;
+        let data = has_new_data(first_epoch, &new_starts, &starts, &ends);
+        let wanted_no_data = !data && self.no_data.wants(operators, self.last_eviction_us);
+        if !data && !wanted_no_data {
+            return Ok(None);
+        }
+        Ok(Some(EpochRecord {
+            context: EpochContext {
+                epoch,
+                batch_timestamp_us,
+                watermark: self.watermarks.next_record_view(),
+            },
+            end_offsets: Some(ends),
+            start_offsets: new_starts,
+            static_versions: BTreeMap::new(),
+            checkpoint: true,
+            conf: self.core.config.conf.clone(),
+        }))
     }
 }
 

@@ -57,8 +57,12 @@ pub(crate) struct LoopCore<'a> {
     pub(crate) closed: BTreeSet<TaskId>,
     /// The previous generation's tasks that reported `Closed` (R16 (a)).
     pub(crate) closed_previous: BTreeSet<TaskId>,
-    /// Tasks whose worker is dead: not waited for (R16 (a)).
+    /// This generation's tasks whose worker is dead: not waited for (R16 (a)).
     pub(crate) dead: BTreeSet<TaskId>,
+    /// An older generation's tasks whose worker is dead.
+    pub(crate) dead_previous: BTreeSet<TaskId>,
+    /// Losses of an older generation's tasks read by this one, dropped (R11).
+    pub(crate) stale_losses: u64,
     /// Splits an ended task held that had not ended, with its last position of each, if it read
     /// one (R15): the loop gives them to a live task.
     pub(crate) orphaned: Vec<(SourceSplit, Vec<(ReadUnit, SourceOffset)>)>,
@@ -91,6 +95,8 @@ impl<'a> LoopCore<'a> {
             closed: BTreeSet::new(),
             closed_previous: BTreeSet::new(),
             dead: BTreeSet::new(),
+            dead_previous: BTreeSet::new(),
+            stale_losses: 0,
             orphaned: Vec::new(),
             close: CloseOutcome {
                 tried: false,
@@ -102,13 +108,26 @@ impl<'a> LoopCore<'a> {
 
     /// Whether a task `which` waits for has not reported `Closed` and is not on a dead worker.
     pub(crate) fn any_unclosed(&self, which: Generation) -> bool {
-        let (tasks, closed) = match which {
-            Generation::Previous => (&self.config.previous_tasks, &self.closed_previous),
-            Generation::Own => (&self.config.tasks, &self.closed),
+        let (tasks, closed, dead) = match which {
+            Generation::Previous => (
+                &self.config.previous_tasks,
+                &self.closed_previous,
+                &self.dead_previous,
+            ),
+            Generation::Own => (&self.config.tasks, &self.closed, &self.dead),
         };
         tasks
             .iter()
-            .any(|t| !closed.contains(t) && !self.dead.contains(t))
+            .any(|t| !closed.contains(t) && !dead.contains(t))
+    }
+
+    /// Records a dead worker's task: this generation's, or an older one's (R16 (a)).
+    pub(crate) fn on_dead(&mut self, task: TaskId, generation: u32) {
+        let _new = if generation == self.config.generation {
+            self.dead.insert(task)
+        } else {
+            self.dead_previous.insert(task)
+        };
     }
 
     /// Records a `Closed`: this generation's, or an older one's (R16 (a)).
@@ -168,11 +187,10 @@ impl<'a> LoopCore<'a> {
                     }
                     CoordinatorEvent::TaskLost {
                         task,
+                        generation,
                         worker_dead: true,
                         ..
-                    } => {
-                        let _new = self.dead.insert(task);
-                    }
+                    } => self.on_dead(task, generation),
                     _ => {}
                 },
                 Step::Write(done) => {
@@ -323,13 +341,18 @@ impl<'a> LoopCore<'a> {
             CoordinatorEvent::Closed { task, generation } => self.on_closed(task, generation),
             CoordinatorEvent::TaskLost {
                 task,
+                generation,
                 worker_dead,
                 error,
             } => {
                 if worker_dead {
-                    let _new = self.dead.insert(task);
+                    self.on_dead(task, generation);
                 }
-                return Err(error);
+                // Another generation's loss is stale (R11): that attempt already ended.
+                if generation == self.config.generation {
+                    return Err(error);
+                }
+                self.stale_losses += 1;
             }
             CoordinatorEvent::Cancel => return Ok(false),
         }

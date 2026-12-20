@@ -38,6 +38,9 @@ pub enum CoordinatorEvent {
     TaskLost {
         /// The task.
         task: TaskId,
+        /// The generation the task ran in: another generation's loss is stale and dropped, as
+        /// its acks are (R11), and only its dead worker is kept for the close wait (R16 (a)).
+        generation: u32,
         /// The worker is known dead (its process exit was reported or it registered again);
         /// only unreachable is `false`. A dead worker's `Closed` is not waited for (R16).
         worker_dead: bool,

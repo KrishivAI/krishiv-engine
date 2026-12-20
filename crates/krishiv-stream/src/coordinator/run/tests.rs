@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests for the epoch-batched coordinator loop over a fake io and the memory store.
 
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_types::stream::{
-    EpochId, NoDataEpoch, SourceId, SourceOffset, SourceSplit, SplitId, TaskId,
+    EpochId, EpochRecord, NoDataEpoch, SourceId, SourceOffset, SourceSplit, SplitId, TaskId,
 };
 use tokio::sync::mpsc;
 
-use super::{CloseOutcome, EpochBatchedLoop, EpochOutcome, LoopConfig};
+use super::{CloseOutcome, EpochBatchedLoop, EpochOutcome, LoopConfig, Resume};
 use crate::ack::BarrierAck;
 use crate::checkpoint_file::WriterId;
 use crate::coordinator::cut::{NoDataRule, OperatorNoData};
@@ -98,6 +98,12 @@ struct FakeIo {
     end: AtomicU8,
     lose: AtomicBool,
     initial_calls: AtomicUsize,
+    /// `startingOffsets = latest`: a split's start is the source's end when it is asked.
+    latest_start: AtomicBool,
+    /// The generation acks carry.
+    generation: AtomicU32,
+    /// Every `read_units` range, as (from, to) bytes.
+    ranges: Mutex<Vec<(u8, u8)>>,
     sent: Mutex<Vec<(TaskId, SourceControl)>>,
     writer: FakeWriter,
     hook: Option<FakeHook>,
@@ -180,8 +186,13 @@ impl BatchSinkHook for FakeHook {
 }
 
 fn lost(task: TaskId) -> CoordinatorEvent {
+    lost_in(task, GEN)
+}
+
+fn lost_in(task: TaskId, generation: u32) -> CoordinatorEvent {
     CoordinatorEvent::TaskLost {
         task,
+        generation,
         worker_dead: true,
         error: InternalError {
             message: "worker lost".to_owned(),
@@ -199,6 +210,9 @@ impl FakeIo {
             end: AtomicU8::new(end),
             lose: AtomicBool::new(false),
             initial_calls: AtomicUsize::new(0),
+            latest_start: AtomicBool::new(false),
+            generation: AtomicU32::new(GEN),
+            ranges: Mutex::new(Vec::new()),
             sent: Mutex::new(Vec::new()),
             writer: FakeWriter {
                 commits: AtomicUsize::new(0),
@@ -229,9 +243,12 @@ impl CoordinatorIo for FakeIo {
     fn send(&self, task: TaskId, msg: SourceControl) -> BoxFuture<'_, Result<(), KrishivError>> {
         if let SourceControl::StartEpoch { context, .. } = &msg {
             let event = if self.lose.load(Ordering::SeqCst) {
-                lost(task)
+                lost_in(task, self.generation.load(Ordering::SeqCst))
             } else {
-                CoordinatorEvent::Ack(ack(context.epoch, task))
+                CoordinatorEvent::Ack(BarrierAck {
+                    generation: self.generation.load(Ordering::SeqCst),
+                    ..ack(context.epoch, task)
+                })
             };
             let _sent = self.tx.send(event);
         }
@@ -256,7 +273,12 @@ impl CoordinatorIo for FakeIo {
         _at_start: bool,
     ) -> BoxFuture<'a, Result<SourceOffset, KrishivError>> {
         self.initial_calls.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Ok(off(0)) })
+        let start = if self.latest_start.load(Ordering::SeqCst) {
+            self.end.load(Ordering::SeqCst)
+        } else {
+            0
+        };
+        Box::pin(async move { Ok(off(start)) })
     }
 
     fn latest_offset<'a>(
@@ -276,9 +298,12 @@ impl CoordinatorIo for FakeIo {
     fn read_units<'a>(
         &'a self,
         split: &'a SourceSplit,
-        _from: &'a SourceOffset,
-        _to: Option<&'a SourceOffset>,
+        from: &'a SourceOffset,
+        to: Option<&'a SourceOffset>,
     ) -> BoxFuture<'a, Result<Vec<ReadUnit>, KrishivError>> {
+        if let (Ok(mut ranges), Some(to)) = (self.ranges.lock(), to) {
+            ranges.push((from.bytes[0], to.bytes[0]));
+        }
         Box::pin(async move {
             Ok(vec![ReadUnit {
                 split: split.split.clone(),
@@ -828,6 +853,7 @@ async fn the_close_wait_reads_closes_and_times_out_on_an_unreachable_task() {
     let _sent = io.tx.send(closed(task(0), GEN - 1));
     let _sent = io.tx.send(CoordinatorEvent::TaskLost {
         task: task(0),
+        generation: GEN,
         worker_dead: false,
         error: InternalError {
             message: "unreachable".to_owned(),
@@ -1140,4 +1166,219 @@ async fn no_data_epoch_is_off_by_conf_and_after_once() {
         assert!(store.get(&record_path(EpochId(1))).is_none());
         assert!(io.start_epochs().iter().all(|(_, e, _)| *e == EpochId(0)));
     }
+}
+
+/// The records `store` holds for epochs `0..=newest`, decoded.
+fn stored_records(store: &MemoryCheckpointStore, newest: u64) -> Vec<EpochRecord> {
+    (0..=newest)
+        .filter_map(|e| store.get(&record_path(EpochId(e))))
+        .filter_map(|b| decode_record(&b).ok().map(|r| r.body))
+        .collect()
+}
+
+fn ranges(io: &FakeIo) -> Vec<(u8, u8)> {
+    io.ranges.lock().map(|r| r.clone()).unwrap_or_default()
+}
+
+/// A loop of generation `generation` with writer `writer_byte`, resumed from what `store` holds.
+fn resumed<'a>(
+    io: &'a FakeIo,
+    store: &'a MemoryCheckpointStore,
+    generation: u32,
+    durable: Option<EpochId>,
+) -> EpochBatchedLoop<'a> {
+    io.generation.store(generation, Ordering::SeqCst);
+    let cfg = LoopConfig {
+        generation,
+        ..config(WriterId::from_random(
+            [u8::try_from(generation).unwrap_or(u8::MAX); 16],
+        ))
+    };
+    let run = new_loop_with(io, store, cfg).resume(Resume {
+        records: stored_records(store, 10),
+        durable,
+        ended_splits: BTreeSet::new(),
+    });
+    match run {
+        Ok(run) => run,
+        Err(e) => panic!("resume: {}", message(&e)),
+    }
+}
+
+/// Generation 1 with `latest` starts: epoch 0 runs from the end it found (5), epoch 1's record
+/// (5..8) is created and its task is lost before the ack.
+async fn fail_in_epoch_one(io: &FakeIo, store: &MemoryCheckpointStore) {
+    io.latest_start.store(true, Ordering::SeqCst);
+    let mut run = new_loop(io, store);
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(0)))
+    );
+    io.end.store(8, Ordering::SeqCst);
+    io.lose.store(true, Ordering::SeqCst);
+    assert!(run.run_epoch(20, &[]).await.is_err());
+    io.lose.store(false, Ordering::SeqCst);
+}
+
+// T7 (R2), epoch-batched, retry in place: rows that arrive between the failure and the retry are
+// not in the replayed epoch; it reads to its record's end, and the next epoch reads them.
+#[tokio::test]
+async fn a_retry_replays_the_pending_record_and_asks_no_start_again() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    fail_in_epoch_one(&io, &store).await;
+    let record1 = store.get(&record_path(EpochId(1)));
+    io.end.store(12, Ordering::SeqCst);
+
+    let mut retry = resumed(&io, &store, GEN + 1, Some(EpochId(0)));
+    assert_eq!(
+        retry.run_epoch(30, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(1)))
+    );
+    assert_eq!(
+        retry.run_epoch(40, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(2)))
+    );
+    assert_eq!(
+        io.initial_calls.load(Ordering::SeqCst),
+        1,
+        "the start was resolved once"
+    );
+    // Epoch 0 read nothing (5..5); the failed and the replayed epoch 1 read 5..8; epoch 2 8..12.
+    assert_eq!(ranges(&io), vec![(5, 8), (5, 8), (8, 12)]);
+    assert_eq!(
+        store.get(&record_path(EpochId(1))),
+        record1,
+        "record 1 is not created again"
+    );
+    let records = stored_records(&store, 2);
+    let replayed = records.iter().find(|r| r.context.epoch == EpochId(1));
+    assert_eq!(
+        replayed.map(|r| r.context.batch_timestamp_us),
+        Some(20),
+        "the replay keeps the record's batch timestamp"
+    );
+    assert!(store.get(&Manifest::path(EpochId(2))).is_some());
+    // The failed generation's second loss, read by the retry, was stale and dropped.
+    assert_eq!(retry.stale_losses(), 1);
+}
+
+// R11, R16 (a): an older generation's loss does not fail this one; its dead worker is skipped
+// only by the wait for that generation's close, not by this generation's own close wait.
+#[tokio::test(start_paused = true)]
+async fn an_older_generations_loss_is_dropped_and_marks_only_its_own_dead_worker() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop_with(&io, &store, after_failure(vec![task(0), task(1)]));
+    let _sent = io.tx.send(lost_in(task(1), GEN - 1));
+    let _sent = io.tx.send(closed(task(0), GEN - 1));
+    let started = tokio::time::Instant::now();
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(0)))
+    );
+    assert_eq!(started.elapsed(), Duration::ZERO, "task 1's worker is dead");
+    assert_eq!(run.stale_losses(), 1);
+    // This generation's task 1 is not taken for dead: its own close is waited for.
+    let _sent = io.tx.send(closed(task(0), GEN));
+    assert!(!run.wait_for_close().await);
+    assert_eq!(started.elapsed(), Duration::from_secs(10));
+}
+
+// T7 (R2), epoch-batched, new process: a failure before epoch 0's manifest. The new process
+// replays record 0 from its recorded `latest` start, not the source's newer end.
+#[tokio::test]
+async fn a_new_process_replays_epoch_zero_from_its_recorded_latest_start() {
+    let first = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    first.latest_start.store(true, Ordering::SeqCst);
+    first.lose.store(true, Ordering::SeqCst);
+    let mut run = new_loop(&first, &store);
+    assert!(run.run_epoch(10, &[]).await.is_err());
+    assert!(store.get(&record_path(EpochId(0))).is_some());
+    assert!(store.get(&Manifest::path(EpochId(0))).is_none());
+
+    // The new process: the source has rows up to 9 now.
+    let second = FakeIo::new(9);
+    second.latest_start.store(true, Ordering::SeqCst);
+    let mut restarted = resumed(&second, &store, GEN + 1, None);
+    assert_eq!(
+        restarted.run_epoch(30, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(0)))
+    );
+    assert_eq!(
+        second.initial_calls.load(Ordering::SeqCst),
+        0,
+        "the recorded start is used"
+    );
+    assert_eq!(
+        restarted.run_epoch(40, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(1)))
+    );
+    // Epoch 0 is 5..5 (no range read); epoch 1 reads the rows that arrived, 5..9.
+    assert_eq!(ranges(&second), vec![(5, 9)]);
+    let record1 = stored_records(&store, 1)
+        .into_iter()
+        .find(|r| r.context.epoch == EpochId(1));
+    assert_eq!(
+        record1.map(|r| r.start_offsets.is_empty()),
+        Some(true),
+        "record 1 resolves no start"
+    );
+}
+
+#[test]
+fn resume_refuses_a_missing_durable_record_and_a_record_past_the_next_epoch() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let missing = new_loop(&io, &store).resume(Resume {
+        records: Vec::new(),
+        durable: Some(EpochId(3)),
+        ended_splits: BTreeSet::new(),
+    });
+    let Err(e) = missing else {
+        panic!("a missing durable record is refused");
+    };
+    assert!(message(&e).contains("durable epoch 3"), "{}", message(&e));
+    let ahead = EpochRecord {
+        context: krishiv_types::stream::EpochContext {
+            epoch: EpochId(2),
+            batch_timestamp_us: 0,
+            watermark: WatermarkTracker::epoch_batched(
+                MultipleWatermarkPolicy::Min,
+                BTreeMap::new(),
+            )
+            .next_record_view(),
+        },
+        end_offsets: Some(BTreeMap::new()),
+        start_offsets: BTreeMap::new(),
+        static_versions: BTreeMap::new(),
+        checkpoint: true,
+        conf: BTreeMap::new(),
+    };
+    let past = new_loop(&io, &store).resume(Resume {
+        records: vec![ahead.clone()],
+        durable: None,
+        ended_splits: BTreeSet::new(),
+    });
+    let Err(e) = past else {
+        panic!("a record past the next epoch is refused");
+    };
+    assert!(
+        message(&e).contains("past the next epoch 0"),
+        "{}",
+        message(&e)
+    );
+    let no_ends = new_loop(&io, &store).resume(Resume {
+        records: vec![EpochRecord {
+            end_offsets: None,
+            ..ahead
+        }],
+        durable: None,
+        ended_splits: BTreeSet::new(),
+    });
+    let Err(e) = no_ends else {
+        panic!("a record without ends is refused");
+    };
+    assert!(message(&e).contains("no end offsets"), "{}", message(&e));
 }
