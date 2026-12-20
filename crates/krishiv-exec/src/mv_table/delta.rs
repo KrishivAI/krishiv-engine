@@ -17,6 +17,7 @@ use arrow_row::{RowConverter, SortField};
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
 use krishiv_common::error::{KrishivError, KrishivMvTableStateMismatch};
+use krishiv_memory::Reservation;
 use krishiv_types::batch::{Batch, Weights};
 
 use super::{MvCommit, MvSink, SinkCommit, TableCheck, TableVersion, mark_check};
@@ -63,7 +64,31 @@ impl MvDelta {
     /// of one key (§2.2, r4 nit: raised before any lake I/O); `INTERNAL_ERROR` for a weight of
     /// 0, batches of different schemas or a key column out of range.
     pub fn new(mv: impl Into<String>, key: Option<Vec<usize>>, rows: Vec<Batch>) -> Result<Self> {
-        let mv = mv.into();
+        Self::build(mv.into(), key, rows, None)
+    }
+
+    /// As [`MvDelta::new`], with the copies' memory taken from `reservation` before any is
+    /// made: a weight is a count of copies, so a compact change can expand to billions of rows.
+    /// The bytes stay on `reservation` (the caller releases them when the delta is dropped).
+    ///
+    /// # Errors
+    /// As [`MvDelta::new`]; `UNABLE_TO_ACQUIRE_MEMORY` when the copies do not fit.
+    pub fn with_reservation(
+        mv: impl Into<String>,
+        key: Option<Vec<usize>>,
+        rows: Vec<Batch>,
+        reservation: &mut Reservation,
+    ) -> Result<Self> {
+        Self::build(mv.into(), key, rows, Some(reservation))
+    }
+
+    fn build(
+        mv: String,
+        key: Option<Vec<usize>>,
+        rows: Vec<Batch>,
+        mut reservation: Option<&mut Reservation>,
+    ) -> Result<Self> {
+        let mut unmetered_copies: u64 = 0;
         let Some(schema) = rows.first().map(Batch::schema) else {
             return Ok(Self {
                 mv,
@@ -92,6 +117,30 @@ impl MvDelta {
                 )));
             }
             let (data, weights) = b.into_parts();
+            // Size the copies before any is made (the weights are counts, not rows).
+            let copies = match &weights {
+                Weights::Const(w) => w
+                    .unsigned_abs()
+                    .checked_mul(data.num_rows() as u64)
+                    .ok_or_else(too_many_copies)?,
+                Weights::Column(c) => c.values().iter().try_fold(0_u64, |a, w| {
+                    a.checked_add(w.unsigned_abs()).ok_or_else(too_many_copies)
+                })?,
+            };
+            let row_bytes = data.get_array_memory_size() / data.num_rows().max(1) + 4;
+            let bytes = usize::try_from(copies)
+                .ok()
+                .and_then(|c| c.checked_mul(row_bytes))
+                .ok_or_else(too_many_copies)?;
+            match reservation.as_deref_mut() {
+                Some(r) => r.try_grow(bytes).map_err(KrishivError::from)?,
+                None => {
+                    unmetered_copies = unmetered_copies
+                        .checked_add(copies)
+                        .filter(|c| *c <= MAX_UNMETERED_COPIES)
+                        .ok_or_else(too_many_copies)?;
+                }
+            }
             let w: Vec<i64> = match &weights {
                 Weights::Const(w) => vec![*w; data.num_rows()],
                 Weights::Column(c) => c.values().to_vec(),
@@ -297,6 +346,18 @@ impl MvDelta {
     pub fn mismatch(&self, count: u64, reason: &str) -> KrishivError {
         mismatch(&self.mv, count, reason)
     }
+}
+
+/// The copies a change may expand to when no reservation meters them
+/// ([`MvDelta::new`]); past it the change is refused, not allocated.
+const MAX_UNMETERED_COPIES: u64 = 1 << 24;
+
+fn too_many_copies() -> KrishivError {
+    krishiv_memory::MemoryError::Exhausted {
+        requested: usize::MAX,
+        available: 0,
+    }
+    .into()
 }
 
 fn rows_of(batches: &[RecordBatch]) -> u64 {

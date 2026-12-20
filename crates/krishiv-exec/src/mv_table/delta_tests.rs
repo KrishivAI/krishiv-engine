@@ -434,3 +434,13 @@ fn an_empty_keyed_change_has_an_encoder_without_columns() {
     assert!(d.is_empty());
     assert!(d.encoder().unwrap().columns.is_empty());
 }
+
+#[test]
+fn a_huge_weight_is_refused_before_any_copy_is_made() {
+    let e = MvDelta::new("mv", None, vec![rows(&[(Some(1), 0.0, 1_000_000_000)])]).unwrap_err();
+    assert!(e.to_string().contains("UNABLE_TO_ACQUIRE_MEMORY"), "{e}");
+    let e = MvDelta::new("mv", None, vec![rows(&[(Some(1), 0.0, i64::MIN)])]).unwrap_err();
+    assert!(e.to_string().contains("UNABLE_TO_ACQUIRE_MEMORY"), "{e}");
+    // A small weight is unchanged.
+    MvDelta::new("mv", None, vec![rows(&[(Some(1), 0.0, 3)])]).unwrap();
+}
