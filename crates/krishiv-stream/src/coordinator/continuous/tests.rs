@@ -18,7 +18,7 @@ use crate::coordinator::cadence::{Cadence, Profile};
 use crate::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
 };
-use crate::coordinator::run::{EpochOutcome, LoopConfig};
+use crate::coordinator::run::{EpochOutcome, LoopConfig, Resume};
 use crate::coordinator::store::{CheckpointStore, MemoryCheckpointStore, PutOutcome};
 use crate::coordinator::watermark::WatermarkTracker;
 use crate::manifest::Manifest;
@@ -164,6 +164,9 @@ impl CheckpointStore for LogStore {
     }
 }
 
+/// One `read_units` call: the split, its units' start and end.
+type Read = (SourceSplit, SourceOffset, Option<SourceOffset>);
+
 /// One ack a fake manifest got: its task partition and its positions' splits.
 type ManifestAck = (u32, Vec<SourceSplit>);
 
@@ -227,8 +230,15 @@ struct FakeIo {
     assigned: Mutex<Vec<(u64, u32, SourceSplit)>>,
     /// Per request epoch, a task partition that answers it with `Ended` (R15).
     ends: Mutex<BTreeMap<u64, u32>>,
-    /// Each `read_units` call: the split and where its units start.
-    reads: Mutex<Vec<(SourceSplit, SourceOffset)>>,
+    /// Each `read_units` call: the split, where its units start and where they end (`None`:
+    /// open-ended).
+    reads: Mutex<Vec<Read>>,
+    /// Per request epoch, a split its acks report ended (it is read no more after it).
+    split_ends: Mutex<BTreeMap<u64, SourceSplit>>,
+    /// What `initial_offset` answers (the source's latest moves while a query is down).
+    initial: Mutex<SourceOffset>,
+    /// `initial_offset` calls.
+    initial_asked: AtomicUsize,
     writer: FakeWriter,
     hook: Option<NoHook>,
 }
@@ -247,6 +257,9 @@ impl FakeIo {
             assigned: Mutex::new(Vec::new()),
             ends: Mutex::new(BTreeMap::new()),
             reads: Mutex::new(Vec::new()),
+            split_ends: Mutex::new(BTreeMap::new()),
+            initial: Mutex::new(off(0)),
+            initial_asked: AtomicUsize::new(0),
             writer: FakeWriter {
                 log: Arc::clone(log),
                 commit_takes: Duration::ZERO,
@@ -276,21 +289,28 @@ impl CoordinatorIo for FakeIo {
             kind,
             next,
             units,
-            ..
+            at_units_end,
         } = &msg
         {
             let _n = self.requests.fetch_add(1, Ordering::SeqCst);
             if let (Ok(mut assigned), Ok(mut owned)) = (self.assigned.lock(), self.owned.lock()) {
                 for (s, _) in units {
                     assigned.push((epoch.0, task.partition, s.clone()));
-                    owned.entry(task).or_default().push(s.clone());
+                    let owned = owned.entry(task).or_default();
+                    if !owned.contains(s) {
+                        owned.push(s.clone());
+                    }
                 }
             }
             note(
                 &self.log,
                 format!(
-                    "request {} {:?} next {} to {}",
-                    epoch.0, kind, next.epoch.0, task.partition
+                    "request {} {:?} next {} to {}{}",
+                    epoch.0,
+                    kind,
+                    next.epoch.0,
+                    task.partition,
+                    if *at_units_end { " at units end" } else { "" }
                 ),
             );
             if self.auto_ack.load(Ordering::SeqCst) {
@@ -308,6 +328,14 @@ impl CoordinatorIo for FakeIo {
                     })
                     .collect();
                 let mut acked = ack(*epoch, task, positions);
+                if let (Ok(ends), Ok(mut owned)) = (self.split_ends.lock(), self.owned.lock())
+                    && let Some(ended) = ends.get(&epoch.0)
+                    && let Some(owned) = owned.get_mut(&task)
+                    && owned.contains(ended)
+                {
+                    acked.ended_splits.push(ended.clone());
+                    owned.retain(|s| s != ended);
+                }
                 if let Ok(mut finds) = self.finds.lock()
                     && let Some(found) = finds.remove(&epoch.0)
                 {
@@ -342,7 +370,9 @@ impl CoordinatorIo for FakeIo {
         _split: &'a SourceSplit,
         _at_start: bool,
     ) -> BoxFuture<'a, Result<SourceOffset, KrishivError>> {
-        Box::pin(async { Ok(off(0)) })
+        let _n = self.initial_asked.fetch_add(1, Ordering::SeqCst);
+        let at = self.initial.lock().map_or_else(|_| off(0), |a| a.clone());
+        Box::pin(async move { Ok(at) })
     }
 
     fn latest_offset<'a>(
@@ -364,9 +394,8 @@ impl CoordinatorIo for FakeIo {
         from: &'a SourceOffset,
         to: Option<&'a SourceOffset>,
     ) -> BoxFuture<'a, Result<Vec<ReadUnit>, KrishivError>> {
-        assert!(to.is_none(), "continuous units are open-ended");
         if let Ok(mut reads) = self.reads.lock() {
-            reads.push((split.clone(), from.clone()));
+            reads.push((split.clone(), from.clone(), to.cloned()));
         }
         Box::pin(async move { Ok(vec![unit(split, 0)]) })
     }
@@ -689,7 +718,7 @@ async fn an_ended_tasks_unread_split_goes_to_a_live_task_and_its_ack_is_carried(
     let reads = io.reads.lock().map(|r| r.clone()).unwrap_or_default();
     assert_eq!(
         reads.last(),
-        Some(&(split(1), off(2))),
+        Some(&(split(1), off(2), None)),
         "from its last position, not a new start: {reads:?}"
     );
     for e in 2..=4 {
@@ -723,4 +752,233 @@ async fn an_ended_tasks_unread_split_goes_to_a_live_task_and_its_ack_is_carried(
         assert!(s1 <= 1, "e{epoch}: s1 has one position at most: {acks:?}");
         assert!(acks[1].1.is_empty(), "e{epoch}: s1 is read by task 0 now");
     }
+}
+
+/// What a restart reads back from `store`: every record and cut, the newest manifest's epoch,
+/// and that epoch's positions (the restored manifest's, which its cut holds too).
+async fn read_back(store: &LogStore) -> (Resume, Offsets) {
+    let (mut records, mut cuts) = (Vec::new(), Vec::new());
+    for path in store.list("epochs/").await.unwrap_or_default() {
+        let bytes = store.inner.get(&path).unwrap_or_default();
+        if path.ends_with(".cut.json") {
+            cuts.push(EpochCut::decode(&bytes).map_or_else(|e| panic!("{e}"), |d| d.body));
+        } else {
+            records.push(decode_record(&bytes).map_or_else(|e| panic!("{e}"), |d| d.body));
+        }
+    }
+    let durable = (0..64_u64)
+        .rev()
+        .map(EpochId)
+        .find(|e| store.inner.get(&Manifest::path(*e)).is_some());
+    let restored = durable
+        .and_then(|d| cuts.iter().find(|c| c.epoch == d))
+        .map(|c| c.positions.clone())
+        .unwrap_or_default();
+    let resume = Resume {
+        records,
+        durable,
+        ended_splits: BTreeSet::new(),
+        cuts,
+    };
+    (resume, restored)
+}
+
+fn newest_cut(resume: &Resume) -> u64 {
+    resume.cuts.iter().map(|c| c.epoch.0).max().unwrap_or(0)
+}
+
+/// A first run of 6.5 s (a checkpoint every 3 s), dropped mid-run; the source's latest moves to
+/// 99 while it is down; then a resumed run of 1.5 s, on the same io (in place) or a new one.
+/// Returns the resumed run's log lines, the durable epoch, the newest cut and the io's reads.
+async fn resumed_run(
+    new_process: bool,
+    split_ends: &[(u64, u32)],
+) -> (Vec<String>, u64, u64, Vec<Read>) {
+    let log = Log::default();
+    let store = LogStore::new(Arc::clone(&log));
+    let cadence = cadence(Duration::from_secs(3), 1, 1);
+    let first = FakeIo::new(&log);
+    if let Ok(mut ends) = first.split_ends.lock() {
+        for (epoch, n) in split_ends {
+            ends.insert(*epoch, split(*n));
+        }
+    }
+    {
+        let mut lp = new_loop(&first, &store, &cadence);
+        let _start = started(&mut lp, &first).await;
+        run_for(&mut lp, Duration::from_millis(6_500)).await;
+    }
+    let (resume, restored) = read_back(&store).await;
+    let durable = resume
+        .durable
+        .map_or_else(|| panic!("no manifest landed"), |d| d.0);
+    let cut = newest_cut(&resume);
+    let fresh = FakeIo::new(&log);
+    let io = if new_process {
+        &fresh
+    } else {
+        if let Ok(mut rx) = first.rx.try_lock() {
+            while rx.try_recv().is_ok() {}
+        }
+        if let Ok(mut reads) = first.reads.lock() {
+            reads.clear();
+        }
+        &first
+    };
+    if let Ok(mut initial) = io.initial.lock() {
+        *initial = off(99);
+    }
+    // A replay reads the same data: its acks report the same ends.
+    if let Ok(mut ends) = io.split_ends.lock() {
+        for (epoch, n) in split_ends {
+            ends.insert(*epoch, split(*n));
+        }
+    }
+    let asked = io.initial_asked.load(Ordering::SeqCst);
+    let before = lines(&log).len();
+    let mut lp = new_loop(io, &store, &cadence)
+        .resume(resume)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let start = lp
+        .start(&restored, 9_000)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| panic!("the resumed start failed"));
+    assert_eq!(
+        start.context.epoch,
+        EpochId(durable + 1),
+        "the epoch after the durable one"
+    );
+    io.owns(&start);
+    run_for(&mut lp, Duration::from_millis(1_500)).await;
+    assert_eq!(
+        io.initial_asked.load(Ordering::SeqCst),
+        asked,
+        "R2: no start asked again, though the latest moved"
+    );
+    let reads = io.reads.lock().map(|r| r.clone()).unwrap_or_default();
+    (lines(&log).split_off(before), durable, cut, reads)
+}
+
+async fn a_resume_replays_each_epoch_to_its_cut_and_reuses_the_stored_records(new_process: bool) {
+    let (log, d, c, reads) = resumed_run(new_process, &[]).await;
+    assert!(
+        c > d,
+        "the first run leaves a cut past the durable epoch: d {d}, c {c}"
+    );
+    // Replayed epochs d+1..=c read from the previous cut to their own; c+1 reads on from cut c.
+    let mut expected = Vec::new();
+    for e in d + 1..=c {
+        for s in [split(0), split(1)] {
+            let (from, to) = (
+                u8::try_from(e).unwrap_or(0),
+                u8::try_from(e + 1).unwrap_or(0),
+            );
+            expected.push((s, off(from), Some(off(to))));
+        }
+    }
+    for s in [split(0), split(1)] {
+        expected.push((s, off(u8::try_from(c + 1).unwrap_or(0)), None));
+    }
+    let mut got = reads;
+    let key = |r: &Read| (r.2.is_none(), r.1.bytes.to_vec(), r.0.clone());
+    got.sort_by_key(key);
+    expected.sort_by_key(key);
+    assert_eq!(got, expected, "units bounded by the cuts, then open-ended");
+    // The stored records d+1..=c+1 are reused, never created again.
+    for e in d + 1..=c + 1 {
+        let put = format!("put {}", record_path(EpochId(e)));
+        assert!(!log.contains(&put), "record {e} created again: {log:?}");
+    }
+    for e in d + 1..=c {
+        let put = format!("put {}", cut_path(EpochId(e)));
+        assert!(!log.contains(&put), "cut {e} created again: {log:?}");
+    }
+    // The replayed requests go out at once and wait for the units' end; the timer starts at
+    // c+1, so its request follows the next record's create.
+    let next_record = index_of(&log, &format!("put {}", record_path(EpochId(c + 2))));
+    for e in d + 1..=c {
+        for t in 0..2 {
+            let at = log
+                .iter()
+                .position(|l| {
+                    l.starts_with(&format!("request {e} "))
+                        && l.ends_with(&format!("to {t} at units end"))
+                })
+                .unwrap_or_else(|| panic!("no replay request {e} to {t}: {log:?}"));
+            assert!(
+                at < next_record,
+                "replay request {e} before any tick: {log:?}"
+            );
+        }
+    }
+    let live = log
+        .iter()
+        .position(|l| l.starts_with(&format!("request {} ", c + 1)))
+        .unwrap_or_else(|| panic!("no request {} after the replay: {log:?}", c + 1));
+    assert!(
+        !log[live].ends_with("at units end"),
+        "a timer request cuts where it is"
+    );
+    assert!(
+        next_record < live,
+        "R10: record {} before request {}",
+        c + 2,
+        c + 1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resume_in_a_new_process_replays_to_the_cuts_and_asks_no_start_again() {
+    a_resume_replays_each_epoch_to_its_cut_and_reuses_the_stored_records(true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_in_place_replays_to_the_cuts_and_asks_no_start_again() {
+    a_resume_replays_each_epoch_to_its_cut_and_reuses_the_stored_records(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_split_ended_in_a_replayed_cut_gets_no_later_unit() {
+    // Split s1 ends in epoch 4's cut (the first run's acks of request 4 report it ended).
+    let (_log, d, c, reads) = resumed_run(true, &[(4, 1)]).await;
+    assert!(
+        d < 4 && 4 < c,
+        "epoch 4 is replayed, and one after it: d {d}, c {c}"
+    );
+    let s1: Vec<&Read> = reads.iter().filter(|r| r.0 == split(1)).collect();
+    assert!(
+        s1.iter()
+            .all(|r| r.2.as_ref().is_some_and(|to| to.bytes[0] <= 5)),
+        "s1 is read only up to its end in cut 4: {s1:?}"
+    );
+    assert!(
+        reads.iter().any(|r| r.0 == split(0) && r.2.is_none()),
+        "s0 reads on: {reads:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resume_refuses_a_gap_in_the_cuts_or_a_missing_replayed_record() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    let cadence = cadence(Duration::from_secs(3), 1, 1);
+    {
+        let mut lp = new_loop(&io, &store, &cadence);
+        let _start = started(&mut lp, &io).await;
+        run_for(&mut lp, Duration::from_millis(6_500)).await;
+    }
+    let (resume, _) = read_back(&store).await;
+    let c = newest_cut(&resume);
+    let d = resume.durable.map_or(0, |d| d.0);
+    assert!(c > d + 1, "two replayed epochs: d {d}, c {c}");
+    let mut gap = resume.clone();
+    gap.cuts.retain(|cut| cut.epoch.0 != d + 1);
+    let err = new_loop(&io, &store, &cadence).resume(gap).err();
+    assert!(err.is_some_and(|e| e.to_string().contains("is missing before the cut")));
+    let mut missing = resume;
+    missing.records.retain(|r| r.context.epoch.0 != c + 1);
+    let err = new_loop(&io, &store, &cadence).resume(missing).err();
+    assert!(err.is_some_and(|e| e.to_string().contains("record of the replayed epoch")));
 }

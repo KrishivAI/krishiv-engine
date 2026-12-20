@@ -69,9 +69,23 @@ fn cut_round_trips_and_is_not_a_record() {
     let cut = EpochCut {
         epoch: EpochId(9),
         positions: BTreeMap::from([(split(0, "p-1"), SourceOffset::new(1, b"\xff"))]),
+        ended: BTreeSet::from([split(0, "p-1")]),
     };
     let bytes = cut.encode(writer()).unwrap();
     assert_eq!(EpochCut::decode(&bytes).unwrap().body, cut);
+    // A repeated ended split is refused.
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    let (_, body) = text.split_once('\n').unwrap();
+    let mut json: Value = serde_json::from_str(body).unwrap();
+    let list = json["ended"].as_array_mut().unwrap();
+    let first = list[0].clone();
+    list.push(first);
+    let doubled =
+        checkpoint_file::encode("epoch_cut", CUT_FORMAT_VERSION, writer(), &json).unwrap();
+    assert!(matches!(
+        EpochCut::decode(&doubled),
+        Err(CheckpointFileError::Body { .. })
+    ));
     assert!(matches!(
         decode_record(&bytes),
         Err(CheckpointFileError::Kind { .. })

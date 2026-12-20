@@ -119,6 +119,9 @@ pub struct Resume {
     pub durable: Option<EpochId>,
     /// The splits the durable manifests report ended.
     pub ended_splits: BTreeSet<SourceSplit>,
+    /// The continuous loop's stored cut files (R10 replay), any order; the epoch-batched loop
+    /// has none and ignores them.
+    pub cuts: Vec<crate::record::EpochCut>,
 }
 
 /// The epoch-batched coordinator loop; see the module docs.

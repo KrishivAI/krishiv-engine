@@ -7,7 +7,7 @@
 //! per-source offsets its `end_offsets` (S2 T18 checks this against a Spark 4.2.0 run). The JSON
 //! uses lists of entries and hex for opaque bytes, like the manifest.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use krishiv_common::config::{SparkDefault, spark_default};
 use krishiv_types::stream::{
@@ -132,6 +132,8 @@ pub struct EpochCut {
     pub epoch: EpochId,
     /// Per split, the offset at the epoch's barrier.
     pub positions: BTreeMap<SourceSplit, SourceOffset>,
+    /// The splits that reached their end in the epoch; a replay gives them no later unit.
+    pub ended: BTreeSet<SourceSplit>,
 }
 
 impl EpochCut {
@@ -143,6 +145,7 @@ impl EpochCut {
         let body = wire::CutJson {
             epoch: self.epoch.0,
             positions: wire::offsets_json(&self.positions),
+            ended: wire::splits_json(&self.ended),
         };
         checkpoint_file::encode(CUT_KIND, CUT_FORMAT_VERSION, writer, &body)
     }
@@ -154,17 +157,19 @@ impl EpochCut {
     pub fn decode(bytes: &[u8]) -> Result<Decoded<Self>, CheckpointFileError> {
         let file: Decoded<wire::CutJson> =
             checkpoint_file::decode(CUT_KIND, CUT_FORMAT_VERSION..=CUT_FORMAT_VERSION, bytes)?;
-        let positions =
-            wire::offsets(file.body.positions).map_err(|message| CheckpointFileError::Body {
-                kind: CUT_KIND,
-                message,
-            })?;
+        let body_error = |message| CheckpointFileError::Body {
+            kind: CUT_KIND,
+            message,
+        };
+        let positions = wire::offsets(file.body.positions).map_err(body_error)?;
+        let ended = wire::splits(file.body.ended).map_err(body_error)?;
         Ok(Decoded {
             format_version: file.format_version,
             writer: file.writer,
             body: Self {
                 epoch: EpochId(file.body.epoch),
                 positions,
+                ended,
             },
         })
     }
@@ -211,6 +216,38 @@ mod wire {
     pub(super) struct CutJson {
         pub(super) epoch: u64,
         pub(super) positions: Vec<SplitOffsetJson>,
+        pub(super) ended: Vec<SplitJson>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct SplitJson {
+        source: u32,
+        split: String,
+    }
+
+    pub(super) fn splits_json(set: &BTreeSet<SourceSplit>) -> Vec<SplitJson> {
+        set.iter()
+            .map(|s| SplitJson {
+                source: s.source.0,
+                split: s.split.as_str().to_owned(),
+            })
+            .collect()
+    }
+
+    /// The splits as a set; a repeated split is an error.
+    pub(super) fn splits(list: Vec<SplitJson>) -> Parse<BTreeSet<SourceSplit>> {
+        let mut set = BTreeSet::new();
+        for e in list {
+            let split = SourceSplit {
+                source: SourceId(e.source),
+                split: SplitId::new(&e.split),
+            };
+            if !set.insert(split.clone()) {
+                return Err(format!("ended: duplicate entry {split:?}"));
+            }
+        }
+        Ok(set)
     }
 
     #[derive(Serialize, Deserialize)]
