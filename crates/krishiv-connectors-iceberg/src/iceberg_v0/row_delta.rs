@@ -442,6 +442,7 @@ impl MergeOnReadWrite {
             own_conflicts: mv.is_some(),
             // The MV table keeps every field optional (`mv_sink.rs`'s `data_changed_since`).
             no_required_fields: mv.is_some(),
+            staged_schema_id: mv.map(|_| t.base.current_schema_id()),
             ..Validation::none()
         };
         // From here the commit loop owns cleanup (design note §7.4).

@@ -59,7 +59,9 @@ use super::append::{WRITE_ID_PROP, WriteIds, write_new_manifests};
 use super::commit::{CommitClock, CommitContext, commit_validated};
 use super::data_file::data_file;
 use super::filter::Removals;
-use super::mv::{IcebergMvTable, MERGE_ON_READ, ROW_LEVEL_MODES, head_id, internal, version_at};
+use super::mv::{
+    IcebergMvTable, MERGE_ON_READ, ROW_LEVEL_MODES, head_id, internal, schema_change, version_at,
+};
 use super::sink::{Written, io_clock, random_uuid, snapshot_id, unique_u64};
 use super::storage::Registered;
 use super::table::IcebergTable;
@@ -280,6 +282,37 @@ impl IcebergMvTable {
         }
     }
 
+    /// A metadata-only schema change after `check` (a drop and re-add of a column gives it a
+    /// new field id, with the same snapshot, name and type): the checked head's own schema
+    /// is the one `check` passed against `base`'s current schema, so a difference is a
+    /// commit after the check (CodeRabbit, #1402). `Some(conflict)` is a lost race; an empty
+    /// ref has no schema to compare.
+    pub(super) fn schema_drift(
+        &self,
+        base: &TableMetadata,
+        head: Option<i64>,
+    ) -> Option<KrishivError> {
+        let snapshot = base.snapshot_by_id(head?)?;
+        let checked = snapshot.schema_id().and_then(|id| base.schema_by_id(id))?;
+        // A field made required is the commit's own refusal (`no_required_fields`).
+        let change = schema_change(checked.as_struct(), base.current_schema().as_struct())?;
+        if !matches!(change, MetadataChange::Schema) {
+            return None;
+        }
+        Some(KrishivError::from(KrishivIcebergCommitConflict {
+            table: self.committer.name(),
+            snapshot_id: head.map_or_else(|| "none".to_owned(), |id| id.to_string()),
+            conflicting_snapshot_id: "unknown".to_owned(),
+            check: "table schema".to_owned(),
+            message: format!(
+                "the MV write to the Iceberg table {}: the table's schema changed after the \
+                 check",
+                self.committer.name()
+            ),
+            files: "no file was written".to_owned(),
+        }))
+    }
+
     async fn run_append(
         &self,
         commit: &MvCommit,
@@ -302,6 +335,9 @@ impl IcebergMvTable {
                 self.ref_name
             )));
         }
+        if let Some(conflict) = self.schema_drift(&base, head) {
+            return Err(conflict);
+        }
         let new_meta = self
             .write_and_commit(
                 w,
@@ -309,7 +345,10 @@ impl IcebergMvTable {
                 &base,
                 None,
                 rows,
-                data_changed_since(commit, head),
+                Validation {
+                    staged_schema_id: Some(base.current_schema_id()),
+                    ..data_changed_since(commit, head)
+                },
             )
             .await?;
         new_meta.version(&self.ref_name)

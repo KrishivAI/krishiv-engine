@@ -230,6 +230,10 @@ pub(crate) struct Validation {
     /// `SET NOT NULL` that lands during the commit is refused, never reverted by the overwrite's
     /// schema.
     pub(crate) no_required_fields: bool,
+    /// An MV append or MERGE (review of #1402, `mv_sink.rs:283`): the current schema id its
+    /// rows were staged under; a rebase onto a base with another current schema is a conflict
+    /// (the files carry the old field ids), and the sink's next check sees the change.
+    pub(crate) staged_schema_id: Option<i32>,
     /// An MV sink's commit (design `0.4-M3-lake-mvs.md` §3.2 step 5): the sink's mark and the
     /// epoch `c` it commits. A snapshot after S0 carrying the mark is the sink's own: below `c`
     /// it is left out of the history, so no data check fires on it (a replay of an earlier
@@ -268,6 +272,7 @@ impl Validation {
             partitions: None,
             hint: None,
             no_required_fields: false,
+            staged_schema_id: None,
             own_mark: None,
             own_conflicts: false,
         }

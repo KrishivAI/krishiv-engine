@@ -840,6 +840,19 @@ impl Loop<'_> {
                      keeps every field optional."
                 ),
             ))
+        } else if let Some(staged) = self
+            .validation
+            .staged_schema_id
+            .filter(|id| *id != m.current_schema_id())
+        {
+            Some((
+                "table schema",
+                format!(
+                    "the table's schema changed after the write started: the rows were staged \
+                     under schema {staged}, the table's is {}.",
+                    m.current_schema_id()
+                ),
+            ))
         } else if let Some(built) = self
             .schema_last_column_id
             .filter(|built| *built != m.last_column_id())

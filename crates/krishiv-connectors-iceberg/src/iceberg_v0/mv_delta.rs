@@ -127,6 +127,9 @@ impl IcebergMvTable {
                 },
             )));
         }
+        if let Some(conflict) = self.schema_drift(&base, head) {
+            return Ok(DeltaAttempt::LostRace(conflict));
+        }
         let Some(head_id) = head else {
             return self.onto_empty(w, commit, &base, change).boxed().await;
         };

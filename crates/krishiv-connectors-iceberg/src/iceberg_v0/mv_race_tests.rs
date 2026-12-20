@@ -373,6 +373,42 @@ fn a_field_made_required_after_the_check_refuses_the_append() {
     assert_eq!(f.catalog.metadata().snapshots().count(), snapshots);
 }
 
+/// Review of #1402 (`mv_sink.rs:283`): a metadata-only drop and re-add of an optional column
+/// after the check gives it a new field id with the same snapshot, name and type; the append
+/// that would stage rows under the new id is a lost race, and no snapshot is added.
+#[test]
+fn a_column_re_added_after_the_check_refuses_the_append() {
+    let f = Fixture::new(ixn_schema());
+    let sink = f.sink("main");
+    let head = f
+        .append(&sink, &commit(own(), 1), vec![range(0, 2)])
+        .unwrap();
+    let before = f.catalog.metadata();
+    let last = before.last_column_id();
+    let mut fields = ixn_schema().as_struct().fields().to_vec();
+    let x = fields.len() - 1;
+    let old = Arc::clone(&fields[x]);
+    fields[x] = NestedField::optional(last + 1, old.name.clone(), (*old.field_type).clone()).into();
+    let re_added = Schema::builder().with_fields(fields).build().unwrap();
+    let landed = foreign_change(&f.catalog, |b| b.add_current_schema(re_added).unwrap());
+    let fired = in_the_window(&f.catalog, landed);
+
+    let err = f
+        .env
+        .rt
+        .block_on(sink.append(&commit(own(), 2), "t", head, vec![range(2, 4)]))
+        .unwrap_err();
+    assert!(
+        fired.load(Ordering::SeqCst),
+        "the schema changed in the window"
+    );
+    assert!(format!("{err:?}").contains("schema changed"), "{err:?}");
+    assert_eq!(
+        f.catalog.metadata().snapshots().count(),
+        before.snapshots().count()
+    );
+}
+
 /// Review of #1402 (`mv_sink.rs:497`): the same mark and epoch on another branch is not this
 /// write; the full refresh of `main` is written, never answered `NoOp` from that branch.
 #[test]
