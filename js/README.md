@@ -24,6 +24,17 @@ const rows = await spark
 `krishiv.connect.port`, default 15002). The token is sent as a bearer token. A session keeps its settings and temporary
 views between calls (the server's session cookie). Remote mode needs no native binary.
 
+## Functions
+
+Spark's functions are exported under the camelCase of their PySpark names (`date_add` is `dateAdd`). A string argument
+is a column name where PySpark takes a column or a name; use `lit("...")` for a string value.
+
+```ts
+import { col, concatWs, upper } from "@krishivai/krishiv";
+
+const label = concatWs("-", upper("city"), col("zip")).alias("label");
+```
+
 ## Results
 
 - `df.toArrow()` an Apache Arrow `Table`; `df.stream()` the record batches as they arrive.

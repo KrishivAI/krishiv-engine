@@ -212,6 +212,9 @@ fn is_wrapped_day_value(cell: &str) -> bool {
 /// answer to the same expression equals them. An `ARITHMETIC_OVERFLOW` that is not about the
 /// `int` range (a real bug in the function) is therefore still reported.
 fn documented_divergence(m: &Mismatch, ev: &mut dyn Evaluator) -> bool {
+    if nullif_hoisted_error(m, ev) {
+        return true;
+    }
     let date_arith = ["date_add(", "date_sub(", "datediff("]
         .iter()
         .any(|f| m.sql.contains(f));
@@ -225,6 +228,119 @@ fn documented_divergence(m: &Mismatch, ev: &mut dyn Evaluator) -> bool {
             rows.iter().any(|cell| is_wrapped_day_value(cell)) && ev.eval(&m.sql, false) == m.spark
         }
         Expect::Error(class) => class == "ArithmeticException",
+    }
+}
+
+/// Whether `m` is Spark evaluating the repeated first argument of `NULLIF` ahead of a short circuit.
+/// Spark rewrites `nullif(a, b)` to `if(a = b, null, a)` with `a` as a common expression that it
+/// computes for every row before the enclosing `AND`/`OR`/`BETWEEN` decides anything (Spark 4.2.0,
+/// 2026-12-16: `(false AND nullif(m % m, m % i) = 0)` raises `REMAINDER_BY_ZERO` on the row where
+/// `m` is 0, while `(false AND (m % m) = 0)` is `false`). The engine evaluates lazily and answers
+/// rows. Only that shape is skipped: Spark raised, the engine answered rows, and the first argument
+/// of some `nullif(` of the expression, evaluated alone on the engine, raises the very class Spark
+/// reported. That proves the error comes from the hoisted argument; Spark rows against engine rows,
+/// a different error, or an error from another part of the expression are still reported.
+fn nullif_hoisted_error(m: &Mismatch, ev: &mut dyn Evaluator) -> bool {
+    let (Expect::Error(class), Expect::Rows { .. }) = (&m.spark, &m.got) else {
+        return false;
+    };
+    // The hoist only matters under a short circuit: a bare `nullif(m % m, 1)` raises in both engines.
+    let upper = m.sql.to_ascii_uppercase();
+    if !(upper.contains(" AND ") || upper.contains(" OR ") || upper.contains(" BETWEEN ")) {
+        return false;
+    }
+    nullif_first_args(&m.sql)
+        .iter()
+        .any(|a| matches!(ev.eval(a, m.ansi), Expect::Error(c) if &c == class))
+}
+
+/// The first argument of every `nullif(a, b)` in `sql`: the text up to the top-level comma,
+/// skipping string literals and nested parentheses.
+fn nullif_first_args(sql: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(i) = sql[from..].find("nullif(") {
+        let start = from + i + "nullif(".len();
+        from = start;
+        let (mut depth, mut quote) = (0usize, None::<char>);
+        for (off, c) in sql[start..].char_indices() {
+            match (quote, c) {
+                (Some(q), c) if c == q => quote = None,
+                (None, '\'' | '"') => quote = Some(c),
+                (None, '(') => depth += 1,
+                (None, ')') if depth == 0 => break,
+                (None, ')') => depth -= 1,
+                (None, ',') if depth == 0 => {
+                    out.push(sql[start..start + off].trim().to_owned());
+                    break;
+                }
+                // Inside a literal, or any other character.
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod nullif_tests {
+    use super::*;
+
+    /// Raises `REMAINDER_BY_ZERO` for any expression holding `% m` with no other text, else rows.
+    struct Fake;
+    impl Evaluator for Fake {
+        fn eval(&mut self, sql: &str, _ansi: bool) -> Expect {
+            if sql == "m % m" {
+                Expect::Error("REMAINDER_BY_ZERO".into())
+            } else {
+                Expect::Rows {
+                    schema: "int".into(),
+                    rows: vec!["1".into()],
+                }
+            }
+        }
+    }
+
+    fn mismatch(sql: &str, class: &str) -> Mismatch {
+        Mismatch {
+            sql: sql.into(),
+            ansi: true,
+            spark: Expect::Error(class.into()),
+            got: Expect::Rows {
+                schema: "int".into(),
+                rows: vec!["1".into()],
+            },
+        }
+    }
+
+    #[test]
+    fn first_args_are_split_at_the_top_level_comma() {
+        assert_eq!(
+            nullif_first_args("(false AND nullif(f(m, 1) % 'a,)', m % i) = 0) OR nullif(x, y) = 1"),
+            ["f(m, 1) % 'a,)'", "x"]
+        );
+    }
+
+    #[test]
+    fn the_hoisted_first_argument_is_skipped() {
+        let m = mismatch("(false AND nullif(m % m, m % i) = 0)", "REMAINDER_BY_ZERO");
+        assert!(nullif_hoisted_error(&m, &mut Fake));
+    }
+
+    #[test]
+    fn an_error_from_elsewhere_or_another_class_is_reported() {
+        // The nullif argument does not raise; the error is Spark's from a sibling term.
+        let m = mismatch(
+            "nullif(CAST(x AS INT), 1) + CAST(y AS INT)",
+            "CAST_OVERFLOW",
+        );
+        assert!(!nullif_hoisted_error(&m, &mut Fake));
+        // No enclosing AND/BETWEEN: the engine answering rows where Spark raises is a real bug.
+        let m = mismatch("nullif(m % m, 1)", "REMAINDER_BY_ZERO");
+        assert!(!nullif_hoisted_error(&m, &mut Fake));
+        // The argument raises, but Spark reported another class.
+        let m = mismatch("(false AND nullif(m % m, 1) = 0)", "CAST_OVERFLOW");
+        assert!(!nullif_hoisted_error(&m, &mut Fake));
     }
 }
 

@@ -416,6 +416,8 @@ mod nested_string_carriers;
 mod nested_types;
 #[path = "nested_variables.rs"]
 mod nested_variables;
+#[path = "no_paths.rs"]
+mod no_paths;
 #[path = "null_argument_order.rs"]
 mod null_argument_order;
 #[path = "null_left_operands.rs"]

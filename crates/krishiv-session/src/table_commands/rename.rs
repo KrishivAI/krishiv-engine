@@ -184,9 +184,12 @@ impl Session {
             // statement fails with an internal error; the catalog is never pointed outside the checked paths.
             let source = self.deletable_dir(table).await?;
             self.allow_managed_location(&renamed.namespace, &renamed.name, &renamed.location);
-            let target = self
-                .authorize_path(&renamed.location, &[Privilege::Create], StatementClass::Ddl)
-                .await?;
+            let target = crate::grants::engine_dir(
+                table.managed,
+                &renamed.location,
+                self.authorize_path(&renamed.location, &[Privilege::Create], StatementClass::Ddl),
+            )
+            .await?;
             let source = source.unwrap_or_else(|| table.location.clone());
             self.move_checked_dir(&source, &target, StatementClass::Ddl)?;
             moved = Some((target.path, source));

@@ -140,6 +140,12 @@ pub fn variant_text(
     cast: bool,
 ) -> Result<Option<String>, KrishivError> {
     use arrow_array::cast::AsArray as _;
+    if row >= column.len() {
+        return Err(InternalError {
+            message: format!("row {row} of a variant column of {} rows", column.len()),
+        }
+        .into());
+    }
     let one = column.slice(row, 1);
     let utc = krishiv_kernels::cast::FixedOffset(0);
     let text = if cast {
