@@ -99,8 +99,14 @@ pub enum ShapeNode {
         /// The grouping is `GROUPING SETS`, `CUBE` or `ROLLUP`.
         grouping_sets: bool,
     },
-    /// `SELECT DISTINCT` before it becomes an aggregate.
-    Distinct(Box<ShapeNode>),
+    /// `SELECT DISTINCT` before it becomes an aggregate (Spark: `Aggregate(c.output, c.output, c)`).
+    Distinct {
+        /// The input.
+        child: Box<ShapeNode>,
+        /// An input column carries a watermark; it is then a grouping key that does (as Spark keeps the
+        /// `EventTimeWatermark.delayKey` metadata on the child's output attributes).
+        child_has_watermark: bool,
+    },
     /// `dropDuplicates`.
     Deduplicate {
         /// The input.
@@ -148,7 +154,7 @@ impl ShapeNode {
         match self {
             ShapeNode::Source { .. } => Vec::new(),
             ShapeNode::Pass(c)
-            | ShapeNode::Distinct(c)
+            | ShapeNode::Distinct { child: c, .. }
             | ShapeNode::Limit(c)
             | ShapeNode::Offset(c)
             | ShapeNode::Sort(c)
@@ -199,14 +205,17 @@ impl ShapeNode {
 
     /// A streaming aggregate, `Distinct` counted as one.
     fn is_streaming_aggregate(&self) -> bool {
-        matches!(self, ShapeNode::Aggregate { .. } | ShapeNode::Distinct(_)) && self.is_streaming()
+        matches!(
+            self,
+            ShapeNode::Aggregate { .. } | ShapeNode::Distinct { .. }
+        ) && self.is_streaming()
     }
 
     /// Spark's `isStatefulOperation`, for the nodes a [`ShapeNode`] can be.
     fn is_stateful(&self) -> bool {
         match self {
             ShapeNode::Aggregate { .. }
-            | ShapeNode::Distinct(_)
+            | ShapeNode::Distinct { .. }
             | ShapeNode::DeduplicateWithinWatermark { .. } => self.is_streaming(),
             ShapeNode::Join { left, right, .. } => left.is_streaming() && right.is_streaming(),
             ShapeNode::Deduplicate {
@@ -277,11 +286,14 @@ fn check_mode(plan: &ShapeNode, mode: OutputMode) -> Result<(), KrishivError> {
         .find(|n| n.is_streaming_aggregate());
     match (mode, first) {
         (OutputMode::Append, Some(agg)) => {
-            // A `Distinct` becomes an aggregate grouped on its plain input columns: no watermark key.
+            // A `Distinct` groups on its input columns: a watermark key when one of them carries a watermark.
             let has_watermark = matches!(
                 agg,
                 ShapeNode::Aggregate {
                     grouping_has_watermark: true,
+                    ..
+                } | ShapeNode::Distinct {
+                    child_has_watermark: true,
                     ..
                 }
             );

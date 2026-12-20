@@ -145,6 +145,17 @@ def q_distinct_agg(F, s):
     return s[0].groupBy("k").agg(F.countDistinct("ts"))
 
 
+# `Dataset.distinct()` is `dropDuplicates` (a Deduplicate node); only SQL `SELECT DISTINCT` makes a Distinct node.
+def q_distinct_wm(F, s):
+    s[0].withWatermark("ts", "10 seconds").createOrReplaceTempView("distinct_wm_v")
+    return s[0].sparkSession.sql("SELECT DISTINCT ts, k FROM distinct_wm_v")
+
+
+def q_distinct_no_wm(F, s):
+    s[0].withWatermark("ts", "10 seconds").createOrReplaceTempView("distinct_no_wm_v")
+    return s[0].sparkSession.sql("SELECT DISTINCT k FROM distinct_no_wm_v")
+
+
 SHAPES = {
     "window_count_wm": q_window_count,
     "select_wm": q_window_count_noagg_wm,
@@ -158,6 +169,8 @@ SHAPES = {
     "join_no_wm": q_join_no_wm,
     "chained_windows_wm": q_chained_windows,
     "union_window_count_wm": q_union_window_count,
+    "distinct_wm": q_distinct_wm,
+    "distinct_no_wm": q_distinct_no_wm,
     "count_distinct": q_distinct_agg,
 }
 
