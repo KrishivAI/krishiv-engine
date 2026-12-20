@@ -45,7 +45,7 @@
 //! (`UNABLE_TO_ACQUIRE_MEMORY`); the task does not wait for downstream credit to free memory first.
 //!
 //! **Acks** (S2 §2, S0 §2.2). At a barrier the loop reads the input's positions
-//! ([`FrameInput::barrier_positions`], a source task's cut) and hands them to the step with the
+//! ([`FrameInput::barrier_cut`], a source task's cut) and hands them to the step with the
 //! frame. After a `Barrier` went out on the output, the loop takes the step's ack
 //! ([`FrameStep::take_ack`]) and hands it to the task's [`AckSink`] as [`AckKind::Barrier`]; after
 //! an `End` went out, as [`AckKind::Ended`] (the ended task's last ack, S2 R15), so the rows after
