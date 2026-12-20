@@ -51,7 +51,7 @@ use arrow_schema::SchemaRef;
 use delta_kernel::{Snapshot, SnapshotRef};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
-use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_common::error::{DeltaMetadataChanged, ErrorClass, KrishivError};
 use krishiv_exec::mv_table::{
     ConstraintChange, DELTA_MV_SOURCE_VERSIONS, DeltaAttempt, MetadataChange, MvCommit, MvDelta,
     MvSink, SinkCommit, TableCheck, TableVersion,
@@ -194,6 +194,7 @@ impl DeltaMvTable {
     async fn run_append(
         &self,
         commit_of: &MvCommit,
+        table_id: &str,
         head: TableVersion,
         rows: Vec<RecordBatch>,
     ) -> Result<TableVersion, KrishivError> {
@@ -206,6 +207,8 @@ impl DeltaMvTable {
         };
         let txn = sink_txn(commit_of)?;
         let snapshot = self.snapshot(version).await?;
+        // The root may hold another table than the one checked: refuse before planning.
+        refuse_other_table(&snapshot, table_id)?;
         let plan = self.plan_on(&self.engine, &snapshot).await?;
         // The table's partition columns, as the overwrite writes them (review of 0a3a8ada6 nit 1).
         let partition_by = serde_json::to_string(
@@ -653,6 +656,21 @@ fn output_metrics(written: &Written) -> Vec<(String, Option<String>)> {
     ]
 }
 
+/// Refuses a reopened `snapshot` that is not the catalog entry's table: the root was replaced
+/// between the check and the reopen. `DeltaMetadataChanged`, a lost race (`is_conflict`).
+pub(super) fn refuse_other_table(snapshot: &Snapshot, table_id: &str) -> Result<(), KrishivError> {
+    let found = snapshot.table_configuration().metadata().id();
+    if found == table_id {
+        return Ok(());
+    }
+    Err(DeltaMetadataChanged {
+        table_name: snapshot.table_root().to_string(),
+        conflicting_commit: format!("the table at this path now has id {found}, not {table_id}"),
+        doc_link: crate::commit::conflict::DOC_LINK.to_owned(),
+    }
+    .into())
+}
+
 /// Whether `e` is the commit loop's answer to a lost race (Delta's concurrent-modification
 /// classes): the attempt did not land.
 pub(super) fn is_conflict(e: &KrishivError) -> bool {
@@ -745,10 +763,11 @@ impl MvSink for DeltaMvTable {
     fn append<'a>(
         &'a self,
         commit: &'a MvCommit,
+        table_id: &'a str,
         head: TableVersion,
         rows: Vec<RecordBatch>,
     ) -> BoxFuture<'a, krishiv_exec::Result<TableVersion>> {
-        self.run_append(commit, head, rows).boxed()
+        self.run_append(commit, table_id, head, rows).boxed()
     }
 
     fn overwrite<'a>(
@@ -764,10 +783,11 @@ impl MvSink for DeltaMvTable {
     fn apply_delta<'a>(
         &'a self,
         commit: &'a MvCommit,
+        table_id: &'a str,
         head: TableVersion,
         delta: &'a MvDelta,
     ) -> BoxFuture<'a, krishiv_exec::Result<DeltaAttempt>> {
-        self.apply_boxed(commit, head, delta)
+        self.apply_boxed(commit, table_id, head, delta)
     }
 }
 

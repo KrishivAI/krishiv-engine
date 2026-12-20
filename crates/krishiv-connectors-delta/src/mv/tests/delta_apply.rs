@@ -227,6 +227,24 @@ fn a_bag_retraction_deletes_the_first_copies_in_path_and_position_order() {
 }
 
 #[test]
+fn a_delta_onto_a_table_with_another_id_is_a_lost_race_that_writes_nothing() {
+    let env = Env::new();
+    let head = env.head();
+    let sink = env.sink();
+    let d = keyed(&[(1, 10, 1)]);
+    let attempt = env
+        .rt
+        .block_on(sink.apply_delta(&group(1), "another-table", v(head), &d))
+        .unwrap();
+    let DeltaAttempt::LostRace(e) = attempt else {
+        panic!("{attempt:?}");
+    };
+    assert_eq!(e.error_class(), ErrorClass::DeltaMetadataChanged, "{e}");
+    assert_eq!(env.data_files(), 0, "nothing was written");
+    assert_eq!(env.head(), head, "nothing was committed");
+}
+
+#[test]
 fn a_file_whose_rows_all_go_is_removed_whole() {
     let env = Env::seeded(vec![file(&[(1, 10)]), file(&[(2, 20)])]);
     let head = env.head();
@@ -336,7 +354,7 @@ fn a_compaction_is_a_lost_race_then_resolved_again(compact: usize) {
     let other_group = krishiv_exec::mv_table::MvCommit::new(other(), 0, Default::default());
     let appended = env
         .rt
-        .block_on(sink.append(&other_group, v(head), vec![compacted_rows]))
+        .block_on(sink.append(&other_group, TABLE_ID, v(head), vec![compacted_rows]))
         .unwrap();
     let TableVersion::Delta { version: appended } = appended else {
         unreachable!()
@@ -364,7 +382,7 @@ fn a_compaction_is_a_lost_race_then_resolved_again(compact: usize) {
     let before = env.data_files();
     let attempt = env
         .rt
-        .block_on(sink.apply_delta(&group(10), v(head), &d))
+        .block_on(sink.apply_delta(&group(10), TABLE_ID, v(head), &d))
         .unwrap();
     assert!(matches!(attempt, DeltaAttempt::LostRace(_)), "{attempt:?}");
     assert_eq!(
@@ -523,7 +541,7 @@ fn mv_merge_metrics_match_delta_spark() {
         let sink = env.sink();
         let made = env
             .rt
-            .block_on(sink.apply_delta(&group(1), v(head), &d))
+            .block_on(sink.apply_delta(&group(1), &env.table_id(), v(head), &d))
             .unwrap();
         let DeltaAttempt::Done(made) = made else {
             panic!("step {step}: {made:?}")
@@ -652,4 +670,25 @@ fn delete_now_removes_the_files_and_disarms_the_drop() {
     env.rt.block_on(g.delete_now());
     assert!(files.iter().all(|f| !f.exists()), "{files:?}");
     assert!(!g.armed);
+}
+
+impl Env {
+    /// The `metaData.id` of the table's log (the Spark fixtures carry their own).
+    fn table_id(&self) -> String {
+        let mut names: Vec<_> = std::fs::read_dir(&self.log)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "json"))
+            .collect();
+        names.sort();
+        for path in names {
+            for line in std::fs::read_to_string(path).unwrap().lines() {
+                let action: Value = serde_json::from_str(line).unwrap();
+                if let Some(id) = action["metaData"]["id"].as_str() {
+                    return id.to_owned();
+                }
+            }
+        }
+        panic!("no metaData in the log");
+    }
 }

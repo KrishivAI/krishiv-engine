@@ -90,7 +90,7 @@ fn an_own_group_below_c_landing_in_the_window_passes_the_append() {
     let version = f
         .env
         .rt
-        .block_on(sink.append(&commit(own(), 3), head, vec![range(4, 5)]))
+        .block_on(sink.append(&commit(own(), 3), "t", head, vec![range(4, 5)]))
         .unwrap();
     assert!(
         fired.load(Ordering::SeqCst),
@@ -125,7 +125,7 @@ fn an_own_group_at_c_landing_in_the_window_is_this_append() {
     let version = f
         .env
         .rt
-        .block_on(sink.append(&commit(own(), 2), head, vec![range(2, 4)]))
+        .block_on(sink.append(&commit(own(), 2), "t", head, vec![range(2, 4)]))
         .unwrap();
     assert!(
         fired.load(Ordering::SeqCst),
@@ -175,7 +175,7 @@ fn the_replay_at_c_wins_over_a_later_group_with_a_lower_id() {
         let version = f
             .env
             .rt
-            .block_on(sink.append(&commit(own(), 2), head, vec![range(2, 4)]))
+            .block_on(sink.append(&commit(own(), 2), "t", head, vec![range(2, 4)]))
             .unwrap();
         assert!(
             fired.load(Ordering::SeqCst),
@@ -209,7 +209,7 @@ fn an_own_group_at_c_found_on_the_base_is_this_append() {
     let version = f
         .env
         .rt
-        .block_on(sink.append(&commit(own(), 2), head, vec![range(2, 4)]))
+        .block_on(sink.append(&commit(own(), 2), "t", head, vec![range(2, 4)]))
         .unwrap();
     assert_eq!(version, replay);
     assert_eq!(read_back(&f.env, &f.catalog), expected(0..4));

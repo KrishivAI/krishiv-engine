@@ -408,7 +408,7 @@ pub async fn commit_delta<S: MvSink + ?Sized>(
             return Ok(SinkCommit::NotClean(check));
         };
         attempt += 1;
-        match sink.apply_delta(commit, head, delta).await? {
+        match sink.apply_delta(commit, table_id, head, delta).await? {
             DeltaAttempt::Done(done) => return Ok(done),
             DeltaAttempt::LostRace(e) if attempt >= commit.max_attempts() => return Err(e),
             DeltaAttempt::LostRace(_) => {}

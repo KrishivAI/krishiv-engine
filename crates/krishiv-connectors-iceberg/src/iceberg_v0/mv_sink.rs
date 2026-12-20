@@ -517,6 +517,7 @@ impl MvSink for IcebergMvTable {
     fn append<'a>(
         &'a self,
         commit: &'a MvCommit,
+        _table_id: &'a str,
         head: TableVersion,
         rows: Vec<RecordBatch>,
     ) -> BoxFuture<'a, Result<TableVersion, KrishivError>> {
@@ -536,6 +537,7 @@ impl MvSink for IcebergMvTable {
     fn apply_delta<'a>(
         &'a self,
         commit: &'a MvCommit,
+        _table_id: &'a str,
         head: TableVersion,
         delta: &'a MvDelta,
     ) -> BoxFuture<'a, Result<DeltaAttempt, KrishivError>> {

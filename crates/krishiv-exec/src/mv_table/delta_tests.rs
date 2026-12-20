@@ -207,6 +207,7 @@ impl MvSink for Script {
     fn append<'a>(
         &'a self,
         _commit: &'a MvCommit,
+        _table_id: &'a str,
         _head: TableVersion,
         _rows: Vec<RecordBatch>,
     ) -> BoxFuture<'a, Result<TableVersion>> {
@@ -226,6 +227,7 @@ impl MvSink for Script {
     fn apply_delta<'a>(
         &'a self,
         _commit: &'a MvCommit,
+        _table_id: &'a str,
         head: TableVersion,
         delta: &'a MvDelta,
     ) -> BoxFuture<'a, Result<DeltaAttempt>> {

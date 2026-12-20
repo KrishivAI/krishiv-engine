@@ -52,7 +52,7 @@ use krishiv_memory::{ConsumerHandle, Reservation};
 use object_store::path::Path;
 use serde_json::{Value, json};
 
-use super::sink::{is_conflict, sink_txn};
+use super::sink::{is_conflict, refuse_other_table, sink_txn};
 use super::{DeltaMvTable, delta, internal};
 use crate::commit::commit;
 use crate::engine::DeltaEngine;
@@ -67,6 +67,7 @@ impl DeltaMvTable {
     pub(super) async fn run_apply(
         &self,
         commit_of: &MvCommit,
+        table_id: &str,
         head: TableVersion,
         change: &MvDelta,
     ) -> Result<DeltaAttempt, KrishivError> {
@@ -89,6 +90,9 @@ impl DeltaMvTable {
         )
         .await?;
         let snapshot = Arc::clone(table.snapshot());
+        if let Err(e) = refuse_other_table(&snapshot, table_id) {
+            return Ok(DeltaAttempt::LostRace(e));
+        }
         check_write(table.name(), &WriteProtocol::of(&snapshot))?;
         let deletes = change.retractions().iter().any(|b| b.num_rows() > 0);
         if deletes && !table.dv_writable() {
@@ -358,11 +362,12 @@ impl DeltaMvTable {
     pub(super) fn apply_boxed<'a>(
         &'a self,
         commit: &'a MvCommit,
+        table_id: &'a str,
         head: TableVersion,
         change: &'a MvDelta,
     ) -> futures::future::BoxFuture<'a, krishiv_exec::Result<DeltaAttempt>> {
         use futures::FutureExt as _;
-        self.run_apply(commit, head, change).boxed()
+        self.run_apply(commit, table_id, head, change).boxed()
     }
 }
 

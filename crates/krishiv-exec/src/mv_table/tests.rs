@@ -306,6 +306,7 @@ mod sink {
         fn append<'a>(
             &'a self,
             commit: &'a MvCommit,
+            _table_id: &'a str,
             head: TableVersion,
             rows: Vec<RecordBatch>,
         ) -> BoxFuture<'a, Result<TableVersion>> {

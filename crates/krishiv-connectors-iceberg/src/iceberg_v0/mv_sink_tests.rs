@@ -105,7 +105,7 @@ impl Fixture {
         rows: Vec<RecordBatch>,
     ) -> Result<TableVersion, KrishivError> {
         let head = self.head(&sink.ref_name);
-        self.env.rt.block_on(sink.append(commit, head, rows))
+        self.env.rt.block_on(sink.append(commit, "t", head, rows))
     }
 
     fn commit_append(
@@ -263,7 +263,7 @@ fn a_foreign_append_after_the_head_fails_the_commit_and_leaves_no_file() {
     let err = f
         .env
         .rt
-        .block_on(sink.append(&commit(own(), 2), head, vec![range(2, 3)]))
+        .block_on(sink.append(&commit(own(), 2), "t", head, vec![range(2, 3)]))
         .unwrap_err();
     assert_eq!(
         err.error_class(),
@@ -317,7 +317,7 @@ fn a_table_opened_for_checks_only_refuses_to_write() {
     let err = f
         .env
         .rt
-        .block_on(checks.append(&commit(own(), 1), head, vec![range(0, 1)]))
+        .block_on(checks.append(&commit(own(), 1), "t", head, vec![range(0, 1)]))
         .unwrap_err();
     assert_eq!(err.error_class(), ErrorClass::InternalError, "{err}");
     assert!(parquet_files(&f.env, false).is_empty());
@@ -336,7 +336,7 @@ fn an_append_checked_on_another_table_is_refused_before_any_file() {
     let err = f
         .env
         .rt
-        .block_on(sink.append(&commit(own(), 1), head, vec![range(0, 1)]))
+        .block_on(sink.append(&commit(own(), 1), "t", head, vec![range(0, 1)]))
         .unwrap_err();
     assert_eq!(
         err.error_class(),

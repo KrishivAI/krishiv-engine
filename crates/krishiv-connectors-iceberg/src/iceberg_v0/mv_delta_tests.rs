@@ -241,6 +241,7 @@ fn an_attempt_onto_a_ref_without_a_snapshot_appends() {
         .rt
         .block_on(sink.apply_delta(
             &commit(own(), 1),
+            "t",
             f.head("main"),
             &keyed(&[(1, "n1", 1), (2, "n2", 1)]),
         ))
@@ -263,7 +264,12 @@ fn an_attempt_onto_a_ref_without_a_snapshot_appends() {
     let err = g
         .env
         .rt
-        .block_on(s.apply_delta(&commit(own(), 1), g.head("main"), &keyed(&[(1, "n1", -1)])))
+        .block_on(s.apply_delta(
+            &commit(own(), 1),
+            "t",
+            g.head("main"),
+            &keyed(&[(1, "n1", -1)]),
+        ))
         .unwrap_err();
     assert_eq!(
         err.error_class(),
@@ -524,6 +530,7 @@ fn an_own_group_in_the_window_is_a_lost_race(v3: bool) {
     let fired = super::mv_race_tests::in_the_window(&f.catalog, landed);
     let attempt = f.env.rt.block_on(sink.apply_delta(
         &commit(own(), 3),
+        "t",
         first.clone(),
         &keyed(&[(0, "n0", -1)]),
     ));
@@ -587,7 +594,7 @@ fn a_merge_checked_on_another_table_is_a_lost_race_before_any_file() {
     let out = f
         .env
         .rt
-        .block_on(sink.apply_delta(&commit(own(), 1), head, &keyed(&[(1, "n1", 1)])))
+        .block_on(sink.apply_delta(&commit(own(), 1), "t", head, &keyed(&[(1, "n1", 1)])))
         .unwrap();
     let DeltaAttempt::LostRace(e) = out else {
         panic!("not a lost race: {out:?}");
@@ -614,7 +621,7 @@ fn a_checked_head_missing_from_the_reload_is_a_lost_race() {
     let out = f
         .env
         .rt
-        .block_on(sink.apply_delta(&commit(own(), 2), head, &keyed(&[(1, "n1", -1)])))
+        .block_on(sink.apply_delta(&commit(own(), 2), "t", head, &keyed(&[(1, "n1", -1)])))
         .unwrap();
     let DeltaAttempt::LostRace(e) = out else {
         panic!("not a lost race: {out:?}");

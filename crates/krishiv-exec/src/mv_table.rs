@@ -455,10 +455,12 @@ pub enum SinkCommit {
 /// (D-12) lands, then re-seated on it.
 pub trait MvSink: MvTable {
     /// Appends `rows` in one commit whose base is `head`. A conflict with a commit after
-    /// `head` is this call's to resolve under the format's rules.
+    /// `head` is this call's to resolve under the format's rules. `table_id` is the catalog
+    /// entry's: a format that reopens `head` by path refuses a table with another id.
     fn append<'a>(
         &'a self,
         commit: &'a MvCommit,
+        table_id: &'a str,
         head: TableVersion,
         rows: Vec<RecordBatch>,
     ) -> BoxFuture<'a, Result<TableVersion>>;
@@ -491,10 +493,11 @@ pub trait MvSink: MvTable {
     fn apply_delta<'a>(
         &'a self,
         commit: &'a MvCommit,
+        table_id: &'a str,
         head: TableVersion,
         delta: &'a MvDelta,
     ) -> BoxFuture<'a, Result<DeltaAttempt>> {
-        let _ = (commit, head, delta);
+        let _ = (commit, table_id, head, delta);
         self::delta::unsupported("this format's")
     }
 }
@@ -534,7 +537,7 @@ pub async fn commit_append<S: MvSink + ?Sized>(
     let TableCheck::Clean { head } = check else {
         return Ok(SinkCommit::NotClean(check));
     };
-    let version = sink.append(commit, head, rows).await?;
+    let version = sink.append(commit, table_id, head, rows).await?;
     Ok(SinkCommit::Committed { version })
 }
 

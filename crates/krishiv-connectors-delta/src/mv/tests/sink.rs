@@ -181,6 +181,20 @@ fn a_foreign_append_since_the_checked_version_is_not_clean() {
 }
 
 #[test]
+fn an_append_onto_a_table_with_another_id_is_refused_before_anything_is_written() {
+    let env = Env::new();
+    let head = env.head();
+    let sink = env.sink();
+    let err = env
+        .rt
+        .block_on(sink.append(&group(1), "another-table", v(head), vec![batch(&[1])]))
+        .unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::DeltaMetadataChanged, "{err}");
+    assert_eq!(env.data_files(), 0, "nothing was written");
+    assert_eq!(env.head(), head, "nothing was committed");
+}
+
+#[test]
 fn a_foreign_append_racing_the_commit_fails_it() {
     let mut env = Env::new();
     let head = env.head();
@@ -188,7 +202,7 @@ fn a_foreign_append_racing_the_commit_fails_it() {
     let sink = env.sink();
     let err = env
         .rt
-        .block_on(sink.append(&group(1), v(head), vec![batch(&[1])]))
+        .block_on(sink.append(&group(1), TABLE_ID, v(head), vec![batch(&[1])]))
         .unwrap_err();
     assert_eq!(
         err.error_class(),
@@ -211,7 +225,7 @@ fn a_compaction_racing_the_commit_is_rebased_over() {
     let sink = env.sink();
     let made = env
         .rt
-        .block_on(sink.append(&group(1), v(head), vec![batch(&[1])]))
+        .block_on(sink.append(&group(1), TABLE_ID, v(head), vec![batch(&[1])]))
         .unwrap();
     assert_eq!(made, v(compacted + 1));
 }
@@ -226,7 +240,7 @@ fn the_same_group_landing_first_makes_the_append_a_duplicate() {
     let sink = env.sink();
     let made = env
         .rt
-        .block_on(sink.append(&group(3), v(head), vec![batch(&[1])]))
+        .block_on(sink.append(&group(3), TABLE_ID, v(head), vec![batch(&[1])]))
         .unwrap();
     assert_eq!(made, v(latest));
     assert!(!env.has_commit(latest + 1), "no commit was made");
@@ -243,9 +257,9 @@ fn a_batch_the_table_cannot_take_fails_and_leaves_no_files() {
     .unwrap();
     let sink = env.sink();
     let head = env.head();
-    let result = env
-        .rt
-        .block_on(sink.append(&group(1), v(head), vec![batch(&[1]), wrong]));
+    let result =
+        env.rt
+            .block_on(sink.append(&group(1), TABLE_ID, v(head), vec![batch(&[1]), wrong]));
     assert!(result.is_err());
     assert_eq!(env.head(), head);
     assert_eq!(env.data_files(), 0);
@@ -257,7 +271,10 @@ fn a_checks_only_table_and_a_wrong_version_kind_are_internal_errors() {
     let head = env.head();
     let err = env
         .rt
-        .block_on(env.mv.append(&group(1), v(head), vec![batch(&[1])]))
+        .block_on(
+            env.mv
+                .append(&group(1), TABLE_ID, v(head), vec![batch(&[1])]),
+        )
         .unwrap_err();
     assert_eq!(err.error_class(), ErrorClass::InternalError);
     let sink = env.sink();
@@ -268,7 +285,7 @@ fn a_checks_only_table_and_a_wrong_version_kind_are_internal_errors() {
     };
     let err = env
         .rt
-        .block_on(sink.append(&group(1), iceberg, vec![batch(&[1])]))
+        .block_on(sink.append(&group(1), TABLE_ID, iceberg, vec![batch(&[1])]))
         .unwrap_err();
     assert_eq!(err.error_class(), ErrorClass::InternalError);
 }
