@@ -18,7 +18,9 @@ use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue};
 use krishiv_common::secret::SecretString;
 use krishiv_connectors_iceberg::PointerStore;
 use krishiv_session::auth::SecretRef;
-use krishiv_session::catalog_decl::{CatalogAuth, CatalogDecl, CatalogType, DeclMode};
+use krishiv_session::catalog_decl::{
+    CatalogAuth, CatalogDecl, CatalogStorage, CatalogType, DeclMode,
+};
 use krishiv_session::catalog_registry::{CallerCatalog, CatalogDeps, CatalogFactory};
 use krishiv_store::{PolicyConnector, Redirects};
 use url::Url;
@@ -28,7 +30,7 @@ use super::metastore::{Metastore, MetastoreDeclared, MetastoreFormat, MetastoreT
 use super::table::{EmbeddedLocations, METADATA_TTL};
 use super::{bool_option, key_of, unsupported, writes};
 use crate::glue::{GlueCatalog, GlueConfig, GlueFormat};
-use crate::location::{LocationPolicy, RemoteLocationPolicy};
+use crate::location::{LocationPolicy, RemoteLocationPolicy, ServerLocations};
 
 /// Builds `glue` catalogs over Krishiv's Glue client.
 #[derive(Debug, Default, Clone, Copy)]
@@ -149,6 +151,8 @@ impl GlueFactory {
         // As for the REST catalogs: only embedded use reads its own disk.
         let policy: Arc<dyn LocationPolicy + Send + Sync> = if deps.mode == DeclMode::Embedded {
             Arc::new(EmbeddedLocations::default())
+        } else if decl.storage == CatalogStorage::AllowedPrefixes {
+            Arc::new(ServerLocations::new(deps.local_roots.clone()))
         } else {
             Arc::new(RemoteLocationPolicy::default())
         };

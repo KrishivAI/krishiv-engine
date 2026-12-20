@@ -121,7 +121,7 @@ catalog-sql = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/session", "kr
 # `krishiv server` builds declared `unity` catalogs (Delta and unpartitioned Parquet scans).
 catalog-unity = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 # `krishiv server` builds declared `hive` catalogs (Iceberg tables by their metadata file, Delta and unpartitioned
-# Parquet; read-only until IF-2 PR 2).
+# Parquet; Iceberg tables are writable with `option.write = true`, Delta and Parquet read-only, DDL refused).
 catalog-hive = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/hive-session"]
 # `krishiv server` builds declared `glue` catalogs, as `catalog-hive`.
 catalog-glue = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/glue-session"]

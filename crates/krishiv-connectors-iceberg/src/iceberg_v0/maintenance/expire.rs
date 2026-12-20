@@ -885,7 +885,7 @@ pub(crate) async fn expire(
 /// The JSON of a gzip metadata file (`*.gz.metadata.json`, found by its magic number as
 /// iceberg-rust's `TableMetadata::read_from` does), at most `max_bytes` of it; `None` for a plain
 /// file.
-fn gunzipped(bytes: &[u8], max_bytes: u64) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn gunzipped(bytes: &[u8], max_bytes: u64) -> Result<Option<Vec<u8>>, String> {
     use std::io::Read as _;
     if !bytes.starts_with(&[0x1f, 0x8b]) {
         return Ok(None);

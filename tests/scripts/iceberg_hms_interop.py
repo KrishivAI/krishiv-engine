@@ -28,8 +28,13 @@ if step == "create":
     spark.sql("INSERT INTO h.interop.k VALUES (1, 'a'), (2, 'b')")
 else:
     rows = spark.sql("SELECT id, name FROM h.interop.k ORDER BY id").collect()
-    print("ROWS", [(r.id, r.name) for r in rows])
+    got = [(r.id, r.name) for r in rows]
+    print("ROWS", got)
+    # Krishiv appended (7, 'krishiv') between the two steps; without it the interop did not happen.
+    assert got == [(1, "a"), (2, "b"), (7, "krishiv")], got
     spark.sql("INSERT INTO h.interop.k VALUES (9, 'spark-after')")
     print("SNAPSHOTS", spark.sql("SELECT count(*) FROM h.interop.k.snapshots").collect()[0][0])
-    print("ROWS2", [(r.id, r.name) for r in spark.sql("SELECT id, name FROM h.interop.k ORDER BY id").collect()])
+    after = [(r.id, r.name) for r in spark.sql("SELECT id, name FROM h.interop.k ORDER BY id").collect()]
+    print("ROWS2", after)
+    assert after == [(1, "a"), (2, "b"), (7, "krishiv"), (9, "spark-after")], after
 spark.stop()

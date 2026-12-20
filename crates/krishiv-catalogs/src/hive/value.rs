@@ -114,9 +114,13 @@ impl TValue {
     /// A `map<string, string>` as a map; `None` for any other shape or an entry that is not UTF-8.
     #[must_use]
     pub fn as_string_map(&self) -> Option<BTreeMap<String, String>> {
-        let Self::Map(_, _, entries) = self else {
+        let Self::Map(key_type, value_type, entries) = self else {
             return None;
         };
+        // An empty map has no entry to check: its header says what it was declared to hold.
+        if *key_type != TType::String || *value_type != TType::String {
+            return None;
+        }
         entries
             .iter()
             .map(|(k, v)| Some((k.as_str()?.to_owned(), v.as_str()?.to_owned())))

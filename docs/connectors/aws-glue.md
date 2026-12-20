@@ -18,8 +18,7 @@ krishiv.catalog.lake.option.catalogId        = 123456789012              (defaul
 krishiv.catalog.lake.option.endpoint         = https://vpce-....glue.eu-west-1.vpce.amazonaws.com
 ```
 
-There is no default AWS credential chain: a declaration without `accessKeyId` and `secretAccessKey` refuses startup. `auth` must be `none`, and
-`option.write = true` is refused at startup: writes come later. An `http://` endpoint sends the signed requests and the session token in clear:
+There is no default AWS credential chain: a declaration without `accessKeyId` and `secretAccessKey` refuses startup. `auth` must be `none`. `option.write = true` makes Iceberg tables writable: an append, an overwrite or a delete commits by moving the table's `metadata_location` in the Glue table (a conditional update, so a concurrent commit is a conflict, never overwritten). Delta and Parquet tables stay read-only, and DDL (create, drop, alter) is refused. An `http://` endpoint sends the signed requests and the session token in clear:
 `krishiv server` refuses it at startup unless the catalog sets `allowInsecure = true`.
 
 Tables read as on the [Hive metastore](hive-metastore.md): Iceberg (`table_type=ICEBERG`) from its `metadata_location` with the metadata file's

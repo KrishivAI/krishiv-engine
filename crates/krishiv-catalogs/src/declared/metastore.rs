@@ -221,11 +221,12 @@ impl<M: Metastore> MetastoreDeclared<M> {
 /// lower case, not ASCII only).
 fn drop_answers(cache: &Mutex<Answers>, epoch: &AtomicU64, database: &str, name: &str) {
     let (database, name) = (database.to_lowercase(), name.to_lowercase());
-    cache
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .retain(|(d, t), _| !(d.to_lowercase() == database && t.to_lowercase() == name));
+    // The epoch moves under the cache lock: a load that started before this call cannot insert
+    // its old answer between the eviction and the increment.
+    let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    guard.retain(|(d, t), _| !(d.to_lowercase() == database && t.to_lowercase() == name));
     epoch.fetch_add(1, Ordering::AcqRel);
+    drop(guard);
 }
 
 /// A name as the metastore is asked for it: folded unless the session is case sensitive (both

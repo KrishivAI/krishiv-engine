@@ -280,9 +280,13 @@ impl GluePointerStore {
             Err(e) if e.is_refusal() => {
                 Err(Stop::Failed(format!("Glue refused the update ({e:?})")))
             }
-            Err(e) => Err(Stop::Unknown(format!(
-                "Glue's answer to the update says nothing ({e:?})"
-            ))),
+            Err(e) => {
+                // The server's message stays in the log: this reason reaches a public error.
+                tracing::warn!(table = %self.relation, error = ?e, "Glue's answer to an update says nothing");
+                Err(Stop::Unknown(
+                    "Glue's answer to the update says nothing".to_owned(),
+                ))
+            }
         }
     }
 }

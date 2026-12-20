@@ -20,7 +20,9 @@ use krishiv_common::error::{InternalError, KrishivError, KrishivIcebergCommitFai
 use krishiv_io::PutIfAbsent;
 
 use super::commit::{CommitOutcome, CommitTable, REMOVED};
-use super::scan::check_size;
+use super::maintenance::expire::gunzipped;
+use super::rest_commit::STALE;
+use super::scan::{check_size, read_capped};
 use super::storage::{Registered, from_iceberg};
 use crate::pointer_store::{Pointer, PointerStore, Proposed, SwapOutcome};
 
@@ -67,9 +69,30 @@ impl MetastoreCommit {
             size,
             self.max_metadata_bytes,
         )?;
-        let metadata = TableMetadata::read_from(&self.file_io, &pointer.location)
-            .await
-            .map_err(from_iceberg)?;
+        // Read under the cap and decompressed under it: `TableMetadata::read_from` would expand a
+        // small gzip file without bound.
+        let bytes = read_capped(
+            &self.file_io,
+            "metadata file",
+            &pointer.location,
+            Some(size),
+            self.max_metadata_bytes,
+        )
+        .await?;
+        let json = gunzipped(&bytes, self.max_metadata_bytes).map_err(|e| {
+            KrishivError::from(InternalError {
+                message: format!("the Iceberg metadata file {} {e}", pointer.location),
+            })
+        })?;
+        let metadata: TableMetadata = serde_json::from_slice(json.as_deref().unwrap_or(&bytes))
+            .map_err(|e| {
+                KrishivError::from(InternalError {
+                    message: format!(
+                        "the Iceberg metadata file {} does not parse: {e}",
+                        pointer.location
+                    ),
+                })
+            })?;
         Ok((pointer, metadata))
     }
 
@@ -155,10 +178,23 @@ pub(super) fn encode(
     }
 }
 
+/// The version in a metadata file name (`<version>-<uuid>[.gz].metadata.json`).
+fn version_of(location: &str) -> Option<i32> {
+    let name = location.rsplit('/').next()?;
+    name.split_once('-')?.0.parse().ok()
+}
+
 /// The next metadata file after `base` (Java's `newTableMetadataFilePath`): version + 1, or
 /// version 0 when the base name carries none, in the directory and codec `metadata` asks for.
 fn next_location(base: &str, metadata: &TableMetadata) -> Result<MetadataLocation, KrishivError> {
     let next = match MetadataLocation::from_str(base) {
+        // Iceberg parses the version as an `i32` and adds one unchecked.
+        Ok(_) if version_of(base) == Some(i32::MAX) => {
+            return Err(InternalError {
+                message: format!("the metadata file {base} is at the highest version number"),
+            }
+            .into());
+        }
         Ok(b) => b.with_next_version().try_with_new_metadata(metadata),
         Err(_) => MetadataLocation::try_new_with_metadata(metadata),
     };
@@ -189,19 +225,27 @@ impl CommitTable for MetastoreCommit {
             return CommitOutcome::Conflict { stale: false };
         }
         let base_metadata = metadata.clone();
+        // A stale sequence number, row id or timestamp is another writer's commit, as on the REST
+        // path: the append loop refreshes and rebuilds. Anything else is a malformed update.
+        let refused = |e: &iceberg::Error| {
+            let text = e.to_string();
+            if STALE.iter().any(|s| text.contains(s)) {
+                CommitOutcome::Conflict { stale: true }
+            } else {
+                self.failed(&updates, format!("an update was refused ({text})"))
+            }
+        };
         let mut builder =
             TableMetadataBuilder::new_from_metadata(metadata, Some(base.location.clone()));
         for update in updates.iter().cloned() {
             builder = match update.apply(builder) {
                 Ok(b) => b,
-                Err(e) => {
-                    return self.failed(&updates, format!("an update was refused ({e})"));
-                }
+                Err(e) => return refused(&e),
             };
         }
         let built = match builder.build() {
             Ok(b) => b,
-            Err(e) => return self.failed(&updates, format!("an update was refused ({e})")),
+            Err(e) => return refused(&e),
         };
         let location = match next_location(&base.location, &built.metadata) {
             Ok(l) => l,
@@ -248,5 +292,26 @@ impl CommitTable for MetastoreCommit {
     ) -> Result<(TableMetadata, Option<String>), KrishivError> {
         let (pointer, metadata) = self.read_current().await?;
         Ok((metadata, Some(pointer.location)))
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::version_of;
+
+    #[test]
+    fn the_version_is_the_number_before_the_first_dash() {
+        let uuid = "00000000-0000-4000-8000-000000000001";
+        assert_eq!(
+            version_of(&format!(
+                "s3://b/t/metadata/2147483647-{uuid}.metadata.json"
+            )),
+            Some(i32::MAX)
+        );
+        assert_eq!(
+            version_of(&format!("00007-{uuid}.gz.metadata.json")),
+            Some(7)
+        );
+        assert_eq!(version_of("s3://b/t/metadata/v1.metadata.json"), None);
     }
 }

@@ -223,6 +223,11 @@ impl GlueClient {
         if !json_depth_within(&body, limits.max_depth) {
             return Err(GlueError::Limit(GlueLimit::Depth));
         }
+        // An empty 200 is a success for a mutation (AWS documents it for `UpdateTable`); a read
+        // answers with `Null`, which its caller refuses as "not a JSON object".
+        if body.iter().all(u8::is_ascii_whitespace) {
+            return Ok(Value::Null);
+        }
         serde_json::from_slice(&body).map_err(|e| GlueError::Protocol(format!("not JSON: {e}")))
     }
 
@@ -367,7 +372,11 @@ fn opt_str(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
-fn parse_columns(v: Option<&Value>, max: usize) -> Result<Vec<GlueColumn>, GlueError> {
+fn parse_columns(
+    v: Option<&Value>,
+    max: usize,
+    iceberg: bool,
+) -> Result<Vec<GlueColumn>, GlueError> {
     let raw = match v {
         None | Some(Value::Null) => &[][..],
         Some(Value::Array(a)) => a.as_slice(),
@@ -380,10 +389,11 @@ fn parse_columns(v: Option<&Value>, max: usize) -> Result<Vec<GlueColumn>, GlueE
         // Java's `IcebergToGlueConverter` also writes the columns of an Iceberg table's earlier
         // schemas, marked `iceberg.field.current = false`: they are not the table's.
         .filter(|c| {
-            c.get("Parameters")
-                .and_then(|p| p.get("iceberg.field.current"))
-                .and_then(Value::as_str)
-                != Some("false")
+            !iceberg
+                || c.get("Parameters")
+                    .and_then(|p| p.get("iceberg.field.current"))
+                    .and_then(Value::as_str)
+                    != Some("false")
         })
         .map(|c| {
             let name = opt_str(c, "Name")
@@ -408,8 +418,14 @@ fn parse_table(v: &Value, max_columns: usize) -> Result<GlueTableRaw, GlueError>
         .filter(|t| t.is_object())
         .ok_or_else(|| protocol("an answer without a table"))?;
     let sd = t.get("StorageDescriptor").filter(|s| s.is_object());
-    let columns = parse_columns(sd.and_then(|s| s.get("Columns")), max_columns)?;
-    let partition_keys = parse_columns(t.get("PartitionKeys"), max_columns)?;
+    // Only an Iceberg table carries `iceberg.field.current`: another table's column keeps its entry.
+    let iceberg = t
+        .get("Parameters")
+        .and_then(|p| p.get("table_type"))
+        .and_then(Value::as_str)
+        .is_some_and(|k| k.eq_ignore_ascii_case("iceberg"));
+    let columns = parse_columns(sd.and_then(|s| s.get("Columns")), max_columns, iceberg)?;
+    let partition_keys = parse_columns(t.get("PartitionKeys"), max_columns, iceberg)?;
     if columns.len().saturating_add(partition_keys.len()) > max_columns {
         return Err(GlueError::Limit(GlueLimit::Columns));
     }

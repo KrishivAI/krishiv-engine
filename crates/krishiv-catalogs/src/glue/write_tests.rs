@@ -128,3 +128,22 @@ fn other_errors_stay_errors_and_say_whether_they_were_sent() {
     };
     assert!(!e.was_sent() && e.code().is_none() && !e.is_refusal());
 }
+
+/// An empty 200 answers a mutation that Glue applied (AWS documents it for `UpdateTable`): it is a
+/// success, not a protocol error that would have the caller retry or undo a change that landed. A
+/// non-empty body that is not JSON is still refused.
+#[test]
+fn an_empty_success_body_is_a_success_for_a_mutation() {
+    let server = serve(|r| match action(r).as_str() {
+        "AWSGlue.UpdateTable" | "AWSGlue.DeleteTable" => Reply::Json(200, String::new()),
+        _ => Reply::Json(200, "not json".to_owned()),
+    });
+    let c = client(&server, None);
+    c.update_table("db", &json!({"Name": "t"}), Some("3"), true)
+        .unwrap();
+    assert!(c.delete_table("db", "t").is_ok());
+    assert!(matches!(
+        c.create_table("db", &json!({"Name": "t"})),
+        Err(GlueError::Protocol(_))
+    ));
+}

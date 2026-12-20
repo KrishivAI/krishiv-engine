@@ -15,7 +15,9 @@ use std::time::Duration;
 use krishiv_common::config::{CATALOG_MAX_COLUMNS, CATALOG_REQUEST_TIMEOUT, ConfigValue};
 use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue};
 use krishiv_connectors_iceberg::PointerStore;
-use krishiv_session::catalog_decl::{CatalogAuth, CatalogDecl, CatalogType, DeclMode};
+use krishiv_session::catalog_decl::{
+    CatalogAuth, CatalogDecl, CatalogStorage, CatalogType, DeclMode,
+};
 use krishiv_session::catalog_registry::{CallerCatalog, CatalogDeps, CatalogFactory};
 
 use super::file_scan::refused;
@@ -25,7 +27,7 @@ use super::table::{EmbeddedLocations, METADATA_TTL};
 use super::{bool_option, key_of, quoted, unsupported, writes};
 use crate::hive::catalog::{HiveCatalog, HiveTable};
 use crate::hive::client::HmsConfig;
-use crate::location::{LocationPolicy, RemoteLocationPolicy, check_location};
+use crate::location::{LocationPolicy, RemoteLocationPolicy, ServerLocations, check_location};
 
 /// Builds `hive` catalogs over Krishiv's thrift metastore client.
 #[derive(Debug, Default, Clone, Copy)]
@@ -107,6 +109,8 @@ impl HiveFactory {
         // As for the REST catalogs: only embedded use reads its own disk.
         let policy: Arc<dyn LocationPolicy + Send + Sync> = if deps.mode == DeclMode::Embedded {
             Arc::new(EmbeddedLocations::default())
+        } else if decl.storage == CatalogStorage::AllowedPrefixes {
+            Arc::new(ServerLocations::new(deps.local_roots.clone()))
         } else {
             Arc::new(RemoteLocationPolicy::default())
         };

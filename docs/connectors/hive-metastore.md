@@ -16,7 +16,7 @@ krishiv.catalog.hms.option.requestTimeout = 30s                                 
 ```
 
 `uri` names one metastore: Spark's comma-separated `hive.metastore.uris` form (`thrift://a:9083,thrift://b:9083`) is refused at startup; declare
-one of them. `auth` must be `none` (there is no SASL or Kerberos), and `option.write = true` is refused at startup: writes come later. The other common keys are
+one of them. `auth` must be `none` (there is no SASL or Kerberos). `option.write = true` makes Iceberg tables writable: an append, an overwrite or a delete commits by moving the table's `metadata_location` in the metastore (a conditional update, so a concurrent commit is a conflict, never overwritten). Delta and Parquet tables stay read-only, and DDL (create, drop, alter) is refused. The other common keys are
 in [Iceberg REST catalog](iceberg-rest-catalog.md#iceberg-rest-catalog).
 
 What a query reads, by what the metastore says of the table:
@@ -29,7 +29,7 @@ What a query reads, by what the metastore says of the table:
 | CSV, partitioned Parquet, ORC, views, anything else | refused, naming the table |
 
 An Iceberg table's metadata file and a Delta table's log are read when a query loads the table; a catalog lookup outside a query shows the
-metastore's columns. One metastore answer per table is kept for 30 seconds; `REFRESH TABLE` drops it. Time travel is refused. Writes and DDL are refused with
+metastore's columns. One metastore answer per table is kept for 30 seconds; `REFRESH TABLE` drops it. Time travel is refused. Without `option.write = true` writes, and always DDL, are refused with
 `UNSUPPORTED_FEATURE.CATALOG_OPERATION`.
 
 **What to do instead** where a table is refused: for an ordinary Parquet table, read its files directly (`spark.read.parquet("s3://warehouse/db/table/")`,
