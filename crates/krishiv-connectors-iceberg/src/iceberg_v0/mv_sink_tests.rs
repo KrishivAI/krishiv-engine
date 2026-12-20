@@ -73,6 +73,11 @@ impl Fixture {
             .unwrap()
     }
 
+    /// The MV sink on `ref_name`, charging `pool` instead of the fixture's.
+    pub(super) fn sink_in(&self, ref_name: &str, pool: Arc<dyn MemoryPool>) -> IcebergMvTable {
+        self.table().mv_sink(ref_name, pool).unwrap().unwrap()
+    }
+
     fn table(&self) -> IcebergTable {
         self.env
             .rt

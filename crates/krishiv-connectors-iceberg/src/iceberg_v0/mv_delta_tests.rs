@@ -20,6 +20,7 @@ use krishiv_exec::mv_table::{
 };
 use krishiv_exec::planner::RowLevelOperation;
 use krishiv_exec::{Executor, ExecutorConfig, TokioExecutor};
+use krishiv_memory::{MemoryConfig, MemoryPool as _, TreePool};
 use krishiv_types::batch::{Batch, Weights};
 
 use super::mor_tests::{Mor, delete_entries, upgrade};
@@ -494,6 +495,35 @@ fn a_non_main_ref_takes_the_row_delta_and_main_stays() {
         Some(snapshot_of(&first))
     );
     assert_eq!(read_back(&f.env, &f.catalog), rendered(&[(9, "n9")]));
+}
+
+#[test]
+fn a_resolution_the_pool_cannot_hold_is_refused_before_any_write() {
+    let f = Fixture::new(ixn_schema());
+    let first = seeded(&f, &mv_sink(&f, "main"), &[(0, "n0"), (1, "n1")]);
+    let files = parquet_files(&f.env, false).len();
+    let snapshots = f.catalog.metadata().snapshots().count();
+    // A pool of 16 bytes holds no identity entry (`ENTRY_BYTES` alone is 64).
+    let tiny = TreePool::new(&MemoryConfig::default()).child("tiny", Some(16));
+    let sink = f
+        .sink_in("main", Arc::clone(&tiny))
+        .with_executor(executor());
+    let err = apply(
+        &f,
+        &sink,
+        &commit(own(), 2),
+        first,
+        &keyed(&[(1, "u1", 1), (1, "n1", -1)]),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::UnableToAcquireMemory,
+        "{err}"
+    );
+    assert_eq!(f.catalog.metadata().snapshots().count(), snapshots);
+    assert_eq!(files_settled_at(&f, files), files);
+    assert_eq!(tiny.reserved(), 0);
 }
 
 #[test]
