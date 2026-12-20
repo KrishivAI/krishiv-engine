@@ -22,3 +22,8 @@ table state after it. Snapshot ids are written `S1`, `S2`, ... in commit order a
 times: an orphan test sets every file of its copy to 4 days old and each `planted` entry to its `age_days`, as the
 generator did. Regenerate with `tests/scripts/gen_iceberg_procedure_goldens.py` (command in its docstring), delete
 the `*.crc` files, and replace `procedures/`.
+
+`changelog/` (P4-T025): tables and what Spark's `create_changelog_view` gives for every snapshot and ancestor of it
+(`changelog/wh/EXPECTED.json`: columns and rows, or the refusal for a range with delete files), checked by
+`iceberg_v0/changelog/spark_tests.rs`. Regenerate with `tests/scripts/gen_iceberg_changelog_goldens.py` (command in its
+docstring), delete the `*.crc` files, and replace `changelog/wh/`.

@@ -50,6 +50,13 @@ fn private_copy(dir: &Path, src: &Path, name: &str) -> String {
 /// A TLS server: a viewer token (`carol`), client certificates `optional` with the principal
 /// from the CN, `etl-job` an operator.
 async fn start() -> (SocketAddr, oneshot::Sender<()>, tempfile::TempDir) {
+    start_with(|server| server).await
+}
+
+/// [`start`] with `edit` applied to the server before it serves.
+async fn start_with(
+    edit: impl FnOnce(ConnectServer) -> ConnectServer,
+) -> (SocketAddr, oneshot::Sender<()>, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     let token = dir.path().join("token");
     std::fs::write(&token, VIEWER).expect("write");
@@ -86,6 +93,7 @@ async fn start() -> (SocketAddr, oneshot::Sender<()>, tempfile::TempDir) {
     let server = ConnectServer::new(manager, ConnectServerConfig::default())
         .with_auth(ConnectAuth::new(auth))
         .with_tls(&tls.server_config());
+    let server = edit(server);
     let (stop, stopped) = oneshot::channel::<()>();
     tokio::spawn(server.serve(listener, async {
         let _ = stopped.await;
@@ -95,6 +103,23 @@ async fn start() -> (SocketAddr, oneshot::Sender<()>, tempfile::TempDir) {
 
 /// A channel over TLS to `addr`, trusting the test CA and presenting the fixture `identity`.
 async fn tls_channel(addr: SocketAddr, identity: Option<&str>) -> Channel {
+    let connector = connector(identity, &[b"h2"]);
+    Endpoint::from_static("http://localhost")
+        .connect_with_connector(tower::service_fn(move |_| {
+            let connector = connector.clone();
+            async move {
+                let tcp = TcpStream::connect(addr).await?;
+                let name = ServerName::try_from("localhost").map_err(std::io::Error::other)?;
+                let tls = connector.connect(name, tcp).await?;
+                Ok::<_, std::io::Error>(TokioIo::new(tls))
+            }
+        }))
+        .await
+        .expect("connect")
+}
+
+/// A TLS connector trusting the test CA, presenting the fixture `identity` and offering `alpn`.
+fn connector(identity: Option<&str>, alpn: &[&[u8]]) -> TlsConnector {
     let mut roots = RootCertStore::empty();
     roots
         .add(CertificateDer::from_pem_file(fixture("ca.pem")).expect("ca"))
@@ -113,20 +138,8 @@ async fn tls_channel(addr: SocketAddr, identity: Option<&str>) -> Channel {
             )
             .expect("client auth"),
     };
-    config.alpn_protocols = vec![b"h2".to_vec()];
-    let connector = TlsConnector::from(Arc::new(config));
-    Endpoint::from_static("http://localhost")
-        .connect_with_connector(tower::service_fn(move |_| {
-            let connector = connector.clone();
-            async move {
-                let tcp = TcpStream::connect(addr).await?;
-                let name = ServerName::try_from("localhost").map_err(std::io::Error::other)?;
-                let tls = connector.connect(name, tcp).await?;
-                Ok::<_, std::io::Error>(TokioIo::new(tls))
-            }
-        }))
-        .await
-        .expect("connect")
+    config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+    TlsConnector::from(Arc::new(config))
 }
 
 async fn release(channel: &Channel, token: Option<&str>) -> Result<(), tonic::Status> {
@@ -183,4 +196,58 @@ async fn a_client_in_clear_gets_no_answer() {
         Ok(channel) => release(&channel, Some(VIEWER)).await.is_err(),
     };
     assert!(failed, "an RPC in clear reached a TLS listener");
+}
+
+/// `GET /api/sql/v1/ping` over TLS offering `alpn`: the negotiated protocol and the response's
+/// status line, or `None` when the handshake failed.
+async fn http1_ping(addr: SocketAddr, alpn: &[&[u8]]) -> Option<(Vec<u8>, String)> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let tcp = TcpStream::connect(addr).await.expect("tcp");
+    let name = ServerName::try_from("localhost").expect("name");
+    let mut tls = connector(None, alpn).connect(name, tcp).await.ok()?;
+    let negotiated = tls.get_ref().1.alpn_protocol().unwrap_or_default().to_vec();
+    if negotiated != b"http/1.1" {
+        return Some((negotiated, String::new()));
+    }
+    tls.write_all(b"GET /api/sql/v1/ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("write");
+    let mut out = Vec::new();
+    let _ = tls.read_to_end(&mut out).await;
+    let text = String::from_utf8_lossy(&out);
+    Some((
+        negotiated,
+        text.lines().next().unwrap_or_default().to_owned(),
+    ))
+}
+
+/// A server with the statement API's routes (ADR 0067 §1, HQ-E7) also offers `http/1.1` after
+/// `h2`: an HTTP/1.1-only client reaches an added route, a client offering both gets `h2`. Without
+/// `with_http1` the listener stays HTTP/2 only and an HTTP/1.1-only client gets no handshake.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http1_is_offered_after_h2_only_when_asked_for() {
+    let routes = || {
+        tonic::service::Routes::from(
+            axum::Router::new().route("/api/sql/v1/ping", axum::routing::get(|| async { "pong" })),
+        )
+    };
+    let (addr, _stop, _dir) = start_with(|s| s.with_routes(routes()).with_http1()).await;
+    let (alpn, status) = http1_ping(addr, &[b"http/1.1"]).await.expect("handshake");
+    assert_eq!(alpn, b"http/1.1");
+    assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+    let (alpn, _) = http1_ping(addr, &[b"h2", b"http/1.1"])
+        .await
+        .expect("handshake");
+    assert_eq!(alpn, b"h2");
+    // gRPC over h2 still works beside it.
+    let channel = tls_channel(addr, None).await;
+    release(&channel, Some(VIEWER))
+        .await
+        .expect("release over h2");
+
+    let (addr, _stop2, _dir2) = start_with(|s| s.with_routes(routes())).await;
+    assert!(
+        http1_ping(addr, &[b"http/1.1"]).await.is_none(),
+        "an HTTP/2-only listener accepted an HTTP/1.1-only client"
+    );
 }
