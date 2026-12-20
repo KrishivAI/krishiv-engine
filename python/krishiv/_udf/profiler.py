@@ -191,6 +191,7 @@ class Profile:
                         continue
                     if kind == "perf":
                         entry.perf = None
+                        entry.calls = 0
                     else:
                         entry.calls = entry.peak = entry.net = 0
 
