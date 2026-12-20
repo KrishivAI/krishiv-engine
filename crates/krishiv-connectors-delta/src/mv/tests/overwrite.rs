@@ -164,12 +164,13 @@ fn the_sinks_own_group_landing_during_an_overwrite_is_removed_on_the_retry() {
     let version = committed(&env.overwrite(2, vec![batch(&[1, 2])]));
     assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
     assert_eq!(version, head + 2, "the replay took head + 1");
-    let removed: Vec<String> = env
+    let mut removed: Vec<String> = env
         .actions(version)
         .iter()
         .filter_map(|a| Some(a.get("remove")?.get("path")?.as_str()?.to_owned()))
         .collect();
-    assert!(removed.iter().any(|p| p == "replay.parquet"), "{removed:?}");
+    removed.sort();
+    assert_eq!(removed, ["own-0.parquet", "replay.parquet"]);
     env.sync();
     assert_eq!(env.data_files(), 1, "Q's rows only");
 }
@@ -472,10 +473,17 @@ fn a_column_mapped_revert_keeps_ids_by_path_and_writes_physical_names() {
         .collect();
     assert_eq!(adds.len(), 1, "{actions:?}");
     let bytes = std::fs::read(env.log.parent().unwrap().join(adds[0])).unwrap();
-    let has = |name: &str| bytes.windows(name.len()).any(|w| w == name.as_bytes());
+    // The footer lists the schema in column order, so the first occurrence of each physical name
+    // sits at increasing offsets: a file with two names swapped would fail this.
+    let at = |name: &str| {
+        bytes
+            .windows(name.len())
+            .position(|b| b == name.as_bytes())
+            .unwrap_or_else(|| panic!("{name} missing from the footer"))
+    };
     assert!(
-        has("col-k") && has("col-v") && has(w),
-        "physical names in the footer"
+        at("col-k") < at("col-v") && at("col-v") < at(w),
+        "physical names in column order in the footer"
     );
 }
 

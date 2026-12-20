@@ -181,6 +181,23 @@ fn revert_type(head: Option<&Value>, q: &Value, ids: &mut Ids<'_>) -> Value {
 }
 
 /// One field of Q with the head's field of the same name (case-insensitive) as the module says.
+/// `v` with every field name lower-cased: field paths match case-insensitively, so a nested field
+/// whose name changes only in case is the same field (Q's spelling is still what is emitted).
+fn folded(v: &Value) -> Value {
+    match v {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| match (k.as_str(), v) {
+                    ("name", Value::String(n)) => (k.clone(), Value::String(n.to_lowercase())),
+                    _ => (k.clone(), folded(v)),
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(folded).collect()),
+        other => other.clone(),
+    }
+}
+
 fn revert_field(head_fields: Option<&Vec<Value>>, q: &Value, ids: &mut Ids<'_>) -> Value {
     let name = q.get("name").and_then(Value::as_str).unwrap_or_default();
     let head = head_fields.and_then(|fs| {
@@ -196,7 +213,7 @@ fn revert_field(head_fields: Option<&Vec<Value>>, q: &Value, ids: &mut Ids<'_>) 
         .and_then(|h| h.get("metadata"))
         .and_then(Value::as_object);
     // §2.5: a column that keeps its name and type keeps its comment (and, mapped, its id).
-    let kept = head_type.is_some_and(|t| shape(t) == shape(&q_type));
+    let kept = head_type.is_some_and(|t| folded(&shape(t)) == folded(&shape(&q_type)));
     let mut metadata = Map::new();
     if let Some(c) = head_meta.and_then(|m| m.get(COMMENT)).filter(|_| kept) {
         metadata.insert(COMMENT.to_owned(), c.clone());

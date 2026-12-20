@@ -200,3 +200,30 @@ fn a_partition_column_q_spells_in_another_case_is_listed_under_q_name() {
     assert_eq!(schema["fields"][0]["name"], "k");
     assert_eq!(out["partitionColumns"], json!(["k"]));
 }
+
+#[test]
+fn a_nested_field_changing_only_in_case_keeps_the_parents_mapping_and_q_spelling() {
+    let struct_of = |child: &str, meta: Value| {
+        field(
+            "s",
+            json!({ "type": "struct", "fields": [field(child, json!("long"), mapped(2, "col-x"))]}),
+            meta,
+        )
+    };
+    let h = head(
+        &json!({ "type": "struct", "fields": [struct_of("x", mapped(1, "col-s"))]}),
+        &json!({ "delta.columnMapping.mode": "name", "delta.columnMapping.maxColumnId": "2" }),
+    );
+    let q = json!({ "type": "struct", "fields": [struct_of("X", json!({}))]});
+    let (_, schema) = run(&h, &q, None);
+    assert_eq!(schema["fields"][0]["metadata"], mapped(1, "col-s"));
+    assert_eq!(schema["fields"][0]["type"]["fields"][0]["name"], "X");
+    assert_eq!(
+        schema["fields"][0]["type"]["fields"][0]["metadata"],
+        mapped(2, "col-x")
+    );
+    // A real nested rename still gets a new parent id.
+    let renamed = json!({ "type": "struct", "fields": [struct_of("y", json!({}))]});
+    let (_, schema) = run(&h, &renamed, None);
+    assert_eq!(schema["fields"][0]["metadata"], mapped(3, "col-new-1"));
+}
