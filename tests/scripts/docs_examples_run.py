@@ -37,7 +37,13 @@ DOCS = pathlib.Path("docs")
 PAGES = [DOCS / "get-started" / "index.md", DOCS / "guides" / "pyspark-migration.md"]
 NO_RUN = re.compile(r"^<!-- no-run(?::\s*(.*?))?\s*-->\s*$")
 EXCEPTIONS = pathlib.Path(__file__).with_name("docs_examples_exceptions.txt")
-OPEN_FENCE = re.compile(r"^(\s*)```(\S*)")
+OPEN_FENCE = re.compile(r"^(\s*)(`{3,})(\S*)")
+
+
+def _closes(line: str, ticks: str) -> bool:
+    """A closing fence: only backticks, at least as many as the opener (CommonMark)."""
+    run = line.strip()
+    return bool(run) and set(run) == {"`"} and len(run) >= len(ticks)
 
 
 def steps(text: str) -> list[tuple[str, str, str | None]]:
@@ -58,10 +64,11 @@ def steps(text: str) -> list[tuple[str, str, str | None]]:
             pending = None
             i += 1
             continue
-        indent, lang = fence.group(1), fence.group(2)
+        indent, ticks, lang = fence.group(1), fence.group(2), fence.group(3)
         body: list[str] = []
         i += 1
-        while i < len(lines) and lines[i].strip() != "```":
+        # CommonMark: the close is the same character, at least as long as the opener, and nothing else on its line.
+        while i < len(lines) and not _closes(lines[i], ticks):
             # A fence inside a list item is indented; strip the fence's indent from its body.
             body.append(lines[i][len(indent) :] if lines[i].startswith(indent) else lines[i].lstrip())
             i += 1
@@ -191,7 +198,8 @@ def job_list(every: bool) -> list[pathlib.Path]:
 def run_one(path: pathlib.Path) -> dict[str, Any]:
     if path.suffix == ".ipynb":
         return notebook_job(path)
-    rel = path.as_posix()
+    # Exception keys are repository-relative (the run starts at the repo root): make an absolute --page relative.
+    rel = pathlib.Path(os.path.relpath(path.resolve(), pathlib.Path.cwd())).as_posix()
     exempt = {b: r for (p, b), r in exceptions().items() if p == rel}
     result = run_page(rel, steps(path.read_text(encoding="utf-8")), exempt)
     return result
