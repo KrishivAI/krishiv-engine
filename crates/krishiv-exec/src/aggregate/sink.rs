@@ -55,6 +55,7 @@ use held::{
 use runs::tasks_of;
 pub(crate) use sorted_runs::SortedRuns;
 
+mod admission;
 mod chunking;
 mod combined;
 mod counting;

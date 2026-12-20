@@ -11,6 +11,7 @@ This guide is now two sections:
 
 A local CSV read, summed and written as Parquet:
 
+<!-- no-run: needs the reader's own trips.csv -->
 ```python
 import krishiv
 

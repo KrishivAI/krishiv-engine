@@ -1,0 +1,649 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`every builder renders its pinned SQL text 1`] = `
+"abs: abs(\`c0\`)
+acos: acos(\`c0\`)
+acosh: acosh(\`c0\`)
+addMonths: add_months(\`c0\`, \`c1\`)
+aesDecrypt: aes_decrypt(\`c0\`, \`c1\`, \`c2\`, \`c3\`, \`c4\`)
+aesEncrypt: aes_encrypt(\`c0\`, \`c1\`, \`c2\`, \`c3\`, \`c4\`, \`c5\`)
+anyValue: any_value(\`c0\`, \`c1\`)
+approxCountDistinct: approx_count_distinct(\`c0\`, \`c1\`)
+approxPercentile: approx_percentile(\`c0\`, \`c1\`, \`c2\`)
+array: array(\`c0\`)
+arrayAgg: array_agg(\`c0\`)
+arrayAppend: array_append(\`c0\`, \`c1\`)
+arrayCompact: array_compact(\`c0\`)
+arrayContains: array_contains(\`c0\`, \`c1\`)
+arrayDistinct: array_distinct(\`c0\`)
+arrayExcept: array_except(\`c0\`, \`c1\`)
+arrayInsert: array_insert(\`c0\`, \`c1\`, \`c2\`)
+arrayIntersect: array_intersect(\`c0\`, \`c1\`)
+arrayJoin: array_join(\`c0\`, \`c1\`, \`c2\`)
+arrayMax: array_max(\`c0\`)
+arrayMin: array_min(\`c0\`)
+arrayPosition: array_position(\`c0\`, \`c1\`)
+arrayPrepend: array_prepend(\`c0\`, \`c1\`)
+arrayRemove: array_remove(\`c0\`, \`c1\`)
+arrayRepeat: array_repeat(\`c0\`, \`c1\`)
+arraySize: array_size(\`c0\`)
+arrayUnion: array_union(\`c0\`, \`c1\`)
+arraysOverlap: arrays_overlap(\`c0\`, \`c1\`)
+arraysZip: arrays_zip(\`c0\`)
+ascii: ascii(\`c0\`)
+asin: asin(\`c0\`)
+asinh: asinh(\`c0\`)
+assertTrue: assert_true(\`c0\`, \`c1\`)
+atan: atan(\`c0\`)
+atan2: atan2(\`c0\`, \`c1\`)
+atanh: atanh(\`c0\`)
+base64: base64(\`c0\`)
+bin: bin(\`c0\`)
+bitAnd: bit_and(\`c0\`)
+bitCount: bit_count(\`c0\`)
+bitGet: bit_get(\`c0\`, \`c1\`)
+bitLength: bit_length(\`c0\`)
+bitOr: bit_or(\`c0\`)
+bitXor: bit_xor(\`c0\`)
+bitmapAndAgg: bitmap_and_agg(\`c0\`)
+bitmapBitPosition: bitmap_bit_position(\`c0\`)
+bitmapBucketNumber: bitmap_bucket_number(\`c0\`)
+bitmapConstructAgg: bitmap_construct_agg(\`c0\`)
+bitmapCount: bitmap_count(\`c0\`)
+bitmapOrAgg: bitmap_or_agg(\`c0\`)
+bitwiseNot: ~(\`c0\`)
+boolAnd: bool_and(\`c0\`)
+boolOr: bool_or(\`c0\`)
+bround: bround(\`c0\`, \`c1\`)
+btrim: btrim(\`c0\`, \`c1\`)
+cardinality: cardinality(\`c0\`)
+cbrt: cbrt(\`c0\`)
+ceil: ceil(\`c0\`, \`c1\`)
+ceiling: ceiling(\`c0\`, \`c1\`)
+char: char(\`c0\`)
+charLength: char_length(\`c0\`)
+characterLength: character_length(\`c0\`)
+chr: chr(\`c0\`)
+coalesce: coalesce(\`c0\`)
+collation: collation(\`c0\`)
+collectList: collect_list(\`c0\`)
+collectSet: collect_set(\`c0\`)
+collectUnion: collect_union(\`c0\`)
+concatWs: concat_ws(\`c0\`, \`c1\`)
+contains: contains(\`c0\`, \`c1\`)
+conv: conv(\`c0\`, \`c1\`, \`c2\`)
+convertTimezone: convert_timezone(\`c0\`, \`c1\`, \`c2\`)
+corr: corr(\`c0\`, \`c1\`)
+cos: cos(\`c0\`)
+cosh: cosh(\`c0\`)
+cot: cot(\`c0\`)
+countIf: count_if(\`c0\`)
+countMinSketch: count_min_sketch(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+counterDiff: counter_diff(\`c0\`, \`c1\`)
+covarPop: covar_pop(\`c0\`, \`c1\`)
+covarSamp: covar_samp(\`c0\`, \`c1\`)
+crc32: crc32(\`c0\`)
+createMap: map(\`c0\`)
+csc: csc(\`c0\`)
+cumeDist: cume_dist()
+curdate: curdate()
+currentCatalog: current_catalog()
+currentDatabase: current_database()
+currentDate: current_date()
+currentPath: current_path()
+currentSchema: current_schema()
+currentTime: current_time(\`c0\`)
+currentTimestamp: current_timestamp()
+currentTimezone: current_timezone()
+currentUser: current_user()
+dateAdd: date_add(\`c0\`, \`c1\`)
+dateDiff: date_diff(\`c0\`, \`c1\`)
+dateFormat: date_format(\`c0\`, \`c1\`)
+dateFromUnixDate: date_from_unix_date(\`c0\`)
+datePart: date_part(\`c0\`, \`c1\`)
+dateSub: date_sub(\`c0\`, \`c1\`)
+dateTrunc: date_trunc(\`c0\`, \`c1\`)
+dateadd: dateadd(\`c0\`, \`c1\`)
+datediff: datediff(\`c0\`, \`c1\`)
+datepart: datepart(\`c0\`, \`c1\`)
+day: day(\`c0\`)
+dayname: dayname(\`c0\`)
+dayofmonth: dayofmonth(\`c0\`)
+dayofweek: dayofweek(\`c0\`)
+dayofyear: dayofyear(\`c0\`)
+decode: decode(\`c0\`, \`c1\`)
+degrees: degrees(\`c0\`)
+denseRank: dense_rank()
+e: e()
+elementAt: element_at(\`c0\`, \`c1\`)
+elt: elt(\`c0\`)
+encode: encode(\`c0\`, \`c1\`)
+endswith: endswith(\`c0\`, \`c1\`)
+equalNull: equal_null(\`c0\`, \`c1\`)
+every: every(\`c0\`)
+exp: exp(\`c0\`)
+explode: explode(\`c0\`)
+explodeOuter: explode_outer(\`c0\`)
+expm1: expm1(\`c0\`)
+extract: extract(\`c0\`, \`c1\`)
+factorial: factorial(\`c0\`)
+findInSet: find_in_set(\`c0\`, \`c1\`)
+first: first(\`c0\`, \`c1\`)
+firstValue: first_value(\`c0\`, \`c1\`)
+flatten: flatten(\`c0\`)
+floor: floor(\`c0\`, \`c1\`)
+formatNumber: format_number(\`c0\`, \`c1\`)
+formatString: format_string(\`c0\`, \`c1\`)
+fromBase32: from_base32(\`c0\`)
+fromCsv: from_csv(\`c0\`, \`c1\`, map('k', 'v'))
+fromJson: from_json(\`c0\`, \`c1\`, map('k', 'v'))
+fromUnixtime: from_unixtime(\`c0\`, \`c1\`)
+fromUtcTimestamp: from_utc_timestamp(\`c0\`, \`c1\`)
+fromXml: from_xml(\`c0\`, \`c1\`, map('k', 'v'))
+get: get(\`c0\`, \`c1\`)
+getJsonObject: get_json_object(\`c0\`, \`c1\`)
+getbit: getbit(\`c0\`, \`c1\`)
+greatest: greatest(\`c0\`)
+grouping: grouping(\`c0\`)
+groupingId: grouping_id(\`c0\`)
+hash: hash(\`c0\`)
+hex: hex(\`c0\`)
+histogramNumeric: histogram_numeric(\`c0\`, \`c1\`)
+hllSketchAgg: hll_sketch_agg(\`c0\`, \`c1\`)
+hllSketchEstimate: hll_sketch_estimate(\`c0\`)
+hllUnion: hll_union(\`c0\`, \`c1\`, \`c2\`)
+hllUnionAgg: hll_union_agg(\`c0\`, \`c1\`)
+hmac: hmac(\`c0\`, \`c1\`, \`c2\`)
+hour: hour(\`c0\`)
+hypot: hypot(\`c0\`, \`c1\`)
+ifnull: ifnull(\`c0\`, \`c1\`)
+ilike: ilike(\`c0\`, \`c1\`, \`c2\`)
+initcap: initcap(\`c0\`)
+inline: inline(\`c0\`)
+inlineOuter: inline_outer(\`c0\`)
+inputFileBlockLength: input_file_block_length()
+inputFileBlockStart: input_file_block_start()
+inputFileName: input_file_name()
+instr: instr(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+isValidUtf8: is_valid_utf8(\`c0\`)
+isValidVariant: is_valid_variant(\`c0\`)
+isVariantNull: is_variant_null(\`c0\`)
+isnan: isnan(\`c0\`)
+isnotnull: isnotnull(\`c0\`)
+isnull: isnull(\`c0\`)
+jaroWinklerSimilarity: jaro_winkler_similarity(\`c0\`, \`c1\`)
+jsonArrayLength: json_array_length(\`c0\`)
+jsonObjectKeys: json_object_keys(\`c0\`)
+jsonTuple: json_tuple(\`c0\`, \`c1\`)
+kllMergeAggBigint: kll_merge_agg_bigint(\`c0\`, \`c1\`)
+kllMergeAggDouble: kll_merge_agg_double(\`c0\`, \`c1\`)
+kllMergeAggFloat: kll_merge_agg_float(\`c0\`, \`c1\`)
+kllSketchAggBigint: kll_sketch_agg_bigint(\`c0\`, \`c1\`)
+kllSketchAggDouble: kll_sketch_agg_double(\`c0\`, \`c1\`)
+kllSketchAggFloat: kll_sketch_agg_float(\`c0\`, \`c1\`)
+kllSketchGetNBigint: kll_sketch_get_n_bigint(\`c0\`)
+kllSketchGetNDouble: kll_sketch_get_n_double(\`c0\`)
+kllSketchGetNFloat: kll_sketch_get_n_float(\`c0\`)
+kllSketchGetQuantileBigint: kll_sketch_get_quantile_bigint(\`c0\`, \`c1\`)
+kllSketchGetQuantileDouble: kll_sketch_get_quantile_double(\`c0\`, \`c1\`)
+kllSketchGetQuantileFloat: kll_sketch_get_quantile_float(\`c0\`, \`c1\`)
+kllSketchGetRankBigint: kll_sketch_get_rank_bigint(\`c0\`, \`c1\`)
+kllSketchGetRankDouble: kll_sketch_get_rank_double(\`c0\`, \`c1\`)
+kllSketchGetRankFloat: kll_sketch_get_rank_float(\`c0\`, \`c1\`)
+kllSketchMergeBigint: kll_sketch_merge_bigint(\`c0\`, \`c1\`)
+kllSketchMergeDouble: kll_sketch_merge_double(\`c0\`, \`c1\`)
+kllSketchMergeFloat: kll_sketch_merge_float(\`c0\`, \`c1\`)
+kllSketchToStringBigint: kll_sketch_to_string_bigint(\`c0\`)
+kllSketchToStringDouble: kll_sketch_to_string_double(\`c0\`)
+kllSketchToStringFloat: kll_sketch_to_string_float(\`c0\`)
+kurtosis: kurtosis(\`c0\`)
+lag: lag(\`c0\`, \`c1\`, \`c2\`)
+last: last(\`c0\`, \`c1\`)
+lastDay: last_day(\`c0\`)
+lastValue: last_value(\`c0\`, \`c1\`)
+lcase: lcase(\`c0\`)
+lead: lead(\`c0\`, \`c1\`, \`c2\`)
+least: least(\`c0\`)
+left: left(\`c0\`, \`c1\`)
+length: length(\`c0\`)
+levenshtein: levenshtein(\`c0\`, \`c1\`, \`c2\`)
+like: like(\`c0\`, \`c1\`, \`c2\`)
+listagg: listagg(\`c0\`, \`c1\`)
+ln: ln(\`c0\`)
+localtimestamp: localtimestamp()
+locate: locate(\`c0\`, \`c1\`, \`c2\`)
+log10: log10(\`c0\`)
+log1p: log1p(\`c0\`)
+log2: log2(\`c0\`)
+lower: lower(\`c0\`)
+lpad: lpad(\`c0\`, \`c1\`, \`c2\`)
+ltrim: ltrim(\`c1\`, \`c0\`)
+makeDate: make_date(\`c0\`, \`c1\`, \`c2\`)
+makeDtInterval: make_dt_interval(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+makeInterval: make_interval(\`c0\`, \`c1\`, \`c2\`, \`c3\`, \`c4\`, \`c5\`, \`c6\`)
+makeTime: make_time(\`c0\`, \`c1\`, \`c2\`)
+makeTimestamp: make_timestamp(\`c0\`, \`c1\`, \`c2\`, \`c3\`, \`c4\`, \`c5\`, \`c6\`)
+makeTimestampLtz: make_timestamp_ltz(\`c0\`, \`c1\`, \`c2\`, \`c3\`, \`c4\`, \`c5\`, \`c6\`)
+makeTimestampNtz: make_timestamp_ntz(\`c0\`, \`c1\`, \`c2\`, \`c3\`, \`c4\`, \`c5\`)
+makeValidUtf8: make_valid_utf8(\`c0\`)
+makeYmInterval: make_ym_interval(\`c0\`, \`c1\`)
+mapConcat: map_concat(\`c0\`)
+mapContainsKey: map_contains_key(\`c0\`, \`c1\`)
+mapEntries: map_entries(\`c0\`)
+mapFromArrays: map_from_arrays(\`c0\`, \`c1\`)
+mapFromEntries: map_from_entries(\`c0\`)
+mapKeys: map_keys(\`c0\`)
+mapValues: map_values(\`c0\`)
+mask: mask(\`c0\`, \`c1\`, \`c2\`, \`c3\`, \`c4\`)
+maxBy: max_by(\`c0\`, \`c1\`, \`c2\`)
+md5: md5(\`c0\`)
+mean: avg(\`c0\`)
+median: median(\`c0\`)
+minBy: min_by(\`c0\`, \`c1\`, \`c2\`)
+minute: minute(\`c0\`)
+mode: mode(\`c0\`, \`c1\`)
+monotonicallyIncreasingId: monotonically_increasing_id()
+month: month(\`c0\`)
+monthname: monthname(\`c0\`)
+monthsBetween: months_between(\`c0\`, \`c1\`, \`c2\`)
+namedStruct: named_struct(\`c0\`)
+nanvl: nanvl(\`c0\`, \`c1\`)
+negate: negative(\`c0\`)
+negative: negative(\`c0\`)
+nextDay: next_day(\`c0\`, \`c1\`)
+now: now()
+nthValue: nth_value(\`c0\`, \`c1\`, \`c2\`)
+ntile: ntile(\`c0\`)
+nullif: nullif(\`c0\`, \`c1\`)
+nullifzero: nullifzero(\`c0\`)
+nvl: nvl(\`c0\`, \`c1\`)
+nvl2: nvl2(\`c0\`, \`c1\`, \`c2\`)
+octetLength: octet_length(\`c0\`)
+overlay: overlay(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+parseJson: parse_json(\`c0\`)
+parseUrl: parse_url(\`c0\`, \`c1\`, \`c2\`)
+percentRank: percent_rank()
+percentile: percentile(\`c0\`, \`c1\`, \`c2\`)
+percentileApprox: percentile_approx(\`c0\`, \`c1\`, \`c2\`)
+pi: pi()
+pmod: pmod(\`c0\`, \`c1\`)
+posexplode: posexplode(\`c0\`)
+posexplodeOuter: posexplode_outer(\`c0\`)
+position: position(\`c0\`, \`c1\`, \`c2\`)
+positive: positive(\`c0\`)
+pow: power(\`c0\`, \`c1\`)
+power: power(\`c0\`, \`c1\`)
+printf: printf(\`c0\`, \`c1\`)
+quarter: quarter(\`c0\`)
+quote: quote(\`c0\`)
+radians: radians(\`c0\`)
+raiseError: raise_error(\`c0\`)
+rand: rand(\`c0\`)
+randn: randn(\`c0\`)
+random: random(\`c0\`)
+randstr: randstr(\`c0\`, \`c1\`)
+rank: rank()
+regexp: regexp(\`c0\`, \`c1\`)
+regexpCount: regexp_count(\`c0\`, \`c1\`)
+regexpExtract: regexp_extract(\`c0\`, \`c1\`, \`c2\`)
+regexpExtractAll: regexp_extract_all(\`c0\`, \`c1\`, \`c2\`)
+regexpInstr: regexp_instr(\`c0\`, \`c1\`, \`c2\`)
+regexpLike: regexp_like(\`c0\`, \`c1\`)
+regexpReplace: regexp_replace(\`c0\`, \`c1\`, \`c2\`)
+regexpSubstr: regexp_substr(\`c0\`, \`c1\`)
+regrAvgx: regr_avgx(\`c0\`, \`c1\`)
+regrAvgy: regr_avgy(\`c0\`, \`c1\`)
+regrCount: regr_count(\`c0\`, \`c1\`)
+regrIntercept: regr_intercept(\`c0\`, \`c1\`)
+regrR2: regr_r2(\`c0\`, \`c1\`)
+regrSlope: regr_slope(\`c0\`, \`c1\`)
+regrSxx: regr_sxx(\`c0\`, \`c1\`)
+regrSxy: regr_sxy(\`c0\`, \`c1\`)
+regrSyy: regr_syy(\`c0\`, \`c1\`)
+repeat: repeat(\`c0\`, \`c1\`)
+replace: replace(\`c0\`, \`c1\`, \`c2\`)
+reverse: reverse(\`c0\`)
+right: right(\`c0\`, \`c1\`)
+rint: rint(\`c0\`)
+rlike: rlike(\`c0\`, \`c1\`)
+round: round(\`c0\`, \`c1\`)
+rowNumber: row_number()
+rpad: rpad(\`c0\`, \`c1\`, \`c2\`)
+rtrim: rtrim(\`c1\`, \`c0\`)
+schemaOfCsv: schema_of_csv(\`c0\`, map('k', 'v'))
+schemaOfJson: schema_of_json(\`c0\`, map('k', 'v'))
+schemaOfVariant: schema_of_variant(\`c0\`)
+schemaOfXml: schema_of_xml(\`c0\`, map('k', 'v'))
+sec: sec(\`c0\`)
+second: second(\`c0\`)
+sequence: sequence(\`c0\`, \`c1\`, \`c2\`)
+sessionUser: session_user()
+sha: sha(\`c0\`)
+sha1: sha1(\`c0\`)
+sha2: sha2(\`c0\`, \`c1\`)
+shiftleft: shiftleft(\`c0\`, \`c1\`)
+shiftright: shiftright(\`c0\`, \`c1\`)
+shiftrightunsigned: shiftrightunsigned(\`c0\`, \`c1\`)
+shuffle: shuffle(\`c0\`, \`c1\`)
+sign: sign(\`c0\`)
+signum: signum(\`c0\`)
+sin: sin(\`c0\`)
+sinh: sinh(\`c0\`)
+size: size(\`c0\`)
+skewness: skewness(\`c0\`)
+slice: slice(\`c0\`, \`c1\`, \`c2\`)
+some: some(\`c0\`)
+sortArray: sort_array(\`c0\`, \`c1\`)
+soundex: soundex(\`c0\`)
+sparkPartitionId: spark_partition_id()
+split: split(\`c0\`, \`c1\`, \`c2\`)
+splitPart: split_part(\`c0\`, \`c1\`, \`c2\`)
+sqrt: sqrt(\`c0\`)
+stAsbinary: st_asbinary(\`c0\`, \`c1\`)
+stGeogfromwkb: st_geogfromwkb(\`c0\`)
+stGeomfromwkb: st_geomfromwkb(\`c0\`, \`c1\`)
+stSetsrid: st_setsrid(\`c0\`, \`c1\`)
+stSrid: st_srid(\`c0\`)
+startswith: startswith(\`c0\`, \`c1\`)
+std: std(\`c0\`)
+stddev: stddev(\`c0\`)
+stddevPop: stddev_pop(\`c0\`)
+stddevSamp: stddev_samp(\`c0\`)
+strToMap: str_to_map(\`c0\`, \`c1\`, \`c2\`)
+stringAgg: string_agg(\`c0\`, \`c1\`)
+struct: struct(\`c0\`)
+substr: substr(\`c0\`, \`c1\`, \`c2\`)
+substring: substring(\`c0\`, \`c1\`, \`c2\`)
+substringIndex: substring_index(\`c0\`, \`c1\`, \`c2\`)
+tan: tan(\`c0\`)
+tanh: tanh(\`c0\`)
+thetaDifference: theta_difference(\`c0\`, \`c1\`)
+thetaIntersection: theta_intersection(\`c0\`, \`c1\`)
+thetaIntersectionAgg: theta_intersection_agg(\`c0\`)
+thetaSketchAgg: theta_sketch_agg(\`c0\`, \`c1\`)
+thetaSketchEstimate: theta_sketch_estimate(\`c0\`)
+thetaUnion: theta_union(\`c0\`, \`c1\`, \`c2\`)
+thetaUnionAgg: theta_union_agg(\`c0\`, \`c1\`)
+timeBucket: time_bucket(\`c0\`, \`c1\`, \`c2\`)
+timeDiff: time_diff(\`c0\`, \`c1\`, \`c2\`)
+timeFromMicros: time_from_micros(\`c0\`)
+timeFromMillis: time_from_millis(\`c0\`)
+timeFromSeconds: time_from_seconds(\`c0\`)
+timeToMicros: time_to_micros(\`c0\`)
+timeToMillis: time_to_millis(\`c0\`)
+timeToSeconds: time_to_seconds(\`c0\`)
+timeTrunc: time_trunc(\`c0\`, \`c1\`)
+timestampAdd: timestampadd(\`c0\`, \`c1\`, \`c2\`)
+timestampDiff: timestampdiff(\`c0\`, \`c1\`, \`c2\`)
+timestampMicros: timestamp_micros(\`c0\`)
+timestampMillis: timestamp_millis(\`c0\`)
+timestampNanos: timestamp_nanos(\`c0\`)
+timestampSeconds: timestamp_seconds(\`c0\`)
+toBase32: to_base32(\`c0\`)
+toBinary: to_binary(\`c0\`, \`c1\`)
+toChar: to_char(\`c0\`, \`c1\`)
+toCsv: to_csv(\`c0\`, map('k', 'v'))
+toDate: to_date(\`c0\`, \`c1\`)
+toJson: to_json(\`c0\`, map('k', 'v'))
+toNumber: to_number(\`c0\`, \`c1\`)
+toTime: to_time(\`c0\`, \`c1\`)
+toTimestamp: to_timestamp(\`c0\`, \`c1\`)
+toTimestampLtz: to_timestamp_ltz(\`c0\`, \`c1\`)
+toTimestampNtz: to_timestamp_ntz(\`c0\`, \`c1\`)
+toUnixTimestamp: to_unix_timestamp(\`c0\`, \`c1\`)
+toUtcTimestamp: to_utc_timestamp(\`c0\`, \`c1\`)
+toVarchar: to_varchar(\`c0\`, \`c1\`)
+toVariantObject: to_variant_object(\`c0\`)
+toXml: to_xml(\`c0\`, map('k', 'v'))
+translate: translate(\`c0\`, \`c1\`, \`c2\`)
+trim: trim(\`c1\`, \`c0\`)
+trunc: trunc(\`c0\`, \`c1\`)
+tryAdd: try_add(\`c0\`, \`c1\`)
+tryAesDecrypt: try_aes_decrypt(\`c0\`, \`c1\`, \`c2\`, \`c3\`, \`c4\`)
+tryAvg: try_avg(\`c0\`)
+tryDivide: try_divide(\`c0\`, \`c1\`)
+tryElementAt: try_element_at(\`c0\`, \`c1\`)
+tryMakeInterval: try_make_interval(\`c0\`, \`c1\`, \`c2\`, \`c3\`, \`c4\`, \`c5\`, \`c6\`)
+tryMakeTimestamp: try_make_timestamp(\`c0\`, \`c1\`, \`c2\`, \`c3\`, \`c4\`, \`c5\`, \`c6\`)
+tryMakeTimestampLtz: try_make_timestamp_ltz(\`c0\`, \`c1\`, \`c2\`, \`c3\`, \`c4\`, \`c5\`, \`c6\`)
+tryMakeTimestampNtz: try_make_timestamp_ntz(\`c0\`, \`c1\`, \`c2\`, \`c3\`, \`c4\`, \`c5\`)
+tryMod: try_mod(\`c0\`, \`c1\`)
+tryMultiply: try_multiply(\`c0\`, \`c1\`)
+tryParseJson: try_parse_json(\`c0\`)
+tryParseUrl: try_parse_url(\`c0\`, \`c1\`, \`c2\`)
+trySubtract: try_subtract(\`c0\`, \`c1\`)
+trySum: try_sum(\`c0\`)
+tryToBinary: try_to_binary(\`c0\`, \`c1\`)
+tryToDate: try_to_date(\`c0\`, \`c1\`)
+tryToNumber: try_to_number(\`c0\`, \`c1\`)
+tryToTime: try_to_time(\`c0\`, \`c1\`)
+tryToTimestamp: try_to_timestamp(\`c0\`, \`c1\`)
+tryUrlDecode: try_url_decode(\`c0\`)
+tryValidateUtf8: try_validate_utf8(\`c0\`)
+tryVariantArrayAppend: try_variant_array_append(\`c0\`, \`c1\`, \`c2\`)
+tryVariantGet: try_variant_get(\`c0\`, \`c1\`, \`c2\`)
+tryVariantInsert: try_variant_insert(\`c0\`, \`c1\`, \`c2\`)
+tryVariantSet: try_variant_set(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+tupleDifferenceDouble: tuple_difference_double(\`c0\`, \`c1\`)
+tupleDifferenceInteger: tuple_difference_integer(\`c0\`, \`c1\`)
+tupleDifferenceThetaDouble: tuple_difference_theta_double(\`c0\`, \`c1\`)
+tupleDifferenceThetaInteger: tuple_difference_theta_integer(\`c0\`, \`c1\`)
+tupleIntersectionAggDouble: tuple_intersection_agg_double(\`c0\`, \`c1\`)
+tupleIntersectionAggInteger: tuple_intersection_agg_integer(\`c0\`, \`c1\`)
+tupleIntersectionDouble: tuple_intersection_double(\`c0\`, \`c1\`, \`c2\`)
+tupleIntersectionInteger: tuple_intersection_integer(\`c0\`, \`c1\`, \`c2\`)
+tupleIntersectionThetaDouble: tuple_intersection_theta_double(\`c0\`, \`c1\`, \`c2\`)
+tupleIntersectionThetaInteger: tuple_intersection_theta_integer(\`c0\`, \`c1\`, \`c2\`)
+tupleSketchAggDouble: tuple_sketch_agg_double(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+tupleSketchAggInteger: tuple_sketch_agg_integer(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+tupleSketchEstimateDouble: tuple_sketch_estimate_double(\`c0\`)
+tupleSketchEstimateInteger: tuple_sketch_estimate_integer(\`c0\`)
+tupleSketchSummaryDouble: tuple_sketch_summary_double(\`c0\`, \`c1\`)
+tupleSketchSummaryInteger: tuple_sketch_summary_integer(\`c0\`, \`c1\`)
+tupleSketchThetaDouble: tuple_sketch_theta_double(\`c0\`)
+tupleSketchThetaInteger: tuple_sketch_theta_integer(\`c0\`)
+tupleUnionAggDouble: tuple_union_agg_double(\`c0\`, \`c1\`, \`c2\`)
+tupleUnionAggInteger: tuple_union_agg_integer(\`c0\`, \`c1\`, \`c2\`)
+tupleUnionDouble: tuple_union_double(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+tupleUnionInteger: tuple_union_integer(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+tupleUnionThetaDouble: tuple_union_theta_double(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+tupleUnionThetaInteger: tuple_union_theta_integer(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+typeof_: typeof(\`c0\`)
+ucase: ucase(\`c0\`)
+unbase64: unbase64(\`c0\`)
+unhex: unhex(\`c0\`)
+uniform: uniform(\`c0\`, \`c1\`, \`c2\`)
+unixDate: unix_date(\`c0\`)
+unixMicros: unix_micros(\`c0\`)
+unixMillis: unix_millis(\`c0\`)
+unixNanos: unix_nanos(\`c0\`)
+unixSeconds: unix_seconds(\`c0\`)
+upper: upper(\`c0\`)
+urlDecode: url_decode(\`c0\`)
+urlEncode: url_encode(\`c0\`)
+user: user()
+uuid: uuid(\`c0\`)
+validateUtf8: validate_utf8(\`c0\`)
+varPop: var_pop(\`c0\`)
+varSamp: var_samp(\`c0\`)
+variance: variance(\`c0\`)
+variantArrayAppend: variant_array_append(\`c0\`, \`c1\`, \`c2\`)
+variantDelete: variant_delete(\`c0\`, \`c1\`)
+variantGet: variant_get(\`c0\`, \`c1\`, \`c2\`)
+variantInsert: variant_insert(\`c0\`, \`c1\`, \`c2\`)
+variantSet: variant_set(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+variantStripNulls: variant_strip_nulls(\`c0\`, \`c1\`)
+vectorAvg: vector_avg(\`c0\`)
+vectorCosineSimilarity: vector_cosine_similarity(\`c0\`, \`c1\`)
+vectorInnerProduct: vector_inner_product(\`c0\`, \`c1\`)
+vectorL2Distance: vector_l2_distance(\`c0\`, \`c1\`)
+vectorNorm: vector_norm(\`c0\`, \`c1\`)
+vectorNormalize: vector_normalize(\`c0\`, \`c1\`)
+vectorSum: vector_sum(\`c0\`)
+version: version()
+weekday: weekday(\`c0\`)
+weekofyear: weekofyear(\`c0\`)
+widthBucket: width_bucket(\`c0\`, \`c1\`, \`c2\`, \`c3\`)
+xxhash64: xxhash64(\`c0\`)
+year: year(\`c0\`)
+zeroifnull: zeroifnull(\`c0\`)"
+`;
+
+exports[`generated builders against Spark's examples (real addon) > a builder call answers as the example's SQL 1`] = `
+"aesEncrypt
+anyValue
+approxCountDistinct
+approxPercentile
+arrayAgg
+bitAnd
+bitOr
+bitXor
+bitmapAndAgg
+bitmapConstructAgg
+bitmapOrAgg
+bitwiseNot
+boolAnd
+boolOr
+collectList
+collectSet
+collectUnion
+corr
+countIf
+countMinSketch
+counterDiff
+covarPop
+covarSamp
+cumeDist
+denseRank
+every
+extract
+first
+firstValue
+fromBase32
+grouping
+groupingId
+histogramNumeric
+hllSketchAgg
+hllSketchEstimate
+hllUnion
+hllUnionAgg
+hmac
+jaroWinklerSimilarity
+kllMergeAggBigint
+kllMergeAggDouble
+kllMergeAggFloat
+kllSketchAggBigint
+kllSketchAggDouble
+kllSketchAggFloat
+kllSketchGetNBigint
+kllSketchGetNDouble
+kllSketchGetNFloat
+kllSketchGetQuantileBigint
+kllSketchGetQuantileDouble
+kllSketchGetQuantileFloat
+kllSketchGetRankBigint
+kllSketchGetRankDouble
+kllSketchGetRankFloat
+kllSketchMergeBigint
+kllSketchMergeDouble
+kllSketchMergeFloat
+kllSketchToStringBigint
+kllSketchToStringDouble
+kllSketchToStringFloat
+kurtosis
+lag
+last
+lastValue
+lead
+listagg
+maxBy
+mean
+median
+minBy
+mode
+nthValue
+ntile
+overlay
+percentRank
+percentile
+percentileApprox
+randstr
+rank
+regexp
+regexpLike
+regrAvgx
+regrAvgy
+regrCount
+regrIntercept
+regrR2
+regrSlope
+regrSxx
+regrSxy
+regrSyy
+rlike
+rowNumber
+skewness
+some
+stAsbinary
+stGeogfromwkb
+stGeomfromwkb
+stSetsrid
+std
+stddev
+stddevPop
+stddevSamp
+stringAgg
+thetaDifference
+thetaIntersection
+thetaIntersectionAgg
+thetaSketchAgg
+thetaSketchEstimate
+thetaUnion
+thetaUnionAgg
+timestampAdd
+timestampDiff
+timestampNanos
+toBase32
+tryAvg
+trySum
+tryVariantArrayAppend
+tryVariantInsert
+tryVariantSet
+tupleDifferenceDouble
+tupleDifferenceInteger
+tupleDifferenceThetaDouble
+tupleDifferenceThetaInteger
+tupleIntersectionAggDouble
+tupleIntersectionAggInteger
+tupleIntersectionDouble
+tupleIntersectionInteger
+tupleIntersectionThetaDouble
+tupleIntersectionThetaInteger
+tupleSketchAggDouble
+tupleSketchAggInteger
+tupleSketchEstimateDouble
+tupleSketchEstimateInteger
+tupleSketchSummaryDouble
+tupleSketchSummaryInteger
+tupleSketchThetaDouble
+tupleSketchThetaInteger
+tupleUnionAggDouble
+tupleUnionAggInteger
+tupleUnionDouble
+tupleUnionInteger
+tupleUnionThetaDouble
+tupleUnionThetaInteger
+unhex
+uniform
+unixNanos
+varPop
+varSamp
+variance
+variantArrayAppend
+variantDelete
+variantInsert
+variantSet
+variantStripNulls
+vectorAvg
+vectorSum"
+`;

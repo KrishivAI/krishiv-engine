@@ -212,7 +212,7 @@ fn invalid_reader_version(table: &str, version: &str) -> KrishivError {
     .into()
 }
 
-fn table_operation(table: &str, operation: &str) -> KrishivError {
+pub(crate) fn table_operation(table: &str, operation: &str) -> KrishivError {
     UnsupportedFeatureTableOperation {
         table_name: table.to_owned(),
         operation: operation.to_owned(),
@@ -432,7 +432,7 @@ fn has_variant(schema: &StructType) -> bool {
 /// The writer protocol versions Krishiv writes (`<supportedWriters>` of a write refusal).
 pub const WRITABLE_WRITERS: &str = "[1, 2, 7]";
 
-fn unsupported_for_write(table: &str, features: &[&str]) -> KrishivError {
+pub(crate) fn unsupported_for_write(table: &str, features: &[&str]) -> KrishivError {
     DeltaUnsupportedFeaturesForWrite {
         table_name_or_path: table.to_owned(),
         delta_version: delta_version(),

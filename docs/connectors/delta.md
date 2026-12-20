@@ -7,6 +7,7 @@ description: "Read and write Delta Lake tables: what is supported, DML, limits, 
 **Source: yes. Sink: yes.** Batch only. **Artifacts:** the Python wheel, the Docker image and the `krishiv` release binary (a build
 without the `delta` feature refuses a Delta table with `DATA_SOURCE_NOT_FOUND`).
 
+<!-- no-run: needs object-store credentials for s3://bucket -->
 ```python
 spark.sql("CREATE TABLE trips (id BIGINT, region STRING, amount DOUBLE) USING delta LOCATION 's3://bucket/trips'")
 spark.sql("INSERT INTO trips VALUES (1, 'east', 10.0)")
@@ -38,6 +39,7 @@ single-writer in 0.3: one task writes every file and makes the commit; writers c
 
 ## Make a retried write safe
 
+<!-- no-run: continues the DataFrame of block 1 -->
 ```python
 spark.conf.set("krishiv.write.idempotencyKey", "orders-2026-11-23")
 df.write.format("delta").mode("append").save("s3://bucket/orders")

@@ -347,6 +347,22 @@ SQLSTATE `42P01`.
 Couldn't load table <table> in catalog <catalog>.
 ~~~
 
+## KRISHIV_ICEBERG_REFS_COMMIT_FAILED
+
+SQLSTATE `40001`.
+
+~~~text
+The change of the ref <ref> of the Iceberg table <table> was not applied in any of <attempts> requests: other commits moved the ref each time. Nothing was changed. Raising "commit.retry.num-retries" or "commit.retry.total-timeout-ms" on the table allows more attempts.
+~~~
+
+## KRISHIV_ICEBERG_REFS_COMMIT_STATE_UNKNOWN
+
+SQLSTATE `40003`.
+
+~~~text
+The change of the ref <ref> of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's refs before running it again.
+~~~
+
 ## KRISHIV_IDEMPOTENCY_KEY_REUSED
 
 SQLSTATE `22023`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -795,6 +811,14 @@ SQLSTATE `53400`.
 Cannot open a new session: <limitName> allows at most <limit> live sessions. Release a session (ReleaseSession, or spark.stop() in the client) or raise "<limitName>".
 ~~~
 
+## KRISHIV_SESSION_MODE_NOT_ALLOWED
+
+SQLSTATE `42501`.
+
+~~~text
+This session runs in <mode> mode, which does not allow <what>. Ask for a session without this mode, or run something the mode allows.
+~~~
+
 ## KRISHIV_SPILL_CAP_EXCEEDED
 
 SQLSTATE `53100`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -843,6 +867,14 @@ SQLSTATE `22023`.
 The statement request is invalid: <reason>.
 ~~~
 
+## KRISHIV_STATEMENT_KEY_ALREADY_RUN
+
+SQLSTATE `24000`.
+
+~~~text
+A statement with this Idempotency-Key already ran as statement <statementId>, which has finished and is no longer kept, so its outcome cannot be reported. Nothing was run now. Send the request under a new Idempotency-Key only if running it twice is safe.
+~~~
+
 ## KRISHIV_STATEMENT_NOT_FINISHED
 
 SQLSTATE `55000`.
@@ -883,6 +915,14 @@ SQLSTATE `53400`.
 The caller has <active> statements pending or running, the limit of "krishiv.statement.maxActivePerCaller". Retry when one has finished.
 ~~~
 
+## KRISHIV_STATEMENT_TOO_MANY_KEYS
+
+SQLSTATE `53400`.
+
+~~~text
+The caller holds <keys> Idempotency-Keys, the most kept. A key ages out 24 hours after its first use; a request without an Idempotency-Key is still admitted.
+~~~
+
 ## KRISHIV_STATEMENT_TOO_MANY_READS
 
 SQLSTATE `53400`.
@@ -915,12 +955,36 @@ SQLSTATE `0A000`.
 The statement API cannot answer in <format>: <reason>.
 ~~~
 
+## KRISHIV_STATE_KEY_TOO_LARGE
+
+SQLSTATE `54000`.
+
+~~~text
+A streaming state key of <keyBytes> bytes in <namespace> is longer than the limit of <maxBytes> bytes. The key holds the grouping, join or deduplication columns of a stateful operator: use shorter key values, or group by a hash of the long column.
+~~~
+
 ## KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE
 
 SQLSTATE `22023`.
 
 ~~~text
 requirement failed: Percentiles must be in the range [0, 1]
+~~~
+
+## KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: Circular reference in <text>: <reference>
+~~~
+
+## KRISHIV_SUBSTITUTION_LIMIT
+
+SQLSTATE `54000`.
+
+~~~text
+The <what> of a ${..} substitution exceeds <limit>.
 ~~~
 
 ## KRISHIV_TIME_TRAVEL_NOT_FOUND
