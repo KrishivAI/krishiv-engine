@@ -54,25 +54,42 @@ pub fn default_limit() -> Option<usize> {
 /// half.
 fn share_of(bytes: u64) -> usize {
     let percent = bytes / 100 * DEFAULT_LIMIT_PERCENT;
-    let base = u64::try_from(ALLOWANCE_BASE).unwrap_or(u64::MAX);
-    // L + L / 8 + base <= bytes - MIN_HEADROOM.
-    let guarded = bytes.saturating_sub(MIN_HEADROOM).saturating_sub(base) / 9 * 8;
-    let share = percent.min(guarded).max(bytes / 2);
+    let share = percent.min(guarded(bytes)).max(bytes / 2);
     usize::try_from(share).unwrap_or(usize::MAX)
 }
 
+/// The largest limit `L` whose guard ceiling (`L` + `L / 8` +
+/// [`ALLOWANCE_BASE`]) leaves [`MIN_HEADROOM`] under an effective limit of
+/// `bytes`.
+fn guarded(bytes: u64) -> u64 {
+    let base = u64::try_from(ALLOWANCE_BASE).unwrap_or(u64::MAX);
+    // L + L / 8 + base <= bytes - MIN_HEADROOM.
+    bytes.saturating_sub(MIN_HEADROOM).saturating_sub(base) / 9 * 8
+}
+
+/// The largest explicit limit that stands under an effective limit of
+/// `bytes`: [`guarded`], but never under half of `bytes` (as
+/// [`share_of`]).
+fn largest_fitting(bytes: u64) -> usize {
+    usize::try_from(guarded(bytes).max(bytes / 2)).unwrap_or(usize::MAX)
+}
+
 /// The root-pool limit for an explicit `krishiv.memory.limit` of `explicit`
-/// bytes: `explicit` itself, unless it is above [`effective_memory_limit`].
-/// Then the pool could grow past what the kernel allows and the process would
-/// be OOM-killed without an error before the engine ever spills, so the limit
-/// is [`default_limit`] instead, with a warning (not logged again while the
-/// requested value stays the same: the setting is read again by each admin
-/// check).
+/// bytes: `explicit` itself, unless the process could then be OOM-killed
+/// without an error before the engine ever spills:
 ///
-/// A value at or just under the effective limit stands as given. It leaves
-/// no room for what the process holds outside the pool (the allocator's
-/// overhead, memory used without a reservation), so the kernel can still
-/// kill such a process; `krishiv.memory.limit` says so.
+/// - above [`effective_memory_limit`], the limit is [`default_limit`]
+///   instead;
+/// - at or under it, but with the guard's ceiling (the limit, an eighth more
+///   and [`ALLOWANCE_BASE`]: what the process may hold beyond the pool, see
+///   `resident.rs`) less than [`MIN_HEADROOM`] under it, the limit is the
+///   largest one that leaves that room (never under half of the effective
+///   limit). A limit equal to a container's cap was killed on a large
+///   ORDER BY and a join (issue #1342) while the same queries finished at
+///   66% of it.
+///
+/// Either way with a warning (not logged again while the requested value
+/// stays the same: the setting is read again by each admin check).
 pub fn explicit_limit(explicit: usize) -> usize {
     let fitted = fitted_limit(explicit, effective_memory_limit());
     if fitted != explicit && first_warning(explicit) {
@@ -80,8 +97,8 @@ pub fn explicit_limit(explicit: usize) -> usize {
             target: "krishiv::memory",
             requested = explicit,
             limit = fitted,
-            "krishiv.memory.limit is above the memory this process may use (cgroup limit or \
-             physical memory); using the default share of that instead"
+            "krishiv.memory.limit leaves no room under the memory this process may use (cgroup \
+             limit or physical memory) for what the process holds beyond the pool; lowered"
         );
     }
     fitted
@@ -96,11 +113,15 @@ fn first_warning(requested: usize) -> bool {
     LAST_WARNED.swap(requested, Ordering::Relaxed) != requested
 }
 
-/// [`explicit_limit`] against an `effective` memory limit (tests).
-fn fitted_limit(explicit: usize, effective: Option<u64>) -> usize {
+/// [`explicit_limit`] against an `effective` memory limit. Public for the
+/// bench runner's parity test with `krishiv_alloc::pool_limit` only.
+#[doc(hidden)]
+#[must_use]
+pub fn fitted_limit(explicit: usize, effective: Option<u64>) -> usize {
     match effective {
         Some(bytes) if explicit as u64 > bytes => share_of(bytes),
-        _ => explicit,
+        Some(bytes) => explicit.min(largest_fitting(bytes)),
+        None => explicit,
     }
 }
 
@@ -286,11 +307,57 @@ mod tests {
         let cap = 20_u64 << 30;
         assert_eq!(fitted_limit(24 * gib, Some(cap)), share_of(cap));
         assert!(share_of(cap) > 15 * gib && share_of(cap) <= 16 * gib);
-        // At or below the effective limit the setting stands, even above 80%.
-        assert_eq!(fitted_limit(18 * gib, Some(cap)), 18 * gib);
-        assert_eq!(fitted_limit(20 * gib, Some(cap)), 20 * gib);
+        // Below the effective limit the setting stands, even above 80%, while
+        // the guard's ceiling leaves the headroom.
+        assert_eq!(fitted_limit(16 * gib, Some(cap)), 16 * gib);
+        assert_eq!(fitted_limit(17 * gib, Some(cap)), 17 * gib);
         // Nothing readable: the setting stands.
         assert_eq!(fitted_limit(24 * gib, None), 24 * gib);
+    }
+
+    /// Issue #1342: `krishiv.memory.limit` equal to a Docker cap (1 to 6 GiB)
+    /// let the guard's ceiling sit above the cap, and a large ORDER BY and a
+    /// join + aggregate were OOM-killed; at 66% of the cap they finished.
+    #[test]
+    fn an_explicit_limit_without_headroom_under_the_effective_limit_is_lowered() {
+        let gib = 1_u64 << 30;
+        let ceiling = |l: usize| l + crate::allowance(l);
+        for cap in [
+            gib,
+            3 * gib / 2,
+            2 * gib,
+            5 * gib / 2,
+            3 * gib,
+            4 * gib,
+            6 * gib,
+            20 * gib,
+        ] {
+            let room = usize::try_from(cap - MIN_HEADROOM).unwrap();
+            let at_cap = usize::try_from(cap).unwrap();
+            for requested in [at_cap, at_cap - 1, at_cap / 100 * 95, at_cap / 100 * 90] {
+                let fitted = fitted_limit(requested, Some(cap));
+                assert!(fitted <= requested, "{cap} {requested}");
+                // The guard's ceiling leaves the headroom, unless the floor of
+                // half the effective limit applies (tiny containers).
+                assert!(
+                    ceiling(fitted) <= room || fitted == at_cap / 2,
+                    "{cap} {requested} {fitted}"
+                );
+                // Never below what the default gives.
+                assert!(fitted >= share_of(cap), "{cap} {requested}");
+            }
+            // The largest fitting limit is a fixed point.
+            let largest = largest_fitting(cap);
+            assert_eq!(fitted_limit(largest, Some(cap)), largest);
+            assert_eq!(fitted_limit(largest + 1, Some(cap)), largest);
+        }
+        // 2 GiB: a limit of 2 GiB becomes about 1.39 GiB (the run at 66%,
+        // 1.32 GiB, finished); a limit of 1 GiB stands.
+        let mib = 1_usize << 20;
+        assert_eq!(fitted_limit(2 << 30, Some(2 * gib)), 1600 * mib / 9 * 8);
+        assert_eq!(fitted_limit(1 << 30, Some(2 * gib)), 1 << 30);
+        // 1 GiB: half, 512 MiB.
+        assert_eq!(fitted_limit(1 << 30, Some(gib)), 512 * mib);
     }
 
     #[test]

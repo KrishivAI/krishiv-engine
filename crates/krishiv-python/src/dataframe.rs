@@ -65,21 +65,35 @@ impl PyObservation {
 
 /// A temporary table dropped from its session when the last holder goes.
 #[derive(Debug)]
-pub(crate) struct OwnedTable {
-    session: Session,
-    name: String,
+pub(crate) enum OwnedTable {
+    /// A temporary table, dropped with what was cached over it.
+    Table { session: Box<Session>, name: String },
+    /// A Python data source's load. What was cached over it stays until `unpersist` or `clearCache`,
+    /// as a cached plan does in Spark.
+    Source {
+        _guard: krishiv_session::SourceGuard,
+    },
 }
 
 impl OwnedTable {
     pub(crate) fn new(session: Session, name: String) -> Arc<Self> {
-        Arc::new(Self { session, name })
+        Arc::new(Self::Table {
+            session: Box::new(session),
+            name,
+        })
+    }
+
+    pub(crate) fn source(guard: krishiv_session::SourceGuard) -> Arc<Self> {
+        Arc::new(Self::Source { _guard: guard })
     }
 }
 
 impl Drop for OwnedTable {
     fn drop(&mut self) {
-        // Whether it still existed does not matter.
-        let _ = self.session.drop_temp_view(&self.name);
+        if let Self::Table { session, name } = self {
+            // Whether it still existed does not matter.
+            let _ = session.drop_temp_view(name);
+        }
     }
 }
 

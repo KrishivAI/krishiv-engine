@@ -9,6 +9,7 @@ description: "Read Apache Iceberg tables through a declared REST catalog: what i
 An Iceberg table is read through a [declared REST catalog](iceberg-rest-catalog.md): there is no `read.format("iceberg").load(path)` on a
 metadata file. Point a declared catalog at an Iceberg REST catalog you run, then:
 
+<!-- no-run: needs a configured Iceberg REST catalog named lake -->
 ```python
 spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").show()
 ```

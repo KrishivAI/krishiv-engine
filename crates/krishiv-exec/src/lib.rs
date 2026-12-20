@@ -116,6 +116,7 @@ pub(crate) mod shared;
 mod sync;
 pub mod testing;
 pub mod values;
+mod views;
 pub mod window;
 
 pub use cancel::CancellationToken;
