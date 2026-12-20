@@ -38,7 +38,7 @@ use std::collections::VecDeque;
 
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind, StreamFrame};
 use krishiv_memory::Clock;
-use krishiv_types::stream::{EpochContext, EpochId, SourceOffset, SourceSplit};
+use krishiv_types::stream::{EpochContext, EpochId, SourceId, SourceOffset, SourceSplit};
 
 use super::FrameInput;
 use super::run::SourceCut;
@@ -160,7 +160,7 @@ impl<R: SplitReader, C: FrameInput> SourceInput<R, C> {
 }
 
 /// The wait after a reader's [`SplitEvent::Idle`].
-fn idle_sleep(
+pub(super) fn idle_sleep(
     clock: &dyn Clock,
     backoff: Duration,
 ) -> Result<BoxFuture<'static, ()>, KrishivError> {
@@ -176,10 +176,10 @@ fn idle_sleep(
 }
 
 /// Ready watermark hints a source input reads in a row before it yields to the executor.
-const WATERMARK_RUN: usize = 64;
+pub(super) const WATERMARK_RUN: usize = 64;
 
 /// Returns `Pending` once (waking itself at once), then `Ready`: one turn back to the executor.
-async fn yield_once() {
+pub(super) async fn yield_once() {
     let mut yielded = false;
     futures::future::poll_fn(|cx| {
         if yielded {
@@ -258,7 +258,7 @@ pub enum SourceControl {
 }
 
 /// Keeps the newest released epoch (R16 (b)).
-fn release(through: &mut Option<EpochId>, epoch: EpochId) {
+pub(super) fn release(through: &mut Option<EpochId>, epoch: EpochId) {
     if through.is_none_or(|t| epoch > t) {
         *through = Some(epoch);
     }
@@ -433,18 +433,7 @@ impl<C: ControlInput> EpochSourceInput<C> {
                         }
                         .into());
                     }
-                    let id = self.source.id();
-                    if let Some((split, unit)) = units
-                        .iter()
-                        .find(|(split, unit)| split.source != id || split.split != unit.split)
-                    {
-                        return Err(InternalError {
-                        message: format!(
-                            "stream source: unit {unit:?} of split {split:?} is not one of source {id:?}'s"
-                        ),
-                    }
-                    .into());
-                    }
+                    check_units(self.source.id(), &units)?;
                     self.last_epoch = Some(epoch);
                     self.state = EpochState::Reading {
                         barrier: BarrierFrame { epoch, kind },
@@ -468,6 +457,25 @@ impl<C: ControlInput> FrameInput for EpochSourceInput<C> {
     }
 }
 
+/// Refuses a unit of another source, or one whose split is not its own (`INTERNAL_ERROR`).
+pub(super) fn check_units(
+    id: SourceId,
+    units: &[(SourceSplit, ReadUnit)],
+) -> Result<(), KrishivError> {
+    match units
+        .iter()
+        .find(|(split, unit)| split.source != id || split.split != unit.split)
+    {
+        Some((split, unit)) => Err(InternalError {
+            message: format!(
+                "stream source: unit {unit:?} of split {split:?} is not one of source {id:?}'s"
+            ),
+        }
+        .into()),
+        None => Ok(()),
+    }
+}
+
 /// A continuous source task's control input (R3): turns the coordinator's
 /// [`SourceControl::BarrierRequest`] into `Barrier(e)` then `EpochStart(e+1)` for a
 /// [`SourceInput`], `End` into `End`, and keeps the newest [`SourceControl::Release`]. A
@@ -477,6 +485,7 @@ pub struct ContinuousControl<C> {
     control: C,
     pending: Option<Arc<EpochContext>>,
     last_epoch: Option<EpochId>,
+    open_epoch: Option<EpochId>,
     released_through: Option<EpochId>,
     assigned: Vec<(SourceSplit, ReadUnit)>,
 }
@@ -497,9 +506,20 @@ impl<C: ControlInput> ContinuousControl<C> {
             control,
             pending: None,
             last_epoch: None,
+            open_epoch: None,
             released_through: None,
             assigned: Vec::new(),
         }
+    }
+
+    /// The same control input, starting at `first` (the run's first epoch, from the
+    /// coordinator's start): its first frame is `EpochStart(first)`, and every
+    /// `BarrierRequest` must close the epoch open at the time.
+    #[must_use]
+    pub fn starting_at(mut self, first: Arc<EpochContext>) -> Self {
+        self.open_epoch = Some(first.epoch);
+        self.pending = Some(first);
+        self
     }
 
     /// Takes the units newly assigned by the requests read so far (R2), in arrival order: the
@@ -541,6 +561,7 @@ impl<C: ControlInput> ContinuousControl<C> {
                     units,
                 } => {
                     if self.last_epoch.is_some_and(|last| epoch <= last)
+                        || self.open_epoch.is_some_and(|open| epoch != open)
                         || epoch.next() != Some(next.epoch)
                     {
                         return Err(InternalError {
@@ -552,6 +573,7 @@ impl<C: ControlInput> ContinuousControl<C> {
                         .into());
                     }
                     self.last_epoch = Some(epoch);
+                    self.open_epoch = Some(next.epoch);
                     self.pending = Some(next);
                     self.assigned.extend(units);
                     Ok(Some(StreamFrame::Barrier(BarrierFrame { epoch, kind })))

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Tests of the epoch-batched source input (S2 R3; T5) and of a source task's cut at `End` (T6).
+//! Tests of the epoch-batched source input (S2 R3; T5), of a source task's cut at `End` (T6) and
+//! of the continuous source input over its assigned units (R2, R3).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -18,9 +19,9 @@ use krishiv_types::stream::{
 
 use super::tests::{batch, pool, query, schema, values};
 use super::{
-    AckKind, AckSink, BarrierStep, ContinuousControl, ControlInput, EpochSourceInput, FrameInput,
-    FrameOutput, SourceControl, SourceCut, SourceInput, Stage, StreamTask, TaskAligner,
-    WatermarkFrom,
+    AckKind, AckSink, BarrierStep, ContinuousControl, ContinuousSourceInput, ControlInput,
+    EpochSourceInput, FrameInput, FrameOutput, SourceControl, SourceCut, SourceInput, Stage,
+    StreamTask, TaskAligner, WatermarkFrom,
 };
 use crate::ack::BarrierAck;
 use crate::context::StreamTaskContext;
@@ -693,4 +694,168 @@ async fn yield_now() {
         }
     })
     .await;
+}
+
+/// A control script: `Some(message)` is ready, `None` waits a few milliseconds of real time (a
+/// dropped wait still uses its entry up).
+struct Script(VecDeque<Option<SourceControl>>);
+
+impl ControlInput for Script {
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<SourceControl>, KrishivError>> {
+        Box::pin(async move {
+            loop {
+                match self.0.pop_front() {
+                    None => return Ok(None),
+                    Some(Some(message)) => return Ok(Some(message)),
+                    Some(None) => tokio::time::sleep(Duration::from_millis(5)).await,
+                }
+            }
+        })
+    }
+}
+
+/// `waits` script waits, then `message`.
+fn after(waits: usize, message: SourceControl) -> impl Iterator<Item = Option<SourceControl>> {
+    std::iter::repeat_n(None, waits).chain([Some(message)])
+}
+
+fn continuous_input(
+    units: Vec<(SourceSplit, ReadUnit)>,
+    script: impl IntoIterator<Item = Option<SourceControl>>,
+) -> (ContinuousSourceInput<Script>, Arc<UnitSource>) {
+    let source = Arc::new(UnitSource::default());
+    let dynamic: Arc<dyn StreamSource> = Arc::clone(&source) as Arc<dyn StreamSource>;
+    let control =
+        ContinuousControl::new(Script(script.into_iter().collect())).starting_at(context(1));
+    let input = ContinuousSourceInput::new(dynamic, control, units, clock())
+        .unwrap()
+        .with_idle_backoff(Duration::from_millis(1));
+    (input, source)
+}
+
+/// R2 task side: the start's units are all read in the first epoch; a unit a `BarrierRequest`
+/// assigns is opened after the `EpochStart` that follows it, so its rows fall in that epoch, and
+/// from then on its position is in every cut; a split that ended is in one cut, then dropped.
+#[tokio::test]
+async fn r2_a_continuous_input_reads_its_units_and_opens_an_assigned_one_at_the_next_epoch() {
+    let (a, b, c) = (
+        unit("a", 0, 2, UNIT_END),
+        unit("b", 0, 3, SPLIT_END),
+        unit("c", 0, 4, UNIT_END),
+    );
+    let request = SourceControl::BarrierRequest {
+        epoch: EpochId(1),
+        kind: BarrierKind::Checkpoint,
+        next: context(2),
+        units: vec![c.clone()],
+    };
+    let script = after(8, request)
+        .chain(after(8, barrier_request(2)))
+        .chain(after(0, SourceControl::Release { epoch: EpochId(1) }))
+        .chain(after(0, SourceControl::End));
+    let (mut input, source) = continuous_input(vec![a.clone(), b.clone()], script);
+    let (frames, cuts) = drain(&mut input).await.unwrap();
+    let barrier1 = frames.iter().position(|f| f == "barrier1").unwrap();
+    let mut first: Vec<_> = frames[1..barrier1].to_vec();
+    first.sort();
+    assert_eq!(frames[0], "start1");
+    assert_eq!(first, ["data[0, 1, 2]", "data[0, 1]"]);
+    assert_eq!(
+        frames[barrier1..],
+        [
+            "barrier1",
+            "start2",
+            "data[0, 1, 2, 3]",
+            "barrier2",
+            "start3",
+            "end"
+        ]
+    );
+    let with = |(s, u): (SourceSplit, ReadUnit)| (s, u, position(0));
+    assert_eq!(
+        cuts,
+        [
+            SourceCut {
+                positions: vec![with(a.clone()), with(b)],
+                ended_splits: vec![split("b")],
+            },
+            SourceCut {
+                positions: vec![with(a.clone()), with(c.clone())],
+                ended_splits: Vec::new(),
+            },
+            SourceCut {
+                positions: vec![with(a), with(c)],
+                ended_splits: Vec::new(),
+            },
+        ]
+    );
+    let opened = source.opened.lock().unwrap().clone();
+    assert_eq!(opened, [("a".into(), 0), ("b".into(), 0), ("c".into(), 0)]);
+    assert_eq!(input.splits(), [split("a"), split("c")]);
+    assert_eq!(input.released_through(), Some(EpochId(1)));
+    assert!(format!("{input:?}").contains("started: true"));
+}
+
+/// An idle unit waits its backoff alone: another unit is read meanwhile; the idle unit's
+/// watermark hint is kept (the lowest over the units that gave one).
+#[tokio::test]
+async fn an_idle_unit_does_not_hold_up_the_others() {
+    let script = after(20, barrier_request(1)).chain(after(0, SourceControl::End));
+    let (input, _) = continuous_input(
+        vec![unit("a", 0, 2, IDLE_FIRST), unit("b", 0, 1, UNIT_END)],
+        script,
+    );
+    let mut input = input.with_idle_backoff(Duration::from_millis(30));
+    assert_eq!(input.watermark_hint_us(), None);
+    let (frames, _) = drain(&mut input).await.unwrap();
+    let at = |name: &str| frames.iter().position(|f| f == name).unwrap();
+    assert!(at("data[0]") < at("data[0, 1]"), "{frames:?}");
+    assert!(at("data[0, 1]") < at("barrier1"), "{frames:?}");
+    assert_eq!(input.watermark_hint_us(), Some(5));
+}
+
+/// Nothing is read before the first `EpochStart`, and a task without units still starts and
+/// ends each epoch.
+#[tokio::test]
+async fn a_continuous_input_without_units_follows_its_control() {
+    let script = after(2, barrier_request(1)).chain(after(0, SourceControl::End));
+    let (mut input, source) = continuous_input(Vec::new(), script);
+    let (frames, cuts) = drain(&mut input).await.unwrap();
+    assert_eq!(frames, ["start1", "barrier1", "start2", "end"]);
+    assert_eq!(cuts, [SourceCut::default(), SourceCut::default()]);
+    assert!(source.opened.lock().unwrap().is_empty());
+}
+
+/// The protocol errors: a start unit or an assigned unit of another source, a request that does
+/// not close the open epoch.
+#[tokio::test]
+async fn continuous_input_protocol_violations_are_internal_errors() {
+    let (s, u) = unit("a", 0, 1, UNIT_END);
+    let foreign = (
+        SourceSplit {
+            source: SourceId(9),
+            ..s
+        },
+        u,
+    );
+    let source: Arc<dyn StreamSource> = Arc::new(UnitSource::default());
+    let control = ContinuousControl::new(Script(VecDeque::new()));
+    let err = ContinuousSourceInput::new(source, control, vec![foreign.clone()], clock())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("is not one of source"), "{err}");
+
+    let assigning = SourceControl::BarrierRequest {
+        epoch: EpochId(1),
+        kind: BarrierKind::EpochOnly,
+        next: context(2),
+        units: vec![foreign],
+    };
+    let (mut input, _) = continuous_input(Vec::new(), after(0, assigning));
+    let err = drain(&mut input).await.unwrap_err().to_string();
+    assert!(err.contains("is not one of source"), "{err}");
+
+    let (mut skipping, _) = continuous_input(Vec::new(), after(0, barrier_request(2)));
+    let err = drain(&mut skipping).await.unwrap_err().to_string();
+    assert!(err.contains("BarrierRequest EpochId(2)"), "{err}");
 }
