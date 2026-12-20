@@ -5,6 +5,8 @@
 //! handling of a query that does not plan). The nodes themselves are
 //! Krishiv's operators, not Spark's (ADR 0023).
 
+mod incremental;
+
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -20,6 +22,7 @@ use crate::cache::CacheScan;
 use crate::dataframe::{Analysis, DataFrame, ExplainMode};
 use crate::session::Session;
 
+mod ordering;
 pub(crate) mod withheld;
 
 impl From<krishiv_sql::ast::ExplainMode> for ExplainMode {
@@ -69,10 +72,11 @@ impl Session {
                 .to_json();
             return self.one_row(&json).await;
         }
-        // `EXPLAIN INCREMENTAL` (P4-T046): the shell, until the incrementalization pass (M1) fills it.
+        // `EXPLAIN INCREMENTAL` (P4-T046): how the query would refresh as a materialized view.
         if e.mode == krishiv_sql::ast::ExplainMode::Incremental {
-            let shell = krishiv_sql::explain_incremental::IncrementalExplain::shell();
-            return self.one_row(&shell.render()).await;
+            // Boxed: the analysis would otherwise deepen every EXPLAIN's future.
+            let text = Box::pin(self.explain_incremental(&e.statement, env, redacted)).await?;
+            return self.one_row(&text).await;
         }
         if !matches!(&*e.statement, Statement::Query(_)) {
             let text = command_plan(&e.statement)?;
@@ -298,7 +302,7 @@ impl Session {
 
     async fn estimate_sql_here(&self, query: &str) -> Result<Option<Estimate>, KrishivError> {
         let env = self.query_env();
-        let query = self.substituted(query);
+        let query = self.substituted(query)?;
         let resolved = self.resolve_identifier_clauses(&query, &env.parser).await?;
         let redacted = krishiv_sql::redact_sql(&resolved);
         let statement = krishiv_sql::parse_statement(&resolved, &env.parser).map_err(|e| {
@@ -451,10 +455,10 @@ impl DataFrame {
             Err(e) if lenient => return Ok(failed(mode, &parsed, None, &e)),
             Err(e) => return Err(e),
         }
-        // A cached relation with data shows as Spark's `InMemoryTableScan` (PY-036): the plan
-        // that would run, its cached subplans replaced by scans of their snapshots.
+        // A cached relation shows as Spark's `InMemoryTableScan` (PY-036): the plan that would
+        // run, its cached subplans replaced by scans of their snapshots, filled or not.
         self.session.register_pending_caches().await;
-        let (substituted, lease) = match self.cache_substituted(&analysis) {
+        let (substituted, lease) = match self.cache_shown(&analysis) {
             Ok(s) => s,
             Err(e) if lenient => return Ok(failed(mode, &parsed, Some(&analysis), &e)),
             Err(e) => return Err(e),
@@ -470,7 +474,7 @@ impl DataFrame {
                             .collect();
                     let mut tree = physical.explain_all();
                     if substituted.is_some() {
-                        let relations = self.cache_relations(&analysis, &lease.scans).await;
+                        let relations = self.cache_relations(&analysis, &lease.scans, mode).await;
                         in_memory_scans(&mut tree, &relations);
                     }
                     (optimized, tree, scanned)
@@ -802,11 +806,12 @@ impl DataFrame {
         &'a self,
         analysis: &'a Analysis,
         scans: &'a [CacheScan],
+        mode: ExplainMode,
     ) -> BoxFuture<'a, Vec<CacheRelation>> {
         Box::pin(async move {
             let mut out = Vec::with_capacity(scans.len());
             for cached in scans {
-                let tree = self.cached_tree(analysis, cached).await;
+                let tree = self.cached_tree(analysis, cached, mode).await;
                 let columns: Vec<String> = cached
                     .output
                     .iter()
@@ -814,7 +819,13 @@ impl DataFrame {
                     .collect();
                 // Spark prints the cached plan's whole output before the level, whatever the
                 // query reads: `InMemoryRelation [a#0, b#1], StorageLevel(..)`.
-                let detail = format!("[{}], {}", columns.join(", "), cached.level.spark_text());
+                let mut detail = format!("[{}], {}", columns.join(", "), cached.level.spark_text());
+                // Only `FORMATTED`'s arguments list the order the cached rows are in.
+                let keys = ordering::output_ordering(&cached.node);
+                if mode == ExplainMode::Formatted && !keys.is_empty() {
+                    let keys: Vec<String> = keys.iter().map(ToString::to_string).collect();
+                    let _ = write!(detail, ", [{}]", keys.join(", "));
+                }
                 out.push(CacheRelation {
                     hidden: cached.name.clone(),
                     columns,
@@ -839,7 +850,12 @@ impl DataFrame {
     }
 
     /// The physical plan of one cached subplan, reading the caches below it.
-    async fn cached_tree(&self, analysis: &Analysis, cached: &CacheScan) -> Option<ExplainNode> {
+    async fn cached_tree(
+        &self,
+        analysis: &Analysis,
+        cached: &CacheScan,
+        mode: ExplainMode,
+    ) -> Option<ExplainNode> {
         let plan = Plan::try_new(Arc::clone(&cached.node)).ok()?;
         let own = AnalyzedPlan {
             plan,
@@ -854,7 +870,7 @@ impl DataFrame {
             .ok()?;
         let mut tree = physical.explain_all();
         if substituted.is_some() {
-            let relations = self.cache_relations(analysis, &lease.scans).await;
+            let relations = self.cache_relations(analysis, &lease.scans, mode).await;
             in_memory_scans(&mut tree, &relations);
         }
         Some(tree)

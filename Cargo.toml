@@ -105,6 +105,8 @@ arrow-schema-58 = { package = "arrow-schema", version = "58.4", default-features
 # the default build. OpenSSL stays banned (deny.toml). On a bump, re-list
 # `ClientConfigKey` in krishiv-store's `http_clients.rs` `KEYS` (it is non-exhaustive).
 object_store = { version = "=0.14.2", default-features = false }
+# Integer traits of the ORC reader's RLE decoders; already in the tree through arrow.
+num-traits = { version = "0.2", default-features = false }
 # Table URLs of the Delta connector (the kernel's `Url`); already in the tree through
 # object_store and delta_kernel.
 url = { version = "2.5", default-features = false, features = ["std"] }
@@ -176,6 +178,8 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 snap = { version = "1", default-features = false }
 bzip2 = { version = "0.6", default-features = true }
 zstd = { version = "0.14", default-features = false }
+# The Brotli decoder parquet already links (via brotli 9): the Parquet page guard measures a Brotli page before arrow-rs trusts its declared size.
+brotli-decompressor = { version = "6.0.1", default-features = false, features = ["std"] }
 regex = { version = "1.13", default-features = false }
 regex-automata = { version = "0.4", default-features = false }
 regex-syntax = { version = "0.8", default-features = false }
@@ -188,8 +192,9 @@ jiff = { version = "0.2.38", default-features = false }
 icu_collator = { version = "2.4", default-features = false }
 icu_locale_core = { version = "2.4", default-features = false }
 icu_casemap = { version = "2.4", default-features = false }
-slatedb = { version = "0.17", default-features = false }
-foyer = { version = "0.22.6", default-features = false }
+# State backend (ADR 0019, 0.18.1 per its 2026-12-10 update). Exact pins: a SlateDB minor changes its on-disk
+# format and API.
+slatedb = { version = "=0.18.1", default-features = false }
 # Lock-step pin: the connector uses `internal-api` items, which are unstable across
 # minors (P3-T021 design note section 7); a bump reviews the items listed in the
 # connector's crate docs.
@@ -258,6 +263,8 @@ mimalloc = { version = "0.1.52", default-features = false }
 # FFI crate of mimalloc; dev-dependency only, for the allocator-linked test (P2-T012).
 libmimalloc-sys = { version = "0.1.49", default-features = false }
 clap = { version = "4.6", default-features = false }
+# The platform commands of the `krishiv` binary (`login`, `whoami`, `logout`), built in KrishivAI/krishiv-cli.
+krishiv-client = { version = "0.1.0", default-features = false }
 # Live async-task diagnostics (`tokio-console`, P2-T129): off by default, see
 # `crates/krishiv-exec/src/console.rs`.
 console-subscriber = { version = "0.5.0", default-features = false }

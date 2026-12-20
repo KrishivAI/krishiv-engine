@@ -170,12 +170,13 @@ impl ServerHandler for KrishivMcpServer {
         let args = request.arguments.unwrap_or_default();
         let answer = tools.call(name, &args).await;
         let content = vec![ContentBlock::text(answer.text)];
-        Ok(if answer.is_error {
+        let mut result = if answer.is_error {
             CallToolResult::error(content)
         } else {
             CallToolResult::success(content)
-        }
-        .into())
+        };
+        result.structured_content = answer.structured;
+        Ok(result.into())
     }
 }
 

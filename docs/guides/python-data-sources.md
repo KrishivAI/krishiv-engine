@@ -92,10 +92,12 @@ df.write.format("sink").mode("append").save()
 ```
 
 The write runs as one task over every row of the DataFrame and then calls `commit`; if the task fails it calls `abort`
-instead, with `None` for the failed task's message. `mode("overwrite")` passes `overwrite=True` to `writer`.
+instead, with `None` for the failed task's message. If `commit` raises, `abort` runs with the messages `commit` was
+given. `write` must return a `WriterCommitMessage` (or a subclass); anything else fails the task. `mode("overwrite")` passes `overwrite=True` to `writer`.
 
 ## Limits
 
+- Embedded sessions only. A Spark Connect client cannot register or use a Python data source yet.
 - Batch only. `streamReader` and `streamWriter` raise `NOT_IMPLEMENTED`; the streaming classes arrive after 0.3.
 - Partitions run one after the other in the calling process, not in parallel.
 - The rows of a read are held in memory while the scan runs. The cap is a fixed 1 GiB; a read that holds
