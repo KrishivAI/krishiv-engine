@@ -95,6 +95,7 @@ statements below need such a session. There is no Python or server setting for i
 
 ### Grant and revoke
 
+<!-- no-run: needs krishiv.access.provider configured -->
 ```sql
 GRANT SELECT ON TABLE sales.orders TO user:ana;
 GRANT MODIFY ON sales.orders TO user:bob;
@@ -106,6 +107,7 @@ REVOKE SELECT ON TABLE sales.orders FROM user:ana;
 
 A principal is `user:<name>`, `group:<name>` or `role:<name>`. Roles group privileges:
 
+<!-- no-run: needs krishiv.access.provider configured -->
 ```sql
 CREATE ROLE analysts;
 GRANT SELECT ON TABLE sales.orders TO role:analysts;
@@ -124,6 +126,7 @@ effective grants, so an empty result is not an audit that nobody else has access
 A view runs with its **invoker's** rights by default. `SQL SECURITY DEFINER` makes it run with its definer's rights, so
 a view can expose some columns or rows of a table its readers cannot read:
 
+<!-- no-run: needs krishiv.access.provider configured -->
 ```sql
 CREATE OR REPLACE VIEW sales.my_orders SQL SECURITY DEFINER AS
 SELECT id, total FROM sales.orders WHERE owner = 'ana';
