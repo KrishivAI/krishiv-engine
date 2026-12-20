@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Goldens of Spark's `image` data source, from real Spark 4.2.1 and 4.3.0 runs.
 
-On the host the script starts one throw-away `docker run --rm` per release and runs itself inside it. PNG, BMP, GIF, TIFF and
-WBMP inputs are built here byte by byte; JPEG inputs are encoded by the container's JDK. Every input's bytes are stored
-in the fixture (`files`: name -> hex), so a replay writes them to a directory and needs no encoder.
+On the host the script starts one throw-away `docker run --rm` per release and runs itself inside it. PNG,
+BMP, GIF, TIFF and WBMP inputs are built here byte by byte; JPEG inputs are encoded by the container's JDK. Every
+input's bytes are stored in the fixture (`files`: name -> hex), so a replay writes them to a directory and needs no encoder.
 
     python3 tests/scripts/gen_image_source_goldens.py [--only 4.2.1,4.3.0]
 
