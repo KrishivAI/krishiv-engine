@@ -35,7 +35,8 @@ impl DataFrame {
     /// # let s = krishiv_session::Session::new()?;
     /// # let df = futures::executor::block_on(s.sql("SELECT * FROM VALUES (1), (3) t(a)"))?;
     /// let d = futures::executor::block_on(df.describe(&["a"]))?;
-    /// assert_eq!(futures::executor::block_on(d.collect())?[0].num_rows(), 5);
+    /// let batches = futures::executor::block_on(d.collect())?;
+    /// assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 5);
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// ```
     ///
