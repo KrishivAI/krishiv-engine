@@ -173,3 +173,99 @@ async fn an_end_without_its_record_is_damaged_and_named() {
     );
     assert!(message.contains("generations/4"), "{message}");
 }
+
+/// A store whose directory listing misses every `.restore` (a local root lists in no defined
+/// order, so a `.restore` written during the listing may be missed while the later `.end` is
+/// seen). Reads go to the store as usual.
+#[derive(Debug, Default)]
+struct ListMissesRestore(InMemory);
+
+impl std::fmt::Display for ListMissesRestore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ListMissesRestore")
+    }
+}
+
+#[async_trait::async_trait]
+impl object_store::ObjectStore for ListMissesRestore {
+    async fn put_opts(
+        &self,
+        location: &Path,
+        payload: PutPayload,
+        opts: object_store::PutOptions,
+    ) -> object_store::Result<object_store::PutResult> {
+        self.0.put_opts(location, payload, opts).await
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        location: &Path,
+        opts: object_store::PutMultipartOptions,
+    ) -> object_store::Result<Box<dyn object_store::MultipartUpload>> {
+        self.0.put_multipart_opts(location, opts).await
+    }
+
+    async fn get_opts(
+        &self,
+        location: &Path,
+        options: object_store::GetOptions,
+    ) -> object_store::Result<object_store::GetResult> {
+        self.0.get_opts(location, options).await
+    }
+
+    fn delete_stream(
+        &self,
+        locations: futures::stream::BoxStream<'static, object_store::Result<Path>>,
+    ) -> futures::stream::BoxStream<'static, object_store::Result<Path>> {
+        self.0.delete_stream(locations)
+    }
+
+    fn list(
+        &self,
+        prefix: Option<&Path>,
+    ) -> futures::stream::BoxStream<'static, object_store::Result<object_store::ObjectMeta>> {
+        self.0.list(prefix)
+    }
+
+    async fn list_with_delimiter(
+        &self,
+        prefix: Option<&Path>,
+    ) -> object_store::Result<object_store::ListResult> {
+        let mut listed = self.0.list_with_delimiter(prefix).await?;
+        listed
+            .objects
+            .retain(|m| !m.location.as_ref().ends_with(".restore"));
+        Ok(listed)
+    }
+
+    async fn copy_opts(
+        &self,
+        from: &Path,
+        to: &Path,
+        options: object_store::CopyOptions,
+    ) -> object_store::Result<()> {
+        self.0.copy_opts(from, to, options).await
+    }
+}
+
+/// Fable r1 P3 3: a generation listed with its `.end` and without its `.restore` is read once
+/// more, so a newer build's generation that restored is not skipped by the downgrade check.
+#[tokio::test]
+async fn an_ended_generation_listed_without_its_restore_is_read_again() {
+    let store = Arc::new(ListMissesRestore::default());
+    let root = CheckpointRoot::new(Arc::clone(&store) as _, Path::from("q"));
+    let log = CheckpointLog::new(root, W);
+    assert!(log.create_start(1, &start(N + 1)).await.is_ok());
+    assert!(log.create_restore(1, &restore()).await.is_ok());
+    assert!(log.create_end(1, &end()).await.is_ok());
+    assert!(log.create_start(2, &start(N + 1)).await.is_ok());
+    assert!(log.create_end(2, &end()).await.is_ok());
+    let gens = log.generations(None).await.unwrap_or_default();
+    let shape: Vec<_> = gens.iter().map(|g| (g.generation, g.restored)).collect();
+    assert_eq!(shape, vec![(1, true), (2, false)]);
+    let r = generation::check_downgrade(&gens, None, N);
+    assert_eq!(
+        r.map_err(|e| e.error_class()).err(),
+        Some(ErrorClass::InvalidLogVersionMaxSupportedVersion)
+    );
+}

@@ -106,7 +106,9 @@ impl CheckpointLog {
     }
 
     /// The generations above `after` (all of them for `None`), ascending, with `generations/<g>`
-    /// decoded and whether its `.restore` and `.end` exist. Records at or below `after` are not
+    /// decoded and whether its `.restore` and `.end` exist; for a generation listed with an `.end`
+    /// and no `.restore`, the `.restore` is read once after the listing, since a listing need not
+    /// be in key order (a generation that wrote both during it). Records at or below `after` are not
     /// read, so an old damaged one does not stop a start. A `.restore` or `.end` without its
     /// `generations/<g>` (always created first) reads as a damaged record.
     ///
@@ -136,7 +138,13 @@ impl CheckpointLog {
             }
         }
         let mut out = Vec::with_capacity(seen.len());
-        for (g, (has_start, restored, ended)) in seen {
+        for (g, (has_start, mut restored, ended)) in seen {
+            if ended && !restored {
+                // The generation would be skipped as one that cloned nothing (D5 r5). A listing
+                // is not ordered on every store (a local root), so `.restore` written before the
+                // `.end` may be missed: look for it once more (Fable r1 P3 3).
+                restored = self.root.get(&GenerationRestore::path(g)).await?.is_some();
+            }
             let start = if has_start {
                 match self.root.get(&GenerationStart::path(g)).await? {
                     Some(b) => GenerationStart::decode(&b),
