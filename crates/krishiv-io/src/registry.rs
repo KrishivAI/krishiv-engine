@@ -80,6 +80,7 @@ impl FormatRegistry {
         let _ = r.register(Arc::new(crate::avro::AvroFormat));
         let _ = r.register(Arc::new(crate::json::JsonFormat));
         let _ = r.register(Arc::new(crate::text_format::TextFormat));
+        let _ = r.register(Arc::new(crate::binary_file::BinaryFileFormat));
         // Not a Spark source: a Krishiv extension, read-only, in preview.
         let _ = r.register(Arc::new(crate::mcap::McapFormat));
         let _ = r.register(Arc::new(crate::orc::OrcFormat));
@@ -201,7 +202,16 @@ mod tests {
         let r = FormatRegistry::with_defaults();
         assert_eq!(
             r.names(),
-            ["avro", "csv", "json", "mcap", "orc", "parquet", "text"]
+            [
+                "avro",
+                "binaryFile",
+                "csv",
+                "json",
+                "mcap",
+                "orc",
+                "parquet",
+                "text"
+            ]
         );
     }
 }
