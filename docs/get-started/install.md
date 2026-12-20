@@ -153,10 +153,11 @@ is also attached.
 
 ```bash
 cargo add krishiv                 # the library
-cargo install krishiv-cli         # the `krishiv` command, from source
+cargo install krishiv-cli         # the `krishiv` command, from source: the embedded CLI (`krishiv sql`), no `krishiv server`
+cargo install krishiv-cli --features ui,flight-sql,connect,cloud,delta,iceberg,catalog-iceberg-rest   # with the server and the web console
 ```
 
-Building needs Rust 1.97 or newer. Features are additive; the [Rust reference](../reference/rust/index.md) lists them.
+The default `cargo install krishiv-cli` build has no `krishiv server` and no web console (`ui` implies `server`); the prebuilt binaries and the Docker image carry them. [Packaging matrix](../reference/packaging.md) lists each artifact's features. Building needs Rust 1.97 or newer. Features are additive; the [Rust reference](../reference/rust/index.md) lists them.
 
 ## Platforms and versions
 

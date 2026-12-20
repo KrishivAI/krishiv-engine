@@ -42,6 +42,7 @@ fn metrics_with(rows_out: u64, rows_in: u64, compute_ms: u64) -> QueryMetrics {
     m.memory = QueryMemory {
         limit: Some(1 << 30),
         peak_reserved: 1 << 20,
+        ..QueryMemory::default()
     };
     m
 }

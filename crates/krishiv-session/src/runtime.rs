@@ -1000,7 +1000,7 @@ impl EngineRuntime {
         let bus = crate::events::EventBus::new(
             config
                 .get(&c::COMPUTE_ID)
-                .and_then(|v| v.as_str().map(str::to_owned))
+                .and_then(|v| v.as_str().map(|id| id.trim().to_owned()))
                 .filter(|id| !id.is_empty())
                 .unwrap_or_else(crate::events::host_name),
             config

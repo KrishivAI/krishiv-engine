@@ -440,6 +440,7 @@ fn keys_are_stable() {
         ("password", OptionValue::reference("prod", "pg")),
     ];
     let read = LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+        time_travel: None,
         name: vec!["t".to_owned()],
         options: options.map(|(k, v)| (k.to_owned(), v)).into(),
     }));
