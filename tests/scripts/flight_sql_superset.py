@@ -38,6 +38,8 @@ import argparse
 import os
 import sys
 import tempfile
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 DB = "bi_superset"
@@ -126,9 +128,22 @@ def run(addr: str, token: str) -> None:
     sql = database.apply_limit_to_sql(f"SELECT * FROM {DB}.sales ORDER BY amount", 1000)
     df = database.get_df(sql, schema=DB)
     print(f"SQLLAB {sql!r} -> {len(df)} rows")
-    # The rows in the statement's order; amount comes back as a Decimal, day as a date (both compared as text).
-    rows = [(r["region"], float(r["amount"]), str(r["day"])[:10]) for r in df.to_dict("records")]
-    want = [("east", 4.25, "2026-01-02"), ("west", 7.0, "2026-01-01"), ("east", 10.5, "2026-01-01")]
+    # The rows in the statement's order, with their types: DECIMAL(10, 2) arrives as Decimal (never a float), and
+    # DATE in the datetime64 column pandas makes for it, each value at midnight (no time of day).
+    if str(df["day"].dtype) != "datetime64[us]":
+        fail(f"SQL Lab day column is {df['day'].dtype}")
+    records = df.to_dict("records")
+    for r in records:
+        if not isinstance(r["amount"], Decimal):
+            fail(f"SQL Lab amount {r['amount']!r} is not a Decimal")
+        if r["day"] != r["day"].normalize():
+            fail(f"SQL Lab day {r['day']!r} has a time of day")
+    rows = [(r["region"], r["amount"], r["day"].date()) for r in records]
+    want = [
+        ("east", Decimal("4.25"), date(2026, 1, 2)),
+        ("west", Decimal("7.00"), date(2026, 1, 1)),
+        ("east", Decimal("10.50"), date(2026, 1, 1)),
+    ]
     if rows != want:
         fail(f"SQL Lab rows {rows}")
 
