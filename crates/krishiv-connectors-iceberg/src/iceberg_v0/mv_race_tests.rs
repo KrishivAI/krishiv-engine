@@ -312,6 +312,37 @@ fn foreign_change(
     (next, path)
 }
 
+/// Review of #1402 (`mv_sink.rs:150`): a ref dropped after the check is a conflict, never made again
+/// from the table's other lineage by the retry.
+#[test]
+fn a_ref_dropped_after_the_check_is_a_conflict_not_a_new_ref() {
+    let f = Fixture::new(ixn_schema());
+    let sink = f.sink("main");
+    let head = f
+        .append(&sink, &commit(own(), 1), vec![range(0, 2)])
+        .unwrap();
+    let dropped = foreign_change(&f.catalog, |b| b.remove_ref("main"));
+    let fired = in_the_window(&f.catalog, dropped);
+
+    let err = f
+        .env
+        .rt
+        .block_on(sink.append(&commit(own(), 2), "t", head, vec![range(2, 4)]))
+        .unwrap_err();
+    assert!(
+        fired.load(Ordering::SeqCst),
+        "the ref was dropped in the window"
+    );
+    assert!(
+        format!("{err:?}").contains("ref dropped"),
+        "a conflict naming the dropped ref: {err:?}"
+    );
+    assert!(
+        f.catalog.metadata().current_snapshot().is_none(),
+        "no ref made again"
+    );
+}
+
 /// Review of 0a3a8ada6 finding 2: the refresh maps Q again on the new head and commits, `y`
 /// taking the id after the foreign `z`; no id is used twice.
 #[test]

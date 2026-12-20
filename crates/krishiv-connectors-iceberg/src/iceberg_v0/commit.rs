@@ -122,6 +122,9 @@ pub(crate) const CHECK_MISSING: &str = "files to delete";
 /// The check of a metadata-only DELETE whose row filter matches a file a
 /// concurrent commit added only in part.
 pub(crate) const CHECK_PARTIAL: &str = "files matched in part";
+/// The check of a write validated from a snapshot of its ref whose ref is gone from the table: a
+/// retry would create the ref again, from another lineage.
+pub(crate) const CHECK_REF_DROPPED: &str = "ref dropped";
 
 /// Java's `TableProperties.COMMIT_NUM_RETRIES`.
 const COMMIT_NUM_RETRIES: &str = "commit.retry.num-retries";
@@ -748,6 +751,21 @@ impl Loop<'_> {
             return Ok(());
         }
         let head = self.head(m).flatten();
+        // The write was checked against a snapshot of its ref: a ref dropped since must not be made
+        // again from the table's other lineage by the next attempt.
+        if matches!(self.validation.start, Some(Some(_)))
+            && head.is_none()
+            && self.head(m).is_some()
+        {
+            return Err(self.conflict(
+                m,
+                CHECK_REF_DROPPED,
+                format!(
+                    "the ref {} was dropped after the write was checked against it.",
+                    self.ids.branch
+                ),
+            ));
+        }
         match validate(
             self.cx.io,
             m,
