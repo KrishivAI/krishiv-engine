@@ -12,6 +12,7 @@
 pub mod ack;
 pub mod checkpoint_file;
 pub mod context;
+pub mod coordinator;
 pub mod delivery;
 pub mod late;
 pub mod late_rows;
@@ -21,6 +22,7 @@ pub mod output_mode;
 pub mod propagate;
 pub mod sink;
 pub mod source;
+pub mod task;
 pub mod watermark;
 
 pub use ack::{BarrierAck, EventTimeStats};

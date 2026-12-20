@@ -1,0 +1,6121 @@
+{
+ "spark": "4.1.4",
+ "iceberg": "1.12.0",
+ "inserts": [
+  "(5, 'e', 'x', 2.5D), (1, 'a', 'y', 1.5D), (9, NULL, 'x', CAST('NaN' AS DOUBLE))",
+  "(3, 'c', 'x', -0.0D), (NULL, 'n', 'y', 0.0D), (7, 'b', 'x', NULL)",
+  "(2, 'd', 'y', -1.5D), (8, 'A', 'x', 9.0D), (4, 'b', 'y', 0.5D)"
+ ],
+ "cases": [
+  {
+   "name": "binpack.ordered-table",
+   "partitioned": false,
+   "alter": "WRITE ORDERED BY s DESC NULLS LAST, id",
+   "args": "options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 1,
+     "rows": [
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "binpack.locally-ordered-table",
+   "partitioned": false,
+   "alter": "WRITE LOCALLY ORDERED BY id DESC",
+   "args": "options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 1,
+     "rows": [
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "binpack.explicit.ordered-table",
+   "partitioned": false,
+   "alter": "WRITE ORDERED BY s DESC NULLS LAST, id",
+   "args": "strategy => 'binpack', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 1,
+     "rows": [
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "binpack.partitioned.ordered-table",
+   "partitioned": true,
+   "alter": "WRITE ORDERED BY s DESC NULLS LAST, id",
+   "args": "options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 6,
+    "added_data_files_count": 2,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 4,
+     "sort_order_id": 1,
+     "rows": [
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ]
+     ]
+    },
+    {
+     "records": 5,
+     "sort_order_id": 1,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "binpack.with-sort-order",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'binpack', sort_order => 'id', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot set rewrite mode, it has already been set to BIN-PACK"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "sort.table-order",
+   "partitioned": false,
+   "alter": "WRITE ORDERED BY s DESC NULLS LAST, id",
+   "args": "strategy => 'sort', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 1,
+     "rows": [
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "sort.table-local-order",
+   "partitioned": false,
+   "alter": "WRITE LOCALLY ORDERED BY id DESC",
+   "args": "strategy => 'sort', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 1,
+     "rows": [
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "sort.partitioned.table-order",
+   "partitioned": true,
+   "alter": "WRITE ORDERED BY s DESC NULLS LAST, id",
+   "args": "strategy => 'sort', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 6,
+    "added_data_files_count": 2,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 4,
+     "sort_order_id": 1,
+     "rows": [
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ]
+     ]
+    },
+    {
+     "records": 5,
+     "sort_order_id": 1,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "sort.partitioned.distributed",
+   "partitioned": true,
+   "alter": "WRITE DISTRIBUTED BY PARTITION LOCALLY ORDERED BY id",
+   "args": "strategy => 'sort', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 6,
+    "added_data_files_count": 2,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 4,
+     "sort_order_id": 1,
+     "rows": [
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 5,
+     "sort_order_id": 1,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "sort.no-table-order",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'sort', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot sort data without a valid sort order, table 'c.db.t9' is unsorted and no sort order is provided"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "sort.no-table-order.partitioned",
+   "partitioned": true,
+   "alter": null,
+   "args": "strategy => 'sort', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot sort data without a valid sort order, table 'c.db.t10' is unsorted and no sort order is provided"
+   },
+   "files": [
+    {
+     "records": 1,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ]
+     ]
+    },
+    {
+     "records": 1,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ]
+     ]
+    },
+    {
+     "records": 1,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ]
+     ]
+    },
+    {
+     "records": 2,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 2,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 2,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "sort.upper-case",
+   "partitioned": false,
+   "alter": "WRITE ORDERED BY s DESC NULLS LAST, id",
+   "args": "strategy => 'SORT', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 1,
+     "rows": [
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "strategy.unknown",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'nope', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "unsupported strategy: nope. Only binpack or sort is supported"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "strategy.empty",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => '', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "unsupported strategy: . Only binpack or sort is supported"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "order.alone",
+   "partitioned": false,
+   "alter": null,
+   "args": "sort_order => 'id', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "order.overrides-table",
+   "partitioned": false,
+   "alter": "WRITE ORDERED BY s DESC NULLS LAST, id",
+   "args": "strategy => 'sort', sort_order => 'id DESC', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "order.same-as-table",
+   "partitioned": false,
+   "alter": "WRITE LOCALLY ORDERED BY id DESC",
+   "args": "strategy => 'sort', sort_order => 'id DESC NULLS LAST', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 1,
+     "rows": [
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "order.partitioned",
+   "partitioned": true,
+   "alter": null,
+   "args": "strategy => 'sort', sort_order => 'id', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 6,
+    "added_data_files_count": 2,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 4,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 5,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "order.case",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'sort', sort_order => 'ID desc nulls first', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "org.apache.iceberg.exceptions.ValidationException",
+    "message": "Cannot find field 'ID' in struct: struct<1: id: optional int, 2: s: optional string, 3: p: optional string, 4: d: optional double>"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "order.asc-nulls-last",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'sort', sort_order => 'id ASC NULLS LAST', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "order.two",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'sort', sort_order => 'p ASC, s DESC NULLS FIRST', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "order.double",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'sort', sort_order => 'd ASC NULLS FIRST', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "order.double-desc",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'sort', sort_order => 'd DESC NULLS LAST', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "order.bucket",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'sort', sort_order => 'bucket(4, id), id', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "order.truncate",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'sort', sort_order => 'truncate(4, id) DESC, s', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "order.quoted",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'sort', sort_order => '`id` DESC', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "order.unknown-column",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'sort', sort_order => 'nope', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "org.apache.iceberg.exceptions.ValidationException",
+    "message": "Cannot find field 'nope' in struct: struct<1: id: optional int, 2: s: optional string, 3: p: optional string, 4: d: optional double>"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "order.syntax",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'sort', sort_order => 'id DESC NULLS', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Unable to parse sortOrder: id DESC NULLS"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "order.expression",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'sort', sort_order => 'id + 1', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Unable to parse sortOrder: id + 1"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "order.function",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'sort', sort_order => 'upper(s)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.UnsupportedOperationException",
+    "message": "Transform is not supported: upper(s)"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "order.empty",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'sort', sort_order => '', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Unable to parse sortOrder: "
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "order.twice",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'sort', sort_order => 'id, id DESC', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.two",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id, s)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.one",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.mixed",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'sort', sort_order => 'id, zorder(id, s)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot mix identity sort columns and a Zorder or Hilbert sort expression: id, zorder(id, s)"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "zorder.unknown-column",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'sort', sort_order => 'zorder(id, nope)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot find column 'nope' in table schema (case sensitive = false): struct<1: id: optional int, 2: s: optional string, 3: p: optional string, 4: d: optional double>"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "options.unknown.sort",
+   "partitioned": false,
+   "alter": "WRITE ORDERED BY s DESC NULLS LAST, id",
+   "args": "strategy => 'sort', options => map('rewrite-all', 'true', 'nope', '1')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use options [nope], they are not supported by the action or the rewriter SORT"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "options.compression-factor",
+   "partitioned": false,
+   "alter": "WRITE ORDERED BY s DESC NULLS LAST, id",
+   "args": "strategy => 'sort', options => map('rewrite-all', 'true', 'compression-factor', '1.5')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 1,
+     "rows": [
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "options.compression-factor.zero",
+   "partitioned": false,
+   "alter": "WRITE ORDERED BY s DESC NULLS LAST, id",
+   "args": "strategy => 'sort', options => map('rewrite-all', 'true', 'compression-factor', '0')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "'compression-factor' is set to 0.0 but must be > 0"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "options.shuffle-partitions",
+   "partitioned": false,
+   "alter": "WRITE ORDERED BY s DESC NULLS LAST, id",
+   "args": "strategy => 'sort', options => map('rewrite-all', 'true', 'shuffle-partitions-per-file', '2')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 1,
+     "rows": [
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "options.shuffle-partitions.zero",
+   "partitioned": false,
+   "alter": "WRITE ORDERED BY s DESC NULLS LAST, id",
+   "args": "strategy => 'sort', options => map('rewrite-all', 'true', 'shuffle-partitions-per-file', '0')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "'shuffle-partitions-per-file' is set to 0 but must be > 0"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "options.compression-factor.binpack",
+   "partitioned": false,
+   "alter": null,
+   "args": "options => map('rewrite-all', 'true', 'compression-factor', '1.5')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot use options [compression-factor], they are not supported by the action or the rewriter BIN-PACK"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.all",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'id IS NOT NULL OR id IS NULL', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.none",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'id > 100', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 0,
+    "added_data_files_count": 0,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.some-files",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'id > 8', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 1,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.two-files",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'id >= 8', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 2,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 6,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.partition",
+   "partitioned": true,
+   "alter": null,
+   "args": "where => 'p = \"x\"', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 1,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ]
+     ]
+    },
+    {
+     "records": 1,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ]
+     ]
+    },
+    {
+     "records": 2,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 5,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.partition-and-column",
+   "partitioned": true,
+   "alter": null,
+   "args": "where => 'p = \"x\" AND id = 9', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 1,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 1,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ]
+     ]
+    },
+    {
+     "records": 1,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ]
+     ]
+    },
+    {
+     "records": 1,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ]
+     ]
+    },
+    {
+     "records": 2,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 2,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 2,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.in",
+   "partitioned": true,
+   "alter": null,
+   "args": "where => 'p IN (\"y\", \"z\")', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 1,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ]
+     ]
+    },
+    {
+     "records": 2,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 2,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    },
+    {
+     "records": 4,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.starts-with",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 's LIKE \"e%\"', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 2,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 6,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.like",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 's LIKE \"%e\"', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot convert Spark filter: (s IS NOT NULL) AND (s LIKE '%e' ESCAPE '\\') to Iceberg expression"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.not",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'NOT (id < 8)', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 2,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 6,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.null",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'id IS NULL', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 1,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.null-safe",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'id <=> 9', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 1,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.cast",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'id = \"9\"', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 1,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.long-literal",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'id = 9L', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 1,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.nan",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'isnan(d)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot translate Spark expression: isnan(d#9234) to data source filter"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.function",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'upper(s) = \"E\"', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot convert Spark filter: (s IS NOT NULL) AND (UPPER(s) = 'E') to Iceberg expression"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.arithmetic",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'id + 1 = 10', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot convert Spark filter: (id IS NOT NULL) AND ((id + 1) = 10) to Iceberg expression"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.half-function",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'id = 9 AND upper(s) = \"E\"', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot convert Spark filter: ((id IS NOT NULL) AND (s IS NOT NULL)) AND ((id = 9) AND (UPPER(s) = 'E')) to Iceberg expression"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.foldable",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'id = 4 + 5', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 1,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.system-bucket",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'system.bucket(4, id) = 0', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot parse predicates in where option: system.bucket(4, id) = 0"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.column-column",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'id = d', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot convert Spark filter: ((id IS NOT NULL) AND (d IS NOT NULL)) AND (CAST(id AS double) = d) to Iceberg expression"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.true",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'true', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 3,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 9,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ],
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.false",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'false', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 0,
+    "added_data_files_count": 0,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.not-boolean",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'id', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot parse predicates in where option: id"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.udf",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'my_udf(id)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "org.apache.iceberg.exceptions.ValidationException",
+    "message": "Cannot find field 'pythonUDF0' in struct: struct<1: id: optional int, 2: s: optional string, 3: p: optional string, 4: d: optional double>"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.subquery",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'id IN (SELECT 9)', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "org.apache.spark.SparkUnsupportedOperationException",
+    "message": "UnresolvedTableSpec doesn't have a data type"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.unknown-column",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'nope = 1', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot parse predicates in where option: nope = 1"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.syntax",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'id >', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot parse predicates in where option: id >"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.empty",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => '', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "Cannot parse predicates in where option: "
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.case",
+   "partitioned": false,
+   "alter": null,
+   "args": "where => 'ID = 9', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 1,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.sort",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'sort', sort_order => 'id DESC', where => 'id >= 8', options => map('rewrite-all', 'true')",
+   "result": {
+    "rewritten_data_files_count": 2,
+    "added_data_files_count": 1,
+    "failed_data_files_count": 0,
+    "removed_delete_files_count": 0
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 6,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ],
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.bad-and-strategy-bad",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'nope', where => 'id >', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "java.lang.IllegalArgumentException",
+    "message": "unsupported strategy: nope. Only binpack or sort is supported"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "where.bad-and-order-bad",
+   "partitioned": false,
+   "alter": null,
+   "args": "strategy => 'sort', sort_order => 'nope', where => 'id >', options => map('rewrite-all', 'true')",
+   "error": {
+    "type": "org.apache.iceberg.exceptions.ValidationException",
+    "message": "Cannot find field 'nope' in struct: struct<1: id: optional int, 2: s: optional string, 3: p: optional string, 4: d: optional double>"
+   },
+   "files": [
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       2,
+       "d",
+       "y",
+       "-1.5"
+      ],
+      [
+       8,
+       "A",
+       "x",
+       "9.0"
+      ],
+      [
+       4,
+       "b",
+       "y",
+       "0.5"
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       3,
+       "c",
+       "x",
+       "-0.0"
+      ],
+      [
+       null,
+       "n",
+       "y",
+       "0.0"
+      ],
+      [
+       7,
+       "b",
+       "x",
+       null
+      ]
+     ]
+    },
+    {
+     "records": 3,
+     "sort_order_id": 0,
+     "rows": [
+      [
+       5,
+       "e",
+       "x",
+       "2.5"
+      ],
+      [
+       1,
+       "a",
+       "y",
+       "1.5"
+      ],
+      [
+       9,
+       null,
+       "x",
+       "nan"
+      ]
+     ]
+    }
+   ]
+  }
+ ]
+}

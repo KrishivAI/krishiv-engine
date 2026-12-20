@@ -26,18 +26,19 @@ use crate::orc::{error, proto};
 /// or for a specific stripe.
 #[derive(Debug, Clone)]
 pub(crate) struct ColumnStatistics {
-    number_of_values: u64,
-    /// Use aid in 'IS NULL' predicates
-    has_null: bool,
+    /// `None` when the writer left it out (older writers may).
+    number_of_values: Option<u64>,
+    /// Use aid in 'IS NULL' predicates; `None` when the writer left it out.
+    has_null: Option<bool>,
     type_statistics: Option<TypeStatistics>,
 }
 
 impl ColumnStatistics {
-    pub(crate) fn number_of_values(&self) -> u64 {
+    pub(crate) fn number_of_values(&self) -> Option<u64> {
         self.number_of_values
     }
 
-    pub(crate) fn has_null(&self) -> bool {
+    pub(crate) fn has_null(&self) -> Option<bool> {
         self.has_null
     }
 
@@ -50,21 +51,24 @@ impl ColumnStatistics {
 pub(crate) enum TypeStatistics {
     /// For TinyInt, SmallInt, Int and BigInt
     Integer {
-        min: i64,
-        max: i64,
+        /// `None` when the writer left the bound out (it is not zero).
+        min: Option<i64>,
+        max: Option<i64>,
         /// If sum overflows then recorded as None
         sum: Option<i64>,
     },
     /// For Float and Double
     Double {
-        min: f64,
-        max: f64,
+        /// `None` when the writer left the bound out (it is not zero).
+        min: Option<f64>,
+        max: Option<f64>,
         /// If sum overflows then recorded as None
         sum: Option<f64>,
     },
     String {
-        lower_bound: String,
-        upper_bound: String,
+        /// `None` when the file gives neither the exact value nor a bound.
+        lower_bound: Option<String>,
+        upper_bound: Option<String>,
         /// Total length of all strings
         sum: i64,
         /// If true, 'min' is an exact minimum. If false, it is a lower bound.
@@ -81,9 +85,9 @@ pub(crate) enum TypeStatistics {
         sum: String,
     },
     Date {
-        /// Days since epoch
-        min: i32,
-        max: i32,
+        /// Days since epoch; `None` when the writer left the bound out.
+        min: Option<i32>,
+        max: Option<i32>,
     },
     Binary {
         // Total number of bytes across all values
@@ -96,8 +100,9 @@ pub(crate) enum TypeStatistics {
         min: i64,
         max: i64,
         /// Milliseconds since UNIX epoch
-        min_utc: i64,
-        max_utc: i64,
+        /// `None` from writers before ORC-135, which do not record them.
+        min_utc: Option<i64>,
+        max_utc: Option<i64>,
     },
     Collection {
         min_children: u64,
@@ -110,43 +115,42 @@ impl TryFrom<&proto::ColumnStatistics> for ColumnStatistics {
     type Error = error::OrcError;
 
     fn try_from(value: &proto::ColumnStatistics) -> Result<Self, Self::Error> {
-        let type_statistics = if value.number_of_values() == 0 {
+        let type_statistics = if value.number_of_values == Some(0) {
             None
         } else if let Some(stats) = &value.int_statistics {
             Some(TypeStatistics::Integer {
-                min: stats.minimum(),
-                max: stats.maximum(),
+                min: stats.minimum,
+                max: stats.maximum,
                 sum: stats.sum,
             })
         } else if let Some(stats) = &value.double_statistics {
             Some(TypeStatistics::Double {
-                min: stats.minimum(),
-                max: stats.maximum(),
+                min: stats.minimum,
+                max: stats.maximum,
                 sum: stats.sum,
             })
         } else if let Some(stats) = &value.string_statistics {
-            let (lower_bound, is_exact_min) = stats
-                .minimum
-                .as_deref()
-                .map(|s| (s, true))
-                .unwrap_or_else(|| (stats.lower_bound(), false));
-            let (upper_bound, is_exact_max) = stats
-                .maximum
-                .as_deref()
-                .map(|s| (s, true))
-                .unwrap_or_else(|| (stats.upper_bound(), false));
+            let (lower_bound, is_exact_min) = match &stats.minimum {
+                Some(m) => (Some(m.clone()), true),
+                None => (stats.lower_bound.clone(), false),
+            };
+            let (upper_bound, is_exact_max) = match &stats.maximum {
+                Some(m) => (Some(m.clone()), true),
+                None => (stats.upper_bound.clone(), false),
+            };
             Some(TypeStatistics::String {
-                lower_bound: lower_bound.to_owned(),
-                upper_bound: upper_bound.to_owned(),
+                lower_bound,
+                upper_bound,
                 sum: stats.sum(),
                 is_exact_min,
                 is_exact_max,
             })
         } else if let Some(stats) = &value.bucket_statistics {
-            // TODO: false count?
-            Some(TypeStatistics::Bucket {
-                true_count: stats.count[0], // TODO: safety check this
-            })
+            // Krishiv: an empty bucket message carries no count; treat it as no statistics.
+            stats
+                .count
+                .first()
+                .map(|&true_count| TypeStatistics::Bucket { true_count })
         } else if let Some(stats) = &value.decimal_statistics {
             Some(TypeStatistics::Decimal {
                 min: stats.minimum().to_owned(),
@@ -155,8 +159,8 @@ impl TryFrom<&proto::ColumnStatistics> for ColumnStatistics {
             })
         } else if let Some(stats) = &value.date_statistics {
             Some(TypeStatistics::Date {
-                min: stats.minimum(),
-                max: stats.maximum(),
+                min: stats.minimum,
+                max: stats.maximum,
             })
         } else if let Some(stats) = &value.binary_statistics {
             Some(TypeStatistics::Binary { sum: stats.sum() })
@@ -164,8 +168,8 @@ impl TryFrom<&proto::ColumnStatistics> for ColumnStatistics {
             Some(TypeStatistics::Timestamp {
                 min: stats.minimum(),
                 max: stats.maximum(),
-                min_utc: stats.minimum_utc(),
-                max_utc: stats.maximum_utc(),
+                min_utc: stats.minimum_utc,
+                max_utc: stats.maximum_utc,
             })
         } else {
             value
@@ -178,8 +182,8 @@ impl TryFrom<&proto::ColumnStatistics> for ColumnStatistics {
                 })
         };
         Ok(Self {
-            number_of_values: value.number_of_values(),
-            has_null: value.has_null(),
+            number_of_values: value.number_of_values,
+            has_null: value.has_null,
             type_statistics,
         })
     }
