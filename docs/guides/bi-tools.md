@@ -40,7 +40,8 @@ DBeaver connects through a generic JDBC driver entry that you create once.
 What works: the navigator shows catalog `spark_catalog` with its databases, their tables and views, and each table's
 columns with the driver's JDBC type names (`INT` shows as `INTEGER`, `STRING` as `VARCHAR`); temporary views of the connection's session appear under the empty catalog. The
 SQL editor runs any statement (queries, DML, DDL, `SET`), the data editor pages through a table, and an `INSERT`
-reports the rows it wrote. Names with `_` or `%` are matched exactly: the server reports `\` as its search-string
+into a file-format table reports the rows it wrote (into a Delta or Iceberg table it reports `0`; see
+[Flight SQL, Not supported yet](flight-sql.md#not-supported-yet)). Names with `_` or `%` are matched exactly: the server reports `\` as its search-string
 escape, which DBeaver puts before those characters.
 
 Not available: primary and foreign keys and indexes (Spark tables have none, so the tabs are empty), procedures and

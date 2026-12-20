@@ -82,14 +82,19 @@ cur.adbc_ingest("scratch", arrow_table, temporary=True)  # a table of this sessi
 
 The update count (JDBC `executeUpdate`, ADBC `execute_update`) is:
 
-- the statement's `num_affected_rows` result, where it has one (`UPDATE`, `DELETE`, `MERGE` on a Delta table);
+- the statement's `num_affected_rows` result, where it has one and it is not negative (`UPDATE`, `DELETE`, `MERGE`
+  on a Delta table; a Delta `DELETE` that drops whole files reports `-1` there, so its count is `0`);
 - else the rows that an `INSERT` or a `CREATE TABLE AS SELECT` wrote to a file-format table (a multi-table `INSERT`
   sums its clauses; writes to Delta and Iceberg tables are not counted here);
 - else `0` (DDL, `SET`).
 
-A prepared update sums the counts of its bound rows. The rows written are read from the `system.queries` history: a
-multi-table `INSERT` with more clauses than `krishiv.system.queries.capacity` counts too few, because the history has
-dropped its first clauses' rows. Temporary views are listed under the empty catalog: local ones in the empty schema, global ones in
+A prepared update sums the counts of its bound rows. The rows written are read from the `system.queries` history,
+which drops a principal's oldest finished rows past any of three bounds: `krishiv.system.queries.capacity` rows in all
+(default 10,000), 1,000 finished rows per principal, and 64 MiB of rows. The principal's other queries running at the
+same time take room too. A multi-table `INSERT` whose clauses go past a bound counts too few, because the history has
+dropped its first clauses' rows.
+
+Temporary views are listed under the empty catalog: local ones in the empty schema, global ones in
 `global_temp`, so `adbc_get_objects` and JDBC's `getTables` both find them. The ADBC and JDBC behaviour above was
 observed with the ADBC Flight SQL driver and the Arrow Flight SQL JDBC driver 19.0.0.
 

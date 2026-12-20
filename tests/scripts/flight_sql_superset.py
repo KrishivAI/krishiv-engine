@@ -126,8 +126,11 @@ def run(addr: str, token: str) -> None:
     sql = database.apply_limit_to_sql(f"SELECT * FROM {DB}.sales ORDER BY amount", 1000)
     df = database.get_df(sql, schema=DB)
     print(f"SQLLAB {sql!r} -> {len(df)} rows")
-    if len(df) != 3:
-        fail(f"SQL Lab read {len(df)} rows")
+    # The rows in the statement's order; amount comes back as a Decimal, day as a date (both compared as text).
+    rows = [(r["region"], float(r["amount"]), str(r["day"])[:10]) for r in df.to_dict("records")]
+    want = [("east", 4.25, "2026-01-02"), ("west", 7.0, "2026-01-01"), ("east", 10.5, "2026-01-01")]
+    if rows != want:
+        fail(f"SQL Lab rows {rows}")
 
     # A chart: a dataset synced from the table, then a count-and-sum by region query object.
     dataset = SqlaTable(table_name="sales", schema=DB, database=database)
