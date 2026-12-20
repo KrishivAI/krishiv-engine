@@ -286,7 +286,9 @@ impl IcebergMvTable {
         let w = self.writer()?;
         let commit_head = head;
         let head = self.head_snapshot(&commit_head)?;
-        let base = self.committer.load(false).await?;
+        // Every snapshot: a refs-only answer can omit an epoch another attempt landed under
+        // the ref, and the replay check below would append the group twice (CodeRabbit, #1402).
+        let base = self.committer.load(true).await?;
         self.same_table(&commit_head, &base)?;
         // `check` read `head` moments ago; a later head is a commit after it, which the
         // validation below judges. A missing ref or an earlier head is a broken caller.
