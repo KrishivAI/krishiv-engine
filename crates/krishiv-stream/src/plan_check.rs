@@ -301,6 +301,10 @@ fn not_match(stored: &[OperatorDescriptor], plan: &[OperatorDescriptor]) -> Kris
 }
 
 /// Key, then value, for every state both sides have. A state only the plan has is new.
+///
+/// States pair by name within an operator, under both matchings (Fable r1 nit 4): a stored state
+/// the plan no longer declares is not compared (its data is left unread), and a plan state with
+/// no stored one is new and starts empty (tested, `states_pair_by_name_within_an_operator`).
 fn check_schemas(
     stored: &OperatorDescriptor,
     plan: &OperatorDescriptor,

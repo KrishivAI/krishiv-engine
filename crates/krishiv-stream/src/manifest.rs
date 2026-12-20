@@ -59,8 +59,8 @@ pub struct Manifest {
     /// The plan's stateful operators by id, with their schemas (design D1, D2); a restart checks
     /// its plan against them before any state is read. Ordinals are `0..len`, each once.
     pub operators: BTreeMap<StateOperatorId, StoredOperator>,
-    /// The id the next new operator gets; ids are never reused, so every id in `operators` (and
-    /// in `state`) is below it.
+    /// The id the next new operator gets; ids are never reused, so every id in `operators` is
+    /// below it. Every id in `state` is one of `operators` (decode checks both).
     pub next_operator_id: u32,
     /// The version of the build that wrote this manifest (`ENGINE_VERSION`); named in a refusal.
     pub engine_version: String,
@@ -722,6 +722,13 @@ mod wire {
                 }
             }
             check_operators(&operators, self.next_operator_id)?;
+            // Every state belongs to an operator the plan check sees (Fable r1 nit 3).
+            if let Some(id) = state.keys().find(|id| !operators.contains_key(id)) {
+                return Err(format!(
+                    "state of operator id {} names no operator in `operators`",
+                    id.0
+                ));
+            }
             if self.engine_version.is_empty() {
                 return Err("engine_version is empty".to_owned());
             }

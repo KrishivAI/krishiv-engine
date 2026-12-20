@@ -411,3 +411,18 @@ pub(crate) fn newer_version_bytes(epoch: u64) -> Vec<u8> {
     let json = wire::ManifestJson::from_manifest(&m).unwrap();
     crate::checkpoint_file::encode("manifest", MANIFEST_FORMAT_VERSION + 1, W, &json).unwrap()
 }
+
+/// Fable r1 nit 3: a state entry whose operator is not in `operators` does not decode, so the
+/// plan check sees every operator that has state.
+#[test]
+fn state_of_an_operator_not_in_operators_is_refused() {
+    let mut m = sample();
+    let snaps = m.state.remove(&StateOperatorId(4)).unwrap();
+    m.state.insert(StateOperatorId(2), snaps);
+    let err = Manifest::decode(&m.encode(W).unwrap()).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("state of operator id 2 names no operator in `operators`"),
+        "{err}"
+    );
+}

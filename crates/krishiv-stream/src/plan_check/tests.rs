@@ -361,3 +361,39 @@ fn a_newer_value_encoding_is_the_version_error_even_without_the_schema_check() {
         }
     }
 }
+
+/// Fable r1 nit 4: within a paired operator, states pair by name under both matchings: a stored
+/// state the plan dropped is not compared and a plan state with no stored one is new, even when
+/// their schemas differ; a state both have is still compared.
+#[test]
+fn states_pair_by_name_within_an_operator() {
+    let with = |names: &[(&str, DataType)]| {
+        let mut op = OperatorDescriptor::new(OperatorKind::StateStoreSave, vec![], vec![]);
+        op.states = names
+            .iter()
+            .map(|(n, ty)| {
+                (
+                    (*n).to_owned(),
+                    StateSchemas {
+                        key: key(true, ty.clone()),
+                        value: vec![count()],
+                        value_encoding_version: 1,
+                    },
+                )
+            })
+            .collect();
+        vec![op]
+    };
+    let stored = with(&[("dropped", DataType::Long), ("kept", DataType::Long)]);
+    let plan = with(&[("kept", DataType::Long), ("added", DataType::String)]);
+    let changed = with(&[("kept", DataType::String)]);
+    for matching in [Matching::Ordinal, Matching::Lineage] {
+        assert!(check_operators(&stored, &plan, matching, true).is_ok());
+        assert_eq!(
+            check_operators(&stored, &changed, matching, true)
+                .unwrap_err()
+                .error_class(),
+            ErrorClass::StateStoreKeySchemaNotCompatible
+        );
+    }
+}
