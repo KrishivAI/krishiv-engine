@@ -630,6 +630,24 @@ impl<'a> ContinuousLoop<'a> {
         let io = self.core.io;
         let mut starts = Offsets::new();
         let mut units: BTreeMap<TaskId, Vec<(SourceSplit, ReadUnit)>> = BTreeMap::new();
+        // R2: the coordinator finds new splits too (a Kafka partition added while the query
+        // runs): a listed split it never saw joins the found ones. Found splits live in memory
+        // only; after a failure `begin` lists them again, as no record holds their start.
+        for source in &self.core.config.sources {
+            for split in io.splits(*source).await? {
+                let known = self.positions.contains_key(&split)
+                    || self.ended.contains(&split)
+                    || self.moved.contains_key(&split)
+                    || self.core.assignment.owner(&split).is_some()
+                    || self
+                        .stored
+                        .values()
+                        .any(|r| r.start_offsets.contains_key(&split));
+                if !known {
+                    let _new = self.found.insert(split);
+                }
+            }
+        }
         // A record stored before a failure (its request went out, its cut did not land) is
         // reused: its new splits start at its starts; the splits found since wait for the next.
         let stored = self.stored.remove(&epoch);

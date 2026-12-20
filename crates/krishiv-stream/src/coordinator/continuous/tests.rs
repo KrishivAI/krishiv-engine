@@ -226,6 +226,9 @@ struct FakeIo {
     owned: Mutex<BTreeMap<TaskId, Vec<SourceSplit>>>,
     /// Per epoch, a split the first ack of that epoch reports as found (`new_splits`).
     finds: Mutex<BTreeMap<u64, SourceSplit>>,
+    /// Splits `splits` lists besides `s0` and `s1` once that many barrier requests were sent,
+    /// counted per task (added to the source while the query runs).
+    added: Mutex<Vec<(usize, SourceSplit)>>,
     /// Each request's new units: (request epoch, task partition, split).
     assigned: Mutex<Vec<(u64, u32, SourceSplit)>>,
     /// Per request epoch, a task partition that answers it with `Ended` (R15).
@@ -254,6 +257,7 @@ impl FakeIo {
             requests: AtomicUsize::new(0),
             owned: Mutex::new(BTreeMap::new()),
             finds: Mutex::new(BTreeMap::new()),
+            added: Mutex::new(Vec::new()),
             assigned: Mutex::new(Vec::new()),
             ends: Mutex::new(BTreeMap::new()),
             reads: Mutex::new(Vec::new()),
@@ -385,7 +389,17 @@ impl CoordinatorIo for FakeIo {
     }
 
     fn splits(&self, _source: SourceId) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>> {
-        Box::pin(async { Ok(vec![split(0), split(1)]) })
+        let mut listed = vec![split(0), split(1)];
+        if let Ok(added) = self.added.lock() {
+            let sent = self.requests();
+            listed.extend(
+                added
+                    .iter()
+                    .filter(|(n, _)| sent >= *n)
+                    .map(|(_, s)| s.clone()),
+            );
+        }
+        Box::pin(async move { Ok(listed) })
     }
 
     fn read_units<'a>(
@@ -685,6 +699,47 @@ async fn a_split_found_in_epoch_e_starts_in_record_e_plus_2_and_goes_to_one_task
     // Sent with the request that opens e3 (the request of e2), to one task.
     assert_eq!(assigned.len(), 1, "{assigned:?}");
     assert_eq!((assigned[0].0, &assigned[0].2), (2, &split(7)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_split_the_source_lists_later_starts_once_in_the_next_record_opened() {
+    let log = Log::default();
+    let (io, store) = (FakeIo::new(&log), LogStore::new(Arc::clone(&log)));
+    let cadence = cadence(Duration::from_secs(60), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    let asked = io.initial_asked.load(Ordering::SeqCst);
+    let records = |store: &LogStore| {
+        (0..16)
+            .filter_map(|e| store.inner.get(&record_path(EpochId(e))).map(|b| (e, b)))
+            .map(|(e, b)| (e, decode_record(&b).unwrap_or_else(|e| panic!("{e}"))))
+            .collect::<Vec<_>>()
+    };
+    if let Ok(mut added) = io.added.lock() {
+        // Listed once e1's request reached one task (two tasks, two sends per request): the
+        // listing as record 2 opens (before e1's request) misses it, the one for record 3 sees it.
+        added.push((3, split(7)));
+    }
+    run_for(&mut lp, Duration::from_millis(5_500)).await;
+    let holding: Vec<u64> = records(&store)
+        .into_iter()
+        .filter(|(_, r)| r.body.start_offsets.contains_key(&split(7)))
+        .map(|(e, _)| e)
+        .collect();
+    assert_eq!(holding.len(), 1, "one record holds its start: {holding:?}");
+    assert_eq!(
+        holding,
+        vec![3],
+        "the first record opened after it was listed"
+    );
+    assert_eq!(
+        io.initial_asked.load(Ordering::SeqCst),
+        asked + 1,
+        "asked once"
+    );
+    let assigned = io.assigned.lock().map(|a| a.clone()).unwrap_or_default();
+    assert_eq!(assigned.len(), 1, "{assigned:?}");
+    assert_eq!(&assigned[0].2, &split(7));
 }
 
 #[tokio::test(start_paused = true)]
