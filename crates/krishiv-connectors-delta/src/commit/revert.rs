@@ -14,6 +14,18 @@
 //! transaction's other actions. A file already at `head + 1` is a lost race. The kernel's
 //! post-commit step runs against the virtual head and its outcome is not used:
 //! [`RevertState::landed`] says whether the file was written.
+//!
+//! **Documented residual: a root replaced between the identity check and the put.** The sink
+//! checks `metaData.id` at the head it prepared the revert for, then puts `head + 1`
+//! put-if-absent. A Delta log has no compare-and-set on table identity: the only atomic
+//! primitive of the store is "this file name is absent". If another writer deletes the table
+//! root and creates a different table whose log ends at `head` in that window, the put succeeds
+//! and carries this table's `protocol`, `metaData` and file actions. Every Delta writer
+//! (the kernel's own commit included) has the same window for a plain commit at `head + 1`;
+//! the revert is no worse, and its check runs once per attempt, so the window is the time
+//! between that read and one object put. Closing it needs a store-side transaction (a
+//! catalog-managed commit), which M3 does not have. A later read of the replaced table fails
+//! its identity check (`TableReplaced`), so the MV is refused and rebuilt, not read wrongly.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
