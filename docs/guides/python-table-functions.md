@@ -16,6 +16,7 @@ UDF pool, in the [sandbox](python-udf-sandbox.md). Its answers match PySpark 4.2
 
 ## Write one
 
+<!-- no-run: needs PySpark -->
 ```python
 from pyspark.sql.functions import udtf
 
@@ -41,12 +42,14 @@ The three forms differ in how rows move:
 
 In the `FROM` clause, with constant arguments:
 
+<!-- no-run: table-valued functions are not supported in 0.3.2 -->
 ```sql
 SELECT * FROM split_words('a quick test');
 ```
 
 With a row of a table at a time, using `LATERAL`:
 
+<!-- no-run: table-valued functions are not supported in 0.3.2 -->
 ```sql
 SELECT d.id, w.word, w.length
 FROM docs AS d, LATERAL split_words(d.text) AS w;
@@ -60,6 +63,7 @@ with `KRISHIV_UNSUPPORTED_FEATURE` for now, and `USING` and `NATURAL` are refuse
 
 A `TABLE(...)` argument passes a relation, so `eval` sees each of its rows. Say how the rows are split and ordered:
 
+<!-- no-run: table-valued functions are not supported in 0.3.2 -->
 ```sql
 SELECT * FROM summarize(TABLE(events) PARTITION BY user_id ORDER BY ts);
 SELECT * FROM summarize(TABLE(events) WITH SINGLE PARTITION);
@@ -74,6 +78,7 @@ does not take one, fails at analysis.
 A function whose output columns depend on its arguments declares a static `analyze` method instead of a fixed
 `returnType`. It runs at analysis time with the constant arguments and returns an `AnalyzeResult`:
 
+<!-- no-run: needs PySpark -->
 ```python
 from pyspark.sql.functions import udtf
 from pyspark.sql.udtf import AnalyzeArgument, AnalyzeResult

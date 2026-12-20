@@ -125,10 +125,13 @@ impl BeneathStore {
                 continue;
             };
             for (name, st) in super::entries(&dir)? {
+                // A name no object path holds is left out, a directory with it unvisited.
+                let Some(at) = super::child_path(&self.inner.base, &rel, &name) else {
+                    continue;
+                };
                 if FileType::from_raw_mode(st.st_mode) == FileType::Directory {
                     if dirs {
-                        let mut meta =
-                            super::meta_of(super::child_path(&self.inner.base, &rel, &name)?, &st);
+                        let mut meta = super::meta_of(at, &st);
                         meta.size = 0;
                         out.push(TreeEntry {
                             meta,
@@ -142,10 +145,7 @@ impl BeneathStore {
                     // A link is an object of its own (its lstat size and
                     // mtime), never descended into.
                     out.push(TreeEntry {
-                        meta: super::meta_of(
-                            super::child_path(&self.inner.base, &rel, &name)?,
-                            &st,
-                        ),
+                        meta: super::meta_of(at, &st),
                         kind: TreeEntryKind::File,
                     });
                 }

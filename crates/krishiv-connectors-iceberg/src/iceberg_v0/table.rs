@@ -59,6 +59,26 @@ impl fmt::Debug for IcebergMetadata {
     }
 }
 
+/// The newest table format this build reads (iceberg-rust parses 1 to 3).
+const NEWEST_FORMAT: i64 = 3;
+
+/// `UNSUPPORTED_FEATURE` for a metadata document of a format version newer than [`NEWEST_FORMAT`] (Spark 4.2 with
+/// Iceberg 1.12 can create a v4 table), naming the version; any other document passes.
+fn refuse_newer_format(doc: &serde_json::Value) -> Result<(), KrishivError> {
+    match doc
+        .get("format-version")
+        .and_then(serde_json::Value::as_i64)
+    {
+        Some(v) if v > NEWEST_FORMAT => Err(KrishivUnsupportedFeature {
+            feature: format!(
+                "Iceberg table format version {v} (this build reads versions 1 to {NEWEST_FORMAT})"
+            ),
+        }
+        .into()),
+        _ => Ok(()),
+    }
+}
+
 impl IcebergMetadata {
     /// The metadata document `value` (Iceberg's table metadata JSON, format 1 to 3).
     ///
@@ -66,6 +86,7 @@ impl IcebergMetadata {
     /// `INTERNAL_ERROR` naming iceberg-rust's message for a document it cannot
     /// parse or that breaks the spec.
     pub fn from_json(value: serde_json::Value) -> Result<Self, KrishivError> {
+        refuse_newer_format(&value)?;
         serde_json::from_value::<TableMetadata>(value)
             .map(|m| Self(Arc::new(m)))
             .map_err(|e| {
@@ -172,9 +193,19 @@ impl IcebergTable {
             .map_err(from_iceberg)?
             .size;
         scan::check_size("metadata file", metadata_location, size, max_metadata_bytes)?;
-        let metadata = TableMetadata::read_from(&file_io, metadata_location)
-            .await
-            .map_err(from_iceberg)?;
+        let metadata = match TableMetadata::read_from(&file_io, metadata_location).await {
+            Ok(m) => m,
+            Err(e) => {
+                // The spec makes a reader refuse a format version it does not know, and says which.
+                if let Ok(input) = file_io.new_input(metadata_location)
+                    && let Ok(bytes) = input.read().await
+                    && let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                {
+                    refuse_newer_format(&doc)?;
+                }
+                return Err(from_iceberg(e));
+            }
+        };
         let ident = TableIdent::from_strs([namespace, name]).map_err(from_iceberg)?;
         Self::build(
             storage,
