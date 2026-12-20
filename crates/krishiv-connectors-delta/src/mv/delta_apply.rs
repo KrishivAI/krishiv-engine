@@ -105,12 +105,18 @@ impl DeltaMvTable {
         }
         let consumer = ConsumerHandle::register(Arc::clone(&w.pool), "delta MV MERGE", None);
         let mut memory = consumer.reservation();
-        let marked = self.resolve(&table, change, &mut memory).await?;
+        // The key maps and the positions `resolve` accumulates are held on a reservation of
+        // their own, so a delta too large for the pool fails with `UnableToAcquireMemory`.
+        let mut held = consumer.reservation();
+        let marked = self.resolve(&table, change, &mut memory, &mut held).await?;
         let scan_ms = millis(started.elapsed());
 
         let mut marks = Marks::new(consumer.reservation());
         let list: Vec<(String, Vec<u64>)> = marked.into_iter().collect();
-        if let Some(bytes) = marks.mark(list) {
+        let marks_failed = marks.mark(list);
+        // The marks hold their own reservation now: the positions' and keys' bytes go back.
+        held.shrink(held.size());
+        if let Some(bytes) = marks_failed {
             return Err(UnableToAcquireMemory {
                 requested_bytes: bytes.to_string(),
                 received_bytes: "0".to_owned(),
@@ -202,12 +208,20 @@ impl DeltaMvTable {
         table: &DeltaTable,
         change: &MvDelta,
         memory: &mut Reservation,
+        held: &mut Reservation,
     ) -> Result<HashMap<String, Vec<u64>>, KrishivError> {
+        /// What a map entry costs beyond its key's bytes (the key's `Vec` header, the value and
+        /// the table's slot).
+        const ENTRY_OVERHEAD: usize = 64;
         let enc = change.encoder()?;
         let mut wanted: HashMap<Vec<u8>, u64> = HashMap::new();
         let mut remaining = 0_u64;
         for b in change.retractions() {
             for k in enc.encode_batch(b)? {
+                if !wanted.contains_key(&k) {
+                    held.try_grow(k.len() + ENTRY_OVERHEAD)
+                        .map_err(KrishivError::from)?;
+                }
                 *wanted.entry(k).or_default() += 1;
                 remaining += 1;
             }
@@ -215,6 +229,10 @@ impl DeltaMvTable {
         let mut fresh: HashMap<Vec<u8>, ()> = HashMap::new();
         for b in change.fresh() {
             for k in enc.encode_batch(b)? {
+                if !fresh.contains_key(&k) {
+                    held.try_grow(k.len() + ENTRY_OVERHEAD)
+                        .map_err(KrishivError::from)?;
+                }
                 fresh.insert(k, ());
             }
         }
@@ -297,6 +315,10 @@ impl DeltaMvTable {
                     Ok(())
                 })
                 .await?;
+            // A unit's positions are grown in one step: the unit is read already, and a vector
+            // the pool cannot hold is refused before it is kept.
+            held.try_grow(rows.len() * std::mem::size_of::<u64>())
+                .map_err(KrishivError::from)?;
             if !rows.is_empty() {
                 marked.insert(unit.path.clone(), rows);
             }

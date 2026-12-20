@@ -156,6 +156,43 @@ fn file(rows: &[(i64, i64)]) -> RecordBatch {
     .unwrap()
 }
 
+/// The key maps `resolve` builds are on the pool: a pool that cannot hold them refuses the
+/// delta with `UnableToAcquireMemory` before it reads a file, and the table is not changed.
+#[test]
+fn a_delta_whose_keys_do_not_fit_the_pool_is_refused() {
+    let env = Env::seeded(vec![file(&[(1, 10), (2, 20), (3, 30)])]);
+    let head = env.head();
+    let tiny: Arc<dyn krishiv_memory::MemoryPool> =
+        krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig {
+            limit: Some(1 << 10),
+            quantum: 1,
+            ..krishiv_memory::MemoryConfig::default()
+        });
+    let retry = crate::commit::RetryLimits {
+        max_attempts: 1,
+        timeout: std::time::Duration::from_secs(30),
+        backoff_min: std::time::Duration::from_millis(1),
+        backoff_max: std::time::Duration::from_millis(2),
+    };
+    let sink = env
+        .mv
+        .clone()
+        .with_writer(super::super::MvWriter::new(tiny, retry));
+    // Enough distinct keys that their maps exceed the pool's 1 KiB.
+    let rows: Vec<_> = (0..200).map(|k| (k, k * 10, -1)).collect();
+    let d = keyed(&rows);
+    let err = env
+        .rt
+        .block_on(commit_delta(&sink, &group(10), v(head), TABLE_ID, &d))
+        .unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::UnableToAcquireMemory,
+        "{err}"
+    );
+    assert_eq!(env.head(), head);
+}
+
 #[test]
 fn a_keyed_change_updates_deletes_and_inserts_in_one_merge() {
     let env = Env::seeded(vec![file(&[(1, 10), (2, 20), (3, 30)])]);
