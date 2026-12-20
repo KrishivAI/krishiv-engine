@@ -691,6 +691,10 @@ pub struct ScanRequest {
     pub metadata_cols: MetadataCols,
     /// Column resolution between table and file.
     pub mapping: FieldMapping,
+    /// The table's partition columns, which are not in `table_schema` (a
+    /// format that checks its data schema needs to know which columns a
+    /// partition column replaced).
+    pub partition_columns: Vec<String>,
 }
 
 impl ScanRequest {
@@ -710,6 +714,7 @@ impl ScanRequest {
             limit: None,
             metadata_cols: MetadataCols::default(),
             mapping: FieldMapping::default(),
+            partition_columns: Vec::new(),
         }
     }
 

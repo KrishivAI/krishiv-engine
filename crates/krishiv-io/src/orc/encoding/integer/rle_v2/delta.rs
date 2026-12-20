@@ -86,32 +86,24 @@ pub(crate) fn read_delta_values<N: NInt, R: Read, S: EncodingSign>(
     let base_value = read_varint_zigzagged::<N, _, S>(reader)?;
     out_ints.push(base_value);
 
-    // Always signed since can be decreasing sequence
+    // Always signed since can be decreasing sequence. Its sign gives the direction of every
+    // later delta; the later deltas are unsigned magnitudes (ORC Java `readDeltaValues`).
     let delta_base = read_varint_zigzagged::<i64, _, SignedEncoding>(reader)?;
-    // TODO: does this get inlined?
-    let op: fn(N, i64) -> Option<N> = if delta_base.is_positive() {
-        |acc, delta| acc.add_i64(delta)
-    } else {
-        |acc, delta| acc.sub_i64(delta)
-    };
-    let delta_base = delta_base.abs(); // TODO: i64::MIN?
+    let negative = delta_base < 0;
+    let first = delta_base.unsigned_abs();
 
     if delta_bit_width == 0 {
         // If width is 0 then all values have fixed delta of delta_base
         // Skip first value since that's base_value
         (1..length).try_fold(base_value, |acc, _| {
-            let acc = op(acc, delta_base).context(OutOfSpecSnafu {
-                msg: "over/underflow when decoding delta integer",
-            })?;
+            let acc = step(acc, negative, first)?;
             out_ints.push(acc);
             Ok::<_, OrcError>(acc)
         })?;
     } else {
         deltas.clear();
         // Add delta base and first value
-        let second_value = op(base_value, delta_base).context(OutOfSpecSnafu {
-            msg: "over/underflow when decoding delta integer",
-        })?;
+        let second_value = step(base_value, negative, first)?;
         out_ints.push(second_value);
         // Run length includes base value and first delta, so skip them
         let length = length.checked_sub(2).context(OutOfSpecSnafu {
@@ -123,13 +115,23 @@ pub(crate) fn read_delta_values<N: NInt, R: Read, S: EncodingSign>(
         let mut acc = second_value;
         // Each element is the delta, so find actual value using running accumulator
         for delta in deltas {
-            acc = op(acc, *delta).context(OutOfSpecSnafu {
-                msg: "over/underflow when decoding delta integer",
-            })?;
+            // The packed bits are an unsigned magnitude; `i64` only carries them.
+            acc = step(acc, negative, u64::from_ne_bytes(delta.to_ne_bytes()))?;
             out_ints.push(acc);
         }
     }
     Ok(())
+}
+
+/// `acc` moved by `magnitude` in the run's direction; a result outside `N` is out of spec.
+fn step<N: NInt>(acc: N, negative: bool, magnitude: u64) -> Result<N> {
+    let magnitude = i128::from(magnitude);
+    let exact = i128::from(acc.as_i64()) + if negative { -magnitude } else { magnitude };
+    let next = i64::try_from(exact).ok().map(N::from_i64);
+    next.filter(|v| i128::from(v.as_i64()) == exact)
+        .context(OutOfSpecSnafu {
+            msg: "over/underflow when decoding delta integer",
+        })
 }
 
 #[cfg(test)]
@@ -230,6 +232,64 @@ mod tests {
         assert!(r.is_err());
     }
 
+    fn decode_signed(buf: &BytesMut) -> Result<Vec<i64>> {
+        let mut out = vec![];
+        let mut scratch = vec![];
+        read_delta_values::<i64, _, SignedEncoding>(
+            &mut Cursor::new(&buf[1..]),
+            &mut out,
+            &mut scratch,
+            buf[0],
+        )?;
+        Ok(out)
+    }
+
+    #[test]
+    fn fixed_first_delta_of_i64_min_is_applied_signed() {
+        let mut buf = BytesMut::new();
+        write_fixed_delta::<i64, SignedEncoding>(&mut buf, 0, i64::MIN, 0);
+        assert_eq!(decode_signed(&buf).unwrap(), vec![0, i64::MIN]);
+    }
+
+    /// A run of three with 64-bit packed deltas: base, first delta, one magnitude.
+    fn wide_run(base: i64, first: i64, magnitude: u64) -> BytesMut {
+        let mut buf = BytesMut::new();
+        buf.put_slice(&derive_delta_header(64, 3));
+        write_varint_zigzagged::<_, SignedEncoding>(&mut buf, base);
+        write_varint_zigzagged::<_, SignedEncoding>(&mut buf, first);
+        buf.put_slice(&magnitude.to_be_bytes());
+        buf
+    }
+
+    #[test]
+    fn a_magnitude_with_the_high_bit_set_keeps_the_run_direction() {
+        // i64::MIN + 1 + 2^63 = 1.
+        let buf = wide_run(i64::MIN, 1, 1 << 63);
+        assert_eq!(
+            decode_signed(&buf).unwrap(),
+            vec![i64::MIN, i64::MIN + 1, 1]
+        );
+    }
+
+    #[test]
+    fn a_magnitude_past_the_type_is_out_of_spec() {
+        // -1 - 2^63 is below i64::MIN.
+        let buf = wide_run(0, -1, 1 << 63);
+        assert!(decode_signed(&buf).is_err());
+        // i32 has the same check after narrowing.
+        let mut buf = BytesMut::new();
+        write_fixed_delta::<i32, SignedEncoding>(&mut buf, 0, 1 << 40, 0);
+        let mut out: Vec<i32> = vec![];
+        let mut scratch = vec![];
+        let r = read_delta_values::<i32, _, SignedEncoding>(
+            &mut Cursor::new(&buf[1..]),
+            &mut out,
+            &mut scratch,
+            buf[0],
+        );
+        assert!(r.is_err());
+    }
+
     #[test]
     fn test_fixed_delta_positive() {
         let mut buf = BytesMut::new();
@@ -277,13 +337,13 @@ mod tests {
 
         let mut buf = BytesMut::new();
         let mut out = vec![];
-        let mut deltas = vec![];
+        let mut scratch = vec![];
         write_varying_delta::<i64, UnsignedEncoding>(&mut buf, 0, 10, max, &deltas);
         let header = buf[0];
         read_delta_values::<i64, _, UnsignedEncoding>(
             &mut Cursor::new(&buf[1..]),
             &mut out,
-            &mut deltas,
+            &mut scratch,
             header,
         )
         .unwrap();
@@ -304,13 +364,13 @@ mod tests {
 
         let mut buf = BytesMut::new();
         let mut out = vec![];
-        let mut deltas = vec![];
+        let mut scratch = vec![];
         write_varying_delta::<i64, UnsignedEncoding>(&mut buf, 10_000, -1, max, &deltas);
         let header = buf[0];
         read_delta_values::<i64, _, UnsignedEncoding>(
             &mut Cursor::new(&buf[1..]),
             &mut out,
-            &mut deltas,
+            &mut scratch,
             header,
         )
         .unwrap();
