@@ -77,6 +77,11 @@ describe("stack, log and unixTimestamp", () => {
     expect(() => f.exists("a", ((x: Column, y: Column) => x) as never)).toThrow(/WRONG_NUM_ARGS/);
   });
 
+  it("indexed picks the one- or two-parameter form when f.length cannot say", () => {
+    expect(norm(f.transform("a", (x, i = lit(0)) => x.plus(i), true))).toBe("transform(`a`, (L0x, L0y) -> (L0x + L0y))");
+    expect(norm(f.filter("a", (x) => x.gt(1), false))).toBe("filter(`a`, L0x -> (L0x > 1))");
+  });
+
   it("log of a number is ln of a DOUBLE literal", () => {
     expect(f.log(10).sql).toBe("ln(10.0D)");
   });

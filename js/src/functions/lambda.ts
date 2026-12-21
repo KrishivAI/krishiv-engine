@@ -36,9 +36,17 @@ function lambda(f: (...args: Column[]) => Column, what: string, arity?: number):
   return new Column(`${n === 1 ? names[0] : `(${names.join(", ")})`} -> ${body.sql}`);
 }
 
-/** Spark's `transform`: the array with `f(element)` or `f(element, index)` of each element. */
-export function transform(column: ColumnOrName, f: (x: Column, i: Column) => Column): Column {
-  return s.call("transform", [s.name(column), lambda(f, "transform")]);
+/** The arity an explicit `indexed` flag asks for; `undefined` leaves it to `f.length`. */
+function indexedArity(indexed: boolean | undefined): number | undefined {
+  return indexed === undefined ? undefined : indexed ? 2 : 1;
+}
+
+/**
+ * Spark's `transform`: the array with `f(element)` or `f(element, index)` of each element. The form follows
+ * `f.length`; pass `indexed` to choose it when `length` cannot say (`(x, i = lit(0)) => ...` has length 1).
+ */
+export function transform(column: ColumnOrName, f: (x: Column, i: Column) => Column, indexed?: boolean): Column {
+  return s.call("transform", [s.name(column), lambda(f, "transform", indexedArity(indexed))]);
 }
 
 /** Spark's `exists`: whether `f(element)` holds for at least one element. */
@@ -51,9 +59,9 @@ export function forall(column: ColumnOrName, f: (x: Column) => Column): Column {
   return s.call("forall", [s.name(column), lambda(f, "forall", 1)]);
 }
 
-/** Spark's `filter`: the elements for which `f(element)` or `f(element, index)` holds. */
-export function filter(column: ColumnOrName, f: (x: Column, i: Column) => Column): Column {
-  return s.call("filter", [s.name(column), lambda(f, "filter")]);
+/** Spark's `filter`: the elements for which `f(element)` or `f(element, index)` holds; `indexed` as for `transform`. */
+export function filter(column: ColumnOrName, f: (x: Column, i: Column) => Column, indexed?: boolean): Column {
+  return s.call("filter", [s.name(column), lambda(f, "filter", indexedArity(indexed))]);
 }
 
 /** Spark's `aggregate`: folds the array from `initialValue` with `merge(acc, element)`, then `finish(acc)` if given. */
