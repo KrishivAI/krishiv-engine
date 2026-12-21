@@ -67,7 +67,7 @@ ALL_NAN = doubles("NaN", "NaN")
 EMPTY = "SELECT CAST(1 AS DOUBLE) AS c WHERE false"
 INF = doubles("Infinity", 1, "-Infinity", 2, "NaN")
 ZEROS_NP = doubles("-0.0", "0.0")
-ZEROS_PN = doubles("0.0", "-0.0")
+ZEROS_SIGNED = doubles("0.0", "-0.0")
 MULTI = """SELECT * FROM VALUES
   (1, 10.0D, CAST(NULL AS DOUBLE), 'x'), (2, double('NaN'), NULL, 'y'), (3, 30.0D, NULL, 'z'),
   (4, NULL, NULL, 'w'), (5, 50.0D, NULL, 'v') AS t(a, b, n, s)"""
@@ -101,7 +101,7 @@ for n, sql in [
     ("empty_input", EMPTY),
     ("infinities", INF),
     ("zeros_neg_first", ZEROS_NP),
-    ("zeros_pos_first", ZEROS_PN),
+    ("zeros_pos_first", ZEROS_SIGNED),
 ]:
     add(n, sql, ["c"], P5, 0.0)
 for label, e in [
