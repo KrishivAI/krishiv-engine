@@ -27,7 +27,7 @@ use tokio::sync::Semaphore;
 use crate::gate::{SetupLock, check_analysis, check_read};
 
 /// Tools of this server, in `tools/list` order.
-pub const TOOL_NAMES: [&str; 10] = [
+pub const TOOL_NAMES: [&str; 12] = [
     "list_catalogs",
     "list_tables",
     "search_tables",
@@ -38,6 +38,8 @@ pub const TOOL_NAMES: [&str; 10] = [
     "query_history",
     "get_query_profile",
     "sql_reference",
+    "stream_status",
+    "mv_status",
 ];
 
 /// The sentence every tool description carries (ADR 0025 section 5).
@@ -169,6 +171,10 @@ pub struct Answer {
 }
 
 impl Answer {
+    pub(crate) fn ok_text(text: String) -> Self {
+        Self::ok(text)
+    }
+
     fn ok(text: String) -> Self {
         Self {
             text,
@@ -318,6 +324,30 @@ pub fn definitions() -> Vec<(&'static str, String, Map<String, Value>)> {
                     "function",
                     "string",
                     "Part of a function name, or a pattern over the whole name where `*` or `%` stands for any characters and `|` separates alternatives (`date*`, `%trunc%`); omit to list all.",
+                )],
+                &[],
+            ),
+        ),
+        (
+            "stream_status",
+            d(
+                "Show the streaming queries of the runtime this server runs in: state, delivery guarantee, lag and errors. Empty with a reason when the server has no runtime.",
+            ),
+            schema(
+                &[("name", "string", "A stream's name or id; omit to list all.")],
+                &[],
+            ),
+        ),
+        (
+            "mv_status",
+            d(
+                "Show the materialized views of the runtime this server runs in. Empty with a reason when the server has no runtime.",
+            ),
+            schema(
+                &[(
+                    "name",
+                    "string",
+                    "A materialized view's name; omit to list all.",
                 )],
                 &[],
             ),
@@ -558,6 +588,20 @@ impl Tools {
             "sql_reference" => {
                 check_args(args, &["function"])?;
                 return Ok(function_reference(str_arg(args, "function")?));
+            }
+            "stream_status" => {
+                check_args(args, &["name"])?;
+                return crate::pipelines::stream_status(
+                    self.config.streams.as_deref(),
+                    str_arg(args, "name")?,
+                );
+            }
+            "mv_status" => {
+                check_args(args, &["name"])?;
+                return crate::pipelines::mv_status(
+                    self.config.streams.as_deref(),
+                    str_arg(args, "name")?,
+                );
             }
             _ => return Err(arg_err(format!("unknown tool `{name}`"))),
         };
@@ -1110,6 +1154,10 @@ fn function_reference(filter: Option<&str>) -> Answer {
     let mut answer = Answer::ok(out);
     answer.structured = Some(serde_json::json!({"functions": functions}));
     answer
+}
+
+pub(crate) fn plain_error(e: &KrishivError) -> Answer {
+    plain_err(e)
 }
 
 fn plain_err(e: &KrishivError) -> Answer {

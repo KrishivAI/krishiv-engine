@@ -75,6 +75,8 @@ and get back
 | `query_history` | The most recent statements this server ran |
 | `get_query_profile` | Runs an earlier statement again and profiles it |
 | `sql_reference` | Finds SQL functions by name or pattern (`date*`, `%trunc%`) |
+| `stream_status` | The streaming queries of the runtime the server runs in (state, delivery guarantee, lag, error); empty with reason `no_runtime` over stdio |
+| `mv_status` | The materialized views of that runtime; empty with a stated reason until the runtime serves them. A name that is not a stream or view fails with `KRISHIV_MCP_NOT_A_PIPELINE_DATASET` |
 
 Every tool also answers with `structuredContent`, the same result as JSON, for clients that read data instead of
 text. A query has `columns`, `rows`, `status`, `rows_shown`, `rows_total` and `total_exact`; `list_tables` and
