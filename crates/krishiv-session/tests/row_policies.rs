@@ -806,3 +806,90 @@ fn metadata_answers_count_only_the_rows_the_filter_shows() {
     assert_eq!(ints(&run(&s, queries[1]).unwrap()), [2]);
     assert_eq!(ints(&run(&s, queries[2]).unwrap()), [0]);
 }
+
+/// Delta reads of a filtered table: time travel reads through the policy, the change feed is
+/// refused (its rows are the table's rows before any filter).
+#[cfg(feature = "delta")]
+mod delta {
+    use super::{DENIED, Session, class, ints, policy, run, session};
+
+    /// A Delta table `d` at a temporary path: version 1 holds `a` 1, 2, 3 (`b` 10, 20, 30),
+    /// version 2 adds 4 (40). Its change feed is on.
+    fn delta_table() -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("d").display().to_string();
+        let open = Session::new().unwrap();
+        for sql in [
+            format!(
+                "CREATE TABLE d (a INT, b INT) USING delta LOCATION '{path}' \
+                 TBLPROPERTIES ('delta.enableChangeDataFeed' = 'true')"
+            ),
+            "INSERT INTO d VALUES (1, 10), (2, 20), (3, 30)".to_owned(),
+            "INSERT INTO d VALUES (4, 40)".to_owned(),
+        ] {
+            run(&open, &sql).unwrap();
+        }
+        (dir, path)
+    }
+
+    /// Time travel is not taken yet (`UNSUPPORTED_FEATURE.TIME_TRAVEL` for every reader), so a
+    /// past version cannot slip past the filter: a filtered reader gets the same refusal as an
+    /// open one, never the past rows. Once time travel lands this test becomes the check that
+    /// the old version is read under the barrier.
+    #[test]
+    fn time_travel_of_a_filtered_table_is_refused_as_for_everyone() {
+        let (_dir, path) = delta_table();
+        let open = Session::new().unwrap();
+        run(
+            &open,
+            &format!("CREATE TABLE d USING delta LOCATION '{path}'"),
+        )
+        .unwrap();
+        let s = session(policy(Some("a > 1"), &[("b", "b * 0")]));
+        run(&s, &format!("CREATE TABLE d USING delta LOCATION '{path}'")).unwrap();
+        assert_eq!(ints(&run(&s, "SELECT a FROM d").unwrap()), [2, 3, 4]);
+        for from in ["d VERSION AS OF 1", "d@v1"] {
+            let sql = format!("SELECT a FROM {from}");
+            let refused = class(run(&open, &sql));
+            assert!(
+                refused.starts_with("UNSUPPORTED_FEATURE"),
+                "{from}: {refused}"
+            );
+            assert_eq!(class(run(&s, &sql)), refused, "{from}");
+        }
+    }
+
+    #[test]
+    fn the_change_feed_of_a_filtered_table_is_refused() {
+        let (_dir, path) = delta_table();
+        let s = session(policy(Some("a > 1"), &[]));
+        run(&s, &format!("CREATE TABLE d USING delta LOCATION '{path}'")).unwrap();
+        for sql in [
+            "SELECT a FROM table_changes('d', 0)",
+            "SELECT a FROM d WITH ('readChangeFeed' = 'true', 'startingVersion' = '0')",
+            "SELECT a FROM d WITH ('READCHANGEDATA' = 'TRUE', 'startingVersion' = '0')",
+        ] {
+            assert_eq!(class(run(&s, sql)), DENIED, "{sql}");
+        }
+        // A read that turns the feed off is the table's current rows, under the filter.
+        assert_eq!(
+            ints(&run(&s, "SELECT a FROM d WITH ('readChangeFeed' = 'false')").unwrap()),
+            [2, 3, 4]
+        );
+        // The same reads without a policy answer.
+        let open = Session::new().unwrap();
+        run(
+            &open,
+            &format!("CREATE TABLE d USING delta LOCATION '{path}'"),
+        )
+        .unwrap();
+        assert_eq!(
+            ints(&run(&open, "SELECT a FROM table_changes('d', 0)").unwrap()),
+            [1, 2, 3, 4]
+        );
+        // A value that is neither true nor false is refused before any read, for every reader.
+        let bad = "SELECT a FROM d WITH ('readChangeFeed' = 'maybe')";
+        assert_eq!(class(run(&s, bad)), class(run(&open, bad)));
+        assert_ne!(class(run(&s, bad)), "");
+    }
+}

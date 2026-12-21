@@ -149,6 +149,7 @@ impl Resolver<'_> {
         if !matches!(meta.kind, TableKind::Table) {
             return Err(unsupported("views", p.origin));
         }
+        self.refuse_guarded_change_feed(p.origin, *securable, options)?;
         let parts = meta.ident.parts();
         let qual: Arc<[String]> = Arc::from(parts.clone());
         let mut out = Vec::new();

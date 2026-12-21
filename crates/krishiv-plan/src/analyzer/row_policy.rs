@@ -64,6 +64,38 @@ impl Resolver<'_> {
         Ok(self.make(origin, node, inner.out.to_vec(), &[&inner]))
     }
 
+    /// Refuses a read of a guarded `securable` whose `options` ask for Delta's change data feed
+    /// (`readChangeFeed` or `readChangeData`, keys without regard to case, any value but
+    /// `false`): the feed's rows are the table's past rows, which the row filter does not reach
+    /// (design §3). A value the session would refuse is refused here too, failing closed.
+    pub(super) fn refuse_guarded_change_feed(
+        &self,
+        origin: Origin,
+        securable: usize,
+        options: &std::collections::BTreeMap<String, krishiv_common::secret::OptionValue>,
+    ) -> Result<(), AnalysisError> {
+        if !self.b.policies.contains_key(&securable) {
+            return Ok(());
+        }
+        let feed = options.iter().any(|(k, v)| {
+            (k.eq_ignore_ascii_case("readChangeFeed") || k.eq_ignore_ascii_case("readChangeData"))
+                && !v
+                    .as_plain()
+                    .is_some_and(|t| t.eq_ignore_ascii_case("false"))
+        });
+        if !feed {
+            return Ok(());
+        }
+        let (table, privilege) = self.b.securables[securable].clone();
+        self.ctx
+            .policy
+            .denied(&self.ctx.principal, &table, privilege);
+        Err(AnalysisError::new(
+            super::access::insufficient_permissions(&self.ctx.principal, &table, privilege),
+            origin,
+        ))
+    }
+
     /// The filter and the masks over `rel`, or `None` if the policy cannot be applied as written.
     fn apply_policy(
         &mut self,
