@@ -218,14 +218,28 @@ impl HttpAccessCheck {
 
     /// The client to call with. The platform rewrites the CA file in place during the member's
     /// life (computes.md `update_trust`), so a changed file builds a new client; a file that no
-    /// longer reads or holds no certificate keeps the last good client, logged once per change.
+    /// longer reads (a missing one included) or holds no certificate keeps the last good client,
+    /// logged once per change.
     fn client(&self) -> reqwest::Client {
         let mut built = self
             .client
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(path) = &self.ca_file {
-            let now = FileStamp::of(path).ok();
+            let now = match FileStamp::of(path) {
+                Ok(stamp) => Some(stamp),
+                Err(e) => {
+                    if built.ca_stamp.take().is_some() {
+                        tracing::warn!(
+                            target: "krishiv::connect",
+                            ca_file = %path.display(),
+                            error = %e,
+                            "platform access check: the CA file cannot be read; the last good one serves on"
+                        );
+                    }
+                    None
+                }
+            };
             if now.is_some() && now != built.ca_stamp {
                 match build(&self.url, Some(path), self.timeout) {
                     Ok(fresh) => {
@@ -398,11 +412,13 @@ pub fn parse_answer(body: &[u8]) -> Result<AccessCheckAnswer, PlatformAway> {
         .ok_or_else(|| malformed("not an object"))?;
     match object.get("allowed") {
         Some(Value::Bool(false)) => {
-            let reason = object
-                .get("reason")
-                .and_then(Value::as_str)
-                .and_then(DenyReason::parse)
-                .unwrap_or(DenyReason::Unrecognized);
+            let reason = match object.get("reason") {
+                None | Some(Value::Null) => DenyReason::unrecognized(None),
+                Some(Value::String(s)) => {
+                    DenyReason::parse(s).unwrap_or_else(|| DenyReason::unrecognized(Some(s)))
+                }
+                Some(other) => DenyReason::unrecognized(Some(&other.to_string())),
+            };
             Ok(AccessCheckAnswer::Denied(reason))
         }
         Some(Value::Bool(true)) => {

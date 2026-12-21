@@ -45,6 +45,7 @@ mod mtls;
 mod oidc;
 mod oidc_config;
 mod principals;
+mod program;
 mod roles;
 mod secret_ref;
 mod server;
@@ -88,6 +89,7 @@ pub use jose::Alg;
 pub use mtls::{ClientCertificates, MtlsConfig, PrincipalFrom};
 pub use oidc_config::OidcConfig;
 pub use principals::{ImpersonationTarget, PrincipalPrivilege, PrincipalRights, PrincipalTable};
+pub use program::{ConfirmedProgram, ProgramRoles};
 pub use roles::RolePolicy;
 pub(crate) use roles::SYSTEM_UDF;
 pub use secret_ref::SecretRef;
@@ -351,6 +353,9 @@ pub struct Authenticated {
     /// Whether the caller asked for a session that runs reads, writes and DDL under its grants but
     /// uses no path and no client code (WR-1). A read-only request wins over it.
     pub no_paths: bool,
+    /// The program behind a certificate of a confirmed role. It has no role of its own and may only open sessions
+    /// that the platform's access check confirms.
+    pub program: Option<ConfirmedProgram>,
 }
 
 impl Authenticated {
@@ -365,7 +370,15 @@ impl Authenticated {
             credential: None,
             read_only: false,
             no_paths: false,
+            program: None,
         }
+    }
+
+    /// The same caller, as the confirmed program `program`.
+    #[must_use]
+    pub fn with_program(mut self, program: ConfirmedProgram) -> Self {
+        self.program = Some(program);
+        self
     }
 
     /// This result asking for a read-only session when `read_only` is true.

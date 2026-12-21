@@ -140,7 +140,7 @@ pub struct Grant {
 }
 
 /// Why the platform said no. The engine logs it and tells the caller none of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DenyReason {
     /// The subject does not hold `RUN` on this compute.
     NoRun,
@@ -153,9 +153,13 @@ pub enum DenyReason {
     /// The program may not run here.
     ProgramNotAllowed,
     /// A refusal without a reason this build knows (fail closed: still a denial, never "away",
-    /// so a kept allowed answer does not open over it; review of r-next, P3).
-    Unrecognized,
+    /// so a kept allowed answer does not open over it; review of r-next, P3). Holds what the
+    /// platform sent, for the audit record (see [`Self::unrecognized`]); `None`: nothing.
+    Unrecognized(Option<String>),
 }
+
+/// The most characters of an unknown reason that are kept for the log.
+const MAX_REASON_CHARS: usize = 64;
 
 impl DenyReason {
     /// The reason for a wire value, `None` for an unknown one.
@@ -171,16 +175,22 @@ impl DenyReason {
         })
     }
 
-    /// The wire value.
+    /// [`Self::Unrecognized`] for what the platform sent as its reason, cut to 64 characters.
     #[must_use]
-    pub fn as_str(self) -> &'static str {
+    pub fn unrecognized(sent: Option<&str>) -> Self {
+        Self::Unrecognized(sent.map(|s| s.chars().take(MAX_REASON_CHARS).collect()))
+    }
+
+    /// The wire value (`unrecognized` for a reason this build does not know).
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
         match self {
             Self::NoRun => "no_run",
             Self::UnknownSubject => "unknown_subject",
             Self::TokenNotLive => "token_not_live",
             Self::ActorMismatch => "actor_mismatch",
             Self::ProgramNotAllowed => "program_not_allowed",
-            Self::Unrecognized => "unrecognized",
+            Self::Unrecognized(_) => "unrecognized",
         }
     }
 }
@@ -331,14 +341,18 @@ impl SessionOpenGate {
                 Err(self.unavailable())
             }
             Ok(AccessCheckAnswer::Denied(reason)) => {
-                self.deny(&subject, session_id, reason.as_str());
+                let sent = match &reason {
+                    DenyReason::Unrecognized(sent) => sent.as_deref(),
+                    _ => None,
+                };
+                self.deny(&subject, session_id, reason.as_str(), sent);
                 Err(self.run_required())
             }
             Ok(AccessCheckAnswer::Allowed { principal, .. }) => {
                 if let Some(p) = principal
                     && (p.name != subject.name || p.tenant != subject.tenant)
                 {
-                    self.deny(&subject, session_id, "principal_mismatch");
+                    self.deny(&subject, session_id, "principal_mismatch", None);
                     return Err(self.run_required());
                 }
                 let capacity = self.capacity;
@@ -348,7 +362,9 @@ impl SessionOpenGate {
         }
     }
 
-    fn deny(&self, subject: &CheckSubject, session_id: &str, reason: &str) {
+    /// The audit record of a denial. `sent` is the platform's own word when this build does not
+    /// know it; it is logged escaped.
+    fn deny(&self, subject: &CheckSubject, session_id: &str, reason: &str, sent: Option<&str>) {
         tracing::info!(
             target: "krishiv::audit",
             event = "session_open_check",
@@ -358,6 +374,7 @@ impl SessionOpenGate {
             tenant = subject.tenant.as_deref().unwrap_or(""),
             session_id,
             reason,
+            platform_reason = sent.map(tracing::field::debug),
             "platform access check denied the session"
         );
     }

@@ -194,15 +194,19 @@ async fn a_denial_carries_its_reason() {
 #[tokio::test]
 async fn a_refusal_without_a_known_reason_is_still_a_denial() {
     let f = Fixture::new(ok("{}")).await;
-    for body in [
-        r#"{"allowed": false}"#,
-        r#"{"allowed": false, "reason": "nope"}"#,
-        r#"{"allowed": false, "reason": 7}"#,
+    let long = format!(r#"{{"allowed": false, "reason": "{}"}}"#, "é".repeat(100));
+    let cut = "é".repeat(64);
+    for (body, sent) in [
+        (r#"{"allowed": false}"#, None),
+        (r#"{"allowed": false, "reason": null}"#, None),
+        (r#"{"allowed": false, "reason": "nope"}"#, Some("nope")),
+        (r#"{"allowed": false, "reason": 7}"#, Some("7")),
+        (long.as_str(), Some(cut.as_str())),
     ] {
         f.platform.set(StatusCode::OK, body);
         assert_eq!(
             f.check().await.unwrap(),
-            AccessCheckAnswer::Denied(DenyReason::Unrecognized),
+            AccessCheckAnswer::Denied(DenyReason::Unrecognized(sent.map(str::to_owned))),
             "{body}"
         );
     }
@@ -310,7 +314,18 @@ async fn a_rewritten_ca_file_is_read_again_and_a_bad_one_keeps_the_last() {
     again.extend_from_slice(b"\n");
     std::fs::write(&ca, &again).unwrap();
     client.check(&request()).await.unwrap();
-    assert_ne!(client.built_stamp(), bad);
+    let rebuilt = client.built_stamp();
+    assert_ne!(rebuilt, bad);
+    // A file that is gone keeps the last good client too (the cleared stamp is what makes the
+    // warning one per change), and is read again once it is back.
+    std::fs::remove_file(&ca).unwrap();
+    for _ in 0..2 {
+        client.check(&request()).await.unwrap();
+        assert_eq!(client.built_stamp(), None);
+    }
+    std::fs::write(&ca, &good).unwrap();
+    client.check(&request()).await.unwrap();
+    assert!(client.built_stamp().is_some());
 }
 
 #[tokio::test]

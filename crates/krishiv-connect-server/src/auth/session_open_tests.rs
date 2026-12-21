@@ -238,3 +238,15 @@ fn deny_reasons_round_trip_and_unknown_ones_do_not_parse() {
     assert_eq!(DenyReason::parse(""), None);
     assert_eq!(CheckKind::Program.as_str(), "program");
 }
+
+#[test]
+fn an_unknown_reason_keeps_what_was_sent_cut_at_a_character() {
+    let long = "é".repeat(65);
+    let r = DenyReason::unrecognized(Some(&long));
+    assert_eq!(r, DenyReason::Unrecognized(Some("é".repeat(64))));
+    assert_eq!(r.as_str(), "unrecognized");
+    assert_eq!(
+        DenyReason::unrecognized(None),
+        DenyReason::Unrecognized(None)
+    );
+}
