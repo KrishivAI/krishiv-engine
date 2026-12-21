@@ -22,6 +22,7 @@ pub(crate) mod lineage;
 pub(crate) mod maintenance;
 pub(crate) mod manifest_cache;
 pub(crate) mod merge;
+pub(crate) mod metadata_answer;
 pub(crate) mod mor_sink;
 pub(crate) mod overwrite;
 pub(crate) mod provider;
@@ -72,6 +73,8 @@ mod lineage_tests;
 mod maintenance_tests;
 #[cfg(test)]
 mod merge_tests;
+#[cfg(test)]
+mod metadata_answer_tests;
 #[cfg(test)]
 mod mor_fault_tests;
 #[cfg(test)]

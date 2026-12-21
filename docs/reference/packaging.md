@@ -18,7 +18,7 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 | Change data capture sources | no | no | no | no | no | no | no | no |
 | Spark Connect server | yes | yes | yes | yes | no | no | yes | no |
 | Arrow Flight SQL server | no | no | yes | yes | no | no | yes | no |
-| MCP server (`krishiv mcp`) | yes | no | yes | yes | no | no | yes | no |
+| MCP server (`krishiv mcp`) | yes | yes | yes | yes | no | no | yes | no |
 | Web console (UI) | yes | yes | yes | yes | no | no | yes | no |
 | Cloud object stores (`s3://`, `gs://`, `az://`) | yes | yes | yes | yes | no | no | yes | yes |
 | ICU collations (`COLLATE 'UNICODE'`, locales) | no | no | yes | yes | yes | yes | yes | no |
@@ -78,9 +78,9 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 
 ### MCP server (`krishiv mcp`)
 
-- Free-threaded wheel (cp314t), npm addon (`npm install krishiv`): the MCP server is a CLI command.
 - `cargo install krishiv-cli`: the CLI's default features have no `mcp`; `cargo install krishiv-cli --features mcp`.
 - `krishiv` crate (default features): opt-in feature `mcp`.
+- npm addon (`npm install krishiv`): the MCP server is a CLI command.
 
 ### Web console (UI)
 
@@ -137,7 +137,7 @@ A pull request that grows a gated measure (third-party crates, wheel bytes, the 
 | Artifact | Package | Features | Budget |
 |---|---|---|---|
 | Python wheel (`pip install krishiv`) | `krishiv-python` | `default` | bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`) |
-| Free-threaded wheel (cp314t) | `krishiv-python` | `--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest` | bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`) |
+| Free-threaded wheel (cp314t) | `krishiv-python` | `--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,mcp` | bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`) |
 | CLI release binaries (install.sh, GitHub releases) | `krishiv-cli` | `--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,mcp` | third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated |
 | Container image | `krishiv-cli` | `--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest,mcp` | third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated |
 | `cargo install krishiv-cli` | `krishiv-cli` | `default` | `dist` binary bytes, third-party crates (`budgets`) |
