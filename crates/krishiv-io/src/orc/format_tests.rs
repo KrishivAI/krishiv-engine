@@ -531,7 +531,11 @@ fn a_list_longer_than_a_batch_may_take_is_refused_before_it_is_allocated() {
         .scan_split(&file, &req, ByteRange::whole(file.size))
         .expect_err("refused");
     // Before the fix: one row whose batch held 1,073,743,016 bytes behind a 1.5 MB share. The
-    // decoder's reason (`stripe_tests::a_list_bomb_is_refused_before_its_child_allocates`) is
-    // logged; the class is Spark's.
-    assert!(e.to_string().contains("FAILED_READ_FILE.NO_HINT"), "{e}");
+    // decoder's reason is `stripe_tests::a_list_bomb_is_refused_before_its_child_allocates`;
+    // the one row alone passes the batch limit, and the error names the limit.
+    assert!(
+        e.to_string().contains("KRISHIV_ROW_TOO_LARGE_TO_READ"),
+        "{e}"
+    );
+    assert!(e.to_string().contains("268435456"), "{e}");
 }

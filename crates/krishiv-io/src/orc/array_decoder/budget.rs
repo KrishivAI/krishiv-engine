@@ -29,10 +29,22 @@ pub(crate) const TARGET_BATCH_BYTES: usize = 32 << 20;
 /// What a stripe's decoders hold: `held` for the stripe's life (dictionaries), `batch` for the
 /// batch being decoded. Shared by the stripe's decoders; one stripe is decoded on one thread at
 /// a time, so relaxed atomics only make it `Sync`.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct BatchBytes {
     held: AtomicUsize,
     batch: AtomicUsize,
+    /// [`MAX_BATCH_BYTES`]; tests lower it to read small files as large ones.
+    limit: AtomicUsize,
+}
+
+impl Default for BatchBytes {
+    fn default() -> Self {
+        Self {
+            held: AtomicUsize::new(0),
+            batch: AtomicUsize::new(0),
+            limit: AtomicUsize::new(MAX_BATCH_BYTES),
+        }
+    }
 }
 
 impl BatchBytes {
@@ -41,10 +53,11 @@ impl BatchBytes {
     pub(crate) fn charge(&self, bytes: usize) -> Result<()> {
         let batch = self.batch.load(Ordering::Relaxed).saturating_add(bytes);
         let total = batch.saturating_add(self.held.load(Ordering::Relaxed));
-        if total > MAX_BATCH_BYTES {
+        let limit = self.limit.load(Ordering::Relaxed);
+        if total > limit {
             return BatchTooLargeSnafu {
                 bytes: total,
-                limit: MAX_BATCH_BYTES,
+                limit,
             }
             .fail();
         }
@@ -55,15 +68,24 @@ impl BatchBytes {
     /// Count `bytes` the stripe keeps for its life (a dictionary), checked as [`charge`](Self::charge).
     pub(crate) fn hold(&self, bytes: usize) -> Result<()> {
         let held = self.held.load(Ordering::Relaxed).saturating_add(bytes);
-        if held > MAX_BATCH_BYTES {
-            return BatchTooLargeSnafu {
-                bytes: held,
-                limit: MAX_BATCH_BYTES,
-            }
-            .fail();
+        let limit = self.limit.load(Ordering::Relaxed);
+        if held > limit {
+            return BatchTooLargeSnafu { bytes: held, limit }.fail();
         }
         self.held.store(held, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// A lower limit than [`MAX_BATCH_BYTES`], so a test reads a small file as a large one.
+    #[cfg(test)]
+    pub(crate) fn set_limit(&self, limit: usize) {
+        self.limit.store(limit, Ordering::Relaxed);
+    }
+
+    /// Nothing held or charged: the stripe's decoders are built again.
+    pub(crate) fn reset(&self) {
+        self.held.store(0, Ordering::Relaxed);
+        self.batch.store(0, Ordering::Relaxed);
     }
 
     /// Start a batch: nothing charged to it yet.

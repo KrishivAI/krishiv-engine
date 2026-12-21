@@ -93,6 +93,10 @@ fn decode_error(e: super::error::OrcError) -> FormatError {
             }
             .into(),
         ),
+        super::error::OrcError::RowTooLarge { limit, .. } => FormatError::RowTooLarge {
+            format: "ORC",
+            limit,
+        },
         e => corrupt(e.to_string()),
     }
 }

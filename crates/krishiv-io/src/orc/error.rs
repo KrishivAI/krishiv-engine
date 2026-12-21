@@ -93,6 +93,13 @@ pub(crate) enum OrcError {
     )]
     BatchTooLarge { bytes: usize, limit: usize },
 
+    /// Krishiv: one row alone needs more than the batch limit.
+    #[error(
+        "one row of this ORC stripe needs at least {bytes} bytes, more than the {limit} bytes \
+         the reader decodes in one batch"
+    )]
+    RowTooLarge { bytes: usize, limit: usize },
+
     #[error("Failed to decode proto, source: {source}")]
     DecodeProto {
         source: crate::orc::proto::wire::ProtoError,
@@ -334,6 +341,20 @@ impl IntoError<NoneError> for OffsetOverflowSnafu {
 }
 leaf_methods!(OffsetOverflowSnafu);
 
+/// Selector of [`OrcError::RowTooLarge`].
+pub(crate) struct RowTooLargeSnafu {
+    pub(crate) bytes: usize,
+    pub(crate) limit: usize,
+}
+impl IntoError<NoneError> for RowTooLargeSnafu {
+    fn into_error(self, _: NoneError) -> OrcError {
+        OrcError::RowTooLarge {
+            bytes: self.bytes,
+            limit: self.limit,
+        }
+    }
+}
+
 /// Selector of [`OrcError::BatchTooLarge`].
 pub(crate) struct BatchTooLargeSnafu {
     pub(crate) bytes: usize,
@@ -348,6 +369,7 @@ impl IntoError<NoneError> for BatchTooLargeSnafu {
     }
 }
 leaf_methods!(BatchTooLargeSnafu);
+leaf_methods!(RowTooLargeSnafu);
 
 /// Selector of [`OrcError::MismatchedSchema`].
 pub(crate) struct MismatchedSchemaSnafu {

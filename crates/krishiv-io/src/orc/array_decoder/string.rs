@@ -118,17 +118,25 @@ const DICTIONARY_CHUNK: usize = 8192;
 
 /// `size` dictionary entries in their stored order, read `DICTIONARY_CHUNK` at a time and
 /// appended to one array, so the peak is the dictionary plus one chunk (not two copies).
-/// Krishiv: the dictionary is held for the stripe's life, so its entries are counted in `held`
-/// as they are read ([`BatchBytes::hold`]); each chunk is bounded as a batch is.
+/// Krishiv: the dictionary is held for the stripe's life. Each chunk's bytes are charged to the
+/// stripe's count before the chunk is read (its lengths come first), so a chunk is refused when
+/// it and everything the stripe holds already (other dictionaries) would pass the limit; then
+/// it moves to `held` ([`BatchBytes::hold`]). Review of 2b3592bf9, finding 3.
 fn read_dictionary(
-    mut decoder: DirectStringArrayDecoder,
+    decoder: DirectStringArrayDecoder,
     size: usize,
-    held: &BatchBytes,
+    held: &Arc<BatchBytes>,
 ) -> Result<StringArray> {
+    let mut decoder = decoder.charging(held);
+    let mut read_chunk = |n: usize| -> Result<StringArray> {
+        held.start_batch();
+        let chunk = decoder.next_byte_batch(n, None)?;
+        held.start_batch();
+        held.hold(chunk.get_array_memory_size())?;
+        Ok(chunk)
+    };
     if size <= DICTIONARY_CHUNK {
-        let dictionary = decoder.next_byte_batch(size, None)?;
-        held.hold(dictionary.get_array_memory_size())?;
-        return Ok(dictionary);
+        return read_chunk(size);
     }
     // `size` is file input: grow with the entries read, never reserve it up front.
     let mut out = StringBuilder::with_capacity(DICTIONARY_CHUNK, 0);
@@ -136,9 +144,7 @@ fn read_dictionary(
     let mut left = size;
     while left > 0 {
         let n = left.min(DICTIONARY_CHUNK);
-        decoder.charged.start_batch();
-        let chunk = decoder.next_byte_batch(n, None)?;
-        held.hold(chunk.get_array_memory_size())?;
+        let chunk = read_chunk(n)?;
         // The builder's i32 offsets would overflow (a panic) past i32::MAX bytes.
         bytes = bytes.saturating_add(chunk.value_data().len());
         ensure!(
@@ -356,6 +362,8 @@ mod skip_tests {
 #[cfg(test)]
 mod dictionary_tests {
     use arrow_array::Array;
+    use std::sync::Arc;
+
     use bytes::Bytes;
 
     use super::{BatchBytes, DirectStringArrayDecoder, read_dictionary};
@@ -373,7 +381,7 @@ mod dictionary_tests {
 
     #[test]
     fn a_dictionary_past_one_chunk_keeps_its_order() {
-        let held = BatchBytes::default();
+        let held = Arc::new(BatchBytes::default());
         let dict = read_dictionary(decoder(80), 10_000, &held).unwrap();
         assert!(held.held() >= 10_000, "{}", held.held());
         assert_eq!(dict.len(), 10_000);
@@ -382,7 +390,19 @@ mod dictionary_tests {
 
     #[test]
     fn a_short_dictionary_fails_without_allocating_its_declared_size() {
-        let held = BatchBytes::default();
+        let held = Arc::new(BatchBytes::default());
         assert!(read_dictionary(decoder(80), usize::MAX / 2, &held).is_err());
+    }
+
+    /// A chunk is refused before it is read when it and what the stripe already holds (another
+    /// dictionary) would pass the limit (review of 2b3592bf9, finding 3).
+    #[test]
+    fn a_dictionary_chunk_counts_what_the_stripe_holds_before_it_is_read() {
+        let held = Arc::new(BatchBytes::default());
+        held.set_limit(20_000);
+        held.hold(15_000).unwrap();
+        assert!(read_dictionary(decoder(80), 10_000, &held).is_err());
+        assert_eq!(held.held(), 15_000);
+        assert!(held.batch() <= 5_000, "{}", held.batch());
     }
 }

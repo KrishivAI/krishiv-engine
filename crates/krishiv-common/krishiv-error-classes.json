@@ -607,6 +607,12 @@
     ],
     "sqlState" : "42704"
   },
+  "KRISHIV_ROW_TOO_LARGE_TO_READ" : {
+    "message" : [
+      "One row of the <format> file <path> needs more than <limit> bytes decoded, which Krishiv does not decode at once. The file is corrupt or crafted, or one row holds a value too large to read; Spark reads single values up to 2 GiB. Split the large values into smaller rows."
+    ],
+    "sqlState" : "54000"
+  },
   "KRISHIV_SAMPLE_FRACTION_OUT_OF_RANGE" : {
     "message" : [
       "requirement failed: Sampling fraction (<fraction>) must be on interval [0, 1] without replacement"

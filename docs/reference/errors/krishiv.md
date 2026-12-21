@@ -795,6 +795,14 @@ SQLSTATE `42704`.
 The role <role> does not exist. Create it with CREATE ROLE first.
 ~~~
 
+## KRISHIV_ROW_TOO_LARGE_TO_READ
+
+SQLSTATE `54000`.
+
+~~~text
+One row of the <format> file <path> needs more than <limit> bytes decoded, which Krishiv does not decode at once. The file is corrupt or crafted, or one row holds a value too large to read; Spark reads single values up to 2 GiB. Split the large values into smaller rows.
+~~~
+
 ## KRISHIV_SAMPLE_FRACTION_OUT_OF_RANGE
 
 SQLSTATE `22023`.
