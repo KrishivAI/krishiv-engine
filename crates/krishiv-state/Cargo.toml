@@ -36,6 +36,7 @@ async-trait.workspace = true
 criterion.workspace = true
 futures = { workspace = true, features = ["executor"] }
 proptest = { workspace = true, features = ["std"] }
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 
 [[bench]]

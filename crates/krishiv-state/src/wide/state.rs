@@ -20,6 +20,9 @@ use crate::wide::header::{Form, Header, Row, RowValue};
 use crate::wide::overlay::Overlay;
 use crate::wide::topk::{HotKey, TopK};
 
+/// How much of a key an eviction reads at once.
+const EVICT_CHUNK_BYTES: usize = 256 * 1024;
+
 /// The limits of [`WideKeyState`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WideKeyLimits {
@@ -234,20 +237,28 @@ impl WideKeyState {
         }
         if !was_cut {
             let k = row_key(prefix, cut, 0);
-            return match self.overlay.get(&k).await? {
-                Some(v) => decode_row(prefix, &k, &v).map(Some),
-                None => Ok(None),
+            let marker = marker_key(&k);
+            let mut got = self.overlay.multi_get(&[&k, &marker]).await?.into_iter();
+            let (row, marker) = (got.next().flatten(), got.next().flatten());
+            let Some(v) = row else {
+                return Ok(None);
             };
+            let mut row = decode_row(prefix, &k, &v)?;
+            row.value.matched = marker.is_some();
+            return Ok(Some(row));
         }
         let from = rows_from(prefix, cut);
         let mut to = from.clone();
         to.extend_from_slice(&[0xFF; 9]);
-        for (k, v) in self.overlay.scan_all(&from, &to).await? {
+        let mut entries = self.overlay.scan_all(&from, &to).await?.into_iter();
+        while let Some((k, v)) = entries.next() {
             if v.is_empty() {
                 continue;
             }
-            let row = decode_row(prefix, &k, &v)?;
+            let mut row = decode_row(prefix, &k, &v)?;
             if row.full_sort() == sort {
+                // A row's marker is the entry after it.
+                row.value.matched = entries.next().is_some_and(|(m, _)| m == marker_key(&k));
                 return Ok(Some(row));
             }
         }
@@ -459,11 +470,17 @@ impl WideKeyState {
         let to = rows_from(&prefix, bound);
         let mut gone = 0;
         let mut freed = 0;
-        for (k, v) in self.overlay.scan_all(&from, &to).await? {
-            if !v.is_empty() {
-                gone += 1;
-                freed += decode_row(&prefix, &k, &v)?.size();
+        // The counters need every evicted row, read in chunks: they may be most of a wide key.
+        let mut at = Some(Bytes::copy_from_slice(&from));
+        while let Some(start) = at {
+            let (chunk, next) = self.overlay.scan(&start, &to, EVICT_CHUNK_BYTES).await?;
+            for (k, v) in chunk {
+                if !v.is_empty() {
+                    gone += 1;
+                    freed += decode_row(&prefix, &k, &v)?.size();
+                }
             }
+            at = next;
         }
         self.overlay.delete_range(&from, &to);
         let first = self.first_row(group, key).await?;

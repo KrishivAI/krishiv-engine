@@ -2,7 +2,8 @@
 //! An expiry index (S8 design D5): entries `(key group)(expiry, order-preserving)(rest)` -> empty
 //! in a handle of its own, so the entries a bound passed are one scan per key group in expiry
 //! order. The per-key index has `rest` = the escaped key; the per-entry TTL index has `rest` = the
-//! row key's tail (key, `sort`, `seq`). The caller deletes an entry when it renews or evicts it.
+//! row key's tail (key, `sort`, `seq`). Taking expired entries removes them; the caller deletes an
+//! entry it renews before that.
 
 use std::ops::Range;
 
@@ -53,12 +54,14 @@ impl ExpiryIndex {
         self.overlay.delete(encode_window_key(group, expiry, rest));
     }
 
-    /// Up to `limit` entries with `expiry <= bound` (`i64::MAX` never expires), key group by key
-    /// group, each in expiry order.
+    /// Removes and returns up to `limit` entries with `expiry <= bound` (`i64::MAX` never
+    /// expires), key group by key group, each in expiry order. They go with one range delete per
+    /// key group, which later calls skip, so draining the index in steps reads each entry about
+    /// once and not every earlier step's again.
     ///
     /// # Errors
     /// The handle's read error.
-    pub async fn expired(&self, bound: i64, limit: usize) -> Result<Vec<Expired>> {
+    pub async fn take_expired(&mut self, bound: i64, limit: usize) -> Result<Vec<Expired>> {
         let mut out = Vec::new();
         let end = bound.min(i64::MAX - 1) + 1;
         for g in self.groups.clone() {
@@ -70,13 +73,16 @@ impl ExpiryIndex {
             };
             let from = encode_window_key(group, i64::MIN, &[]);
             let to = window_bound(group, end);
-            let mut at = from;
-            loop {
+            let mut at = from.clone();
+            let mut taken: Option<(Bytes, Bytes)> = None;
+            'group: loop {
                 let (chunk, next) = self.overlay.scan(&at, &to, 64 * 1024).await?;
                 for (k, _) in chunk {
                     if out.len() >= limit {
-                        return Ok(out);
+                        break 'group;
                     }
+                    let first = taken.take().map_or_else(|| k.clone(), |(first, _)| first);
+                    taken = Some((first, k.clone()));
                     let Some(e) = k.get(2..10) else {
                         continue;
                     };
@@ -92,6 +98,14 @@ impl ExpiryIndex {
                     Some(n) => at = n,
                     None => break,
                 }
+            }
+            if let Some((first, last)) = taken {
+                // From the end of the range earlier calls deleted, so that the two become one;
+                // from `first` when an entry was put back before that.
+                let start = Bytes::copy_from_slice(self.overlay.skip_deleted(&from).min(&first));
+                let mut end = last.to_vec();
+                end.push(0);
+                self.overlay.delete_range(&start, &end);
             }
         }
         Ok(out)

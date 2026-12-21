@@ -45,10 +45,11 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   `(kg)(key)0x01(sort cut at 256)(seq u64 BE)`, matched marker = row key + `0x01`. `header.rs` header format v1
   (rows, bytes, `next_seq` from 1, earliest expiry, inline rows or not; `UNEXPECTED_VERSION` for a newer one) and the
   row value. `overlay.rs` reads that see the epoch's own writes (an `EpochOnly` barrier commits nothing); it holds
-  them until `commit_epoch`. `state.rs` `WideKeyState`: `append`, `upsert`, `get`, `delete`, `set_matched`, chunked
-  `rows` by byte budget and cursor, `evict_below` (one `delete_range`), `clear`, `barrier` (rows move inline under
+  them until `commit_epoch`, and a scan jumps over the ranges the epoch deleted. `state.rs` `WideKeyState`:
+  `append`, `upsert`, `get`, `delete`, `set_matched`, chunked `rows` by byte budget and cursor, `evict_below` (one `delete_range`), `clear`, `barrier` (rows move inline under
   `back_inline_bytes`, out at `inline_bytes` inside the epoch; an empty key's header is deleted; wide- and hot-key
-  report). `expiry.rs` `ExpiryIndex` (idle keys, per-entry TTL). `topk.rs` SpaceSaving, k = 32. Tests
+  report). `expiry.rs` `ExpiryIndex` (idle keys, per-entry TTL; `take_expired` removes what it returns, one range
+  delete per key group). `topk.rs` SpaceSaving, k = 32. Tests
   `tests/wide.rs` (model proptest over both backends, hysteresis, the v1 fixture `tests/fixtures/wide-header-v1.hex`
   with `KRISHIV_BLESS=1` to rewrite it, pinned key bytes, bounded memory).
 - `tests/conformance.rs`: the suite every backend passes (Memory and SlateDb): committed-only reads, restore and

@@ -10,14 +10,19 @@
 )]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
+use futures::StreamExt as _;
+use futures::future::BoxFuture;
+use futures::stream::BoxStream;
+use krishiv_common::error::KrishivError;
 use krishiv_state::wide::encode::{
-    header_key, key_prefix, marker_key, row_key, sort_bytes, sort_i64,
+    header_key, key_prefix, marker_key, row_key, sort_bytes, sort_i64, take_escaped,
 };
 use krishiv_state::wide::{ExpiryIndex, Form, Header, Row, RowValue, WideKeyLimits, WideKeyState};
 use krishiv_state::{
-    KeyGroup, MemoryBackend, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
+    KeyGroup, KeyRef, MemoryBackend, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
     StateNamespace, StateOperatorId, StateSnapshot,
 };
 use krishiv_types::stream::{EpochId, QueryId};
@@ -25,6 +30,8 @@ use object_store::ObjectStore;
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use proptest::prelude::*;
+
+type Result<T, E = KrishivError> = std::result::Result<T, E>;
 
 fn ns(name: &str) -> StateNamespace {
     StateNamespace {
@@ -512,42 +519,115 @@ async fn barrier_reports_wide_and_hot_keys() {
     );
 }
 
-/// Design D5: the expiry index returns what is due, per key group, across a commit and restore.
+/// Design D5: taking what is due from the expiry index removes it, in steps, with entries renewed
+/// or put back in between, and across a commit and restore.
 #[tokio::test(flavor = "multi_thread")]
-async fn expiry_index_returns_due_keys() {
+async fn expiry_index_takes_due_keys() -> Result<()> {
+    let due = |v: Vec<krishiv_state::wide::Expired>| -> Vec<(i64, Vec<u8>)> {
+        v.into_iter().map(|e| (e.expiry, e.rest.to_vec())).collect()
+    };
     for (name, be) in backends() {
         let mut x = ExpiryIndex::new(open(&*be, "x", None).await, 0..1);
-        x.put(g0(), -5, b"a");
-        x.put(g0(), 10, b"b");
-        x.put(g0(), 20, b"c");
+        for (at, key) in [(-5, b"a"), (10, b"b"), (20, b"c"), (40, b"d"), (50, b"e")] {
+            x.put(g0(), at, key);
+        }
         // TTL renewal: b's expiry moves from 10 to 30.
         x.delete(g0(), 10, b"b");
         x.put(g0(), 30, b"b");
-        let due = |v: Vec<krishiv_state::wide::Expired>| -> Vec<(i64, Vec<u8>)> {
-            v.into_iter().map(|e| (e.expiry, e.rest.to_vec())).collect()
-        };
-        let got = due(x.expired(20, 100).await.unwrap_or_else(|e| panic!("{e}")));
+        let first = x.commit_epoch(EpochId(1)).await?;
+
+        // One at a time; an entry put back below what was taken is due again.
+        assert_eq!(due(x.take_expired(20, 1).await?), [(-5, b"a".to_vec())]);
+        assert_eq!(due(x.take_expired(20, 1).await?), [(20, b"c".to_vec())]);
+        assert_eq!(due(x.take_expired(20, 1).await?), [], "{name}: drained");
+        x.put(g0(), 0, b"a");
+        assert_eq!(due(x.take_expired(20, 9).await?), [(0, b"a".to_vec())]);
+        assert_eq!(due(x.take_expired(20, 9).await?), [], "{name}: taken twice");
+        // Put back and kept: the commit deletes the range before it writes the entry.
+        x.put(g0(), 5, b"f");
+        assert_eq!(due(x.take_expired(4, 9).await?), []);
+        let second = x.commit_epoch(EpochId(2)).await?;
+
+        let mut x = ExpiryIndex::new(open(&*be, "x", Some(&second)).await, 0..1);
         assert_eq!(
-            got,
-            vec![(-5, b"a".to_vec()), (20, b"c".to_vec())],
-            "{name}"
+            due(x.take_expired(i64::MAX, 3).await?),
+            [(5, b"f".to_vec()), (30, b"b".to_vec()), (40, b"d".to_vec())],
+            "{name}: restored"
         );
-        let snap = x
-            .commit_epoch(EpochId(1))
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
-        let x = ExpiryIndex::new(open(&*be, "x", Some(&snap)).await, 0..1);
-        let got = due(x
-            .expired(i64::MAX, 1)
-            .await
-            .unwrap_or_else(|e| panic!("{e}")));
-        assert_eq!(got, vec![(-5, b"a".to_vec())], "{name}: limit");
-        let got = due(x
-            .expired(i64::MAX, 100)
-            .await
-            .unwrap_or_else(|e| panic!("{e}")));
-        assert_eq!(got.len(), 3, "{name}");
+        assert_eq!(
+            due(x.take_expired(i64::MAX, 3).await?),
+            [(50, b"e".to_vec())]
+        );
+        drop(x);
+
+        // Uncommitted takes are undone by a restore from the epoch before.
+        let mut x = ExpiryIndex::new(open(&*be, "x", Some(&first)).await, 0..1);
+        assert_eq!(due(x.take_expired(i64::MAX, 9).await?).len(), 5, "{name}");
     }
+    Ok(())
+}
+
+/// A row's matched marker is part of the row: `get` returns it, and replacing the row drops it, in
+/// the epoch that wrote it and after a commit, for a whole and a cut sort.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_row_is_not_matched() -> Result<()> {
+    let key: &[u8] = b"k";
+    for (name, be) in backends() {
+        for (len, committed) in [(4, false), (4, true), (300, false), (300, true)] {
+            let what = format!("{name}, sort of {len} bytes, committed {committed}");
+            let ns = format!("m{len}{committed}");
+            let limits = WideKeyLimits {
+                inline_bytes: 0,
+                back_inline_bytes: 0,
+                ..small()
+            };
+            let mut s = WideKeyState::new(open(&*be, &ns, None).await, limits);
+            s.load_headers(&[(g0(), key)]).await?;
+            // A second row whose sort shares the first 256 bytes, so the cut keys differ by `seq`.
+            let mut other = vec![b'x'; len];
+            let sort = sort_bytes(&other);
+            other[len - 1] = b'y';
+            let other = sort_bytes(&other);
+            for sort in [&sort, &other] {
+                s.upsert(g0(), key, sort, payload(1)).await?;
+            }
+            if committed {
+                s.barrier().await?;
+                s.commit_epoch(EpochId(1)).await?;
+                s.load_headers(&[(g0(), key)]).await?;
+            }
+            let row = s.get(g0(), key, &sort).await?;
+            let row = row.unwrap_or_else(|| panic!("{what}: row"));
+            assert!(!row.value.matched, "{what}: before the mark");
+            s.set_matched(g0(), key, &row)?;
+            if committed {
+                s.commit_epoch(EpochId(2)).await?;
+                s.load_headers(&[(g0(), key)]).await?;
+            }
+            let matched = |r: Option<Row>| r.map(|r| r.value.matched);
+            assert_eq!(
+                matched(s.get(g0(), key, &sort).await?),
+                Some(true),
+                "{what}"
+            );
+            assert_eq!(
+                matched(s.get(g0(), key, &other).await?),
+                Some(false),
+                "{what}"
+            );
+            let old = s.upsert(g0(), key, &sort, payload(2)).await?;
+            assert_eq!(matched(old), Some(true), "{what}: the replaced row");
+            assert_eq!(
+                matched(s.get(g0(), key, &sort).await?),
+                Some(false),
+                "{what}"
+            );
+            let rows = all_rows(&s, key, 1 << 20).await;
+            assert_eq!(rows.len(), 2, "{what}");
+            assert!(rows.iter().all(|r| !r.value.matched), "{what}: rows");
+        }
+    }
+    Ok(())
 }
 
 /// A header of format v1 with every field set: inline rows, a cut sort, an expiry, a matched row.
@@ -641,20 +721,35 @@ fn key_layout_v1_bytes() {
     );
 }
 
-/// Design §3 item 3 (the state layer's part; the 2 GB run is the operator's): one key grows to
-/// ~20 MB over 20 epochs while the state holds only the epoch's own writes, and a chunked read
-/// of the whole key stays within its budget plus one row.
+/// Design §3 item 3, the state layer's part: one key grows over many epochs while the state holds
+/// only the epoch's own writes; a chunked read of the whole key stays within its budget plus one
+/// row, and so does the eviction of the whole key.
+///
+/// 20 MB on `Memory` by default. `KRISHIV_WIDE_KEY_MB=2048` runs that size on SlateDb over local
+/// files (under `TMPDIR`) and holds the whole process under 256 MiB.
 #[tokio::test(flavor = "multi_thread")]
 async fn one_wide_key_in_bounded_memory() {
-    const EPOCHS: i64 = 20;
     const PER_EPOCH: i64 = 5_000;
     const BUDGET: usize = 64 * 1024;
-    let be = MemoryBackend::new();
-    let mut s = WideKeyState::new(open(&be, "big", None).await, WideKeyLimits::default());
+    let mb: Option<i64> = std::env::var("KRISHIV_WIDE_KEY_MB")
+        .ok()
+        .map(|v| v.parse().unwrap_or_else(|e| panic!("{e}")));
+    // 200-byte values: an epoch is 1 MB of them.
+    let epochs = mb.unwrap_or(20);
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let be: Arc<dyn StateBackend> = if mb.is_some() {
+        Arc::new(
+            SlateDbBackend::local(dir.path(), &SlateDbOptions::default())
+                .unwrap_or_else(|e| panic!("{e}")),
+        )
+    } else {
+        Arc::new(MemoryBackend::new())
+    };
+    let mut s = WideKeyState::new(open(&*be, "big", None).await, WideKeyLimits::default());
     let k: &[u8] = b"hot";
     let value = Bytes::from(vec![5u8; 200]);
     let mut peak = 0;
-    for e in 0..EPOCHS {
+    for e in 0..epochs {
         s.load_headers(&[(g0(), k)])
             .await
             .unwrap_or_else(|e| panic!("{e}"));
@@ -677,7 +772,7 @@ async fn one_wide_key_in_bounded_memory() {
             "epoch {e}: nothing held after the commit"
         );
     }
-    let total = EPOCHS * PER_EPOCH;
+    let total = epochs * PER_EPOCH;
     let epoch_bytes = usize::try_from(PER_EPOCH).unwrap_or_default() * 260;
     assert!(
         peak < 2 * epoch_bytes,
@@ -709,4 +804,341 @@ async fn one_wide_key_in_bounded_memory() {
         }
     }
     assert_eq!(n, usize::try_from(total).unwrap_or_default());
+    let evict = std::time::Instant::now();
+    let gone = s.evict_below(g0(), k, &sort_i64(total)).await;
+    let counted = evict.elapsed();
+    assert_eq!(gone.ok(), Some(total.cast_unsigned()));
+    let header = s.header(g0(), k).map(|h| (h.rows, h.bytes));
+    assert_eq!(header.ok(), Some((0, 0)));
+    // The backend does its part of the eviction here: `SlateDb` reads the range and deletes each
+    // row by itself.
+    s.commit_epoch(EpochId(u64::try_from(epochs + 1).unwrap_or_default()))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let evicted = evict.elapsed();
+    if mb.is_some() {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let peak_kib: u64 = status
+            .lines()
+            .find_map(|l| l.strip_prefix("VmHWM:"))
+            .and_then(|v| v.trim().trim_end_matches(" kB").parse().ok())
+            .unwrap_or_else(|| panic!("no VmHWM"));
+        let per_row = |d: std::time::Duration| d.as_nanos() / u128::from(total.cast_unsigned());
+        println!(
+            "{epochs} MB in one key: peak RSS {} MiB; eviction {} ns/row, {} ns/row with its commit",
+            peak_kib / 1024,
+            per_row(counted),
+            per_row(evicted)
+        );
+        assert!(peak_kib < 256 * 1024, "peak RSS {peak_kib} KiB");
+    }
+}
+
+/// What a [`Counting`] handle was asked for.
+#[derive(Debug, Default)]
+struct Calls {
+    gets: AtomicUsize,
+    /// Entries the backend's scans returned.
+    scanned: AtomicUsize,
+    deletes: AtomicUsize,
+    range_deletes: AtomicUsize,
+}
+
+impl Calls {
+    /// The counts since the last call: gets, entries scanned, deletes, range deletes.
+    fn take(&self) -> [usize; 4] {
+        [
+            &self.gets,
+            &self.scanned,
+            &self.deletes,
+            &self.range_deletes,
+        ]
+        .map(|c| c.swap(0, Ordering::Relaxed))
+    }
+}
+
+/// A handle that counts what reaches the backend.
+struct Counting {
+    inner: Box<dyn StateHandle>,
+    calls: Arc<Calls>,
+}
+
+impl StateHandle for Counting {
+    fn multi_get<'a>(
+        &'a self,
+        keys: &'a [KeyRef<'a>],
+        at: EpochId,
+    ) -> BoxFuture<'a, Result<Vec<Option<Bytes>>>> {
+        self.calls.gets.fetch_add(keys.len(), Ordering::Relaxed);
+        self.inner.multi_get(keys, at)
+    }
+
+    fn scan_range<'a>(
+        &'a self,
+        from: KeyRef<'a>,
+        to: KeyRef<'a>,
+        at: EpochId,
+    ) -> BoxStream<'a, Result<(Bytes, Bytes)>> {
+        let calls = Arc::clone(&self.calls);
+        self.inner
+            .scan_range(from, to, at)
+            .inspect(move |_| {
+                calls.scanned.fetch_add(1, Ordering::Relaxed);
+            })
+            .boxed()
+    }
+
+    fn put(&mut self, key: Bytes, value: Bytes) {
+        self.inner.put(key, value);
+    }
+
+    fn delete(&mut self, key: Bytes) {
+        self.calls.deletes.fetch_add(1, Ordering::Relaxed);
+        self.inner.delete(key);
+    }
+
+    fn delete_range(&mut self, from: KeyRef<'_>, to: KeyRef<'_>) {
+        self.calls.range_deletes.fetch_add(1, Ordering::Relaxed);
+        self.inner.delete_range(from, to);
+    }
+
+    fn buffered_bytes(&self) -> usize {
+        self.inner.buffered_bytes()
+    }
+
+    fn flush(&mut self) -> BoxFuture<'_, Result<()>> {
+        self.inner.flush()
+    }
+
+    fn commit_epoch(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<StateSnapshot>> {
+        self.inner.commit_epoch(epoch)
+    }
+}
+
+async fn counting(be: &dyn StateBackend, name: &str) -> (Box<dyn StateHandle>, Arc<Calls>) {
+    let calls = Arc::new(Calls::default());
+    let handle = Counting {
+        inner: open(be, name, None).await,
+        calls: Arc::clone(&calls),
+    };
+    (Box::new(handle), calls)
+}
+
+/// Design §3 item 4: an eviction is one `delete_range` and no delete per row, whatever the
+/// backend; its cost per evicted row, commit included, is printed.
+#[tokio::test(flavor = "multi_thread")]
+async fn eviction_is_one_range_delete() -> Result<()> {
+    const ROWS: i64 = 20_000;
+    for (be_name, be) in backends() {
+        let (handle, calls) = counting(&*be, "evict").await;
+        let mut s = WideKeyState::new(handle, WideKeyLimits::default());
+        let k: &[u8] = b"k";
+        s.load_headers(&[(g0(), k)]).await?;
+        for t in 0..ROWS {
+            s.append(g0(), k, &sort_i64(t), payload(9))?;
+        }
+        s.commit_epoch(EpochId(1)).await?;
+        s.load_headers(&[(g0(), k)]).await?;
+        calls.take();
+
+        let start = std::time::Instant::now();
+        let gone = s.evict_below(g0(), k, &sort_i64(ROWS - 10)).await?;
+        let [_, scanned, deletes, range_deletes] = calls.take();
+        s.commit_epoch(EpochId(2)).await?;
+        let per_row = start.elapsed().as_nanos() / u128::from(gone.max(1));
+        println!("{be_name}: {per_row} ns per evicted row");
+
+        assert_eq!(gone, (ROWS - 10).cast_unsigned(), "{be_name}");
+        assert_eq!((deletes, range_deletes), (0, 1), "{be_name}");
+        // Each evicted row once for the counters, then the first row left.
+        let rows = usize::try_from(ROWS).unwrap_or_default();
+        assert!(scanned <= rows + 100, "{be_name}: {scanned} entries read");
+        s.load_headers(&[(g0(), k)]).await?;
+        assert_eq!(all_rows(&s, k, 1 << 20).await.len(), 10, "{be_name}");
+    }
+    Ok(())
+}
+
+/// Design §3 item 9: keys that stop receiving rows are still evicted, through the expiry index.
+/// Every key has rows expiring at 100, 200 and 300; one in ten is in the rows form. After each
+/// expiry the expired rows are gone, and the work was the expired index entries plus a constant
+/// per key; after the last, nothing is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn idle_keys_expire() -> Result<()> {
+    for ((be_name, be), keys) in backends().into_iter().zip([100_000_usize, 2_000]) {
+        let (handle, rows_calls) = counting(&*be, "idle").await;
+        let mut s = WideKeyState::new(handle, WideKeyLimits::default());
+        let (handle, index_calls) = counting(&*be, "idle-index").await;
+        let mut index = ExpiryIndex::new(handle, 0..1);
+        let name = |i: usize| format!("key-{i:06}").into_bytes();
+        let names: Vec<Vec<u8>> = (0..keys).map(name).collect();
+        for batch in names.chunks(10_000) {
+            let load: Vec<_> = batch.iter().map(|k| (g0(), k.as_slice())).collect();
+            s.load_headers(&load).await?;
+        }
+        for (i, k) in names.iter().enumerate() {
+            let len = if i % 10 == 0 { 2_000 } else { 16 };
+            for expiry in [100, 200, 300] {
+                let value = RowValue {
+                    expiry: Some(expiry),
+                    ..RowValue::new(Bytes::from(vec![1; len]))
+                };
+                s.append(g0(), k, &sort_i64(expiry), value)?;
+            }
+            index.put(g0(), 100, &key_prefix(g0(), k)[2..]);
+        }
+        s.commit_epoch(EpochId(1)).await?;
+        index.commit_epoch(EpochId(1)).await?;
+
+        for (epoch, now) in [(2, 50), (3, 100), (4, 200), (5, 300), (6, 400)] {
+            rows_calls.take();
+            index_calls.take();
+            let mut seen = 0;
+            loop {
+                let due = index.take_expired(now, 4096).await?;
+                if due.is_empty() {
+                    break;
+                }
+                seen += due.len();
+                let due_keys: Vec<Vec<u8>> = due
+                    .iter()
+                    .filter_map(|d| take_escaped(&d.rest).map(|(k, _)| k))
+                    .collect();
+                let load: Vec<_> = due_keys.iter().map(|k| (g0(), k.as_slice())).collect();
+                s.load_headers(&load).await?;
+                for (d, k) in due.iter().zip(&due_keys) {
+                    assert_eq!(s.evict_below(g0(), k, &sort_i64(now + 1)).await?, 1);
+                    if let Some(next) = s.header(g0(), k)?.expiry {
+                        index.put(d.group, next, &d.rest);
+                    }
+                }
+            }
+            s.commit_epoch(EpochId(epoch)).await?;
+            index.commit_epoch(EpochId(epoch)).await?;
+
+            let what = format!("{be_name}, time {now}");
+            let expires = [100, 200, 300].contains(&now);
+            assert_eq!(seen, if expires { keys } else { 0 }, "{what}: keys due");
+            let [gets, scanned, deletes, _] = rows_calls.take();
+            assert_eq!(gets, seen, "{what}: one header per due key");
+            // A rows-form key: its expired row and the one after it to end the scan, then the
+            // first row left, which the overlay reads two entries past.
+            assert!(scanned <= seen / 10 * 5, "{what}: {scanned} rows read");
+            // Header entries of keys that are now empty; never a row.
+            let emptied = if now == 300 { keys } else { 0 };
+            assert_eq!(deletes, emptied, "{what}: deletes");
+            // Each `take_expired` call reads up to a 64 KiB chunk past its limit.
+            let [_, index_read, _, _] = index_calls.take();
+            assert!(
+                index_read <= seen * 2 + 4096,
+                "{what}: {index_read} index entries read"
+            );
+        }
+
+        for part in names.chunks(10_000) {
+            let load: Vec<_> = part.iter().map(|k| (g0(), k.as_slice())).collect();
+            s.load_headers(&load).await?;
+            for k in part {
+                let h = s.header(g0(), k)?;
+                assert_eq!((h.rows, h.bytes), (0, 0), "{be_name}");
+            }
+        }
+        // Not even a header or an index entry is left in the backend.
+        for (name, calls_name) in [("idle", "state"), ("idle-index", "index")] {
+            let handle = if name == "idle" {
+                s.commit_epoch(EpochId(7)).await?.0
+            } else {
+                index.commit_epoch(EpochId(7)).await?
+            };
+            let h = open(&*be, name, Some(&handle)).await;
+            let left = h
+                .scan_range(KeyRef(&[0, 0]), KeyRef(&[0, 1]), EpochId(u64::MAX))
+                .count()
+                .await;
+            assert_eq!(left, 0, "{be_name}: {calls_name} entries left");
+        }
+    }
+    Ok(())
+}
+
+/// Design §3 item 9, `transformWithState` TTL: entries of one key expire at different times, not
+/// in sort order, and a map entry renewed before its first expiry survives it and goes at the
+/// second. The index has one entry per row: the row key without its group.
+#[tokio::test(flavor = "multi_thread")]
+async fn ttl_entries_expire_one_by_one() -> Result<()> {
+    fn rest(key: &[u8], sort: &[u8], seq: u64) -> Bytes {
+        row_key(&key_prefix(g0(), key), sort, seq).slice(2..)
+    }
+    fn ttl(n: u8, expiry: i64) -> RowValue {
+        RowValue {
+            expiry: Some(expiry),
+            ..payload(n)
+        }
+    }
+    let (list, map): (&[u8], &[u8]) = (b"list", b"map");
+    for limits in [small(), WideKeyLimits::default()] {
+        for (be_name, be) in backends() {
+            let mut s = WideKeyState::new(open(&*be, "ttl", None).await, limits);
+            let mut index = ExpiryIndex::new(open(&*be, "ttl-index", None).await, 0..1);
+            s.load_headers(&[(g0(), list), (g0(), map)]).await?;
+            for (i, expiry) in [(0_u8, 300), (1, 100), (2, 200), (3, 100)] {
+                let sort = sort_i64(i64::from(i));
+                let seq = s.append(g0(), list, &sort, ttl(20 + i, expiry))?;
+                index.put(g0(), expiry, &rest(list, &sort, seq));
+                // An odd entry has a 300-byte sort, so its row carries a sequence number.
+                let sort = map_sort(i);
+                s.upsert(g0(), map, &sort, ttl(20 + i, expiry)).await?;
+                let row = s.get(g0(), map, &sort).await?;
+                let seq = row.map(|r| r.seq).unwrap_or_default();
+                index.put(g0(), expiry, &rest(map, &sort, seq));
+            }
+            s.commit_epoch(EpochId(1)).await?;
+            index.commit_epoch(EpochId(1)).await?;
+
+            // At time 50 entry 1 of the map is written again and now expires at 200.
+            s.load_headers(&[(g0(), map)]).await?;
+            let sort = map_sort(1);
+            let old = s.upsert(g0(), map, &sort, ttl(9, 200)).await?;
+            let old = old.unwrap_or_else(|| panic!("{be_name}: entry 1 was written"));
+            index.delete(g0(), 100, &rest(map, &sort, old.seq));
+            index.put(g0(), 200, &rest(map, &sort, old.seq));
+
+            let mut left = Vec::new();
+            for (epoch, now) in [(2, 100), (3, 200), (4, 300)] {
+                for d in index.take_expired(now, usize::MAX).await? {
+                    let Some((key, _)) = take_escaped(&d.rest) else {
+                        panic!("index entry without a key");
+                    };
+                    s.load_headers(&[(g0(), &key)]).await?;
+                    let row = all_rows(&s, &key, 1 << 20)
+                        .await
+                        .into_iter()
+                        .find(|r| rest(&key, &r.sort, r.seq) == d.rest);
+                    let row = row.unwrap_or_else(|| panic!("{be_name}: expired row exists"));
+                    assert_eq!(row.value.expiry, Some(d.expiry), "{be_name}");
+                    assert!(s.delete(g0(), &key, &row)?);
+                }
+                s.commit_epoch(EpochId(epoch)).await?;
+                index.commit_epoch(EpochId(epoch)).await?;
+                s.load_headers(&[(g0(), list), (g0(), map)]).await?;
+                for key in [list, map] {
+                    let rows = all_rows(&s, key, 1 << 20).await;
+                    let mut expiries: Vec<_> = rows.iter().filter_map(|r| r.value.expiry).collect();
+                    expiries.sort_unstable();
+                    left.push(expiries);
+                }
+            }
+            let want = [
+                vec![200, 300],      // list, at 100
+                vec![200, 200, 300], // map: the renewed entry is still there
+                vec![300],
+                vec![300],
+                vec![],
+                vec![],
+            ];
+            assert_eq!(left, want, "{be_name}");
+            assert_eq!(s.header(g0(), map).map(|h| h.bytes).ok(), Some(0));
+        }
+    }
+    Ok(())
 }

@@ -122,11 +122,19 @@ impl Overlay {
         self.ranges.insert(lo, hi);
     }
 
-    fn range_deleted(&self, key: &[u8]) -> bool {
+    /// The end of the deleted range `key` is in.
+    fn deleted_until(&self, key: &[u8]) -> Option<&[u8]> {
         self.ranges
             .range::<[u8], _>((Bound::Unbounded, Bound::Included(key)))
             .next_back()
-            .is_some_and(|(_, end)| key < end.as_ref())
+            .map(|(_, end)| end.as_ref())
+            .filter(|end| key < *end)
+    }
+
+    /// The first key at or after `key` that no range delete of this epoch covers.
+    #[must_use]
+    pub fn skip_deleted<'a>(&'a self, key: &'a [u8]) -> &'a [u8] {
+        self.deleted_until(key).unwrap_or(key)
     }
 
     /// The value of `key`: the epoch's own writes over the latest commit.
@@ -147,7 +155,7 @@ impl Overlay {
             .iter()
             .map(|k| match self.points.get(*k) {
                 Some(v) => Some(v.clone()),
-                None if self.range_deleted(k) => Some(None),
+                None if self.deleted_until(k).is_some() => Some(None),
                 None => None,
             })
             .collect();
@@ -169,7 +177,8 @@ impl Overlay {
     }
 
     /// The entries with `from <= key < to`, in key order, up to about `budget` bytes (at least
-    /// one entry), and the key the next chunk starts at.
+    /// one entry), and the key the next chunk starts at. Committed entries in a range this epoch
+    /// deleted are skipped, not read: scans after an eviction would else read it all again.
     ///
     /// # Errors
     /// The handle's read error.
@@ -183,7 +192,8 @@ impl Overlay {
             .points
             .range::<[u8], _>((Bound::Included(from), Bound::Excluded(to)))
             .peekable();
-        let mut committed = self.inner.scan_range(KeyRef(from), KeyRef(to), LATEST);
+        let start = self.skip_deleted(from).min(to);
+        let mut committed = self.inner.scan_range(KeyRef(start), KeyRef(to), LATEST);
         let mut next_committed = committed.next().await.transpose()?;
         loop {
             let take_mine = match (mine.peek(), &next_committed) {
@@ -204,8 +214,15 @@ impl Overlay {
                 let Some((k, v)) = next_committed.take() else {
                     return Ok((out, None));
                 };
-                next_committed = committed.next().await.transpose()?;
-                (!self.range_deleted(&k)).then_some((k, v))
+                if let Some(end) = self.deleted_until(&k) {
+                    let start = end.min(to);
+                    committed = self.inner.scan_range(KeyRef(start), KeyRef(to), LATEST);
+                    next_committed = committed.next().await.transpose()?;
+                    None
+                } else {
+                    next_committed = committed.next().await.transpose()?;
+                    Some((k, v))
+                }
             };
             if let Some((k, v)) = entry {
                 if used >= budget && !out.is_empty() {

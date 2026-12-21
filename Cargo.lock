@@ -4002,6 +4002,7 @@ version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
  "arrow-schema 60.2.0",
+ "bytes",
  "futures",
  "krishiv-common",
  "krishiv-exec",
@@ -4014,6 +4015,7 @@ dependencies = [
  "krishiv-scheduler",
  "krishiv-shuffle",
  "krishiv-sql",
+ "krishiv-state",
  "krishiv-stream",
  "krishiv-types",
  "krishiv-udf-sdk",
@@ -4054,6 +4056,7 @@ dependencies = [
  "object_store",
  "proptest",
  "slatedb",
+ "tempfile",
  "tokio",
  "uuid",
 ]
