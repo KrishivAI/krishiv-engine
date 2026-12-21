@@ -19,7 +19,7 @@ use krishiv_session::agent::{
     DEFAULT_MAX_CELL_CHARS, DEFAULT_MAX_ROWS, ErrorSource, cell, escape_text, render_batches,
     render_counted, render_error, render_estimate, session_zone,
 };
-use krishiv_session::{PathPrefixPolicy, Principal, Session};
+use krishiv_session::{PathPrefixPolicy, Principal, Session, StreamRegistry};
 use krishiv_sql::ParserOptions;
 use serde_json::{Map, Value};
 use tokio::sync::Semaphore;
@@ -63,6 +63,9 @@ pub struct McpConfig {
     pub max_seconds: f64,
     /// Estimated scan bytes that need `allow_heavy`.
     pub gate_bytes: u64,
+    /// The runtime's streaming queries, when the server runs inside one (the HTTP
+    /// server). `None` for stdio, which builds a fresh session per call and so sees no streams.
+    pub streams: Option<std::sync::Arc<StreamRegistry>>,
 }
 
 impl McpConfig {
@@ -74,7 +77,16 @@ impl McpConfig {
             max_rows: DEFAULT_MAX_ROWS,
             max_seconds: DEFAULT_MAX_SECONDS,
             gate_bytes: DEFAULT_GATE_BYTES,
+            streams: None,
         }
+    }
+
+    /// Hands the server the streams of the runtime it runs in, so the stream and
+    /// materialized view tools can report them.
+    #[must_use]
+    pub fn with_runtime(mut self, streams: std::sync::Arc<StreamRegistry>) -> Self {
+        self.streams = Some(streams);
+        self
     }
 }
 

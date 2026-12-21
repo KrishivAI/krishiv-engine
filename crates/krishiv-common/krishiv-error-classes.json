@@ -411,6 +411,12 @@
     ],
     "sqlState" : "22018"
   },
+  "KRISHIV_MCP_NOT_A_PIPELINE_DATASET" : {
+    "message" : [
+      "<name> is not a pipeline dataset, so it has no stream or materialized view status. Name a stream or materialized view listed in system.streams or system.materialized_views."
+    ],
+    "sqlState" : "42704"
+  },
   "KRISHIV_MCP_QUEUE_FULL" : {
     "message" : [
       "The MCP server already has <maxQueued> calls waiting behind the running query, so this call is refused. Retry when one of them has finished."
