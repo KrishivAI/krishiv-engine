@@ -52,6 +52,11 @@ def _plus_one_calls(*sessions: SparkSession) -> int:
     return total
 
 
+def _plus_one_counted(*sessions: SparkSession) -> int:
+    """The profiler's own exact call count of every ``plus_one`` entry in the ``perf`` registries of ``sessions``."""
+    return sum(e.calls for s in sessions for e in s._profile_registry.perf.values() if e.name == "plus_one")
+
+
 def test_off_by_default_collects_nothing(spark: SparkSession, capsys: pytest.CaptureFixture[str]) -> None:
     plus_one = _plus_one()
     assert [r[0] for r in spark.range(3).select(plus_one("id")).collect()] == [1, 2, 3]
@@ -134,36 +139,6 @@ def test_turning_it_off_stops_collecting(spark: SparkSession, capsys: pytest.Cap
     assert "2 call(s)" in capsys.readouterr().out
 
 
-#: How far `cProfile`'s call count may be off on free-threaded CPython, in either direction (seen: +2 on Linux
-#: x86_64, -1 on macOS arm64, from a bare `cProfile.Profile` with every enable/disable under one lock).
-FREE_THREADED_SLACK = 4
-
-
-def _count_is_plausible(calls: int, expected: int, *, gil: bool) -> bool:
-    """Exact on a GIL build; within `FREE_THREADED_SLACK` of `expected` on a free-threaded one."""
-    if gil:
-        return calls == expected
-    return abs(calls - expected) <= FREE_THREADED_SLACK
-
-
-@pytest.mark.parametrize(
-    ("calls", "gil", "plausible"),
-    [
-        (80, True, True),
-        (79, True, False),  # a lost call on a GIL build is the clash this test exists for
-        (81, True, False),
-        (80, False, True),
-        (79, False, True),
-        (82, False, True),
-        (84, False, True),
-        (75, False, False),  # many lost calls are a clash on a free-threaded build too
-        (85, False, False),
-    ],
-)
-def test_the_call_count_check_is_exact_with_a_gil_and_tolerant_without(calls: int, gil: bool, plausible: bool) -> None:
-    assert _count_is_plausible(calls, 80, gil=gil) is plausible
-
-
 def test_profiled_calls_from_many_threads_do_not_clash(spark: SparkSession) -> None:
     plus_one = _plus_one()
     spark.conf.set("spark.sql.pyspark.udf.profiler", "perf")
@@ -175,14 +150,18 @@ def test_profiled_calls_from_many_threads_do_not_clash(spark: SparkSession) -> N
         except BaseException as e:  # collect any failure for the assert
             errors.append(e)
 
+    counted_before = _plus_one_counted(spark)
     threads = [threading.Thread(target=run) for _ in range(4)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
     assert errors == []
+    assert _plus_one_counted(spark) - counted_before == 4 * 20
+    # cProfile's own count is exact only with a GIL; without one it drifts by a few (CPython's, not ours).
     gil = getattr(sys, "_is_gil_enabled", lambda: True)()  # absent before Python 3.13: always a GIL build
-    assert _count_is_plausible(_plus_one_calls(spark), 4 * 20, gil=gil)
+    if gil:
+        assert _plus_one_calls(spark) == 4 * 20
 
 
 def test_two_sessions_profiling_at_once_do_not_raise(spark: SparkSession) -> None:
@@ -195,6 +174,7 @@ def test_two_sessions_profiling_at_once_do_not_raise(spark: SparkSession) -> Non
 
     # The UDF expression reads the active session's mode when it is built: set it before any thread.
     spark.conf.set("spark.sql.pyspark.udf.profiler", "perf")
+    counted_before = _plus_one_counted(spark, other)
 
     def run(session: SparkSession) -> None:
         try:
@@ -208,7 +188,11 @@ def test_two_sessions_profiling_at_once_do_not_raise(spark: SparkSession) -> Non
     for t in threads:
         t.join()
     assert errors == []
-    # Every call is profiled once, in the registry of one of the two sessions (today the active one's).
+    # Every call is counted once, exactly, in the registry of one of the two sessions (today the active one's).
+    counted = _plus_one_counted(spark, other) - counted_before
+    assert counted == 4 * 30
+    # cProfile's own count is exact only with a GIL; without one it drifts by a few (CPython's, not ours).
     gil = getattr(sys, "_is_gil_enabled", lambda: True)()
-    assert _count_is_plausible(_plus_one_calls(spark, other), 4 * 30, gil=gil)
+    if gil:
+        assert _plus_one_calls(spark, other) == 4 * 30
     other.profile.clear()

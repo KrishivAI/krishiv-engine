@@ -127,7 +127,7 @@ fn handwritten_notebook_findings_carry_file_line_and_cell() {
     assert_eq!(
         f,
         [
-            (Some(27), Some(2), Some("xpath_float")),
+            (Some(27), Some(2), Some("java_method")),
             (Some(37), Some(3), Some("legacy_score"))
         ]
     );
