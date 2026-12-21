@@ -1362,7 +1362,9 @@ impl RelationCache {
                 });
                 Ok(Arc::new(
                     LogicalPlan::new(PlanNode::Scan(Scan {
+                        variant_requests: Vec::new(),
                         source: ReadSource::Table {
+                            time_travel: None,
                             name: vec![name],
                             options: BTreeMap::new(),
                         },

@@ -87,7 +87,22 @@ fn fixture_lists_and_loads_what_the_uc_server_holds() {
     );
     create(&base, "/tables", &table_body("d", "EXTERNAL", "DELTA"));
     create(&base, "/tables", &table_body("q", "EXTERNAL", "PARQUET"));
-    create(&base, "/tables", &table_body("i", "EXTERNAL", "ICEBERG"));
+    // v0.7.0 refuses to create a native Iceberg table over this API (`UNSUPPORTED_TABLE_FORMAT`, 400): the table
+    // exists only on a server that accepts one, and the checks on it run only then.
+    let (status, answer) = call(
+        &base,
+        "POST",
+        "/tables",
+        &table_body("i", "EXTERNAL", "ICEBERG"),
+    );
+    let has_iceberg = status == 200 || status == 409 || answer.contains("ALREADY_EXISTS");
+    if !has_iceberg {
+        assert!(
+            answer.contains("UNSUPPORTED_TABLE_FORMAT"),
+            "/tables: {status} {answer}"
+        );
+        eprintln!("probe: native iceberg table create: HTTP {status} {answer}");
+    }
 
     let mut config = UnityConfig::new(base.as_str(), "krishiv_acc").unwrap();
     config.allow_http = true;
@@ -96,7 +111,12 @@ fn fixture_lists_and_loads_what_the_uc_server_holds() {
     assert!(catalog.list_schemas().unwrap().contains(&"s".to_owned()));
     let mut tables = catalog.list_tables("s").unwrap();
     tables.sort();
-    assert_eq!(tables, ["d", "i", "q"]);
+    let expected: &[&str] = if has_iceberg {
+        &["d", "i", "q"]
+    } else {
+        &["d", "q"]
+    };
+    assert_eq!(tables, expected);
 
     for (name, format) in [("d", UnityFormat::Delta), ("q", UnityFormat::Parquet)] {
         let t = catalog.load("s", name).unwrap().unwrap();
@@ -107,10 +127,12 @@ fn fixture_lists_and_loads_what_the_uc_server_holds() {
         let columns: Vec<&str> = t.meta.columns.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(columns, ["a", "p"]);
     }
-    assert_eq!(
-        catalog.load("s", "i").unwrap_err().error_class(),
-        ErrorClass::UnsupportedFeatureTableOperation
-    );
+    if has_iceberg {
+        assert_eq!(
+            catalog.load("s", "i").unwrap_err().error_class(),
+            ErrorClass::UnsupportedFeatureTableOperation
+        );
+    }
 
     // The two 404 codes the client reads as absence.
     assert!(catalog.load("s", "absent").unwrap().is_none());

@@ -25,10 +25,11 @@ use std::os::fd::OwnedFd;
 use crate::artifacts::{ArtifactSet, PythonArchive};
 use crate::pool::{CallWatch, Owner, Pool};
 use crate::relation::PoolSlots;
+use crate::sources::{SourceClass, SourcePayload};
 use crate::worker::{PythonPayload, Worker, kill_via};
 
 /// Ids of loaded payloads, unique in the process: a worker keeps what it has loaded by id.
-static NEXT_PAYLOAD: AtomicU64 = AtomicU64::new(1);
+pub(crate) static NEXT_PAYLOAD: AtomicU64 = AtomicU64::new(1);
 
 /// Where a session's runner conf is read from when a call is prepared: the session's live conf, so every
 /// query sends the values current when it starts, as Spark does per execution.
@@ -87,9 +88,9 @@ impl SessionUdfs {
     /// alias one plain name (not empty, no `/`, not hidden), or the calls fail with `INVALID_ARTIFACT_PATH`;
     /// two artifacts of one name fail them with `ARTIFACT_ALREADY_EXISTS`; an archive the pool cannot unpack
     /// within its limit fails them with `KRISHIV_PYTHON_ARTIFACT_REFUSED`. Workers started for the previous set
-    /// are not reused for the new one. The Spark Connect server does not call this yet (its
-    /// `SessionUdfRuntime` forward comes with a later change), so a Connect client's artifacts do not reach
-    /// the workers until then.
+    /// are not reused for the new one. The Spark Connect server calls this when a client adds artifacts. It
+    /// does no file I/O (the caller may be on an async worker): the paths are checked by the first call
+    /// prepared with the set, before any copy.
     pub fn set_artifacts(&self, pyfiles: Vec<PathBuf>, archives: Vec<PythonArchive>) {
         *self
             .artifacts
@@ -134,6 +135,19 @@ impl SessionUdfs {
     /// Sets the runner conf that calls prepared from now on send their workers.
     pub fn set_runner_conf(&self, conf: BTreeMap<String, String>) {
         *self.conf.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(conf);
+    }
+
+    /// `source` to make instances of in this session: with the artifacts and the runner conf it has now. Starts
+    /// no worker.
+    #[must_use]
+    pub fn source_class(&self, source: &SourcePayload) -> SourceClass {
+        SourceClass::new(
+            &self.pool,
+            &self.owner,
+            self.artifacts(),
+            self.runner_conf(),
+            source.0.clone(),
+        )
     }
 
     /// Stops this session's workers (idle ones now, busy ones when their call ends).

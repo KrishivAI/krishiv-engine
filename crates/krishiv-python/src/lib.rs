@@ -95,6 +95,18 @@ fn _spatial_srid(crs: &str, geographic: bool) -> Option<i32> {
     krishiv_types::geo::srid_of_crs(Some(crs), geographic).ok()
 }
 
+/// Whether this build carries the MCP server (`krishiv-mcp`).
+const MCP: bool = cfg!(feature = "mcp");
+
+/// `krishiv mcp` in this process: the stdio server over `data` until the client closes it; the
+/// exit code (0 clean, 1 refused or failed, the reason on stderr). The GIL is released, so
+/// other Python threads keep running; stdout carries protocol messages only.
+#[cfg(feature = "mcp")]
+#[pyfunction]
+fn _mcp_main(py: Python<'_>, data: std::path::PathBuf, allow_root: bool) -> i32 {
+    py.detach(|| krishiv_mcp::run_stdio(data, allow_root))
+}
+
 /// The `krishiv._native` module.
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -107,6 +119,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__allocator_policy__", allocator_policy())?;
     m.add("__commit__", COMMIT)?;
     m.add("__ui__", console::AVAILABLE)?;
+    m.add("__mcp__", MCP)?;
+    #[cfg(feature = "mcp")]
+    m.add_function(wrap_pyfunction!(_mcp_main, m)?)?;
     m.add_class::<console::PyConsole>()?;
     m.add_class::<stream::ArrowStream>()?;
     m.add_function(wrap_pyfunction!(udf::_udf_pool_shutdown, m)?)?;

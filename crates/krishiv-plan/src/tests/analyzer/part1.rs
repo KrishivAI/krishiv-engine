@@ -465,6 +465,7 @@ fn no_relation_bypasses_the_policy() {
     let lineitem = "`spark_catalog`.`default`.`lineitem`";
     let files = |paths: Vec<krishiv_common::secret::OptionValue>| {
         LogicalPlan::new(PlanNode::Read(ReadSource::Files {
+            time_travel: None,
             format: "parquet".to_owned(),
             paths,
             options: std::collections::BTreeMap::new(),
@@ -510,7 +511,9 @@ fn no_relation_bypasses_the_policy() {
     // Without a file resolver nothing is read by path; with one, every path
     // is asked about first (`tests::files`).
     let file_scan = LogicalPlan::new(PlanNode::Scan(crate::Scan {
+        variant_requests: Vec::new(),
         source: ReadSource::Files {
+            time_travel: None,
             format: "parquet".to_owned(),
             paths: path(),
             options: std::collections::BTreeMap::new(),
@@ -983,6 +986,7 @@ fn sql_nodes_resolve_through_the_front_end() {
 fn unsupported_inputs_fail_explicitly() {
     let ctx = ctx();
     let files = LogicalPlan::new(PlanNode::Read(ReadSource::Files {
+        time_travel: None,
         format: "parquet".to_owned(),
         paths: vec![krishiv_common::secret::OptionValue::from_user("path", "/d")],
         options: std::collections::BTreeMap::new(),
@@ -1040,7 +1044,9 @@ fn unsupported_inputs_fail_explicitly() {
         reason: String::new(),
     }));
     let scan = LogicalPlan::new(PlanNode::Scan(crate::Scan {
+        variant_requests: Vec::new(),
         source: ReadSource::Files {
+            time_travel: None,
             format: "parquet".to_owned(),
             paths: vec![krishiv_common::secret::OptionValue::from_user("path", "/d")],
             options: std::collections::BTreeMap::new(),

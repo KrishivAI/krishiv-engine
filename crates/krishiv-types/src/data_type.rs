@@ -700,6 +700,60 @@ impl DataType {
         self.sql_with(NameRule::Spark4)
     }
 
+    /// A type as Spark's Scala `toString` prints it (`LongType`, `DecimalType(10,2)`,
+    /// `StructType(StructField(a,LongType,true))`): the case objects' names and the case classes' fields, as the
+    /// `org.apache.spark.sql.types` sources at v4.2.0 define them. A type Spark's Arrow reader has no form for
+    /// prints as its SQL name.
+    pub fn scala_string(&self) -> String {
+        match self {
+            Self::Null => "NullType".to_owned(),
+            Self::Boolean => "BooleanType".to_owned(),
+            Self::Byte => "ByteType".to_owned(),
+            Self::Short => "ShortType".to_owned(),
+            Self::Integer => "IntegerType".to_owned(),
+            Self::Long => "LongType".to_owned(),
+            Self::Float => "FloatType".to_owned(),
+            Self::Double => "DoubleType".to_owned(),
+            Self::String => "StringType".to_owned(),
+            Self::CollatedString(c) if c.is_utf8_binary() => "StringType".to_owned(),
+            Self::CollatedString(c) => format!("StringType({c})"),
+            Self::Binary => "BinaryType".to_owned(),
+            Self::Decimal(d) => format!("DecimalType({},{})", d.precision(), d.scale()),
+            Self::Date => "DateType".to_owned(),
+            Self::Timestamp => "TimestampType".to_owned(),
+            Self::TimestampNtz => "TimestampNTZType".to_owned(),
+            Self::CalendarInterval => "CalendarIntervalType".to_owned(),
+            Self::Variant => "VariantType".to_owned(),
+            Self::Array(a) => format!(
+                "ArrayType({},{})",
+                a.element_type().scala_string(),
+                a.contains_null()
+            ),
+            Self::Map(m) => format!(
+                "MapType({},{},{})",
+                m.key_type().scala_string(),
+                m.value_type().scala_string(),
+                m.value_contains_null()
+            ),
+            Self::Struct(s) => {
+                let fields: Vec<String> = s
+                    .fields()
+                    .iter()
+                    .map(|f| {
+                        format!(
+                            "StructField({},{},{})",
+                            f.name(),
+                            f.data_type().scala_string(),
+                            f.nullable()
+                        )
+                    })
+                    .collect();
+                format!("StructType({})", fields.join(","))
+            }
+            other => other.sql(),
+        }
+    }
+
     /// [`Self::sql`] with struct field names quoted by `names`: Spark 3.5 leaves `1a` bare,
     /// 4.x quotes it.
     pub fn sql_with(&self, names: NameRule) -> String {

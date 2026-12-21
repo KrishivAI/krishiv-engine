@@ -18,7 +18,7 @@ use krishiv_memory::{MemoryPool, RelationStore};
 use krishiv_plan::analyzer::FunctionRegistry;
 use krishiv_udf_sdk::UdfLibrary;
 
-use super::{Session, SessionParts, SessionState};
+use super::{Session, SessionMode, SessionParts, SessionState};
 use crate::admission::Unlimited;
 use crate::cache::RelationCache;
 use crate::catalog::SessionCatalog;
@@ -190,7 +190,8 @@ impl Session {
                 profile: parts.profile,
                 principal: parts.principal,
                 policy: parts.policy,
-                read_only: parts.read_only,
+                mode: parts.mode,
+                managed: parts.managed,
                 grants: parts.grants,
                 functions,
                 base_functions,
@@ -278,7 +279,8 @@ impl Session {
             grants: state.grants.clone(),
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
-            read_only: state.read_only,
+            mode: state.mode,
+            managed: state.managed.clone(),
         };
         // The runtime's starting configuration, validated when it was built
         // (for a private runtime, the builder's configuration).
@@ -314,7 +316,8 @@ impl Session {
             grants: state.grants.clone(),
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
-            read_only: true,
+            mode: SessionMode::ReadOnly,
+            managed: None,
         };
         let config = runtime.current_config();
         inherit_denials(self, Self::on_runtime(runtime, config, parts))
@@ -344,10 +347,17 @@ impl Session {
         policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
         profile: krishiv_plan::analyzer::SparkProfile,
     ) -> Self {
-        if self.state.read_only {
-            return self.new_read_only_session_as_with_profile(principal, policy, profile);
+        match self.state.mode {
+            SessionMode::ReadOnly => {
+                self.new_read_only_session_as_with_profile(principal, policy, profile)
+            }
+            SessionMode::NoPaths => {
+                self.new_no_paths_session_as_with_profile(principal, policy, profile)
+            }
+            SessionMode::Full => {
+                self.session_as(principal, policy, profile, SessionMode::Full, None)
+            }
         }
-        self.session_as(principal, policy, profile, false)
     }
 
     /// [`Self::new_session_as_with_profile`] for a caller that asked for a session that only
@@ -361,7 +371,7 @@ impl Session {
         profile: krishiv_plan::analyzer::SparkProfile,
     ) -> Self {
         let policy = Arc::new(crate::ReadOnlyPolicy::for_session(policy));
-        self.session_as(principal, policy, profile, true)
+        self.session_as(principal, policy, profile, SessionMode::ReadOnly, None)
     }
 
     /// Whether this session only reads (ON-E1): built by [`Self::new_read_only_session_as_with_profile`]
@@ -369,7 +379,82 @@ impl Session {
     /// [`Self::clone_session`], [`Self::new_session`] or [`Self::new_session_as`] (each keeps it).
     #[must_use]
     pub fn is_read_only(&self) -> bool {
-        self.state.read_only
+        self.state.mode.reads_only()
+    }
+
+    /// [`Self::new_session_with_profile`] whose policy is this session's wrapped in
+    /// `ReadOnlyPolicy::for_no_paths_session` for the new session's life (WR-1, the Connect
+    /// header `x-krishiv-no-paths`): the session runs `READ`, `WRITE` and `DDL` statements under the
+    /// principal's grants and reads and writes no path. From a read-only session the new one only
+    /// reads: the stricter mode wins.
+    #[must_use]
+    pub fn new_no_paths_session_with_profile(
+        &self,
+        profile: krishiv_plan::analyzer::SparkProfile,
+    ) -> Self {
+        let state = &self.state;
+        if state.mode.reads_only() {
+            return self.new_read_only_session_with_profile(profile);
+        }
+        let runtime = Arc::clone(&state.runtime);
+        let managed = Arc::new(crate::grants::ManagedDirs);
+        let parts = SessionParts {
+            profile,
+            principal: Arc::clone(&state.principal),
+            policy: Arc::new(crate::ReadOnlyPolicy::for_no_paths_session(
+                Arc::clone(&state.policy),
+                Arc::clone(&managed),
+            )),
+            grants: state.grants.clone(),
+            functions: state.base_functions.clone(),
+            admission: Some(Arc::clone(&state.admission)),
+            mode: SessionMode::NoPaths,
+            managed: Some(managed),
+        };
+        let config = runtime.current_config();
+        inherit_denials(self, Self::on_runtime(runtime, config, parts))
+    }
+
+    /// [`Self::new_session_as_with_profile`] for a caller that asked for a no-paths session (WR-1):
+    /// `policy` is wrapped in `ReadOnlyPolicy::for_no_paths_session`. A read-only base
+    /// gives a read-only session.
+    #[must_use]
+    pub fn new_no_paths_session_as_with_profile(
+        &self,
+        principal: krishiv_common::principal::Principal,
+        policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+        profile: krishiv_plan::analyzer::SparkProfile,
+    ) -> Self {
+        if self.state.mode.reads_only() {
+            return self.new_read_only_session_as_with_profile(principal, policy, profile);
+        }
+        let managed = Arc::new(crate::grants::ManagedDirs);
+        let policy = Arc::new(crate::ReadOnlyPolicy::for_no_paths_session(
+            policy,
+            Arc::clone(&managed),
+        ));
+        self.session_as(
+            principal,
+            policy,
+            profile,
+            SessionMode::NoPaths,
+            Some(managed),
+        )
+    }
+
+    /// Whether this session is a no-paths one (WR-1): built by
+    /// [`Self::new_no_paths_session_as_with_profile`] or [`Self::new_no_paths_session_with_profile`],
+    /// or derived from such a session as [`Self::is_read_only`]'s are.
+    #[must_use]
+    pub fn is_no_paths(&self) -> bool {
+        self.state.mode == SessionMode::NoPaths
+    }
+
+    /// Whether this session is read-only or no-paths: the sessions whose own state, client code and
+    /// bookkeeping calls a server refuses (Connect's request classes).
+    #[must_use]
+    pub fn is_restricted(&self) -> bool {
+        self.state.mode.restricted()
     }
 
     fn session_as(
@@ -377,7 +462,8 @@ impl Session {
         principal: krishiv_common::principal::Principal,
         policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
         profile: krishiv_plan::analyzer::SparkProfile,
-        read_only: bool,
+        mode: SessionMode,
+        managed: Option<Arc<crate::grants::ManagedDirs>>,
     ) -> Self {
         let state = &self.state;
         let runtime = Arc::clone(&state.runtime);
@@ -391,7 +477,8 @@ impl Session {
             grants: None,
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
-            read_only,
+            mode,
+            managed,
         };
         let config = runtime.current_config();
         Self::on_runtime(runtime, config, parts)
@@ -442,7 +529,8 @@ impl Session {
             grants: state.grants.clone(),
             functions: state.base_functions.clone(),
             admission: Some(Arc::clone(&state.admission)),
-            read_only: state.read_only,
+            mode: state.mode,
+            managed: state.managed.clone(),
         };
         let python_runtime = state
             .python_runtime
@@ -719,6 +807,15 @@ impl Session {
         self.with_options(options)?.sql_command(query).await
     }
 
+    /// The rows the statement run under the caller operation id `operation`
+    /// ([`crate::QueryOptions::operation_id`]) wrote to files: the sum of `system.queries.rows_written`
+    /// over this session's rows of that id, `0` when it wrote none or its rows are no longer
+    /// remembered. Spark reports no count for an `INSERT`; a Flight SQL update answers with this one.
+    #[cfg(feature = "unstable-ir")]
+    pub fn rows_written(&self, operation: &str) -> i64 {
+        self.state.queries.rows_written(operation)
+    }
+
     /// [`Self::sql_command_with`] of `query` with its parameter markers bound to `args`
     /// ([`Self::bind_sql_args`]; Spark Connect's parameterised `SqlCommand`). `${name}` is
     /// substituted once, before the binding, as Spark's parser does.
@@ -771,7 +868,9 @@ impl Session {
     #[cfg(feature = "unstable-ir")]
     pub async fn is_command_text(&self, query: &str) -> bool {
         let mut env = self.query_env();
-        let query = self.substituted(query);
+        let Ok(query) = self.substituted(query) else {
+            return false;
+        };
         let Ok(resolved) = self.identifier_clauses_into(&query, &mut env).await else {
             return false;
         };

@@ -696,7 +696,11 @@ fn schema_matches_the_writer() {
     );
     let schema: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap_or_default())
         .unwrap_or_default();
-    let mut profile = QueryProfile::new(&plan(with_facts()), metrics(), true);
+    let mut all = metrics();
+    // The optional members are written only when not 0.
+    all.memory.scan_unreserved_peak = 1;
+    all.memory.scan_revoked = 1;
+    let mut profile = QueryProfile::new(&plan(with_facts()), all, true);
     profile.hints = vec![Hint {
         code: HintCode::Spill,
         node: Some(0),
@@ -958,7 +962,9 @@ fn scan_of(table: &str, cols: &[(u64, &str)], filter: Option<Expr>) -> PhysNode 
         decided: None,
         id: ScanId(0),
         scan: krishiv_plan::Scan {
+            variant_requests: Vec::new(),
             source: krishiv_plan::ReadSource::Table {
+                time_travel: None,
                 name: table.split('.').map(str::to_owned).collect(),
                 options: std::collections::BTreeMap::new(),
             },
@@ -1136,6 +1142,7 @@ fn a_scanned_table_keeps_the_boundaries_of_its_name() {
             unreachable!()
         };
         s.scan.source = krishiv_plan::ReadSource::Table {
+            time_travel: None,
             name: parts.iter().map(|p| (*p).to_owned()).collect(),
             options: std::collections::BTreeMap::new(),
         };
@@ -1267,4 +1274,49 @@ fn planning_ns_round_trips_and_is_absent_when_unknown() {
     let mut bad = doc;
     bad["usage"]["planning_ns"] = "x".into();
     assert!(QueryProfile::from_json(&bad.to_string()).is_err());
+}
+
+/// The scans' unreserved decode bytes reach the JSON (only when not 0), its
+/// reader and the text header (MEM-1a step 2).
+#[test]
+fn scan_unreserved_bytes_round_trip_and_print() {
+    let mut m = metrics();
+    m.memory.peak_reserved = 4096;
+    m.memory.limit = Some(1 << 20);
+    let plain = QueryProfile::new(&plan(matching()), m.clone(), false).to_json_value();
+    let mem = &plain["query"]["memory"];
+    assert!(mem.get("scan_unreserved_peak_bytes").is_none());
+    assert!(mem.get("scan_revoked_bytes").is_none());
+    m.memory.scan_unreserved_peak = 3 << 10;
+    m.memory.scan_revoked = 2 << 10;
+    let p = QueryProfile::new(&plan(matching()), m, false);
+    let v = p.to_json_value();
+    assert_eq!(v["query"]["memory"]["scan_unreserved_peak_bytes"], 3 << 10);
+    assert_eq!(v["query"]["memory"]["scan_revoked_bytes"], 2 << 10);
+    let back = QueryProfile::from_json(&v.to_string()).expect("reads back");
+    assert_eq!(
+        (
+            back.metrics.memory.scan_unreserved_peak,
+            back.metrics.memory.scan_revoked
+        ),
+        (3 << 10, 2 << 10)
+    );
+    let text = p.to_text(TextOptions::default());
+    assert!(
+        text.contains("scan decode unreserved peak 3.0 KiB, revoked 2.0 KiB"),
+        "{text}"
+    );
+    // Without a limit or a reservation the scans' counters still print.
+    let mut scan_only = metrics();
+    scan_only.memory.scan_revoked = 2 << 10;
+    let text = QueryProfile::new(&plan(matching()), scan_only.clone(), false)
+        .to_text(TextOptions::default());
+    assert!(
+        text.contains("memory: peak reserved 0 B, limit none, scan decode unreserved peak 0 B, revoked 2.0 KiB"),
+        "{text}"
+    );
+    scan_only.memory.scan_revoked = 0;
+    let text =
+        QueryProfile::new(&plan(matching()), scan_only, false).to_text(TextOptions::default());
+    assert!(!text.contains("memory:"), "{text}");
 }

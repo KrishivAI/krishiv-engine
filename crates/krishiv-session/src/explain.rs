@@ -5,6 +5,8 @@
 //! handling of a query that does not plan). The nodes themselves are
 //! Krishiv's operators, not Spark's (ADR 0023).
 
+mod incremental;
+
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -70,10 +72,11 @@ impl Session {
                 .to_json();
             return self.one_row(&json).await;
         }
-        // `EXPLAIN INCREMENTAL` (P4-T046): the shell, until the incrementalization pass (M1) fills it.
+        // `EXPLAIN INCREMENTAL` (P4-T046): how the query would refresh as a materialized view.
         if e.mode == krishiv_sql::ast::ExplainMode::Incremental {
-            let shell = krishiv_sql::explain_incremental::IncrementalExplain::shell();
-            return self.one_row(&shell.render()).await;
+            // Boxed: the analysis would otherwise deepen every EXPLAIN's future.
+            let text = Box::pin(self.explain_incremental(&e.statement, env, redacted)).await?;
+            return self.one_row(&text).await;
         }
         if !matches!(&*e.statement, Statement::Query(_)) {
             let text = command_plan(&e.statement)?;
@@ -299,7 +302,7 @@ impl Session {
 
     async fn estimate_sql_here(&self, query: &str) -> Result<Option<Estimate>, KrishivError> {
         let env = self.query_env();
-        let query = self.substituted(query);
+        let query = self.substituted(query)?;
         let resolved = self.resolve_identifier_clauses(&query, &env.parser).await?;
         let redacted = krishiv_sql::redact_sql(&resolved);
         let statement = krishiv_sql::parse_statement(&resolved, &env.parser).map_err(|e| {
@@ -313,10 +316,10 @@ impl Session {
         {
             statement = &e.statement;
         }
-        let source = match statement {
-            Statement::Query(q) => q,
+        let (source, reads) = match statement {
+            Statement::Query(q) => (q, true),
             Statement::Insert(i) if i.source.is_none() && i.clauses.len() == 1 => {
-                &i.clauses[0].query
+                (&i.clauses[0].query, false)
             }
             _ => return Ok(None),
         };
@@ -324,7 +327,7 @@ impl Session {
             crate::session::sql_context(e.error, &redacted, e.span.start, e.span.end)
         })?;
         DataFrame::new(self.clone(), Arc::clone(plan.root()))
-            .estimate_inner()
+            .estimate_inner(reads)
             .await
             .map(Some)
     }
@@ -347,15 +350,17 @@ impl DataFrame {
     pub async fn estimate(&self) -> Result<Estimate, KrishivError> {
         let df = self.clone();
         self.session
-            .on_executor(async move { df.estimate_inner().await })
+            .on_executor(async move { df.estimate_inner(true).await })
             .await
     }
 
-    async fn estimate_inner(&self) -> Result<Estimate, KrishivError> {
+    /// `reads` is false for the source of a write, which scans where a read may be answered from
+    /// table metadata.
+    async fn estimate_inner(&self, reads: bool) -> Result<Estimate, KrishivError> {
         let analysis = self.analysis().await?;
         let (optimized, physical) = self
             .session
-            .physical_counted(&analysis.analyzed, &analysis.env)
+            .physical_counted(&analysis.analyzed, &analysis.env, reads)
             .await?;
         Ok(estimate_of(&optimized, &physical, &analysis.env.catalog))
     }

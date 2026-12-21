@@ -40,6 +40,7 @@
 //! function `>` analyze differently when an argument is a star.
 //! An aggregate encodes its map-order boundary (`unsorted_map_keys_from`, version 15): where a distinct
 //! argument that holds a map keeps its entry order instead of being sorted.
+//! A scan encodes its variant requests (version 16).
 //!
 //! Plans and expressions can share subtrees through `Arc` (a DAG), so the
 //! encoding is a canonical DAG rather than an expanded tree: one record per
@@ -79,8 +80,11 @@ use crate::{
     YearMonthField,
 };
 
+mod time_travel;
+mod variant;
+
 /// The version of the canonical encoding layout.
-pub const ENCODING_VERSION: u16 = 15;
+pub const ENCODING_VERSION: u16 = 16;
 
 /// The tag that starts a plan node's encoding: one per node kind, never
 /// reused (`plan_tags_are_unique`). A new kind takes the next number; a
@@ -897,6 +901,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 source,
                 output,
                 version,
+                variant_requests,
             }) => {
                 self.source(source);
                 self.len(output.len());
@@ -908,6 +913,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                         self.i64(v.0);
                     }
                 }
+                self.variant_requests(variant_requests);
             }
             PlanNode::Project { exprs, .. } => {
                 self.exprs(exprs);
@@ -1413,12 +1419,22 @@ impl<'k, 'a> Encoder<'k, 'a> {
         }
     }
 
-    fn source(&mut self, s: &ReadSource) {
+    fn source(&mut self, s: &'a ReadSource) {
         match s {
-            ReadSource::Table { name, options } => {
-                self.u8(1);
+            ReadSource::Table {
+                name,
+                options,
+                time_travel,
+            } => {
+                // Tag 1 stays byte-identical for a read of the current
+                // version; one with a time-travel clause is tag 5 (tag-1
+                // fields, then the clause).
+                self.u8(if time_travel.is_some() { 5 } else { 1 });
                 self.strs(name);
                 self.options(options);
+                if let Some(t) = time_travel {
+                    self.time_travel(t);
+                }
             }
             ReadSource::Local(l) => {
                 self.u8(3);
@@ -1432,16 +1448,27 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 paths,
                 options,
                 schema,
+                time_travel,
             } => {
                 // Tag 2 stays byte-identical for a read that infers; a
                 // declared schema is tag 4 (tag-2 fields, then the schema).
-                self.u8(if schema.is_some() { 4 } else { 2 });
+                // With a time-travel clause they are 6 and 7 (their fields,
+                // then the clause).
+                self.u8(match (schema.is_some(), time_travel.is_some()) {
+                    (false, false) => 2,
+                    (true, false) => 4,
+                    (false, true) => 6,
+                    (true, true) => 7,
+                });
                 self.str(format);
                 self.len(paths.len());
                 paths.iter().for_each(|p| self.option_value(p));
                 self.options(options);
                 if let Some(schema) = schema {
                     self.lossless_type(&krishiv_types::DataType::Struct(schema.clone()));
+                }
+                if let Some(t) = time_travel {
+                    self.time_travel(t);
                 }
             }
         }

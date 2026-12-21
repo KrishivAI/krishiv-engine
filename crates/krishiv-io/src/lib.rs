@@ -28,6 +28,8 @@
 #![forbid(unsafe_code)]
 
 pub mod avro;
+mod binary_file;
+pub mod calendar_switch;
 mod commit;
 pub mod commit_log;
 mod constants;
@@ -39,6 +41,11 @@ pub mod json;
 mod local_path;
 mod name_mapping;
 mod options;
+#[expect(
+    dead_code,
+    reason = "F7 port: the ORC reader is wired into FileFormat in the next commit"
+)]
+mod orc;
 pub mod parquet;
 pub mod protobuf;
 mod registry;
@@ -58,6 +65,8 @@ mod take;
 pub mod text;
 pub mod text_format;
 mod write;
+pub mod xml;
+pub mod xml_format;
 
 pub use avro::AvroFormat;
 pub use commit::{DirectoryWrite, SUCCESS_MARKER, SaveMode};
@@ -71,7 +80,7 @@ pub use format::{
 #[cfg(target_os = "linux")]
 pub use io::anchored_dir::AnchoredDir;
 #[cfg(unix)]
-pub use io::beneath::{AnchorError, BeneathStore};
+pub use io::beneath::{AnchorError, BeneathStore, TreeEntry, TreeEntryKind};
 pub use io::local_dirs::LocalDirsAsMissing;
 #[cfg(unix)]
 pub use io::local_listing::SettledLocalFileSystem;
@@ -120,7 +129,8 @@ pub use partition::{
 pub use request::{
     CmpOp, Collation, ColumnPath, FieldMapping, MembershipFilter, MetadataCols, PushdownExpr,
     ROW_INDEX_COLUMN, RowFilterPolicy, RowLevel, RowSelection, ScalarValue, ScanRequest,
-    WithoutFieldIds, project_batch, project_schema,
+    VARIANT_PLACEHOLDER_FIELD, VariantField, VariantFieldKind, VariantRequest, WithoutFieldIds,
+    project_batch, project_schema,
 };
 pub use runtime_filter::{
     DisabledReason, FilterCounts, FilterForm, FilterId, FilterSnapshot, KeyFilter,
@@ -136,6 +146,7 @@ pub use write::{
     FileWriter, WriteOptions, WrittenFileInfo, bucket_id_of_file_name, effective_job_uuid,
     spark_bucketed_file_name, spark_file_name,
 };
+pub use xml_format::XmlFormat;
 
 #[cfg(test)]
 mod tests;

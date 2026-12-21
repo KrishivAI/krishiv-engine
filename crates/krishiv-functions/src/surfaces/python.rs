@@ -365,6 +365,38 @@ pub(crate) fn generate_with(
     Ok(Generated { py, pyi, names })
 }
 
+/// The hand-written wrappers in `source` (`functions.py`) whose body only raises `not_implemented`: the stubs.
+/// Each is `(python name, registry name)`; the registry name is the table row's, else the python name.
+pub(crate) fn hand_written_stubs(source: &str) -> Vec<(String, String)> {
+    let rows = table::rows();
+    let mut out = Vec::new();
+    let mut current: Option<&str> = None;
+    for line in source.lines() {
+        if let Some(rest) = line.strip_prefix("def ") {
+            current = rest.split('(').next();
+        } else if line.trim_start().starts_with("raise not_implemented(")
+            && let Some(name) = current.take()
+        {
+            let registry = rows
+                .iter()
+                .find(|r| r.py == name)
+                .map_or(name, |r| r.registry);
+            out.push((name.to_owned(), registry.to_owned()));
+        }
+    }
+    out
+}
+
+/// The stubs of `source` whose registry function is now implemented (in `implemented`): each should be a
+/// generated wrapper or a real hand-written one. The list is the input of the Python function work (IE-3a).
+pub(crate) fn stubs_now_supported(source: &str, implemented: &BTreeSet<&str>) -> Vec<String> {
+    hand_written_stubs(source)
+        .into_iter()
+        .filter(|(_, registry)| implemented.contains(registry.as_str()))
+        .map(|(py, _)| py)
+        .collect()
+}
+
 /// Generates the wrappers of every function the registry implements.
 ///
 /// # Errors

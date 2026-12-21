@@ -158,7 +158,9 @@ fn filtered_scan(id: u64) -> PhysNode {
         decided: None,
         id: ScanId(0),
         scan: Scan {
+            variant_requests: Vec::new(),
             source: ReadSource::Table {
+                time_travel: None,
                 name: vec!["t".to_owned()],
                 options: std::collections::BTreeMap::new(),
             },
@@ -171,6 +173,7 @@ fn filtered_scan(id: u64) -> PhysNode {
             id: FilterId(id),
             column: ColumnPath::new("k"),
             key_type: DataType::Int64,
+            spark_dpp: false,
         }],
         row_stage: crate::operators::RowStageSettings::default(),
         row_id: false,
