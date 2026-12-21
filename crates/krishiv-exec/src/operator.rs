@@ -135,6 +135,14 @@ pub trait Source: Send + Sync {
     fn runtime_filters(&self) -> Vec<FilterId> {
         Vec::new()
     }
+    /// Takes the Spark dynamic partition pruning mark off filter `id`
+    /// (design `0.4-VS1-variant-shredding.md` §4 item 2 (c)): the runner
+    /// calls it when this source's pipeline does not wait for the filter's
+    /// publisher, so the filter is treated as absent where only marked
+    /// filters may prune. Default: nothing marked, nothing to do.
+    fn unmark_spark_dpp(&self, id: FilterId) {
+        let _ = id;
+    }
     /// Source-specific `EXPLAIN ANALYZE` counters (name, value), read once
     /// the pipeline ended. Default: none.
     fn extra_metrics(&self) -> crate::metrics::ExtraMetrics {
@@ -281,6 +289,13 @@ pub trait Operator: Send + Sync {
     /// yet: Spark's `GlobalLimitExec` is one partition over any input;
     /// Krishiv's `LIMIT` keeps its input's partitions.
     fn keeps_partitioning(&self) -> bool {
+        false
+    }
+    /// Whether the operator may run inside a streaming query (0.4 S0 §3.1):
+    /// stateless and reusable across epochs, so the same instance sees the
+    /// rows of every epoch. Default `false`; the streaming planner refuses
+    /// an operator that says no.
+    fn stream_safe(&self) -> bool {
         false
     }
     /// This driver's input ended: publish what [`flush`](Self::flush) needs

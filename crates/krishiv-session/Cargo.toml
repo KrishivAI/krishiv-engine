@@ -182,6 +182,10 @@ name = "delta_gaps"
 required-features = ["delta"]
 
 [[test]]
+name = "delta_cdf_read"
+required-features = ["delta"]
+
+[[test]]
 name = "delta_ddl"
 required-features = ["delta"]
 
@@ -189,3 +193,7 @@ required-features = ["delta"]
 [[test]]
 name = "s3_tpch"
 required-features = ["cloud"]
+
+[[test]]
+name = "dbt_spark_sql"
+required-features = ["delta"]

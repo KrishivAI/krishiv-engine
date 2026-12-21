@@ -17,7 +17,7 @@ use krishiv_plan::analyzer::TableColumn;
 use krishiv_types::DataType;
 
 use super::row_level::Swept;
-use crate::catalog::{TempTable, is_reserved_view_name, reserved_temp_view_name};
+use crate::catalog::{TempTable, is_unwritable_view_name, reserved_temp_view_name};
 use crate::session::Session;
 use crate::store::CatalogStore as _;
 
@@ -151,7 +151,7 @@ impl Session {
         schema: SchemaRef,
         batches: impl Stream<Item = Result<RecordBatch, KrishivError>> + Send + 'static,
     ) -> Result<u64, KrishivError> {
-        if self.state.read_only {
+        if self.state.mode.reads_only() || (self.state.mode.restricted() && target.temporary) {
             return Err(self.refuse_read_only(krishiv_sql::StatementClass::Write));
         }
         target.check()?;
@@ -187,7 +187,7 @@ impl Session {
         // that exists, CREATE for a new or replaced one.
         let case_sensitive = self.query_env().analysis.conf.case_sensitive;
         let present = if target.temporary {
-            if is_reserved_view_name(&target.table) {
+            if is_unwritable_view_name(&target.table) {
                 return Err(reserved_temp_view_name(&target.table));
             }
             self.state

@@ -40,7 +40,11 @@ pub(crate) use observe::{Observers, PendingObservations, deliver};
 mod boxed;
 mod count;
 mod metadata;
+mod methods;
 mod pivot;
+pub(crate) mod show;
+mod stat;
+mod summary;
 mod temp_view;
 mod traced;
 
@@ -432,7 +436,7 @@ impl DataFrame {
         let mut lowered = Vec::new();
         for text in exprs {
             let text = if let Some(with) = &substitute_with {
-                std::borrow::Cow::Owned(with(text.as_ref()))
+                std::borrow::Cow::Owned(with(text.as_ref())?)
             } else {
                 std::borrow::Cow::Borrowed(text.as_ref())
             };
@@ -488,7 +492,7 @@ impl DataFrame {
     /// for constructs the IR lacks.
     pub fn filter_expr(&self, condition: &str) -> Result<Self, KrishivError> {
         let predicate = krishiv_sql::parse_and_lower_named_expression(
-            &self.session.substituted(condition),
+            &self.session.substituted(condition)?,
             &self.session.parser_options(),
             DF_SOURCE,
         )

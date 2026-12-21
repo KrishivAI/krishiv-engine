@@ -11,6 +11,7 @@ supports in 0.3, how to declare an external catalog, and how to make a retried w
 
 A Delta table is addressed by path or by a catalog name:
 
+<!-- no-run: needs object-store credentials for s3://bucket -->
 ```sql
 CREATE TABLE trips (id BIGINT, region STRING, amount DOUBLE) USING delta LOCATION 's3://bucket/trips';
 INSERT INTO trips VALUES (1, 'east', 10.0);
@@ -23,7 +24,7 @@ SELECT region, sum(amount) FROM delta.`s3://bucket/trips` GROUP BY region;
 | `INSERT`, CTAS, `df.write.format("delta").save`, `saveAsTable`, `insertInto`, `writeTo` | yes |
 | `DELETE`, `UPDATE` and `MERGE INTO` | yes, copy-on-write (a changed file is rewritten); see [Delta DML](delta-dml.md) |
 | Deletion vectors on write | not written; rows are rewritten |
-| Change data feed read | not yet |
+| Change data feed read | yes: `option("readChangeFeed", "true")` with a start (and an end) as a version or a timestamp, `table_changes` and `table_changes_by_path` in SQL; the rows carry `_change_type`, `_commit_version` and `_commit_timestamp`. Refusals: [Known differences](../concepts/known-differences.md#delta-change-data-feed-reads) |
 
 Delta support is the `delta` cargo feature. Of the release artifacts, the Docker image, the Python wheel and the release `krishiv` binary are built
 with it (see [What each artifact
@@ -62,13 +63,15 @@ declared catalog at an Iceberg REST catalog you run, or at [a SQLite catalog fil
 wrote](#share-a-sqlite-catalog-with-pyiceberg). Reads cover position deletes, deletion vectors and equality deletes.
 
 Writing Iceberg tables needs a declared catalog with `krishiv.catalog.<name>.option.write = true`; without it every
-table of the catalog is read-only and `INSERT INTO lake.ns.t` is refused with Spark's
-`UNSUPPORTED_FEATURE.TABLE_OPERATION` (a WARN line in the log names the option). With it, `INSERT INTO`,
-`INSERT OVERWRITE` (the whole table), `DataFrame.writeTo(...).append()`, `insertInto` and append-mode `saveAsTable`
-write through the catalog. `USE lake.ns` makes `ns` the current namespace, so bare names resolve there. Not yet
-available: `INSERT ... PARTITION`, a dynamic partition overwrite, `REPLACE WHERE`, a multi-table insert, `CREATE TABLE
-... USING iceberg`, a writer's create, replace or overwrite, and `DELETE`, `UPDATE` and `MERGE`. Use Spark for those,
-or write the table as Delta or Parquet.
+table of the catalog is read-only: `INSERT`, `DELETE`, `UPDATE` and `MERGE` are refused with Spark's
+`UNSUPPORTED_FEATURE.TABLE_OPERATION` (for an insert, a WARN line in the server log names the option). With it,
+`INSERT INTO`, `INSERT OVERWRITE` (the whole table), `DataFrame.writeTo(...).append()`, `insertInto` and append-mode
+`saveAsTable` write through the catalog, and `DELETE` and `UPDATE` rewrite the data files they touch (copy-on-write).
+A `DELETE` whose condition selects whole data files (by partition or by column statistics) removes them without
+rewriting anything, as Spark does. `USE lake.ns` makes `ns` the current namespace, so bare names resolve there. Not
+yet available: `INSERT ... PARTITION`, a dynamic partition overwrite, `REPLACE WHERE`, a multi-table insert, `CREATE
+TABLE ... USING iceberg`, a writer's create, replace or overwrite, and `MERGE INTO` an Iceberg table (refused with
+`KRISHIV_UNSUPPORTED_FEATURE`). Use Spark for those, or write the table as Delta or Parquet.
 
 ## Declare a catalog
 
@@ -90,9 +93,14 @@ krishiv.catalog.default            = lake
 The catalog types Krishiv serves are `iceberg-rest` and `sql` ([an Iceberg SQL catalog on a SQLite
 file](#share-a-sqlite-catalog-with-pyiceberg)), in every wheel, release binary and container image (a binary built
 with the `catalog-iceberg-rest` feature has both). The other values (`hive`, `unity`, `glue`, `memory`) are recognised
-in a declaration but a server refuses to start with one. Catalog storage must be `allowed-prefixes`: `vended` credentials
-are not supported yet, and a table of a catalog that is left on the default `vended` fails with
-`KRISHIV_UNSUPPORTED_FEATURE`.
+in a declaration but a server refuses to start with one. Catalog storage is `vended` by default for `iceberg-rest`: the catalog hands out a short-lived credential for each table
+and Krishiv uses only that credential's keys. Set `storage = allowed-prefixes` to use the session's own credentials
+for the prefixes you list instead. A catalog that answers with remote signing instead of credentials is refused
+with `KRISHIV_UNSUPPORTED_FEATURE`, and so is `storage = remote-signing`. The `sql` catalog has no vended credentials
+(its file is local), so `storage = vended` on it is refused.
+
+A vended answer's `s3.endpoint` is not used: against an S3-compatible store that is not AWS (MinIO, for example), set
+`fs.s3a.endpoint` and `fs.s3a.path.style.access` on the session, or reads go to the AWS endpoint.
 
 | Key | Meaning |
 |---|---|
@@ -100,7 +108,7 @@ are not supported yet, and a table of a catalog that is left on the default `ven
 | `auth` | `none` (default), `token`, `client-credentials` or `delegated` |
 | `token`, `clientSecret` | a secret by reference: `env:NAME` or `file:/path`, never the value |
 | `delegation` | with `auth = delegated`: `exchange` (RFC 8693 token exchange, default) or `forward` (the caller's own token); needs `audience` |
-| `storage` | `allowed-prefixes` (set it); `vended` (the catalog hands out credentials) is not supported yet |
+| `storage` | `vended` (default for `iceberg-rest`: the catalog hands out credentials per table) or `allowed-prefixes` (the session's credentials, for the prefixes you list) |
 | `tenants` | the tenants that may use the catalog; absent means every tenant |
 | `allowInsecure` | allows an `http://` uri, server mode only |
 
@@ -116,7 +124,7 @@ A catalog of type `sql` is Iceberg's JDBC catalog in one SQLite file, the file P
 server:
 
 ```text
-krishiv.catalog.lake.type = sql
+krishiv.catalog.lake.type = sqlite
 krishiv.catalog.lake.uri  = sqlite:////data/lake/catalog.db
 ```
 
@@ -125,11 +133,12 @@ The `uri` is the one PyIceberg takes (`sqlite:///` and the path, so an absolute 
 catalog. A PyIceberg catalog opened as `SqlCatalog("lake", uri="sqlite:////data/lake/catalog.db", warehouse=...)` sees
 the same namespaces and tables:
 
+<!-- no-run: the sqlite catalog is not in the 0.3.2 wheel; block 3 continues block 2 -->
 ```python
 from krishiv.sql import SparkSession
 
 spark = (
-    SparkSession.builder.config("krishiv.catalog.lake.type", "sql")
+    SparkSession.builder.config("krishiv.catalog.lake.type", "sqlite")
     .config("krishiv.catalog.lake.uri", "sqlite:////data/lake/catalog.db")
     .create()
 )
@@ -150,11 +159,40 @@ spark.sql("SELECT * FROM lake.db.events").show()
   locking. Do not put the `.db` file on a network file system (NFS, SMB) or an object store path, where that locking
   does not hold and two writers can both believe they committed.
 
+## Maintenance procedures (`CALL`)
+
+A declared Iceberg REST catalog runs Iceberg's table maintenance procedures with Spark's syntax, in the catalog's
+`system` namespace. Arguments are named (`table => 'db.t'`) or positional, and `table` is required. A `CALL` needs
+`option.write = true` on the catalog, like any change to a table, and `storage = allowed-prefixes`, as in the
+[declaration above](#declare-a-catalog). Without `option.write` the call is refused as read-only; on a catalog with
+vended credentials (the default for `iceberg-rest`) or remote signing it is refused too. Both refusals are
+`KRISHIV_UNSUPPORTED_FEATURE`.
+
+```sql
+CALL lake.system.expire_snapshots(table => 'sales.orders', older_than => TIMESTAMP '2026-11-01 00:00:00', retain_last => 5);
+CALL lake.system.rewrite_data_files(table => 'sales.orders');
+CALL lake.system.rewrite_manifests('sales.orders');
+CALL lake.system.remove_orphan_files(table => 'sales.orders', dry_run => true);
+```
+
+| Procedure | Arguments | Not yet available (refused with `KRISHIV_UNSUPPORTED_FEATURE`) |
+|---|---|---|
+| `expire_snapshots` | `older_than`, `retain_last`, `max_concurrent_deletes`, `stream_results`, `snapshot_ids`, `clean_expired_metadata` | none |
+| `rewrite_data_files` | `strategy`, `sort_order`, `options`, `where`, `branch` | a `strategy` other than `binpack`, `sort_order`, `where`, `branch` |
+| `rewrite_manifests` | `use_caching`, `spec_id`, `sort_by` | none |
+| `remove_orphan_files` | `older_than`, `location`, `dry_run`, `max_concurrent_deletes`, `file_list_view`, `equal_schemes`, `equal_authorities`, `prefix_mismatch_mode`, `prefix_listing`, `stream_results` | `file_list_view`, `prefix_listing => true` |
+
+Spark's other procedures (`rollback_to_snapshot`, `add_files`, `register_table` and the rest) are not offered: a `CALL`
+to one fails with Spark's `FAILED_TO_LOAD_ROUTINE`, and a catalog that is not declared with `MISSING_CATALOG_ABILITY.PROCEDURES`. A bad argument fails with `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT`, a table that does
+not exist with `KRISHIV_ICEBERG_PROCEDURE_TABLE_NOT_FOUND`, and `expire_snapshots` and `remove_orphan_files` on a table whose `gc.enabled` property is false with
+`KRISHIV_ICEBERG_PROCEDURE_GC_DISABLED`; see the [error classes](../reference/errors/krishiv.md).
+
 ## Make a retried write safe
 
 A job that retries a statement after a timeout can append the same rows twice. Give the logical write a key and the
 retry writes nothing:
 
+<!-- no-run: the sqlite catalog is not in the 0.3.2 wheel; block 3 continues block 2 -->
 ```python
 spark.conf.set("krishiv.write.idempotencyKey", "orders-2026-11-23")
 df.write.format("delta").mode("append").save("s3://bucket/orders")

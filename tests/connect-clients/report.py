@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Merge the per-client smoke results into one markdown table (report-only).
+"""Merge the per-client smoke results into one markdown table.
 
 Usage: report.py DIR [--strict]
 
@@ -30,7 +30,7 @@ def load(directory: Path) -> dict[str, dict]:
 
 def render(found: dict[str, dict]) -> str:
     """The markdown summary: totals per client, then one row per check."""
-    lines = ["# Spark Connect client smoke runs (report-only)", ""]
+    lines = ["# Spark Connect client smoke runs", ""]
     for client, doc in found.items():
         results = doc["results"]
         passed = sum(1 for r in results if r["status"] == "pass")

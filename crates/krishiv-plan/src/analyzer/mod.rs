@@ -144,6 +144,7 @@ mod subquery_legacy;
 mod subquery_lift;
 mod subquery_shapes;
 mod suggest;
+pub use suggest::proposal as suggest_columns;
 pub mod table_functions;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -432,6 +433,10 @@ pub struct ResolutionConf {
     /// `spark.sql.function.concatBinaryAsString`: `concat` of binaries
     /// returns a string.
     pub concat_binary_as_string: bool,
+    /// `spark.sql.legacy.allowHashOnMapType`: `hash` and `xxhash64` accept
+    /// an argument holding a map (otherwise
+    /// `DATATYPE_MISMATCH.HASH_MAP_TYPE`).
+    pub allow_hash_on_map: bool,
     /// `spark.sql.optimizer.decorrelateExistsSubqueryLegacyIncorrectCountHandling.enabled`:
     /// `EXISTS` / `IN` over a correlated global aggregate decorrelate as
     /// Spark's legacy rule does, grouping by the correlated columns (no
@@ -527,6 +532,7 @@ impl Default for ResolutionConf {
             legacy_interval: false,
             legacy_null_in_empty_list: false,
             concat_binary_as_string: false,
+            allow_hash_on_map: false,
             legacy_exists_in_count: false,
             legacy_scalar_count: false,
             scalar_single_join: true,
@@ -548,7 +554,7 @@ impl Default for ResolutionConf {
 
 impl ResolutionConf {
     /// The session configs [`Self::from_conf`] reads: the only ones.
-    pub const KEYS: [&'static str; 38] = [
+    pub const KEYS: [&'static str; 39] = [
         "spark.sql.caseSensitive",
         "spark.sql.ansi.enabled",
         "spark.sql.groupByAliases",
@@ -587,6 +593,7 @@ impl ResolutionConf {
         "spark.sql.prioritizeOrdinalResolutionInSort.enabled",
         "spark.sql.optimizer.optimizeOneRowRelationSubquery",
         "spark.sql.optimizer.insertMapSortInDistinctAggregates.enabled",
+        "spark.sql.legacy.allowHashOnMapType",
     ];
 
     /// The flags from session configs; `conf` returns a config's value if
@@ -668,6 +675,7 @@ impl ResolutionConf {
                 .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
             insert_map_sort_in_distinct: conf(Self::KEYS[37])
                 .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
+            allow_hash_on_map: on(Self::KEYS[38]),
         }
     }
 
@@ -854,6 +862,7 @@ impl ContextFingerprint {
             c.prioritize_ordinal_in_sort,
             c.optimize_one_row_subquery,
             c.insert_map_sort_in_distinct,
+            c.allow_hash_on_map,
         ];
         num(
             &mut b,

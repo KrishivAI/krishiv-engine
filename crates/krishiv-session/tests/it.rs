@@ -94,6 +94,8 @@ mod avro_goldens;
 mod batch_source;
 #[path = "benchmark_query_goldens.rs"]
 mod benchmark_query_goldens;
+#[path = "binary_file_goldens.rs"]
+mod binary_file_goldens;
 #[path = "binary_math_null_left.rs"]
 mod binary_math_null_left;
 #[path = "binary_output_style.rs"]
@@ -158,6 +160,8 @@ mod csv_from_to;
 mod current_time;
 #[path = "current_time_name.rs"]
 mod current_time_name;
+#[path = "dataframe_methods.rs"]
+mod dataframe_methods;
 #[path = "dataframe_pivot.rs"]
 mod dataframe_pivot;
 #[path = "dataframe_transforms.rs"]
@@ -278,6 +282,8 @@ mod group_by_alias_key;
 mod grouping_analytics;
 #[path = "grouping_analytics_api.rs"]
 mod grouping_analytics_api;
+#[path = "hash_map_type.rs"]
+mod hash_map_type;
 #[path = "having_resolution.rs"]
 mod having_resolution;
 #[path = "hf_missing.rs"]
@@ -412,6 +418,8 @@ mod nested_string_carriers;
 mod nested_types;
 #[path = "nested_variables.rs"]
 mod nested_variables;
+#[path = "no_paths.rs"]
+mod no_paths;
 #[path = "null_argument_order.rs"]
 mod null_argument_order;
 #[path = "null_left_operands.rs"]
@@ -424,6 +432,8 @@ mod observe_goldens;
 mod observe_python_udf;
 #[path = "offset_regexp.rs"]
 mod offset_regexp;
+#[path = "orc_reads.rs"]
+mod orc_reads;
 #[path = "ordered_collect.rs"]
 mod ordered_collect;
 #[path = "outer_star.rs"]
@@ -652,6 +662,8 @@ mod tablesample_goldens;
 mod temp_function_commands;
 #[path = "temp_object_names.rs"]
 mod temp_object_names;
+#[path = "temp_shadows_stored.rs"]
+mod temp_shadows_stored;
 #[path = "temp_view_binding.rs"]
 mod temp_view_binding;
 #[path = "temp_view_case.rs"]
@@ -734,10 +746,14 @@ mod using_hidden;
 mod using_hidden_columns;
 #[path = "v35_percentile_grammar.rs"]
 mod v35_percentile_grammar;
+#[path = "variable_substitution_spark.rs"]
+mod variable_substitution_spark;
 #[path = "variant_casts.rs"]
 mod variant_casts;
 #[path = "variant_edit_named.rs"]
 mod variant_edit_named;
+#[path = "variant_error_timing.rs"]
+mod variant_error_timing;
 #[path = "variant_get_names.rs"]
 mod variant_get_names;
 #[path = "variant_parquet.rs"]
@@ -780,6 +796,10 @@ mod write_modes_oracle;
 mod write_under_file;
 #[path = "xml_functions.rs"]
 mod xml_functions;
+#[path = "xml_source_goldens.rs"]
+mod xml_source_goldens;
+#[path = "xml_source_sql.rs"]
+mod xml_source_sql;
 
 #[path = "distinct_map_order.rs"]
 mod distinct_map_order;

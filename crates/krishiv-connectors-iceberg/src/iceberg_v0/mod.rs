@@ -3,6 +3,14 @@
 //! is private: what leaves it is Krishiv types only.
 
 pub(crate) mod append;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "P4-T025: the streaming source that calls it is P4-T020's manifest work"
+    )
+)]
+pub(crate) mod changelog;
 pub(crate) mod commit;
 pub(crate) mod data_file;
 pub(crate) mod delete_write;
@@ -85,6 +93,8 @@ mod provider_tests;
 #[cfg(test)]
 mod puffin_stats_tests;
 #[cfg(test)]
+mod refs_tests;
+#[cfg(test)]
 mod rest_commit_tests;
 #[cfg(test)]
 mod rewrite_group_tests;
@@ -100,6 +110,8 @@ mod scan_tests;
 mod sink_tests;
 #[cfg(test)]
 mod statistics_tests;
+#[cfg(test)]
+mod summary_golden_tests;
 #[cfg(test)]
 mod table_tests;
 #[cfg(test)]
