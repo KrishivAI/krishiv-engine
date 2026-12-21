@@ -1,4 +1,4 @@
-<!-- Keep PRs under 10,000 counted changed lines (test code at half weight; lock files, snapshots, goldens, fixtures and vendored data excluded). One PR per work unit, one commit per task. -->
+<!-- One PR per work unit, one commit per task. -->
 
 ## Summary
 

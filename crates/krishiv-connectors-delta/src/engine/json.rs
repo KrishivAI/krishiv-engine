@@ -390,7 +390,7 @@ impl Encoder for NullPlaceholder {
 }
 
 /// The selected rows of `data` as newline-delimited JSON.
-fn encode(data: KernelResultIterator<'_, FilteredEngineData>) -> KernelResult<Vec<u8>> {
+pub(crate) fn encode(data: KernelResultIterator<'_, FilteredEngineData>) -> KernelResult<Vec<u8>> {
     let mut writer = WriterBuilder::new()
         .with_encoder_factory(Arc::new(NullValueMaps))
         .build::<_, LineDelimited>(Vec::new());

@@ -125,6 +125,7 @@ pub(crate) async fn commit_metadata(
         domains: Vec::new(),
         blind_append: true,
         limits: *engine.limits(),
+        sink_app_id: None,
     }));
     let change = Arc::new(change);
     let mut version = read_version + 1;
@@ -255,7 +256,7 @@ fn check_winners(
 }
 
 /// The version of a commit from `from` on that carries `write_id`.
-fn landed(
+pub(crate) fn landed(
     e: &DeltaEngine,
     from: u64,
     table: &str,
