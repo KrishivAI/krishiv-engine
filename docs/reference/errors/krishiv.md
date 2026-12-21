@@ -531,6 +531,30 @@ SQLSTATE `0A000`.
 The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>
 ~~~
 
+## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE
+
+SQLSTATE `0A000`.
+
+~~~text
+The LOOKUP hint on the join with <relation> cannot be a lookup join: a lookup join is an inner or left outer join, not <joinType>. Remove the hint, or change the join type.
+~~~
+
+## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NOT_BUILT
+
+SQLSTATE `0A000`.
+
+~~~text
+The LOOKUP hint on the join with <relation> cannot be a lookup join: this build has no lookup join operator yet. Turn "krishiv.experimental.streaming.lookupJoin.enabled" off to run the join as a stream-static join.
+~~~
+
+## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NO_KEY_EQUALITY
+
+SQLSTATE `0A000`.
+
+~~~text
+The LOOKUP hint on the join with <relation> cannot be a lookup join: the join condition has no equality on the lookup key <key> of <relation>. Add one, or remove the hint.
+~~~
+
 ## KRISHIV_MALFORMED_JSON
 
 SQLSTATE `22018`.
@@ -555,6 +579,14 @@ SQLSTATE `42501`.
 A read-only session runs read statements only; this statement is of class <statementClass>.
 ~~~
 
+## KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The Delta table of the materialized view <mvName> at <tableRoot> (table id <tableId>, version <version>) no longer has the schema or properties the view's refresh puts on it: <reason>. Krishiv does not rewrite the metadata of a path-only Delta table (a rewrite cannot check the table's identity atomically with its commit, so it could write into a table that replaced this one). Restore the table's schema and properties by hand (ALTER TABLE), or drop the view's table and refresh again.
+~~~
+
 ## KRISHIV_MV_INCREMENTAL_REFRESH_FAILED
 
 SQLSTATE `55000`.
@@ -576,7 +608,7 @@ The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definitio
 SQLSTATE `XX000`. Only operators see its details: a server sends a client the message with its values replaced.
 
 ~~~text
-The materialized view <mvName> has an incremental state that disagrees with its table: <reason>. The state was discarded; the next refresh recomputes the view in full.
+The table of the materialized view <mvName> does not hold the rows its incremental state expects (<count> rows): <reason>. The refresh failed and its state is retired; the next refresh of <mvName> is a full refresh.
 ~~~
 
 ## KRISHIV_NATIVE_ENGINE_UNAVAILABLE
@@ -987,6 +1019,14 @@ SQLSTATE `22023`.
 requirement failed: Percentiles must be in the range [0, 1]
 ~~~
 
+## KRISHIV_STATISTICS_REQUIREMENT
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: <message>
+~~~
+
 ## KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES
 
 SQLSTATE `0A000`.
@@ -1025,6 +1065,46 @@ SQLSTATE `54000`.
 
 ~~~text
 The <what> of a ${..} substitution exceeds <limit>.
+~~~
+
+## KRISHIV_TEMPORAL_JOIN_UNSUPPORTED.JOIN_TYPE
+
+SQLSTATE `0A000`.
+
+~~~text
+The join with <relation> FOR SYSTEM_TIME AS OF <timeColumn> cannot be a temporal join: a temporal join is an inner or left outer join, not <joinType>.
+~~~
+
+## KRISHIV_TEMPORAL_JOIN_UNSUPPORTED.NOT_BUILT
+
+SQLSTATE `0A000`.
+
+~~~text
+The join with <relation> FOR SYSTEM_TIME AS OF <timeColumn> cannot be a temporal join: this build has no temporal join operator yet. Turn "krishiv.experimental.streaming.temporalJoin.enabled" off for Spark's time travel.
+~~~
+
+## KRISHIV_TEMPORAL_JOIN_UNSUPPORTED.NOT_VERSIONED
+
+SQLSTATE `0A000`.
+
+~~~text
+The join with <relation> FOR SYSTEM_TIME AS OF <timeColumn> cannot be a temporal join: <relation> is neither a changelog with a declared primary key nor an append stream with one.
+~~~
+
+## KRISHIV_TEMPORAL_JOIN_UNSUPPORTED.NO_PRIMARY_KEY_EQUALITY
+
+SQLSTATE `0A000`.
+
+~~~text
+The join with <relation> FOR SYSTEM_TIME AS OF <timeColumn> cannot be a temporal join: the join condition does not compare every column of the primary key <key> of <relation> for equality. Add the missing equalities.
+~~~
+
+## KRISHIV_TEMPORAL_JOIN_UNSUPPORTED.NO_WATERMARK
+
+SQLSTATE `0A000`.
+
+~~~text
+The join with <relation> FOR SYSTEM_TIME AS OF <timeColumn> cannot be a temporal join: the <side> side has no watermark. Declare one with WATERMARK or withWatermark.
 ~~~
 
 ## KRISHIV_TIME_TRAVEL_NOT_FOUND

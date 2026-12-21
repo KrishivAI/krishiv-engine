@@ -46,11 +46,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::builder::make_view;
 use arrow_array::{
-    ArrayRef, BinaryViewArray, Int64Array, RecordBatch, RecordBatchOptions, StringViewArray,
-    StructArray, TimestampMicrosecondArray,
+    ArrayRef, BinaryViewArray, Int64Array, RecordBatch, RecordBatchOptions, StructArray,
+    TimestampMicrosecondArray,
 };
 use arrow_buffer::{Buffer, ScalarBuffer};
-use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef};
+use arrow_schema::{DataType, FieldRef, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_io::runtime_filter::ScanFilter;
@@ -59,9 +59,8 @@ use krishiv_io::split::{
 };
 use krishiv_io::{
     ByteRange, ColumnPath, FileConstants, FileFormat, FileMetadata, FileRef, FormatOptions,
-    HeldReads, IoContext, MetadataCols, MetadataPins, PushdownExpr, ROW_INDEX_COLUMN, RowFile,
-    RowLevel, ScanOptions, ScanRequest, ScanStream, ScanUnitMetrics, SchemaMapper, StoreId,
-    TakeRequest, TakeStream, uri_path,
+    HeldReads, IoContext, MetadataPins, PushdownExpr, RowFile, RowLevel, ScanOptions, ScanRequest,
+    ScanStream, ScanUnitMetrics, SchemaMapper, StoreId, TakeRequest, TakeStream,
 };
 use krishiv_memory::ConsumerHandle;
 use krishiv_types::batch::Batch;
@@ -79,6 +78,13 @@ use crate::error::{Result, internal};
 use crate::morsel::Lane;
 use crate::morsel::MorselCursor;
 use crate::operator::{GlobalState, LocalState, Source};
+
+mod meta_cols;
+pub(crate) use meta_cols::spark_dir_text;
+use meta_cols::{
+    any_metadata, constant_string, spark_file_name, spark_file_path, with_metadata_column,
+    with_row_id,
+};
 
 /// The row id's file column (`BinaryView`, an encoded [`RowFile`]). Internal:
 /// never reaches a query's output.
@@ -743,6 +749,11 @@ struct FileScanLocal {
     consumer: Arc<ConsumerHandle>,
     /// The query's scan decode gate.
     gate: Arc<krishiv_io::ScanGate>,
+    /// The driver's turn in an ordered result, handed to every stream it
+    /// opens ([`Source::set_turn`]).
+    turn: Option<Arc<krishiv_io::ScanTurn>>,
+    /// Where it reports each claim, with the turn ([`Source::set_turn`]).
+    claims: Option<crate::operator::ClaimReport>,
     /// The claimed morsel and its next piece.
     morsel: Option<(usize, usize)>,
     current: Option<Current>,
@@ -1437,7 +1448,8 @@ impl FileScanSource {
             self.scan_options,
         )
         .await?
-        .with_gate(Arc::clone(&local.gate));
+        .with_gate(Arc::clone(&local.gate))
+        .with_turn(local.turn.clone());
         if let Some(held) = &self.held {
             stream = stream.serving_from(Arc::clone(held));
         }
@@ -1518,6 +1530,11 @@ impl FileScanSource {
                 return Ok(None);
             };
             local.position = Some(ordinal);
+            // Before the morsel's stream asks the gate for memory: with the
+            // last morsel's turn it would pass parked shares it must not.
+            if let Some(c) = &local.claims {
+                c.claimed(ordinal);
+            }
             if m >= g.morsels.len() {
                 return Err(internal(format!("morsel {m} out of {}", g.morsels.len())));
             }
@@ -1709,136 +1726,6 @@ impl FileScanSource {
     }
 }
 
-fn any_metadata(c: &MetadataCols) -> bool {
-    c.file_path
-        || c.file_name
-        || c.file_size
-        || c.file_block_start
-        || c.file_block_length
-        || c.file_modification_time
-        || c.row_index
-}
-
-/// `mapped` with the decoder's row-index column replaced by the row id.
-fn with_row_id(mapped: &SchemaRef) -> SchemaRef {
-    let mut fields: Vec<FieldRef> = mapped
-        .fields()
-        .iter()
-        .filter(|f| f.name() != ROW_INDEX_COLUMN)
-        .cloned()
-        .collect();
-    fields.push(Arc::new(Field::new(
-        ROW_FILE_COLUMN,
-        DataType::BinaryView,
-        false,
-    )));
-    fields.push(Arc::new(Field::new(
-        ROW_POSITION_COLUMN,
-        DataType::Int64,
-        false,
-    )));
-    Arc::new(Schema::new_with_metadata(fields, mapped.metadata().clone()))
-}
-
-/// `mapped` with the decoder's row-index column replaced by a `_metadata`
-/// struct of the requested fields (Spark's order and types, not null).
-fn with_metadata_column(mapped: &SchemaRef, c: &MetadataCols) -> SchemaRef {
-    if !any_metadata(c) {
-        return Arc::clone(mapped);
-    }
-    let string = krishiv_types::DataType::String.to_arrow();
-    let timestamp = krishiv_types::DataType::Timestamp.to_arrow();
-    let mut children = Vec::new();
-    for (wanted, name, dt) in [
-        (c.file_path, "file_path", &string),
-        (c.file_name, "file_name", &string),
-        (c.file_size, "file_size", &DataType::Int64),
-        (c.file_block_start, "file_block_start", &DataType::Int64),
-        (c.file_block_length, "file_block_length", &DataType::Int64),
-        (
-            c.file_modification_time,
-            "file_modification_time",
-            &timestamp,
-        ),
-        (c.row_index, "row_index", &DataType::Int64),
-    ] {
-        if wanted {
-            children.push(Field::new(name, dt.clone(), false));
-        }
-    }
-    let mut fields: Vec<Field> = mapped
-        .fields()
-        .iter()
-        .filter(|f| f.name() != ROW_INDEX_COLUMN)
-        .map(|f| f.as_ref().clone())
-        .collect();
-    fields.push(Field::new(
-        METADATA_COLUMN,
-        DataType::Struct(Fields::from(children)),
-        false,
-    ));
-    Arc::new(Schema::new_with_metadata(fields, mapped.metadata().clone()))
-}
-
-/// `value` repeated `rows` times, sharing one copy of its bytes.
-fn constant_string(value: &str, rows: usize) -> Result<ArrayRef> {
-    let bytes = value.as_bytes();
-    let len = u32::try_from(bytes.len())
-        .map_err(|_| internal("a _metadata string over 4 GiB".to_owned()))?;
-    let view = make_view(bytes, 0, 0);
-    let buffers = if len > 12 {
-        vec![Buffer::from(bytes)]
-    } else {
-        Vec::new()
-    };
-    let views = ScalarBuffer::from(vec![view; rows]);
-    let array = StringViewArray::try_new(views, buffers, None)
-        .map_err(|e| internal(format!("invalid _metadata string: {e}")))?;
-    Ok(Arc::new(array))
-}
-
-/// The file's URI as Spark prints `_metadata.file_path`: `file:/dir/f` for
-/// local files, `<scheme>://<authority>/key` otherwise (under the root the
-/// read's path was written with, else the store id), the path quoted as
-/// `java.net.URI` quotes it (Spark 4.2: `file:/tmp/données%20x/é%2541/...`
-/// for `/tmp/données x/é%41/...`).
-fn spark_file_path(file: &FileRef, roots: &PathRoots) -> String {
-    spark_location(
-        &file.store,
-        &file.path,
-        roots,
-        &uri_path(file.path.as_ref()),
-    )
-}
-
-/// The directory `dir` of `store` as Spark's errors print a Hadoop `Path` (`Path.toString`): as
-/// [`spark_file_path`] prints a file, the path not quoted (`file:/tmp/données x/k=1`).
-pub(crate) fn spark_dir_text(store: &StoreId, dir: &Path, roots: &PathRoots) -> String {
-    spark_location(store, dir, roots, dir.as_ref())
-}
-
-/// `path` (the key `key` of `store`, as the store names it) under the root Spark prints it with.
-fn spark_location(store: &StoreId, key: &Path, roots: &PathRoots, path: &str) -> String {
-    let store = roots
-        .root(store, key)
-        .map_or_else(|| store.to_string(), str::to_owned);
-    // A local store names itself `file://` or, for a session's tables, `file`.
-    match store
-        .strip_prefix("file://")
-        .or_else(|| (store == "file").then_some(""))
-    {
-        Some(rest) => format!("file:{}/{path}", rest.trim_end_matches('/')),
-        None => format!("{}/{path}", store.trim_end_matches('/')),
-    }
-}
-
-/// `_metadata.file_name`: the last segment of the file's URI path, still quoted (Spark 4.2.0
-/// `FileFormat`: `filePath.toUri.getRawPath` split on `/`; a run prints `with%20space%25.parquet`
-/// for the key `with space%.parquet`).
-fn spark_file_name(file: &FileRef) -> String {
-    uri_path(file.path.filename().unwrap_or(""))
-}
-
 impl Source for FileScanSource {
     fn name(&self) -> &'static str {
         "FileScan"
@@ -1916,6 +1803,8 @@ impl Source for FileScanSource {
                 .scan_stage(&g.request.dynamic, &self.mapped, ctx.partition()),
             consumer: Arc::clone(ctx.consumer().consumer()),
             gate: Arc::clone(ctx.query().scan_gate()),
+            turn: None,
+            claims: None,
             morsel: None,
             current: None,
             ahead: None,
@@ -1945,6 +1834,27 @@ impl Source for FileScanSource {
 
     fn reports_positions(&self) -> bool {
         true
+    }
+
+    fn set_turn(
+        &self,
+        local: &mut LocalState,
+        turn: Arc<krishiv_io::ScanTurn>,
+        claims: crate::operator::ClaimReport,
+    ) {
+        if let Some(l) = local.downcast_mut::<FileScanLocal>() {
+            l.turn = Some(turn);
+            l.claims = Some(claims);
+        }
+    }
+
+    fn parked(&self, local: &LocalState, parked: bool) {
+        if let Some(cur) = local
+            .downcast_ref::<FileScanLocal>()
+            .and_then(|l| l.current.as_ref())
+        {
+            cur.stream.park(parked);
+        }
     }
 
     fn position(&self, local: &LocalState) -> Option<u64> {

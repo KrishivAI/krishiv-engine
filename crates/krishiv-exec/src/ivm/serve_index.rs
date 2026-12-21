@@ -78,6 +78,7 @@ impl ServeIndex {
     fn mismatch(&self, reason: String) -> KrishivError {
         KrishivMvTableStateMismatch {
             mv_name: self.mv_name.clone(),
+            count: "1".to_owned(),
             reason,
         }
         .into()

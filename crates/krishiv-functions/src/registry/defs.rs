@@ -1636,6 +1636,7 @@ pub(super) fn specs() -> Vec<Spec> {
     out.extend(super::bitmap::specs());
     out.extend(super::hll::specs());
     out.extend(super::theta::specs());
+    out.extend(super::approx_top_k::specs());
     out.extend(super::kll::specs());
     out.extend(super::tuple::specs());
     out.extend(super::bitwise::specs());

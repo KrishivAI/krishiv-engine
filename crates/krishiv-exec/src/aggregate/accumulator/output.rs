@@ -116,6 +116,7 @@ impl Accumulator {
             Kind::HllSketch(h) => h.state(ids)?,
             Kind::ThetaSketch(h) => h.state(ids)?,
             Kind::KllSketch(h) => h.state(ids)?,
+            Kind::ApproxTopK(h) => h.state(ids)?,
             Kind::TupleSketch(h) => h.state(ids)?,
             Kind::Udf(u) => u.state(ids)?,
             Kind::ByNested {
@@ -401,6 +402,7 @@ impl Accumulator {
             Kind::HllSketch(h) => h.evaluate(ids)?,
             Kind::ThetaSketch(h) => h.evaluate(ids)?,
             Kind::KllSketch(h) => h.evaluate(ids)?,
+            Kind::ApproxTopK(h) => h.evaluate(ids, &self.result)?,
             Kind::TupleSketch(h) => h.evaluate(ids)?,
             Kind::Udf(u) => u.evaluate(ids)?,
             // Only the value: the ordering key is state, not a result.
