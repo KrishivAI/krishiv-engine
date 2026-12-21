@@ -66,6 +66,23 @@ Registering a function (`CREATE FUNCTION`, a Python UDF) is refused in a read-on
 still be called. Flight SQL's `GetSqlInfo` reports `FLIGHT_SQL_SERVER_READ_ONLY = true` to such a caller, so a driver
 can tell before it sends a write.
 
+## A compute the platform runs
+
+When the Krishiv platform runs this server as one of its computes, it sets `krishiv.platform.accessCheck.url` (with
+`krishiv.platform.accessCheck.tokenFile`, the compute's member token, and `krishiv.compute.id`). The server then asks
+the platform before it opens any new Spark Connect, Flight SQL or statement-API session, whatever credential the
+caller presented: the session opens only when the platform answers that the caller holds `RUN` on this compute.
+Requests on a session that is already open are not asked again.
+
+| What the client sees | Why |
+| --- | --- |
+| `PERMISSION_DENIED`, `KRISHIV_COMPUTE_RUN_REQUIRED` (42501) | The platform refused: the caller has no `RUN` on the compute, or its token is no longer live. The reason is in the server's `krishiv::audit` log, not in the error. |
+| `UNAVAILABLE`, `KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE` (08004) | The platform did not answer within 2 seconds, or answered something the server cannot read. Retry. |
+
+An allowed answer is kept for 30 seconds per caller, so a client that opens several sessions in a row, or a caller
+whose allowed answer is still kept while the platform is briefly away, is not refused. A refusal is never kept. A
+server its owner registered with the platform, rather than one the platform runs, has no such setting and asks nothing.
+
 ## No-paths sessions
 
 A caller that needs to write, but must not reach a file or run code, sends the gRPC header `x-krishiv-no-paths: true` on

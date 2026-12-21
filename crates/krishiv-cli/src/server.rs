@@ -450,6 +450,22 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
     result
 }
 
+/// Asks the platform before every new Connect, Flight SQL and statement-API session when
+/// `krishiv.platform.accessCheck.url` is set (MCP-E3 PR 1, SES-E1a: a compute the platform runs).
+///
+/// # Errors
+/// A bad URL, a missing token file or compute id, an unreadable CA file: the server does not start.
+fn with_open_gate(manager: SessionManager, config: &Config) -> Result<SessionManager, String> {
+    use krishiv_server::access_check::{AccessCheckConfig, HttpAccessCheck};
+    let Some(settings) = AccessCheckConfig::from_config(config).map_err(|e| e.to_string())? else {
+        return Ok(manager);
+    };
+    let check = HttpAccessCheck::new(&settings).map_err(|e| e.to_string())?;
+    let gate =
+        krishiv_connect_server::auth::SessionOpenGate::new(Arc::new(check), settings.compute_id);
+    Ok(manager.with_open_gate(Arc::new(gate)))
+}
+
 /// Keeps persisted Python UDFs in the SQLite catalog named by `krishiv.connect.pythonFunctions.catalog` (P3-T072c).
 ///
 /// # Errors
@@ -687,6 +703,7 @@ async fn run_listeners(
         (manager.with_udf_host(Arc::new(pool)), udf_workers)
     };
     let manager = with_function_catalog(manager, config)?;
+    let manager = with_open_gate(manager, config)?;
     let manager = Arc::new(manager);
     let connect_listener = TcpListener::bind(connect_addr)
         .await
@@ -1646,6 +1663,59 @@ mod tests {
         })
         .unwrap();
         assert!(!Arc::ptr_eq(&first, &theirs));
+    }
+
+    /// MCP-E3: `krishiv.platform.accessCheck.url` puts the gate on the session manager (a create
+    /// that skipped it is refused, so it is observable without a platform); a bad setting stops the
+    /// start; unset, sessions open as before.
+    #[test]
+    fn the_access_check_url_gates_new_sessions() {
+        let caller = krishiv_session::auth::Authenticated::new(
+            krishiv_common::principal::Principal::new(
+                "u",
+                krishiv_common::principal::PrincipalKind::User,
+            ),
+            Some(krishiv_session::auth::Role::Admin),
+            krishiv_session::auth::Method::Token,
+        );
+        let id = "00112233-4455-6677-8899-aabbccddeeff";
+        let manager =
+            || SessionManager::from_base(Session::new().unwrap(), SessionLimits::default());
+        let open = with_open_gate(manager(), &config(&[])).unwrap();
+        open.get_or_create(&caller, id, None, "u").unwrap();
+        let gated = with_open_gate(
+            manager(),
+            &config(&[
+                (
+                    "krishiv.platform.accessCheck.url",
+                    "http://127.0.0.1:9/access:check",
+                ),
+                (
+                    "krishiv.platform.accessCheck.tokenFile",
+                    "/nonexistent/token",
+                ),
+                ("krishiv.compute.id", "cmp-1"),
+            ]),
+        )
+        .unwrap();
+        let e = gated.get_or_create(&caller, id, None, "u").unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            krishiv_common::error::ErrorClass::KrishivComputeAccessCheckUnavailable
+        );
+        let e = with_open_gate(
+            manager(),
+            &config(&[
+                (
+                    "krishiv.platform.accessCheck.url",
+                    "http://10.1.2.3/access:check",
+                ),
+                ("krishiv.platform.accessCheck.tokenFile", "/t"),
+                ("krishiv.compute.id", "cmp-1"),
+            ]),
+        )
+        .unwrap_err();
+        assert!(e.contains("krishiv.platform.accessCheck.url"), "{e}");
     }
 
     /// Design P3-T066 §5.1: a drain refuses new queries at once, gives a stuck one the grace

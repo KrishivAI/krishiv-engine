@@ -83,6 +83,17 @@ Paths are relative to this crate.
   refusal `KRISHIV_AUTH_IMPERSONATION_DENIED`, `PERMISSION_DENIED`; `tests/impersonation.rs` (its `signed` module, feature `oidc`: assertions against a loopback JWK set, metadata beside them that disagrees refused). `check_rpc` / `check_command`: the §3b class of every RPC and `Command` arm,
   no wildcard arm (a new proto arm fails to compile); `enforce` asks the session's policy for a
   `Check::Privilege` (`Session::authorize_privilege`, one `krishiv::audit` record per denial); `tests/auth.rs`
+- `src/auth/session_open.rs` (MCP-E3 PR 1, SES-E1a; design `design/0.3.3-MCP-E3-certificate-session-open.md` r-next §2-§3)
+  the platform's session-open check: `SessionOpenCheck` (the call to `platformd`'s `access:check`; the HTTP client is
+  `krishiv-server`'s `access_check`, injected by `krishiv server`) and `SessionOpenGate` (token case: allowed answers kept
+  `CACHE_TTL` 30 s per (name, tenant), at most `CACHE_CAPACITY` 10,000, soonest-to-expire evicted, a denial never kept;
+  `platformd` away refuses an uncached subject; an answer naming another principal is a denial; `KRISHIV_COMPUTE_RUN_REQUIRED`
+  42501 `PERMISSION_DENIED`, `KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE` 08004 `UNAVAILABLE`; the reason only in a
+  `krishiv::audit` record). `SessionManager::with_open_gate`; `open_declared` / `open_with` (async) ask it before a new
+  session is built (Connect `ExecutePlan`/`AnalyzePlan`/`Config`/..., Flight SQL's `create`, the statement API's
+  `open_session`); an id live for the caller's role, released, or malformed is not asked; a synchronous
+  `get_or_create*` that would create with a gate set is refused (fail closed). Tests: `src/auth/session_open_tests.rs`
+  (paused clock), `src/manager/tests.rs` `open_gate`, `tests/session_open.rs` (Connect end to end)
 - `src/cors.rs` (HQ-E3, ADR 0067 §1, review `review-p2-t8-router-edb10bd04` finding 1) `AllowedOrigins` (the list of
   `krishiv.statement.allowedOriginsFile`, one origin per line, shared by clones; `reload` swaps it whole and keeps the
   last good list on a bad file; `krishiv-cli` reads it at start and on SIGHUP) and `CorsLayer`, the tower layer the
