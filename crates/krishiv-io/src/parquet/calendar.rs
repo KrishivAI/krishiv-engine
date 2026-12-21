@@ -34,15 +34,9 @@ use parquet::basic::Type as PhysicalType;
 use parquet::file::metadata::KeyValue;
 use parquet::schema::types::SchemaDescriptor;
 
+use crate::calendar_switch::{SWITCH_DAY, SWITCH_MICROS};
 use crate::error::{FormatError, FormatResult};
 use crate::options::FormatOptions;
-
-/// 1582-10-15, days since the epoch: dates before it differ between the
-/// calendars.
-const SWITCH_DAY: i32 = -141_427;
-/// 1900-01-01T00:00:00Z, microseconds since the epoch: Spark's last switch
-/// point for timestamps.
-const SWITCH_MICROS: i64 = -2_208_988_800_000_000;
 
 /// The calendar of one kind of values in a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
