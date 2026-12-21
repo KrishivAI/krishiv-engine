@@ -29,7 +29,7 @@ use crate::commit::{RetryLimits, commit, latest_snapshot};
 use crate::engine::DeltaEngine;
 use crate::features::{WriteProtocol, check_write};
 use crate::table::{DeltaTable, hadoop_path};
-use crate::write::sink::CancelOnDrop;
+use crate::write::checkpoint::CancelOnDrop;
 
 /// The time `VACUUM END` `FAILED` may take: the statement already has its error, and may have been
 /// cancelled.
