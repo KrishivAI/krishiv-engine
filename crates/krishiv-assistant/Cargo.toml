@@ -1,0 +1,13 @@
+[package]
+name = "krishiv-assistant"
+description = "Data assistant: Krishiv tools and gates for an agent harness"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true

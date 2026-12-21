@@ -3284,6 +3284,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-assistant"
+version = "0.3.0"
+
+[[package]]
 name = "krishiv-bench-runner"
 version = "0.3.0"
 dependencies = [
