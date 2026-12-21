@@ -1,0 +1,481 @@
+{
+ "format_version": 1,
+ "spark_version": "4.2.0",
+ "status": "oracle",
+ "generator": "tests/scripts/gen_streaming_file_source_goldens.py",
+ "mode": "local[2], in-memory catalog, session time zone UTC, shuffle partitions 2",
+ "cases": [
+  {
+   "id": "max-bytes-one-file-each",
+   "what": "Four 100-byte files, maxBytesPerTrigger = 100.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "rows": [
+       0
+      ]
+     },
+     {
+      "batchId": 1,
+      "rows": [
+       1
+      ]
+     },
+     {
+      "batchId": 2,
+      "rows": [
+       2
+      ]
+     },
+     {
+      "batchId": 3,
+      "rows": [
+       3
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "max-bytes-between-files",
+   "what": "Four 100-byte files, maxBytesPerTrigger = 250.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "rows": [
+       0,
+       1
+      ]
+     },
+     {
+      "batchId": 1,
+      "rows": [
+       2,
+       3
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "max-bytes-below-one-file",
+   "what": "Four 100-byte files, maxBytesPerTrigger = 1.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "rows": [
+       0
+      ]
+     },
+     {
+      "batchId": 1,
+      "rows": [
+       1
+      ]
+     },
+     {
+      "batchId": 2,
+      "rows": [
+       2
+      ]
+     },
+     {
+      "batchId": 3,
+      "rows": [
+       3
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "max-bytes-zero",
+   "what": "maxBytesPerTrigger = 0.",
+   "observed": {
+    "calls": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "Invalid value '0' for option 'maxBytesPerTrigger', must be a positive integer",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Invalid value '0' for option 'maxBytesPerTrigger', must be a positive integer SQLSTATE: XXKST"
+    }
+   }
+  },
+  {
+   "id": "max-bytes-text",
+   "what": "maxBytesPerTrigger = abc.",
+   "observed": {
+    "calls": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "Invalid value 'abc' for option 'maxBytesPerTrigger', must be a positive integer",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Invalid value 'abc' for option 'maxBytesPerTrigger', must be a positive integer SQLSTATE: XXKST"
+    }
+   }
+  },
+  {
+   "id": "max-bytes-with-max-files",
+   "what": "Both read limits at once.",
+   "observed": {
+    "calls": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "Options 'maxFilesPerTrigger' and 'maxBytesPerTrigger' can't be both set at the same time",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Options 'maxFilesPerTrigger' and 'maxBytesPerTrigger' can't be both set at the same time SQLSTATE: XXKST"
+    }
+   }
+  },
+  {
+   "id": "max-file-age-first-run",
+   "what": "A file older than maxFileAge = 1h is present before the first run.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "rows": [
+       1,
+       2
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "max-file-age-later-run",
+   "what": "A file older than the newest seen file minus maxFileAge arrives after the first run.",
+   "observed": {
+    "runs": [
+     {
+      "calls": [
+       {
+        "batchId": 0,
+        "rows": [
+         2
+        ]
+       }
+      ]
+     },
+     {
+      "calls": [
+       {
+        "batchId": 1,
+        "rows": [
+         3
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "max-file-age-text",
+   "what": "maxFileAge = abc.",
+   "observed": {
+    "calls": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "Time must be specified as seconds (s), milliseconds (ms), microseconds (us), minutes (m or min), hour (h), or day (d). E.g. 50s, 100ms, or 250us.\nFailed to parse time string: abc",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Time must be specified as seconds (s), milliseconds (ms), microseconds (us), minutes (m or min), hour (h), or day (d). E.g. 50s, 100ms, or 250us."
+    }
+   }
+  },
+  {
+   "id": "file-name-only-true",
+   "what": "A second file with a seen file's name, in another directory of the glob, fileNameOnly = true.",
+   "observed": {
+    "runs": [
+     {
+      "calls": [
+       {
+        "batchId": 0,
+        "rows": [
+         1
+        ]
+       }
+      ]
+     },
+     {
+      "calls": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "file-name-only-false",
+   "what": "The same two files with the default fileNameOnly.",
+   "observed": {
+    "runs": [
+     {
+      "calls": [
+       {
+        "batchId": 0,
+        "rows": [
+         1
+        ]
+       }
+      ]
+     },
+     {
+      "calls": [
+       {
+        "batchId": 1,
+        "rows": [
+         2
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "file-name-only-text",
+   "what": "fileNameOnly = yes.",
+   "observed": {
+    "calls": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "Invalid value 'yes' for option 'fileNameOnly', must be 'true' or 'false'",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Invalid value 'yes' for option 'fileNameOnly', must be 'true' or 'false' SQLSTATE: XXKST"
+    }
+   }
+  },
+  {
+   "id": "latest-first-text",
+   "what": "latestFirst = yes.",
+   "observed": {
+    "calls": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "Invalid value 'yes' for option 'latestFirst', must be 'true' or 'false'",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Invalid value 'yes' for option 'latestFirst', must be 'true' or 'false' SQLSTATE: XXKST"
+    }
+   }
+  },
+  {
+   "id": "same-path-rewritten",
+   "what": "A processed file is replaced by new content under the same path.",
+   "observed": {
+    "runs": [
+     {
+      "calls": [
+       {
+        "batchId": 0,
+        "rows": [
+         1
+        ]
+       }
+      ]
+     },
+     {
+      "calls": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "hidden-files",
+   "what": "Files whose names start with a dot or an underscore.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "rows": [
+       0
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "clean-source-off",
+   "what": "cleanSource = off.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "rows": [
+       0
+      ]
+     },
+     {
+      "batchId": 1,
+      "rows": [
+       1
+      ]
+     },
+     {
+      "batchId": 2,
+      "rows": [
+       2
+      ]
+     }
+    ],
+    "left": [
+     "f0.json",
+     "f1.json",
+     "f2.json"
+    ],
+    "archived": []
+   }
+  },
+  {
+   "id": "clean-source-delete",
+   "what": "cleanSource = delete, three batches in one AvailableNow run, synchronous cleaner.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "rows": [
+       0
+      ]
+     },
+     {
+      "batchId": 1,
+      "rows": [
+       1
+      ]
+     },
+     {
+      "batchId": 2,
+      "rows": [
+       2
+      ]
+     }
+    ],
+    "left": [
+     "f2.json"
+    ],
+    "archived": []
+   }
+  },
+  {
+   "id": "clean-source-archive",
+   "what": "cleanSource = archive with a sourceArchiveDir outside the source path.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "rows": [
+       0
+      ]
+     },
+     {
+      "batchId": 1,
+      "rows": [
+       1
+      ]
+     },
+     {
+      "batchId": 2,
+      "rows": [
+       2
+      ]
+     }
+    ],
+    "left": [
+     "f2.json"
+    ],
+    "archived": [
+     "f0.json",
+     "f1.json"
+    ]
+   }
+  },
+  {
+   "id": "clean-source-archive-without-dir",
+   "what": "cleanSource = archive with no sourceArchiveDir.",
+   "observed": {
+    "calls": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "Archive mode must be used with 'sourceArchiveDir' option.",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Archive mode must be used with 'sourceArchiveDir' option. SQLSTATE: XXKST"
+    },
+    "left": [
+     "f0.json",
+     "f1.json",
+     "f2.json"
+    ],
+    "archived": []
+   }
+  },
+  {
+   "id": "clean-source-unknown",
+   "what": "cleanSource = purge.",
+   "observed": {
+    "calls": [],
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST",
+     "parameters": {
+      "id": "<uuid>",
+      "message": "Invalid mode for clean source option Some(purge). Must be one of ARCHIVE,DELETE,OFF",
+      "runId": "<uuid>"
+     },
+     "message": "[STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: Invalid mode for clean source option Some(purge). Must be one of ARCHIVE,DELETE,OFF SQLSTATE: XXKST"
+    },
+    "left": [
+     "f0.json",
+     "f1.json",
+     "f2.json"
+    ],
+    "archived": []
+   }
+  }
+ ]
+}
