@@ -8,7 +8,10 @@
 //! each release's own text is kept for `message_template_for`,
 //! `delta-error-classes.json` (the subset of delta-spark 4.4.1's
 //! `delta-error-classes.json` that Krishiv raises, each entry copied verbatim:
-//! `DELTA_`-prefixed, every one with a SQLSTATE) and
+//! `DELTA_`-prefixed, every one with a SQLSTATE),
+//! `kafka-error-conditions.json` (the subset of Spark 4.2.1's Kafka connector
+//! `kafka-error-conditions.json` that Krishiv raises, copied verbatim, the
+//! same in 4.3.0: `KAFKA_`-prefixed, every one with a SQLSTATE) and
 //! `krishiv-error-classes.json` (`KRISHIV_`-prefixed classes only), plus
 //! `error-extra-parameters.json`: the parameters Spark passes with a class
 //! although its message names none of them, each with the one value Spark
@@ -51,12 +54,16 @@ struct Leaf {
     in_4_2: Option<(String, Vec<String>)>,
     /// The class's text and parameters in Spark 4.3.0, when it exists there.
     in_4_3: Option<(String, Vec<String>)>,
+    /// Whether the class exists in every release (a Krishiv, Delta or Kafka
+    /// class): its default text and parameters serve them all.
+    every_release: bool,
 }
 
 fn main() -> Result<(), BoxError> {
     println!("cargo::rerun-if-changed=vendored/spark-error-conditions.json");
     println!("cargo::rerun-if-changed=vendored/spark-error-conditions-4.2.1.json");
     println!("cargo::rerun-if-changed=vendored/delta-error-classes.json");
+    println!("cargo::rerun-if-changed=vendored/kafka-error-conditions.json");
     println!("cargo::rerun-if-changed=krishiv-error-classes.json");
     println!("cargo::rerun-if-changed=error-audience.json");
     println!("cargo::rerun-if-changed=error-extra-parameters.json");
@@ -66,12 +73,14 @@ fn main() -> Result<(), BoxError> {
     let spark_4_2 =
         std::fs::read_to_string(manifest.join("vendored/spark-error-conditions-4.2.1.json"))?;
     let delta = std::fs::read_to_string(manifest.join("vendored/delta-error-classes.json"))?;
+    let kafka = std::fs::read_to_string(manifest.join("vendored/kafka-error-conditions.json"))?;
     let krishiv = std::fs::read_to_string(manifest.join("krishiv-error-classes.json"))?;
     let mut leaves = merge_releases(
         parse(&spark_4_3, Source::Spark)?,
         parse(&spark_4_2, Source::Spark)?,
     )?;
     leaves.extend(parse(&delta, Source::Delta)?);
+    leaves.extend(parse(&kafka, Source::Kafka)?);
     leaves.extend(parse(&krishiv, Source::Krishiv)?);
     leaves.sort_by(|a, b| a.name.cmp(&b.name));
     check_unique(&leaves)?;
@@ -122,13 +131,17 @@ enum Source {
     Spark,
     /// The vendored subset of delta-spark's `delta-error-classes.json`.
     Delta,
+    /// The vendored subset of Spark's Kafka connector
+    /// `kafka-error-conditions.json`.
+    Kafka,
     /// Krishiv's own classes.
     Krishiv,
 }
 
 /// Parses one registry file. Krishiv classes must be `KRISHIV_`-prefixed and
-/// Delta classes `DELTA_`-prefixed, and both carry a SQLSTATE; Spark classes
-/// may omit it, as in Spark.
+/// Delta classes `DELTA_`-prefixed, Kafka classes `KAFKA_`-prefixed (Spark's
+/// own file has `KAFKA_` classes too, so the prefix is not exclusive), and all
+/// three carry a SQLSTATE; Spark classes may omit it, as in Spark.
 fn parse(json: &str, source: Source) -> Result<Vec<Leaf>, BoxError> {
     let krishiv = source == Source::Krishiv;
     let root: Map<String, Value> = serde_json::from_str(json)?;
@@ -140,6 +153,9 @@ fn parse(json: &str, source: Source) -> Result<Vec<Leaf>, BoxError> {
         }
         if name.starts_with("DELTA_") != (source == Source::Delta) {
             return Err(format!("{name}: DELTA_ prefix must match the file it is in").into());
+        }
+        if source == Source::Kafka && !name.starts_with("KAFKA_") {
+            return Err(format!("{name}: Kafka classes are KAFKA_-prefixed").into());
         }
         let sql_state = match info.get("sqlState") {
             None if source == Source::Spark => None,
@@ -198,6 +214,7 @@ fn parse(json: &str, source: Source) -> Result<Vec<Leaf>, BoxError> {
         }
         for l in &mut leaves[first..] {
             l.operator_only = operator_only;
+            l.every_release = source != Source::Spark;
         }
     }
     Ok(leaves)
@@ -349,6 +366,7 @@ fn leaf(name: String, sql_state: Option<&str>, template: String) -> Result<Leaf,
         extra: Vec::new(),
         in_4_2: None,
         in_4_3: None,
+        every_release: false,
     })
 }
 
@@ -399,10 +417,10 @@ type Accessor = (
 );
 
 /// `match release { .. }` over a class's per-release value; `None` for a
-/// release the class is not in. A Krishiv or Delta class exists in every release.
+/// release the class is not in. A Krishiv, Delta or Kafka class exists in every release.
 fn per_release(l: &Leaf, value: fn(&(String, Vec<String>)) -> String) -> String {
     let arm = |r: &Option<(String, Vec<String>)>| {
-        if l.name.starts_with("KRISHIV_") || l.name.starts_with("DELTA_") {
+        if l.every_release {
             format!("Some({})", value(&(l.template.clone(), l.params.clone())))
         } else {
             r.as_ref()
