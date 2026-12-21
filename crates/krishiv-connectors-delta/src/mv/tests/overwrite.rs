@@ -347,7 +347,7 @@ fn lost_mv_properties_are_refused_and_write_nothing() {
 /// refresh that needs a repair puts nothing, so no commit hook is reached and the replacement's
 /// log is as its creator left it.
 #[test]
-fn a_replacement_of_the_root_never_receives_the_refreshs_actions() {
+fn a_replacement_of_the_root_never_receives_the_refresh_actions() {
     let mut env = Env::new();
     env.commit(&[info("WRITE", &json!({})), add("f.parquet", true)]);
     let root = url::Url::from_directory_path(env.log.parent().unwrap()).unwrap();
