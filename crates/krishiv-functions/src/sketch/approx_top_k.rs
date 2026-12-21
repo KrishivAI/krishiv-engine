@@ -19,6 +19,10 @@ pub use super::top_k_serde::{ItemSerDe, SparkDecimal};
 pub trait JavaItem: Clone + PartialEq {
     /// The boxed Java value's `hashCode()`.
     fn java_hash_code(&self) -> i32;
+    /// Bytes the item holds outside the sketch's map (a string's text); 0 for a value held inline.
+    fn heap_bytes(&self) -> usize {
+        0
+    }
 }
 
 impl JavaItem for bool {
@@ -90,6 +94,9 @@ impl JavaItem for String {
             h.wrapping_mul(31).wrapping_add(i32::from(unit))
         })
     }
+    fn heap_bytes(&self) -> usize {
+        self.capacity()
+    }
 }
 
 /// `Long.hashCode`: the two halves xor-ed.
@@ -143,6 +150,8 @@ struct ItemMap<T> {
     values: Vec<i64>,
     states: Vec<u16>,
     num_active: usize,
+    /// The [`JavaItem::heap_bytes`] of the keys held.
+    heap: usize,
 }
 
 impl<T: JavaItem> ItemMap<T> {
@@ -155,6 +164,7 @@ impl<T: JavaItem> ItemMap<T> {
             values: vec![0; len],
             states: vec![0; len],
             num_active: 0,
+            heap: 0,
         }
     }
 
@@ -192,7 +202,9 @@ impl<T: JavaItem> ItemMap<T> {
             drift = drift.saturating_add(1);
         }
         if self.states[probe] == 0 {
-            self.keys[probe] = Some(key.clone());
+            let key = key.clone();
+            self.heap = self.heap.saturating_add(key.heap_bytes());
+            self.keys[probe] = Some(key);
             self.values[probe] = amount;
             self.states[probe] = drift;
             self.num_active += 1;
@@ -212,7 +224,9 @@ impl<T: JavaItem> ItemMap<T> {
 
     fn hash_delete(&mut self, mut delete_probe: usize) {
         self.states[delete_probe] = 0;
-        self.keys[delete_probe] = None;
+        if let Some(k) = self.keys[delete_probe].take() {
+            self.heap = self.heap.saturating_sub(k.heap_bytes());
+        }
         let mask = self.len() - 1;
         let mut drift: u16 = 1;
         let mut probe = (delete_probe + 1) & mask;
@@ -231,12 +245,11 @@ impl<T: JavaItem> ItemMap<T> {
     }
 
     fn keep_only_positive_counts(&mut self) {
-        // Starts at the last empty slot so a cluster that wraps around the end is walked last.
+        // Starts at the last empty slot so a cluster that wraps around the end is walked last. A map
+        // with no empty slot (never reached: the sketch purges before its load limit) is walked from
+        // its end.
         let len = self.len();
-        let mut first_probe = len - 1;
-        while self.states[first_probe] > 0 {
-            first_probe -= 1;
-        }
+        let first_probe = (0..len).rev().find(|&i| self.states[i] == 0).unwrap_or(0);
         for probe in (0..first_probe).rev() {
             if self.states[probe] > 0 && self.values[probe] <= 0 {
                 self.hash_delete(probe);
@@ -253,6 +266,9 @@ impl<T: JavaItem> ItemMap<T> {
 
     fn purge(&mut self, sample_size: usize) -> i64 {
         let limit = sample_size.min(self.num_active);
+        if limit == 0 {
+            return 0;
+        }
         let mut samples = Vec::with_capacity(limit);
         let mut i = 0;
         while samples.len() < limit {
@@ -400,7 +416,8 @@ impl<T: JavaItem> ItemsSketch<T> {
             cur_map_cap: map.load_threshold,
             offset: 0,
             stream_weight: 0,
-            sample_size: SAMPLE_SIZE.min(max_map_cap),
+            // At least 1: Java throws on an empty sample (a decoded `lgMaxMapSize` of 0 is refused).
+            sample_size: SAMPLE_SIZE.min(max_map_cap).max(1),
             map,
         }
     }
@@ -409,6 +426,18 @@ impl<T: JavaItem> ItemsSketch<T> {
     #[must_use]
     pub fn num_active(&self) -> usize {
         self.map.num_active
+    }
+
+    /// The bytes the sketch's map allocates: its slots and the text of the items it holds.
+    #[must_use]
+    pub fn alloc_bytes(&self) -> usize {
+        let slot = std::mem::size_of::<Option<T>>()
+            + std::mem::size_of::<i64>()
+            + std::mem::size_of::<u16>();
+        self.map
+            .len()
+            .saturating_mul(slot)
+            .saturating_add(self.map.heap)
     }
 
     /// Whether the sketch holds no item.
@@ -492,9 +521,9 @@ const SER_VER: u8 = 1;
 const FAMILY_FREQUENCY: u8 = 10;
 const EMPTY_FLAG: u8 = 4;
 const MAX_PRE_LONGS: u8 = 4;
-/// Largest map a serialized sketch may ask for. Spark's limit of 1,000,000 tracked items needs
-/// 2^21; a larger header is corrupt input, refused before any allocation.
-const LG_MAP_SIZE_LIMIT: u32 = 26;
+/// Largest map a serialized sketch may ask for: what Spark's limit of 1,000,000 tracked items needs
+/// (`lg_max_map_size(1_000_000)`); a larger header is corrupt input, refused before any allocation.
+const LG_MAP_SIZE_LIMIT: u32 = 21;
 
 impl<T: ItemSerDe> ItemsSketch<T> {
     /// `toByteArray(serDe)`: an 8-byte preamble when empty, else four preamble longs, the counts in
@@ -536,7 +565,8 @@ impl<T: ItemSerDe> ItemsSketch<T> {
 
     /// `ItemsSketch.getInstance(mem, serDe)`: checks the preamble, then re-adds each item with its
     /// count in serialized order and restores the stream weight and offset. `None` for bytes Java
-    /// refuses, bytes that run out, and (a Krishiv limit) a map size past 2^26.
+    /// refuses, bytes that run out, and (Krishiv limits on bytes Java would throw on or never writes) a
+    /// maximum map size past 2^21 or below 2^1 (a sample of no counts), or a current one past the maximum.
     #[must_use]
     pub fn from_bytes(bytes: &[u8], ctx: T::Context) -> Option<Self> {
         let pre = bytes.get(..8)?;
@@ -548,7 +578,8 @@ impl<T: ItemSerDe> ItemsSketch<T> {
             || family != FAMILY_FREQUENCY
             || empty != (pre_longs == 1)
             || lg_max > LG_MAP_SIZE_LIMIT
-            || lg_cur > LG_MAP_SIZE_LIMIT
+            || lg_cur > lg_max.max(LG_MIN_MAP_SIZE)
+            || lg_max < 1
         {
             return None;
         }
@@ -603,6 +634,12 @@ impl<T: JavaItem> TopKBuffer<T> {
             Some(v) => self.sketch.update(v, 1),
             None => self.null_count = self.null_count.wrapping_add(1),
         }
+    }
+
+    /// The bytes the buffer allocates ([`ItemsSketch::alloc_bytes`]).
+    #[must_use]
+    pub fn alloc_bytes(&self) -> usize {
+        self.sketch.alloc_bytes()
     }
 
     /// `merge`: the other sketch into this one, the NULL counts added.
@@ -929,6 +966,72 @@ mod tests {
             assert!(TopKBuffer::<i32>::from_bytes(&b, ()).is_none(), "byte {at}");
         }
         assert!(TopKBuffer::<i32>::from_bytes(&good[..good.len() - 9], ()).is_none());
+    }
+
+    /// A non-empty sketch's bytes from a raw header (`lgMax`, `lgCur`), with `bigint` items 0..n of count 1.
+    fn raw_sketch(lg_max: u8, lg_cur: u8, n: i64) -> Vec<u8> {
+        let mut b = vec![4, 1, 10, lg_max, lg_cur, 0, 0, 0];
+        b.extend_from_slice(&n.to_le_bytes());
+        b.extend_from_slice(&n.to_le_bytes());
+        b.extend_from_slice(&0_i64.to_le_bytes());
+        for _ in 0..n {
+            b.extend_from_slice(&1_i64.to_le_bytes());
+        }
+        let items: Vec<i64> = (0..n).collect();
+        let refs: Vec<&i64> = items.iter().collect();
+        i64::write_items(&refs, &mut b);
+        b.extend_from_slice(&0_i64.to_be_bytes());
+        b
+    }
+
+    #[test]
+    fn headers_that_would_allocate_or_panic_are_refused() {
+        // Fable P1-2: a 40-byte sketch asking for a map of 2^26 slots, and a current map past the maximum.
+        assert!(TopKBuffer::<i64>::from_bytes(&raw_sketch(26, 26, 0), ()).is_none());
+        assert!(TopKBuffer::<i64>::from_bytes(&raw_sketch(22, 3, 1), ()).is_none());
+        assert!(TopKBuffer::<i64>::from_bytes(&raw_sketch(10, 11, 1), ()).is_none());
+        // Fable P2: `lgMaxMapSize` 0 samples no count, so a purge removed nothing and the map overflowed.
+        assert!(TopKBuffer::<i64>::from_bytes(&raw_sketch(0, 3, 9), ()).is_none());
+        // The largest map Spark asks for, and a small `lgMax` under the clamped minimum, still read.
+        assert!(TopKBuffer::<i64>::from_bytes(&raw_sketch(21, 21, 1), ()).is_some());
+        assert!(TopKBuffer::<i64>::from_bytes(&raw_sketch(1, 3, 9), ()).is_some());
+    }
+
+    #[test]
+    fn the_map_counts_the_text_of_the_strings_it_holds() {
+        let mut b = TopKBuffer::<String>::new(3);
+        let slots = b.alloc_bytes();
+        let item = |i: usize| format!("{i:040}");
+        for _ in 0..100 {
+            b.update(Some(&item(0)));
+        }
+        let one = b.alloc_bytes() - slots;
+        assert!(one >= 40, "{one}");
+        // Many distinct strings, each once: purges drop them, so the charge stays near the map's capacity.
+        for i in 1..10_000 {
+            b.update(Some(&item(i)));
+        }
+        let held: usize = b
+            .sketch
+            .map
+            .keys
+            .iter()
+            .flatten()
+            .map(String::capacity)
+            .sum();
+        assert_eq!(b.sketch.map.heap, held);
+        assert!(b.alloc_bytes() < 8 * 1024, "{}", b.alloc_bytes());
+        let mut merged = TopKBuffer::<String>::new(3);
+        merged.merge(&b);
+        let held: usize = merged
+            .sketch
+            .map
+            .keys
+            .iter()
+            .flatten()
+            .map(String::capacity)
+            .sum();
+        assert_eq!(merged.sketch.map.heap, held);
     }
 
     #[test]

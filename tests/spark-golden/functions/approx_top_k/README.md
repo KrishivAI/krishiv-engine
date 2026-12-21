@@ -25,6 +25,12 @@ example returns `0, 4, 1` for three items counted twice). The Rust `datasketches
 with Murmur3 over Rust's `Hash`, so it does not give Spark's bytes or tie order; the Java map's placement has to be
 ported.
 
+## Not matched (docs/concepts/known-differences.md)
+
+- Bad constant `k` / `maxItemsTracked` are refused at planning; Spark refuses them at the first buffer, so a grouped
+  input with no rows answers no rows in Spark 4.2.0 and raises here.
+- Window use (`approx_top_k(..) OVER (..)`) is `KRISHIV_UNSUPPORTED_FEATURE`; Spark 4.2.0 answers it.
+
 ## Spark sources (tag `v4.2.0`)
 
 - `sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/aggregate/ApproxTopKAggregates.scala`:

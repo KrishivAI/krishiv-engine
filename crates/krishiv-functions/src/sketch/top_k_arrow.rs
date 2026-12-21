@@ -118,10 +118,6 @@ pub trait ArrowItem: ItemSerDe + JavaItem + Sized {
     /// # Errors
     /// `INTERNAL_ERROR` when `a` is no column of this item type.
     fn read(a: &dyn Array, i: usize) -> Result<Self>;
-    /// Extra bytes an item holds outside the sketch's map.
-    fn heap(&self) -> usize {
-        0
-    }
     /// A column of type `t` of these items.
     ///
     /// # Errors
@@ -218,9 +214,6 @@ impl ArrowItem for String {
             t => return Err(bad_column(t)),
         };
         Ok(s.to_owned())
-    }
-    fn heap(&self) -> usize {
-        self.len()
     }
     fn column(items: Vec<Option<Self>>, t: &DataType) -> Result<ArrayRef> {
         Ok(match t {

@@ -108,12 +108,11 @@ pub(crate) fn typed(
     Ok(rule(t).to_arrow())
 }
 
-/// One group: its buffer, whether it folded raw rows, and the string bytes it was charged.
+/// One group: its buffer and whether it folded raw rows.
 #[derive(Debug, Clone)]
 struct Group<T> {
     buf: TopKBuffer<T>,
     raw: bool,
-    heap: usize,
 }
 
 /// The groups of one item type.
@@ -129,7 +128,6 @@ impl<T: ArrowItem> Groups<T> {
         Group {
             buf: TopKBuffer::new(self.lg),
             raw: false,
-            heap: 0,
         }
     }
 
@@ -141,17 +139,12 @@ impl<T: ArrowItem> Groups<T> {
         self.groups.truncate(n);
     }
 
+    /// Group `g`'s bytes: its map's slots and the text of the items the map holds (Fable P1-1: never the
+    /// items it read and dropped), on the update and the merge path alike.
     fn charge(&self, g: usize) -> usize {
-        self.groups.get(g).map_or(0, |g| {
-            OVERHEAD
-                .saturating_add(
-                    g.buf
-                        .sketch
-                        .num_active()
-                        .saturating_mul(SLOT.saturating_add(2 * std::mem::size_of::<Option<T>>())),
-                )
-                .saturating_add(g.heap)
-        })
+        self.groups
+            .get(g)
+            .map_or(0, |g| OVERHEAD.saturating_add(g.buf.alloc_bytes()))
     }
 
     fn slot(&mut self, g: u32) -> Result<&mut Group<T>> {
@@ -177,9 +170,6 @@ impl<T: ArrowItem> Groups<T> {
             };
             let slot = self.slot(g)?;
             slot.raw = true;
-            if let Some(v) = &item {
-                slot.heap = slot.heap.saturating_add(v.heap());
-            }
             slot.buf.update(item.as_ref());
         }
         Ok(())
@@ -396,6 +386,43 @@ impl ApproxTopKAcc {
             )
     }
 
+    /// The bytes the largest sketch of `arg` decodes into (Fable P1-2): its map is sized by its header, not by its
+    /// bytes, so a short sketch can ask for a large map. `states`: `arg` holds partial states (binary), else a
+    /// combine's raw input (the state struct, buffer bytes first).
+    pub(crate) fn largest_decoded(&self, arg: &ArrayRef, states: bool) -> usize {
+        let largest = |rows: &dyn Fn(usize) -> Option<usize>, n: usize| {
+            (0..n).filter_map(rows).max().unwrap_or(0)
+        };
+        if states {
+            let Ok(b) = BinaryRows::of(arg) else {
+                return 0;
+            };
+            let combine = self.op.takes_sketches();
+            largest(
+                &|i| {
+                    let bytes = b.get(i)?;
+                    let buffer = if combine {
+                        split_combine(bytes).ok()?.2
+                    } else {
+                        bytes
+                    };
+                    decoded_map_bytes(buffer)
+                },
+                arg.len(),
+            )
+        } else if self.op.takes_sketches() {
+            let Some(s) = arg.as_struct_opt().filter(|s| s.num_columns() == 4) else {
+                return 0;
+            };
+            let Ok(b) = BinaryRows::of(s.column(0)) else {
+                return 0;
+            };
+            largest(&|i| decoded_map_bytes(b.get(i)?), arg.len())
+        } else {
+            0
+        }
+    }
+
     /// An upper bound of group `g`'s partial state.
     pub(crate) fn state_bound(&self, g: u32) -> usize {
         self.charges
@@ -406,8 +433,8 @@ impl ApproxTopKAcc {
     }
 
     /// The size after adding `new` groups and folding `rows` rows; `state_bytes` are the bytes of the states the
-    /// rows carry and `largest` those of the largest one. A decoded item takes at most a few times its serialized
-    /// bytes, and a merge holds one decoded input beside the groups.
+    /// rows carry and `largest` the bytes the largest one decodes into ([`Self::largest_decoded`]). A decoded item
+    /// takes at most a few times its serialized bytes, and a merge holds one decoded input beside the groups.
     pub(crate) fn projected(
         &self,
         new: usize,
@@ -420,8 +447,8 @@ impl ApproxTopKAcc {
         let fresh = new.saturating_mul(OVERHEAD.saturating_add(self.group_size()));
         let growth = if states || self.op.takes_sketches() {
             state_bytes
-                .saturating_add(largest)
                 .saturating_mul(per_item)
+                .saturating_add(largest)
                 .saturating_add(rows.saturating_mul(OVERHEAD))
         } else {
             rows.saturating_mul(per_item)
@@ -477,10 +504,12 @@ impl ApproxTopKAcc {
         }
         if ddl != self.ddl {
             // The plan widened the item type (a UNION of sketches of two types): Spark would read these bytes as
-            // the DDL's type; this input can only meet sketches of another type, which Spark refuses.
+            // the DDL's type; this input can only meet sketches of another type, which Spark refuses. Spark's final
+            // merge names the plan's (widened) type first and this input's second (Fable P3-2: a UNION of a BIGINT
+            // and an INT state is `"BIGINT" and "INT"`).
             return Err(ApproxTopKSketchTypeNotMatch {
-                type1: ddl_sql_type(ddl),
-                type2: ddl_sql_type(&self.ddl),
+                type1: ddl_sql_type(&self.ddl),
+                type2: ddl_sql_type(ddl),
             }
             .into());
         }
@@ -671,6 +700,19 @@ fn join_combine(max: i32, ddl: &str, buf: &[u8]) -> Vec<u8> {
 }
 
 /// The parts of a [`join_combine`] state.
+/// The bytes a buffer's sketch decodes into before any item: its map of `2^lgCurMapSize` slots, read from the
+/// header (`None` for bytes too short or past the decoder's limit, which refuses them unallocated).
+fn decoded_map_bytes(buffer: &[u8]) -> Option<usize> {
+    let lg_cur = u32::from(*buffer.get(4)?).max(3);
+    if lg_cur > 21 {
+        return None;
+    }
+    let slot = std::mem::size_of::<Option<String>>()
+        + std::mem::size_of::<i64>()
+        + std::mem::size_of::<u16>();
+    Some(slot << lg_cur)
+}
+
 fn split_combine(bytes: &[u8]) -> Result<(i32, String, &[u8])> {
     let bad = || internal("an approx_top_k_combine state whose bytes do not decode".to_owned());
     let (max, rest) = bytes.split_first_chunk::<4>().ok_or_else(bad)?;

@@ -1033,6 +1033,15 @@ impl Accumulator {
         }
     }
 
+    /// What a fold of sketch column `c` holds decoded at once: the largest sketch's bytes, or for
+    /// `approx_top_k` the map its header asks for ([`ApproxTopKAcc::largest_decoded`]).
+    pub(crate) fn largest_held(&self, c: &ArrayRef, states: bool) -> usize {
+        match &self.kind {
+            Kind::ApproxTopK(h) => h.largest_decoded(c, states),
+            _ => super::theta_sketch::largest_sketch_bytes(c.as_ref()),
+        }
+    }
+
     /// Whether the argument column holds sketches (a Theta union or intersection, raw or partial; any Theta
     /// aggregate over partial states): its byte length is what the projection reads.
     pub(crate) fn theta_reads_sketches(&self, states: bool) -> bool {
@@ -1236,7 +1245,7 @@ impl Accumulator {
                     0
                 };
                 let largest = if state_bytes > 0 {
-                    arg.map_or(0, |c| super::theta_sketch::largest_sketch_bytes(c.as_ref()))
+                    arg.map_or(0, |c| h.largest_decoded(c, states))
                 } else {
                     0
                 };

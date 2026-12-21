@@ -319,6 +319,17 @@ can differ by a bin or its counts otherwise:
 
 Pinned by `crates/krishiv-session/tests/aggregate_histogram_numeric.rs` and the golden runner (`group-by.sql`).
 
+## `approx_top_k` argument checks and window use
+
+- A constant `k` or `maxItemsTracked` that Spark refuses (`APPROX_TOP_K_NON_POSITIVE_ARG`,
+  `APPROX_TOP_K_MAX_ITEMS_TRACKED_EXCEEDS_LIMIT`, `APPROX_TOP_K_MAX_ITEMS_TRACKED_LESS_THAN_K`) is refused when
+  `approx_top_k` or `approx_top_k_accumulate` is planned. Spark checks it when it builds the first buffer, so over a
+  grouped input with no rows (`SELECT approx_top_k(id, 0, 10) FROM range(3) WHERE id > 100 GROUP BY id`) Spark 4.2.0
+  answers no rows and Krishiv raises the error. `EXPLAIN` prints a plan on both.
+- `approx_top_k(..) OVER (..)` answers in Spark 4.2.0 and is `KRISHIV_UNSUPPORTED_FEATURE` here.
+
+The fixture README (`tests/spark-golden/functions/approx_top_k/README.md`) lists the same gaps.
+
 ## `SELECT *` next to `window(..)` or `session_window(..)`
 
 `SELECT *, window(ts, '5 minutes') FROM t` returns the window column once, as Spark does, also with a
