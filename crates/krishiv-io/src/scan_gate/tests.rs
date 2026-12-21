@@ -610,3 +610,58 @@ fn try_acquire_grants_only_what_needs_no_wait() {
         assert_eq!((gate.active(), gate.reserved()), (0, 0));
     });
 }
+
+/// A held request (a whole-file unit) whose only rival is a parked held
+/// share (Fable, review of a4ec26a93, P3). With the turn off it waits for
+/// that share, for `HELD_WAIT` at most; once the turn is on it passes the
+/// parked share and gets the pool's answer at once: `Exhausted` with the
+/// pool full, a grant with room.
+#[test]
+fn a_held_request_with_the_turn_passes_a_parked_held_share() {
+    let env = Env::new();
+    env.rt.block_on(async {
+        let (_root, pool) = query_pool(Some(2 << 20));
+        let gate = ScanGate::new(&pool, 1 << 20);
+        let (a, b) = (gate.stream_id(), gate.stream_id());
+        // `a` holds a whole unit and is parked, as a driver waiting for
+        // its turn is.
+        gate.acquire_held(a, 1 << 20, None).await.unwrap();
+        gate.park(a, true);
+        // Something else fills the rest of the pool.
+        let filler = pool.register("filler", None);
+        let mut full = Reservation::new(Arc::clone(&pool), filler);
+        full.try_grow(1 << 20).unwrap();
+
+        let turn = ScanTurn::new();
+        let ask = gate.acquire_held(b, 512 << 10, Some(&turn));
+        tokio::pin!(ask);
+        let waited = tokio::time::timeout(std::time::Duration::from_millis(50), ask.as_mut()).await;
+        assert!(waited.is_err(), "turn off: b waits for a's parked share");
+        assert_eq!(gate.share(b), 0);
+
+        turn.set(true);
+        let answer =
+            tokio::time::timeout(std::time::Duration::from_millis(500), ask.as_mut()).await;
+        assert!(
+            matches!(
+                answer,
+                Ok(Err(krishiv_memory::MemoryError::Exhausted { .. }))
+            ),
+            "turn on: the pool's answer at once, {answer:?}"
+        );
+        assert_eq!((gate.share(b), gate.overcommitted()), (0, 0));
+
+        // With room, the same request is granted at once.
+        full.shrink(1 << 20);
+        let granted = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            gate.acquire_held(b, 512 << 10, Some(&turn)),
+        )
+        .await;
+        assert!(matches!(granted, Ok(Ok(()))), "{granted:?}");
+        assert_eq!(gate.share(b), 512 << 10);
+        gate.shrink(a, 0);
+        gate.shrink(b, 0);
+        assert_eq!((gate.active(), gate.reserved()), (0, 0));
+    });
+}
