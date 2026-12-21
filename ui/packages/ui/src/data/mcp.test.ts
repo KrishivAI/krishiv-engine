@@ -27,7 +27,7 @@ describe("mcpLimitLines", () => {
     expect(lines.map((l) => l.value)).toEqual([
       "1,000",
       "195.3 KiB",
-      "500, then … (plans are not cut)",
+      "500, then … (plan text: only the byte limit)",
       "30 seconds",
       "1.0 GiB",
       "1 running, 4 waiting",

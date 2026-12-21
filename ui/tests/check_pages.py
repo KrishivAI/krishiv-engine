@@ -212,6 +212,8 @@ MV_PAGES = sum(1 for _, frag, _ in PAGES if frag.startswith("#/mvs/"))
 PIPELINE_PAGES = sum(1 for _, frag, _ in PAGES if frag.startswith("#/pipelines/"))
 # The pages of PAGES below another page.
 SUB_PAGES = STREAM_PAGES + MV_PAGES + PIPELINE_PAGES
+# One poll of a detail page (`POLL_MS` in ui/packages/ui/src/data/stream.ts).
+POLL_MS = 5_000
 AXE_PAGES = [
     "#/queries",
     "#/catalog",
@@ -852,8 +854,11 @@ def page_checks(origin: str) -> list[str]:
         page.locator("[data-stream-error]").first.wait_for(timeout=10000)
         if page.locator("[data-stream-error] b").count() != 0:
             problems.append("stream detail: the stream's error is rendered as markup")
+        # The page's timers are under the check's control from here on: polls are triggered, not waited for.
+        page.clock.install()
         page.evaluate("window.location.hash = '#/streams/orders'")
         page.locator("[data-state-hint]").first.wait_for(timeout=10000)
+        page.clock.fast_forward(POLL_MS)
         try:
             # Attached, not visible: a steady value draws a flat line, a box of no height.
             page.locator("[data-stream-tiles] svg polyline").first.wait_for(
@@ -864,6 +869,7 @@ def page_checks(origin: str) -> list[str]:
         # A failed poll keeps the page and its history, and says it is out of date.
         failing = "**/api/internal/streams/orders"
         page.route(failing, lambda route: route.fulfill(status=500, json={}))
+        page.clock.fast_forward(POLL_MS)
         try:
             page.locator("[data-stale]").first.wait_for(timeout=30000)
             if page.locator("[data-stream-tiles] svg polyline").count() == 0:

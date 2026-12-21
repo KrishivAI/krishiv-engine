@@ -79,11 +79,7 @@ async fn start() -> (std::net::SocketAddr, EmbedPolicy) {
 }
 
 async fn start_with(source: Arc<dyn UiSource>) -> (std::net::SocketAddr, EmbedPolicy) {
-    let embed = EmbedPolicy::new(
-        vec!["https://console.example.com".to_owned()],
-        false,
-        Duration::from_secs(600),
-    );
+    let embed = EmbedPolicy::new(vec!["https://console.example.com".to_owned()], false, DAY);
     let app = router_with_ui_policy(
         source,
         Arc::new(TokenGuard::new(TOKEN)),
@@ -117,12 +113,16 @@ async fn get(addr: std::net::SocketAddr, path: &str, auth: bool) -> (u16, Value)
     )
 }
 
+/// The longest life of a link here. Links are checked against the system clock, so the ones a test expects to open
+/// live for half a day: no pause of the test can end them.
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
 fn soon() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs()
-        + 300
+        + DAY.as_secs() / 2
 }
 
 fn link(embed: &EmbedPolicy, scope: Scope<'_>, exp: u64) -> String {
@@ -134,7 +134,7 @@ async fn a_stream_link_needs_the_token_to_issue_and_opens_its_stream_only() {
     let (addr, _) = start().await;
     let (status, _) = get(addr, "/api/internal/streams/s1/embed-link", false).await;
     assert_eq!(status, 401);
-    let (status, v) = get(addr, "/api/internal/streams/s1/embed-link?ttl=600", true).await;
+    let (status, v) = get(addr, "/api/internal/streams/s1/embed-link?ttl=43200", true).await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(v["stream"], "s1");
     let url = v["url"].as_str().unwrap();
