@@ -579,6 +579,22 @@ SQLSTATE `0A000`.
 The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>
 ~~~
 
+## KRISHIV_LOOKUP_FAILED
+
+SQLSTATE `58030`.
+
+~~~text
+The lookup join could not read <relation> after <attempts> attempt(s) within the timeout <timeout>: <cause>. The query stops rather than emit rows without their lookup values; check the source, or raise the hint's 'timeout' or 'retry'.
+~~~
+
+## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.CHECKPOINT_TIMEOUT
+
+SQLSTATE `0A000`.
+
+~~~text
+The LOOKUP hint on the join with <relation> cannot be a lookup join: the checkpoint timeout <checkpointTimeout> is not above the lookup timeout <timeout>, so one slow lookup would fail every checkpoint. Lower the hint's 'timeout', or raise the checkpoint timeout.
+~~~
+
 ## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE
 
 SQLSTATE `0A000`.
@@ -601,6 +617,14 @@ SQLSTATE `0A000`.
 
 ~~~text
 The LOOKUP hint on the join with <relation> cannot be a lookup join: the join condition has no equality on the lookup key <key> of <relation>. Add one, or remove the hint.
+~~~
+
+## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.OUTPUT_MODE
+
+SQLSTATE `0A000`.
+
+~~~text
+The LOOKUP hint on the join with <relation> cannot be a lookup join: the 'unordered' output mode needs an upsert key on an input that updates or deletes rows, and this input has none. Use 'ordered', or give the input a primary key.
 ~~~
 
 ## KRISHIV_MALFORMED_JSON
