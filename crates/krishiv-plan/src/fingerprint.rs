@@ -9,6 +9,8 @@
 //!   nullability): never a table id, a pinned version or a column nothing reads, so a column
 //!   added to a source leaves the fingerprint equal (design F7) and a referenced column whose
 //!   type changed does not;
+//! - a literal secret's value and a Python UDF's registration version are out, both being
+//!   per process or per session;
 //! - a subquery alias's spelling is out (references are ids by now); a column list stays;
 //! - the result-affecting analysis configuration is in ([`ResolutionConf`], every field, and
 //!   the Spark profile): a change to ANSI mode, the session time zone or a legacy flag changes
@@ -199,6 +201,8 @@ fn write_conf(out: &mut Vec<u8>, conf: &ResolutionConf) {
 fn referenced_scan_columns(root: &LogicalPlan) -> Option<HashSet<u64>> {
     let mut refs: HashSet<u64> = HashSet::new();
     let mut seen: HashSet<*const LogicalPlan> = HashSet::new();
+    // Expressions share subtrees too: one visit each, or a chain of reuses is exponential.
+    let mut seen_exprs: HashSet<*const Expr> = HashSet::new();
     let mut stack: Vec<&LogicalPlan> = vec![root];
     for c in root.resolved_output()? {
         refs.insert(c.id.0);
@@ -208,7 +212,7 @@ fn referenced_scan_columns(root: &LogicalPlan) -> Option<HashSet<u64>> {
             continue;
         }
         let mut subplans: Vec<&LogicalPlan> = Vec::new();
-        p.for_each_expr(&mut |e| collect(e, &mut refs, &mut subplans));
+        p.for_each_expr(&mut |e| collect(e, &mut refs, &mut subplans, &mut seen_exprs));
         let positional = match &p.node {
             PlanNode::Scan(_)
             | PlanNode::OneRowRelation
@@ -256,7 +260,15 @@ fn referenced_scan_columns(root: &LogicalPlan) -> Option<HashSet<u64>> {
     Some(refs)
 }
 
-fn collect<'a>(e: &'a Expr, refs: &mut HashSet<u64>, subplans: &mut Vec<&'a LogicalPlan>) {
+fn collect<'a>(
+    e: &'a Expr,
+    refs: &mut HashSet<u64>,
+    subplans: &mut Vec<&'a LogicalPlan>,
+    seen: &mut HashSet<*const Expr>,
+) {
+    if !seen.insert(std::ptr::from_ref(e)) {
+        return;
+    }
     match &e.node {
         ExprNode::Resolved(ResolvedExpr::Column(b) | ResolvedExpr::OuterColumn(b)) => {
             refs.insert(b.id.0);
@@ -264,5 +276,23 @@ fn collect<'a>(e: &'a Expr, refs: &mut HashSet<u64>, subplans: &mut Vec<&'a Logi
         ExprNode::Subquery { plan, .. } => subplans.push(plan),
         _ => {}
     }
-    e.for_each_child(&mut |c| collect(c, refs, subplans));
+    e.for_each_child(&mut |c| collect(c, refs, subplans, seen));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Builtin;
+
+    /// Each level uses the one below twice, sharing its arguments: 2^60 paths, 121 nodes.
+    #[test]
+    fn a_shared_expression_is_walked_once_per_node() {
+        let mut e = Expr::column(["a"]);
+        for _ in 0..60 {
+            e = Expr::builtin(Builtin::Add, vec![e.clone(), e]);
+        }
+        let (mut refs, mut subplans, mut seen) = (HashSet::new(), Vec::new(), HashSet::new());
+        collect(&e, &mut refs, &mut subplans, &mut seen);
+        assert_eq!(seen.len(), 121);
+    }
 }
