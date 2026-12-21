@@ -9,6 +9,7 @@ use crate::error::ErrorClass;
 mod handled_booleans;
 mod readiness;
 mod spark_value_errors;
+mod stream;
 
 #[test]
 fn defaults_are_returned_when_unset() {
@@ -273,6 +274,52 @@ fn the_server_role_defaults_to_standalone_and_takes_only_its_three_values() {
         assert_eq!(role(&c).as_deref(), Some(v));
     }
     assert!(c.set("krishiv.server.role", "executor").is_err());
+}
+
+/// `krishiv.sql.variant.pushIntoScan` is a Boolean, also under Spark's name.
+#[test]
+fn the_variant_pushdown_switch_is_a_boolean() {
+    let mut c = Config::new();
+    assert_eq!(
+        c.get(&VARIANT_PUSH_INTO_SCAN),
+        Some(&ConfigValue::Bool(true))
+    );
+    c.set("spark.sql.variant.pushVariantIntoScan", "false")
+        .unwrap();
+    assert_eq!(
+        c.get(&VARIANT_PUSH_INTO_SCAN),
+        Some(&ConfigValue::Bool(false))
+    );
+    assert!(
+        c.set("krishiv.sql.variant.pushIntoScan", "maybe").is_err(),
+        "a value that is no Boolean is refused"
+    );
+    assert_eq!(
+        c.get(&VARIANT_PUSH_INTO_SCAN),
+        Some(&ConfigValue::Bool(false))
+    );
+}
+
+#[test]
+fn state_entries_parse_and_default() {
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        (
+            c.get(&STATE_MAX_INSTANCES_PER_WORKER)
+                .and_then(ConfigValue::as_int),
+            c.get(&STATE_PUT_BUFFER_BYTES)
+                .and_then(ConfigValue::as_size),
+            c.get(&STATE_BLOCK_CACHE_BYTES)
+                .and_then(ConfigValue::as_size),
+        )
+    };
+    assert_eq!(get(&c), (Some(128), Some(64 << 20), Some(256 << 20)));
+    c.set("krishiv.state.maxInstancesPerWorker", "16").unwrap();
+    c.set("krishiv.state.putBufferBytes", "8m").unwrap();
+    c.set("krishiv.state.blockCacheBytes", "1g").unwrap();
+    assert_eq!(get(&c), (Some(16), Some(8 << 20), Some(1 << 30)));
+    assert!(c.set("krishiv.state.maxInstancesPerWorker", "0").is_err());
+    assert!(c.set("krishiv.state.putBufferBytes", "lots").is_err());
 }
 
 #[test]

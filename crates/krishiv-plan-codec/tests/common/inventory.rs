@@ -16,8 +16,8 @@ use krishiv_exec::physical::{
     AggregatePlan, ExchangeId, ExchangePlan, ExprEnv, HashJoinPlan, HashScheme, JoinDistribution,
     JoinFilterPlan, NestedLoopPlan, Partitioning, PhysNode, PhysicalPlan, ProbeColumn, ProbeFilter,
     ProbeFilterColumn, ProbeRowStage, ProbeSelect, ProjectItemPlan, Residual, ScanFilter, ScanId,
-    ScanNode, ScanRuntimeFilter, SortMergeJoinPlan, SubqueryId, SubqueryPlan, SubqueryValueKind,
-    TableWriteRequest, WritePlan,
+    ScanNode, ScanRuntimeFilter, SortMergeJoinPlan, StreamExchangePlan, SubqueryId, SubqueryPlan,
+    SubqueryValueKind, TableWriteRequest, WritePlan,
 };
 use krishiv_exec::physical::{
     DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan,
@@ -38,6 +38,7 @@ use krishiv_plan::{
     Literal, Origin, PlanId, ReadSource, ResolvedExpr, ResolvedFunction, Scan, SourceId, Span,
     TableVersion, YearMonthField,
 };
+use krishiv_types::stream::EdgeId;
 use krishiv_types::{Collation, DataType, DecimalType, Srid, parse_data_type};
 
 pub(crate) fn env() -> ExprEnv {
@@ -162,6 +163,7 @@ pub(crate) fn table_scan() -> ScanNode {
         decided: None,
         id: ScanId(7),
         scan: Scan {
+            variant_requests: Vec::new(),
             source: ReadSource::Table {
                 time_travel: None,
                 name: vec!["spark_catalog".into(), "default".into(), "t".into()],
@@ -180,6 +182,7 @@ pub(crate) fn table_scan() -> ScanNode {
             id: FilterId(3),
             column: ColumnPath::new("a"),
             key_type: ArrowType::Int32,
+            spark_dpp: false,
         }],
         row_stage: RowStageSettings {
             min_rows: 1000,
@@ -195,6 +198,7 @@ pub(crate) fn file_scan() -> ScanNode {
         decided: None,
         id: ScanId(8),
         scan: Scan {
+            variant_requests: Vec::new(),
             source: ReadSource::files(
                 "parquet".to_owned(),
                 vec![
@@ -1476,6 +1480,27 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             },
         ),
         (
+            "table_delete_where",
+            PhysNode::TableWrite {
+                input: boxed(scan()),
+                table: table_scan().scan,
+                request: TableWriteRequest::RowLevel({
+                    let mut r = RowLevelWrite::new(
+                        RowLevelOperation::Delete,
+                        "`c`.`db`.`t`",
+                        written_schema(),
+                        Vec::new(),
+                        Some(predicate()),
+                    );
+                    r.options.insert(
+                        krishiv_exec::planner::DELETE_WHERE_OPTION.to_owned(),
+                        "true".to_owned(),
+                    );
+                    r
+                }),
+            },
+        ),
+        (
             "table_write_base_iceberg",
             PhysNode::TableWrite {
                 input: boxed(scan()),
@@ -2192,6 +2217,44 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             }),
         ),
         (
+            // A runtime filter marked as Spark's dynamic partition pruning
+            // filter (VS-1 note §4 item 2).
+            "spark_dpp_filter",
+            PhysNode::Scan({
+                let mut s = table_scan();
+                s.runtime_filters[0].spark_dpp = true;
+                s
+            }),
+        ),
+        (
+            // Variant extractions pushed into the scan (design 0.4-VS1 §3):
+            // a value field and its 4.3 cast-error companion.
+            "variant_scan_request",
+            PhysNode::Scan({
+                let mut s = table_scan();
+                s.scan.variant_requests = vec![krishiv_io::VariantRequest {
+                    column: ColumnPath::new("v"),
+                    fields: vec![
+                        krishiv_io::VariantField {
+                            kind: krishiv_io::VariantFieldKind::Value,
+                            path: "$.a[1]".to_owned(),
+                            data_type: krishiv_types::DataType::Integer,
+                            fail_on_error: true,
+                            time_zone: "UTC".to_owned(),
+                        },
+                        krishiv_io::VariantField {
+                            kind: krishiv_io::VariantFieldKind::CastErrorFor("0".to_owned()),
+                            path: "$.a[1]".to_owned(),
+                            data_type: krishiv_types::DataType::String,
+                            fail_on_error: false,
+                            time_zone: "UTC".to_owned(),
+                        },
+                    ],
+                }];
+                s
+            }),
+        ),
+        (
             // A bound from the residual's `a < b` (design P3-0.3.1 D2): the
             // build's column 1, the upper end only.
             "join_filter_bound",
@@ -2389,6 +2452,32 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::ExchangeSource {
                 id: ExchangeId(17),
                 partitioning: Partitioning::Single,
+                schema: schema(),
+            },
+        ),
+        (
+            "stream_exchange",
+            PhysNode::StreamExchange(StreamExchangePlan {
+                edge: EdgeId(3),
+                input: boxed(scan()),
+                keys: vec![1, 0],
+                schema: schema(),
+            }),
+        ),
+        (
+            "stream_exchange_global",
+            PhysNode::StreamExchange(StreamExchangePlan {
+                edge: EdgeId(4),
+                input: boxed(scan()),
+                keys: Vec::new(),
+                schema: schema(),
+            }),
+        ),
+        (
+            "stream_exchange_source",
+            PhysNode::StreamExchangeSource {
+                edge: EdgeId(3),
+                keys: vec![1, 0],
                 schema: schema(),
             },
         ),

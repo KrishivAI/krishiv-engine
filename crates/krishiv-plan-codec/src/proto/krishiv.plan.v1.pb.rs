@@ -169,7 +169,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 38, 39, 40, 41, 42"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -268,6 +268,12 @@ pub mod node {
         /// feature: tail
         #[prost(message, tag = "35")]
         Tail(super::TailNode),
+        /// feature: stream_exchange
+        #[prost(message, tag = "36")]
+        StreamExchange(super::StreamExchangeNode),
+        /// feature: stream_exchange
+        #[prost(message, tag = "37")]
+        StreamExchangeSource(super::StreamExchangeSourceNode),
         /// feature: ivm_v1
         #[prost(message, tag = "38")]
         StreamDeltaScan(super::StreamDeltaScanNode),
@@ -733,6 +739,35 @@ pub struct ExchangeSourceNode {
     /// How the exchange placed its rows.
     #[prost(message, optional, tag = "2")]
     pub partitioning: ::core::option::Option<Partitioning>,
+    /// Its columns (Arrow IPC `Schema` flatbuffer).
+    #[prost(bytes = "vec", tag = "3")]
+    pub schema: ::prost::alloc::vec::Vec<u8>,
+}
+/// feature: stream_exchange
+/// A stream exchange (0.4 S1): the rows of `input` sent over the stream edge
+/// `edge` to the task owning each row's key group (key-group hash of `keys`;
+/// none: the owner of the empty key's group). Stream plans only.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamExchangeNode {
+    #[prost(uint32, tag = "1")]
+    pub edge: u32,
+    #[prost(uint32, tag = "2")]
+    pub input: u32,
+    #[prost(uint64, repeated, tag = "3")]
+    pub keys: ::prost::alloc::vec::Vec<u64>,
+    /// Its input's columns (Arrow IPC `Schema` flatbuffer).
+    #[prost(bytes = "vec", tag = "4")]
+    pub schema: ::prost::alloc::vec::Vec<u8>,
+}
+/// feature: stream_exchange
+/// The rows a stream task receives on `edge`: a leaf of a stream plan
+/// fragment. Which senders it reads is task data.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamExchangeSourceNode {
+    #[prost(uint32, tag = "1")]
+    pub edge: u32,
+    #[prost(uint64, repeated, tag = "2")]
+    pub keys: ::prost::alloc::vec::Vec<u64>,
     /// Its columns (Arrow IPC `Schema` flatbuffer).
     #[prost(bytes = "vec", tag = "3")]
     pub schema: ::prost::alloc::vec::Vec<u8>,
@@ -1691,6 +1726,37 @@ pub struct ScanNode {
     /// feature: late_fetch
     #[prost(bool, tag = "9")]
     pub row_id: bool,
+    /// The variant extractions pushed into the read (design 0.4-VS1 §3): each
+    /// named variant column is returned as the struct of its fields.
+    /// feature: variant_scan_request
+    #[prost(message, repeated, tag = "10")]
+    pub variant_requests: ::prost::alloc::vec::Vec<VariantScanRequest>,
+}
+/// The extractions of one variant column (`krishiv_io::VariantRequest`).
+/// feature: variant_scan_request
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct VariantScanRequest {
+    #[prost(message, optional, tag = "1")]
+    pub column: ::core::option::Option<ColumnPath>,
+    #[prost(message, repeated, tag = "2")]
+    pub fields: ::prost::alloc::vec::Vec<VariantScanField>,
+}
+/// One extraction (`krishiv_io::VariantField`): `variant_get(v, path, type)`.
+/// feature: variant_scan_request
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct VariantScanField {
+    /// Set for Spark 4.3's `deferCastError` companion: the sibling field whose
+    /// cast error this `STRING` field holds; unset for the extracted value.
+    #[prost(string, optional, tag = "1")]
+    pub cast_error_for: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, tag = "2")]
+    pub path: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "3")]
+    pub data_type: ::core::option::Option<DataType>,
+    #[prost(bool, tag = "4")]
+    pub fail_on_error: bool,
+    #[prost(string, tag = "5")]
+    pub time_zone: ::prost::alloc::string::String,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ColumnPath {
@@ -1715,6 +1781,10 @@ pub struct ScanRuntimeFilter {
     /// Arrow IPC `Schema` flatbuffer of one field.
     #[prost(bytes = "vec", tag = "3")]
     pub key_type: ::prost::alloc::vec::Vec<u8>,
+    /// Spark's dynamic partition pruning filter (VS-1 note §4 item 2).
+    /// feature: spark_dpp_filter
+    #[prost(bool, tag = "4")]
+    pub spark_dpp: bool,
 }
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct RowStageSettings {

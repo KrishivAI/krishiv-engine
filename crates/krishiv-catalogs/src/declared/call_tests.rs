@@ -76,10 +76,10 @@ fn a_table_the_catalog_does_not_know_is_krishiv_iceberg_procedure_table_not_foun
     );
 }
 
-/// Allows everything but `MODIFY` on a table.
-struct NoTableWrites;
+/// Allows everything but one privilege on tables.
+struct Without(Privilege);
 
-impl AccessPolicy for NoTableWrites {
+impl AccessPolicy for Without {
     fn version(&self) -> PolicyVersion {
         PolicyVersion(1)
     }
@@ -90,10 +90,9 @@ impl AccessPolicy for NoTableWrites {
         securable: &'a Securable,
         privilege: Privilege,
     ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
-        let decision = if matches!(securable, Securable::Table(_)) && privilege == Privilege::Modify
-        {
+        let decision = if matches!(securable, Securable::Table(_)) && privilege == self.0 {
             AccessDecision::Deny {
-                reason: "no table writes".to_owned(),
+                reason: "not on tables".to_owned(),
             }
         } else {
             AccessDecision::Allow
@@ -104,31 +103,53 @@ impl AccessPolicy for NoTableWrites {
 
 /// `MANAGE` on the cluster is not enough to expire a table's snapshots: the write privilege on
 /// the table is asked first, before the catalog is asked for the table (so the refusal comes
-/// before the table's absence would).
+/// before the table's absence would). `ancestors_of` changes nothing and needs the read one.
 #[test]
-fn a_procedure_on_a_table_needs_the_write_privilege_on_it() {
+fn a_procedure_on_a_table_needs_a_privilege_on_it() {
     let server = empty();
-    let setup = CatalogSetup::new(DeclMode::Embedded)
-        .factory(Arc::new(IcebergRestFactory))
-        .setting("krishiv.catalog.lake.type", "iceberg-rest")
-        .setting("krishiv.catalog.lake.uri", server.base.as_str())
-        .setting("krishiv.catalog.lake.storage", "allowed-prefixes");
-    let s = Session::builder()
-        .runtime(EngineRuntime::builder().catalogs(setup).build().unwrap())
-        .access_policy(Arc::new(NoTableWrites))
-        .build()
-        .unwrap();
+    let session = |policy| {
+        let setup = CatalogSetup::new(DeclMode::Embedded)
+            .factory(Arc::new(IcebergRestFactory))
+            .setting("krishiv.catalog.lake.type", "iceberg-rest")
+            .setting("krishiv.catalog.lake.uri", server.base.as_str())
+            .setting("krishiv.catalog.lake.storage", "allowed-prefixes");
+        Session::builder()
+            .runtime(EngineRuntime::builder().catalogs(setup).build().unwrap())
+            .access_policy(Arc::new(policy))
+            .build()
+            .unwrap()
+    };
+    let no_writes = session(Without(Privilege::Modify));
+    let no_reads = session(Without(Privilege::Select));
     for sql in [
         "CALL lake.system.expire_snapshots(table => 'db.missing')",
         "CALL lake.system.expire_snapshots(table => 'lake.db.missing')",
+        "CALL lake.system.fast_forward('db.missing', 'main', 'b')",
+        "CALL lake.system.set_current_snapshot('db.missing', 1)",
+        "CALL lake.system.rollback_to_snapshot('db.missing', 1)",
+        "CALL lake.system.rollback_to_timestamp('db.missing', TIMESTAMP '2026-01-01 00:00:00')",
     ] {
-        let e = call(&s, sql);
+        let e = call(&no_writes, sql);
         assert_eq!(
             e.error_class(),
             ErrorClass::KrishivInsufficientPermissions,
             "{sql}: {e}"
         );
     }
+    let sql = "CALL lake.system.ancestors_of('db.missing')";
+    let e = call(&no_reads, sql);
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivInsufficientPermissions,
+        "{e}"
+    );
+    // Allowed to read it, the call gets as far as the catalog.
+    let e = call(&no_writes, sql);
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivIcebergProcedureTableNotFound,
+        "{e}"
+    );
 }
 
 /// Arguments are cast in ANSI mode whatever the session says: a bad timestamp fails before the
@@ -783,12 +804,12 @@ fn rewrite_data_files_refuses_what_it_does_not_run_yet() {
     let s = lake_session(&server, true);
     for (sql, what) in [
         (
-            "CALL lake.system.rewrite_data_files(table => 'db.t', strategy => 'sort')",
-            "binpack",
+            "CALL lake.system.rewrite_data_files(table => 'db.t', sort_order => 'zorder(id, name)')",
+            "zorder",
         ),
         (
-            "CALL lake.system.rewrite_data_files(table => 'db.t', where => 'id > 1')",
-            "where",
+            "CALL lake.system.rewrite_data_files(table => 'db.t', branch => 'b')",
+            "branch",
         ),
     ] {
         let e = call(&s, sql);
@@ -804,4 +825,66 @@ fn rewrite_data_files_refuses_what_it_does_not_run_yet() {
         "CALL lake.system.rewrite_data_files(table => 'db.t')",
     );
     assert!(e.to_string().contains("read-only"), "{e}");
+}
+
+/// `ALTER TABLE .. CREATE|REPLACE|DROP BRANCH|TAG` (W5b) through a declared REST catalog: each
+/// statement commits `set-snapshot-ref` / `remove-snapshot-ref`, and Iceberg's refusals come back.
+#[test]
+fn branch_and_tag_ddl_runs_through_the_rest_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = krishiv_connectors_iceberg::testing::write_table(dir.path()).unwrap();
+    let (server, lake) = super::write_tests::catalog(&table, &[]);
+    let s = lake_session(&server, true);
+    let run = |sql: &str| block_on(async { s.sql(sql).await?.collect().await });
+    let refs = || lake.lock().unwrap().metadata["refs"].clone();
+    run("ALTER TABLE lake.db.t CREATE BRANCH b1 RETAIN 2 DAYS").unwrap();
+    run("ALTER TABLE lake.db.t CREATE TAG t1").unwrap();
+    let after = refs();
+    assert_eq!(after["b1"]["type"], "branch", "{after}");
+    assert_eq!(after["b1"]["max-ref-age-ms"], 2 * 86_400_000, "{after}");
+    assert_eq!(after["t1"]["type"], "tag", "{after}");
+    assert_eq!(after["b1"]["snapshot-id"], after["t1"]["snapshot-id"]);
+    // `IF NOT EXISTS` leaves it; a plain `CREATE` of an existing ref is Iceberg's refusal.
+    run("ALTER TABLE lake.db.t CREATE BRANCH IF NOT EXISTS b1").unwrap();
+    let e = run("ALTER TABLE lake.db.t CREATE BRANCH b1").unwrap_err();
+    assert!(e.to_string().contains("Ref b1 already exists"), "{e}");
+    run("ALTER TABLE lake.db.t DROP TAG t1").unwrap();
+    run("ALTER TABLE lake.db.t DROP TAG IF EXISTS t1").unwrap();
+    assert!(refs().get("t1").is_none());
+    let e = run("ALTER TABLE lake.db.t DROP TAG t1").unwrap_err();
+    assert!(e.to_string().contains("Tag does not exist: t1"), "{e}");
+    run("ALTER TABLE lake.db.t DROP BRANCH b1").unwrap();
+    assert!(refs().get("b1").is_none());
+    let e = run("ALTER TABLE lake.db.t DROP BRANCH main").unwrap_err();
+    assert!(e.to_string().contains("Cannot remove main branch"), "{e}");
+    // Golden `create-branch.missing-table`: Spark's class, not the procedure's.
+    let e = run("ALTER TABLE lake.db.nope CREATE BRANCH b").unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
+    // The golden's message names the table plain: `The table or view db.nope cannot be found.`
+    assert!(
+        e.to_string()
+            .contains("The table or view db.nope cannot be found."),
+        "{e}"
+    );
+    // The internal procedure is callable, so it checks its words and numbers itself.
+    let before = refs();
+    for args in [
+        "'create', 'TAG', 'x', 'create'",
+        "'crate', 'tag', 'x', 'create'",
+        "'create', 'tag', 'x', 'crate'",
+        "'drop', 'branch', 'x', 'maybe'",
+        "'create', 'branch', '', 'create'",
+        "'create', 'branch', 'x', 'create', NULL, NULL, 5000000000",
+    ] {
+        let e = call(
+            &s,
+            &format!("CALL lake.system.__alter_refs('db.t', {args})"),
+        );
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivIcebergProcedureArgument,
+            "{args}: {e}"
+        );
+    }
+    assert_eq!(refs(), before);
 }

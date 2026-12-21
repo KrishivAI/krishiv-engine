@@ -9,18 +9,38 @@
 //! Spark task each, so a group expected to write one file is read and written by one task.
 //! [`CappedScan`] bounds the drivers the same way; within that bound the morsels are claimed by
 //! whichever driver is free, so the output files are not balanced by bytes as Spark's splits are.
+//!
+//! A sorted group is read by as many drivers as there are: its sort gives one ordered stream,
+//! which one sink writes. The values of the table's transforms it sorts by are columns
+//! [`Keyed`] adds to the rows read ([`key_name`]).
 
 use std::sync::Arc;
 
-use arrow_schema::SchemaRef;
+use arrow_array::RecordBatch;
+use arrow_schema::{Field, Schema, SchemaRef};
 use futures::future::BoxFuture;
-use krishiv_exec::planner::{RowLevelOperation, RowLevelTable, TableProvider};
+use krishiv_exec::planner::{RewriteTransform, RowLevelOperation, RowLevelTable, TableProvider};
 use krishiv_exec::{
     FilterPushdown, GlobalState, LocalState, PushedFilter, ScanPushdown, ScanPushdowns, Source,
     TaskContext,
 };
-use krishiv_io::FilterId;
+use krishiv_io::{ColumnPath, FilterId};
 use krishiv_types::batch::Batch;
+
+use crate::session::internal;
+
+/// The name of the column holding the sort key `i` of a rewrite.
+pub(super) fn key_name(i: usize) -> String {
+    format!("__krishiv_rewrite_key_{i}")
+}
+
+/// A column computed from a top-level column of the rows read.
+#[derive(Debug, Clone)]
+pub(super) struct KeyColumn {
+    pub(super) name: String,
+    pub(super) source: String,
+    pub(super) transform: Arc<dyn RewriteTransform>,
+}
 
 /// The group's files of `table` as a provider whose scans run at most `tasks` drivers.
 #[derive(Debug)]
@@ -28,14 +48,21 @@ pub(super) struct GroupTarget {
     pub(super) table: Arc<dyn RowLevelTable>,
     pub(super) files: Vec<Vec<u8>>,
     pub(super) tasks: usize,
+    /// The computed columns, after the table's and the row id's.
+    pub(super) keys: Vec<KeyColumn>,
 }
 
 impl TableProvider for GroupTarget {
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
-        Ok(Arc::new(CappedScan {
+        let scan: Arc<dyn ScanPushdown> = Arc::new(CappedScan {
             inner: self.table.scan_files(&self.files)?,
             tasks: self.tasks.max(1),
-        }))
+        });
+        Ok(if self.keys.is_empty() {
+            scan
+        } else {
+            Arc::new(KeyedScan::new(scan, self.keys.clone()))
+        })
     }
 
     fn row_level(&self, op: RowLevelOperation) -> Option<Arc<dyn RowLevelTable>> {
@@ -149,6 +176,192 @@ impl Source for Capped {
 
     fn runtime_filters(&self) -> Vec<FilterId> {
         self.inner.runtime_filters()
+    }
+
+    fn extra_metrics(&self) -> krishiv_exec::ExtraMetrics {
+        self.inner.extra_metrics()
+    }
+}
+
+/// `inner` with computed columns after its own.
+struct KeyedScan {
+    inner: Arc<dyn ScanPushdown>,
+    keys: Vec<KeyColumn>,
+    schema: SchemaRef,
+}
+
+impl KeyedScan {
+    fn new(inner: Arc<dyn ScanPushdown>, keys: Vec<KeyColumn>) -> Self {
+        let mut fields = inner.table_schema().fields().to_vec();
+        fields.extend(keys.iter().map(|k| Arc::new(k.field())));
+        Self {
+            schema: Arc::new(Schema::new(fields)),
+            inner,
+            keys,
+        }
+    }
+}
+
+impl KeyColumn {
+    fn field(&self) -> Field {
+        Field::new(&self.name, self.transform.data_type().to_arrow(), true)
+    }
+}
+
+impl ScanPushdown for KeyedScan {
+    fn table_schema(&self) -> SchemaRef {
+        Arc::clone(&self.schema)
+    }
+
+    /// Nothing filters a rewrite's read.
+    fn filter_pushdown(&self, filter: &PushedFilter) -> FilterPushdown {
+        let _ = filter;
+        FilterPushdown::Unsupported
+    }
+
+    fn build(&self, mut pushdowns: ScanPushdowns) -> krishiv_exec::Result<Arc<dyn Source>> {
+        let wanted: Vec<ColumnPath> = pushdowns.projection.take().unwrap_or_else(|| {
+            self.schema
+                .fields()
+                .iter()
+                .map(|f| ColumnPath::new(f.name().clone()))
+                .collect()
+        });
+        let key_of = |c: &ColumnPath| {
+            self.keys
+                .iter()
+                .find(|k| matches!(c.0.as_slice(), [name] if *name == k.name))
+        };
+        let mut read: Vec<ColumnPath> = wanted
+            .iter()
+            .filter(|c| key_of(c).is_none())
+            .cloned()
+            .collect();
+        for key in wanted.iter().filter_map(key_of) {
+            let source = ColumnPath::new(key.source.clone());
+            if !read.contains(&source) {
+                // The whole column takes the place of any part of it the query reads.
+                read.retain(|c| c.0.first() != Some(&key.source));
+                read.push(source);
+            }
+        }
+        pushdowns.projection = Some(read);
+        let inner = self.inner.build(pushdowns)?;
+        let built = inner.schema();
+        let at = |name: &str| {
+            built
+                .index_of(name)
+                .map_err(|_| internal(format!("a rewrite's read did not return {name}")))
+        };
+        let mut fields = Vec::new();
+        let mut columns = Vec::new();
+        for c in &wanted {
+            let top = c.0.first().map(String::as_str).unwrap_or_default();
+            if let Some(key) = key_of(c) {
+                fields.push(Arc::new(key.field()));
+                columns.push(Output::Key(at(&key.source)?, Arc::clone(&key.transform)));
+            } else {
+                let i = at(top)?;
+                if !columns
+                    .iter()
+                    .any(|o| matches!(o, Output::Read(j) if *j == i))
+                {
+                    fields.push(Arc::clone(&built.fields()[i]));
+                    columns.push(Output::Read(i));
+                }
+            }
+        }
+        Ok(Arc::new(Keyed {
+            inner,
+            columns,
+            schema: Arc::new(Schema::new(fields)),
+        }))
+    }
+}
+
+/// An output column of [`Keyed`]: one read, or a transform of one read.
+enum Output {
+    Read(usize),
+    Key(usize, Arc<dyn RewriteTransform>),
+}
+
+/// A source whose batches get the computed columns.
+struct Keyed {
+    inner: Arc<dyn Source>,
+    columns: Vec<Output>,
+    schema: SchemaRef,
+}
+
+impl Keyed {
+    fn add(&self, batch: Batch) -> krishiv_exec::Result<Batch> {
+        if !batch.is_unweighted() {
+            return Err(internal("a rewrite reads rows of weight 1".to_owned()));
+        }
+        let split = batch.split();
+        let (data, _) = batch.into_parts();
+        let columns = self
+            .columns
+            .iter()
+            .map(|c| match c {
+                Output::Read(i) => Ok(Arc::clone(data.column(*i))),
+                Output::Key(i, transform) => transform.apply(data.column(*i)),
+            })
+            .collect::<krishiv_exec::Result<Vec<_>>>()?;
+        let data = RecordBatch::try_new(Arc::clone(&self.schema), columns)
+            .map_err(|e| internal(format!("a rewrite's sort keys: {e}")))?;
+        Ok(Batch::new(data).with_split(split))
+    }
+}
+
+impl Source for Keyed {
+    fn name(&self) -> &'static str {
+        self.inner.name()
+    }
+
+    fn schema(&self) -> SchemaRef {
+        Arc::clone(&self.schema)
+    }
+
+    fn global_state(&self, ctx: &TaskContext) -> krishiv_exec::Result<GlobalState> {
+        self.inner.global_state(ctx)
+    }
+
+    fn max_parallelism(&self, global: &GlobalState) -> usize {
+        self.inner.max_parallelism(global)
+    }
+
+    fn deterministic_split(&self, global: &GlobalState) -> Option<usize> {
+        self.inner.deterministic_split(global)
+    }
+
+    fn partitions(&self, global: &GlobalState) -> usize {
+        self.inner.partitions(global)
+    }
+
+    fn local_state(
+        &self,
+        ctx: &TaskContext,
+        global: &GlobalState,
+    ) -> krishiv_exec::Result<LocalState> {
+        self.inner.local_state(ctx, global)
+    }
+
+    fn get_data<'a>(
+        &'a self,
+        local: &'a mut LocalState,
+        global: &'a GlobalState,
+    ) -> BoxFuture<'a, krishiv_exec::Result<Option<Batch>>> {
+        Box::pin(async move {
+            self.inner
+                .get_data(local, global)
+                .await?
+                .map(|b| self.add(b))
+                .transpose()
+        })
+    }
+
+    fn morsels_claimed(&self, local: &LocalState) -> u64 {
+        self.inner.morsels_claimed(local)
     }
 
     fn extra_metrics(&self) -> krishiv_exec::ExtraMetrics {

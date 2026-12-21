@@ -13,8 +13,8 @@ use krishiv_exec::aggregate::{AggInput, AggregateExpr, AggregateFunction, Aggreg
 use krishiv_exec::physical::{
     AggregatePlan, ExchangeId, ExchangePlan, ExprEnv, HashJoinPlan, HashScheme, JoinDistribution,
     JoinFilterPlan, NestedLoopPlan, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan,
-    PythonCallPlan, Residual, ScanFilter, ScanId, ScanNode, ScanRuntimeFilter, SortMergeJoinPlan,
-    SubqueryId, SubqueryPlan, SubqueryValueKind, WritePlan,
+    PythonCallPlan, Residual, ScanId, SortMergeJoinPlan, StreamExchangePlan, SubqueryId,
+    SubqueryPlan, SubqueryValueKind, WritePlan,
 };
 use krishiv_exec::physical::{
     ExchangeFilterPlan, ProbeColumn, ProbeFilter, ProbeFilterColumn, ProbeRowStage, ProbeSelect,
@@ -27,13 +27,14 @@ use krishiv_exec::window::{
     FrameBound, FrameUnits, GroupLimitPlan, RankLike, WindowFrame, WindowFunction,
     WindowFunctionPlan, WindowPlan,
 };
-use krishiv_exec::{FetchSlot, RowStageSettings, SortKey};
-use krishiv_io::{ColumnPath, FilterId, KeyFilterOptions};
+use krishiv_exec::{FetchSlot, SortKey};
+use krishiv_io::{FilterId, KeyFilterOptions};
 use krishiv_plan::{
     AttrId, BoundColumn, Builtin, CastMode, DayTimeField, Expr, ExprNode, FunctionId, FunctionKind,
     Literal, Origin, PlanId, PythonEvalType, ReadSource, ResolvedExpr, ResolvedFunction, Scan,
     SourceId, Span, TableVersion, YearMonthField,
 };
+use krishiv_types::stream::EdgeId;
 use krishiv_types::{Collation, DataType, DecimalType, Srid};
 
 use crate::arrow::{schema_from, type_from};
@@ -432,7 +433,7 @@ pub(crate) fn usizes(v: &[u64]) -> Result<Vec<usize>> {
     v.iter().map(|i| usize_of(*i)).collect()
 }
 
-fn layout(v: &[u64]) -> Vec<AttrId> {
+pub(crate) fn layout(v: &[u64]) -> Vec<AttrId> {
     v.iter().map(|a| AttrId(*a)).collect()
 }
 
@@ -483,7 +484,7 @@ impl Decoder {
         self.take(i, self.slots.len()).map(Box::new)
     }
 
-    fn expr_ref(&self, i: u32) -> Result<Arc<Expr>> {
+    pub(crate) fn expr_ref(&self, i: u32) -> Result<Arc<Expr>> {
         Ok(Arc::clone(&self.exprs[slot(i, self.exprs.len())?]))
     }
 
@@ -499,6 +500,11 @@ impl Decoder {
             Kind::ExchangeSource(e) => PhysNode::ExchangeSource {
                 id: ExchangeId(e.id),
                 partitioning: partitioning(required(&e.partitioning, "the partitioning")?)?,
+                schema: schema_from(&e.schema)?,
+            },
+            Kind::StreamExchangeSource(e) => PhysNode::StreamExchangeSource {
+                edge: EdgeId(e.edge),
+                keys: usizes(&e.keys)?,
                 schema: schema_from(&e.schema)?,
             },
             Kind::SharedRead(s) => PhysNode::SharedRead {
@@ -759,6 +765,12 @@ impl Decoder {
                 write: w.write.as_ref().map(write_plan).transpose()?,
             },
             Kind::Exchange(e) => PhysNode::Exchange(self.exchange(e)?),
+            Kind::StreamExchange(e) => PhysNode::StreamExchange(StreamExchangePlan {
+                edge: EdgeId(e.edge),
+                input: self.boxed(e.input)?,
+                keys: usizes(&e.keys)?,
+                schema: schema_from(&e.schema)?,
+            }),
             Kind::TableWrite(t) => self.table_write(t)?,
         })
     }
@@ -824,6 +836,7 @@ impl Decoder {
                     .map(bound_column)
                     .collect::<Result<_>>()?,
                 version: table.version.map(TableVersion),
+                variant_requests: Vec::new(),
             },
             request,
         })
@@ -1030,52 +1043,6 @@ impl Decoder {
                 })
                 .collect::<Result<_>>()?,
             schema: e.schema.as_deref().map(schema_from).transpose()?,
-        })
-    }
-
-    pub(crate) fn scan(&self, s: &pb::ScanNode) -> Result<ScanNode> {
-        let filter = s
-            .filter
-            .as_ref()
-            .map(|f| {
-                Ok(ScanFilter {
-                    layout: layout(&f.layout),
-                    predicate: self.expr_ref(f.predicate)?,
-                    exact: f.exact,
-                })
-            })
-            .transpose()?;
-        let row_stage = required(&s.row_stage, "the row stage settings")?;
-        Ok(ScanNode {
-            id: ScanId(s.id),
-            scan: Scan {
-                source: read_source(required(&s.source, "a scan source")?)?,
-                output: s.output.iter().map(bound_column).collect::<Result<_>>()?,
-                version: s.version.map(TableVersion),
-            },
-            projection: s
-                .projection
-                .iter()
-                .map(|p| ColumnPath(p.parts.clone()))
-                .collect(),
-            filter,
-            runtime_filters: s
-                .runtime_filters
-                .iter()
-                .map(|f| {
-                    Ok(ScanRuntimeFilter {
-                        id: FilterId(f.id),
-                        column: ColumnPath(required(&f.column, "a filter column")?.parts.clone()),
-                        key_type: type_from(&f.key_type)?,
-                    })
-                })
-                .collect::<Result<_>>()?,
-            row_stage: RowStageSettings {
-                min_rows: row_stage.min_rows,
-                max_pass_rate: row_stage.max_pass_rate,
-            },
-            row_id: s.row_id,
-            decided: None,
         })
     }
 
@@ -1593,7 +1560,7 @@ fn join_filter(f: &pb::JoinFilter) -> Result<JoinFilterPlan> {
     })
 }
 
-fn bound_column(c: &pb::BoundColumn) -> Result<BoundColumn> {
+pub(crate) fn bound_column(c: &pb::BoundColumn) -> Result<BoundColumn> {
     Ok(BoundColumn {
         id: AttrId(c.id),
         name: c.name.clone(),
@@ -1602,7 +1569,7 @@ fn bound_column(c: &pb::BoundColumn) -> Result<BoundColumn> {
     })
 }
 
-fn read_source(m: &pb::ReadSource) -> Result<ReadSource> {
+pub(crate) fn read_source(m: &pb::ReadSource) -> Result<ReadSource> {
     use pb::read_source::Kind;
     let options = |m: &BTreeMap<String, pb::OptionValue>| {
         m.iter()

@@ -55,8 +55,7 @@ use crate::store::{
 };
 use crate::table_commands::namespace_names::written_namespace;
 
-/// The file formats a table can have.
-pub(crate) const PROVIDERS: &[&str] = &["parquet", "csv", "json", "text", "orc", "avro"];
+pub(crate) use provider::PROVIDERS;
 
 /// Whether `name` is a name Spark accepts for a new table or namespace: letters, digits and `_`.
 fn valid_name(name: &str) -> bool {
@@ -1336,6 +1335,12 @@ impl Session {
                 return Ok(done);
             }
         }
+        if matches!(
+            a.action,
+            AlterTableAction::CreateRef(_) | AlterTableAction::DropRef { .. }
+        ) {
+            return self.exec_alter_refs(a).await;
+        }
         let (name, table) = self.altered_table(a, &env)?;
         #[cfg(feature = "delta")]
         if is_delta_table(&table) {
@@ -1795,34 +1800,6 @@ fn explicit_key<'a, V: 'a>(
         .and_then(|(_, v)| plain(v))
 }
 
-/// The writer of `df` into `table` with `mode` and the write's own idempotency `key` (never the stored options'); into a bucketed table each row goes to its bucket's file.
-fn table_writer(
-    table: &CatalogTable,
-    df: &DataFrame,
-    mode: &str,
-    key: Option<&str>,
-) -> Result<crate::dataframe::DataFrameWriter, KrishivError> {
-    let mut writer = df.write().format(&table.provider).mode(mode);
-    if let Some(bucket) = &table.layout.bucket {
-        writer = writer.for_table_bucket(bucket);
-    }
-    if table.is_partitioned() {
-        writer = writer.partition_by(&table.layout.partition_columns);
-    }
-    for (k, v) in &table.options {
-        // A key stored before this rule would deduplicate every later write.
-        if k.eq_ignore_ascii_case(krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION) {
-            continue;
-        }
-        writer = writer.option(k, v);
-    }
-    if let Some(key) = key {
-        writer = writer.option(krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION, key);
-    }
-    // Stored when an admin (or a `Manage` holder) created or altered the table: not asked again.
-    Ok(writer.options_are_the_tables())
-}
-
 /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` for `operation` on the table `name`.
 fn table_operation(name: &TableName, operation: &str) -> KrishivError {
     UnsupportedFeatureTableOperation {
@@ -1951,6 +1928,7 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 mod owned_directory_tests;
 
 mod bucket;
+mod declared_refs;
 pub(crate) use bucket::bucket_spec;
 mod declared_ddl;
 mod declared_writes;

@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+//! How a session is restricted ([`SessionMode`]).
+
+/// How a session is restricted by the way it was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionMode {
+    /// The principal's ordinary session.
+    Full,
+    /// Only reads (ON-E1), and only by name: no path.
+    ReadOnly,
+    /// Reads, writes and DDL under the principal's grants, but no path, no client code and no
+    /// change of the session beyond its own current catalog and namespace (WR-1).
+    NoPaths,
+}
+
+impl SessionMode {
+    /// Whether the session is restricted at all: the changes of its own state, client code and
+    /// the bookkeeping calls of a restricted session are refused.
+    pub(crate) fn restricted(self) -> bool {
+        self != Self::Full
+    }
+
+    /// Whether the session only reads.
+    pub(crate) fn reads_only(self) -> bool {
+        self == Self::ReadOnly
+    }
+
+    /// The mode's name in `KRISHIV_SESSION_MODE_NOT_ALLOWED`.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::ReadOnly => "read-only",
+            Self::NoPaths => "no-paths",
+        }
+    }
+}

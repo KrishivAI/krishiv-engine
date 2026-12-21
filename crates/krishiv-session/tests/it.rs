@@ -96,6 +96,8 @@ mod avro_goldens;
 mod batch_source;
 #[path = "benchmark_query_goldens.rs"]
 mod benchmark_query_goldens;
+#[path = "binary_file_goldens.rs"]
+mod binary_file_goldens;
 #[path = "binary_math_null_left.rs"]
 mod binary_math_null_left;
 #[path = "binary_output_style.rs"]
@@ -416,6 +418,8 @@ mod nested_string_carriers;
 mod nested_types;
 #[path = "nested_variables.rs"]
 mod nested_variables;
+#[path = "no_paths.rs"]
+mod no_paths;
 #[path = "null_argument_order.rs"]
 mod null_argument_order;
 #[path = "null_left_operands.rs"]
@@ -748,6 +752,8 @@ mod variable_substitution_spark;
 mod variant_casts;
 #[path = "variant_edit_named.rs"]
 mod variant_edit_named;
+#[path = "variant_error_timing.rs"]
+mod variant_error_timing;
 #[path = "variant_get_names.rs"]
 mod variant_get_names;
 #[path = "variant_parquet.rs"]
@@ -790,6 +796,10 @@ mod write_modes_oracle;
 mod write_under_file;
 #[path = "xml_functions.rs"]
 mod xml_functions;
+#[path = "xml_source_goldens.rs"]
+mod xml_source_goldens;
+#[path = "xml_source_sql.rs"]
+mod xml_source_sql;
 
 #[path = "distinct_map_order.rs"]
 mod distinct_map_order;

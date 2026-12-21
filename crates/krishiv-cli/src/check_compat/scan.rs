@@ -1133,13 +1133,13 @@ mod tests {
     #[test]
     fn calls_after_from_are_reported_when_the_matrix_knows_them() {
         let sql = "SELECT * FROM not_a_table(1);\nSELECT * FROM sentences(1);\n\
-                   SELECT extract(year FROM xpath_float(a, b)), a IS DISTINCT FROM sentences(b) FROM t(1)";
+                   SELECT extract(year FROM java_method(a, b)), a IS DISTINCT FROM sentences(b) FROM t(1)";
         let f = scan_sql("t.sql", sql, 1);
         assert_eq!(
             names(&f),
             [
                 ("sentences", "not yet"),
-                ("xpath_float", "not yet"),
+                ("java_method", "not yet"),
                 ("sentences", "not yet")
             ]
         );
@@ -1175,11 +1175,11 @@ mod tests {
             names(&scan_python("a.py", a, 1)),
             [("sentences", "not yet")]
         );
-        let b = "from pyspark.sql.functions import sentences, col as c, xpath_float as xf\n\
+        let b = "from pyspark.sql.functions import sentences, col as c, java_method as xf\n\
                  df.select(sentences('x'), c('a'), xf('y'), other(1))\n";
         assert_eq!(
             names(&scan_python("a.py", b, 1)),
-            [("sentences", "not yet"), ("xpath_float", "not yet")]
+            [("java_method", "not yet"), ("sentences", "not yet")]
         );
         let c = "import pyspark.sql.functions\npyspark.sql.functions.sentences('x')\n";
         assert_eq!(
@@ -1195,7 +1195,7 @@ mod tests {
 
     #[test]
     fn hash_inside_a_string_does_not_hide_a_call() {
-        let src = "import pyspark.sql.functions as F\ndf.select(F.lit(\"#\"), F.sentences(\"x\")) # F.xpath_float(1)\n";
+        let src = "import pyspark.sql.functions as F\ndf.select(F.lit(\"#\"), F.sentences(\"x\")) # F.java_method(1)\n";
         assert_eq!(
             names(&scan_python("a.py", src, 1)),
             [("sentences", "not yet")]
@@ -1334,10 +1334,10 @@ mod tests {
 
     #[test]
     fn call_function_names_the_function_in_its_first_argument() {
-        let src = "import pyspark.sql.functions as F\ndf.select(F.call_function(\"xpath_float\", F.col(\"x\")))\n";
+        let src = "import pyspark.sql.functions as F\ndf.select(F.call_function(\"java_method\", F.col(\"x\")))\n";
         assert_eq!(
             names(&scan_python("a.py", src, 1)),
-            [("xpath_float", "not yet")]
+            [("java_method", "not yet")]
         );
         let ok = "import pyspark.sql.functions as F\ndf.select(F.call_function(\"abs\", F.col(\"x\")), F.call_function(\"cat.db.f\"))\n";
         assert!(scan_python("a.py", ok, 1).is_empty());
@@ -1346,17 +1346,17 @@ mod tests {
     #[test]
     fn sql_on_a_non_spark_receiver_is_not_spark_sql() {
         let src = "import pyspark\nimport duckdb\nimport duckdb as dd\nfrom duckdb import sql\ncon = duckdb.connect()\n\
-                   duckdb.sql(\"SELECT xpath_float(x) FROM t\")\ndd.sql(\"SELECT xpath_float(x) FROM t\")\n\
-                   sql(\"SELECT xpath_float(x) FROM t\")\ncon.sql(\"SELECT xpath_float(x) FROM t\")\n";
+                   duckdb.sql(\"SELECT java_method(x) FROM t\")\ndd.sql(\"SELECT java_method(x) FROM t\")\n\
+                   sql(\"SELECT java_method(x) FROM t\")\ncon.sql(\"SELECT java_method(x) FROM t\")\n";
         assert!(
             scan_python("a.py", src, 1).is_empty(),
             "{:?}",
             scan_python("a.py", src, 1)
         );
-        let spark = "import pyspark\nimport duckdb\nspark.sql(\"SELECT xpath_float(x) FROM t\")\n";
+        let spark = "import pyspark\nimport duckdb\nspark.sql(\"SELECT java_method(x) FROM t\")\n";
         assert_eq!(
             names(&scan_python("a.py", spark, 1)),
-            [("xpath_float", "not yet")]
+            [("java_method", "not yet")]
         );
     }
 }

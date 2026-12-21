@@ -364,7 +364,7 @@ enum Probe {
 
 /// An exponential backoff as Java's `Tasks.exponentialBackoff(min, max, _, 2.0)`.
 #[derive(Debug, Clone, Copy)]
-struct Backoff {
+pub(crate) struct Backoff {
     min_ms: u64,
     max_ms: u64,
 }
@@ -372,7 +372,7 @@ struct Backoff {
 impl Backoff {
     /// The wait after the `n`-th failure (`n` from 1): Java's
     /// `min(min * 2^(n-1), max)` plus `nextInt(max(1, delay * 0.1))`.
-    fn wait(self, n: u32, clock: &dyn CommitClock) -> Duration {
+    pub(crate) fn wait(self, n: u32, clock: &dyn CommitClock) -> Duration {
         let factor = 1_u64 << n.saturating_sub(1).min(62);
         let delay = self.min_ms.saturating_mul(factor).min(self.max_ms);
         let jitter = clock.jitter_ms((delay / 10).max(1));
@@ -382,16 +382,16 @@ impl Backoff {
 
 /// The retry budget, from the table's properties (module docs).
 #[derive(Debug, Clone, Copy)]
-struct Budget {
-    num_retries: u32,
-    retry: Backoff,
-    total_ms: u64,
+pub(crate) struct Budget {
+    pub(crate) num_retries: u32,
+    pub(crate) retry: Backoff,
+    pub(crate) total_ms: u64,
     status_checks: u32,
     status: Backoff,
 }
 
 impl Budget {
-    fn from_properties(props: &HashMap<String, String>) -> Result<Self, KrishivError> {
+    pub(crate) fn from_properties(props: &HashMap<String, String>) -> Result<Self, KrishivError> {
         let num = |key: &str, default: i64| -> Result<u64, KrishivError> {
             let n = match props.get(key) {
                 None => default,

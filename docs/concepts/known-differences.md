@@ -511,6 +511,9 @@ annotated file), and a read that asks for anything but a `variant` over an annot
 
 - Spark 4.0 accepts any text for either key at `SET` (they are not its settings); Krishiv refuses a value that is not
   a boolean under every profile.
+- `spark.sql.variant.forceShreddingSchemaForTest` applies to every VARIANT column of a write and to nothing else.
+  Spark 4.1 to 4.3 zip the table's columns with the fields of the shredding schema, so a write of more than a few
+  columns fails or loses columns there; Krishiv writes all of them.
 - With `ignoreVariantAnnotation` on, a struct read of a **shredded** variant column gives the variant's bytes rebuilt
   from `value` and `typed_value`; Spark returns the stored `value` column as it is (null where `typed_value` holds the
   value).
@@ -524,6 +527,23 @@ annotated file), and a read that asks for anything but a `variant` over an annot
   `array` of binary or a `map` there.
 - In the `_LEGACY_ERROR_TEMP_3071` message, a read-schema field missing from the file whose type is a variant is left out
   of the printed group; Spark prints it as its Parquet form.
+
+## Variant fields read in the scan, and which partitions raise
+
+With `spark.sql.variant.pushVariantIntoScan` on, a strict `variant_get` or cast of a Parquet variant runs in the scan,
+so it raises on every row of every file the scan reads, as in Spark 4.1 and later. Which files a scan reads under a
+join follows Spark's dynamic partition pruning, with these differences:
+
+- Krishiv prunes partitions dynamically for such a scan only when the other side of the join is broadcast by a
+  `BROADCAST` hint on that side alone. Spark also prunes when it broadcasts the side by its size estimate, so where
+  Spark's estimate chooses a broadcast, Krishiv reads, and raises on, partitions Spark skips.
+- A distributed (cut) plan does not prune such a scan dynamically at all.
+- The extraction moves into the scan only for queries planned through a session (SQL, DataFrames, Spark Connect);
+  a plan optimized without session settings keeps it above the scan.
+- With the setting off, `variant_get` runs in the projection. When several strict extractions of one `SELECT` fail on
+  different rows, Spark raises the first failing row's error; Krishiv evaluates one expression over a batch at a time
+  and raises the first failing expression's, so the error class is the same and the value it names can differ. With
+  the setting on, both raise the first failing variant column's error.
 
 ## Temporary views whose names differ only in case
 
@@ -1356,6 +1376,22 @@ The corrupt-record column, partial results and `FAILFAST` follow Spark. These di
   `VARCHAR` as `UNSUPPORTED_CHAR_OR_VARCHAR_AS_STRING` and reads a collated string.
 - A `VOID` field whose JSON value is an object: Spark then reads the fields after it as NULL, Krishiv reads them.
 
+## `xpath` functions: refused documents, paths and evaluations
+
+The `xpath` family raises `KRISHIV_XPATH_FAILED` in these cases, so that one row cannot use unbounded memory or time,
+or read a file. A limit is always an error, never a shortened result.
+
+- A document with an external DTD (`<!DOCTYPE a SYSTEM ...>`) is refused and nothing is opened.
+- An internal DTD subset that references a parameter entity, and an entity whose replacement text holds markup, are
+  refused.
+- A document nested deeper than 1,000 elements, with more than 4,000,000 nodes, with more than 64,000 entity
+  expansions or entities nested deeper than 16 levels, or whose entity expansions, default attributes or namespace
+  nodes exceed 16 MiB.
+- A path longer than 1 MiB, nested deeper than 100 levels, or with more than 256 operators or 4,096 location steps.
+- An evaluation that visits more than 50 million nodes, builds more than 1 GiB of string-values, or compares a
+  node-set with a right-hand node-set whose string-values exceed 64 MiB.
+- A batch whose results pass Arrow's 2 GiB offset limit.
+
 ## A killed write leaves finished files that a Spark reader counts
 Krishiv writes each data file under its final name and records the write in `_krishiv_log`; it never renames. A
 write killed (`kill -9`) after some files were finished leaves those files in the directory without a `_SUCCESS`
@@ -1468,3 +1504,18 @@ describe the table). `DESCRIBE HISTORY '<path>'` (Delta's path form) is a syntax
 `Catalog.createTable` over Spark Connect answers a lazy read of the table by the name given. A client that keeps the
 result and runs it again after a `USE` that changes the current schema reads the table of that name in the new schema;
 Spark keeps the table it created.
+
+## `nullif`'s first argument and short circuits
+
+Spark rewrites `nullif(a, b)` to `if(a = b, null, a)` with `a` as a common expression it computes for every row before
+an enclosing `AND`, `OR` or `BETWEEN` decides anything. Under ANSI mode an error in `a` therefore surfaces in Spark
+even when the short circuit would have skipped it. Observed on Spark 4.2.0 (a real run, 2026-12-16; Spark 3.5 and 4.0/4.1 were not checked and may not evaluate the argument early). With a table whose column `m` is 0 on some row:
+
+```sql
+SELECT (false AND nullif(m % m, m % i) = 0) FROM t;   -- Spark: REMAINDER_BY_ZERO; Krishiv: false
+SELECT (false AND (m % m) = 0) FROM t;                -- both: false
+```
+
+Krishiv evaluates the short circuit lazily and answers the rows. The nightly expression differential
+(`krishiv-testkit`, `expr_diff`) skips a mismatch only when Spark raised an error class and the engine answered rows,
+and the first argument of a `nullif(` in the expression, run alone on the engine, raises that same class.
