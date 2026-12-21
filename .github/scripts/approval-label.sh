@@ -12,7 +12,7 @@
 # fresh (case a) records the measured values in a comment on the pull request
 # (written by the workflow's own token, marked `krishiv-approval:v1`, bound to
 # that application of the label, to the gate that measured them (APPROVAL_SCOPE:
-# the size cap, the budgets and the wheel sizes share the `budget-approved` label
+# the budgets and the wheel sizes share the `budget-approved` label
 # but not their values) and to the head it measured). Only a head that is still the
 # PR's head records, the oldest record of an application wins, and a record counts
 # only when the head it names had arrived before the label was applied, so a later
