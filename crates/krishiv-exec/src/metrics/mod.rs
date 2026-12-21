@@ -67,8 +67,13 @@ pub struct OperatorMetrics {
     pub spill_files: u64,
     /// Bytes written to those files (as stored: compressed, framed).
     pub spill_write_bytes: u64,
-    /// Time waiting for memory after `NeedMemory`.
+    /// Time waiting for memory after `NeedMemory`, without the time the
+    /// driver spent spilling its own consumers meanwhile
+    /// ([`spill_time`](Self::spill_time)).
     pub blocked_on_memory: Duration,
+    /// Time the driver spent servicing spill requests for this operator:
+    /// writing out what it spilled, its own self-spill included.
+    pub spill_time: Duration,
     /// Time waiting on a `Blocked` sink (backpressure).
     pub blocked_on_sink: Duration,
     /// The fewest rows one driver produced (skew; meaningful when
@@ -123,6 +128,7 @@ impl OperatorMetrics {
         self.spill_files = self.spill_files.saturating_add(o.spill_files);
         self.spill_write_bytes = self.spill_write_bytes.saturating_add(o.spill_write_bytes);
         self.blocked_on_memory = self.blocked_on_memory.saturating_add(o.blocked_on_memory);
+        self.spill_time = self.spill_time.saturating_add(o.spill_time);
         self.blocked_on_sink = self.blocked_on_sink.saturating_add(o.blocked_on_sink);
     }
 

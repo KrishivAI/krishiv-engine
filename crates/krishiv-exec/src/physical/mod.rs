@@ -899,6 +899,11 @@ pub struct ScanRuntimeFilter {
     pub column: ColumnPath,
     /// The type of the join key it is collected from.
     pub key_type: DataType,
+    /// Whether it is Spark's dynamic partition pruning filter (VS-1 note
+    /// §4 item 2): under a raising read prefix the scan prunes partitions
+    /// by it only when set (`RuntimeFilters::mark_spark_dpp`). Codec
+    /// feature `spark_dpp_filter`.
+    pub spark_dpp: bool,
 }
 
 /// A runtime filter as the join that collects it sees it.

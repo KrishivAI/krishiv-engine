@@ -804,12 +804,12 @@ fn rewrite_data_files_refuses_what_it_does_not_run_yet() {
     let s = lake_session(&server, true);
     for (sql, what) in [
         (
-            "CALL lake.system.rewrite_data_files(table => 'db.t', strategy => 'sort')",
-            "binpack",
+            "CALL lake.system.rewrite_data_files(table => 'db.t', sort_order => 'zorder(id, name)')",
+            "zorder",
         ),
         (
-            "CALL lake.system.rewrite_data_files(table => 'db.t', where => 'id > 1')",
-            "where",
+            "CALL lake.system.rewrite_data_files(table => 'db.t', branch => 'b')",
+            "branch",
         ),
     ] {
         let e = call(&s, sql);

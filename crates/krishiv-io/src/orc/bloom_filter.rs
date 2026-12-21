@@ -45,47 +45,28 @@ pub(crate) struct BloomFilter {
 
 impl BloomFilter {
     /// Create a Bloom filter from a decoded protobuf value.
+    ///
+    /// Krishiv: `None` means the filter cannot be used (pruning keeps the row group): no
+    /// bitset, both bitsets set, no hash-function count, or a `utf8bitset` whose length is
+    /// not a whole number of 64-bit words (padding it would change the bit count the writer
+    /// used for its modulo).
     pub(crate) fn try_from_proto(proto: &proto::BloomFilter) -> Option<Self> {
-        // Ensure only one of bitset / utf8bitset is populated
-        assert!(
-            proto.bitset.is_empty() || proto.utf8bitset.is_none(),
-            "Bloom filter proto has both bitset and utf8bitset populated"
-        );
-
         let num_hash_functions = proto.num_hash_functions();
-        if proto.bitset.is_empty() && proto.utf8bitset.is_none() {
+        if num_hash_functions == 0 {
             return None;
         }
-
-        let bitset = if !proto.bitset.is_empty() {
-            proto.bitset.clone()
-        } else {
-            // utf8bitset is encoded as bytes; convert to u64 words (little-endian)
-            proto
-                .utf8bitset
-                .as_ref()
-                .map(|bytes| {
-                    bytes
-                        .chunks(8)
-                        .map(|chunk| {
-                            let mut padded = [0u8; 8];
-                            for (idx, value) in chunk.iter().enumerate() {
-                                padded[idx] = *value;
-                            }
-                            u64::from_le_bytes(padded)
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
+        let bitset = match (proto.bitset.is_empty(), proto.utf8bitset.as_ref()) {
+            (false, None) => proto.bitset.clone(),
+            (true, Some(bytes)) if !bytes.is_empty() && bytes.len() % 8 == 0 => bytes
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|word| u64::from_le_bytes(*word))
+                .collect(),
+            _ => return None,
         };
-
         Some(Self {
-            num_hash_functions: if num_hash_functions == 0 {
-                // Writers are expected to set this, but default to a safe value
-                3
-            } else {
-                num_hash_functions
-            },
+            num_hash_functions,
             bitset,
         })
     }
@@ -277,6 +258,50 @@ fn fmix64(mut k: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn proto_filter(
+        num_hash_functions: Option<u32>,
+        bitset: Vec<u64>,
+        utf8bitset: Option<Vec<u8>>,
+    ) -> proto::BloomFilter {
+        proto::BloomFilter {
+            num_hash_functions,
+            bitset,
+            utf8bitset,
+        }
+    }
+
+    #[test]
+    fn unusable_bloom_layouts_are_not_filters() {
+        // Both bitsets, neither, no hash count, a partial word, an empty utf8 bitset.
+        assert!(
+            BloomFilter::try_from_proto(&proto_filter(Some(3), vec![1], Some(vec![0; 8])))
+                .is_none()
+        );
+        assert!(BloomFilter::try_from_proto(&proto_filter(Some(3), vec![], None)).is_none());
+        assert!(BloomFilter::try_from_proto(&proto_filter(None, vec![1], None)).is_none());
+        assert!(BloomFilter::try_from_proto(&proto_filter(Some(0), vec![1], None)).is_none());
+        assert!(
+            BloomFilter::try_from_proto(&proto_filter(Some(3), vec![], Some(vec![0; 9]))).is_none()
+        );
+        assert!(
+            BloomFilter::try_from_proto(&proto_filter(Some(3), vec![], Some(vec![]))).is_none()
+        );
+    }
+
+    #[test]
+    fn a_utf8_bitset_reads_as_little_endian_words() {
+        let mut bytes = vec![0u8; 16];
+        bytes[0] = 0x01;
+        bytes[15] = 0x80;
+        let filter = BloomFilter::try_from_proto(&proto_filter(Some(2), vec![], Some(bytes)))
+            .expect("a whole-word utf8 bitset is a filter");
+        assert_eq!(filter.bitset, vec![1, 1u64 << 63]);
+        assert_eq!(filter.num_hash_functions, 2);
+        let words = BloomFilter::try_from_proto(&proto_filter(Some(4), vec![7, 9], None))
+            .expect("a word bitset is a filter");
+        assert_eq!(words.bitset, vec![7, 9]);
+    }
 
     fn build_filter(values: &[&[u8]], bitset_words: usize, hash_funcs: u32) -> BloomFilter {
         let mut filter = BloomFilter::from_parts(hash_funcs, vec![0u64; bitset_words]);

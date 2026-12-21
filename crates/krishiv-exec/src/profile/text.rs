@@ -273,9 +273,10 @@ impl Printer<'_> {
         }
         if m.spills > 0 {
             parts.push(format!(
-                "spilled {}x {}",
+                "spilled {}x {} in {}",
                 m.spills,
-                self.bytes(m.spilled_bytes)
+                self.bytes(m.spilled_bytes),
+                self.time(m.spill_time)
             ));
         }
         if m.spill_files > 0 {

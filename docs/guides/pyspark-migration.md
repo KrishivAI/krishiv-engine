@@ -34,7 +34,7 @@ assert [tuple(r) for r in out.collect()] == [("east", 15.5), ("west", 20.0)]
 
 Search your project for the function names in the tables below. The `krishiv check-compat` scanner that automates this is not part of 0.2.0 (see [check-compat](check-compat.md)).
 
-## Spark functions Krishiv does not run yet (21)
+## Spark functions Krishiv does not run yet (12)
 
 A name that is not in the data is reported as unknown and is not supported. A workaround is given only where one exists;
 an empty cell means there is none yet.
@@ -53,15 +53,6 @@ an empty cell means there is none yet.
 | [`schema_of_variant_agg`](../reference/sql/functions/schema_of_variant_agg.md) | not yet |  |
 | [`sentences`](../reference/sql/functions/sentences.md) | not yet | for the words of one sentence: regexp_extract_all(str, '[A-Za-z0-9_]+', 0); Spark's sentence and word break rules are not reproduced |
 | [`try_reflect`](../reference/sql/functions/try_reflect.md) | not yet | Krishiv has no JVM to call into; register a UDF instead (see the Native Rust UDFs reference) |
-| [`xpath`](../reference/sql/functions/xpath.md) | not yet |  |
-| [`xpath_boolean`](../reference/sql/functions/xpath_boolean.md) | not yet |  |
-| [`xpath_double`](../reference/sql/functions/xpath_double.md) | not yet |  |
-| [`xpath_float`](../reference/sql/functions/xpath_float.md) | not yet |  |
-| [`xpath_int`](../reference/sql/functions/xpath_int.md) | not yet |  |
-| [`xpath_long`](../reference/sql/functions/xpath_long.md) | not yet |  |
-| [`xpath_number`](../reference/sql/functions/xpath_number.md) | not yet |  |
-| [`xpath_short`](../reference/sql/functions/xpath_short.md) | not yet |  |
-| [`xpath_string`](../reference/sql/functions/xpath_string.md) | not yet |  |
 
 ## Behaviour that differs from Spark
 
@@ -108,6 +99,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Python artifacts in server mode](../concepts/known-differences.md#python-artifacts-in-server-mode) |
 | [Python table functions (UDTFs)](../concepts/known-differences.md#python-table-functions-udtfs) |
 | [Parquet `VARIANT` annotation settings](../concepts/known-differences.md#parquet-variant-annotation-settings) |
+| [Variant fields read in the scan, and which partitions raise](../concepts/known-differences.md#variant-fields-read-in-the-scan-and-which-partitions-raise) |
 | [Temporary views whose names differ only in case](../concepts/known-differences.md#temporary-views-whose-names-differ-only-in-case) |
 | [`schema_of_variant` with `spark.sql.caseSensitive=true`](../concepts/known-differences.md#schema_of_variant-with-sparksqlcasesensitivetrue) |
 | [`PIVOT` cases Spark answers from undefined state are refused](../concepts/known-differences.md#pivot-cases-spark-answers-from-undefined-state-are-refused) |
@@ -143,10 +135,12 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Comparing arrays and structs of collated strings](../concepts/known-differences.md#comparing-arrays-and-structs-of-collated-strings) |
 | [`NEAREST BY` joins run as a ranked cross join](../concepts/known-differences.md#nearest-by-joins-run-as-a-ranked-cross-join) |
 | [Malformed records in `from_json` and `from_xml`](../concepts/known-differences.md#malformed-records-in-from_json-and-from_xml) |
+| [`xpath` functions: refused documents, paths and evaluations](../concepts/known-differences.md#xpath-functions-refused-documents-paths-and-evaluations) |
 | [A killed write leaves finished files that a Spark reader counts](../concepts/known-differences.md#a-killed-write-leaves-finished-files-that-a-spark-reader-counts) |
 | [Found in the 0.3.0 acceptance tests](../concepts/known-differences.md#found-in-the-030-acceptance-tests) |
 | [Not in 0.3](../concepts/known-differences.md#not-in-03) |
 | [`UNDROP`, `SHOW .. DROPPED` and `DESCRIBE HISTORY` (Krishiv extensions)](../concepts/known-differences.md#undrop-show--dropped-and-describe-history-krishiv-extensions) |
+| [`nullif`'s first argument and short circuits](../concepts/known-differences.md#nullifs-first-argument-and-short-circuits) |
 
 ## Where it runs
 
