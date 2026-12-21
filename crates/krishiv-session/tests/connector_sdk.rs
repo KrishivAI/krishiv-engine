@@ -616,3 +616,181 @@ fn partition_by_is_refused_on_a_connector_write() {
     );
     assert!(j.events.lock().unwrap().is_empty());
 }
+
+/// Whether `f` keeps row `id` (`twice = 2 id`) under SQL three-valued logic: `None` is NULL or a filter
+/// this fixture does not read, which keeps no row.
+fn keeps(f: &Filter, id: i64) -> Option<bool> {
+    let value = |c: &[String]| if c[0] == "id" { id } else { id * 2 };
+    let all = |p: &[Filter]| p.iter().map(|x| keeps(x, id)).collect::<Vec<_>>();
+    match f {
+        Filter::Compare {
+            column,
+            op,
+            value: Literal::Int(k),
+        } => {
+            let v = value(column);
+            match op {
+                CompareOp::Eq => Some(v == *k),
+                CompareOp::NotEq => Some(v != *k),
+                CompareOp::Lt => Some(v < *k),
+                CompareOp::LtEq => Some(v <= *k),
+                CompareOp::Gt => Some(v > *k),
+                CompareOp::GtEq => Some(v >= *k),
+                _ => None,
+            }
+        }
+        Filter::IsNull(_) => Some(false),
+        Filter::IsNotNull(_) => Some(true),
+        Filter::In { column, values } => {
+            let v = value(column);
+            if values
+                .iter()
+                .any(|l| matches!(l, Literal::Int(k) if *k == v))
+            {
+                Some(true)
+            } else if values.iter().any(|l| matches!(l, Literal::Null)) {
+                None
+            } else {
+                Some(false)
+            }
+        }
+        Filter::And(p) => {
+            let r = all(p);
+            if r.contains(&Some(false)) {
+                Some(false)
+            } else if r.contains(&None) {
+                None
+            } else {
+                Some(true)
+            }
+        }
+        Filter::Or(p) => {
+            let r = all(p);
+            if r.contains(&Some(true)) {
+                Some(true)
+            } else if r.contains(&None) {
+                None
+            } else {
+                Some(false)
+            }
+        }
+        Filter::Not(x) => keeps(x, id).map(|b| !b),
+        _ => None,
+    }
+}
+
+/// A connector that takes every filter it is shown `Exact`ly and applies it while reading.
+struct TakesAll;
+
+#[derive(Debug, Default)]
+struct TakesAllTable(Arc<Mutex<Vec<Filter>>>);
+
+impl Connector for TakesAll {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Borrowed("takesall")
+    }
+    fn version(&self) -> ConnectorVersion {
+        ConnectorVersion::new(0, 1)
+    }
+    fn open<'a>(
+        &'a self,
+        _req: &'a OpenRequest,
+    ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+        Box::pin(async { Ok(Arc::new(TakesAllTable::default()) as Arc<dyn Table>) })
+    }
+}
+
+impl TakesAllTable {
+    fn remember(&self, filters: &[Filter]) {
+        *self.0.lock().unwrap() = filters.to_vec();
+    }
+}
+
+impl Table for TakesAllTable {
+    fn schema(&self) -> SchemaRef {
+        schema()
+    }
+    fn push_filters(&self, filters: &[Filter]) -> Result<PushdownResult, ConnectorError> {
+        self.remember(filters);
+        Ok(PushdownResult::new(
+            vec![FilterSupport::Exact; filters.len()],
+            vec![1],
+        ))
+    }
+    fn plan_scan<'a>(
+        &'a self,
+        _req: &'a ScanRequest,
+        _cx: PlanContext,
+    ) -> BoxFuture<'a, Result<ScanPlan, ConnectorError>> {
+        Box::pin(async { Ok(ScanPlan::new(vec![Partition::new(vec![0])], true)) })
+    }
+    fn read<'a>(
+        &'a self,
+        _task: ReadTask<'a>,
+        _cx: ReadContext,
+    ) -> BoxFuture<
+        'a,
+        Result<BoxStream<'static, Result<RecordBatch, ConnectorError>>, ConnectorError>,
+    > {
+        let filters = self.0.lock().unwrap().clone();
+        Box::pin(async move {
+            let ids: Vec<i64> = (0..100)
+                .filter(|i| filters.iter().all(|f| keeps(f, *i) == Some(true)))
+                .collect();
+            let batch = RecordBatch::try_new(
+                schema(),
+                vec![
+                    Arc::new(Int64Array::from(ids.clone())),
+                    Arc::new(Int64Array::from(
+                        ids.iter().map(|i| i * 2).collect::<Vec<_>>(),
+                    )),
+                ],
+            )
+            .map_err(|e| ConnectorError::io(e.to_string()))?;
+            let s: BoxStream<'static, _> = Box::pin(futures::stream::iter(vec![Ok(batch)]));
+            Ok(s)
+        })
+    }
+}
+
+/// A conjunct with a part the SDK cannot express (`%`, `length`, a cast) is never offered in a widened form:
+/// inside an `OR` the pruning translation drops that part, so a connector that answers `Exact` for what it
+/// was shown would return rows the query excludes (review of #1391, P1).
+#[test]
+fn an_exact_connector_never_sees_a_widened_filter() {
+    let s = Session::new().unwrap();
+    s.with_connector(TakesAll).unwrap();
+    s.with_connector(Range).unwrap();
+    s.conf().set(KEY, "true").unwrap();
+    block_on(
+        s.read()
+            .format("takesall")
+            .load(Vec::<String>::new())
+            .create_or_replace_temp_view("t"),
+    )
+    .unwrap();
+    block_on(
+        s.read()
+            .format("range")
+            .option("n", "100")
+            .load(Vec::<String>::new())
+            .create_or_replace_temp_view("r"),
+    )
+    .unwrap();
+    for w in [
+        "(id > 5 AND id % 2 = 0) OR id < 2",
+        "(id > 5 AND twice % 3 = 0) OR (id < 2 AND twice >= 0)",
+        "id < 50 AND ((id > 5 AND id % 2 = 0) OR id < 2)",
+        "(id > 5 AND length(cast(id AS string)) = 1) OR id = 50",
+        "NOT ((id > 5 AND id % 2 = 0) OR id < 2)",
+        "id IN (1, 2, NULL) OR (id > 97 AND id % 2 = 1)",
+        "id > 5 AND id % 2 = 0",
+        "id BETWEEN 3 AND 7 OR id = 9",
+    ] {
+        assert_eq!(
+            scalar(&s, &format!("SELECT count(*) FROM t WHERE {w}")),
+            scalar(&s, &format!("SELECT count(*) FROM r WHERE {w}")),
+            "WHERE {w}"
+        );
+    }
+}

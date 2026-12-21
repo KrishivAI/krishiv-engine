@@ -184,7 +184,7 @@ impl ScanPushdown for ConnectorScan {
         let offered: Vec<(usize, Filter)> = conjuncts
             .iter()
             .enumerate()
-            .filter_map(|(i, c)| Some((i, to_filter(c.filter.expr.as_ref()?)?)))
+            .filter_map(|(i, c)| Some((i, to_filter(c.exact.as_ref()?)?)))
             .collect();
         let mut pushed = vec![false; conjuncts.len()];
         let mut state = Vec::new();
