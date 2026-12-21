@@ -8,7 +8,7 @@ description: "Returns true if the XPath expression evaluates to true, or if a ma
 
 Returns true if the XPath expression evaluates to true, or if a matching node is found.
 
-**Applies to:** not available in Krishiv yet. Spark: 3.5 and later.
+**Applies to:** Krishiv 0.4.0 and above. Spark: 3.5 and later.
 
 ## Syntax
 
@@ -20,7 +20,7 @@ xpath_boolean(xml, xpath)
 
 | | |
 |---|---|
-| Krishiv | Not implemented yet |
+| Krishiv | Implemented |
 | Group | `xml_funcs` |
 | Kind | scalar (function) |
 | Added in Spark | 2.0.0 |
@@ -33,12 +33,13 @@ xpath_boolean(xml, xpath)
 ```sql
 -- xpath_boolean, example 1
 > SELECT xpath_boolean('<a><b>1</b></a>','a/b');
-Error: KRISHIV_UNSUPPORTED_FEATURE
+true
 ```
 
 ## Version history
 
 - Added in Spark 2.0.0.
+- Added in Krishiv 0.4.0.
 
 ## Related
 

@@ -9,7 +9,7 @@ use krishiv_common::config::{
     IO_PARQUET_VARIANT_FIELD_STATISTICS, IO_PARQUET_VARIANT_SHRED, IO_TEXT_COMPRESSION_SUFFIXES,
     IO_TEXT_INFER_TIME, IO_TEXT_JAVA_CHARSETS, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS,
     LEGACY_CODING_ERROR_ACTION, LEGACY_JAVA_CHARSETS, LEGACY_TIME_PARSER_POLICY,
-    PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, ValueType, lookup,
+    PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, VARIANT_PUSH_INTO_SCAN, ValueType, lookup,
 };
 use krishiv_common::error::{
     CannotModifyConfig, CannotModifyStaticConfig, InvalidConfValueRequirement,
@@ -50,7 +50,7 @@ pub(crate) struct ConfStore {
 }
 
 /// The entries whose Spark default differs by release ([`profile_default`]).
-static PROFILE_KEYS: [&ConfigEntry; 16] = [
+static PROFILE_KEYS: [&ConfigEntry; 17] = [
     &ANSI_ENABLED,
     &PYTHON_UDTF_ARROW_ENABLED,
     &IO_TEXT_TIME_NANOS,
@@ -67,6 +67,7 @@ static PROFILE_KEYS: [&ConfigEntry; 16] = [
     &LEGACY_JAVA_CHARSETS,
     &LEGACY_CODING_ERROR_ACTION,
     &LEGACY_TIME_PARSER_POLICY,
+    &VARIANT_PUSH_INTO_SCAN,
 ];
 
 /// The default of `entry` under `profile` where Spark's differs by release from the registry's (Spark 4.2's):
@@ -122,7 +123,9 @@ fn profile_default(entry: &ConfigEntry, profile: SparkProfile) -> Option<ConfigV
         profile < SparkProfile::V4_2
     } else if entry.key == IO_PARQUET_VARIANT_ANNOTATE.key
         || entry.key == IO_PARQUET_VARIANT_SHRED.key
+        || entry.key == VARIANT_PUSH_INTO_SCAN.key
     {
+        // `pushVariantIntoScan` is off in Spark 4.0 and on from 4.1.
         profile < SparkProfile::V4_1
     } else if entry.key == IO_TEXT_SECOND_OFFSETS.key {
         // `spark.sql.files.supportSecondOffsetFormat` (default true) came in Spark 4.0; 3.5 writes `[XXX]`.

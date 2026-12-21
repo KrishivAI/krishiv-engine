@@ -90,6 +90,8 @@ class Registry:
                 profile = entry.perf
                 if profile is None:
                     profile = entry.perf = cProfile.Profile()
+                # Our own count, exact under the lock: `cProfile`'s call counts drift by a few on free-threaded CPython.
+                entry.calls += 1
                 profile.enable()
                 try:
                     return func(*args, **kwargs)
@@ -189,6 +191,7 @@ class Profile:
                         continue
                     if kind == "perf":
                         entry.perf = None
+                        entry.calls = 0
                     else:
                         entry.calls = entry.peak = entry.net = 0
 
