@@ -393,6 +393,10 @@ pub fn router_with_ui_policy(
         )
         .route("/api/internal/groups", get(crate::workload::groups))
         .route("/api/internal/streams", get(crate::streams::streams))
+        .route(
+            "/api/internal/streams/{id}",
+            get(crate::streams::stream_detail),
+        )
         .route("/api/internal/advice", get(crate::advice::advice))
         .route("/api/internal/events", get(events))
         .route("/api/internal/catalog/catalogs", get(pages::catalogs))
