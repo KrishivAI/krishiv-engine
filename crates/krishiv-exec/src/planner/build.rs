@@ -848,12 +848,7 @@ impl<'a> Planner<'a> {
         self.shared.push(SharedPlan {
             id,
             plan: planned.node,
-            // First planned inside a barrier: its tree is the policy's.
-            explain: if self.barriers > 0 {
-                ExplainNode::barrier("")
-            } else {
-                planned.explain
-            },
+            explain: self.shared_explain(planned.explain),
             deterministic: krishiv_optimizer::plan_is_deterministic(&def),
             ordered,
         });

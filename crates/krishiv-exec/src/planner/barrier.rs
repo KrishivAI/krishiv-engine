@@ -44,6 +44,16 @@ impl Planner<'_> {
         Ok(planned)
     }
 
+    /// The printed tree of a shared plan: nothing of it when it is first planned inside a
+    /// barrier, because its tree is then the policy's.
+    pub(super) fn shared_explain(&self, explain: ExplainNode) -> ExplainNode {
+        if self.barriers > 0 {
+            ExplainNode::barrier("")
+        } else {
+            explain
+        }
+    }
+
     /// `input` planned, with every scan it reads: the ids numbered while planning it and the
     /// scans of the shared plans it reads that were planned before. They are also counted for
     /// the enclosing barrier or shared plan, if any.
