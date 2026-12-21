@@ -1,0 +1,4242 @@
+{
+ "format_version": 1,
+ "generator": "tests/scripts/gen_metadata_answers_goldens.py",
+ "format": "delta",
+ "spark": "4.2.0",
+ "tables": [
+  {
+   "name": "data columns",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p int",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(id % 2 as int) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select count(*) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(1) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(null) from {t}",
+     "columns": [
+      [
+       "count(NULL)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "0"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(i) from {t}",
+     "columns": [
+      [
+       "count(i)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(l) from {t}",
+     "columns": [
+      [
+       "count(l)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "16"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(nn) from {t}",
+     "columns": [
+      [
+       "count(nn)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "0"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(i), max(i) from {t}",
+     "columns": [
+      [
+       "min(i)",
+       "int"
+      ],
+      [
+       "max(i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "19"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(l), max(l) from {t}",
+     "columns": [
+      [
+       "min(l)",
+       "bigint"
+      ],
+      [
+       "max(l)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "19"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(si), max(si) from {t}",
+     "columns": [
+      [
+       "min(si)",
+       "smallint"
+      ],
+      [
+       "max(si)",
+       "smallint"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "19"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(ti), max(ti) from {t}",
+     "columns": [
+      [
+       "min(ti)",
+       "tinyint"
+      ],
+      [
+       "max(ti)",
+       "tinyint"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "19"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(d), max(d) from {t}",
+     "columns": [
+      [
+       "min(d)",
+       "decimal(10,2)"
+      ],
+      [
+       "max(d)",
+       "decimal(10,2)"
+      ]
+     ],
+     "rows": [
+      [
+       "0.00",
+       "19.00"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(w), max(w) from {t}",
+     "columns": [
+      [
+       "min(w)",
+       "decimal(38,4)"
+      ],
+      [
+       "max(w)",
+       "decimal(38,4)"
+      ]
+     ],
+     "rows": [
+      [
+       "0.0000",
+       "19.0000"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(f), max(f) from {t}",
+     "columns": [
+      [
+       "min(f)",
+       "float"
+      ],
+      [
+       "max(f)",
+       "float"
+      ]
+     ],
+     "rows": [
+      [
+       "0.0",
+       "19.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(g), max(g) from {t}",
+     "columns": [
+      [
+       "min(g)",
+       "double"
+      ],
+      [
+       "max(g)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "0.0",
+       "NaN"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(s), max(s) from {t}",
+     "columns": [
+      [
+       "min(s)",
+       "string"
+      ],
+      [
+       "max(s)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "v0",
+       "v9"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(b), max(b) from {t}",
+     "columns": [
+      [
+       "min(b)",
+       "boolean"
+      ],
+      [
+       "max(b)",
+       "boolean"
+      ]
+     ],
+     "rows": [
+      [
+       "false",
+       "true"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(dt), max(dt) from {t}",
+     "columns": [
+      [
+       "min(dt)",
+       "date"
+      ],
+      [
+       "max(dt)",
+       "date"
+      ]
+     ],
+     "rows": [
+      [
+       "2020-01-01",
+       "2020-01-20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(ts), max(ts) from {t}",
+     "columns": [
+      [
+       "min(ts)",
+       "timestamp"
+      ],
+      [
+       "max(ts)",
+       "timestamp"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000000000000",
+       "1600000019000000"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(ntz), max(ntz) from {t}",
+     "columns": [
+      [
+       "min(ntz)",
+       "timestamp_ntz"
+      ],
+      [
+       "max(ntz)",
+       "timestamp_ntz"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000000000000",
+       "1600000019000000"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(bin), max(bin) from {t}",
+     "columns": [
+      [
+       "min(bin)",
+       "binary"
+      ],
+      [
+       "max(bin)",
+       "binary"
+      ]
+     ],
+     "rows": [
+      [
+       "6230",
+       "6239"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(nn), max(nn) from {t}",
+     "columns": [
+      [
+       "min(nn)",
+       "int"
+      ],
+      [
+       "max(nn)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       null,
+       null
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), min(i), max(i) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(i)",
+       "int"
+      ],
+      [
+       "max(i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "0",
+       "19"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(distinct i) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "19"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), max(distinct i) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "max(DISTINCT i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "19"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(distinct i) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT i)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select sum(i) from {t}",
+     "columns": [
+      [
+       "sum(i)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "190"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*) from {t} where p = 1",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(l) from {t} where p = 1",
+     "columns": [
+      [
+       "count(l)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "8"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(i), max(i) from {t} where p = 1",
+     "columns": [
+      [
+       "min(i)",
+       "int"
+      ],
+      [
+       "max(i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "19"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*) from {t} where i < 5",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "5"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select p, count(*) from {t} group by p",
+     "columns": [
+      [
+       "p",
+       "int"
+      ],
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "10"
+      ],
+      [
+       "1",
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    }
+   ]
+  },
+  {
+   "name": "plan forms",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p int",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(id % 2 as int) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select count(*) as n from {t}",
+     "columns": [
+      [
+       "n",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(i) from {t}",
+     "columns": [
+      [
+       "max(i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "19"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) + 1 from {t}",
+     "columns": [
+      [
+       "(count(1) + 1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "21"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select cast(count(*) as int) from {t}",
+     "columns": [
+      [
+       "CAST(count(1) AS INT)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(i) + 1 from {t}",
+     "columns": [
+      [
+       "(min(i) + 1)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*), sum(i) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "sum(i)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "190"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*) filter (where i > 0) from {t}",
+     "columns": [
+      [
+       "count(1) FILTER (WHERE (i > 0))",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "19"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select (select count(*) from {t}) c",
+     "columns": [
+      [
+       "c",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select (select count(*) from {t}) c, (select max(i) from {t}) m",
+     "columns": [
+      [
+       "c",
+       "bigint"
+      ],
+      [
+       "m",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "19"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select id from range(30) where id < (select max(i) from {t})",
+     "columns": [
+      [
+       "id",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "0"
+      ],
+      [
+       "1"
+      ],
+      [
+       "10"
+      ],
+      [
+       "11"
+      ],
+      [
+       "12"
+      ],
+      [
+       "13"
+      ],
+      [
+       "14"
+      ],
+      [
+       "15"
+      ],
+      [
+       "16"
+      ],
+      [
+       "17"
+      ],
+      [
+       "18"
+      ],
+      [
+       "2"
+      ],
+      [
+       "3"
+      ],
+      [
+       "4"
+      ],
+      [
+       "5"
+      ],
+      [
+       "6"
+      ],
+      [
+       "7"
+      ],
+      [
+       "8"
+      ],
+      [
+       "9"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from {t} union all select count(*) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ],
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from {t} union all select max(i) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "19"
+      ],
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select max(i) from {t} union all select 1",
+     "columns": [
+      [
+       "max(i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "19"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from {t} limit 1",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from {t} having count(*) > 5",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(i) m from {t} order by m",
+     "columns": [
+      [
+       "m",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "19"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), max(i) from (select i from {t})",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "max(i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "19"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), max(x) from (select i as x from {t})",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "max(x)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "19"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*) from (select i as x from {t})",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from (select i + 1 as x from {t})",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(x) from (select i + 1 as x from {t})",
+     "columns": [
+      [
+       "max(x)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    }
+   ]
+  },
+  {
+   "name": "null partition",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p int",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, if(id % 2 = 0, null, cast(id % 4 as int)) as p from range(0, 20, 1, 1) where true",
+   "files": 3,
+   "cases": [
+    {
+     "query": "select count(*) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(i) from {t}",
+     "columns": [
+      [
+       "count(i)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(i), max(i) from {t}",
+     "columns": [
+      [
+       "min(i)",
+       "int"
+      ],
+      [
+       "max(i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "19"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "int"
+      ],
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "3"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    }
+   ]
+  },
+  {
+   "name": "partition int",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p int",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(id % 2 as int) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "int"
+      ],
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*) from {t} where p = 1",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = 1",
+     "columns": [
+      [
+       "min(p)",
+       "int"
+      ],
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "1"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(p) from {t} where p = 1",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    }
+   ]
+  },
+  {
+   "name": "partition bigint",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p bigint",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, id % 2 as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "bigint"
+      ],
+      [
+       "max(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*) from {t} where p = 1",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = 1",
+     "columns": [
+      [
+       "min(p)",
+       "bigint"
+      ],
+      [
+       "max(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "1"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(p) from {t} where p = 1",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    }
+   ]
+  },
+  {
+   "name": "partition smallint",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p smallint",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(id % 2 as smallint) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "smallint"
+      ],
+      [
+       "max(p)",
+       "smallint"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "smallint"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "smallint"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "smallint"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*) from {t} where p = 1",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = 1",
+     "columns": [
+      [
+       "min(p)",
+       "smallint"
+      ],
+      [
+       "max(p)",
+       "smallint"
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "1"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(p) from {t} where p = 1",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    }
+   ]
+  },
+  {
+   "name": "partition tinyint",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p tinyint",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(id % 2 as tinyint) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "tinyint"
+      ],
+      [
+       "max(p)",
+       "tinyint"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "tinyint"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "tinyint"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "tinyint"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*) from {t} where p = 1",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = 1",
+     "columns": [
+      [
+       "min(p)",
+       "tinyint"
+      ],
+      [
+       "max(p)",
+       "tinyint"
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "1"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(p) from {t} where p = 1",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    }
+   ]
+  },
+  {
+   "name": "partition string",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p string",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, concat('v', id % 2) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "string"
+      ],
+      [
+       "max(p)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "v0",
+       "v1"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "v1"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "v0"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "v1"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*) from {t} where p = 'v1'",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = 'v1'",
+     "columns": [
+      [
+       "min(p)",
+       "string"
+      ],
+      [
+       "max(p)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "v1",
+       "v1"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(p) from {t} where p = 'v1'",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    }
+   ]
+  },
+  {
+   "name": "partition date",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p date",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, date_add(date'2020-01-01', cast(id % 2 as int)) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "date"
+      ],
+      [
+       "max(p)",
+       "date"
+      ]
+     ],
+     "rows": [
+      [
+       "2020-01-01",
+       "2020-01-02"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "date"
+      ]
+     ],
+     "rows": [
+      [
+       "2020-01-02"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "date"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "2020-01-01"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "date"
+      ]
+     ],
+     "rows": [
+      [
+       "2020-01-02"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*) from {t} where p = date'2020-01-02'",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = date'2020-01-02'",
+     "columns": [
+      [
+       "min(p)",
+       "date"
+      ],
+      [
+       "max(p)",
+       "date"
+      ]
+     ],
+     "rows": [
+      [
+       "2020-01-02",
+       "2020-01-02"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(p) from {t} where p = date'2020-01-02'",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    }
+   ]
+  },
+  {
+   "name": "partition timestamp",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p timestamp",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, timestamp_seconds(1600000000 + id % 2) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "timestamp"
+      ],
+      [
+       "max(p)",
+       "timestamp"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000000000000",
+       "1600000001000000"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "timestamp"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000001000000"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "timestamp"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "1600000000000000"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "timestamp"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000001000000"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*) from {t} where p = timestamp_seconds(1600000001)",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = timestamp_seconds(1600000001)",
+     "columns": [
+      [
+       "min(p)",
+       "timestamp"
+      ],
+      [
+       "max(p)",
+       "timestamp"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000001000000",
+       "1600000001000000"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(p) from {t} where p = timestamp_seconds(1600000001)",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    }
+   ]
+  },
+  {
+   "name": "partition timestamp_ntz",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p timestamp_ntz",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(timestamp_seconds(1600000000 + id % 2) as timestamp_ntz) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "timestamp_ntz"
+      ],
+      [
+       "max(p)",
+       "timestamp_ntz"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000000000000",
+       "1600000001000000"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "timestamp_ntz"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000001000000"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "timestamp_ntz"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "1600000000000000"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "timestamp_ntz"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000001000000"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*) from {t} where p = timestamp_ntz'2020-09-13 12:26:41'",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = timestamp_ntz'2020-09-13 12:26:41'",
+     "columns": [
+      [
+       "min(p)",
+       "timestamp_ntz"
+      ],
+      [
+       "max(p)",
+       "timestamp_ntz"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000001000000",
+       "1600000001000000"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(p) from {t} where p = timestamp_ntz'2020-09-13 12:26:41'",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    }
+   ]
+  },
+  {
+   "name": "partition decimal(10,2)",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p decimal(10,2)",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(id % 2 as decimal(10,2)) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "decimal(10,2)"
+      ],
+      [
+       "max(p)",
+       "decimal(10,2)"
+      ]
+     ],
+     "rows": [
+      [
+       "0.00",
+       "1.00"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "decimal(10,2)"
+      ]
+     ],
+     "rows": [
+      [
+       "1.00"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "decimal(10,2)"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "0.00"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "decimal(10,2)"
+      ]
+     ],
+     "rows": [
+      [
+       "1.00"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*) from {t} where p = 1.00",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = 1.00",
+     "columns": [
+      [
+       "min(p)",
+       "decimal(10,2)"
+      ],
+      [
+       "max(p)",
+       "decimal(10,2)"
+      ]
+     ],
+     "rows": [
+      [
+       "1.00",
+       "1.00"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(p) from {t} where p = 1.00",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    }
+   ]
+  },
+  {
+   "name": "partition boolean",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p boolean",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, id % 2 = 1 as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "boolean"
+      ],
+      [
+       "max(p)",
+       "boolean"
+      ]
+     ],
+     "rows": [
+      [
+       "false",
+       "true"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "boolean"
+      ]
+     ],
+     "rows": [
+      [
+       "true"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "boolean"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "false"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "boolean"
+      ]
+     ],
+     "rows": [
+      [
+       "true"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*) from {t} where p = true",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = true",
+     "columns": [
+      [
+       "min(p)",
+       "boolean"
+      ],
+      [
+       "max(p)",
+       "boolean"
+      ]
+     ],
+     "rows": [
+      [
+       "true",
+       "true"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(p) from {t} where p = true",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    }
+   ]
+  },
+  {
+   "name": "partition float",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p float",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(id % 2 as float) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "float"
+      ],
+      [
+       "max(p)",
+       "float"
+      ]
+     ],
+     "rows": [
+      [
+       "0.0",
+       "1.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "float"
+      ]
+     ],
+     "rows": [
+      [
+       "1.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "float"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "0.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "float"
+      ]
+     ],
+     "rows": [
+      [
+       "1.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*) from {t} where p = 1.0",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = 1.0",
+     "columns": [
+      [
+       "min(p)",
+       "float"
+      ],
+      [
+       "max(p)",
+       "float"
+      ]
+     ],
+     "rows": [
+      [
+       "1.0",
+       "1.0"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(p) from {t} where p = 1.0",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    }
+   ]
+  },
+  {
+   "name": "partition double",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p double",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(id % 2 as double) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "double"
+      ],
+      [
+       "max(p)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "0.0",
+       "1.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "1.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "0.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "1.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*) from {t} where p = 1.0",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = 1.0",
+     "columns": [
+      [
+       "min(p)",
+       "double"
+      ],
+      [
+       "max(p)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "1.0",
+       "1.0"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(p) from {t} where p = 1.0",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    }
+   ]
+  },
+  {
+   "name": "partition binary",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p binary",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(concat('b', id % 2) as binary) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "binary"
+      ],
+      [
+       "max(p)",
+       "binary"
+      ]
+     ],
+     "rows": [
+      [
+       "6230",
+       "6231"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "binary"
+      ]
+     ],
+     "rows": [
+      [
+       "6231"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "binary"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "6230"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "binary"
+      ]
+     ],
+     "rows": [
+      [
+       "6231"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*) from {t} where p = X'6231'",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = X'6231'",
+     "columns": [
+      [
+       "min(p)",
+       "binary"
+      ],
+      [
+       "max(p)",
+       "binary"
+      ]
+     ],
+     "rows": [
+      [
+       "6231",
+       "6231"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(p) from {t} where p = X'6231'",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    }
+   ]
+  },
+  {
+   "name": "no file",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p int",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(id % 2 as int) as p from range(0, 20, 1, 1) where false",
+   "files": 0,
+   "cases": [
+    {
+     "query": "select count(*) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(i) from {t}",
+     "columns": [
+      [
+       "count(i)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(i), max(i) from {t}",
+     "columns": [
+      [
+       "min(i)",
+       "int"
+      ],
+      [
+       "max(i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       null,
+       null
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "int"
+      ],
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       null,
+       null
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "0"
+      ]
+     ],
+     "answered": true
+    }
+   ]
+  },
+  {
+   "name": "deletion vectors",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p int",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(id % 2 as int) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "deletes": [
+    "i in (0, 19)"
+   ],
+   "cases": [
+    {
+     "query": "select count(*) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "18"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(1) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "18"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(null) from {t}",
+     "columns": [
+      [
+       "count(NULL)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "0"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(i) from {t}",
+     "columns": [
+      [
+       "count(i)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "18"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(l) from {t}",
+     "columns": [
+      [
+       "count(l)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "15"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(nn) from {t}",
+     "columns": [
+      [
+       "count(nn)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "0"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(i), max(i) from {t}",
+     "columns": [
+      [
+       "min(i)",
+       "int"
+      ],
+      [
+       "max(i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "18"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(l), max(l) from {t}",
+     "columns": [
+      [
+       "min(l)",
+       "bigint"
+      ],
+      [
+       "max(l)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "18"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(si), max(si) from {t}",
+     "columns": [
+      [
+       "min(si)",
+       "smallint"
+      ],
+      [
+       "max(si)",
+       "smallint"
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "18"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(ti), max(ti) from {t}",
+     "columns": [
+      [
+       "min(ti)",
+       "tinyint"
+      ],
+      [
+       "max(ti)",
+       "tinyint"
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "18"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(d), max(d) from {t}",
+     "columns": [
+      [
+       "min(d)",
+       "decimal(10,2)"
+      ],
+      [
+       "max(d)",
+       "decimal(10,2)"
+      ]
+     ],
+     "rows": [
+      [
+       "1.00",
+       "18.00"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(w), max(w) from {t}",
+     "columns": [
+      [
+       "min(w)",
+       "decimal(38,4)"
+      ],
+      [
+       "max(w)",
+       "decimal(38,4)"
+      ]
+     ],
+     "rows": [
+      [
+       "1.0000",
+       "18.0000"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(f), max(f) from {t}",
+     "columns": [
+      [
+       "min(f)",
+       "float"
+      ],
+      [
+       "max(f)",
+       "float"
+      ]
+     ],
+     "rows": [
+      [
+       "1.0",
+       "18.0"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(g), max(g) from {t}",
+     "columns": [
+      [
+       "min(g)",
+       "double"
+      ],
+      [
+       "max(g)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "1.0",
+       "NaN"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(s), max(s) from {t}",
+     "columns": [
+      [
+       "min(s)",
+       "string"
+      ],
+      [
+       "max(s)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "v1",
+       "v9"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(b), max(b) from {t}",
+     "columns": [
+      [
+       "min(b)",
+       "boolean"
+      ],
+      [
+       "max(b)",
+       "boolean"
+      ]
+     ],
+     "rows": [
+      [
+       "false",
+       "true"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(dt), max(dt) from {t}",
+     "columns": [
+      [
+       "min(dt)",
+       "date"
+      ],
+      [
+       "max(dt)",
+       "date"
+      ]
+     ],
+     "rows": [
+      [
+       "2020-01-02",
+       "2020-01-19"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(ts), max(ts) from {t}",
+     "columns": [
+      [
+       "min(ts)",
+       "timestamp"
+      ],
+      [
+       "max(ts)",
+       "timestamp"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000001000000",
+       "1600000018000000"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(ntz), max(ntz) from {t}",
+     "columns": [
+      [
+       "min(ntz)",
+       "timestamp_ntz"
+      ],
+      [
+       "max(ntz)",
+       "timestamp_ntz"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000001000000",
+       "1600000018000000"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(bin), max(bin) from {t}",
+     "columns": [
+      [
+       "min(bin)",
+       "binary"
+      ],
+      [
+       "max(bin)",
+       "binary"
+      ]
+     ],
+     "rows": [
+      [
+       "6231",
+       "6239"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(nn), max(nn) from {t}",
+     "columns": [
+      [
+       "min(nn)",
+       "int"
+      ],
+      [
+       "max(nn)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       null,
+       null
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*), min(i), max(i) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(i)",
+       "int"
+      ],
+      [
+       "max(i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "18",
+       "1",
+       "18"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select max(distinct i) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "18"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*), max(distinct i) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "max(DISTINCT i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "18",
+       "18"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(distinct i) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT i)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "18"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select sum(i) from {t}",
+     "columns": [
+      [
+       "sum(i)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "171"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*) from {t} where p = 1",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "9"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(l) from {t} where p = 1",
+     "columns": [
+      [
+       "count(l)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "7"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(i), max(i) from {t} where p = 1",
+     "columns": [
+      [
+       "min(i)",
+       "int"
+      ],
+      [
+       "max(i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "17"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*) from {t} where i < 5",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "4"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select p, count(*) from {t} group by p",
+     "columns": [
+      [
+       "p",
+       "int"
+      ],
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "9"
+      ],
+      [
+       "1",
+       "9"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select count(*) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "18"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(i) from {t}",
+     "columns": [
+      [
+       "count(i)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "18"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(i), max(i) from {t}",
+     "columns": [
+      [
+       "min(i)",
+       "int"
+      ],
+      [
+       "max(i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "18"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "int"
+      ],
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "18"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    }
+   ]
+  },
+  {
+   "name": "partition deleted",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p int",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(id % 2 as int) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "deletes": [
+    "p = 1"
+   ],
+   "cases": [
+    {
+     "query": "select count(*) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(i) from {t}",
+     "columns": [
+      [
+       "count(i)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(i), max(i) from {t}",
+     "columns": [
+      [
+       "min(i)",
+       "int"
+      ],
+      [
+       "max(i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "18"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "int"
+      ],
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    }
+   ]
+  },
+  {
+   "name": "partition deleted in two steps",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p int",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(id % 2 as int) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "deletes": [
+    "p = 1 and i < 10",
+    "p = 1 and i >= 10"
+   ],
+   "cases": [
+    {
+     "query": "select count(*) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(i) from {t}",
+     "columns": [
+      [
+       "count(i)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    },
+    {
+     "query": "select min(i), max(i) from {t}",
+     "columns": [
+      [
+       "min(i)",
+       "int"
+      ],
+      [
+       "max(i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "18"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "int"
+      ],
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": false,
+     "cause": "java.io.FileNotFoundException"
+    }
+   ]
+  }
+ ]
+}

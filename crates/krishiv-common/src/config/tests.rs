@@ -10,6 +10,7 @@ mod handled_booleans;
 mod readiness;
 mod spark_value_errors;
 mod stream;
+mod stream_recovery;
 
 #[test]
 fn defaults_are_returned_when_unset() {
@@ -1853,4 +1854,29 @@ fn image_max_pixels_defaults_and_rejects_zero() {
         Some(1000)
     );
     assert!(c.set("krishiv.io.image.maxPixels", "0").is_err());
+}
+
+/// The S18 join flags are off by default and take only a boolean.
+#[test]
+fn stream_join_flags_default_off() {
+    let mut c = Config::new();
+    for key in [
+        "krishiv.experimental.streaming.temporalJoin.enabled",
+        "krishiv.experimental.streaming.lookupJoin.enabled",
+    ] {
+        assert!(!crate::experimental::is_enabled(&c, key), "{key}");
+        c.set(key, "true").unwrap();
+        assert!(crate::experimental::is_enabled(&c, key), "{key}");
+        assert!(c.set(key, "sometimes").is_err(), "{key}");
+    }
+    assert_eq!(
+        c.get(&EXPERIMENTAL_TEMPORAL_JOIN)
+            .and_then(ConfigValue::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        c.get(&EXPERIMENTAL_LOOKUP_JOIN)
+            .and_then(ConfigValue::as_bool),
+        Some(true)
+    );
 }

@@ -40,7 +40,11 @@ pub(crate) use observe::{Observers, PendingObservations, deliver};
 mod boxed;
 mod count;
 mod metadata;
+mod methods;
 mod pivot;
+pub(crate) mod show;
+mod stat;
+mod summary;
 mod temp_view;
 mod traced;
 
@@ -1272,9 +1276,12 @@ impl DataFrame {
     /// snapshot shape when the whole plan is registered but holds no data
     /// yet, else nothing. A registered proper subtree without data is run
     /// first, as a query of its own, so the plan reads its snapshot.
+    ///
+    /// `reads` says the rows go to a reader, not into a write ([`Session::physical_read`]).
     pub(crate) async fn physical_cached(
         &self,
         a: &Arc<Analysis>,
+        reads: bool,
     ) -> Result<(crate::session::Planned, CacheFill), KrishivError> {
         self.session.register_pending_caches().await;
         self.session.fill_registered_subtrees(&a.analyzed).await;
@@ -1285,7 +1292,11 @@ impl DataFrame {
             Ok((owned, held)) => {
                 lease = held;
                 let analyzed = owned.as_ref().unwrap_or(&a.analyzed);
-                self.session.physical(analyzed, &a.env).await
+                if reads {
+                    self.session.physical_read(analyzed, &a.env).await
+                } else {
+                    self.session.physical(analyzed, &a.env).await
+                }
             }
             Err(error) => Err(error),
         };
@@ -1540,7 +1551,10 @@ impl DataFrame {
                     return Ok(a.analyzed.warnings.iter().chain(planned).cloned().collect());
                 }
                 let a = df.analysis().await?;
-                let (_, physical) = df.session.physical_counted(&a.analyzed, &a.env).await?;
+                let (_, physical) = df
+                    .session
+                    .physical_counted(&a.analyzed, &a.env, true)
+                    .await?;
                 let mut all = a.analyzed.warnings.clone();
                 all.extend(physical.warnings().iter().cloned());
                 Ok(all)
