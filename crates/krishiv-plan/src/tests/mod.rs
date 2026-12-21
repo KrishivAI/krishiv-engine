@@ -7,6 +7,7 @@ mod analyzer;
 mod asof;
 mod barrier_widen;
 mod column_names;
+mod connector;
 mod dag;
 mod definer_sources;
 mod depth;

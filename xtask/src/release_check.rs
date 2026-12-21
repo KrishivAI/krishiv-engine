@@ -159,6 +159,10 @@ pub(crate) fn workspace_version(root_manifest: &str) -> Result<String, String> {
         .ok_or_else(|| "Cargo.toml: no [workspace.package] version".to_owned())
 }
 
+/// Crates published as experimental under their own `0.0.x` version, with no semver promise (owner decision
+/// 2026-12-21 11:35): they need not inherit the workspace version. Their dependents pin them with `=`.
+const EXPERIMENTAL_VERSION: &[&str] = &["krishiv-connector-sdk"];
+
 /// True when a crate manifest takes its version from the workspace.
 fn inherits_version(manifest: &str) -> bool {
     toml::from_str::<toml::Table>(manifest)
@@ -351,7 +355,7 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
     }
     let loose: Vec<_> = manifests
         .iter()
-        .filter(|(_, m)| !inherits_version(m))
+        .filter(|(n, m)| !EXPERIMENTAL_VERSION.contains(&n.as_str()) && !inherits_version(m))
         .map(|(n, _)| n.as_str())
         .collect();
     r.check(
@@ -706,6 +710,21 @@ mod tests {
         )
         .expect("write");
         one(failures(&d), "inherits the workspace version");
+        // An experimental crate keeps its own version.
+        let d = fixture("0.3.0", "krishiv-a\nkrishiv-b\n", "krishiv-a = \"1\"");
+        std::fs::create_dir_all(d.path().join("crates/krishiv-connector-sdk")).expect("mkdir");
+        std::fs::write(
+            d.path().join("crates/krishiv-connector-sdk/Cargo.toml"),
+            "[package]\nname = \"krishiv-connector-sdk\"\nversion = \"0.0.2\"\n",
+        )
+        .expect("write");
+        assert!(
+            failures(&d)
+                .iter()
+                .all(|f| !f.contains("inherits the workspace version")),
+            "{:?}",
+            failures(&d)
+        );
         let d = fixture("0.3.0", "krishiv-a\nkrishiv-b\n", "krishiv-a = \"1\"");
         std::fs::remove_file(d.path().join("RELEASING.md")).expect("rm");
         one(failures(&d), "RELEASING.md exists");
