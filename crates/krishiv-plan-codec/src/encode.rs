@@ -31,7 +31,6 @@ use krishiv_types::DataType;
 
 use crate::arrow::{schema_bytes, type_bytes};
 use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
-use crate::encode_sketch::count_min_expr;
 use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
 use crate::features::{Feature, legacy_level, plan_features};
@@ -1497,16 +1496,12 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
         | AggregateFunction::KllMergeAgg { .. }
         | AggregateFunction::TupleSketchAgg { .. }
         | AggregateFunction::TupleUnionAgg { .. }
-        | AggregateFunction::TupleIntersectionAgg { .. } => {
-            return Ok(crate::encode_sketch::sketch_expr(a, nested));
-        }
-        AggregateFunction::CountMinSketch { depth, width, seed } => {
-            return Ok(count_min_expr(*depth, *width, *seed, a, nested));
-        }
-        AggregateFunction::ApproxTopK { .. }
+        | AggregateFunction::TupleIntersectionAgg { .. }
+        | AggregateFunction::CountMinSketch { .. }
+        | AggregateFunction::ApproxTopK { .. }
         | AggregateFunction::ApproxTopKAccumulate { .. }
         | AggregateFunction::ApproxTopKCombine { .. } => {
-            return Ok(crate::encode_sketch::top_k_expr(a, nested));
+            return Ok(crate::encode_sketch::sketch_expr(a, nested));
         }
         AggregateFunction::StddevSamp => (pb::AggregateFunction::StddevSamp, false),
         AggregateFunction::StddevPop => (pb::AggregateFunction::StddevPop, false),

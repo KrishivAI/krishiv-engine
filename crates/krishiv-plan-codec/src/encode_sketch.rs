@@ -39,7 +39,7 @@ pub(crate) fn mode_code(m: Mode) -> u32 {
 }
 
 /// A `count_min_sketch` call with its folded shape and seed.
-pub(crate) fn count_min_expr(
+fn count_min_expr(
     depth: u32,
     width: u32,
     seed: i32,
@@ -57,7 +57,7 @@ pub(crate) fn count_min_expr(
 
 /// An `approx_top_k` family call with its folded sizes (`top_k` 0 for the accumulate and combine aggregates; a
 /// combine without a size is -1).
-pub(crate) fn top_k_expr(a: &AggregateExpr, nested: &Cell<bool>) -> pb::AggregateExpr {
+fn top_k_expr(a: &AggregateExpr, nested: &Cell<bool>) -> pb::AggregateExpr {
     use pb::AggregateFunction as P;
     let (function, top_k, max) = match &a.function {
         AggregateFunction::ApproxTopK { k, max } => (P::ApproxTopK, *k, *max),
@@ -164,6 +164,15 @@ fn sketch_function(function: &AggregateFunction) -> (pb::AggregateFunction, u32)
 
 /// The wire expression of a sketch aggregate.
 pub(crate) fn sketch_expr(a: &AggregateExpr, nested: &Cell<bool>) -> pb::AggregateExpr {
+    match &a.function {
+        AggregateFunction::CountMinSketch { depth, width, seed } => {
+            return count_min_expr(*depth, *width, *seed, a, nested);
+        }
+        AggregateFunction::ApproxTopK { .. }
+        | AggregateFunction::ApproxTopKAccumulate { .. }
+        | AggregateFunction::ApproxTopKCombine { .. } => return top_k_expr(a, nested),
+        _ => {}
+    }
     let (f, k) = sketch_function(&a.function);
     crate::encode::percentile_expr(f, &[], false, false, 0, false, k, a, nested)
 }
