@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -65,6 +66,34 @@ def test_the_wheel_serves_the_handshake_and_the_tool_list_of_the_cli_build(tmp_p
     assert by_id[1]["result"]["serverInfo"]["name"] == "krishiv-mcp"
     names = sorted(t["name"] for t in by_id[2]["result"]["tools"])
     assert names == json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+
+@needs_mcp
+@pytest.mark.skipif(os.name != "posix", reason="SIGINT delivery to a child is POSIX")
+def test_sigint_stops_the_server(tmp_path: Path) -> None:
+    # SIGINT back to its default in the child: a background job of a shell inherits it ignored.
+    child = subprocess.Popen(
+        [sys.executable, "-m", "krishiv._mcp", "--data", str(tmp_path), "--allow-root"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+    )
+    try:
+        assert child.stdin is not None
+        child.stdin.write(json.dumps(_handshake()[0]).encode() + b"\n")
+        child.stdin.flush()
+        assert child.stdout is not None
+        child.stdout.readline()  # the server is up and reading
+        child.send_signal(signal.SIGINT)
+        # stdin stays open: only the signal can end it, and by the default action.
+        assert child.wait(timeout=10) == -signal.SIGINT
+    finally:
+        if child.poll() is None:
+            child.kill()
+        for pipe in (child.stdin, child.stdout, child.stderr):
+            if pipe:
+                pipe.close()
 
 
 @needs_mcp

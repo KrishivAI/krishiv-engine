@@ -66,7 +66,8 @@ pub enum UnityError {
         /// The OAuth2 `error` code (`invalid_client`, ...), never `error_description`.
         error: Option<String>,
     },
-    /// The catalog's `token = file:` could not be read when a request needed it; nothing was sent.
+    /// The catalog's `token = file:` could not be read when a request needed it (as Iceberg REST's); nothing was
+    /// sent. The reason names no path and no token.
     TokenFile(String),
     /// A delegated catalog has no usable user token, or the IdP refused the exchange (UC-5, as Iceberg REST's). The
     /// reason is Krishiv's own text: at most an OAuth `error` code, never a token or `error_description`.

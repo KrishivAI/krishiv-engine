@@ -42,7 +42,7 @@ const DUPLICATE: &str = "Snapshot already exists for";
 /// The texts of a request behind the table (design note §7.2: iceberg-rust's three refusals in
 /// `table_metadata_builder.rs`, Java's `TableMetadata.java` texts and the 1.12 server's 409
 /// "Validation failed, please retry").
-const STALE: [&str; 4] = [
+pub(super) const STALE: [&str; 4] = [
     "older than last sequence number",
     "first-row-id is behind",
     "Invalid snapshot timestamp",
@@ -123,7 +123,7 @@ fn shortened(text: &str) -> String {
 }
 
 /// The snapshot id and write key a request carries (its `add-snapshot`).
-fn request_ids(updates: &[TableUpdate]) -> (String, String) {
+pub(crate) fn request_ids(updates: &[TableUpdate]) -> (String, String) {
     updates
         .iter()
         .find_map(|u| match u {

@@ -8,16 +8,23 @@ description: "Let an AI agent query a directory of Parquet tables through krishi
 subprocess and talks to it over stdio; the agent can then list the tables of a directory, read their schemas and run
 read-only SQL on them. It opens no network port.
 
-## Build it
+## Install it
 
-The server is behind the `mcp` feature of `krishiv-cli`. From a checkout of the repository:
+The Python wheel includes the server and a `krishiv-mcp` command:
+
+```text
+pip install krishiv
+krishiv-mcp --data DIR
+```
+
+The command line serves the same tools. It is behind the `mcp` feature of `krishiv-cli`; from a checkout of the
+repository:
 
 ```text
 cargo build --release -p krishiv-cli --features mcp
 ```
 
-The binary is `krishiv` in the release folder of your Cargo target directory. The Python wheels do not include the
-server.
+The binary is `krishiv` in the release folder of your Cargo target directory; start it with `krishiv mcp --data DIR`.
 
 ## Point it at your data
 

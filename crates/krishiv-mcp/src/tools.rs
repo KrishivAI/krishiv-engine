@@ -17,7 +17,7 @@ use krishiv_common::error::{KrishivError, KrishivMcpQueueFull};
 use krishiv_session::agent::{
     AgentLimits, AgentRender, AgentResult, AgentStatus, AgentStop, DEFAULT_MAX_BYTES,
     DEFAULT_MAX_CELL_CHARS, DEFAULT_MAX_ROWS, ErrorSource, cell, escape_text, render_batches,
-    render_counted, render_error, render_estimate, session_zone,
+    render_counted, render_error, render_estimate, render_stopped_counted, session_zone,
 };
 use krishiv_session::{PathPrefixPolicy, Principal, Session};
 use krishiv_sql::ParserOptions;
@@ -799,6 +799,9 @@ impl Tools {
             let counted = render_counted(&schema, &batches, &tail, seen, &render);
             batches.extend(tail);
             counted
+        } else if limits.count_total && stop.is_some() {
+            // The count was asked for: the rows read are a far better lower bound than the kept.
+            render_stopped_counted(&schema, &batches, seen, &render)
         } else {
             render_batches(&schema, &batches, &render)
         };
@@ -1091,7 +1094,7 @@ fn function_reference(filter: Option<&str>) -> Answer {
         .map(|d| {
             serde_json::json!({
                 "name": d.name,
-                "kind": format!("{:?}", d.kind),
+                "kind": d.kind.name(),
                 "arity": d.arity.expected(),
                 "deterministic": d.deterministic,
             })
@@ -1401,5 +1404,53 @@ mod pattern_tests {
         assert!(!glob("abc", "a*b"));
         assert!(glob("", "*"));
         assert!(!glob("a", ""));
+    }
+}
+
+#[cfg(test)]
+mod tail_tests {
+    use super::Tail;
+    use arrow_array::{Int64Array, RecordBatch};
+    use std::sync::Arc;
+
+    fn batch(values: &[i64]) -> RecordBatch {
+        RecordBatch::try_from_iter([(
+            "id",
+            Arc::new(Int64Array::from(values.to_vec())) as arrow_array::ArrayRef,
+        )])
+        .expect("one column")
+    }
+
+    fn rows(t: Tail) -> Vec<i64> {
+        t.into_batches()
+            .iter()
+            .flat_map(|b| {
+                let a = b
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .expect("i64");
+                a.values().to_vec()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn eviction_crosses_batches_and_keeps_the_last_rows_once() {
+        // Batches of 2, 2 and 5 rows under a keep of 3: the first two pop whole, the third is cut.
+        let mut t = Tail::new(3);
+        t.push(&batch(&[1, 2]));
+        t.push(&batch(&[3, 4]));
+        t.push(&batch(&[5, 6, 7, 8, 9]));
+        assert_eq!(rows(t), vec![7, 8, 9]);
+    }
+
+    #[test]
+    fn a_partial_front_batch_is_sliced_not_dropped() {
+        let mut t = Tail::new(3);
+        t.push(&batch(&[1, 2]));
+        t.push(&batch(&[3, 4]));
+        assert_eq!(t.rows, 3);
+        assert_eq!(t.batches.front().map(RecordBatch::num_rows), Some(1));
     }
 }
