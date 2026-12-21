@@ -129,7 +129,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 16 | merge_into_table_command | missing |  | DataFrame.mergeInto → MERGE (T023 for Parquet/Hive refusals, T021 Delta, T027 Iceberg) | P3-T023 | 11 |
 | 17 | ml_command | out of scope |  | machine learning is out of scope; a client may send it for cache cleanup when a session ends |  | 0 |
 | 18 | execute_external_command | missing |  | refusal: runs a command on an external JDBC source (executeExternal); no JDBC connector in P3 | P3-T012 | 4 |
-| 19 | pipeline_command | partial | auto CDC flows, execute_output_flows, the query-function signal and result commands, extensions | `pipelines::pipeline_command` (decoded; the server refuses to run it until the graph registry lands) | P4-T044 | 0 |
+| 19 | pipeline_command | partial | start_run, auto CDC flows, execute_output_flows, the query-function signal and result commands, extensions | `pipelines::pipeline_command` (the server keeps the graphs a session defines and refuses `start_run`) | P4-T044 | 0 |
 | 999 | extension | partial | every krishiv.v1 message: none is registered for a command yet (KRISHIV_UNSUPPORTED_FEATURE naming the capability) | the krishiv.v1 registry (`extension::resolve`); the server runs a command extension when one is registered | P3-T015 | 10 |
 
 ## Catalog.cat_type

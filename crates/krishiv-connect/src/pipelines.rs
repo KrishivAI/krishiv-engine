@@ -11,7 +11,7 @@
 //! Refused as `CONNECT_INVALID_PLAN.INVALID_ONE_OF_FIELD_NOT_SUPPORTED`: auto CDC flows, the
 //! query-function commands (`get_query_function_execution_signal_stream`,
 //! `define_flow_query_function_result`), `execute_output_flows` and extensions.
-//! `source_code_location` only decorates Spark's messages and is ignored.
+//! `source_code_location` is not decoded here: the server reads it from the command.
 //!
 //! Spark throws JVM exceptions without an error class for a command that is not set, a flow
 //! without details and an output type that is unspecified or unknown; Krishiv answers them with

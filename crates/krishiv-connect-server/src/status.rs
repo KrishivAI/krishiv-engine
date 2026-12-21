@@ -292,6 +292,10 @@ pub(crate) fn exception_classes(
         ),
         // `StatFunctions.multipleApproxQuantiles`' `require`s (the class is Krishiv's).
         ("KRISHIV_STATISTICS_REQUIREMENT", ILLEGAL_ARGUMENT_EXCEPTION),
+        // `PipelinesHandler` and `GraphRegistrationContext`.
+        ("DATAFLOW_GRAPH_NOT_FOUND", SPARK_EXCEPTION),
+        ("MULTIPART_FLOW_NAME_NOT_SUPPORTED", ANALYSIS_EXCEPTION),
+        ("DEFINE_FLOW_ONCE_OPTION_NOT_SUPPORTED", ANALYSIS_EXCEPTION),
         ("PARSE_", PARSE_EXCEPTION),
         ("UNSUPPORTED_DATATYPE", PARSE_EXCEPTION),
         ("INVALID_SQL_SYNTAX", PARSE_EXCEPTION),
