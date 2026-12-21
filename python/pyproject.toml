@@ -52,6 +52,10 @@ dev = [
     "ty==0.0.89",
 ]
 
+[project.scripts]
+# The MCP server over stdio for an agent client (ADR 0025): `krishiv-mcp --data DIR`.
+krishiv-mcp = "krishiv._mcp:main"
+
 [tool.maturin]
 manifest-path = "../crates/krishiv-python/Cargo.toml"
 module-name = "krishiv._native"

@@ -373,6 +373,14 @@ impl ScanPushdown for FileScan {
         Arc::clone(&self.table)
     }
 
+    fn is_partition_column(&self, column: &ColumnPath) -> bool {
+        column.0.len() == 1
+            && self
+                .partition_columns
+                .iter()
+                .any(|p| p.name() == column.root())
+    }
+
     /// Spark's `QUERY_ONLY_CORRUPT_RECORD_COLUMN` rule: a JSON or CSV read whose referenced data
     /// columns (partition columns left out; `_metadata` and the row index are not columns of the
     /// table) are exactly the corrupt-record column.
@@ -401,6 +409,12 @@ impl ScanPushdown for FileScan {
 
     fn supports_selection(&self) -> bool {
         self.format.capabilities(&self.format_options).selection
+    }
+
+    fn supports_variant_requests(&self) -> bool {
+        self.format
+            .capabilities(&self.format_options)
+            .variant_requests
     }
 
     fn build(&self, pushdowns: ScanPushdowns) -> Result<Arc<dyn Source>> {
@@ -516,6 +530,10 @@ pub struct FileScanMetrics {
     pub row_filter_rows: u64,
     /// Rows it kept.
     pub row_filter_kept: u64,
+    /// Filters marked as Spark's dynamic partition pruning that were not
+    /// published when a scan under a row-level prefix started: treated as
+    /// absent (expected 0: the scan's pipeline waits for their builds).
+    pub dpp_filters_unready: u64,
     /// What the splits' reads cost (byte ranges read, bytes, time waited,
     /// time outstanding).
     pub reads: krishiv_io::ReadStats,
@@ -547,6 +565,12 @@ impl FileScanMetrics {
                 ("row_filter_rows", self.row_filter_rows),
                 ("row_filter_kept", self.row_filter_kept),
             ]));
+        }
+        if self.dpp_filters_unready > 0 {
+            out.extend(crate::metrics::counts([(
+                "dpp_filters_unready",
+                self.dpp_filters_unready,
+            )]));
         }
         if self.pages_pruned > 0 || self.page_index_rejected > 0 {
             out.extend(crate::metrics::counts([
@@ -882,10 +906,23 @@ fn table_request(scan: &FileScan, p: &ScanPushdowns) -> Result<TableRequest> {
         1 => exprs.into_iter().next(),
         _ => Some(PushdownExpr::And(exprs)),
     };
-    request.row_level = scan_row_level(&p.filters, usable.len());
+    // A pushed strict `variant_get` that may raise is evaluated on every row
+    // the scan reads, as Spark's reader does: no row stage, late
+    // materialisation or runtime filter keeps a row from it. Static
+    // row-group and page pruning and partition filters still apply.
+    request.row_level = if p
+        .variant_requests
+        .iter()
+        .any(krishiv_io::VariantRequest::may_raise)
+    {
+        RowLevel::Prefix(None)
+    } else {
+        scan_row_level(&p.filters, usable.len())
+    };
     request.partition_columns = partition_fields.iter().map(|f| f.name().clone()).collect();
     request.limit = p.limit.filter(|_| p.filters.is_empty());
     request.metadata_cols = p.metadata;
+    request.variant_requests.clone_from(&p.variant_requests);
     request.metadata_cols.row_index |= p.row_id;
     request.mapping = match &p.mapping {
         // A pushdown that names no mapping takes the session's case rule.
@@ -1145,7 +1182,7 @@ impl FileScanSource {
         splittable: &impl Fn(usize) -> bool,
         small: bool,
     ) -> Option<Vec<Vec<MorselSplit>>> {
-        if !request.row_level.runtime_filters() {
+        if !request.row_level.runtime_filters() && partition_filters.is_empty() {
             return None;
         }
         let mut conjuncts: Vec<PushdownExpr> = request.predicate.iter().cloned().collect();
@@ -1700,15 +1737,16 @@ impl Source for FileScanSource {
 
     fn global_state(&self, ctx: &TaskContext) -> Result<GlobalState> {
         let mut request = self.request.clone();
-        let mut partition_filters = Vec::new();
-        // With a filter conjunct that may raise, no runtime filter: Spark
-        // evaluates its runtime filter as the filter's last conjunct, so it
-        // skips no split, row group or row that conjunct still has to see.
+        // With a filter conjunct that may raise, no runtime filter on rows or
+        // row groups: Spark evaluates its runtime filter as the filter's
+        // last conjunct, so it skips no row group or row that conjunct still
+        // has to see. Its dynamic partition pruning runs before files are
+        // listed, so those filters still drop files.
         if request.row_level.runtime_filters() {
             let table = &self.request.table_schema;
             request.dynamic = self.runtime.scan_filters(table);
-            partition_filters = self.partition_filters();
         }
+        let partition_filters = self.admitted_partition_filters()?;
         let morsels = self.morsels(ctx, &request, &partition_filters);
         if let Some(target) = &self.sorted_bounds {
             target
@@ -1827,9 +1865,18 @@ impl Source for FileScanSource {
 
     fn runtime_filters(&self) -> Vec<krishiv_io::FilterId> {
         if !self.request.row_level.runtime_filters() {
-            return Vec::new();
+            return self
+                .partition_filters()
+                .iter()
+                .map(|(_, f)| f.filter().id())
+                .filter(|id| self.runtime.is_spark_dpp(*id))
+                .collect();
         }
         self.runtime.filters().iter().map(|f| f.id()).collect()
+    }
+
+    fn unmark_spark_dpp(&self, id: krishiv_io::FilterId) {
+        self.runtime.unmark_spark_dpp(id);
     }
 
     fn extra_metrics(&self) -> crate::metrics::ExtraMetrics {
@@ -1843,6 +1890,8 @@ impl Source for FileScanSource {
         m
     }
 }
+
+mod dpp;
 
 #[cfg(all(test, not(loom)))]
 mod tests;

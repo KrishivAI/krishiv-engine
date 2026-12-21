@@ -70,6 +70,7 @@ mod constraints;
 mod cse;
 mod dag;
 mod derived_keys;
+mod dpp;
 mod eager;
 mod empty;
 mod estimate;
@@ -99,6 +100,7 @@ mod share_literal;
 mod share_scan;
 mod stats;
 mod sum_rewrite;
+mod variant_pushdown;
 mod win_magic;
 
 use std::sync::Arc;
@@ -120,6 +122,7 @@ use krishiv_plan::{
 use krishiv_udf_sdk::UdfLibrary;
 
 pub use collation_keys::key_if_collated as collation_key;
+pub use dpp::{has_selective_predicate, is_likely_selective};
 pub use expr::AddrHasher;
 pub use group_code::{could_code_group_keys, is_group_code_dictionary};
 pub use group_limit::{
@@ -958,6 +961,23 @@ fn run(
             })?,
             _ => root,
         };
+        // Variant extractions move into Parquet scans (design 0.4-VS1 §3,
+        // Spark's `PushVariantIntoScan`, which runs after the operator
+        // optimizations too): only with a session configuration, under
+        // `spark.sql.variant.pushVariantIntoScan` (on unless set false).
+        let root = match udfs.map(|(_, config)| config) {
+            Some(config) if variant_pushdown_enabled(config) => {
+                let zone = config
+                    .get(&SESSION_TIME_ZONE)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("UTC")
+                    .to_owned();
+                t.once("VariantPushdown", &root, |p| {
+                    variant_pushdown::push(Arc::clone(p), &zone, stats)
+                })?
+            }
+            _ => root,
+        };
         // Common-subexpression elimination runs once after the final
         // rewrite batch: the conjunct order of filters above is then the
         // order that executes, so "first operand" is execution order.
@@ -1476,6 +1496,16 @@ fn has_false_filter(root: &Arc<LogicalPlan>) -> bool {
         p.for_each_child(&mut |c| stack.push(Arc::clone(c)));
     }
     false
+}
+
+/// Whether `spark.sql.variant.pushVariantIntoScan` is on (unset: on, the
+/// Spark 4.1+ default; a Spark 4.0 session sets it to its own default, false,
+/// in each query's configuration).
+fn variant_pushdown_enabled(config: &Config) -> bool {
+    config
+        .get(&krishiv_common::config::VARIANT_PUSH_INTO_SCAN)
+        .and_then(krishiv_common::config::ConfigValue::as_bool)
+        .unwrap_or(true)
 }
 
 /// The UDF folding context of one optimization: the session's library and

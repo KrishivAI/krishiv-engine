@@ -169,3 +169,75 @@ export function variantGet(v: ColumnOrName, path: Column | string, targetType: s
   callArgs.push(s.lit(targetType));
   return s.call("variant_get", callArgs);
 }
+
+/** Spark's `xpath`. */
+export function xpath(xml: ColumnOrName, path: ColumnOrName): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(xml));
+  callArgs.push(s.name(path));
+  return s.call("xpath", callArgs);
+}
+
+/** Spark's `xpath_boolean`. */
+export function xpathBoolean(xml: ColumnOrName, path: ColumnOrName): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(xml));
+  callArgs.push(s.name(path));
+  return s.call("xpath_boolean", callArgs);
+}
+
+/** Spark's `xpath_double`. */
+export function xpathDouble(xml: ColumnOrName, path: ColumnOrName): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(xml));
+  callArgs.push(s.name(path));
+  return s.call("xpath_double", callArgs);
+}
+
+/** Spark's `xpath_float`. */
+export function xpathFloat(xml: ColumnOrName, path: ColumnOrName): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(xml));
+  callArgs.push(s.name(path));
+  return s.call("xpath_float", callArgs);
+}
+
+/** Spark's `xpath_int`. */
+export function xpathInt(xml: ColumnOrName, path: ColumnOrName): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(xml));
+  callArgs.push(s.name(path));
+  return s.call("xpath_int", callArgs);
+}
+
+/** Spark's `xpath_long`. */
+export function xpathLong(xml: ColumnOrName, path: ColumnOrName): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(xml));
+  callArgs.push(s.name(path));
+  return s.call("xpath_long", callArgs);
+}
+
+/** Spark's `xpath_number`. */
+export function xpathNumber(xml: ColumnOrName, path: ColumnOrName): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(xml));
+  callArgs.push(s.name(path));
+  return s.call("xpath_number", callArgs);
+}
+
+/** Spark's `xpath_short`. */
+export function xpathShort(xml: ColumnOrName, path: ColumnOrName): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(xml));
+  callArgs.push(s.name(path));
+  return s.call("xpath_short", callArgs);
+}
+
+/** Spark's `xpath_string`. */
+export function xpathString(xml: ColumnOrName, path: ColumnOrName): Column {
+  const callArgs: Column[] = [];
+  callArgs.push(s.name(xml));
+  callArgs.push(s.name(path));
+  return s.call("xpath_string", callArgs);
+}

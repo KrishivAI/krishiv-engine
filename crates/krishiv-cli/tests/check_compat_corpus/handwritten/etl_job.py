@@ -31,6 +31,6 @@ def main(path):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])  # F.xpath_float('x') is not a call
+    main(sys.argv[1])  # F.java_method('x') is not a call
 
 # ruff: noqa
