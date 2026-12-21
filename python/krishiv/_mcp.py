@@ -23,7 +23,11 @@ __all__ = ["main"]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Runs the server until the client closes stdin; the process exit code (0 clean, else 1)."""
+    """Runs the server until the client closes stdin; the process exit code (0 clean, else 1).
+
+    Sets SIGINT to its default action for the whole process and does not restore the old handler, so
+    call it only from a process that is this server (the console script), on the main thread.
+    """
     parser = argparse.ArgumentParser(
         prog="krishiv-mcp",
         description="Serve Krishiv's read-only query tools over MCP on stdio.",

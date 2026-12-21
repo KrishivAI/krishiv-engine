@@ -86,7 +86,8 @@ def test_sigint_stops_the_server(tmp_path: Path) -> None:
         assert child.stdout is not None
         child.stdout.readline()  # the server is up and reading
         child.send_signal(signal.SIGINT)
-        child.wait(timeout=10)  # stdin stays open: only the signal can end it
+        # stdin stays open: only the signal can end it, and by the default action.
+        assert child.wait(timeout=10) == -signal.SIGINT
     finally:
         if child.poll() is None:
             child.kill()

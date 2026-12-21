@@ -8304,6 +8304,16 @@ rows or its time is up; one call renders whatever it read.
 pub fn render_batches(schema: &arrow_schema::Schema, batches: &[arrow_array::RecordBatch], opts: &AgentRender<'_>) -> AgentResult { /* ... */ }
 ```
 
+#### Function `render_stopped_counted`
+
+Renders a read that a cap or a cancel stopped, of which `batches` kept the first rows and
+`seen` counts every row read (`≥ seen` in the footer). [`render_batches`] with
+[`AgentRender::stop`] set, when the caller counted rows it did not keep.
+
+```rust
+pub fn render_stopped_counted(schema: &arrow_schema::Schema, batches: &[arrow_array::RecordBatch], seen: usize, opts: &AgentRender<'_>) -> AgentResult { /* ... */ }
+```
+
 #### Function `render_counted`
 
 Renders a result that was read to its end but of which only the first
