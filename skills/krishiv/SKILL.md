@@ -10,6 +10,8 @@ description: Write or fix PySpark code, Spark SQL, Python UDFs and PySpark tests
 Krishiv keeps the PySpark API and the Apache Spark SQL dialect and runs in the Python process, with no JVM.
 Every snippet below was run against the `krishiv==0.3.2` wheel. The full list of differences is in
 `docs/concepts/known-differences.md`; check it before you claim that Krishiv matches Spark on a point.
+The `docs/` paths in this file are in the krishiv-engine repository, https://github.com/KrishivAI/krishiv-engine;
+read them there when the project does not contain them.
 
 ## Install
 
@@ -54,7 +56,7 @@ assert [tuple(r) for r in rows] == [("east", 2), ("west", 1)]
 assert spark.table("orders").count() == 3
 ```
 
-The SQL is Spark SQL for Spark 4.2 (the 0.2 and 0.3 profiles). Use Spark's function names and argument order.
+The SQL is Spark SQL as in Spark 4.2, the default profile in Krishiv 0.2 and 0.3. Use Spark's function names and argument order.
 
 ## Python UDFs
 
@@ -85,12 +87,15 @@ differ from Spark's pickled path in some cases. Install `"krishiv[pandas]" "pand
 
 ## Functions that are not there
 
-Krishiv refuses an unknown or unimplemented function with `KRISHIV_UNSUPPORTED_FEATURE` and SQLSTATE `0A000`:
+An unknown name fails the way it does in Spark. A misspelt or invented function raises `UNRESOLVED_ROUTINE`
+(SQLSTATE `42883`). A Spark function that Krishiv does not run yet is refused with `KRISHIV_UNSUPPORTED_FEATURE`
+and SQLSTATE `0A000`:
 
 ```text
 [KRISHIV_UNSUPPORTED_FEATURE] The feature function sentences is not supported by Krishiv yet. SQLSTATE: 0A000
 ```
 
+The first means the name is wrong. The second means the function exists in Spark and needs a workaround.
 Do not invent a Spark function that Krishiv lacks. The list of functions not yet run, with workarounds, is in
 `docs/guides/pyspark-migration.md`. Look up any other function on its page under `docs/reference/sql/functions/`.
 
