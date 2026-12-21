@@ -89,6 +89,7 @@ server = [
     "krishiv-server/admin-api",
     "krishiv-server/tls",
     "krishiv-server/access-external",
+    "krishiv-server/access-check",
     "dep:krishiv-session",
     "krishiv-session/tls",
     # OIDC access tokens and signed act-as assertions (`krishiv.auth.oidc.*`, `krishiv.auth.impersonation.assertion.*`).
