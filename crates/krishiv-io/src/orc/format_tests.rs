@@ -517,3 +517,21 @@ fn a_union_without_variants_is_an_error_not_a_panic() {
     // Before the fix the footer read and the first batch panicked.
     assert!(e.to_string().contains("CANNOT_READ_FILE_FOOTER"), "{e}");
 }
+
+const LIST_BOMB: &[u8] =
+    include_bytes!("../../../../tests/fixtures/orc/crafted/list-length-bomb.orc");
+
+#[test]
+fn a_list_longer_than_a_batch_may_take_is_refused_before_it_is_allocated() {
+    let env = Env::new();
+    let file = env.put("list-bomb.orc", LIST_BOMB);
+    let meta = env.metadata(&file).unwrap();
+    let req = ScanRequest::all(meta.schema());
+    let e = env
+        .scan_split(&file, &req, ByteRange::whole(file.size))
+        .expect_err("refused");
+    // Before the fix: one row whose batch held 1,073,743,016 bytes behind a 1.5 MB share. The
+    // decoder's reason (`stripe_tests::a_list_bomb_is_refused_before_its_child_allocates`) is
+    // logged; the class is Spark's.
+    assert!(e.to_string().contains("FAILED_READ_FILE.NO_HINT"), "{e}");
+}

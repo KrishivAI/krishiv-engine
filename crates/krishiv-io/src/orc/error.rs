@@ -85,6 +85,14 @@ pub(crate) enum OrcError {
         batch_size: usize,
     },
 
+    /// Krishiv: a batch (with what its stripe holds) would allocate more than the reader allows
+    /// one batch; lengths in the file say so before any of it is allocated.
+    #[error(
+        "a batch of this ORC stripe needs at least {bytes} bytes, more than the {limit} bytes \
+         the reader decodes in one batch: a corrupt file or a single row too large to read"
+    )]
+    BatchTooLarge { bytes: usize, limit: usize },
+
     #[error("Failed to decode proto, source: {source}")]
     DecodeProto {
         source: crate::orc::proto::wire::ProtoError,
@@ -325,6 +333,21 @@ impl IntoError<NoneError> for OffsetOverflowSnafu {
     }
 }
 leaf_methods!(OffsetOverflowSnafu);
+
+/// Selector of [`OrcError::BatchTooLarge`].
+pub(crate) struct BatchTooLargeSnafu {
+    pub(crate) bytes: usize,
+    pub(crate) limit: usize,
+}
+impl IntoError<NoneError> for BatchTooLargeSnafu {
+    fn into_error(self, _: NoneError) -> OrcError {
+        OrcError::BatchTooLarge {
+            bytes: self.bytes,
+            limit: self.limit,
+        }
+    }
+}
+leaf_methods!(BatchTooLargeSnafu);
 
 /// Selector of [`OrcError::MismatchedSchema`].
 pub(crate) struct MismatchedSchemaSnafu {

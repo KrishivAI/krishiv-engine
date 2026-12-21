@@ -610,6 +610,21 @@ const STREAMS_PER_COLUMN: usize = 3;
 /// The widest fixed Arrow slot a column's value takes in a batch: a string view or a decimal.
 const ARROW_SLOT_BYTES: usize = 16;
 
+/// How many times its stored bytes a row is guessed to take decoded, for a stripe's first batch:
+/// a compressed row inflates, and an Arrow value is wider than its encoding.
+const FIRST_BATCH_INFLATION: u64 = 8;
+
+/// The rows of a stripe's first batch: as many as fit the decoder's target at the stripe's
+/// stored bytes per row times [`FIRST_BATCH_INFLATION`] plus a slot per column, so a stripe of
+/// large rows starts with a small batch; later batches follow what they measure.
+fn first_rows(unit: &ScanUnit, leaves: usize) -> usize {
+    let stored = (unit.bytes.end - unit.bytes.start).div_ceil(unit.rows.max(1));
+    let per_row = stored
+        .saturating_mul(FIRST_BATCH_INFLATION)
+        .saturating_add((ARROW_SLOT_BYTES as u64).saturating_mul(leaves as u64));
+    crate::orc::array_decoder::next_rows(usize::try_from(per_row).unwrap_or(usize::MAX), BATCH_ROWS)
+}
+
 /// The decoder of one split's stripes.
 struct OrcDecoder {
     meta: Arc<OrcMetadata>,
@@ -761,7 +776,8 @@ impl OrcDecoder {
             BATCH_ROWS,
             selection,
         )
-        .map_err(|e| corrupt(e.to_string()))?;
+        .map_err(|e| corrupt(e.to_string()))?
+        .with_first_rows(first_rows(unit, self.leaves));
         let decode = self.decode_bytes(unit);
         self.open = Some(Open {
             decoder: Some(decoder),
@@ -930,7 +946,13 @@ impl Decoder for OrcDecoder {
     }
 
     fn working_bytes(&self) -> usize {
-        self.open.as_ref().map_or(0, |o| o.decode)
+        // Krishiv: what the last batch and the stripe's dictionaries took, when more than the
+        // estimate, so the share follows a stripe of large rows (review of b59ea8cc3, finding 2).
+        self.open.as_ref().map_or(0, |o| {
+            o.decoder
+                .as_ref()
+                .map_or(o.decode, |d| o.decode.max(d.decoded_bytes()))
+        })
     }
 
     fn next_decode_bytes(&self) -> usize {

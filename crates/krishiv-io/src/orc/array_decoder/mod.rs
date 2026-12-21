@@ -68,6 +68,7 @@ use self::struct_decoder::StructArrayDecoder;
 use self::timestamp::{new_timestamp_decoder, new_timestamp_instant_decoder};
 use self::union::UnionArrayDecoder;
 
+mod budget;
 mod decimal;
 mod list;
 mod map;
@@ -75,6 +76,8 @@ mod string;
 mod struct_decoder;
 mod timestamp;
 mod union;
+
+pub(crate) use budget::{BatchBytes, next_rows};
 
 pub(crate) trait ArrayBatchDecoder: Send {
     /// Used as base for decoding ORC columns into Arrow arrays. Provide an input `batch_size`
@@ -370,6 +373,9 @@ pub(crate) struct NaiveStripeDecoder {
     decoders: Vec<Box<dyn ArrayBatchDecoder>>,
     index: usize,
     batch_size: usize,
+    /// Krishiv: the rows of the next batch, at most `batch_size`: chosen from the bytes per row
+    /// the last batch took ([`budget::next_rows`]).
+    rows: usize,
     number_of_rows: usize,
     row_selection: Option<RowSelection>,
     selection_index: usize,
@@ -406,7 +412,8 @@ impl NaiveStripeDecoder {
             let row_count = run_rows.saturating_sub(self.selection_consumed);
             let remaining = self.number_of_rows - self.index;
             // Skips go in batch-sized chunks too, so one step never allocates for a whole stripe.
-            let actual = row_count.min(self.batch_size).min(remaining);
+            let step = if is_skip { self.batch_size } else { self.rows };
+            let actual = row_count.min(step).min(remaining);
 
             if actual == 0 {
                 // Nothing left of this selector in this stripe; try the next one
@@ -456,14 +463,13 @@ impl Iterator for NaiveStripeDecoder {
                 self.next_with_row_selection()
             } else {
                 // No row selection - decode normally
-                let record = self
-                    .decode_next_batch(self.number_of_rows - self.index)
-                    .transpose()?;
+                let actual = self.rows.min(self.number_of_rows - self.index);
+                let record = self.decode_next_batch(actual).transpose()?;
                 if record.is_err() {
                     // Column streams may now sit at different positions: end the stripe.
                     self.failed = true;
                 }
-                self.index += self.batch_size;
+                self.index += actual;
                 Some(record)
             }
         } else {
@@ -597,32 +603,42 @@ pub(crate) fn array_decoder_factory(
         }
     };
 
-    Ok(decoder)
+    Ok(budget::Charged::wrap(
+        decoder,
+        hinted_arrow_type,
+        Arc::clone(stripe.bytes()),
+    ))
 }
 
 impl NaiveStripeDecoder {
-    fn inner_decode_next_batch(&mut self, remaining: usize) -> Result<Vec<ArrayRef>> {
-        let chunk = self.batch_size.min(remaining);
-
+    /// The next `rows` rows of every column. Krishiv: the stripe's byte count starts again for
+    /// the batch, and what the batch took picks the next batch's rows.
+    fn inner_decode_next_batch(&mut self, rows: usize) -> Result<Vec<ArrayRef>> {
         let mut fields = Vec::with_capacity(self.stripe.columns().len());
 
+        let bytes = Arc::clone(self.stripe.bytes());
+        bytes.start_batch();
         for decoder in &mut self.decoders {
-            let array = decoder.next_batch(chunk, None)?;
+            let array = decoder.next_batch(rows, None)?;
             if array.is_empty() {
                 break;
             } else {
                 fields.push(array);
             }
         }
+        if rows > 0 {
+            self.rows = budget::next_rows(bytes.batch().div_ceil(rows), self.batch_size);
+        }
 
         Ok(fields)
     }
 
-    fn decode_next_batch(&mut self, remaining: usize) -> Result<Option<RecordBatch>> {
-        let fields = self.inner_decode_next_batch(remaining)?;
+    /// The next `rows` rows as a batch; `None` for none.
+    fn decode_next_batch(&mut self, rows: usize) -> Result<Option<RecordBatch>> {
+        let fields = self.inner_decode_next_batch(rows)?;
 
         if fields.is_empty() {
-            if remaining == 0 {
+            if rows == 0 {
                 Ok(None)
             } else {
                 // In case of empty projection, we need to create a RecordBatch with `row_count` only
@@ -631,8 +647,7 @@ impl NaiveStripeDecoder {
                     RecordBatch::try_new_with_options(
                         Arc::clone(&self.schema_ref),
                         fields,
-                        &RecordBatchOptions::new()
-                            .with_row_count(Some(self.batch_size.min(remaining))),
+                        &RecordBatchOptions::new().with_row_count(Some(rows)),
                     )
                     .context(error::ConvertRecordBatchSnafu)?,
                 ))
@@ -677,12 +692,26 @@ impl NaiveStripeDecoder {
             decoders,
             index: 0,
             batch_size,
+            rows: batch_size,
             number_of_rows,
             row_selection,
             selection_index: 0,
             selection_consumed: 0,
             failed: false,
         })
+    }
+
+    /// Krishiv: read the first batch as `rows` rows (at most the batch size), as a caller that
+    /// expects large rows estimates; later batches follow the bytes per row they measure.
+    pub(crate) fn with_first_rows(mut self, rows: usize) -> Self {
+        self.rows = rows.clamp(1, self.batch_size.max(1));
+        self
+    }
+
+    /// Krishiv: the bytes the stripe holds (dictionaries) and the last batch took.
+    pub(crate) fn decoded_bytes(&self) -> usize {
+        let bytes = self.stripe.bytes();
+        bytes.held().saturating_add(bytes.batch())
     }
 
     /// Skip the specified number of rows by calling skip_values on each decoder
@@ -730,6 +759,37 @@ mod stripe_tests {
     const UNION: &[u8] = include_bytes!(
         "../../../../../tests/fixtures/orc/apache-orc/TestOrcFile.testUnionAndTimestamp.orc"
     );
+
+    const LIST_BOMB: &[u8] =
+        include_bytes!("../../../../../tests/fixtures/orc/crafted/list-length-bomb.orc");
+
+    #[test]
+    fn a_list_bomb_is_refused_before_its_child_allocates() {
+        let mut d = decoder(LIST_BOMB, 4096, None);
+        let e = d.next().unwrap().unwrap_err().to_string();
+        // The row (struct 1 byte, list 13) and the child's 134,217,850 values at 9 bytes each,
+        // refused before the vector is made.
+        assert!(e.contains("1207960663 bytes"), "{e}");
+        assert!(e.contains("268435456 bytes"), "{e}");
+        assert!(d.next().is_none());
+    }
+
+    #[test]
+    fn batches_follow_the_rows_chosen_and_read_every_row_once() {
+        let all = rows(decoder(UNION, 1024, None));
+        let mut d = decoder(UNION, 1024, None).with_first_rows(7);
+        let sizes: Vec<usize> = d.by_ref().take(3).map(|b| b.unwrap().num_rows()).collect();
+        // A first batch of 7 rows, then the measured bytes per row allow the whole batch size.
+        assert_eq!(sizes, [7, 1024, 1024]);
+        assert!(d.decoded_bytes() > 0);
+        let rest = rows(d);
+        assert_eq!(7 + 2048 + rest.len(), all.len());
+        for (got, want) in rest.iter().zip(&all[2055..]) {
+            for (g, e) in got.iter().zip(want) {
+                assert_eq!(g.to_data(), e.to_data());
+            }
+        }
+    }
 
     /// A decoder over the first stripe of `bytes`, `batch` rows a batch, keeping `selection`.
     fn decoder(bytes: &[u8], batch: usize, selection: Option<RowSelection>) -> NaiveStripeDecoder {
