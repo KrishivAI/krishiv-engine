@@ -351,6 +351,8 @@ mod act_as_tests;
 #[cfg(test)]
 mod call_tests;
 #[cfg(test)]
+mod dml_tests;
+#[cfg(test)]
 mod read_tests;
 #[cfg(test)]
 mod rewrite_sort_tests;

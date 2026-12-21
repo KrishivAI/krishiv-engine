@@ -201,6 +201,9 @@ def decode_arm(f: Field) -> str:
         raise SystemExit(f"unsupported repeated {f.kind}")
     if f.kind == "message":
         return f"r.merge_message(tag, wire, self.{fname}.get_or_insert_with(Default::default))?"
+    if f.kind == "enumeration" and f.target:
+        # Krishiv: a value the enum does not name is refused, never read as the default.
+        return f"self.{fname} = Some(r.enumeration::<{f.target}>(tag, wire)?)"
     reader = "int32" if f.kind == "enumeration" else f.kind
     return f"self.{fname} = Some(r.{reader}(tag, wire)?)"
 

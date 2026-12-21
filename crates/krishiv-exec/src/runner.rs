@@ -284,6 +284,60 @@ fn with_filter_order(
     deps
 }
 
+/// The `(pipeline, filter)` pairs of filters a pipeline applies (`applies`)
+/// whose publisher (`publishes`) it does not wait for under `deps`: none
+/// finalizes before the pipeline starts (one running with it or after it, or
+/// none in this plan). Their Spark dynamic partition pruning mark comes off
+/// (design `0.4-VS1-variant-shredding.md` §4 item 2 (c)): a scan prunes by
+/// such a filter only if its value is there when it starts.
+fn unwaited_filters(
+    deps: &[Vec<usize>],
+    sinks: &[OperatorId],
+    applies: &[Vec<FilterId>],
+    publishes: &[Vec<FilterId>],
+) -> Vec<(usize, FilterId)> {
+    let mut out = Vec::new();
+    for (consumer, filters) in applies.iter().enumerate() {
+        for &filter in filters {
+            let waited = publishes.iter().enumerate().any(|(publisher, published)| {
+                published.contains(&filter) && finalizes_before(publisher, consumer, deps, sinks)
+            });
+            if !waited {
+                out.push((consumer, filter));
+            }
+        }
+    }
+    out
+}
+
+/// Whether `other` has finalized before `pipeline` starts: it is a direct
+/// or transitive dependency of `pipeline`'s group (pipelines with one sink
+/// start together, and a group finalizes as one).
+fn finalizes_before(
+    other: usize,
+    pipeline: usize,
+    deps: &[Vec<usize>],
+    sinks: &[OperatorId],
+) -> bool {
+    let members = |p: usize| (0..sinks.len()).filter(move |&m| sinks[m] == sinks[p]);
+    let mut seen = vec![false; deps.len()];
+    let mut stack: Vec<usize> = members(pipeline)
+        .flat_map(|m| deps[m].iter().copied())
+        .collect();
+    while let Some(next) = stack.pop() {
+        for member in members(next) {
+            if member == other {
+                return true;
+            }
+            if !seen[member] {
+                seen[member] = true;
+                stack.extend(&deps[member]);
+            }
+        }
+    }
+    false
+}
+
 /// Whether `pipeline` starts with `other`, or only after it has finalized.
 fn runs_with_or_after(
     pipeline: usize,
@@ -324,18 +378,23 @@ async fn run_pipelines(
     let sinks: Vec<OperatorId> = pipelines.iter().map(|p| p.sink.0).collect();
     let group =
         |i: usize| -> Vec<usize> { (0..sinks.len()).filter(|&j| sinks[j] == sinks[i]).collect() };
+    let applies: Vec<Vec<FilterId>> = pipelines
+        .iter()
+        .map(|p| p.source.1.runtime_filters())
+        .collect();
+    let publishes: Vec<Vec<FilterId>> = pipelines
+        .iter()
+        .map(|p| p.sink.1.published_filters())
+        .collect();
     let deps = with_filter_order(
         pipelines.iter().map(|p| p.deps.clone()).collect(),
         &sinks,
-        &pipelines
-            .iter()
-            .map(|p| p.source.1.runtime_filters())
-            .collect::<Vec<_>>(),
-        &pipelines
-            .iter()
-            .map(|p| p.sink.1.published_filters())
-            .collect::<Vec<_>>(),
+        &applies,
+        &publishes,
     );
+    for (consumer, filter) in unwaited_filters(&deps, &sinks, &applies, &publishes) {
+        pipelines[consumer].source.1.unmark_spark_dpp(filter);
+    }
     let mut todo: Vec<Option<Pipeline>> = pipelines.into_iter().map(Some).collect();
     let mut done = vec![false; todo.len()];
     let mut finalized: HashMap<OperatorId, GlobalState> = HashMap::new();
@@ -1035,7 +1094,7 @@ async fn await_drivers(query: &QueryContext, handles: &mut Drivers) {
 mod filter_order_tests {
     use krishiv_io::FilterId;
 
-    use super::with_filter_order;
+    use super::{unwaited_filters, with_filter_order};
     use crate::OperatorId;
 
     fn sinks(ids: &[u32]) -> Vec<OperatorId> {
@@ -1104,5 +1163,69 @@ mod filter_order_tests {
             &[vec![g], vec![f]],
         );
         assert_eq!(deps, [vec![1], vec![]]);
+    }
+
+    /// A filter whose publisher finalizes first (directly, transitively or
+    /// through a fan-in member's dependency) is waited for; one published
+    /// by a pipeline running after or with the consumer, by the consumer's
+    /// own pipeline, or by no pipeline of the plan is not, so its Spark DPP
+    /// mark comes off.
+    #[test]
+    fn unwaited_filters_are_those_whose_publisher_does_not_finalize_first() {
+        let f = FilterId(1);
+        let g = FilterId(2);
+        // Direct and transitive: 2 depends on 1, which depends on 0.
+        let chain = vec![vec![], vec![0], vec![1]];
+        let unwaited = unwaited_filters(
+            &chain,
+            &sinks(&[0, 1, 2]),
+            &[vec![], vec![], vec![f, g]],
+            &[vec![f], vec![g], vec![]],
+        );
+        assert!(unwaited.is_empty());
+        // The publisher runs after the consumer (the cycle case of
+        // `with_filter_order`): 0 applies 2's filter.
+        let deps = with_filter_order(
+            chain,
+            &sinks(&[0, 1, 2]),
+            &[vec![f], vec![], vec![]],
+            &[vec![], vec![], vec![f]],
+        );
+        assert_eq!(
+            unwaited_filters(
+                &deps,
+                &sinks(&[0, 1, 2]),
+                &[vec![f], vec![], vec![]],
+                &[vec![], vec![], vec![f]]
+            ),
+            [(0, f)]
+        );
+        // Fan-in: 0 and 1 share a sink, 1 depends on 2 (the publisher),
+        // so 0 starts after 2 finalized.
+        let fan_in = vec![vec![], vec![2], vec![]];
+        assert!(
+            unwaited_filters(
+                &fan_in,
+                &sinks(&[9, 9, 2]),
+                &[vec![f], vec![], vec![]],
+                &[vec![], vec![], vec![f]]
+            )
+            .is_empty()
+        );
+        // A fan-in member publishing it runs with the consumer.
+        assert_eq!(
+            unwaited_filters(
+                &[vec![], vec![]],
+                &sinks(&[9, 9]),
+                &[vec![f], vec![]],
+                &[vec![], vec![f]]
+            ),
+            [(0, f)]
+        );
+        // Its own pipeline, and no publisher in the plan.
+        assert_eq!(
+            unwaited_filters(&[vec![]], &sinks(&[0]), &[vec![f, g]], &[vec![f]]),
+            [(0, f), (0, g)]
+        );
     }
 }

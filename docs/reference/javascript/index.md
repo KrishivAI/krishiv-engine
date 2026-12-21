@@ -4226,6 +4226,78 @@ Spark's `width_bucket`.
 widthBucket(v: ColumnOrName, min: ColumnOrName, max: ColumnOrName, numBucket: ColumnOrName | number | bigint): Column
 ```
 
+### `xpath`
+
+Spark's `xpath`.
+
+```ts
+xpath(xml: ColumnOrName, path: ColumnOrName): Column
+```
+
+### `xpathBoolean`
+
+Spark's `xpath_boolean`.
+
+```ts
+xpathBoolean(xml: ColumnOrName, path: ColumnOrName): Column
+```
+
+### `xpathDouble`
+
+Spark's `xpath_double`.
+
+```ts
+xpathDouble(xml: ColumnOrName, path: ColumnOrName): Column
+```
+
+### `xpathFloat`
+
+Spark's `xpath_float`.
+
+```ts
+xpathFloat(xml: ColumnOrName, path: ColumnOrName): Column
+```
+
+### `xpathInt`
+
+Spark's `xpath_int`.
+
+```ts
+xpathInt(xml: ColumnOrName, path: ColumnOrName): Column
+```
+
+### `xpathLong`
+
+Spark's `xpath_long`.
+
+```ts
+xpathLong(xml: ColumnOrName, path: ColumnOrName): Column
+```
+
+### `xpathNumber`
+
+Spark's `xpath_number`.
+
+```ts
+xpathNumber(xml: ColumnOrName, path: ColumnOrName): Column
+```
+
+### `xpathShort`
+
+Spark's `xpath_short`.
+
+```ts
+xpathShort(xml: ColumnOrName, path: ColumnOrName): Column
+```
+
+### `xpathString`
+
+Spark's `xpath_string`.
+
+```ts
+xpathString(xml: ColumnOrName, path: ColumnOrName): Column
+```
+
 ### `xxhash64`
 
 Spark's `xxhash64`.
