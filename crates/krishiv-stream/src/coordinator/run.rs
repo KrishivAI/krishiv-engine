@@ -39,6 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_types::stream::{
@@ -124,6 +125,10 @@ pub struct Resume {
     /// The continuous loop's stored cut files (R10 replay), any order; the epoch-batched loop
     /// has none and ignores them.
     pub cuts: Vec<crate::record::EpochCut>,
+    /// The newest commit marker's epoch (S0 §5.3 step 4); `None` when no group was committed.
+    /// The durable epochs after it are the open lake-commit group, which
+    /// [`EpochBatchedLoop::close_group`] commits (S0 §5.4 step 4 at a restart).
+    pub committed: Option<EpochId>,
 }
 
 /// What bounds each cut (S4 §2, §3).
@@ -159,7 +164,9 @@ pub struct EpochBatchedLoop<'a> {
     /// A restart's record of the next epoch, replayed as it is.
     replay: Option<EpochRecord>,
     last_eviction_us: i64,
+    /// The durable epochs of the open lake-commit group (S0 §2.5), and the newest of them.
     open_in_group: u32,
+    open_last: Option<EpochId>,
     poisoned: bool,
     /// The profile written into each record this run creates (S4 §1).
     profile: ProfileKind,
@@ -209,6 +216,7 @@ impl<'a> EpochBatchedLoop<'a> {
             replay: None,
             last_eviction_us: 0,
             open_in_group: 0,
+            open_last: None,
             poisoned: false,
             profile: ProfileKind::EpochBatched,
             bound: CutBound::Limit,
@@ -359,6 +367,13 @@ impl<'a> EpochBatchedLoop<'a> {
         self.previous_end = previous_end;
         self.replay = replay;
         self.next = next;
+        if let Some(durable) = resume.durable {
+            let after = resume.committed.map_or(0, |c| c.0.saturating_add(1));
+            if durable.0 >= after {
+                self.open_in_group = u32::try_from(durable.0 - after + 1).unwrap_or(u32::MAX);
+                self.open_last = Some(durable);
+            }
+        }
         Ok(self)
     }
 
@@ -418,6 +433,88 @@ impl<'a> EpochBatchedLoop<'a> {
         &self.core.closed
     }
 
+    /// Commits the open lake-commit group, closed by its newest durable epoch: the sinks'
+    /// prepared transactions up to it, then `commits/<c>` (S0 §5.3 step 4), then `Committed`.
+    /// `Some(())` when done or nothing was open, `None` on `Cancel`.
+    async fn commit_group(&mut self) -> Result<Option<()>, KrishivError> {
+        let Some(epoch) = self.open_last else {
+            return Ok(Some(()));
+        };
+        self.core.io.writer().commit(epoch).await?;
+        let bytes = encode_marker(epoch, self.core.config.writer)
+            .map_err(|e| internal(format!("epoch {} commit marker: {e}", epoch.0)))?;
+        self.core.lane.push(Write {
+            epoch,
+            kind: WriteKind::Commit,
+            path: marker_path(epoch),
+            bytes,
+        })?;
+        let Some(()) = self.core.wait_write(epoch, WriteKind::Commit).await? else {
+            return Ok(None);
+        };
+        self.open_in_group = 0;
+        self.open_last = None;
+        // A restart's group (S0 §5.4 step 4) holds epochs this process did not run.
+        if self.core.tracker.tracks(epoch) {
+            self.core.tracker.committed(epoch)?;
+        }
+        Ok(Some(()))
+    }
+
+    /// Closes the open lake-commit group early (S0 §2.5): a triggered run's end (S4 §3), or a
+    /// restart's open group (S0 §5.4 step 4): `Some(())` when done (nothing is written when no
+    /// group is open), `None` on `Cancel`. Sending `End` to the tasks afterwards is the
+    /// caller's.
+    ///
+    /// # Errors
+    /// A sink's commit or the marker's write failed, or the loop already failed (R12).
+    pub async fn close_group(&mut self) -> Result<Option<()>, KrishivError> {
+        self.enter()?;
+        let outcome = self.commit_group().await;
+        self.leave(outcome, Option::is_none).await
+    }
+
+    /// Waits for `sleep` (the driver's idle or interval wait) while the coordinator's events
+    /// are read, so a `Cancel` or a task's loss ends the wait (S4 §2): `Some(())` when `sleep`
+    /// finished, `None` on `Cancel`.
+    ///
+    /// # Errors
+    /// A task of this generation was lost, or the loop already failed (R12).
+    pub async fn idle(&mut self, sleep: BoxFuture<'_, ()>) -> Result<Option<()>, KrishivError> {
+        self.enter()?;
+        let outcome = self.core.idle(sleep).await;
+        self.leave(outcome, Option::is_none).await
+    }
+
+    /// R12: refuses a call after a failure or `Cancelled`, and marks the loop busy.
+    fn enter(&mut self) -> Result<(), KrishivError> {
+        if self.poisoned {
+            return Err(internal(
+                "the coordinator loop was called after it failed or was cancelled".to_owned(),
+            ));
+        }
+        self.poisoned = true;
+        Ok(())
+    }
+
+    /// R12: a failure drops the queued writes and lets the one in flight finish; `Cancelled`
+    /// leaves the loop refusing calls.
+    async fn leave<T>(
+        &mut self,
+        outcome: Result<T, KrishivError>,
+        cancelled: impl Fn(&T) -> bool,
+    ) -> Result<T, KrishivError> {
+        match &outcome {
+            Err(_) => {
+                let _dropped = self.core.lane.fail();
+                self.core.drain().await;
+            }
+            Ok(done) if cancelled(done) => {}
+            Ok(_) => self.poisoned = false,
+        }
+        outcome
+    }
+
     /// Cuts and runs the next epoch. `batch_timestamp_us` is its `current_timestamp()`;
     /// `operators` the stateful operators' R8 view.
     ///
@@ -429,26 +526,12 @@ impl<'a> EpochBatchedLoop<'a> {
         batch_timestamp_us: i64,
         operators: &[OperatorNoData],
     ) -> Result<EpochOutcome, KrishivError> {
-        if self.poisoned {
-            return Err(internal(
-                "the coordinator loop was called after it failed or was cancelled".to_owned(),
-            ));
-        }
-        self.poisoned = true;
+        self.enter()?;
         // R15: an ended task's unfinished splits have no owner now; the next epoch's split list
         // gives each to a live task from the previous end.
         self.core.orphaned.clear();
         let outcome = self.epoch(batch_timestamp_us, operators).await;
-        match outcome {
-            Err(_) => {
-                let _dropped = self.core.lane.fail();
-                self.core.drain().await;
-            }
-            // The query is cancelled: no later epoch of it runs.
-            Ok(EpochOutcome::Cancelled) => {}
-            Ok(_) => self.poisoned = false,
-        }
-        outcome
+        self.leave(outcome, |o| *o == EpochOutcome::Cancelled).await
     }
 
     async fn epoch(
@@ -588,22 +671,11 @@ impl<'a> EpochBatchedLoop<'a> {
         self.core.tracker.durable(epoch)?;
         // `Committed` when the group closes.
         self.open_in_group += 1;
-        if self.open_in_group >= self.core.config.commit_every.max(1) {
-            self.open_in_group = 0;
-            self.core.io.writer().commit(epoch).await?;
-            // §5.3 step 4: `commits/<c>` once every sink returned, then `Committed`.
-            let bytes = encode_marker(epoch, self.core.config.writer)
-                .map_err(|e| internal(format!("epoch {} commit marker: {e}", epoch.0)))?;
-            self.core.lane.push(Write {
-                epoch,
-                kind: WriteKind::Commit,
-                path: marker_path(epoch),
-                bytes,
-            })?;
-            let Some(()) = self.core.wait_write(epoch, WriteKind::Commit).await? else {
-                return Ok(EpochOutcome::Cancelled);
-            };
-            self.core.tracker.committed(epoch)?;
+        self.open_last = Some(epoch);
+        if self.open_in_group >= self.core.config.commit_every.max(1)
+            && self.commit_group().await?.is_none()
+        {
+            return Ok(EpochOutcome::Cancelled);
         }
         self.core.release(epoch).await?;
         self.next = epoch

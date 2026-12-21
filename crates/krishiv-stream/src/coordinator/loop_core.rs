@@ -396,6 +396,39 @@ impl<'a> LoopCore<'a> {
         }
     }
 
+    /// Waits for `sleep` (the driver's idle or interval wait, S4 §2) while reading events, so a
+    /// `Cancel` or a task's loss is seen at once: `Some(())` when `sleep` finished, `None` on
+    /// `Cancel` (the write in flight finished first, R12); a loss of this generation's task is
+    /// the error `on_event` gives.
+    pub(crate) async fn idle(
+        &mut self,
+        sleep: BoxFuture<'_, ()>,
+    ) -> Result<Option<()>, KrishivError> {
+        let mut sleep = sleep;
+        loop {
+            let step = {
+                let step = self.step();
+                futures::pin_mut!(step);
+                match select(step, &mut sleep).await {
+                    Either::Left((step, _)) => step,
+                    Either::Right(((), _)) => return Ok(Some(())),
+                }
+            };
+            match step {
+                Step::Event(event) => {
+                    if !self.on_event(event)? {
+                        let _dropped = self.lane.fail();
+                        self.drain().await;
+                        return Ok(None);
+                    }
+                }
+                Step::Write(done) => {
+                    let _ = Self::on_write(done)?;
+                }
+            }
+        }
+    }
+
     /// Waits until every task `epoch` waits for acked; `None` on `Cancel`.
     pub(crate) async fn wait_acks(&mut self, epoch: EpochId) -> Result<Option<()>, KrishivError> {
         while !self.tracker.all_acked(epoch) {

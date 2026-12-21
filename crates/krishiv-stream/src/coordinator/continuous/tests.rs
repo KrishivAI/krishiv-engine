@@ -834,6 +834,7 @@ async fn read_back(store: &LogStore) -> (Resume, Offsets) {
         durable,
         ended_splits: BTreeSet::new(),
         cuts,
+        committed: None,
     };
     (resume, restored)
 }

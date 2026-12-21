@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use futures::future::FutureExt;
+use futures::future::{BoxFuture, FutureExt};
 
 /// Runs `f` to its end on a current-thread runtime (the driver's futures are local).
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
@@ -96,6 +96,8 @@ struct Script {
     starts_ms: Vec<i64>,
     bounds: Vec<CutBound>,
     wrapped_asked: Vec<BTreeSet<SourceId>>,
+    /// How many times the run closed its lake-commit group.
+    closes: u32,
 }
 
 impl Script {
@@ -109,6 +111,7 @@ impl Script {
             starts_ms: Vec::new(),
             bounds: Vec::new(),
             wrapped_asked: Vec::new(),
+            closes: 0,
         }
     }
 }
@@ -154,6 +157,21 @@ impl EpochRunner for Script {
 
     fn next_epoch(&self) -> EpochId {
         EpochId(self.next)
+    }
+
+    fn idle<'a>(
+        &'a mut self,
+        sleep: BoxFuture<'a, ()>,
+    ) -> LocalBoxFuture<'a, Result<Option<()>, KrishivError>> {
+        Box::pin(async move {
+            sleep.await;
+            Ok(Some(()))
+        })
+    }
+
+    fn close_group(&mut self) -> LocalBoxFuture<'_, Result<Option<()>, KrishivError>> {
+        self.closes += 1;
+        std::future::ready(Ok(Some(()))).boxed_local()
     }
 }
 
@@ -266,7 +284,8 @@ fn t4_once_ignores_read_limits_runs_one_epoch_and_terminates() {
 }
 
 /// T4 (GOLD-S `5.once_after_uncommitted_batch1`: the Once run re-ran batch 1 only): a restart's
-/// stored record is run alone, as recorded, with no new bound.
+/// stored record is run alone, as recorded, with no new bound; Spark still logs the read-limit
+/// WARN (MBE 357-369, at the executor's setup), and the run's end closes the commit group.
 #[test]
 fn t4_once_after_an_undurable_record_runs_only_that_record() {
     let env = Env::at(0);
@@ -282,7 +301,14 @@ fn t4_once_after_an_undurable_record_runs_only_that_record() {
     assert_eq!(end, Some(DriveEnd::Terminated));
     assert_eq!(script.starts_ms.len(), 1);
     assert!(script.bounds.is_empty());
-    assert!(env.warns().is_empty());
+    assert_eq!(
+        env.warns(),
+        vec![
+            "The read limit MaxFiles: 1 for source0 is ignored when Trigger.Once is used."
+                .to_owned()
+        ]
+    );
+    assert_eq!(script.closes, 1);
 }
 
 /// T5 (GOLD-S `4.availableNow_file_maxFiles1`: batches 0-2, then the query ends): epochs until a
@@ -390,10 +416,15 @@ fn t7_with_the_wrapper_the_unsupported_source_is_wrapped() {
     assert_eq!(
         env.warns(),
         [
+            "Activating the wrapper implementation of Trigger.AvailableNow for source [source1]. \
+             Note that this might introduce possibility of deduplication, dataloss, correctness \
+             issue. Enable the config with extreme care. We strongly recommend to contact the data \
+             source developer to support Trigger.AvailableNow.",
             "The read limit MaxRows: 5 is ignored because source source1 does not support running \
           Trigger.AvailableNow queries."
         ]
     );
+    assert_eq!(script.closes, 1);
 }
 
 #[test]
@@ -433,7 +464,7 @@ fn the_continuous_profile_is_not_driven_here() {
 #[test]
 fn the_driver_reads_sparks_keys_with_sparks_defaults() {
     assert_eq!(
-        DriverConf::from_settings(&BTreeMap::new()),
+        DriverConf::from_settings(&BTreeMap::new()).expect("defaults"),
         DriverConf::default()
     );
     let settings: BTreeMap<String, String> = [
@@ -448,11 +479,29 @@ fn the_driver_reads_sparks_keys_with_sparks_defaults() {
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
     .collect();
     assert_eq!(
-        DriverConf::from_settings(&settings),
+        DriverConf::from_settings(&settings).expect("valid"),
         DriverConf {
             polling_delay: Duration::from_millis(25),
             no_data_progress_interval: Duration::from_secs(3),
             available_now_wrapper: true,
         }
     );
+}
+
+#[test]
+fn the_driver_refuses_values_that_do_not_parse() {
+    for (key, value) in [
+        ("spark.sql.streaming.pollingDelay", "soon"),
+        ("spark.sql.streaming.noDataProgressEventInterval", "-"),
+        (
+            "spark.sql.streaming.triggerAvailableNowWrapper.enabled",
+            "yes",
+        ),
+    ] {
+        let settings = BTreeMap::from([(key.to_owned(), value.to_owned())]);
+        let Err(e) = DriverConf::from_settings(&settings) else {
+            panic!("{key}={value} is refused");
+        };
+        assert!(e.to_string().contains(key), "{e}");
+    }
 }

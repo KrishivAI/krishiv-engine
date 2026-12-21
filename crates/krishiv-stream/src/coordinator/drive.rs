@@ -18,6 +18,10 @@
 //!   shouldRunAnotherBatch` is `true`) gets a no-data epoch at every cut, so such a run does not end
 //!   by itself.
 //!
+//! A triggered run's end closes the open lake-commit group (S0 §2.5) before `Terminated`; sending
+//! `End` to the tasks and the query's state are the caller's. Every wait of the driver (the
+//! polling delay, the interval) runs through [`EpochRunner::idle`], so a `Cancel` or a task's
+//! loss ends it at once.
 //! The driver runs on a [`DriverEnv`] (clock, operators' R8 view, progress and logs), so the sim
 //! and the tests drive it on a fake clock.
 
@@ -25,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use futures::future::{BoxFuture, LocalBoxFuture};
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue};
 use krishiv_types::stream::{EpochId, SourceId};
 
 use super::cut::OperatorNoData;
@@ -136,21 +140,43 @@ impl Default for DriverConf {
 
 impl DriverConf {
     /// The confs from a run's settings, Spark's defaults for keys not set (times as
-    /// [`spark_time`]).
-    #[must_use]
-    pub fn from_settings(settings: &BTreeMap<String, String>) -> Self {
+    /// [`spark_time`], the wrapper flag `true` or `false`, either case).
+    ///
+    /// # Errors
+    /// `KRISHIV_INVALID_CONFIG_VALUE` for a value that does not parse (the session's conf layer
+    /// checks only empty values of these keys).
+    pub fn from_settings(settings: &BTreeMap<String, String>) -> Result<Self, KrishivError> {
+        let invalid = |key: &str, value: &str, reason: &str| -> KrishivError {
+            KrishivInvalidConfigValue {
+                value: format!("'{value}'"),
+                key: format!("\"{key}\""),
+                reason: reason.to_owned(),
+            }
+            .into()
+        };
+        let time = |key: &str| -> Result<Option<Duration>, KrishivError> {
+            settings.get(key).map_or(Ok(None), |v| {
+                spark_time(v)
+                    .map(Some)
+                    .ok_or_else(|| invalid(key, v, "it must be a time"))
+            })
+        };
         let mut conf = Self::default();
-        let time = |key: &str| settings.get(key).and_then(|v| spark_time(v));
-        if let Some(d) = time("spark.sql.streaming.pollingDelay") {
+        if let Some(d) = time("spark.sql.streaming.pollingDelay")? {
             conf.polling_delay = d;
         }
-        if let Some(d) = time("spark.sql.streaming.noDataProgressEventInterval") {
+        if let Some(d) = time("spark.sql.streaming.noDataProgressEventInterval")? {
             conf.no_data_progress_interval = d;
         }
-        if let Some(v) = settings.get("spark.sql.streaming.triggerAvailableNowWrapper.enabled") {
-            conf.available_now_wrapper = v.trim().eq_ignore_ascii_case("true");
+        let key = "spark.sql.streaming.triggerAvailableNowWrapper.enabled";
+        if let Some(v) = settings.get(key) {
+            conf.available_now_wrapper = match v.trim().to_ascii_lowercase().as_str() {
+                "true" => true,
+                "false" => false,
+                _ => return Err(invalid(key, v, "it must be a boolean")),
+            };
         }
-        conf
+        Ok(conf)
     }
 }
 
@@ -187,6 +213,15 @@ pub trait EpochRunner {
 
     /// The epoch the next cut takes (an idle progress's pending batch id).
     fn next_epoch(&self) -> EpochId;
+
+    /// [`EpochBatchedLoop::idle`].
+    fn idle<'a>(
+        &'a mut self,
+        sleep: BoxFuture<'a, ()>,
+    ) -> LocalBoxFuture<'a, Result<Option<()>, KrishivError>>;
+
+    /// [`EpochBatchedLoop::close_group`].
+    fn close_group(&mut self) -> LocalBoxFuture<'_, Result<Option<()>, KrishivError>>;
 }
 
 impl EpochRunner for EpochBatchedLoop<'_> {
@@ -219,6 +254,17 @@ impl EpochRunner for EpochBatchedLoop<'_> {
 
     fn next_epoch(&self) -> EpochId {
         EpochBatchedLoop::next_epoch(self)
+    }
+
+    fn idle<'a>(
+        &'a mut self,
+        sleep: BoxFuture<'a, ()>,
+    ) -> LocalBoxFuture<'a, Result<Option<()>, KrishivError>> {
+        Box::pin(EpochBatchedLoop::idle(self, sleep))
+    }
+
+    fn close_group(&mut self) -> LocalBoxFuture<'_, Result<Option<()>, KrishivError>> {
+        Box::pin(EpochBatchedLoop::close_group(self))
     }
 }
 
@@ -322,9 +368,12 @@ async fn epoch_batched(
                         at_ms: now,
                     });
                 }
-                // Spark sleeps `pollingDelay` after a tick that cut nothing.
-                env.sleep_until(now.saturating_add(millis(conf.polling_delay)))
-                    .await;
+                // Spark sleeps `pollingDelay` after a tick that cut nothing; a `Cancel` or a
+                // task's loss is seen during the sleep.
+                let sleep = env.sleep_until(now.saturating_add(millis(conf.polling_delay)));
+                if runner.idle(sleep).await?.is_none() {
+                    return Ok(DriveEnd::Cancelled);
+                }
             }
         }
         if interval_ms > 0 {
@@ -332,7 +381,9 @@ async fn epoch_batched(
             if elapsed > interval_ms {
                 env.warn(&falling_behind(interval_ms, elapsed));
             }
-            env.sleep_until(next_ms).await;
+            if runner.idle(env.sleep_until(next_ms)).await?.is_none() {
+                return Ok(DriveEnd::Cancelled);
+            }
         }
     }
 }
@@ -342,23 +393,24 @@ async fn once(
     runner: &mut dyn EpochRunner,
     env: &dyn DriverEnv,
 ) -> Result<DriveEnd, KrishivError> {
+    // Spark logs this at the executor's setup (MBE 357-369), replay or not.
+    for source in sources {
+        if let Some(limit) = &source.read_limit {
+            env.warn(&format!(
+                "The read limit {limit} for {} is ignored when Trigger.Once is used.",
+                source.name
+            ));
+        }
+    }
     // A restart's stored record runs alone, as recorded; no new cut (S4 §3.1, run item 5).
     if !runner.has_replay() {
-        for source in sources {
-            if let Some(limit) = &source.read_limit {
-                env.warn(&format!(
-                    "The read limit {limit} for {} is ignored when Trigger.Once is used.",
-                    source.name
-                ));
-            }
-        }
         runner.set_bound(CutBound::All);
     }
     let (outcome, _) = one_epoch(runner, env).await?;
-    Ok(match outcome {
-        EpochOutcome::Cancelled => DriveEnd::Cancelled,
-        EpochOutcome::Ran(_) | EpochOutcome::NoData => DriveEnd::Terminated,
-    })
+    match outcome {
+        EpochOutcome::Cancelled => Ok(DriveEnd::Cancelled),
+        EpochOutcome::Ran(_) | EpochOutcome::NoData => terminate(runner).await,
+    }
 }
 
 async fn available_now(
@@ -384,6 +436,14 @@ async fn available_now(
     }
     let wrapped: BTreeSet<SourceId> = unsupported.iter().map(|s| s.id).collect();
     for source in &unsupported {
+        // The wrapper's constructor (`AvailableNowDataStreamWrapper.scala` 33-37).
+        env.warn(&format!(
+            "Activating the wrapper implementation of Trigger.AvailableNow for source [{}]. Note \
+             that this might introduce possibility of deduplication, dataloss, correctness issue. \
+             Enable the config with extreme care. We strongly recommend to contact the data \
+             source developer to support Trigger.AvailableNow.",
+            source.name
+        ));
         if let Some(limit) = &source.read_limit {
             env.warn(&format!(
                 "The read limit {limit} is ignored because source {} does not support running \
@@ -404,10 +464,19 @@ async fn available_now(
                     "Finished processing all available data for the trigger, terminating this \
                      Trigger.AvailableNow query",
                 );
-                return Ok(DriveEnd::Terminated);
+                return terminate(runner).await;
             }
         }
     }
+}
+
+/// A triggered run's end (S4 §3): its last checkpoint closes the lake-commit group (S0 §2.5),
+/// so no sink transaction is left prepared; `End` to the tasks is the caller's.
+async fn terminate(runner: &mut dyn EpochRunner) -> Result<DriveEnd, KrishivError> {
+    Ok(match runner.close_group().await? {
+        Some(()) => DriveEnd::Terminated,
+        None => DriveEnd::Cancelled,
+    })
 }
 
 #[cfg(test)]

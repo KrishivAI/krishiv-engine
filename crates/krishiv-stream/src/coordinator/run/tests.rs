@@ -1248,6 +1248,7 @@ fn resumed<'a>(
         durable,
         ended_splits: BTreeSet::new(),
         cuts: Vec::new(),
+        committed: None,
     });
     match run {
         Ok(run) => run,
@@ -1386,6 +1387,7 @@ fn resume_refuses_a_missing_durable_record_and_a_record_past_the_next_epoch() {
         durable: Some(EpochId(3)),
         ended_splits: BTreeSet::new(),
         cuts: Vec::new(),
+        committed: None,
     });
     let Err(e) = missing else {
         panic!("a missing durable record is refused");
@@ -1413,6 +1415,7 @@ fn resume_refuses_a_missing_durable_record_and_a_record_past_the_next_epoch() {
         durable: None,
         ended_splits: BTreeSet::new(),
         cuts: Vec::new(),
+        committed: None,
     });
     let Err(e) = past else {
         panic!("a record past the next epoch is refused");
@@ -1431,6 +1434,7 @@ fn resume_refuses_a_missing_durable_record_and_a_record_past_the_next_epoch() {
         durable: None,
         ended_splits: BTreeSet::new(),
         cuts: Vec::new(),
+        committed: None,
     });
     let Err(e) = no_ends else {
         panic!("a record without ends is refused");
@@ -1439,3 +1443,4 @@ fn resume_refuses_a_missing_durable_record_and_a_record_past_the_next_epoch() {
 }
 
 mod bound;
+mod groups;
