@@ -113,6 +113,20 @@ pub fn unversioned_subtree_hash(plan: &LogicalPlan) -> u128 {
     XxHash3_128::oneshot(&enc.out)
 }
 
+/// The normalized digest of `plan` for the definition fingerprint: versions out, subquery
+/// aliases out, and only the scan columns in `keep` (all when `None`). Used by
+/// `crate::fingerprint`, which owns what the digest means.
+pub(crate) fn fingerprint_digest(plan: &LogicalPlan, keep: Option<HashSet<u64>>) -> u128 {
+    let mut enc = Encoder {
+        unversioned: true,
+        fingerprint: true,
+        keep,
+        ..Encoder::default()
+    };
+    enc.plan(plan, 0);
+    XxHash3_128::oneshot(&enc.out)
+}
+
 /// The normalized hash of an expression, except that the attribute ids in
 /// `pinned` keep their raw values: two copies of one subquery resolved apart
 /// hash equal only when they read the same enclosing-query columns in the
@@ -152,6 +166,12 @@ struct Encoder {
     semantic: bool,
     /// Leaves the scans' table versions out ([`unversioned_subtree_hash`]).
     unversioned: bool,
+    /// The definition fingerprint's mode (`crate::fingerprint`): table versions out, subquery
+    /// alias spelling out (a column list stays), and, when `keep` is set, only the scan columns
+    /// in it.
+    fingerprint: bool,
+    /// The raw ids of the scan columns a fingerprint keeps; `None` keeps them all.
+    keep: Option<HashSet<u64>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -705,8 +725,8 @@ impl Encoder {
 
     /// Writes `plan` as the digest of its encoding, computed once per node.
     fn plan(&mut self, plan: &LogicalPlan, bias: u64) {
-        if self.semantic
-            && let PlanNode::SubqueryAlias { input, .. } = &plan.node
+        if let PlanNode::SubqueryAlias { input, columns, .. } = &plan.node
+            && (self.semantic || (self.fingerprint && columns.is_empty()))
         {
             return self.plan(input, bias);
         }
@@ -752,8 +772,15 @@ impl Encoder {
             PlanNode::Scan(s) => {
                 self.tag("Scan");
                 self.source(&s.source, bias);
-                self.num(s.output.len() as u64);
-                for c in &s.output {
+                let keep = self.keep.take();
+                let kept: Vec<&BoundColumn> = s
+                    .output
+                    .iter()
+                    .filter(|c| keep.as_ref().is_none_or(|k| k.contains(&c.id.0)))
+                    .collect();
+                self.keep = keep;
+                self.num(kept.len() as u64);
+                for c in kept {
                     self.bound(c, bias);
                 }
                 if !self.unversioned {
@@ -950,7 +977,9 @@ impl Encoder {
             } => {
                 self.tag("SubqueryAlias");
                 // A relation cache finds a view in any letter case of its name, as Spark does.
-                if self.unversioned {
+                if self.fingerprint {
+                    // The alias is cosmetic once resolved: references are ids.
+                } else if self.unversioned {
                     self.text(&alias.to_lowercase());
                 } else {
                     self.text(alias);
