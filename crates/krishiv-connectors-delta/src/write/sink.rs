@@ -2,7 +2,7 @@
 //! [`DeltaWriteSink`] and [`NewDeltaTable`] (see the parent module).
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::cast::AsArray;
@@ -31,7 +31,11 @@ use krishiv_memory::{Seat, SeatState, SpillSignal};
 use krishiv_types::batch::Batch;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 
+pub(crate) use super::checkpoint::CancelOnDrop;
+#[cfg(test)]
+pub(super) use super::checkpoint::CheckpointSlot;
 use super::checkpoint::spawn_checkpoint;
+pub use super::checkpoint::{checkpoint_failures, checkpoints_skipped};
 use super::dml::RowLevelPlan;
 use super::files::{DriverWriter, FileLimits, Plan, Written, delete_files};
 use super::filter::{FilterRefusal, partition_predicate};
@@ -1159,7 +1163,7 @@ fn global_of(global: &GlobalState) -> Result<&WriteGlobal, KrishivError> {
 }
 
 /// How a write failed after its files were written.
-pub(super) enum Failure {
+pub(crate) enum Failure {
     /// Before its commit, or its commit surely did not land: the files are deleted.
     NotCommitted(KrishivError),
     /// The commit may have landed: the files stay.
@@ -1167,7 +1171,7 @@ pub(super) enum Failure {
 }
 
 impl Failure {
-    pub(super) fn into_error(self) -> KrishivError {
+    pub(crate) fn into_error(self) -> KrishivError {
         match self {
             Self::NotCommitted(e) | Self::Unknown(e) => e,
         }
@@ -1193,8 +1197,38 @@ fn plan_existing(
     mode: &Mode,
     files: FileLimits,
 ) -> Result<Planned, KrishivError> {
-    let name = table.name();
-    let snapshot = table.snapshot();
+    let check = match mode {
+        Mode::Filter(pred, text) => Some((
+            Arc::clone(pred),
+            text.clone(),
+            Arc::clone(&table.snapshot().schema()),
+        )),
+        Mode::Append | Mode::Truncate | Mode::Dynamic | Mode::RowLevel(_) => None,
+    };
+    Ok(Planned::Ready {
+        plan: Arc::new(snapshot_plan(
+            e,
+            table.snapshot(),
+            table.name(),
+            table.partition_columns(),
+            files,
+            check,
+        )?),
+        create: Mutex::new(None),
+        replace: None,
+    })
+}
+
+/// The files' plan of a write on `snapshot` (also the MV sink's, `crate::mv`): one kernel
+/// transaction gives the write state and the stats schema.
+pub(crate) fn snapshot_plan(
+    e: &DeltaEngine,
+    snapshot: &SnapshotRef,
+    name: &str,
+    partition_columns: Vec<String>,
+    files: FileLimits,
+    check: Option<(PredicateRef, String, Arc<StructType>)>,
+) -> Result<Plan, KrishivError> {
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, name);
     let mut txn = Arc::clone(snapshot)
         .update_table(
@@ -1215,25 +1249,17 @@ fn plan_existing(
         .protocol()
         .writer_features()
         .is_some_and(|f| f.iter().any(|f| f.to_string() == "deletionVectors"));
-    let check = match mode {
-        Mode::Filter(pred, text) => Some((Arc::clone(pred), text.clone(), Arc::clone(&schema))),
-        Mode::Append | Mode::Truncate | Mode::Dynamic | Mode::RowLevel(_) => None,
-    };
-    Ok(Planned::Ready {
-        plan: Arc::new(Plan {
-            state,
-            stats_schema,
-            logical: Arc::new(
-                crate::engine::schema::to_arrow_schema(&schema).map_err(|err| kernel(&err))?,
-            ),
-            partition_columns: table.partition_columns(),
-            tight_bounds: tight,
-            table: name.to_owned(),
-            limits: files,
-            check,
-        }),
-        create: Mutex::new(None),
-        replace: None,
+    Ok(Plan {
+        state,
+        stats_schema,
+        logical: Arc::new(
+            crate::engine::schema::to_arrow_schema(&schema).map_err(|err| kernel(&err))?,
+        ),
+        partition_columns,
+        tight_bounds: tight,
+        table: name.to_owned(),
+        limits: files,
+        check,
     })
 }
 
@@ -1389,16 +1415,6 @@ fn version_zero(e: &DeltaEngine, name: &str) -> Result<Option<Option<String>>, K
         .map(|w| w.tag(crate::commit::WRITE_ID_TAG).map(str::to_owned)))
 }
 
-/// Post-commit checkpoints that failed or were cut short (design section 4.3).
-pub(super) static CHECKPOINT_FAILURES: AtomicU64 = AtomicU64::new(0);
-
-/// How many post-commit checkpoints failed in this process: a checkpoint after a landed commit
-/// never fails its statement, it is logged and counted here.
-#[must_use]
-pub fn checkpoint_failures() -> u64 {
-    CHECKPOINT_FAILURES.load(Ordering::Relaxed)
-}
-
 impl DeltaWriteSink {
     /// Removes, checks and commits a write into an existing table.
     async fn commit_existing(
@@ -1551,6 +1567,7 @@ impl DeltaWriteSink {
             dv_descriptors: HashMap::new(),
             read_set,
             user_metadata: self.options.user_metadata.clone(),
+            sink: None,
             actions: crate::commit::actions::TableActions::default(),
         };
         self.commit_staged(g, table, staged, written_paths)
@@ -1632,7 +1649,7 @@ fn scan_removes(
 
 /// [`scan_removes`] with the kernel's scan given `scan` (which may select more) and each
 /// selected file checked against `exact`.
-pub(super) fn select_removes(
+pub(crate) fn select_removes(
     e: &DeltaEngine,
     snapshot: &SnapshotRef,
     name: &str,

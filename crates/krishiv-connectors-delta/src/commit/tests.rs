@@ -303,6 +303,7 @@ fn staged(write_id: &str, adds: Vec<RecordBatch>, read_set: ReadSet) -> StagedCo
         dv_descriptors: std::collections::HashMap::new(),
         read_set,
         user_metadata: None,
+        sink: None,
         actions: crate::commit::actions::TableActions::default(),
     }
 }
@@ -1382,3 +1383,5 @@ fn a_metadata_commit_the_reader_would_refuse_is_never_written() {
     );
     assert_eq!(env.latest(), 1, "nothing was written");
 }
+
+mod sink;

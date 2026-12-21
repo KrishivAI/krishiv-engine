@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The post-commit checkpoint of a Delta write: one at a time per table root, within a time
-//! budget, cancelled when the runtime drops it.
+//! The detached checkpoint after a Delta commit (design section 4.3): at most one per table root,
+//! within a time budget, a failure logged and counted, never raised.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,9 +10,18 @@ use delta_kernel::Snapshot;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::CancellationToken;
 
-use super::sink::CHECKPOINT_FAILURES;
 use crate::engine::DeltaEngine;
 use crate::error::from_kernel;
+
+/// Post-commit checkpoints that failed or were cut short (design section 4.3).
+static CHECKPOINT_FAILURES: AtomicU64 = AtomicU64::new(0);
+
+/// How many post-commit checkpoints failed in this process: a checkpoint after a landed commit
+/// never fails its statement, it is logged and counted here.
+#[must_use]
+pub fn checkpoint_failures() -> u64 {
+    CHECKPOINT_FAILURES.load(Ordering::Relaxed)
+}
 
 /// The time budget of a post-commit checkpoint: past it the checkpoint is cancelled (its
 /// kernel calls end at their next handler call, giving back the log-pool slot) and counted as

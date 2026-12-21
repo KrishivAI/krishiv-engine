@@ -13,11 +13,11 @@
 
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, BooleanArray};
+use arrow_array::{Array, ArrayRef, BooleanArray};
 use arrow_schema::DataType;
 use krishiv_kernels::string;
 
-use super::args::Str;
+use super::args::{Str, to_utf8};
 use super::string::{shape, utf8};
 use super::{BindArg, BindOptions, Binding, FamilyResult, bad_types, listed};
 
@@ -43,6 +43,17 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
     let charsets = opts.charsets;
     let listed = listed(NAMES, name)?;
     let shape = shape(args);
+    // Spark folds a call of constants at analysis: a bad constant charset fails over no rows too.
+    if matches!(listed, "encode" | "decode")
+        && let [BindArg::Literal(v), BindArg::Literal(cs)] = args
+        && let Ok(name) = to_utf8(cs.as_ref())
+        && v.null_count() == 0
+        && name.null_count() == 0
+        && name.len() == 1
+        && let Err(e) = string::check_charset(listed, name.value(0), charsets)
+    {
+        return Some((listed, Err(e.into())));
+    }
     let binding = match (listed, shape.as_str()) {
         ("base64", "B") => Binding::new(DataType::Utf8, |x| {
             Ok(utf8(string::base64(&x.binaries(0)?, true)?))

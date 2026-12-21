@@ -53,9 +53,9 @@
 //! - `DELTA_REPLACE_WHERE_MISMATCH`'s nested message names the constraint by the filter's text,
 //!   where delta-spark prints its expression tree.
 
-pub(crate) mod checkpoint;
+mod checkpoint;
 pub mod dml;
-mod dv;
+pub(crate) mod dv;
 pub(crate) mod files;
 pub mod filter;
 pub mod merge;
@@ -65,9 +65,8 @@ pub mod stats;
 #[cfg(test)]
 pub(crate) mod test_hooks;
 
-pub use self::checkpoint::checkpoints_skipped;
 pub(crate) use self::files::{file_uuid, now_ms};
-pub use self::sink::{DeltaWriteSink, NewDeltaTable, checkpoint_failures};
+pub use self::sink::{DeltaWriteSink, NewDeltaTable, checkpoint_failures, checkpoints_skipped};
 
 /// The internal write option a session sets when the statement reads the table it writes
 /// (`INSERT INTO t SELECT .. FROM t`): the commit then is not a blind append and is checked as
