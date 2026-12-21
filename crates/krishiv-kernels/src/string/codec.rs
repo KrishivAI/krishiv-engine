@@ -423,6 +423,16 @@ fn charset_of(
     Err(invalid_charset(row, function, name))
 }
 
+/// Checks that `name` is a charset `function` accepts (`INVALID_PARAMETER_VALUE.CHARSET`
+/// otherwise): Spark folds a call of constants at analysis, so a bad constant charset
+/// fails even over no rows.
+///
+/// # Errors
+/// The charset error of [`encode_with`] / [`decode_with`].
+pub fn check_charset(function: &str, name: &str, opts: CharsetOptions) -> Result<(), KernelError> {
+    charset_of(0, function, name, opts).map(|_| ())
+}
+
 /// Java's aliases of the charsets above (lower-case), read from a Spark 4.2 run.
 const ALIASES: [(&str, &str); 131] = [
     ("646", "us-ascii"),
