@@ -3758,6 +3758,7 @@ dependencies = [
  "krishiv-connect-server",
  "krishiv-exec",
  "krishiv-io",
+ "krishiv-mcp",
  "krishiv-memory",
  "krishiv-plan",
  "krishiv-server",
