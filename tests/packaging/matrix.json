@@ -476,8 +476,8 @@
       "cells": [
         {
           "artifact": "wheel",
-          "available": false,
-          "reason": "the MCP server is a CLI command"
+          "available": true,
+          "reason": null
         },
         {
           "artifact": "wheel-cp314t",
