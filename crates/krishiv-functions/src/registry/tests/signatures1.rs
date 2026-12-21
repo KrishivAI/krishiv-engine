@@ -47,7 +47,8 @@ fn every_definition_is_in_sparks_catalog() {
             || d.name.starts_with("tuple_") && !d.name.contains("_agg_")
             || matches!(
                 d.name,
-                "hll_sketch_estimate"
+                "approx_top_k_estimate"
+                    | "hll_sketch_estimate"
                     | "hll_union"
                     | "theta_difference"
                     | "theta_intersection"

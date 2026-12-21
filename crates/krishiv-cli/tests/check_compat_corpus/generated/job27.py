@@ -2,7 +2,6 @@
 import pyspark.sql.functions as F
 
 # F.nope('x')
-df = spark.sql("SELECT legacy_fn_28(a) FROM t27")
-df = df.select(F.legacy_fn_13("a"), F.col("b"))
-df = df.select(F.legacy_fn_28("a"), F.col("b"))
-df = df.select(F.bit_get("a"), F.col("b"))
+df = df.select(F.posexplode_outer("a"), F.col("b"))
+df = df.select(F.aggregate("a"), F.col("b"))
+df = spark.sql("SELECT try_to_timestamp(a) FROM t27")

@@ -2441,3 +2441,291 @@ async fn a_sql_command_runs_with_the_data_frames_it_is_given() {
         );
     }
 }
+
+/// Every case of a Spark 4.2.0 run of `StatApproxQuantile`
+/// (`tests/scripts/gen_connect_approx_quantile_goldens.py`): values bit for bit, and the errors'
+/// conditions and messages.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approx_quantile_answers_as_spark_does() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/spark-4.2.0/connect-approx-quantile.json"
+    ))
+    .expect("fixture");
+    let server = start().await;
+    let double =
+        |v: &serde_json::Value| -> f64 { v.as_str().expect("a double").parse().expect("a double") };
+    let mut failures = Vec::new();
+    for case in fixture["cases"].as_array().expect("cases") {
+        let name = case["name"].as_str().expect("name");
+        let list = |key: &str| case[key].as_array().expect("list").clone();
+        let rel = relation(RelType::ApproxQuantile(Box::new(pb::StatApproxQuantile {
+            input: Some(Box::new(sql(case["input"].as_str().expect("input")))),
+            cols: list("cols")
+                .iter()
+                .map(|c| c.as_str().expect("column").to_owned())
+                .collect(),
+            probabilities: list("probabilities").iter().map(&double).collect(),
+            relative_error: double(&case["relative_error"]),
+        })));
+        let got = run_batches(&server, rel).await;
+        let expected = &case["relation"];
+        if let Some(error) = expected.get("error") {
+            let Err(status) = got else {
+                failures.push(format!("{name}: ran, Spark fails"));
+                continue;
+            };
+            let message = status.message();
+            let spark = error["message"].as_str().expect("message");
+            let matches = match error["condition"].as_str() {
+                Some(condition) if condition.starts_with("UNRESOLVED_COLUMN") => {
+                    error_class(&status).starts_with("UNRESOLVED_COLUMN")
+                }
+                Some(condition) => error_class(&status) == condition,
+                None if spark.starts_with("requirement failed") => message.contains(spark),
+                None => error_class(&status) == "KRISHIV_STATISTICS_REQUIREMENT",
+            };
+            if !matches {
+                failures.push(format!("{name}: {message}\n  Spark: {spark}"));
+            }
+            continue;
+        }
+        let batches = match got {
+            Ok(batches) => batches,
+            Err(status) => {
+                failures.push(format!("{name}: {}", status.message()));
+                continue;
+            }
+        };
+        let rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
+        let Some(batch) = batches.iter().find(|b| b.num_rows() > 0) else {
+            failures.push(format!("{name}: no row"));
+            continue;
+        };
+        let outer = batch.column(0).as_list::<i32>().value(0);
+        let outer = outer.as_list::<i32>();
+        let values: Vec<Vec<u64>> = (0..outer.len())
+            .map(|i| {
+                let inner = outer.value(i);
+                let inner = inner.as_primitive::<arrow_array::types::Float64Type>();
+                inner.values().iter().map(|v| v.to_bits()).collect()
+            })
+            .collect();
+        let spark: Vec<Vec<u64>> = expected["value"]
+            .as_array()
+            .expect("value")
+            .iter()
+            .map(|column| {
+                let column = column.as_array().expect("column");
+                column.iter().map(|v| double(v).to_bits()).collect()
+            })
+            .collect();
+        let schema = batch.schema();
+        let field = schema.field(0);
+        if rows != 1 || field.name() != "approx_quantile" || field.is_nullable() || values != spark
+        {
+            failures.push(format!(
+                "{name}: {rows} rows, {field:?}, {values:?}, Spark {spark:?}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// `values` as sorted text, for the column types whose values the fixture records as plain JSON.
+fn freq_items_text(values: &dyn Array) -> Option<Vec<String>> {
+    use arrow_array::types::{Float32Type, Float64Type, Int8Type, Int16Type};
+    let mut out: Vec<String> = match values.data_type() {
+        DataType::Null => vec!["null".to_owned(); values.len()],
+        DataType::Utf8 => {
+            let a = values.as_string::<i32>();
+            (0..a.len())
+                .map(|i| {
+                    if a.is_valid(i) {
+                        a.value(i).to_owned()
+                    } else {
+                        "null".to_owned()
+                    }
+                })
+                .collect()
+        }
+        DataType::Boolean => {
+            let a = values.as_boolean();
+            (0..a.len()).map(|i| a.value(i).to_string()).collect()
+        }
+        DataType::Int8 => values
+            .as_primitive::<Int8Type>()
+            .iter()
+            .map(|v| v.map_or("null".to_owned(), |v| v.to_string()))
+            .collect(),
+        DataType::Int16 => values
+            .as_primitive::<Int16Type>()
+            .iter()
+            .map(|v| v.map_or("null".to_owned(), |v| v.to_string()))
+            .collect(),
+        DataType::Int32 => values
+            .as_primitive::<Int32Type>()
+            .iter()
+            .map(|v| v.map_or("null".to_owned(), |v| v.to_string()))
+            .collect(),
+        DataType::Int64 => values
+            .as_primitive::<Int64Type>()
+            .iter()
+            .map(|v| v.map_or("null".to_owned(), |v| v.to_string()))
+            .collect(),
+        DataType::Float64 => values
+            .as_primitive::<Float64Type>()
+            .iter()
+            .map(|v| v.map_or("null".to_owned(), |v| format!("{v:?}")))
+            .collect(),
+        DataType::Float32 => values
+            .as_primitive::<Float32Type>()
+            .iter()
+            .map(|v| v.map_or("null".to_owned(), |v| format!("{:?}", f64::from(v))))
+            .collect(),
+        _ => return None,
+    };
+    out.sort();
+    Some(out)
+}
+
+/// Every case of a Spark 4.2.0 run of `StatFreqItems`
+/// (`tests/scripts/gen_connect_freq_items_goldens.py`): the schema, the number of items and, for
+/// plain types, the items as a set (Spark's order is a Scala hash map's), and the errors.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn freq_items_answers_as_spark_does() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/spark-4.2.0/connect-freq-items.json"
+    ))
+    .expect("fixture");
+    let server = start().await;
+    let mut failures = Vec::new();
+    for case in fixture["cases"].as_array().expect("cases") {
+        let name = case["name"].as_str().expect("name");
+        // The Python client of the generator cannot read a year-month interval.
+        if name == "type_year_month_interval" {
+            continue;
+        }
+        let support = case["support"]
+            .as_str()
+            .map(|s| s.parse::<f64>().expect("a double"));
+        let rel = relation(RelType::FreqItems(Box::new(pb::StatFreqItems {
+            input: Some(Box::new(sql(case["input"].as_str().expect("input")))),
+            cols: case["cols"]
+                .as_array()
+                .expect("cols")
+                .iter()
+                .map(|c| c.as_str().expect("column").to_owned())
+                .collect(),
+            support,
+        })));
+        let got = run_batches(&server, rel).await;
+        let expected = &case["relation"];
+        if let Some(error) = expected.get("error") {
+            let Err(status) = got else {
+                failures.push(format!("{name}: ran, Spark fails"));
+                continue;
+            };
+            let spark = error["message"].as_str().expect("message");
+            let ok = match error["condition"].as_str() {
+                Some(c) if c.starts_with("UNRESOLVED_COLUMN") => {
+                    error_class(&status).starts_with("UNRESOLVED_COLUMN")
+                }
+                Some(c) => error_class(&status) == c,
+                None => status.message().contains(spark),
+            };
+            if !ok {
+                failures.push(format!("{name}: {}\n  Spark: {spark}", status.message()));
+            }
+            continue;
+        }
+        let batches = match got {
+            Ok(b) => b,
+            Err(status) => {
+                failures.push(format!("{name}: {}", status.message()));
+                continue;
+            }
+        };
+        let rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
+        let columns = expected["columns"].as_array().expect("columns");
+        let schema = expected["arrow_schema"].as_array().expect("schema");
+        if Some(rows)
+            != expected["row_count"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+        {
+            failures.push(format!("{name}: {rows} rows"));
+            continue;
+        }
+        let Some(batch) = batches.iter().find(|b| b.num_rows() > 0) else {
+            continue;
+        };
+        if batch.num_columns() != columns.len() {
+            failures.push(format!("{name}: {} columns", batch.num_columns()));
+            continue;
+        }
+        for (i, spark) in columns.iter().enumerate() {
+            let field = batch.schema().field(i).clone();
+            let list = batch.column(i).as_list::<i32>();
+            let items = list.value(0);
+            let spark_items = spark["sorted_items"].as_array().expect("items");
+            let element_nullable = !schema[i]["type"]
+                .as_str()
+                .expect("type")
+                .ends_with("not null>");
+            let DataType::List(element) = field.data_type() else {
+                failures.push(format!("{name}: {field:?} is no list"));
+                continue;
+            };
+            if field.name() != schema[i]["name"].as_str().expect("name")
+                || field.is_nullable()
+                || element.is_nullable() != element_nullable
+                || items.len() != spark_items.len()
+            {
+                failures.push(format!(
+                    "{name}: {field:?}, {} items, Spark {spark_items:?}",
+                    items.len()
+                ));
+                continue;
+            }
+            if let Some(got) = freq_items_text(items.as_ref()) {
+                let float = matches!(items.data_type(), DataType::Float32 | DataType::Float64);
+                let mut want: Vec<String> = spark_items
+                    .iter()
+                    .map(|v| match v {
+                        serde_json::Value::Null => "null".to_owned(),
+                        serde_json::Value::String(s) if float => {
+                            format!("{:?}", s.parse::<f64>().expect("a double"))
+                        }
+                        serde_json::Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    })
+                    .collect();
+                want.sort();
+                if got != want {
+                    failures.push(format!("{name}: {got:?}, Spark {want:?}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// freqItems streams the input: over many batches its answer is still the majority value, and
+/// it is held as a buffer of `1 / support` keys, not as the rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn freq_items_streams_more_rows_than_one_batch() {
+    let server = start().await;
+    let rel = relation(RelType::FreqItems(Box::new(pb::StatFreqItems {
+        input: Some(Box::new(sql(
+            "SELECT CASE WHEN id % 4 = 0 THEN CAST(id AS BIGINT) ELSE 7 END AS v FROM range(1000000)",
+        ))),
+        cols: vec!["v".to_owned()],
+        support: Some(0.5),
+    })));
+    let batches = run_batches(&server, rel).await.expect("freqItems");
+    let batch = batches.iter().find(|b| b.num_rows() > 0).expect("a row");
+    let items = batch.column(0).as_list::<i32>().value(0);
+    let got = freq_items_text(items.as_ref()).expect("text");
+    assert!(got.contains(&"7".to_owned()), "{got:?}");
+    assert!(got.len() <= 2, "{got:?}");
+}

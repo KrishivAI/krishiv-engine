@@ -2,6 +2,7 @@
 //! Unit tests of `FileScan`: metrics, metadata columns and Spark file paths.
 
 use super::*;
+use arrow_array::StringViewArray;
 
 fn value(extra: &crate::metrics::ExtraMetrics, name: &str) -> Option<u64> {
     extra
