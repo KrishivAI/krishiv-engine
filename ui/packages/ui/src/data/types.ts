@@ -276,3 +276,53 @@ export interface SqlRun {
   error?: string;
   error_class?: string;
 }
+
+/**
+ * One row of `system.materialized_views` (T051b, design/0.4-console-streams-mvs.md §5); times are microseconds since
+ * the epoch. The `*_reason_text` fields hold the server's wording (the same as EXPLAIN INCREMENTAL); the console never
+ * maps a reason id to text.
+ */
+export interface MaterializedView {
+  /** The three-part name. */
+  name: string;
+  pipeline?: string | null;
+  /** `fresh`, `stale`, `refreshing` or `failed`. */
+  state: string;
+  /** How the next refresh is planned: `incremental` or `full`. */
+  refresh_mode: string;
+  last_refresh_at?: number | null;
+  /** `incremental` or `full`. */
+  last_refresh_kind?: string | null;
+  /** A stable id. */
+  last_refresh_reason?: string | null;
+  last_refresh_reason_text?: string | null;
+  freshness_lag_ms?: number | null;
+  /** The three-part names of the tables and MVs it reads. */
+  sources: string[];
+  row_count?: number | null;
+  size_bytes?: number | null;
+  error?: string | null;
+}
+
+/** One MV with the MVs that read it (`GET /api/internal/mvs/{name}`). */
+export interface MaterializedViewDetail extends MaterializedView {
+  /** The three-part names of the MVs whose `sources` contain this one. */
+  downstream: string[];
+}
+
+/** One row of `system.mv_refreshes`, newest first. */
+export interface MvRefresh {
+  mv_name: string;
+  refresh_id: string;
+  started_at: number;
+  finished_at?: number | null;
+  /** `incremental` or `full`. */
+  kind: string;
+  /** A stable id. */
+  reason: string;
+  reason_text?: string | null;
+  rows_inserted?: number | null;
+  rows_deleted?: number | null;
+  duration_ms?: number | null;
+  error?: string | null;
+}

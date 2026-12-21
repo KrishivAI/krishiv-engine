@@ -15,6 +15,8 @@
   import Resources from "./pages/Resources.svelte";
   import Sessions from "./pages/Sessions.svelte";
   import Streams from "./pages/Streams.svelte";
+  import Mvs from "./pages/Mvs.svelte";
+  import MvPage from "./pages/MvDetail.svelte";
   import Mcp from "./pages/Mcp.svelte";
   import Workload from "./pages/Workload.svelte";
   import Advisor from "./pages/Advisor.svelte";
@@ -98,6 +100,7 @@
     history: "History",
     sessions: "Sessions",
     streams: "Streams",
+    mvs: "Materialized views",
     mcp: "MCP",
     workload: "Workload",
     advisor: "Advisor",
@@ -225,6 +228,10 @@
       <StreamPage id={route.id} />
     {:else if page === "streams"}
       <Streams />
+    {:else if page === "mvs" && route.id}
+      <MvPage name={route.id} />
+    {:else if page === "mvs"}
+      <Mvs />
     {:else if page === "mcp"}
       <Mcp />
     {:else if page === "workload"}

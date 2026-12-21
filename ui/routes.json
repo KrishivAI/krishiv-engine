@@ -9,6 +9,8 @@
     { "path": "/sessions", "embeddable": false },
     { "path": "/streams", "embeddable": false },
     { "path": "/streams/{id}", "embeddable": true },
+    { "path": "/mvs", "embeddable": false },
+    { "path": "/mvs/{name}", "embeddable": false },
     { "path": "/mcp", "embeddable": false },
     { "path": "/workload", "embeddable": false },
     { "path": "/advisor", "embeddable": false },

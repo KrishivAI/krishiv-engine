@@ -62,6 +62,7 @@ DEEP_LINKS = (
     "history",
     "sessions",
     "streams",
+    "mvs",
     "workload",
     "advisor",
     "resources",
@@ -162,6 +163,95 @@ def fresh_streams() -> list[dict]:
             "delivery_guarantee": "at_least_once",
             "late_rows_dropped": 0,
             "error": "source unreachable: <b>broker-1</b>",
+        },
+    ]
+
+
+MV_ORDERS = "spark_catalog.sales.daily_orders"
+MV_TOP = "spark_catalog.sales.top_customers"
+MV_BROKEN = "spark_catalog.ops.<b>broken</b>"
+
+
+def fresh_mvs() -> list[dict]:
+    """The materialized views of a server (`system.materialized_views`, design 0.4 §5) as `/api/internal/mvs`
+    orders them: the failed ones first. Reason and error texts carry markup, which the pages must show as text."""
+    now = int(time.time() * 1_000_000)
+    return [
+        {
+            "name": MV_BROKEN,
+            "pipeline": None,
+            "state": "failed",
+            "refresh_mode": "full",
+            "last_refresh_at": now - 30 * MINUTE,
+            "last_refresh_kind": "full",
+            "last_refresh_reason": "source_schema_changed",
+            "last_refresh_reason_text": None,
+            "freshness_lag_ms": 1_800_000,
+            "sources": ["spark_catalog.ops.events"],
+            "error": "refresh failed: " + XSS,
+        },
+        {
+            "name": MV_ORDERS,
+            "pipeline": "etl",
+            "state": "fresh",
+            "refresh_mode": "incremental",
+            "last_refresh_at": now - 2 * MINUTE,
+            "last_refresh_kind": "incremental",
+            "last_refresh_reason": "append_only_sources",
+            "last_refresh_reason_text": "Only rows were added to the sources: " + XSS,
+            "freshness_lag_ms": 1200,
+            "sources": ["spark_catalog.sales.orders", "spark_catalog.sales.customers"],
+            "row_count": 48_210,
+            "size_bytes": 3_145_728,
+        },
+        {
+            "name": MV_TOP,
+            "pipeline": "etl",
+            "state": "stale",
+            "refresh_mode": "incremental",
+            "sources": [MV_ORDERS],
+        },
+    ]
+
+
+def mv_refreshes(name: str) -> list[dict]:
+    """The refreshes of one MV (`system.mv_refreshes`), newest first: the running one, then finished ones."""
+    now = int(time.time() * 1_000_000)
+    if name != MV_ORDERS:
+        return []
+    return [
+        {
+            "mv_name": name,
+            "refresh_id": "r-3",
+            "started_at": now - 10_000_000,
+            "kind": "incremental",
+            "reason": "append_only_sources",
+            "reason_text": None,
+        },
+        {
+            "mv_name": name,
+            "refresh_id": "r-2",
+            "started_at": now - 2 * MINUTE,
+            "finished_at": now - 2 * MINUTE + 400_000,
+            "kind": "incremental",
+            "reason": "append_only_sources",
+            "reason_text": "Only rows were added to the sources: " + XSS,
+            "rows_inserted": 120,
+            "rows_deleted": 0,
+            "duration_ms": 400,
+        },
+        {
+            "mv_name": name,
+            "refresh_id": "r-1",
+            "started_at": now - 60 * MINUTE,
+            "finished_at": now - 59 * MINUTE,
+            "kind": "full",
+            "reason": "first_refresh",
+            "reason_text": "The first refresh computes the whole view.",
+            "rows_inserted": 48_090,
+            "rows_deleted": 0,
+            "duration_ms": 60_000,
+            "error": None,
         },
     ]
 
@@ -584,6 +674,27 @@ def route(
             (s for s in streams if s["stream_id"] == wanted), None
         )
         return found
+    if path == "/api/internal/mvs" and mode == "server":
+        return {"mvs": fresh_mvs(), "truncated": False}
+    if (
+        path.startswith("/api/internal/mvs/")
+        and len(parts) in (5, 6)
+        and mode == "server"
+    ):
+        # One MV by its three-part name (encoded once), with the MVs that read it; an unknown one is a 404.
+        wanted = unquote(parts[4])
+        mvs = fresh_mvs()
+        found = next((m for m in mvs if m["name"] == wanted), None)
+        if found is None:
+            return None
+        if len(parts) == 6:
+            return (
+                {"refreshes": mv_refreshes(wanted)} if parts[5] == "refreshes" else None
+            )
+        return {
+            **found,
+            "downstream": [m["name"] for m in mvs if wanted in m["sources"]],
+        }
     if path == "/api/internal/groups" and mode == "server":
         return {"groups": groups or []}
     if path == "/api/internal/advice" and mode == "server":

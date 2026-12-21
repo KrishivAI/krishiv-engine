@@ -15,6 +15,8 @@ export const ROUTES = [
   "/sessions",
   "/streams",
   "/streams/{id}",
+  "/mvs",
+  "/mvs/{name}",
   "/mcp",
   "/workload",
   "/advisor",

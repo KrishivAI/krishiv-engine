@@ -67,6 +67,8 @@ ALL_PAGES = [
 # The pages a server console alone has.
 SERVER_PAGES = [
     ("stream-detail", "#/streams/orders", "State advisor"),
+    ("mvs", "#/mvs", "source_schema_changed"),
+    ("mv-detail", "#/mvs/spark_catalog.sales.daily_orders", "Lineage"),
     ("sessions", "#/sessions", "ADBC Flight SQL"),
     ("workload", "#/workload", "nightly"),
     ("advisor", "#/advisor", "event_date"),
@@ -335,11 +337,11 @@ def menu_checks(browser: Browser, origin: str) -> list[str]:
         page, _ = _open(browser, origin, size, True)
         links = page.locator("header nav a").locator("visible=true")
         if (
-            links.count() != 12
+            links.count() != 13
             or page.get_by_role("button", name="Open the menu").is_visible()
         ):
             problems.append(
-                f"menu {size[0]}: the top bar shows {links.count()} of the 12 pages"
+                f"menu {size[0]}: the top bar shows {links.count()} of the 13 pages"
             )
         page.context.close()
     return problems

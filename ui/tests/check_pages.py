@@ -110,6 +110,40 @@ PAGES = [
             "source unreachable: <b>broker-1</b>",
         ],
     ),
+    # Materialized views (T051b): failed first; reason and error texts carry markup and show as text.
+    (
+        "mvs",
+        "#/mvs",
+        [
+            "Materialized views",
+            "3 listed · 1 failed",
+            "spark_catalog.ops.<b>broken</b>",
+            "source_schema_changed",
+            "Only rows were added to the sources: <img",
+            "1,200 ms",
+            "pipeline etl",
+            "never",
+        ],
+    ),
+    (
+        "mv-detail",
+        "#/mvs/spark_catalog.sales.daily_orders",
+        [
+            "← Materialized views",
+            "spark_catalog.sales.daily_orders",
+            "next refresh incremental",
+            "lag 1,200 ms",
+            "Only rows were added to the sources: <img",
+            "48,210 rows",
+            "Lineage",
+            "spark_catalog.sales.orders",
+            "spark_catalog.sales.top_customers",
+            "running",
+            "+120 / −0",
+            "computes the whole view",
+            "The last 100 refreshes, newest first.",
+        ],
+    ),
     (
         "mcp",
         "#/mcp",
@@ -152,7 +186,16 @@ PAGES = [
 # The four pages the axe check covers (the spec's "four pages": queries, catalog, SQL editor, environment).
 # The pages of one stream in PAGES: addresses below Streams, not in the menu.
 STREAM_PAGES = sum(1 for _, frag, _ in PAGES if frag.startswith("#/streams/"))
-AXE_PAGES = ["#/queries", "#/catalog", "#/sql", "#/environment", "#/streams/orders"]
+# The pages of one materialized view in PAGES, likewise.
+MV_PAGES = sum(1 for _, frag, _ in PAGES if frag.startswith("#/mvs/"))
+AXE_PAGES = [
+    "#/queries",
+    "#/catalog",
+    "#/sql",
+    "#/environment",
+    "#/streams/orders",
+    "#/mvs/spark_catalog.sales.daily_orders",
+]
 AXE = Path(__file__).parent.parent / "node_modules" / "axe-core" / "axe.min.js"
 SMALL_TARGETS = """
 () => [...document.querySelectorAll('button, a, input, select')]
@@ -793,6 +836,28 @@ def page_checks(origin: str) -> list[str]:
             )
         except PlaywrightTimeout:
             problems.append("stream detail: no sparkline after two polls")
+        # One MV: an unknown name says so (its 404 is expected); its error is text; a source that is an MV links to
+        # its page, a table does not.
+        page.evaluate("window.location.hash = '#/mvs/spark_catalog.sales.nope'")
+        if not shows(
+            page, ["spark_catalog.sales.nope", "No materialized view has this name"]
+        ):
+            problems.append("mv detail: an unknown MV does not say so")
+        page.evaluate(
+            "window.location.hash = '#/mvs/' + encodeURIComponent('spark_catalog.ops.<b>broken</b>')"
+        )
+        page.locator("[data-mv-error]").first.wait_for(timeout=10000)
+        if page.locator("[data-mv-error] img, [data-mv-error] script").count() != 0:
+            problems.append("mv detail: the MV's error is rendered as markup")
+        page.evaluate(
+            "window.location.hash = '#/mvs/spark_catalog.sales.top_customers'"
+        )
+        page.locator("[data-mv-graph]:visible a").first.wait_for(timeout=10000)
+        hrefs = page.locator("[data-mv-graph]:visible a").evaluate_all(
+            "as => as.map(a => a.getAttribute('href'))"
+        )
+        if hrefs != ["#/mvs/spark_catalog.sales.daily_orders"]:
+            problems.append(f"mv detail: the lineage links {hrefs}")
         # Accessibility: no serious or critical axe violation on these pages.
         if not AXE.exists():
             problems.append(
@@ -855,6 +920,7 @@ MODE_PAGES = {
         # queries are a server's: their addresses open the first page.
         ("#/sessions", ["This process and the session"], ["End session"]),
         ("#/streams", ["This process and the session"], ["Watermark lag"]),
+        ("#/mvs", ["This process and the session"], ["Freshness lag"]),
         ("#/workload", ["This process and the session"], ["Scheduling"]),
         ("#/advisor", ["This process and the session"], ["Partition by"]),
     ],
@@ -867,6 +933,7 @@ MODE_PAGES = {
         ("#/environment", ["DIVIDE_BY_ZERO"], ["Secrets show"]),
         ("#/sessions", ["DIVIDE_BY_ZERO"], ["End session"]),
         ("#/streams", ["DIVIDE_BY_ZERO"], ["Watermark lag"]),
+        ("#/mvs", ["DIVIDE_BY_ZERO"], ["Freshness lag"]),
         ("#/mcp", ["DIVIDE_BY_ZERO"], ["Client configuration"]),
         ("#/workload", ["DIVIDE_BY_ZERO"], ["Scheduling"]),
         ("#/advisor", ["DIVIDE_BY_ZERO"], ["Partition by"]),
@@ -886,6 +953,7 @@ PROFILES_NEVER = (
     "/resources",
     "/sessions",
     "/streams",
+    "/mvs",
     "/groups",
     "/advice",
     "/udf-workers",
@@ -950,10 +1018,10 @@ def mode_checks() -> list[str]:
                         problems.append(
                             f"profiles: the menu lists {links}, not only History"
                         )
-                    # Every page but a query's own, a stream's and the four a server alone has.
+                    # Every page but a query's own, a stream's, an MV's and the five a server alone has.
                     if (
                         mode == "embedded"
-                        and len(links) != len(PAGES) - 5 - STREAM_PAGES
+                        and len(links) != len(PAGES) - 6 - STREAM_PAGES - MV_PAGES
                     ):
                         problems.append(f"embedded: the menu lists {links}")
                     tail = fixture_server.SESSION_ID[-8:]
@@ -968,7 +1036,14 @@ def mode_checks() -> list[str]:
                     f"embedded: the page asked for {path}"
                     for path in sorted(set(server.asked))
                     if path.endswith(
-                        ("/sessions", "/streams", "/groups", "/advice", "/udf-workers")
+                        (
+                            "/sessions",
+                            "/streams",
+                            "/mvs",
+                            "/groups",
+                            "/advice",
+                            "/udf-workers",
+                        )
                     )
                 ]
             if mode == "profiles":
@@ -1550,7 +1625,10 @@ def role_checks() -> list[str]:
         page.goto(f"http://127.0.0.1:{server.server_address[1]}/?token=fixture")
         page.locator("header nav a").first.wait_for(timeout=10000)
         links = page.locator("header nav a").all_inner_texts()
-        if "Environment" in links or len(links) != len(PAGES) - 2 - STREAM_PAGES:
+        if (
+            "Environment" in links
+            or len(links) != len(PAGES) - 2 - STREAM_PAGES - MV_PAGES
+        ):
             problems.append(f"operator: the menu lists {links}")
         page.evaluate("window.location.hash = '#/environment'")
         shows(page, ["uptime"], "main")
@@ -1971,7 +2049,7 @@ if __name__ == "__main__":
     print(
         "\n".join(found)
         if found
-        else "ui pages: ok (12 pages x 4 widths x dark/light, xss, session, cancel, redaction, axe, deep links, embed, "
+        else "ui pages: ok (13 pages x 4 widths x dark/light, xss, session, cancel, redaction, axe, deep links, embed, "
         "embedded and profiles consoles, operator, history filters and comparison, sessions and workload, the advisor and session links, the plan heatmap, "
         "TPC-H Q9's profile, "
         "responsive: 3 consoles x 13 screen sizes, touch targets, SQL editor on a phone, text size, motion; "
