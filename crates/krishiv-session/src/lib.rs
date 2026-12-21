@@ -102,6 +102,8 @@ pub mod show {
 mod partition_advice;
 mod partition_keys;
 mod partitions;
+/// The datasets and flows a pipeline registers before it is deployed.
+pub mod pipeline_graph;
 mod plan_round_trip;
 mod profile;
 mod profile_history;
