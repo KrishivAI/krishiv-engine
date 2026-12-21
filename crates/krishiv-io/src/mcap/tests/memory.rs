@@ -622,3 +622,63 @@ fn a_channels_map_is_reserved_before_it_is_parsed() {
         assert_eq!(rows(&scan(&env, &file, &[], LARGE).unwrap()), 2, "{name}");
     }
 }
+
+/// The process's peak resident size, in bytes, under nextest's process per
+/// test on Linux, where it is this test's own; `None` elsewhere.
+fn own_peak_bytes() -> Option<usize> {
+    if !cfg!(target_os = "linux") || std::env::var_os("NEXTEST_EXECUTION_MODE").is_none() {
+        return None;
+    }
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let kb: usize = status
+        .lines()
+        .find(|l| l.starts_with("VmHWM:"))?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()?;
+    Some(kb << 10)
+}
+
+/// Resets the process's peak resident size to its current size (Linux).
+fn reset_peak() -> Option<usize> {
+    std::fs::write("/proc/self/clear_refs", "5").ok()?;
+    own_peak_bytes()
+}
+
+#[test]
+fn a_large_malformed_json_message_fails_without_being_tokenised_again() {
+    // One message `{"x":[1,1,...` of 8 MiB that never closes, a few KB of
+    // file once compressed. The reader's own error order would collect every
+    // token of it (about 35 times its size, unreserved) to pick the error
+    // Spark reports first; an MCAP read fails it as FAILED_READ_FILE
+    // whatever it is, under a pool of 64 MiB, at a peak far below that.
+    let env = Env::new();
+    let schema: &[u8] = br#"{"type":"object","properties":{"a":{"type":"integer"}}}"#;
+    let mut payload = b"{\"x\":[".to_vec();
+    payload.extend_from_slice(&b"1,".repeat(4 << 20));
+    payload.push(b'1');
+    let kv = [("decode", "typed")];
+    for layout in layouts() {
+        let schemas: &[build::Sch<'_>] = &[(1, "A", "jsonschema", schema)];
+        let channels: &[Chan] = &[(1, 1, "/a", "json", &[])];
+        let w = build::write(layout, schemas, channels, &messages(1, &payload));
+        assert!(w.bytes.len() < 64 << 10, "{}", w.bytes.len());
+        let file = env.put(&format!("malformed-big-{}.mcap", layout.summary), w.bytes);
+        let before = reset_peak();
+        let e = scan(&env, &file, &kv, 64 << 20).expect_err("malformed");
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::FailedReadFileNoHint,
+            "{layout:?}: {e}"
+        );
+        assert!(!out_of_memory(&e), "{layout:?}: {e}");
+        // Measured in a debug build: about 48 MiB above the start of the
+        // read (the payload, its text, the kept copy and the error's), and
+        // about 275 MiB when the message was tokenised again.
+        if let (Some(before), Some(peak)) = (before, own_peak_bytes()) {
+            let grew = peak.saturating_sub(before);
+            assert!(grew < 96 << 20, "{layout:?}: grew {} MiB", grew >> 20);
+        }
+    }
+}
