@@ -644,6 +644,7 @@ impl AccessPolicy for DenyOne {
 
 fn scan(name: &[&str], columns: &[(&str, DataType)]) -> LogicalPlan {
     LogicalPlan::new(PlanNode::Scan(crate::Scan {
+        variant_requests: Vec::new(),
         source: ReadSource::Table {
             time_travel: None,
             name: name.iter().map(|s| (*s).to_owned()).collect(),

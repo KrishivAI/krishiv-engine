@@ -18,7 +18,9 @@
 //! - Temporary views: listed once with the empty catalog, the Flight SQL "without a catalog".
 //!   Local ones have the empty schema, global ones `global_temp`. `GetDbSchemas` lists those two
 //!   schemas under the empty catalog too (`global_temp` always, the empty one while the session
-//!   has local temporary views), so a client that walks schemas, then tables, reaches them.
+//!   has local temporary views), and `GetCatalogs` lists the empty catalog, so a client that
+//!   walks catalogs, then schemas, then tables (ADBC's `adbc_get_objects`) reaches them. A caller
+//!   that may not list temporary views gets none of the three.
 //! - A namespace a pattern selects (or no pattern) but whose `SHOW TABLES IN` the caller may not
 //!   run is absent from `GetTables`, as a hidden object is; an exactly named one (a pattern with
 //!   no `%` or `_`) is refused as `SHOW TABLES IN` refuses it.
@@ -537,6 +539,12 @@ async fn run_listing(
     match listing {
         Listing::Catalogs(c) => {
             let mut builder = (*c).into_builder();
+            // The empty catalog holds the temporary views' schemas (`GetDbSchemas` lists
+            // `global_temp` under it whenever the caller may list temporary views). ADBC's
+            // `adbc_get_objects` walks only the catalogs listed here, so it is listed too.
+            if shown_temporary_views(session, None).await?.is_some() {
+                builder.append("");
+            }
             for name in session.catalog().list_catalogs() {
                 builder.append(name);
             }
