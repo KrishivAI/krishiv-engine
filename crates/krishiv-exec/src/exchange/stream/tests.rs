@@ -805,6 +805,15 @@ fn reader_over(
     (reader, senders, root)
 }
 
+/// Every input sends `EpochStart(0)`; the reader forwards one.
+#[expect(clippy::unwrap_used, reason = "test helper")]
+async fn open_epoch(r: &mut StreamExchangeReader, tx: &mut [Box<dyn StreamSender>]) {
+    for t in tx.iter_mut() {
+        t.send(epoch_start(0)).await.unwrap();
+    }
+    assert_eq!(reader_next(r).await, "start");
+}
+
 #[expect(clippy::unwrap_used, reason = "test helper")]
 async fn reader_next(r: &mut StreamExchangeReader) -> String {
     kind(&within(r.recv()).await.unwrap().unwrap())
@@ -862,6 +871,7 @@ async fn a_reader_aligns_barriers_dedups_epoch_starts_and_ends_once() {
 async fn a_reader_merges_watermarks() {
     let ch = LocalStreamChannel::new(StreamChannelConfig::default());
     let (mut r, mut tx, _root) = reader_over(&ch, 2);
+    open_epoch(&mut r, &mut tx).await;
     // Each frame is read before the next is sent, so the channel's
     // latest-wins never folds one into another.
     tx[0].send(watermark(5000)).await.unwrap();
@@ -891,6 +901,7 @@ async fn a_reader_merges_watermarks() {
 async fn an_input_idle_from_the_start_adds_no_value_to_the_idle_max() {
     let ch = LocalStreamChannel::new(StreamChannelConfig::default());
     let (mut r, mut tx, _root) = reader_over(&ch, 2);
+    open_epoch(&mut r, &mut tx).await;
     tx[0].send(wm_state(4000, InputState::Idle)).await.unwrap();
     tx[1]
         .send(wm_state(i64::MIN, InputState::Idle))
@@ -909,6 +920,7 @@ async fn an_input_idle_from_the_start_adds_no_value_to_the_idle_max() {
 async fn a_paused_input_makes_the_merged_frame_paused() {
     let ch = LocalStreamChannel::new(StreamChannelConfig::default());
     let (mut r, mut tx, _root) = reader_over(&ch, 2);
+    open_epoch(&mut r, &mut tx).await;
     tx[0]
         .send(wm_state(3000, InputState::Paused))
         .await
@@ -1143,4 +1155,35 @@ async fn the_channel_refuses_an_epoch_rollover() {
         wrap.to_string().contains("barrier 0 after barrier"),
         "{wrap}"
     );
+}
+
+/// S2 R4: data or a watermark before the input's `EpochStart`, and a barrier kind that differs
+/// between inputs, are `INTERNAL_ERROR` (rows after a barrier before the next `EpochStart` are
+/// refused earlier, by the sender).
+#[tokio::test]
+async fn a_reader_refuses_frames_outside_an_epoch_and_mixed_barrier_kinds() {
+    for early in [watermark(5), StreamFrame::Data(batch(1))] {
+        let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+        let (mut r, mut tx, _root) = reader_over(&ch, 1);
+        tx[0].send(early).await.unwrap();
+        let e = within(r.recv()).await.unwrap_err();
+        assert!(e.to_string().contains("before its EpochStart"), "{e}");
+    }
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (mut r, mut tx, _root) = reader_over(&ch, 2);
+    open_epoch(&mut r, &mut tx).await;
+    tx[0].send(barrier(0)).await.unwrap();
+    tx[1]
+        .send(StreamFrame::Barrier(BarrierFrame {
+            epoch: EpochId(0),
+            kind: BarrierKind::Checkpoint,
+        }))
+        .await
+        .unwrap();
+    let e = within(r.recv()).await.unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        krishiv_common::error::ErrorClass::InternalError
+    );
+    assert!(e.to_string().contains("another input's"), "{e}");
 }
