@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `df.stat.freqItems` (Spark's `FrequentItems.singlePassFreqItems`, a Spark 4.2.0 run): the
-//! columns' values are collected while the plan is prepared and each column runs through Spark's
-//! `CollectFrequentItems` buffer; the answer is one row holding, for each column, the keys left in
+//! columns' batches are streamed and each column runs through Spark's `CollectFrequentItems`
+//! buffer, so memory is bounded by the buffer and not by the rows; the answer is one row holding, for each column, the keys left in
 //! the buffer.
 
 use std::collections::HashMap;
@@ -14,6 +14,7 @@ use arrow_row::{RowConverter, SortField};
 use arrow_schema::{DataType, Field, Schema};
 use arrow_select::concat::concat;
 use arrow_select::take::take;
+use futures::StreamExt;
 use krishiv_common::error::{InternalError, InvalidUsageOfStarOrRegex, KrishivError};
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::expression;
@@ -21,10 +22,6 @@ use krishiv_connect::proto::v4_3::expression;
 use super::{
     Run, alias, attribute, function, grouped, java_text, literal, project, requirement, unsupported,
 };
-
-/// The most values of one column a call collects: they are held in memory while the plan is
-/// prepared.
-const MAX_VALUES: usize = 50_000_000;
 
 /// What identifies a value in Spark's buffer (a Scala map over the boxed value).
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -37,8 +34,8 @@ enum Key {
     Unique(usize),
 }
 
-/// Spark's `CollectFrequentItems` buffer: at most `size` keys, each with its count and the row it
-/// first came from.
+/// Spark's `CollectFrequentItems` buffer: at most `size` keys, each with its count and the value
+/// it first came from (a copy of one element, so no batch stays alive).
 struct Sketch {
     size: usize,
     map: HashMap<Key, Entry>,
@@ -47,7 +44,7 @@ struct Sketch {
 
 struct Entry {
     count: i64,
-    row: usize,
+    value: ArrayRef,
     seq: usize,
 }
 
@@ -60,19 +57,19 @@ impl Sketch {
         }
     }
 
-    /// `add(key, 1)`.
-    fn add(&mut self, key: Key, row: usize) {
+    /// `add(key, 1)` for row `row` of `values`.
+    fn add(&mut self, key: Key, values: &ArrayRef, row: usize) -> Result<(), KrishivError> {
         if let Some(entry) = self.map.get_mut(&key) {
             entry.count += 1;
-            return;
+            return Ok(());
         }
         if self.map.len() < self.size {
-            self.insert(key, row);
-            return;
+            self.insert(key, values, row)?;
+            return Ok(());
         }
         let min = self.map.values().map(|e| e.count).min().unwrap_or(0);
         if 1 - min >= 0 {
-            self.insert(key, row);
+            self.insert(key, values, row)?;
             self.map.retain(|_, e| e.count > min);
             for e in self.map.values_mut() {
                 e.count -= min;
@@ -82,25 +79,30 @@ impl Sketch {
                 e.count -= 1;
             }
         }
+        Ok(())
     }
 
-    fn insert(&mut self, key: Key, row: usize) {
+    fn insert(&mut self, key: Key, values: &ArrayRef, row: usize) -> Result<(), KrishivError> {
+        let index = UInt32Array::from(vec![u32::try_from(row).unwrap_or(u32::MAX)]);
+        let value = take(values.as_ref(), &index, None)
+            .map_err(|e| internal(format!("freqItems values: {e}")))?;
         self.next += 1;
         self.map.insert(
             key,
             Entry {
                 count: 1,
-                row,
+                value,
                 seq: self.next,
             },
         );
+        Ok(())
     }
 
-    /// The rows of the keys kept, in the order they entered.
-    fn rows(&self) -> Vec<usize> {
+    /// The values of the keys kept, in the order they entered.
+    fn values(&self) -> Vec<&dyn Array> {
         let mut kept: Vec<&Entry> = self.map.values().collect();
         kept.sort_by_key(|e| e.seq);
-        kept.into_iter().map(|e| e.row).collect()
+        kept.into_iter().map(|e| e.value.as_ref()).collect()
     }
 }
 
@@ -108,8 +110,14 @@ fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
 }
 
-/// The keys of `array`, one for each row.
-fn keys(array: &ArrayRef) -> Result<Vec<Key>, KrishivError> {
+/// The keys of `array`, one for each row; `base` is the number of rows before it (a NaN's key is
+/// its position in the column). `converter` is one for the whole column, so a dictionary's values
+/// encode the same in every batch.
+fn keys(
+    array: &ArrayRef,
+    base: usize,
+    converter: &mut Option<RowConverter>,
+) -> Result<Vec<Key>, KrishivError> {
     let rows = array.len();
     match array.data_type() {
         DataType::Null => Ok(vec![Key::Null; rows]),
@@ -123,7 +131,7 @@ fn keys(array: &ArrayRef) -> Result<Vec<Key>, KrishivError> {
                 if array.is_null(i) {
                     Key::Null
                 } else {
-                    Key::Unique(i)
+                    Key::Unique(base + i)
                 }
             })
             .collect()),
@@ -135,7 +143,7 @@ fn keys(array: &ArrayRef) -> Result<Vec<Key>, KrishivError> {
                     if values.is_null(i) {
                         Key::Null
                     } else if values.value(i).is_nan() {
-                        Key::Unique(i)
+                        Key::Unique(base + i)
                     } else {
                         Key::Bytes((values.value(i) + 0.0).to_bits().to_le_bytes().into())
                     }
@@ -149,7 +157,7 @@ fn keys(array: &ArrayRef) -> Result<Vec<Key>, KrishivError> {
                     if values.is_null(i) {
                         Key::Null
                     } else if values.value(i).is_nan() {
-                        Key::Unique(i)
+                        Key::Unique(base + i)
                     } else {
                         Key::Bytes((values.value(i) + 0.0).to_bits().to_le_bytes().into())
                     }
@@ -157,8 +165,15 @@ fn keys(array: &ArrayRef) -> Result<Vec<Key>, KrishivError> {
                 .collect())
         }
         t => {
-            let converter = RowConverter::new(vec![SortField::new(t.clone())])
-                .map_err(|e| unsupported(&format!("freqItems over {t}: {e}")))?;
+            if converter.is_none() {
+                *converter = Some(
+                    RowConverter::new(vec![SortField::new(t.clone())])
+                        .map_err(|e| unsupported(&format!("freqItems over {t}: {e}")))?,
+                );
+            }
+            let Some(converter) = converter.as_ref() else {
+                return Err(internal("a freqItems row converter".to_owned()));
+            };
             let converted = converter
                 .convert_columns(&[Arc::clone(array)])
                 .map_err(|e| unsupported(&format!("freqItems over {t}: {e}")))?;
@@ -245,38 +260,32 @@ pub(super) async fn freq_items(
     };
     let frame = run.frame(selected).await?;
     let schema = frame.schema_boxed().await?;
-    let batches = if run.memo.schema_only {
-        Vec::new()
-    } else {
-        frame.collect_boxed().await?
-    };
+    let mut sketches: Vec<Sketch> = columns.iter().map(|_| Sketch::new(size)).collect();
+    let mut converters: Vec<Option<RowConverter>> = columns.iter().map(|_| None).collect();
+    if !run.memo.schema_only {
+        let mut stream = frame.execute_stream_boxed().await?;
+        let mut base = 0_usize;
+        while let Some(batch) = stream.next().await {
+            let batch = batch?;
+            for (i, (sketch, converter)) in
+                sketches.iter_mut().zip(converters.iter_mut()).enumerate()
+            {
+                let values = batch.column(i);
+                for (row, key) in keys(values, base, converter)?.into_iter().enumerate() {
+                    sketch.add(key, values, row)?;
+                }
+            }
+            base += batch.num_rows();
+        }
+    }
     let mut fields = Vec::with_capacity(columns.len());
     let mut arrays: Vec<ArrayRef> = Vec::with_capacity(columns.len());
-    for (i, name) in columns.iter().enumerate() {
+    for ((i, name), sketch) in columns.iter().enumerate().zip(&sketches) {
         let field = schema.field(i);
-        let values: ArrayRef = {
-            let parts: Vec<&dyn Array> = batches.iter().map(|b| b.column(i).as_ref()).collect();
-            match parts.as_slice() {
-                [] => new_empty_array(field.data_type()),
-                parts => concat(parts).map_err(|e| internal(format!("freqItems values: {e}")))?,
-            }
+        let kept: ArrayRef = match sketch.values().as_slice() {
+            [] => new_empty_array(field.data_type()),
+            parts => concat(parts).map_err(|e| internal(format!("freqItems values: {e}")))?,
         };
-        if values.len() > MAX_VALUES {
-            return Err(unsupported(
-                "freqItems over a column with more rows than the server collects",
-            ));
-        }
-        let mut sketch = Sketch::new(size);
-        for (row, key) in keys(&values)?.into_iter().enumerate() {
-            sketch.add(key, row);
-        }
-        let rows: Vec<u32> = sketch
-            .rows()
-            .into_iter()
-            .map(|r| u32::try_from(r).unwrap_or(u32::MAX))
-            .collect();
-        let kept = take(values.as_ref(), &UInt32Array::from(rows), None)
-            .map_err(|e| internal(format!("freqItems values: {e}")))?;
         let element = Arc::new(Field::new(
             "element",
             kept.data_type().clone(),

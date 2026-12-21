@@ -2709,3 +2709,23 @@ async fn freq_items_answers_as_spark_does() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// freqItems streams the input: over many batches its answer is still the majority value, and
+/// it is held as a buffer of `1 / support` keys, not as the rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn freq_items_streams_more_rows_than_one_batch() {
+    let server = start().await;
+    let rel = relation(RelType::FreqItems(Box::new(pb::StatFreqItems {
+        input: Some(Box::new(sql(
+            "SELECT CASE WHEN id % 4 = 0 THEN CAST(id AS BIGINT) ELSE 7 END AS v FROM range(1000000)",
+        ))),
+        cols: vec!["v".to_owned()],
+        support: Some(0.5),
+    })));
+    let batches = run_batches(&server, rel).await.expect("freqItems");
+    let batch = batches.iter().find(|b| b.num_rows() > 0).expect("a row");
+    let items = batch.column(0).as_list::<i32>().value(0);
+    let got = freq_items_text(items.as_ref()).expect("text");
+    assert!(got.contains(&"7".to_owned()), "{got:?}");
+    assert!(got.len() <= 2, "{got:?}");
+}

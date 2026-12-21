@@ -892,66 +892,78 @@ async fn approx_quantile(
     }
     let mut quantiles = ListBuilder::new(ListBuilder::new(Float64Builder::new()));
     if !run.memo.schema_only {
-        for column in columns {
-            let value = cast(
-                attribute(column),
-                "double",
-                expression::cast::EvalMode::Unspecified,
-            );
-            let usable = function(
-                "and",
-                vec![
-                    function("isnotnull", vec![attribute("value")], false),
-                    function(
-                        "not",
-                        vec![function("isnan", vec![attribute("value")], false)],
-                        false,
-                    ),
-                ],
-                false,
-            );
-            let aggregate = if probabilities.is_empty() {
-                function("count", vec![attribute("value")], false)
-            } else {
-                function(
-                    "percentile_approx",
+        // One aggregate over the input, one `percentile_approx` for each column (Spark's
+        // `multipleApproxQuantiles`): the input is read once, so a non-deterministic source gives
+        // every column the same rows. A column's null and NaN are made NULL on its own.
+        let aggregates: Vec<pb::Expression> = columns
+            .iter()
+            .enumerate()
+            .map(|(i, column)| {
+                let value = cast(
+                    attribute(column),
+                    "double",
+                    expression::cast::EvalMode::Unspecified,
+                );
+                let unusable = function(
+                    "or",
                     vec![
-                        attribute("value"),
-                        function(
-                            "array",
-                            probabilities
-                                .iter()
-                                .map(|p| literal(expression::literal::LiteralType::Double(*p)))
-                                .collect(),
-                            false,
-                        ),
-                        literal(expression::literal::LiteralType::Integer(accuracy)),
+                        function("isnull", vec![value.clone()], false),
+                        function("isnan", vec![value.clone()], false),
                     ],
                     false,
-                )
-            };
-            let batches = run
-                .frame(|| {
-                    let values = project(input.clone(), vec![alias(value, "value")]);
-                    let kept = relation(RelType::Filter(Box::new(pb::Filter {
-                        input: Some(Box::new(values)),
-                        condition: Some(usable),
-                    })));
-                    grouped(kept, Vec::new(), vec![aggregate])
-                })
-                .await?
-                .collect_boxed()
-                .await?;
-            let Some(result) = batches
-                .iter()
-                .find(|b| b.num_rows() > 0)
-                .and_then(|b| b.columns().first())
-            else {
-                return Err(InternalError {
-                    message: "a global aggregate returned no row".to_owned(),
-                }
-                .into());
-            };
+                );
+                let usable = function(
+                    "when",
+                    vec![
+                        unusable,
+                        cast(
+                            literal(expression::literal::LiteralType::Null(pb::DataType {
+                                kind: Some(pb::data_type::Kind::Null(
+                                    pb::data_type::Null::default(),
+                                )),
+                            })),
+                            "double",
+                            expression::cast::EvalMode::Unspecified,
+                        ),
+                        value,
+                    ],
+                    false,
+                );
+                let aggregate = if probabilities.is_empty() {
+                    function("count", vec![usable], false)
+                } else {
+                    function(
+                        "percentile_approx",
+                        vec![
+                            usable,
+                            function(
+                                "array",
+                                probabilities
+                                    .iter()
+                                    .map(|p| literal(expression::literal::LiteralType::Double(*p)))
+                                    .collect(),
+                                false,
+                            ),
+                            literal(expression::literal::LiteralType::Integer(accuracy)),
+                        ],
+                        false,
+                    )
+                };
+                alias(aggregate, &format!("q{i}"))
+            })
+            .collect();
+        let batches = run
+            .frame(|| grouped(input.clone(), Vec::new(), aggregates))
+            .await?
+            .collect_boxed()
+            .await?;
+        let Some(result) = batches.iter().find(|b| b.num_rows() > 0) else {
+            return Err(InternalError {
+                message: "a global aggregate returned no row".to_owned(),
+            }
+            .into());
+        };
+        for result in result.columns() {
             if probabilities.is_empty() {
                 let values = result.as_primitive_opt::<Int64Type>();
                 if values.is_none_or(|v| v.iter().flatten().any(|n| n > 0)) {
