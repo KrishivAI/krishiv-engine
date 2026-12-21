@@ -3761,6 +3761,7 @@ dependencies = [
  "krishiv-connect-server",
  "krishiv-exec",
  "krishiv-io",
+ "krishiv-mcp",
  "krishiv-memory",
  "krishiv-plan",
  "krishiv-server",
@@ -3988,16 +3989,21 @@ version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
  "arrow-schema 60.2.0",
+ "async-trait",
+ "bytes",
  "futures",
  "krishiv-common",
  "krishiv-exec",
  "krishiv-memory",
+ "krishiv-plan-codec",
  "krishiv-state",
  "krishiv-types",
+ "object_store",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
