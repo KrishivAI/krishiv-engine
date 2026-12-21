@@ -561,6 +561,26 @@ impl DataFrameWriter {
     pub async fn json(self, path: &str) -> Result<(), KrishivError> {
         self.format("json").save(path).await
     }
+
+    /// Writes the rows as XML files under `path` (PySpark's `write.xml`;
+    /// options `rowTag`, `rootTag`, `declaration`, `nullValue`, ...).
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// # let dir = tempfile::tempdir().unwrap();
+    /// # let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new("a", arrow_schema::DataType::Int32, false)]));
+    /// # s.register_batches("t", schema, vec![])?;
+    /// let out = dir.path().join("t");
+    /// futures::executor::block_on(s.table("t").write().option("rowTag", "row").xml(out.to_str().unwrap()))?;
+    /// assert!(out.is_dir());
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Self::save`].
+    pub async fn xml(self, path: &str) -> Result<(), KrishivError> {
+        self.format("xml").save(path).await
+    }
 }
 
 /// Writes a DataFrame's rows to a table ([`DataFrame::write_to_table`];
