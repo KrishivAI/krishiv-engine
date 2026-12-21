@@ -93,6 +93,9 @@ impl MetastoreCommit {
                     ),
                 })
             })?;
+        // The file may name a table location the rules refuse; the append path writes data files,
+        // manifests and the manifest list there before the commit's own check, so refuse it here.
+        self.store.check_location(metadata.location())?;
         Ok((pointer, metadata))
     }
 

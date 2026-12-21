@@ -392,6 +392,26 @@ fn a_refused_location_writes_and_swaps_nothing() {
     assert!(metadata_files_in(&dir).is_empty());
 }
 
+/// A table whose metadata file names a refused `location` is refused on load, before an append
+/// writes a manifest, a manifest list or a data file there.
+#[test]
+fn a_refused_table_location_is_refused_on_load() {
+    let f = fixture(&[]);
+    let base = f.c.base.location().to_owned();
+    *f.store.refused.lock().unwrap() = Some(base.clone());
+    let e =
+        f.c.env
+            .rt
+            .block_on(f.commit.load_located(false))
+            .unwrap_err();
+    assert!(e.to_string().contains("location refused"), "{e}");
+    let before = metadata_files_in(&format!("{base}/metadata"));
+    let mut f = f;
+    assert!(f.append().is_err());
+    assert_eq!(metadata_files_in(&format!("{base}/metadata")), before);
+    assert!(f.store.swaps().is_empty());
+}
+
 /// `write.metadata.path` places the new file in that directory.
 #[test]
 fn write_metadata_path_places_the_file() {
