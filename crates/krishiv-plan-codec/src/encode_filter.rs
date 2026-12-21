@@ -68,5 +68,6 @@ pub(crate) fn scan_filter(f: &ScanRuntimeFilter, nested: &Cell<bool>) -> pb::Sca
         id: f.id.0,
         column: Some(column_path(&f.column)),
         key_type: arrow_bytes(&f.key_type, nested),
+        spark_dpp: f.spark_dpp,
     }
 }

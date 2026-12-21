@@ -49,7 +49,6 @@ impl std::fmt::Display for Compression {
 }
 
 impl Compression {
-    #[cfg(test)]
     pub(crate) fn max_block_size(&self) -> usize {
         self.max_decompressed_block_size
     }
@@ -192,6 +191,11 @@ fn read_bounded(reader: impl Read, max: usize, scratch: &mut Vec<u8>) -> Result<
     Ok(())
 }
 
+/// The smallest zstd window log (10..=31) whose window holds `max` bytes.
+fn zstd_window_log(max: usize) -> u32 {
+    (usize::BITS - max.saturating_sub(1).leading_zeros()).clamp(10, 31)
+}
+
 fn oversized<T>(max: usize) -> Result<T> {
     error::OutOfSpecSnafu {
         msg: format!("a compressed block decompresses to more than the block size {max}"),
@@ -211,7 +215,13 @@ impl DecompressorVariant for Zlib {
 
 impl DecompressorVariant for Zstd {
     fn decompress_block(&self, compressed_bytes: &[u8], scratch: &mut Vec<u8>) -> Result<()> {
-        let reader = zstd::Decoder::new(compressed_bytes).context(error::BuildZstdDecoderSnafu)?;
+        let mut reader =
+            zstd::Decoder::new(compressed_bytes).context(error::BuildZstdDecoderSnafu)?;
+        // Krishiv: the decoder sizes its history from the frame header (up to 128 MiB by
+        // default) before any output; a block never needs a window past the block size.
+        reader
+            .window_log_max(zstd_window_log(self.max_decompressed_block_size))
+            .context(error::BuildZstdDecoderSnafu)?;
         read_bounded(reader, self.max_decompressed_block_size, scratch)
     }
 }
@@ -435,6 +445,25 @@ mod tests {
         for (expected, bytes) in cases {
             assert_eq!(CompressionHeader::decode(bytes), expected);
         }
+    }
+
+    #[test]
+    fn zstd_window_is_bounded_by_the_block_size() {
+        // A frame of one raw byte whose header declares a 16 MiB window and no content size.
+        let frame = [0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x70, 0x09, 0x00, 0x00, b'a'];
+        let mut scratch = vec![];
+        let small = Zstd {
+            max_decompressed_block_size: 256 * 1024,
+        };
+        assert!(small.decompress_block(&frame, &mut scratch).is_err());
+        let large = Zstd {
+            max_decompressed_block_size: 16 * 1024 * 1024,
+        };
+        large.decompress_block(&frame, &mut scratch).unwrap();
+        assert_eq!(scratch, b"a");
+        assert_eq!(zstd_window_log(1), 10);
+        assert_eq!(zstd_window_log(256 * 1024), 18);
+        assert_eq!(zstd_window_log(256 * 1024 + 1), 19);
     }
 
     fn compression(compression_type: CompressionType, max: usize) -> Compression {

@@ -288,10 +288,11 @@ fn derive_present_vec(
         (None, None) => None,
     };
 
-    // omit the null buffer if there are no nulls
+    // omit the null buffer if there are no nulls; a PRESENT read error is reported, never
+    // taken as "all valid"
     match present {
-        Some(Ok(present)) if present.null_count() > 0 => Some(Ok(present)),
-        _ => None,
+        Some(Ok(present)) if present.null_count() == 0 => None,
+        other => other,
     }
 }
 
@@ -340,6 +341,10 @@ pub(crate) struct NaiveStripeDecoder {
     number_of_rows: usize,
     row_selection: Option<RowSelection>,
     selection_index: usize,
+    /// Rows of the current selector already skipped or returned.
+    selection_consumed: usize,
+    /// A decode failed: column streams are out of step, so no further rows are returned.
+    failed: bool,
 }
 
 impl NaiveStripeDecoder {
@@ -357,7 +362,7 @@ impl NaiveStripeDecoder {
     fn next_with_row_selection(&mut self) -> Option<Result<RecordBatch>> {
         // Process selectors until we produce a batch or exhaust selection
         loop {
-            let (is_skip, row_count) = {
+            let (is_skip, run_rows) = {
                 let selectors = self.row_selection.as_ref()?.selectors();
                 if self.selection_index >= selectors.len() {
                     return None;
@@ -365,44 +370,41 @@ impl NaiveStripeDecoder {
                 let selector = selectors[self.selection_index];
                 (selector.skip, selector.row_count)
             };
+            // Rows of this run not yet skipped or returned (a run can span batches).
+            let row_count = run_rows.saturating_sub(self.selection_consumed);
+            let remaining = self.number_of_rows - self.index;
+            // Skips go in batch-sized chunks too, so one step never allocates for a whole stripe.
+            let actual = row_count.min(self.batch_size).min(remaining);
 
-            if is_skip {
-                let remaining = self.number_of_rows - self.index;
-                let actual_skip = row_count.min(remaining);
+            if actual == 0 {
+                // Nothing left of this selector in this stripe; try the next one
+                self.selection_index += 1;
+                self.selection_consumed = 0;
+                continue;
+            }
 
-                if actual_skip == 0 {
-                    // Nothing to skip in this stripe; try next selector
-                    self.selection_index += 1;
-                    continue;
-                }
-
+            let record = if is_skip {
                 // Keep decoders in sync by skipping values per column
-                if let Err(e) = self.skip_rows(actual_skip) {
+                self.skip_rows(actual).map(|()| None)
+            } else {
+                self.decode_next_batch(actual)
+            };
+            let record = match record {
+                Ok(record) => record,
+                Err(e) => {
+                    // Column streams may now sit at different positions: end the stripe.
+                    self.failed = true;
                     return Some(Err(e));
                 }
-                self.index += actual_skip;
-
-                if actual_skip >= row_count {
-                    self.selection_index += 1;
-                }
-            } else {
-                let rows_to_read = row_count.min(self.batch_size);
-                let remaining = self.number_of_rows - self.index;
-                let actual_rows = rows_to_read.min(remaining);
-
-                if actual_rows == 0 {
-                    // Nothing to read from this selector in this stripe; advance selector
-                    self.selection_index += 1;
-                    continue;
-                }
-
-                let record = self.decode_next_batch(actual_rows).transpose()?;
-                self.index += actual_rows;
-
-                if actual_rows >= row_count {
-                    self.selection_index += 1;
-                }
-                return Some(record);
+            };
+            self.index += actual;
+            self.selection_consumed += actual;
+            if self.selection_consumed >= run_rows {
+                self.selection_index += 1;
+                self.selection_consumed = 0;
+            }
+            if let Some(record) = record {
+                return Some(Ok(record));
             }
         }
     }
@@ -413,6 +415,9 @@ impl Iterator for NaiveStripeDecoder {
 
     // TODO: check if we can make this more efficient
     fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
         if self.index < self.number_of_rows {
             // Handle row selection if present
             if self.row_selection.is_some() {
@@ -422,6 +427,10 @@ impl Iterator for NaiveStripeDecoder {
                 let record = self
                     .decode_next_batch(self.number_of_rows - self.index)
                     .transpose()?;
+                if record.is_err() {
+                    // Column streams may now sit at different positions: end the stripe.
+                    self.failed = true;
+                }
                 self.index += self.batch_size;
                 Some(record)
             }
@@ -639,6 +648,8 @@ impl NaiveStripeDecoder {
             number_of_rows,
             row_selection,
             selection_index: 0,
+            selection_consumed: 0,
+            failed: false,
         })
     }
 
@@ -664,5 +675,110 @@ mod length_tests {
         assert!(checked_lengths(&[i64::from(i32::MAX), 1], 2).is_err());
         assert!(checked_lengths(&[i64::MAX, i64::MAX], 2).is_err());
         assert_eq!(checked_lengths(&[], 0).unwrap(), (vec![], 0));
+    }
+}
+
+#[cfg(test)]
+mod stripe_tests {
+    //! The stripe decoder over the first stripe (5,000 rows) of Apache ORC's `testUnionAndTimestamp`, of
+    //! `struct<time:timestamp,union:uniontype<int,string>,decimal:decimal(38,18)>`).
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use arrow_array::{Array, ArrayRef};
+    use bytes::Bytes;
+
+    use super::NaiveStripeDecoder;
+    use crate::orc::projection::ProjectionMask;
+    use crate::orc::reader::metadata::read_metadata;
+    use crate::orc::row_selection::RowSelection;
+    use crate::orc::schema::{ArrowSchemaOptions, TimestampPrecision};
+    use crate::orc::stripe::Stripe;
+
+    const UNION: &[u8] = include_bytes!(
+        "../../../../../tests/fixtures/orc/apache-orc/TestOrcFile.testUnionAndTimestamp.orc"
+    );
+
+    /// A decoder over the first stripe of `bytes`, `batch` rows a batch, keeping `selection`.
+    fn decoder(bytes: &[u8], batch: usize, selection: Option<RowSelection>) -> NaiveStripeDecoder {
+        let mut file = Bytes::copy_from_slice(bytes);
+        let meta = read_metadata(&mut file).unwrap();
+        let root = meta.root_data_type().project(&ProjectionMask::all());
+        let options =
+            ArrowSchemaOptions::new().with_timestamp_precision(TimestampPrecision::Microsecond);
+        let schema = Arc::new(root.create_arrow_schema_with_options(&HashMap::new(), &options));
+        let stripe = Stripe::new(&mut file, &meta, &root, &meta.stripe_metadatas()[0]).unwrap();
+        NaiveStripeDecoder::new_with_selection(stripe, schema, batch, selection).unwrap()
+    }
+
+    /// Each decoded row, as one-row slices of each column.
+    fn rows(decoder: NaiveStripeDecoder) -> Vec<Vec<ArrayRef>> {
+        let mut out = vec![];
+        for batch in decoder {
+            let batch = batch.unwrap();
+            for i in 0..batch.num_rows() {
+                out.push(batch.columns().iter().map(|c| c.slice(i, 1)).collect());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn skipped_union_rows_advance_only_their_own_variants() {
+        let all = rows(decoder(UNION, 1024, None));
+        assert_eq!(all.len(), 5000);
+        // Rows 0 (an int) and 1 (a string) carry different tags: skipping row 0 must leave the
+        // string variant's first value for row 1. Then every third row, across batch edges.
+        let ranges = [1..2, 5..1100, 2000..2001, 2003..2004, 4999..5000];
+        let selection = RowSelection::from_consecutive_ranges(ranges.iter().cloned(), all.len());
+        let picked = rows(decoder(UNION, 1024, Some(selection)));
+        let expected: Vec<_> = ranges.iter().flat_map(Clone::clone).collect();
+        assert_eq!(picked.len(), expected.len());
+        for (got, &at) in picked.iter().zip(&expected) {
+            for (g, e) in got.iter().zip(&all[at]) {
+                assert_eq!(g.to_data(), e.to_data(), "row {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_decode_ends_the_stripe() {
+        // Corrupt one byte at a time inside the stripe until a batch after the first fails; the
+        // decoder must then return nothing more, since its column streams are out of step.
+        let mut bytes = UNION.to_vec();
+        let mut seen = false;
+        for at in 3..bytes.len() / 2 {
+            bytes[at] ^= 0xff;
+            let mut file = Bytes::copy_from_slice(&bytes);
+            if let Ok(meta) = read_metadata(&mut file) {
+                let root = meta.root_data_type().project(&ProjectionMask::all());
+                let options = ArrowSchemaOptions::new()
+                    .with_timestamp_precision(TimestampPrecision::Microsecond);
+                let schema =
+                    Arc::new(root.create_arrow_schema_with_options(&HashMap::new(), &options));
+                if let Ok(stripe) =
+                    Stripe::new(&mut file, &meta, &root, &meta.stripe_metadatas()[0])
+                    && let Ok(mut d) =
+                        NaiveStripeDecoder::new_with_selection(stripe, schema, 256, None)
+                {
+                    let mut batches = 0;
+                    while let Some(next) = d.next() {
+                        if next.is_err() {
+                            if batches > 0 {
+                                seen = true;
+                            }
+                            assert!(d.next().is_none(), "a batch after a failure, byte {at}");
+                            break;
+                        }
+                        batches += 1;
+                    }
+                }
+            }
+            bytes[at] ^= 0xff;
+            if seen {
+                break;
+            }
+        }
+        assert!(seen, "no corrupt byte made a later batch fail");
     }
 }

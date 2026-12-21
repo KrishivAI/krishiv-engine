@@ -194,6 +194,12 @@ pub trait MemoryPool:
     fn try_reserve_unguarded(&self, id: ConsumerId, bytes: usize) -> Result<(), MemoryError> {
         self.try_reserve(id, bytes)
     }
+    /// How long a spill writer refused its scratch waits, at most, for
+    /// other spill writes to give the shared floor back
+    /// (`krishiv.memory.spillWaitTimeout`, 2 s by default).
+    fn spill_wait_timeout(&self) -> std::time::Duration {
+        pool::DEFAULT_SPILL_WAIT_TIMEOUT
+    }
     /// Slow path: may run arbitration. Called only by drivers between
     /// batches or from async code, never with a sync lock held; any executor
     /// works (deadlines use the pool's [`Clock`]). The arbitrator never asks the requester

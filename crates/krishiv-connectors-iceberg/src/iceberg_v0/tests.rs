@@ -356,6 +356,41 @@ async fn bad_metadata_fails_load() {
     );
 }
 
+/// The Iceberg spec makes a reader refuse a format version it does not know (Spark 4.2 + Iceberg 1.12 can
+/// create a v4 table: `tests/spark-golden/iceberg-oracle/summaries.json` `v4_create`). Krishiv names the
+/// version and reads nothing.
+#[cfg(feature = "testing")]
+#[tokio::test]
+async fn a_v4_table_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    // `write_table` runs its own runtime, so it runs off this one.
+    let table = tokio::task::spawn_blocking(move || super::testing::write_table(&root))
+        .await
+        .unwrap()
+        .unwrap();
+    let (_sched, reg) = local(dir.path());
+    let mut doc = table.metadata.clone();
+    doc["format-version"] = serde_json::json!(4);
+    let path = dir.path().join("v4.metadata.json");
+    std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let e =
+        super::table::IcebergTable::load(&reg, &format!("file://{}", path.display()), "db", "t")
+            .await
+            .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        krishiv_common::error::ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+    assert!(e.to_string().contains("format version 4"), "{e}");
+    // The same document as a catalog returns it in `loadTable`.
+    let e = super::table::IcebergMetadata::from_json(doc).unwrap_err();
+    assert!(e.to_string().contains("format version 4"), "{e}");
+    // Version 3 still loads.
+    super::table::IcebergMetadata::from_json(table.metadata.clone()).unwrap();
+}
+
 #[tokio::test]
 async fn runtime_needs_the_io_runtime() {
     let dir = tempfile::tempdir().unwrap();

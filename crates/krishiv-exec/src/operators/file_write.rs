@@ -224,6 +224,10 @@ impl FileWriteSink {
         bucket_column: Option<usize>,
     ) -> Result<Self> {
         if !format.capabilities(&format_options).write {
+            // A format that never writes may say so in its own words.
+            format
+                .check_write(&schema, &format_options)
+                .map_err(|e| e.into_error(format.name()))?;
             return Err(krishiv_common::error::KrishivUnsupportedFeature {
                 feature: format!("writing the {} format", format.name()),
             }

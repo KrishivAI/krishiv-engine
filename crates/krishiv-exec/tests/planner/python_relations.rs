@@ -1249,6 +1249,7 @@ fn run_big(
     let k = bound(1, "k", DataType::Integer);
     let v = bound(2, "v", DataType::Long);
     let scan = LogicalPlan::new(PlanNode::Scan(krishiv_plan::Scan {
+        variant_requests: Vec::new(),
         source: krishiv_plan::ReadSource::Table {
             time_travel: None,
             name: vec![

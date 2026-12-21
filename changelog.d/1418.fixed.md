@@ -1,0 +1,1 @@
+`CALL system.rewrite_data_files` counts position delete files that name their data file only by their path bounds (what Spark and Krishiv write to format version 2 tables) towards `delete-ratio-threshold`, as Spark does. Before, such files never reached the ratio and their data files were left uncompacted.

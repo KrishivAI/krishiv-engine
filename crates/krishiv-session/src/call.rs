@@ -166,7 +166,7 @@ impl Session {
             let rewrite = rewrite_args(&args);
             match loaded.call(&ctx, args).await {
                 Ok(_) => {
-                    self.run_rewrite_data_files(&quote_all(&quoted), &rewrite)
+                    self.run_rewrite_data_files(&quote_all(&quoted), &quoted.join("."), &rewrite)
                         .await
                 }
                 Err(e) => Err(e),
