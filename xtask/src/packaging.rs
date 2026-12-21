@@ -295,7 +295,6 @@ const ROWS: &[Row] = &[
         source: Source::Crate("krishiv-mcp"),
         everywhere: None,
         reasons: &[
-            ("wheel", "the MCP server is a CLI command"),
             ("wheel-cp314t", "the MCP server is a CLI command"),
             (
                 "cli-release",

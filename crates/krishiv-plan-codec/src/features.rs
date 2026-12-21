@@ -189,6 +189,7 @@ registry! {
     (session_zone_name, SessionZoneName, POST_MIGRATION_READER_VERSION, Semantic, "The configured session time zone name (`spark.sql.session.timeZone`) where it differs from the rendered offset; without it a worker shows the offset in `current_timezone()` and `VV`/`z` patterns."),
     (shared_subplan, SharedSubplan, POST_MIGRATION_READER_VERSION, Semantic, "Subplans run once per query and read by several `SharedRead` nodes (`WITH` bodies computed once)."),
     (sort_merge_join, SortMergeJoin, POST_MIGRATION_READER_VERSION, Semantic, "The `SortMergeJoin` node: a join of its inputs sorted on the keys (a `MERGE` hint or `krishiv.exec.join.strategy`)."),
+    (spark_dpp_filter, SparkDppFilter, POST_MIGRATION_READER_VERSION, Semantic, "A scan's runtime filter marked as Spark's dynamic partition pruning filter (`ScanRuntimeFilter.spark_dpp`, VS-1 note §4 item 2): under a read prefix that may raise, the scan skips the partitions it drops, as Spark never reads them; a reader without it would read them and could raise where Spark does not."),
     (spark_version, SparkVersion, POST_MIGRATION_READER_VERSION, Semantic, "The `spark_version` expression environment setting (the session's Spark profile when it is not 4.2, which every default 0.3 session sets as 4.3; absent is 4.2, what plans written before the feature ran, so a 0.2 writer's plan keeps its meaning on a 0.3 reader): the kernels and function bindings reproduce that release, e.g. a Spark 4.2 `from_json`/`from_csv`/`from_xml` `TIME(p)` read keeps six fraction digits whatever `p`, and Spark 4.3 cuts a string cast to `TIME(p)` to `p` digits."),
     (stream_exchange, StreamExchange, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamExchange` and `StreamExchangeSource` nodes: a stream plan's exchange over a stream edge, routed by key group (0.4 S1)."),
     (struct_field, StructField, POST_MIGRATION_READER_VERSION, Semantic, "A struct field access (`GetStructField`: the analyzer-resolved field of a struct)."),
@@ -204,6 +205,7 @@ registry! {
     (udt_type, UdtType, POST_MIGRATION_READER_VERSION, Semantic, "User-defined types (Spark `UserDefinedType`): stored as their SQL type, with the class names in the plan."),
     (union_loop, UnionLoop, POST_MIGRATION_READER_VERSION, Semantic, "The `UnionLoop` and `LoopRef` nodes (recursive common table expressions run as a loop)."),
     (variant_explode, VariantExplode, POST_MIGRATION_READER_VERSION, Semantic, "The `variant_explode` generator (and `variant_explode_outer`): the fields of a variant object or the elements of a variant array."),
+    (variant_scan_request, VariantScanRequest, POST_MIGRATION_READER_VERSION, Semantic, "Variant extractions pushed into a scan (`ScanNode.variant_requests`, design 0.4-VS1 §3): the scan returns each named variant column as the struct of its extracted fields; a reader without it would return the variant itself, a different column type."),
     (variant_type, VariantType, POST_MIGRATION_READER_VERSION, Semantic, "The `VARIANT` type (Parquet Variant v1 values, unshredded in memory)."),
     (window, Window, 4, Semantic, "The `Window` node and its functions."),
     (window_counter_diff, WindowCounterDiff, POST_MIGRATION_READER_VERSION, Semantic, "The window function `counter_diff` (Spark 4.3): the increase of a cumulative counter between rows, with an optional start time that marks resets."),
@@ -317,6 +319,11 @@ pub enum Construct<'a> {
     /// An aggregate's map-order boundary
     /// (`AggregatePlan::unsorted_map_keys_from`).
     DistinctMapOrder,
+    /// A scan's runtime filter marked as Spark's dynamic partition pruning
+    /// filter (`ScanRuntimeFilter::spark_dpp`).
+    SparkDppFilter,
+    /// Variant extractions pushed into a scan (`Scan::variant_requests`).
+    VariantScanRequest,
     /// A Python UDF's eval type (of a call or a relation node's UDF).
     PythonEvalType(krishiv_plan::PythonEvalType),
 }
@@ -431,6 +438,19 @@ fn indeterminate_field(field: &arrow_schema::Field) -> bool {
 /// The constructs of a source a plan reads or writes: a declared file schema, or the stored
 /// batches of a local relation. Inferred file reads and table reads need nothing here (the
 /// encoder refuses a table read it cannot write).
+/// What a scan node names: its source, a Spark DPP mark and pushed variant
+/// extractions (the scan of a change feed too: its encoding writes the whole
+/// scan).
+fn visit_scan<'a>(scan: &'a krishiv_exec::physical::ScanNode, f: &mut impl FnMut(Construct<'a>)) {
+    visit_read_source(&scan.scan.source, f);
+    if scan.runtime_filters.iter().any(|r| r.spark_dpp) {
+        f(Construct::SparkDppFilter);
+    }
+    if !scan.scan.variant_requests.is_empty() {
+        f(Construct::VariantScanRequest);
+    }
+}
+
 fn visit_read_source<'a>(source: &'a krishiv_plan::ReadSource, f: &mut impl FnMut(Construct<'a>)) {
     match source {
         krishiv_plan::ReadSource::Files {
@@ -682,6 +702,8 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::ProbeSelect => Some(Feature::FusedProbe),
         Construct::JoinFilterBound => Some(Feature::JoinFilterBound),
         Construct::DistinctMapOrder => Some(Feature::DistinctMapOrder),
+        Construct::SparkDppFilter => Some(Feature::SparkDppFilter),
+        Construct::VariantScanRequest => Some(Feature::VariantScanRequest),
         // The scalar kinds came with `python_udf`; every other kind is newer.
         Construct::PythonEvalType(t) => (!t.is_scalar()).then_some(Feature::PythonUdfRelations),
         Construct::Generator(kind) => match kind {
@@ -988,10 +1010,8 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
             .fields()
             .iter()
             .for_each(|field| visit_arrow_field(field, f)),
-        PhysNode::Scan(scan) | PhysNode::LateFetch { scan, .. } => {
-            visit_read_source(&scan.scan.source, f);
-        }
-        PhysNode::StreamDeltaScan(s) => visit_read_source(&s.scan.scan.source, f),
+        PhysNode::Scan(scan) | PhysNode::LateFetch { scan, .. } => visit_scan(scan, f),
+        PhysNode::StreamDeltaScan(s) => visit_scan(&s.scan, f),
         PhysNode::OneRow
         | PhysNode::SharedRead { .. }
         | PhysNode::UnionLoop { .. }
