@@ -35,6 +35,7 @@ pub mod commit_log;
 mod constants;
 pub mod csv;
 mod error;
+pub mod excel;
 mod format;
 pub mod io;
 pub mod json;
@@ -72,6 +73,7 @@ pub use avro::AvroFormat;
 pub use commit::{DirectoryWrite, SUCCESS_MARKER, SaveMode};
 pub use csv::CsvFormat;
 pub use error::{FormatError, FormatResult, Result, check_declared_schema};
+pub use excel::ExcelFormat;
 pub use format::{
     AsyncDecoder, Capabilities, Decoder, Encoder, FileFormat, FileMetadata, Granularity,
     MetadataNeeds, PushReadAt, ReadAt, ScanUnit, ScanUnitMetrics, Splittable, Step, UnitPlan,
