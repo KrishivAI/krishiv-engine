@@ -9,16 +9,47 @@ their neighbours, huge angles, then uniform random bit patterns, uniform values 
 [-1, 1], and log-uniform magnitudes. NaN payloads are kept as drawn (Spark's answer is compared
 as a bit pattern after NaN canonicalisation by the comparer, not here).
 """
+
 import argparse
 import math
 import struct
 
 import numpy as np
 
-SPECIAL = [0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 2.0, math.pi, math.pi / 2, math.e, math.inf, -math.inf,
-           math.nan, 5e-324, -5e-324, 2.2250738585072014e-308, 1.7976931348623157e308,
-           -1.7976931348623157e308, 709.782712893384, 709.7827128933841, -745.1332191019411,
-           1e22, 1e23, 1e300, 1.0e-300, 710.0, 700.0, 20.0, 36.04, 37.5, 0.1, 1e-10]
+SPECIAL = [
+    0.0,
+    -0.0,
+    1.0,
+    -1.0,
+    0.5,
+    -0.5,
+    2.0,
+    math.pi,
+    math.pi / 2,
+    math.e,
+    math.inf,
+    -math.inf,
+    math.nan,
+    5e-324,
+    -5e-324,
+    2.2250738585072014e-308,
+    1.7976931348623157e308,
+    -1.7976931348623157e308,
+    709.782712893384,
+    709.7827128933841,
+    -745.1332191019411,
+    1e22,
+    1e23,
+    1e300,
+    1.0e-300,
+    710.0,
+    700.0,
+    20.0,
+    36.04,
+    37.5,
+    0.1,
+    1e-10,
+]
 
 
 def main() -> None:
@@ -41,7 +72,9 @@ def main() -> None:
     raw = rng.integers(0, 2**64, size=q, dtype=np.uint64)
     u8 = rng.uniform(-8, 8, size=q).view(np.uint64)
     u1 = rng.uniform(-1, 1, size=q).view(np.uint64)
-    mag = (rng.choice([-1.0, 1.0], size=rest - 3 * q) * np.exp(rng.uniform(-745, 710, size=rest - 3 * q))).view(np.uint64)
+    mag = (rng.choice([-1.0, 1.0], size=rest - 3 * q) * np.exp(rng.uniform(-745, 710, size=rest - 3 * q))).view(
+        np.uint64
+    )
     out = np.concatenate([fixed_bits, raw, u8, u1, mag]).astype("<u8")
     out.tofile(a.out)
     print(f"{len(out)} inputs -> {a.out}")
