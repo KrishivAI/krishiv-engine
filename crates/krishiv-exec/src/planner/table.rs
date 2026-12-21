@@ -16,6 +16,7 @@ use krishiv_types::batch::Batch;
 use crate::error::Result;
 use crate::operator::Sink;
 use crate::operators::{MemoryScan, ScanPushdown, SpilledScan};
+use crate::planner::metadata_answer::{MetadataAnswer, MetadataQuestion};
 use crate::planner::row_level::{RowLevelOperation, RowLevelTable};
 use crate::planner::write::{TableCapabilities, WriteRequest};
 
@@ -36,6 +37,14 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
         None
     }
 
+    /// The answer to `question` from what the table holds since it was opened, for exactly the files a
+    /// scan would read: no I/O, and `None` (scan) whenever the metadata does not prove the values
+    /// or the answer could not be worked out.
+    fn answer(&self, question: &MetadataQuestion) -> Option<MetadataAnswer> {
+        let _ = question;
+        None
+    }
+
     /// How many units (row groups) a whole read of the table touches, when
     /// known. The cost of a late fetch (design P2-T063) needs it.
     fn scan_units(&self) -> Option<u64> {
@@ -48,6 +57,13 @@ pub trait TableProvider: Send + Sync + fmt::Debug {
     /// says no, and the optimizer keeps one column; a table whose rows on
     /// disk are not its rows (deletion files) must keep the default.
     fn reads_rows_without_columns(&self) -> bool {
+        false
+    }
+
+    /// Whether a scan of the table decodes variant extractions in place of
+    /// a variant column (`ScanPushdowns::variant_requests`). The default
+    /// says no; a table whose rows on disk are not its rows must keep it.
+    fn reads_variant_requests(&self) -> bool {
         false
     }
 
@@ -190,6 +206,12 @@ impl Statistics for ProviderStatistics {
         self.0
             .provider(scan)
             .is_ok_and(|p| p.reads_rows_without_columns())
+    }
+
+    fn reads_variant_requests(&self, scan: &Scan) -> bool {
+        self.0
+            .provider(scan)
+            .is_ok_and(|p| p.reads_variant_requests())
     }
 }
 

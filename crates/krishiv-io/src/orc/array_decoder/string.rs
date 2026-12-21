@@ -30,6 +30,7 @@ use arrow_array::GenericByteArray;
 
 use crate::orc::error::ResultExt;
 use arrow_array::StringArray;
+use arrow_array::builder::StringBuilder;
 use arrow_array::types::ByteArrayType;
 use arrow_array::types::GenericBinaryType;
 use arrow_array::types::GenericStringType;
@@ -46,7 +47,7 @@ use crate::orc::column::Column;
 use crate::orc::compression::Decompressor;
 use crate::orc::encoding::PrimitiveValueDecoder;
 use crate::orc::encoding::integer::get_unsigned_int_decoder;
-use crate::orc::error::{ArrowSnafu, IoSnafu, OutOfSpecSnafu, Result};
+use crate::orc::error::{ArrowSnafu, IoSnafu, OutOfSpecSnafu, Result, ensure};
 use crate::orc::proto::column_encoding::Kind as ColumnEncodingKind;
 use crate::orc::proto::stream::Kind;
 use crate::orc::stripe::Stripe;
@@ -88,9 +89,12 @@ pub(crate) fn new_string_decoder(
             let bytes = Box::new(stripe.stream_map().get(column, Kind::DictionaryData));
             // TODO: is this always guaranteed to be set for all dictionaries?
             let dictionary_size = column.dictionary_size();
-            // We assume here we have fetched all the dictionary strings (according to size above)
-            let dictionary_strings = DirectStringArrayDecoder::new(bytes, lengths, None)
-                .next_byte_batch(dictionary_size, None)?;
+            // Krishiv: the size is file input; read the entries in bounded chunks so a short
+            // dictionary fails before slots are allocated for entries that never arrive.
+            let dictionary_strings = read_dictionary(
+                DirectStringArrayDecoder::new(bytes, lengths, None),
+                dictionary_size,
+            )?;
             let dictionary_strings = Arc::new(dictionary_strings);
 
             let indexes = stripe.stream_map().get(column, Kind::Data);
@@ -103,6 +107,36 @@ pub(crate) fn new_string_decoder(
             )?))
         }
     }
+}
+
+/// Dictionary entries read per chunk.
+const DICTIONARY_CHUNK: usize = 8192;
+
+/// `size` dictionary entries in their stored order, read `DICTIONARY_CHUNK` at a time and
+/// appended to one array, so the peak is the dictionary plus one chunk (not two copies).
+fn read_dictionary(mut decoder: DirectStringArrayDecoder, size: usize) -> Result<StringArray> {
+    if size <= DICTIONARY_CHUNK {
+        return decoder.next_byte_batch(size, None);
+    }
+    // `size` is file input: grow with the entries read, never reserve it up front.
+    let mut out = StringBuilder::with_capacity(DICTIONARY_CHUNK, 0);
+    let mut bytes = 0_usize;
+    let mut left = size;
+    while left > 0 {
+        let n = left.min(DICTIONARY_CHUNK);
+        let chunk = decoder.next_byte_batch(n, None)?;
+        // The builder's i32 offsets would overflow (a panic) past i32::MAX bytes.
+        bytes = bytes.saturating_add(chunk.value_data().len());
+        ensure!(
+            i32::try_from(bytes).is_ok(),
+            OutOfSpecSnafu {
+                msg: "a string dictionary over 2 GiB",
+            }
+        );
+        out.extend(chunk.iter());
+        left -= n;
+    }
+    Ok(out.finish())
 }
 
 // TODO: check this offset size type
@@ -191,14 +225,16 @@ impl<T: ByteArrayType> ArrayBatchDecoder for GenericByteArrayDecoder<T> {
 
         // Skip the data bytes
         // TODO: can we use the decompressor to skip the bytes?
-        std::io::copy(
-            &mut self
-                .bytes
-                .by_ref()
-                .take(u64::try_from(total_bytes).unwrap_or(u64::MAX)),
-            &mut std::io::sink(),
-        )
-        .context(IoSnafu)?;
+        let wanted = u64::try_from(total_bytes).unwrap_or(u64::MAX);
+        let skipped = std::io::copy(&mut self.bytes.by_ref().take(wanted), &mut std::io::sink())
+            .context(IoSnafu)?;
+        // Krishiv: a DATA stream that ends inside a skipped value is truncated, not skipped.
+        if skipped != wanted {
+            return OutOfSpecSnafu {
+                msg: "string DATA stream ends inside a skipped value",
+            }
+            .fail();
+        }
 
         Ok(())
     }
@@ -252,5 +288,61 @@ impl ArrayBatchDecoder for DictionaryStringArrayDecoder {
 
     fn skip_values(&mut self, n: usize, parent_present: Option<&NullBuffer>) -> Result<()> {
         self.indexes.skip_values(n, parent_present)
+    }
+}
+
+#[cfg(test)]
+mod skip_tests {
+    use bytes::Bytes;
+
+    use super::DirectStringArrayDecoder;
+    use crate::orc::array_decoder::ArrayBatchDecoder;
+    use crate::orc::compression::Decompressor;
+    use crate::orc::encoding::integer::RleVersion;
+    use crate::orc::encoding::integer::get_unsigned_int_decoder;
+
+    fn decoder(data: &'static [u8]) -> DirectStringArrayDecoder {
+        // RLE v1 lengths: one literal, 4.
+        let lengths =
+            get_unsigned_int_decoder(std::io::Cursor::new([0xFF_u8, 0x04]), RleVersion::V1);
+        let bytes = Decompressor::new(Bytes::from_static(data), None, vec![]);
+        DirectStringArrayDecoder::new(Box::new(bytes), lengths, None)
+    }
+
+    #[test]
+    fn a_skip_past_the_end_of_data_is_an_error() {
+        assert!(decoder(b"abcd").skip_values(1, None).is_ok());
+        assert!(decoder(b"ab").skip_values(1, None).is_err());
+    }
+}
+
+#[cfg(test)]
+mod dictionary_tests {
+    use arrow_array::Array;
+    use bytes::Bytes;
+
+    use super::{DirectStringArrayDecoder, read_dictionary};
+    use crate::orc::compression::Decompressor;
+    use crate::orc::encoding::integer::{RleVersion, get_unsigned_int_decoder};
+
+    /// `runs` RLE v1 runs of 130 lengths of 1, and 130 * `runs` bytes `a`.
+    fn decoder(runs: usize) -> DirectStringArrayDecoder {
+        let lengths = [127u8, 0, 1].repeat(runs);
+        let lengths = Decompressor::new(Bytes::from(lengths), None, vec![]);
+        let lengths = get_unsigned_int_decoder(lengths, RleVersion::V1);
+        let data = Decompressor::new(Bytes::from(vec![b'a'; 130 * runs]), None, vec![]);
+        DirectStringArrayDecoder::new(Box::new(data), lengths, None)
+    }
+
+    #[test]
+    fn a_dictionary_past_one_chunk_keeps_its_order() {
+        let dict = read_dictionary(decoder(80), 10_000).unwrap();
+        assert_eq!(dict.len(), 10_000);
+        assert_eq!(dict.value(9_999), "a");
+    }
+
+    #[test]
+    fn a_short_dictionary_fails_without_allocating_its_declared_size() {
+        assert!(read_dictionary(decoder(80), usize::MAX / 2).is_err());
     }
 }

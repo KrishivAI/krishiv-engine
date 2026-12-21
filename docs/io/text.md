@@ -8,6 +8,7 @@ description: "Read and write plain text files, one row per line."
 
 `spark.read.text` gives one `value` column with a row per line; `df.write.text` writes one string column.
 
+<!-- no-run: needs the reader's own app.log -->
 ```python
 lines = spark.read.text("app.log")
 lines.filter("value like '%ERROR%'").write.mode("overwrite").text("errors/")

@@ -326,6 +326,12 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_INVALID_SAMPLE_FRACTION" : {
+    "message" : [
+      "Fractions must be in [0, 1], but got <fraction>. Spark raises a bare `IllegalArgumentException` for it."
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_INVALID_PYTHON_RELATION" : {
     "message" : [
       "The Python relation (mapInPandas, applyInPandas and their Arrow forms) is invalid: <reason>."
@@ -737,11 +743,35 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_STATE_KEY_TOO_LARGE" : {
+    "message" : [
+      "A streaming state key of <keyBytes> bytes in <namespace> is longer than the limit of <maxBytes> bytes. The key holds the grouping, join or deduplication columns of a stateful operator: use shorter key values, or group by a hash of the long column."
+    ],
+    "sqlState" : "54000"
+  },
   "KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE" : {
     "message" : [
       "requirement failed: Percentiles must be in the range [0, 1]"
     ],
     "sqlState" : "22023"
+  },
+  "KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES" : {
+    "message" : [
+      "The streaming query refused to start: checkpoint <file> was written by Krishiv <version> for a plan that uses features [<missing>], which this build does not implement. Start the query with Krishiv <version> or a newer build."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_STREAM_FAILED_STARTS_LIMIT" : {
+    "message" : [
+      "The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STREAM_STATE_ANCESTRY_LIMIT" : {
+    "message" : [
+      "The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0)."
+    ],
+    "sqlState" : "54000"
   },
   "KRISHIV_SUBSTITUTION_LIMIT" : {
     "message" : [
@@ -792,5 +822,11 @@
       "The feature <feature> is not supported by Krishiv yet."
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_XPATH_FAILED" : {
+    "message" : [
+      "The XPath function <function> failed: <reason>"
+    ],
+    "sqlState" : "22018"
   }
 }

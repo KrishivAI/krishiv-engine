@@ -1,0 +1,1 @@
+Behaviour change towards Spark: Iceberg `CALL system.rewrite_data_files` with the default `binpack` strategy now sorts the files it writes when the table declares a sort order (`WRITE ORDERED BY`), and records that order's id on them. Before, the rows kept the order they were read in.

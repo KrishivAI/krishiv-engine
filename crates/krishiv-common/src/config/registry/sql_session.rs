@@ -62,6 +62,21 @@ pub static TIME_TYPE: ConfigEntry = ConfigEntry {
     spark_alias: Some("spark.sql.timeType.enabled"),
 };
 
+/// Spark's `spark.sql.variant.pushVariantIntoScan`.
+pub static VARIANT_PUSH_INTO_SCAN: ConfigEntry = ConfigEntry {
+    key: "krishiv.sql.variant.pushIntoScan",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether a scan reads the fields a query extracts from a VARIANT column (`variant_get`, \
+          `try_variant_get`, `::`, casts, null tests) in place of the whole variant (Spark's \
+          `pushVariantIntoScan` rule). The session sets it from its Spark profile: `false` under \
+          profiles before 4.1. A value that is not a Boolean is `INVALID_CONF_VALUE`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.variant.pushVariantIntoScan"),
+};
+
 /// Whether CSV and JSON file-read schema inference may give `TIME`.
 pub static IO_TEXT_INFER_TIME: ConfigEntry = ConfigEntry {
     key: "krishiv.io.text.inferTime",

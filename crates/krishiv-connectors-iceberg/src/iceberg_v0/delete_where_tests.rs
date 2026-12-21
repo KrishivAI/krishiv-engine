@@ -23,16 +23,16 @@ fn id_at_least(v: i64) -> PushdownExpr {
     PushdownExpr::cmp(ColumnPath::new("id"), CmpOp::GtEq, ScalarValue::Int64(v))
 }
 
-fn x_is(v: i32) -> PushdownExpr {
+pub(super) fn x_is(v: i32) -> PushdownExpr {
     PushdownExpr::cmp(ColumnPath::new("x"), CmpOp::Eq, ScalarValue::Int32(v))
 }
 
-fn table(p: &IcebergTableProvider) -> Arc<dyn RowLevelTable> {
+pub(super) fn table(p: &IcebergTableProvider) -> Arc<dyn RowLevelTable> {
     p.row_level(RowLevelOperation::Delete).unwrap()
 }
 
 /// `deleteWhere(filter)` through the provider `p`.
-fn delete_where(
+pub(super) fn delete_where(
     env: &Env,
     p: &IcebergTableProvider,
     filter: &PushdownExpr,
