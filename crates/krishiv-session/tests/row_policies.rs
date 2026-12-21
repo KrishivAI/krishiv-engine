@@ -394,6 +394,37 @@ fn row_level_statements_reading_a_filtered_table_write_nothing() {
     assert_eq!(ints(&run(&s, "SELECT b FROM d").unwrap()), [5]);
 }
 
+/// A materialized view of a filtered table writes nothing: the engine runs no materialized view
+/// yet, so creating one over the table and refreshing it are refused before any read, with the
+/// refusal every reader gets, and no view appears. Once the views run, the refresh is a write of
+/// a filtered read and the write guard refuses it (design §3, QOD-R1 (b)).
+#[test]
+fn a_materialized_view_of_a_filtered_table_writes_nothing() {
+    let s = session_with(
+        Arc::new(OnlyT(policy(Some("a > 1"), &[]))),
+        Session::builder(),
+    );
+    for sql in [
+        "CREATE MATERIALIZED VIEW mv AS SELECT a FROM t",
+        "CREATE MATERIALIZED VIEW mv INCREMENTAL ALWAYS AS SELECT a FROM t",
+        "CREATE MATERIALIZED VIEW mv AS SELECT 1 AS a",
+    ] {
+        assert_eq!(
+            class(run(&s, sql)),
+            "UNSUPPORTED_FEATURE.CREATE_PIPELINE_DATASET_QUERY_EXECUTION",
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        class(run(&s, "REFRESH MATERIALIZED VIEW mv FULL")),
+        "KRISHIV_UNSUPPORTED_FEATURE"
+    );
+    assert_eq!(
+        class(run(&s, "SELECT * FROM mv")),
+        "TABLE_OR_VIEW_NOT_FOUND"
+    );
+}
+
 /// A reliable checkpoint writes files, so it is refused, when taken at once and when taken by the
 /// first action; a local one holds the rows in the session.
 #[test]

@@ -71,9 +71,15 @@ type. The expressions need a Spark 4.2 or later profile.
   have, changes a column's type, or uses something from the list above;
 - any write by a statement that reads a filtered or masked table: `INSERT`, `CREATE TABLE AS SELECT`, `MERGE`, a
   DataFrame write, a checkpoint;
+- the table's Delta change data feed (`table_changes`, or a read with `readChangeFeed` or `readChangeData`): its
+  rows are past versions of rows, which the filter does not reach;
 - a query in which the filter or a mask raises an error, such as a failed cast. The error can hold a value of a hidden
   row, so it goes to the audit log (`krishiv::audit`) only. An error of your own expression is shown as usual. Write
   policies with `try_cast` and `try_divide` so one bad row does not refuse every read.
+
+Time travel (`VERSION AS OF`, `@v1`) and materialized views are not supported for any reader yet, so they give no way
+around a filter. Counts, minimums and maximums of a filtered table are computed from the rows the filter admits, never
+answered from the table's file statistics.
 
 **What you see of such a query.** `EXPLAIN` prints `SecurityBarrier [<table>]` and nothing below it, and
 `system.queries` and the query profile hold no operators or byte counts for it.
