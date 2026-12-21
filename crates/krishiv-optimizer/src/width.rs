@@ -57,12 +57,26 @@ pub fn row_bytes<'a>(
     columns: impl IntoIterator<Item = (&'a str, &'a DataType)>,
     stats: Option<&TableStats>,
 ) -> RowBytes {
-    let mut row = RowBytes::default();
-    for (name, data_type) in columns {
+    row_bytes_of(columns.into_iter().map(|(name, data_type)| {
         let width = stats
             .and_then(|s| s.columns.get(name))
-            .and_then(|c| c.avg_width)
-            .filter(|w| w.is_finite() && *w >= 0.0);
+            .and_then(|c| c.avg_width);
+        (data_type, width)
+    }))
+}
+
+/// The estimated bytes of a row of `columns` (type, mean value length): as [`row_bytes`], with
+/// each column's width given, for example [`AttrStats::avg_width`] of a planned relation's
+/// output. A width that is negative or not finite counts as unknown.
+///
+/// [`AttrStats::avg_width`]: crate::AttrStats::avg_width
+#[must_use]
+pub fn row_bytes_of<'a>(
+    columns: impl IntoIterator<Item = (&'a DataType, Option<f64>)>,
+) -> RowBytes {
+    let mut row = RowBytes::default();
+    for (data_type, width) in columns {
+        let width = width.filter(|w| w.is_finite() && *w >= 0.0);
         row.add(value_bytes(data_type, width));
     }
     row

@@ -264,6 +264,11 @@ pub struct AttrStats {
     pub range_estimated: bool,
     /// Where the distinct count comes from.
     pub source: StatSource,
+    /// The mean length of a variable-width value (bytes past its view), from
+    /// [`ColumnStats::avg_width`] at the scan, kept while the attribute is
+    /// passed on unchanged; `None` when unknown (design `0.4-MEM-EST` 4.5).
+    /// For memory estimates only.
+    pub avg_width: Option<f64>,
 }
 
 impl AttrStats {
@@ -277,6 +282,7 @@ impl AttrStats {
             max: None,
             range_estimated: false,
             source: StatSource::Guess,
+            avg_width: None,
         }
     }
 

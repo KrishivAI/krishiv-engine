@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Estimated memory on planned joins (MEM-EST, design `0.4-MEM-EST` 4.1-4.2): a hash join's
+//! build from its rows and column widths, a sort-merge join's key groups from the target.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use krishiv_common::config::Config;
+use krishiv_exec::ExecutorConfig;
+use krishiv_exec::planner::{ExplainNode, MemoryBasis, MemoryEstimate, MemoryTable, MemoryTables};
+use krishiv_optimizer::{ColumnStats, TableStats};
+use krishiv_plan::analyzer::testing::context;
+use krishiv_plan::analyzer::{MemoryCatalog, ResolutionConf, TableColumn};
+
+use super::{Env, table};
+
+const DIM_ROWS: u64 = 1_000_000;
+
+/// `fact` (100 million rows), `dim` (a million rows, `s` of mean length `s_width`) and `bare`
+/// (no statistics), all `(a INT, b BIGINT, s STRING)`.
+fn env(s_width: f64) -> Env {
+    let (schema, batches) = table(10);
+    let columns: Vec<TableColumn> = schema
+        .fields()
+        .iter()
+        .map(|f| TableColumn {
+            name: f.name().clone(),
+            data_type: krishiv_types::DataType::from_arrow(f.data_type()).unwrap(),
+            nullable: f.is_nullable(),
+            char_varchar: None,
+        })
+        .collect();
+    let mut catalog = MemoryCatalog::new("spark_catalog");
+    let mut tables = MemoryTables::new();
+    for (name, rows) in [
+        ("fact", Some(100_000_000)),
+        ("dim", Some(DIM_ROWS)),
+        ("bare", None),
+    ] {
+        catalog = catalog.with_table(&["default"], name, columns.clone(), None);
+        let stats = rows.map(|rows| TableStats {
+            rows,
+            columns: HashMap::from([(
+                "s".to_owned(),
+                ColumnStats {
+                    avg_width: Some(s_width),
+                    ..ColumnStats::default()
+                },
+            )]),
+        });
+        let table = MemoryTable::new(Arc::clone(&schema), batches.clone()).with_statistics(stats);
+        tables = tables.with_table(&["spark_catalog", "default", name], Arc::new(table));
+    }
+    Env {
+        ctx: context(catalog, ResolutionConf::default()),
+        tables: Arc::new(tables),
+    }
+}
+
+fn find<'a>(node: &'a ExplainNode, name: &str) -> Option<&'a ExplainNode> {
+    if node.name == name {
+        return Some(node);
+    }
+    node.children.iter().find_map(|c| find(c, name))
+}
+
+/// The memory estimate of the `join` node of `sql`'s plan under `config`.
+fn memory(env: &Env, sql: &str, join: &str, config: Config) -> MemoryEstimate {
+    let plan = env
+        .plan_with(sql, config)
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    let node = find(plan.explain(), join).unwrap_or_else(|| panic!("no {join} in {plan}"));
+    node.facts
+        .as_ref()
+        .and_then(|f| f.memory)
+        .unwrap_or_else(|| panic!("{join} has no memory estimate"))
+}
+
+const JOIN: &str = "SELECT fact.b, dim.s FROM fact JOIN dim ON fact.a = dim.a";
+
+#[test]
+fn a_hash_build_counts_its_rows_twice_at_their_width() {
+    let m = memory(&env(30.0), JOIN, "HashJoin", Config::new());
+    assert_eq!(m.basis, MemoryBasis::Statistics);
+    assert!(!m.lower_bound);
+    // The build holds `a` (4 bytes) and `s` (a 16-byte view and 30 bytes) behind an 8-byte hash,
+    // in the arena and its finalize copy, plus the index.
+    let arena = DIM_ROWS * (8 + 4 + 16 + 30);
+    assert!(m.peak_bytes > 2 * arena, "{m:?}");
+    assert!(m.min_bytes < m.peak_bytes / 100, "{m:?}");
+}
+
+#[test]
+fn a_wider_build_column_moves_the_estimate_by_its_bytes() {
+    let narrow = memory(&env(30.0), JOIN, "HashJoin", Config::new());
+    let wide = memory(&env(130.0), JOIN, "HashJoin", Config::new());
+    // 100 more bytes a row, twice (the arena and its copy); the index holds no payload.
+    assert_eq!(wide.peak_bytes - narrow.peak_bytes, 2 * 100 * DIM_ROWS);
+}
+
+#[test]
+fn a_build_without_statistics_has_a_default_basis() {
+    let m = memory(
+        &env(30.0),
+        "SELECT fact.b, bare.s FROM fact JOIN bare ON fact.a = bare.a",
+        "HashJoin",
+        Config::new(),
+    );
+    assert_eq!(m.basis, MemoryBasis::Default);
+}
+
+#[test]
+fn a_sort_merge_join_holds_one_key_group_per_driver() {
+    let mut config = Config::new();
+    config
+        .set("krishiv.exec.join.strategy", "sortMerge")
+        .unwrap();
+    config
+        .set("krishiv.exec.join.smj.bufferBytes", "1m")
+        .unwrap();
+    let m = memory(&env(30.0), JOIN, "SortMergeJoin", config);
+    let drivers = ExecutorConfig::default().compute_threads as u64;
+    assert_eq!((m.peak_bytes, m.min_bytes), (drivers << 20, drivers << 20));
+}

@@ -71,6 +71,7 @@ mod sort;
 mod topn;
 
 pub(crate) use bound::TopBound;
+pub(crate) use budget::sort_estimate;
 pub(crate) use keys::KeyEncoder;
 pub use keys::SortKey;
 pub(crate) use merge::{data_bytes, owned_rows};

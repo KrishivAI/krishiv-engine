@@ -443,12 +443,19 @@ impl Planner<'_> {
             } else {
                 (probe_plan, build_plan)
             };
+            let config = crate::context::ExecConfig::from_config(&self.cx.config);
+            let memory = if merge {
+                self.merge_join_memory(b_plan, &config)
+            } else {
+                self.hash_build_memory(b_plan, &build, &build_keys, &config)
+            };
             NodeFacts {
                 inputs: vec![
                     self.input_facts(p_plan, &probe.explain),
                     self.input_facts(b_plan, &build.explain),
                 ],
                 filter_gaps: gaps,
+                memory: Some(memory),
                 ..NodeFacts::default()
             }
         };

@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Estimated memory of a planned node (MEM-EST, design 4.1-4.2): its peak
+//! when nothing spills and the least it needs to finish by spilling. The
+//! sizes come from the operators' own size functions (`sort_estimate`,
+//! `hash_build_estimate`), never from copies of their constants, so a
+//! layout change moves the estimate too. Estimates never change a plan.
+
+use krishiv_optimizer::{RowBytes, row_bytes_of};
+use krishiv_plan::LogicalPlan;
+use krishiv_types::DataType;
+
+use super::build::{Planned, Planner};
+use crate::context::ExecConfig;
+
+/// What an estimate was made from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MemoryBasis {
+    /// Every table below has statistics, and the row counts and widths used are theirs.
+    Statistics,
+    /// A table below has no statistics, or a group or partition count is a default guess.
+    Default,
+}
+
+/// A node's estimated memory (design 4.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MemoryEstimate {
+    /// The estimated peak if nothing spills, in bytes.
+    pub peak_bytes: u64,
+    /// What the node needs to finish by spilling, in bytes; `peak_bytes`
+    /// where it cannot spill. Per-node minimums overlap: size a pod from the
+    /// query total, never from node numbers.
+    pub min_bytes: u64,
+    /// What the estimate was made from.
+    pub basis: MemoryBasis,
+    /// A term of unknown size is in it (a UDAF, nested values without a
+    /// length statistic, a skewed partition), so the real peak may be higher.
+    pub lower_bound: bool,
+}
+
+impl MemoryEstimate {
+    /// An estimate of `(peak, min)` bytes; `min` is capped at `peak`.
+    #[must_use]
+    pub fn new((peak_bytes, min_bytes): (u64, u64), basis: MemoryBasis, lower_bound: bool) -> Self {
+        Self {
+            peak_bytes,
+            min_bytes: min_bytes.min(peak_bytes),
+            basis,
+            lower_bound,
+        }
+    }
+}
+
+/// What an estimate is made for (design 4.3): the drivers and memory limit
+/// of the process that will run the query, which need not be the one that
+/// plans it. [`Self::this_process`] by default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MemoryTarget {
+    /// Drivers per pipeline (the executor's compute threads).
+    pub drivers: usize,
+    /// The query's memory limit in bytes, when it has one.
+    pub limit: Option<u64>,
+}
+
+impl MemoryTarget {
+    /// This process: as many drivers as the default executor runs
+    /// ([`ExecutorConfig`](crate::ExecutorConfig)'s compute threads), no limit.
+    #[must_use]
+    pub fn this_process() -> Self {
+        Self {
+            drivers: crate::ExecutorConfig::default().compute_threads,
+            limit: None,
+        }
+    }
+
+    /// A target of `drivers` drivers (at least 1) and memory limit `limit`.
+    #[must_use]
+    pub fn new(drivers: usize, limit: Option<u64>) -> Self {
+        Self {
+            drivers: drivers.max(1),
+            limit,
+        }
+    }
+}
+
+impl Default for MemoryTarget {
+    fn default() -> Self {
+        Self::this_process()
+    }
+}
+
+/// The estimated memory of a sort-merge join's right-side key groups
+/// (design 4.2): each of `drivers` merges keeps one group of up to
+/// [`group_bytes_under`](crate::join::group_bytes_under) in memory, which
+/// is bounded, so the minimum is the peak.
+pub(crate) fn merge_join_estimate(
+    configured: usize,
+    limit: Option<u64>,
+    drivers: usize,
+) -> (u64, u64) {
+    let limit = limit.map(|l| usize::try_from(l).unwrap_or(usize::MAX));
+    let group = crate::join::group_bytes_under(configured, limit, drivers) as u64;
+    let peak = group.saturating_mul(drivers.max(1) as u64);
+    (peak, peak)
+}
+
+/// Estimated rows as a count: at least 0, saturating.
+fn row_count(rows: f64) -> u64 {
+    if rows.is_finite() && rows > 0.0 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a positive finite estimate; `as` saturates at u64::MAX"
+        )]
+        let n = rows.ceil() as u64;
+        n
+    } else if rows > 0.0 {
+        u64::MAX
+    } else {
+        0
+    }
+}
+
+/// Bytes of a row width, rounded up.
+fn width_bytes(row: RowBytes) -> usize {
+    usize::try_from(row_count(row.bytes)).unwrap_or(usize::MAX)
+}
+
+impl Planner<'_> {
+    /// The estimated width of the columns `columns` of `planned`, planned
+    /// from `plan`: each column's Spark type and the mean value length its
+    /// attribute's estimate carries ([`krishiv_optimizer::AttrStats::avg_width`]).
+    /// A column the estimate does not know (a computed key) takes its typed
+    /// default.
+    pub(super) fn columns_bytes(
+        &self,
+        plan: &LogicalPlan,
+        planned: &Planned,
+        columns: impl IntoIterator<Item = usize>,
+    ) -> RowBytes {
+        let attrs = self.stats.get(plan);
+        let typed: Vec<(DataType, Option<f64>)> = columns
+            .into_iter()
+            .filter_map(|i| {
+                let field = planned.schema.fields().get(i)?;
+                let t = DataType::from_arrow_field(field).unwrap_or(DataType::Binary);
+                let width = planned
+                    .layout
+                    .get(i)
+                    .and_then(|id| attrs?.cols.get(id))
+                    .and_then(|a| a.avg_width);
+                Some((t, width))
+            })
+            .collect();
+        row_bytes_of(typed.iter().map(|(t, w)| (t, *w)))
+    }
+
+    /// The estimated memory of a hash join's build (design 4.2): `build`,
+    /// planned from `plan`, with its key columns `keys`. A broadcast build
+    /// is one copy per process, a partitioned one is split among the drivers:
+    /// either way the process holds every row once.
+    pub(super) fn hash_build_memory(
+        &self,
+        plan: &LogicalPlan,
+        build: &Planned,
+        keys: &[usize],
+        config: &ExecConfig,
+    ) -> MemoryEstimate {
+        let key = self.columns_bytes(plan, build, keys.iter().copied());
+        let payload = self.columns_bytes(
+            plan,
+            build,
+            (0..build.layout.len()).filter(|i| !keys.contains(i)),
+        );
+        let rows = row_count(self.stats.rows(plan));
+        let sizes = crate::join::hash_build_estimate(
+            rows,
+            width_bytes(key),
+            width_bytes(payload),
+            config.join_row_layout,
+        );
+        MemoryEstimate::new(
+            sizes,
+            self.basis(plan),
+            key.lower_bound || payload.lower_bound,
+        )
+    }
+
+    /// The estimated memory of a sort-merge join's key groups (design 4.2),
+    /// for the context's target. It does not depend on rows, so its basis
+    /// is the tables'.
+    pub(super) fn merge_join_memory(
+        &self,
+        plan: &LogicalPlan,
+        config: &ExecConfig,
+    ) -> MemoryEstimate {
+        let target = self.cx.memory_target;
+        let sizes =
+            merge_join_estimate(config.join_merge_buffer_bytes, target.limit, target.drivers);
+        MemoryEstimate::new(sizes, self.basis(plan), false)
+    }
+
+    /// The estimated memory of a sort (design 4.2) of `input`, planned from
+    /// `plan`, by its key columns `keys`, on the context's target.
+    pub(super) fn sort_memory(
+        &self,
+        plan: &LogicalPlan,
+        input: &Planned,
+        keys: &[usize],
+    ) -> MemoryEstimate {
+        let config = ExecConfig::from_config(&self.cx.config);
+        let row = self.columns_bytes(plan, input, 0..input.layout.len());
+        let key = self.columns_bytes(plan, input, keys.iter().copied());
+        let sizes = crate::operators::sort_estimate(
+            row_count(self.stats.rows(plan)),
+            width_bytes(row),
+            width_bytes(key),
+            config.batch_size,
+            self.cx.memory_target.drivers,
+        );
+        MemoryEstimate::new(sizes, self.basis(plan), row.lower_bound)
+    }
+
+    /// [`MemoryBasis::Statistics`] when every table `plan` reads has statistics.
+    fn basis(&self, plan: &LogicalPlan) -> MemoryBasis {
+        if self.stats.has_statistics(plan) {
+            MemoryBasis::Statistics
+        } else {
+            MemoryBasis::Default
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MemoryBasis, MemoryEstimate};
+    use crate::join::hash_build_estimate;
+    use crate::operators::sort_estimate;
+
+    #[test]
+    fn min_is_capped_at_peak() {
+        let e = MemoryEstimate::new((10, 20), MemoryBasis::Statistics, false);
+        assert_eq!((e.peak_bytes, e.min_bytes), (10, 10));
+    }
+
+    #[test]
+    fn sort_peak_holds_every_row_and_min_does_not_grow_with_rows() {
+        let (small_peak, small_min) = sort_estimate(1_000_000, 64, 16, 8192, 4);
+        let (big_peak, big_min) = sort_estimate(100_000_000, 64, 16, 8192, 4);
+        assert!(small_peak >= 1_000_000 * 80, "{small_peak}");
+        assert!(
+            big_peak >= 100 * (small_peak - small_peak / 100),
+            "{big_peak}"
+        );
+        assert_eq!(small_min, big_min);
+        assert!(big_min < big_peak / 100, "{big_min}");
+    }
+
+    #[test]
+    fn sort_min_grows_with_drivers() {
+        let (_, one) = sort_estimate(10_000_000, 64, 16, 8192, 1);
+        let (_, eight) = sort_estimate(10_000_000, 64, 16, 8192, 8);
+        assert!(eight > one, "{one} {eight}");
+    }
+
+    #[test]
+    fn empty_sort_min_is_not_above_peak() {
+        let (peak, min) = sort_estimate(0, 64, 16, 8192, 4);
+        assert!(min <= peak);
+    }
+
+    #[test]
+    fn hash_build_peak_counts_the_arena_twice_plus_the_index() {
+        let rows = 3_000_000;
+        let (peak, min) = hash_build_estimate(rows, 8, 40, true);
+        assert!(peak > rows * 56 * 2, "{peak}");
+        assert!(min < peak / 1000, "{min}");
+        let (arrow_peak, _) = hash_build_estimate(rows, 8, 40, false);
+        assert!(arrow_peak > rows * 56 * 2, "{arrow_peak}");
+    }
+
+    #[test]
+    fn hash_build_saturates_on_huge_inputs() {
+        let (peak, min) = hash_build_estimate(u64::MAX, 8, 40, true);
+        assert_eq!(peak, u64::MAX);
+        assert!(min <= peak);
+    }
+}

@@ -558,8 +558,9 @@ impl<'a> Planner<'a> {
                 order,
                 global,
             } => {
+                let logical = input;
                 let input = self.plan(input)?;
-                self.sort(input, order, *global)
+                self.sort(logical, input, order, *global)
             }
             PlanNode::SecurityBarrier { input, .. } => self.barrier(input),
             PlanNode::JoinHint { input, strategy } => {
@@ -1807,8 +1808,19 @@ impl<'a> Planner<'a> {
 
     /// A sort; a global one (`ORDER BY`) needs its input in ranges of the
     /// keys, a local one (`SORT BY`) sorts each partition.
-    fn sort(&mut self, input: Planned, order: &[SortOrder], global: bool) -> Result<Planned> {
+    fn sort(
+        &mut self,
+        logical: &LogicalPlan,
+        input: Planned,
+        order: &[SortOrder],
+        global: bool,
+    ) -> Result<Planned> {
         let (input, keys) = self.sort_keys(input, order)?;
+        let memory = self.sort_memory(
+            logical,
+            &input,
+            &keys.iter().map(|k| k.column).collect::<Vec<_>>(),
+        );
         let input = if global {
             let by = range_keys(&keys, &input.layout)?;
             self.require(input, Distribution::Ordered(&by))?
@@ -1825,6 +1837,10 @@ impl<'a> Planner<'a> {
             layout,
             ("Sort", orders(order)),
         );
+        planned.explain = planned.explain.with_facts(super::NodeFacts {
+            memory: Some(memory),
+            ..super::NodeFacts::default()
+        });
         planned.sites = sites;
         planned.ordering = ordering;
         Ok(planned)

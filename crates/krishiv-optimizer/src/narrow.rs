@@ -196,6 +196,7 @@ fn or(a: &Expr, b: &Expr, v: &mut View<'_>) -> f64 {
                 max: p.max.zip(q.max).map(|(m, n)| m.max(n)),
                 range_estimated: p.range_estimated || q.range_estimated,
                 source: p.source.min(q.source),
+                avg_width: p.avg_width.zip(q.avg_width).map(|(a, b)| a.max(b)),
             };
             v.over.insert(id, merged);
         }

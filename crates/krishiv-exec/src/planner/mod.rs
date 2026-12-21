@@ -38,6 +38,7 @@ mod finalize;
 mod join;
 mod key_count;
 mod late_fetch;
+mod memory;
 mod ndv_sample;
 pub(crate) mod nodes;
 mod observe;
@@ -71,6 +72,7 @@ pub(crate) use build::concat_schemas;
 pub use explain::{ExplainNode, FilterGap, FilterGapReason, InputFacts, NodeFacts};
 pub use file_table::FileTable;
 pub use key_count::{KeyOptions, KeyOutcome, KeyResult, KeyUnknown};
+pub use memory::{MemoryBasis, MemoryEstimate, MemoryTarget};
 pub use ndv_sample::{SampleOptions, SampleOutcome, SampleResult};
 pub use row_level::{
     CardinalityRule, DELETE_WHERE_OPTION, MERGE_ON_READ_OPTION, REWRITE_GROUP_OPTION,
@@ -143,6 +145,9 @@ pub struct PlanningContext {
     /// run and for inspected plans (`EXPLAIN` asks the source once, as Spark's does); off only for
     /// `physical_counted` and `physical_probe`, which run no user code.
     pub decisions: bool,
+    /// What the plan's memory estimates are made for (MEM-EST, design 4.3):
+    /// this process by default.
+    pub memory_target: MemoryTarget,
 }
 
 impl PlanningContext {
@@ -158,7 +163,15 @@ impl PlanningContext {
             inspect: false,
             spark_version: krishiv_kernels::SparkVersion::default(),
             decisions: true,
+            memory_target: MemoryTarget::this_process(),
         }
+    }
+
+    /// The same context estimating memory for `target`.
+    #[must_use]
+    pub fn with_memory_target(mut self, target: MemoryTarget) -> Self {
+        self.memory_target = target;
+        self
     }
 
     /// The same context reproducing Spark `version`.

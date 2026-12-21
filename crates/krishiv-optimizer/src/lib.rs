@@ -139,7 +139,9 @@ pub use stats::{
     AttrStats, ColumnStats, DEFAULT_ROWS, DEFAULT_SELECTIVITY, NoStatistics, RelStats, StatSource,
     Statistics, TableStats, estimated_rows,
 };
-pub use width::{DEFAULT_BINARY_BYTES, DEFAULT_STRING_BYTES, RowBytes, VIEW_BYTES, row_bytes};
+pub use width::{
+    DEFAULT_BINARY_BYTES, DEFAULT_STRING_BYTES, RowBytes, VIEW_BYTES, row_bytes, row_bytes_of,
+};
 
 /// The most rounds a rule batch runs before its result is taken as is.
 pub const MAX_ITERATIONS: usize = 100;
