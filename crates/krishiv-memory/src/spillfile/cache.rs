@@ -31,7 +31,8 @@ pub(crate) fn drop_range(file: &File, offset: u64, len: u64) -> io::Result<()> {
 
 /// Writes the whole file's dirty pages and waits until that writeback is
 /// done, so a drop that follows removes every page. On ext4 and xfs, where
-/// `sync_file_range` writes the file's own pages (measured), the data only:
+/// `sync_file_range` writes the file's own pages (measured on ext4; xfs from
+/// the kernel source: its mapping is its own), the data only:
 /// no journal commit and no metadata. On any other file system (overlayfs,
 /// zfs, btrfs, an unknown one) `fdatasync`, which every file system passes to
 /// the pages it holds.
