@@ -40,6 +40,7 @@ use krishiv_kernels::compare::CompareKind;
 use krishiv_kernels::decimal::DecimalNative;
 use krishiv_types::batch::Weights;
 
+use super::approx_top_k::{ApproxTopKAcc, TopKOp};
 use super::bitmap::{BitmapAcc, BitmapOp};
 use super::collect::{CollectAcc, VectorAcc};
 use super::count_min::CountMinAcc;
@@ -414,6 +415,8 @@ enum Kind {
     ThetaSketch(ThetaSketchAcc),
     /// The KLL sketch aggregates (see `kll_sketch`).
     KllSketch(KllSketchAcc),
+    /// The approx_top_k aggregates (see `approx_top_k`).
+    ApproxTopK(ApproxTopKAcc),
     /// The Tuple sketch aggregates (see `tuple_sketch`).
     TupleSketch(TupleSketchAcc),
 }
@@ -650,6 +653,21 @@ impl Accumulator {
             (F::KllMergeAgg { ty, k }, _) => {
                 Kind::KllSketch(KllSketchAcc::new(KllSketchOp::Merge(*ty, *k))?)
             }
+            // The item type is the argument's (a combine's: its state's `itemDataType`).
+            (F::ApproxTopK { k, max }, _) => Kind::ApproxTopK(ApproxTopKAcc::new(
+                TopKOp::Agg { k: *k, max: *max },
+                &expr.arg_type,
+            )?),
+            (F::ApproxTopKAccumulate { max }, _) => Kind::ApproxTopK(ApproxTopKAcc::new(
+                TopKOp::Accumulate { max: *max },
+                &expr.arg_type,
+            )?),
+            (F::ApproxTopKCombine { max }, _) => {
+                let item = ApproxTopKAcc::state_item(&expr.arg_type).ok_or_else(|| {
+                    internal("approx_top_k_combine over a value that is not a state".to_owned())
+                })?;
+                Kind::ApproxTopK(ApproxTopKAcc::new(TopKOp::Combine { max: *max }, item)?)
+            }
             (
                 F::TupleSketchAgg {
                     integer,
@@ -791,6 +809,7 @@ impl Accumulator {
             Kind::ThetaSketch(h) => h.state_bound(g),
             Kind::CountMin(c) => c.state_bound(),
             Kind::KllSketch(h) => h.state_bound(g),
+            Kind::ApproxTopK(h) => h.state_bound(g),
             Kind::TupleSketch(h) => h.state_bound(g),
             _ => 0,
         }
@@ -936,6 +955,7 @@ impl Accumulator {
             | Kind::HllSketch(_)
             | Kind::ThetaSketch(_)
             | Kind::KllSketch(_)
+            | Kind::ApproxTopK(_)
             | Kind::TupleSketch(_)
             | Kind::Udf(_) => Vec::new(),
         }
@@ -957,6 +977,7 @@ impl Accumulator {
             Kind::HllSketch(h) => h.size(),
             Kind::ThetaSketch(h) => h.size(),
             Kind::KllSketch(h) => h.size(),
+            Kind::ApproxTopK(h) => h.size(),
             Kind::TupleSketch(h) => h.size(),
             Kind::Udf(u) => u.size(),
             _ => {
@@ -1006,8 +1027,18 @@ impl Accumulator {
             Kind::HllSketch(h) => h.projected(rows, rows, states),
             Kind::ThetaSketch(h) => h.projected(rows, rows, states, state_bytes),
             Kind::KllSketch(h) => h.projected(rows, rows, states, state_bytes, largest),
+            Kind::ApproxTopK(h) => h.projected(rows, rows, states, state_bytes, largest),
             Kind::TupleSketch(h) => h.projected(rows, rows, states, state_bytes, largest),
             _ => self.projected(rows, &|_| None, false),
+        }
+    }
+
+    /// What a fold of sketch column `c` holds decoded at once: the largest sketch's bytes, or for
+    /// `approx_top_k` the map its header asks for ([`ApproxTopKAcc::largest_decoded`]).
+    pub(crate) fn largest_held(&self, c: &ArrayRef, states: bool) -> usize {
+        match &self.kind {
+            Kind::ApproxTopK(h) => h.largest_decoded(c, states),
+            _ => super::theta_sketch::largest_sketch_bytes(c.as_ref()),
         }
     }
 
@@ -1017,6 +1048,7 @@ impl Accumulator {
         match &self.kind {
             Kind::ThetaSketch(h) => states || h.takes_sketches(),
             Kind::KllSketch(h) => states || h.takes_sketches(),
+            Kind::ApproxTopK(h) => states || h.takes_sketches(),
             Kind::TupleSketch(h) => states || h.takes_sketches(),
             _ => false,
         }
@@ -1070,6 +1102,7 @@ impl Accumulator {
             Kind::HllSketch(_)
                 | Kind::ThetaSketch(_)
                 | Kind::KllSketch(_)
+                | Kind::ApproxTopK(_)
                 | Kind::TupleSketch(_)
                 | Kind::Collect(_)
                 | Kind::Mode(_)
@@ -1194,6 +1227,25 @@ impl Accumulator {
                 });
                 let largest = if takes && state_bytes > 0 {
                     arg.map_or(0, |c| super::theta_sketch::largest_sketch_bytes(c.as_ref()))
+                } else {
+                    0
+                };
+                h.projected(
+                    new,
+                    arg.map_or(0, arrow_array::Array::len),
+                    states,
+                    state_bytes,
+                    largest,
+                )
+            }
+            Kind::ApproxTopK(h) => {
+                let state_bytes = if states || h.takes_sketches() {
+                    arg.map_or(0, |c| super::theta_sketch::sketch_bytes(c.as_ref()))
+                } else {
+                    0
+                };
+                let largest = if state_bytes > 0 {
+                    arg.map_or(0, |c| h.largest_decoded(c, states))
                 } else {
                     0
                 };
@@ -1334,6 +1386,7 @@ impl Accumulator {
             Kind::HllSketch(h) => h.resize(n),
             Kind::ThetaSketch(h) => h.resize(n),
             Kind::KllSketch(h) => h.resize(n),
+            Kind::ApproxTopK(h) => h.resize(n),
             Kind::TupleSketch(h) => h.resize(n),
             Kind::Udf(u) => u.resize(n),
             Kind::By {
@@ -1450,6 +1503,7 @@ impl Accumulator {
             Kind::HllSketch(h) => h.reserve(new),
             Kind::ThetaSketch(h) => h.reserve(new),
             Kind::KllSketch(h) => h.reserve(new),
+            Kind::ApproxTopK(h) => h.reserve(new),
             Kind::TupleSketch(h) => h.reserve(new),
             Kind::Udf(_) => {}
             Kind::By {
@@ -1653,6 +1707,7 @@ impl Accumulator {
             | Kind::HllSketch(_)
             | Kind::ThetaSketch(_)
             | Kind::KllSketch(_)
+            | Kind::ApproxTopK(_)
             | Kind::TupleSketch(_) => 1,
             Kind::TrySumInt { .. }
             | Kind::SumInterval { .. }
@@ -1689,7 +1744,11 @@ pub(crate) fn state_prefix(
     if !accs.iter().any(|a| {
         matches!(
             a.kind,
-            Kind::ThetaSketch(_) | Kind::CountMin(_) | Kind::KllSketch(_) | Kind::TupleSketch(_)
+            Kind::ThetaSketch(_)
+                | Kind::CountMin(_)
+                | Kind::KllSketch(_)
+                | Kind::ApproxTopK(_)
+                | Kind::TupleSketch(_)
         )
     }) {
         return ids.len();

@@ -91,16 +91,17 @@
 //!   recalled shape. Neither source was read.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use iceberg::io::FileIO;
-use iceberg::spec::{FormatVersion, Operation, TableMetadata};
+use iceberg::spec::{FormatVersion, Operation, Snapshot, TableMetadata};
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_exec::mv_table::SinkMark;
 use krishiv_io::PushdownExpr;
 
 use super::filter::{PartitionKey, partition_key};
 use super::scan::{
-    parse_manifest, partition_specs, read_capped, read_manifest_list, schema_fields,
+    parse_manifest, partition_specs, read_capped, read_manifest_list, schema_fields, snapshot_refs,
 };
 use crate::plan::entry::{
     ContentFile, ContentKind, DataFileEntry, DeleteFileEntry, DeleteKind, EntryStatus, LiveEntry,
@@ -224,6 +225,27 @@ pub(crate) struct Validation {
     pub(crate) partitions: Option<PartitionSet>,
     /// Appended to the message of a check that fires.
     pub(crate) hint: Option<String>,
+    /// An MV full-refresh overwrite (design `0.4-M3-lake-mvs.md` §2.5, r7 F1): a rebase onto a
+    /// head whose schema has a `required` field (but a map key) is a conflict, so a user's
+    /// `SET NOT NULL` that lands during the commit is refused, never reverted by the overwrite's
+    /// schema.
+    pub(crate) no_required_fields: bool,
+    /// An MV append or MERGE (review of #1402, `mv_sink.rs:283`): the current schema id its
+    /// rows were staged under; a rebase onto a base with another current schema is a conflict
+    /// (the files carry the old field ids), and the sink's next check sees the change.
+    pub(crate) staged_schema_id: Option<i32>,
+    /// An MV sink's commit (design `0.4-M3-lake-mvs.md` §3.2 step 5): the sink's mark and the
+    /// epoch `c` it commits. A snapshot after S0 carrying the mark is the sink's own: below `c`
+    /// it is left out of the history, so no data check fires on it (a replay of an earlier
+    /// group that landed first); at `c` or above the commit loop's own-key search takes it as
+    /// this write already in the table (`commit.rs`).
+    pub(crate) own_mark: Option<(SinkMark, u64)>,
+    /// An MV MERGE (design §3.2 step 5): the sink's own snapshot below `c` after the start is a
+    /// conflict, not skipped, because the MERGE resolved its positions at the old head and an
+    /// own group that landed since (an unknown outcome landing late, §4.1) may have deleted
+    /// rows of the same files. The commit loop's caller then checks again and resolves on the
+    /// new head. An append resolves nothing and leaves it off.
+    pub(crate) own_conflicts: bool,
 }
 
 impl Default for Validation {
@@ -249,7 +271,46 @@ impl Validation {
             start: None,
             partitions: None,
             hint: None,
+            no_required_fields: false,
+            staged_schema_id: None,
+            own_mark: None,
+            own_conflicts: false,
         }
+    }
+
+    /// Whether `summary` carries this write's mark (any epoch).
+    pub(crate) fn is_own(&self, summary: &HashMap<String, String>) -> bool {
+        self.own_mark
+            .as_ref()
+            .is_some_and(|(mark, _)| marked(summary).is_some_and(|(m, _)| m == *mark))
+    }
+
+    /// Whether `summary` carries this write's mark at its epoch or above: a replay of this
+    /// group that landed (§3.2 step 5).
+    pub(crate) fn is_own_at_or_above(&self, summary: &HashMap<String, String>) -> bool {
+        self.own_mark.as_ref().is_some_and(|(mark, epoch)| {
+            marked(summary).is_some_and(|(m, e)| m == *mark && e >= *epoch)
+        })
+    }
+
+    /// The landed replay of this group on `branch` of `m` (§3.2 step 5), deterministically: a
+    /// snapshot marked at this write's epoch before one above it (a replaying process may have
+    /// gone on to commit the next epoch), then the lowest sequence number, then the lowest id.
+    /// Snapshot ids are random, so the id alone would name the later epoch's snapshot. Only the
+    /// branch's ancestry counts: the same mark and epoch on another branch is not this write.
+    pub(crate) fn replay_in<'m>(&self, m: &'m TableMetadata, branch: &str) -> Option<&'m Snapshot> {
+        let (mark, epoch) = self.own_mark.as_ref()?;
+        let ancestry = ref_ancestry(m, branch);
+        m.snapshots()
+            .map(AsRef::as_ref)
+            .filter(|s| ancestry.contains(&s.snapshot_id()))
+            .filter_map(|s| {
+                let (sm, e) = marked(&s.summary().additional_properties)?;
+                (sm == *mark && e >= *epoch)
+                    .then_some(((e != *epoch, s.sequence_number(), s.snapshot_id()), s))
+            })
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, s)| s)
     }
 
     fn added_data(&self) -> bool {
@@ -844,6 +905,10 @@ pub(crate) async fn read_history(
         let Some(s) = m.snapshot_by_id(*id) else {
             continue;
         };
+        // The sink's own commit below its epoch passes (§3.2 step 5).
+        if v.is_own(&s.summary().additional_properties) {
+            continue;
+        }
         let op = s.summary().operation.clone();
         snapshots.push((*id, op.clone()));
         let wanted = |c: ManifestContent| v.reads(&op, c);
@@ -933,8 +998,32 @@ pub(crate) async fn validate(
     if walked.is_empty() {
         return Ok(None);
     }
+    if v.own_conflicts {
+        let own = walked.iter().copied().find(|id| {
+            m.snapshot_by_id(*id)
+                .is_some_and(|s| v.is_own(&s.summary().additional_properties))
+        });
+        if let Some(id) = own {
+            return Ok(Some(with_hint(
+                Fired {
+                    check: "own MV commit",
+                    snapshot_id: Some(id),
+                    message: format!(
+                        "an earlier group of this MV sink committed snapshot {id} after the \
+                         positions were resolved"
+                    ),
+                },
+                v,
+            )));
+        }
+    }
     let history = read_history(io, m, &walked, s0, v, max_bytes).await?;
     Ok(check(&history, v, &Judge::of(m)).map(|f| with_hint(f, v)))
+}
+
+/// The MV mark and epoch a snapshot summary carries.
+fn marked(summary: &HashMap<String, String>) -> Option<(SinkMark, u64)> {
+    SinkMark::from_iceberg_summary(|k| summary.get(k).map(String::as_str))
 }
 
 /// `f` with the validation's hint after its message.
@@ -943,4 +1032,25 @@ fn with_hint(mut f: Fired, v: &Validation) -> Fired {
         f.message = format!("{} ({h})", f.message);
     }
     f
+}
+
+/// The snapshot ids on `branch`'s history in `m`, its head included (empty: no such branch, or
+/// refs that cannot be read).
+pub(crate) fn ref_ancestry(m: &TableMetadata, branch: &str) -> HashSet<i64> {
+    let head = snapshot_refs(m)
+        .ok()
+        .and_then(|refs| match refs.get(branch) {
+            Some(r) => Some(r.snapshot_id),
+            None if branch == "main" => m.current_snapshot_id(),
+            None => None,
+        });
+    let mut seen = HashSet::new();
+    let mut next = head;
+    while let Some(id) = next {
+        if !seen.insert(id) {
+            break;
+        }
+        next = m.snapshot_by_id(id).and_then(|s| s.parent_snapshot_id());
+    }
+    seen
 }

@@ -44,17 +44,17 @@ fn arrow(e: arrow_schema::ArrowError) -> KernelError {
 }
 
 /// The `_delta_log/` URL of the table at `root`.
-fn log_url(root: &Url) -> KernelResult<Url> {
+pub(super) fn log_url(root: &Url) -> KernelResult<Url> {
     Ok(root.join("_delta_log/")?)
 }
 
 /// The commit file of `version` under the table at `root`.
-fn commit_url(root: &Url, version: u64) -> KernelResult<Url> {
+pub(super) fn commit_url(root: &Url, version: u64) -> KernelResult<Url> {
     Ok(log_url(root)?.join(&format!("{version:020}.json"))?)
 }
 
 /// The action an action batch carries: its single top-level column's name.
-fn action_name(data: &FilteredEngineData) -> KernelResult<String> {
+pub(super) fn action_name(data: &FilteredEngineData) -> KernelResult<String> {
     let batch = KrishivEngineData::batch_of(data.data())?;
     Ok(batch
         .schema()

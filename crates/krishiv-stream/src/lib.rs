@@ -22,7 +22,9 @@ pub mod operator;
 pub mod plan_check;
 pub mod recovery;
 pub mod sink;
+pub mod sinks;
 pub mod source;
+pub mod sources;
 pub mod task;
 
 pub use ack::{BarrierAck, EventTimeStats};

@@ -22,7 +22,7 @@
 //! Declared catalogs (design P3-T067 §2.2, §2.3): the `krishiv.catalog.<name>.*` and
 //! `spark.sql.catalog.*` settings are read here, never stored as engine configuration, and handed
 //! to the runtime in server mode with the factories this build carries (`iceberg-rest` with the
-//! `catalog-iceberg-rest` feature, `sql` with `catalog-sql`, `unity` with `catalog-unity`). The runtime parses and checks them before either listener
+//! `catalog-iceberg-rest` feature, `sql` with `catalog-sql`, `unity` with `catalog-unity`, `hive` with `catalog-hive`, `glue` with `catalog-glue`). The runtime parses and checks them before either listener
 //! binds (types without a factory, literal secrets, endpoint addresses the egress rule refuses,
 //! unresolved references): any refusal stops startup with its error. Sessions can never declare
 //! or change one.
@@ -450,6 +450,35 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
     result
 }
 
+/// Asks the platform before every new Connect, Flight SQL and statement-API session when
+/// `krishiv.platform.accessCheck.url` is set (MCP-E3 PR 1, SES-E1a: a compute the platform runs).
+///
+/// # Errors
+/// As [`open_gate`].
+fn with_open_gate(manager: SessionManager, config: &Config) -> Result<SessionManager, String> {
+    Ok(match open_gate(config)? {
+        Some(gate) => manager.with_open_gate(gate),
+        None => manager,
+    })
+}
+
+/// The platform's session-open check, when `krishiv.platform.accessCheck.url` is set.
+///
+/// # Errors
+/// A bad URL, a missing token file or compute id, an unreadable CA file: the server does not start.
+fn open_gate(
+    config: &Config,
+) -> Result<Option<Arc<krishiv_connect_server::auth::SessionOpenGate>>, String> {
+    use krishiv_server::access_check::{AccessCheckConfig, HttpAccessCheck};
+    let Some(settings) = AccessCheckConfig::from_config(config).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let check = HttpAccessCheck::new(&settings).map_err(|e| e.to_string())?;
+    Ok(Some(Arc::new(
+        krishiv_connect_server::auth::SessionOpenGate::new(Arc::new(check), settings.compute_id),
+    )))
+}
+
 /// Keeps persisted Python UDFs in the SQLite catalog named by `krishiv.connect.pythonFunctions.catalog` (P3-T072c).
 ///
 /// # Errors
@@ -494,6 +523,10 @@ fn catalog_setup() -> CatalogSetup {
     let setup = setup.factory(Arc::new(krishiv_catalogs::declared::IcebergSqlFactory));
     #[cfg(feature = "catalog-unity")]
     let setup = setup.factory(Arc::new(krishiv_catalogs::declared::UnityFactory));
+    #[cfg(feature = "catalog-hive")]
+    let setup = setup.factory(Arc::new(krishiv_catalogs::declared::HiveFactory));
+    #[cfg(feature = "catalog-glue")]
+    let setup = setup.factory(Arc::new(krishiv_catalogs::declared::GlueFactory));
     setup
 }
 
@@ -687,6 +720,7 @@ async fn run_listeners(
         (manager.with_udf_host(Arc::new(pool)), udf_workers)
     };
     let manager = with_function_catalog(manager, config)?;
+    let manager = with_open_gate(manager, config)?;
     let manager = Arc::new(manager);
     let connect_listener = TcpListener::bind(connect_addr)
         .await
@@ -1086,7 +1120,16 @@ fn admin_router(
                 Ok(session)
             }));
         }
-        let source = source.with_template_sessions(templates);
+        let mut source = source.with_template_sessions(templates);
+        // MCP-E3: the editor's sessions ask the platform as Connect's do (a gate of its own: its own 30 s cache).
+        if let Some(gate) = open_gate(config)? {
+            source = source.with_session_admission(Arc::new(move |caller, session_id| {
+                let gate = Arc::clone(&gate);
+                let caller = caller.clone();
+                let session_id = session_id.to_owned();
+                Box::pin(async move { gate.admit(&caller, &session_id).await })
+            }));
+        }
         // The `Host` allowlist (DNS rebinding, T-W5): on a loopback address the loopback names and
         // `krishiv.ui.allowedHosts`; on another address only when names are configured. The environment variable
         // `KRISHIV_UI_ALLOWED_HOSTS` adds names to either.
@@ -1646,6 +1689,59 @@ mod tests {
         })
         .unwrap();
         assert!(!Arc::ptr_eq(&first, &theirs));
+    }
+
+    /// MCP-E3: `krishiv.platform.accessCheck.url` puts the gate on the session manager (a create
+    /// that skipped it is refused, so it is observable without a platform); a bad setting stops the
+    /// start; unset, sessions open as before.
+    #[test]
+    fn the_access_check_url_gates_new_sessions() {
+        let caller = krishiv_session::auth::Authenticated::new(
+            krishiv_common::principal::Principal::new(
+                "u",
+                krishiv_common::principal::PrincipalKind::User,
+            ),
+            Some(krishiv_session::auth::Role::Admin),
+            krishiv_session::auth::Method::Token,
+        );
+        let id = "00112233-4455-6677-8899-aabbccddeeff";
+        let manager =
+            || SessionManager::from_base(Session::new().unwrap(), SessionLimits::default());
+        let open = with_open_gate(manager(), &config(&[])).unwrap();
+        open.get_or_create(&caller, id, None, "u").unwrap();
+        let gated = with_open_gate(
+            manager(),
+            &config(&[
+                (
+                    "krishiv.platform.accessCheck.url",
+                    "http://127.0.0.1:9/access:check",
+                ),
+                (
+                    "krishiv.platform.accessCheck.tokenFile",
+                    "/nonexistent/token",
+                ),
+                ("krishiv.compute.id", "cmp-1"),
+            ]),
+        )
+        .unwrap();
+        let e = gated.get_or_create(&caller, id, None, "u").unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            krishiv_common::error::ErrorClass::KrishivComputeAccessCheckUnavailable
+        );
+        let e = with_open_gate(
+            manager(),
+            &config(&[
+                (
+                    "krishiv.platform.accessCheck.url",
+                    "http://10.1.2.3/access:check",
+                ),
+                ("krishiv.platform.accessCheck.tokenFile", "/t"),
+                ("krishiv.compute.id", "cmp-1"),
+            ]),
+        )
+        .unwrap_err();
+        assert!(e.contains("krishiv.platform.accessCheck.url"), "{e}");
     }
 
     /// Design P3-T066 §5.1: a drain refuses new queries at once, gives a stuck one the grace

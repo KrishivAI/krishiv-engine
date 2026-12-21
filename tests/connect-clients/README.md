@@ -53,6 +53,10 @@ project, group-by aggregate, sort and limit, inner join, union and distinct, and
 build plans from DataFrame calls, so the server sees `LocalRelation`, `Filter`, `Aggregate`, `Join` and the other
 relations a SQL string never sends (IE-7a). They pass on Krishiv today.
 
+The Scala client runs the same seven plus ten more (`rel_left_outer_join`, `rel_with_column_drop`, `rel_window_row_number`,
+`rel_explode`, `rel_drop_duplicates`, `rel_na_fill`, `rel_with_column_renamed`, `rel_range_sample_count`, `rel_describe_count`,
+`rel_join_using`); all pass on Krishiv today (IE-7b gap hunt).
+
 Both clients also run config RPC checks beyond set/get: Go `api_config_unset_and_get_with_default`; Scala `rpc_config_get_option`,
 `rpc_config_unset`, `rpc_config_get_all`, `rpc_config_is_modifiable` and `rpc_add_artifact_jar_refused` (Krishiv runs no JVM, so
 `AddArtifacts` of a jar must fail with `KRISHIV_UNSUPPORTED_FEATURE` and leave the session usable). The Go client has no artifact API.
