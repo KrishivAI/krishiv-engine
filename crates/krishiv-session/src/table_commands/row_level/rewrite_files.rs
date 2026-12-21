@@ -136,7 +136,7 @@ impl Session {
         let unparsed = || bad(format!("Cannot parse predicates in where option: {text}"));
         // Alone first: text that closes the parenthesis below is no expression.
         crate::functions::expr(text).map_err(|_| unparsed())?;
-        let plain = self.with_locals(Vec::new());
+        let plain = self.for_rewrite();
         let analysis = plain
             .analyze_variable_query(&format!("SELECT * FROM {quoted} WHERE (\n{text}\n)"))
             .await
@@ -196,7 +196,7 @@ impl Session {
         &self,
         quoted: &str,
     ) -> Result<(Arc<dyn RowLevelTable>, Vec<TableColumn>), KrishivError> {
-        let plain = self.with_locals(Vec::new());
+        let plain = self.for_rewrite();
         let probe = plain
             .analyze_variable_query(&format!("SELECT * FROM {quoted}"))
             .await?;
