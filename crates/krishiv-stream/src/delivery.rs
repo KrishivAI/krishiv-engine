@@ -12,6 +12,8 @@
 //! | no | `exactly_once` | `idempotent` | `at_least_once` |
 //! | yes | `at_most_once` | `none` | `none` |
 
+use krishiv_common::error::{KrishivError, KrishivStreamDeliveryUnsupported};
+
 use crate::sink::Delivery;
 use crate::source::StreamSource;
 
@@ -158,9 +160,14 @@ pub fn effective(may_lose: impl IntoIterator<Item = bool>, sink: Delivery) -> Ef
     Effective { facts, limiting }
 }
 
-/// A requested guarantee the source/sink combination cannot meet
-/// (`KRISHIV_STREAM_DELIVERY_UNSUPPORTED`, 0A000).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// A requested guarantee the source/sink combination cannot meet; as a [`KrishivError`] it is
+/// `KRISHIV_STREAM_DELIVERY_UNSUPPORTED` (0A000), naming both values and every cause.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
+#[error(
+    "delivery guarantee {} requested, the query gives {}",
+    requested.name(),
+    effective.name()
+)]
 pub struct Unmet {
     /// What was asked for.
     pub requested: Guarantee,
@@ -230,13 +237,63 @@ pub enum Restart {
     },
 }
 
-/// A restart that gains a fault with no explicit value that the new facts meet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// A restart that gains a fault with no explicit value that the new facts meet; as a
+/// [`KrishivError`] it is `KRISHIV_STREAM_DELIVERY_UNSUPPORTED` (0A000), naming both values and
+/// the way to accept the new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+#[error(
+    "restart gives delivery guarantee {}, the first start recorded {}",
+    now.name(),
+    recorded.name()
+)]
 pub struct RestartRefused {
     /// The guarantee of the first start.
     pub recorded: Guarantee,
     /// The guarantee now.
     pub now: Guarantee,
+}
+
+impl Cause {
+    fn describe(self) -> String {
+        match self {
+            Self::Source { index } => format!("source {index} may lose rows"),
+            Self::Sink => "the sink writes duplicates".to_owned(),
+        }
+    }
+}
+
+impl From<Unmet> for KrishivError {
+    fn from(u: Unmet) -> Self {
+        let causes: Vec<String> = u.causes.iter().map(|c| c.describe()).collect();
+        KrishivStreamDeliveryUnsupported {
+            effective: format!("`{}`", u.effective.name()),
+            expected: format!("`{}`", u.requested.name()),
+            reason: format!(
+                "`krishiv.streaming.delivery` asks for it; {}",
+                causes.join(", ")
+            ),
+            fix: format!(
+                "Replace the limiting sources and sinks, or set `krishiv.streaming.delivery` to `{}` or leave it unset.",
+                u.effective.name()
+            ),
+        }
+        .into()
+    }
+}
+
+impl From<RestartRefused> for KrishivError {
+    fn from(r: RestartRefused) -> Self {
+        KrishivStreamDeliveryUnsupported {
+            effective: format!("`{}`", r.now.name()),
+            expected: format!("`{}`", r.recorded.name()),
+            reason: "the checkpoint recorded it at the first start, and this restart gains a fault".to_owned(),
+            fix: format!(
+                "To accept the new guarantee, restart with `krishiv.streaming.delivery` set to `{}`.",
+                r.now.name()
+            ),
+        }
+        .into()
+    }
 }
 
 /// Checks a restart from its checkpoint against the facts of the first start. `explicit` is the
@@ -536,6 +593,51 @@ mod tests {
                 "at_most_once",
                 "none"
             ]
+        );
+    }
+
+    #[test]
+    fn both_refusals_carry_the_delivery_class_and_sqlstate() {
+        use krishiv_common::error::ErrorClass;
+        let unmet: KrishivError = Unmet {
+            requested: EO,
+            effective: NONE,
+            causes: vec![Cause::Source { index: 1 }, Cause::Sink],
+        }
+        .into();
+        assert_eq!(
+            unmet.error_class(),
+            ErrorClass::KrishivStreamDeliveryUnsupported
+        );
+        assert_eq!(unmet.sql_state(), Some("0A000"));
+        let m = unmet.message();
+        for part in [
+            "`none`",
+            "`exactly_once`",
+            "source 1 may lose rows",
+            "the sink writes duplicates",
+        ] {
+            assert!(m.contains(part), "{part} missing from {m}");
+        }
+
+        let refused: KrishivError = RestartRefused {
+            recorded: EO,
+            now: AT_MOST,
+        }
+        .into();
+        assert_eq!(
+            refused.error_class(),
+            ErrorClass::KrishivStreamDeliveryUnsupported
+        );
+        assert_eq!(refused.sql_state(), Some("0A000"));
+        let m = refused.message();
+        assert!(
+            m.contains("`exactly_once`") && m.contains("`at_most_once`"),
+            "{m}"
+        );
+        assert!(
+            m.contains("`krishiv.streaming.delivery` set to `at_most_once`"),
+            "{m}"
         );
     }
 }

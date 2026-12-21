@@ -754,6 +754,12 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_STREAM_DELIVERY_UNSUPPORTED" : {
+    "message" : [
+      "The streaming query refused to start: it gives delivery guarantee <effective>, but <expected> is required (<reason>). <fix>"
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_STREAM_FAILED_STARTS_LIMIT" : {
     "message" : [
       "The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count."

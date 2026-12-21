@@ -35,7 +35,8 @@ fn file_provider_refuses_group_access_but_kubernetes_allows_0440() {
         read_key(d.path(), "g", Layout::File),
         Err(PathFailure::Mode(_))
     ));
-    std::fs::create_dir(d.path().join("..data")).unwrap();
+    std::fs::create_dir(d.path().join("..gen")).unwrap();
+    symlink("..gen", d.path().join("..data")).unwrap();
     put(d.path(), "k", "v", 0o440);
     assert_eq!(read_key(d.path(), "k", Layout::Kubernetes).unwrap(), "v");
     put(d.path(), "k0644", "v", 0o644);
@@ -58,6 +59,80 @@ fn kubernetes_needs_a_data_link() {
         read_key(d.path(), "k", Layout::Kubernetes),
         Err(PathFailure::Unavailable(_))
     ));
+    // A directory (not a link) named `..data` is not a kubelet mount.
+    std::fs::create_dir(d.path().join("..data")).unwrap();
+    assert!(matches!(
+        read_key(d.path(), "k", Layout::Kubernetes),
+        Err(PathFailure::Unavailable(_))
+    ));
+}
+
+#[test]
+fn a_fifo_is_refused_without_waiting_for_a_writer() {
+    let d = tempfile::tempdir().unwrap();
+    let fifo = d.path().join("k");
+    let made = std::process::Command::new("mkfifo")
+        .args(["-m", "600"])
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let Err(PathFailure::Mode(m)) = read_key(d.path(), "k", Layout::File) else {
+        panic!("a FIFO must be refused");
+    };
+    assert!(m.contains("not a regular file"), "{m}");
+}
+
+/// A writer in the directory swaps the key between a file and a link to a 0600 file outside;
+/// no read may return the outside value (the name is checked again after the open).
+#[test]
+fn a_link_swapped_in_after_the_check_is_never_read() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let outside = tempfile::tempdir().unwrap();
+    put(outside.path(), "tls.key", "OUTSIDE", 0o600);
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().to_path_buf();
+    put(&root, "plain", "inside", 0o600);
+    std::fs::copy(root.join("plain"), root.join("k")).unwrap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let swapper = {
+        let (root, stop) = (root.clone(), Arc::clone(&stop));
+        let target = outside.path().join("tls.key");
+        std::thread::spawn(move || {
+            let (file_tmp, link_tmp) = (root.join("f.tmp"), root.join("l.tmp"));
+            while !stop.load(Ordering::SeqCst) {
+                std::fs::copy(root.join("plain"), &file_tmp).unwrap();
+                std::fs::rename(&file_tmp, root.join("k")).unwrap();
+                symlink(&target, &link_tmp).unwrap();
+                std::fs::rename(&link_tmp, root.join("k")).unwrap();
+            }
+        })
+    };
+    let readers: Vec<_> = (0..4)
+        .map(|_| {
+            let root = root.clone();
+            std::thread::spawn(move || {
+                for _ in 0..5_000 {
+                    match read_key(&root, "k", Layout::File) {
+                        Ok(v) => assert_eq!(v, "inside", "a swapped-in link was read"),
+                        Err(PathFailure::Escapes | PathFailure::NotFound) => {}
+                        Err(e) => panic!("unexpected failure: {e:?}"),
+                    }
+                }
+            })
+        })
+        .collect();
+    let outcome: Vec<_> = readers
+        .into_iter()
+        .map(std::thread::JoinHandle::join)
+        .collect();
+    stop.store(true, Ordering::SeqCst);
+    swapper.join().unwrap();
+    for r in outcome {
+        r.unwrap();
+    }
 }
 
 #[test]
@@ -128,6 +203,7 @@ fn size_cap_and_utf8() {
 #[test]
 fn data_swap_beside_readers() {
     use std::sync::Arc;
+    use std::sync::Barrier;
     use std::sync::atomic::{AtomicBool, Ordering};
     let d = tempfile::tempdir().unwrap();
     let root = d.path().to_path_buf();
@@ -137,9 +213,12 @@ fn data_swap_beside_readers() {
     symlink("..data/pw", root.join("pw")).unwrap();
 
     let stop = Arc::new(AtomicBool::new(false));
+    // Every reader reads once before the writer starts, so each counts at least one read.
+    let started = Arc::new(Barrier::new(5));
     let writer = {
-        let (root, stop) = (root.clone(), Arc::clone(&stop));
+        let (root, stop, started) = (root.clone(), Arc::clone(&stop), Arc::clone(&started));
         std::thread::spawn(move || {
+            started.wait();
             for n in 1..200usize {
                 let next = root.join(format!("..gen{n}"));
                 std::fs::create_dir(&next).unwrap();
@@ -154,16 +233,21 @@ fn data_swap_beside_readers() {
     };
     let readers: Vec<_> = (0..4)
         .map(|_| {
-            let (root, stop) = (root.clone(), Arc::clone(&stop));
+            let (root, stop, started) = (root.clone(), Arc::clone(&stop), Arc::clone(&started));
             std::thread::spawn(move || {
                 let mut reads = 0usize;
-                while !stop.load(Ordering::SeqCst) {
+                let mut first = true;
+                while first || !stop.load(Ordering::SeqCst) {
                     match read_key(&root, "pw", Layout::Kubernetes) {
                         Ok(v) => assert!(v.starts_with("gen-"), "{v}"),
                         Err(PathFailure::NotFound) => {}
                         Err(e) => panic!("healthy mount failed: {e:?}"),
                     }
                     reads += 1;
+                    if first {
+                        first = false;
+                        started.wait();
+                    }
                 }
                 reads
             })

@@ -3,7 +3,7 @@
 //! unique secret value; every surface that could show it (EXPLAIN, profiles, logs, `system.*`
 //! tables, history, events, debug bundles, errors, plan-codec bytes) is handed to
 //! [`Canary::assert_absent`], which looks for the value as written and in the encodings a
-//! formatter tends to apply (base64, hex, percent, JSON and Debug escapes). Test support only.
+//! formatter tends to apply (base64, hex, percent and URL encoding, JSON and Debug escapes). Test support only.
 
 use std::fmt::Write as _;
 use std::io;
@@ -37,6 +37,7 @@ impl Canary {
             ("hex", hex(v, false).into_bytes()),
             ("HEX", hex(v, true).into_bytes()),
             ("percent", percent(v).into_bytes()),
+            ("url", url_encode(v).into_bytes()),
             ("debug", escape_debug(&self.value).into_bytes()),
             ("json", json_escape(&self.value).into_bytes()),
             ("reversed", v.iter().rev().copied().collect()),
@@ -107,6 +108,18 @@ fn percent(bytes: &[u8]) -> String {
             let _ = write!(s, "%{b:02X}");
         }
         s
+    })
+}
+
+/// RFC 3986 form encoding: unreserved bytes (`A-Z a-z 0-9 - . _ ~`) stay, every other byte is `%XX`.
+fn url_encode(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut out, &b| {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+        out
     })
 }
 
@@ -191,10 +204,21 @@ mod tests {
     #[test]
     fn encoders_match_known_vectors() {
         assert_eq!(base64(b"foobar", false), "Zm9vYmFy");
-        assert_eq!(base64(b"fo", false), "Zm8");
+        assert_eq!(base64(b"ab", false), "YWI");
         assert_eq!(base64(&[0xfb, 0xff], true), "-_8");
         assert_eq!(hex(b"\x01\xab", true), "01AB");
         assert_eq!(percent(b"a b/"), "a%20b%2F");
+        assert_eq!(url_encode(b"a-b_c.d~e f"), "a-b_c.d~e%20f");
+        let c = Canary::new("t");
+        let url = c
+            .forms()
+            .into_iter()
+            .find(|(n, _)| *n == "url")
+            .map(|(_, f)| f);
+        assert_eq!(
+            url.as_deref(),
+            Some(&b"cnry-t-9f3a%22%5C%2F%2B%3D%C3%A97c1"[..])
+        );
     }
 
     #[test]

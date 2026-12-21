@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Key to file for the `file` and `kubernetes` secret providers (design §2): the key grammar, the
 //! containment check, the mode check, and the open of the *resolved* name with a bounded retry
-//! when a kubelet `..data` swap removes the directory between the check and the open.
+//! when a kubelet `..data` swap removes the directory between the check and the open. After the
+//! open the name is resolved again and must still be inside the directory and name the opened
+//! file (same device and inode), so a link swapped in between the check and the open is never
+//! read. On Unix the open does not block, so a FIFO is refused instead of waiting for a writer.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -57,7 +60,8 @@ pub(crate) fn read_key(root: &Path, key: &str, layout: Layout) -> Result<String,
     let root = root
         .canonicalize()
         .map_err(|e| PathFailure::Unavailable(format!("{}: {}", root.display(), e.kind())))?;
-    if layout == Layout::Kubernetes && std::fs::symlink_metadata(root.join("..data")).is_err() {
+    let data_link = std::fs::symlink_metadata(root.join("..data"));
+    if layout == Layout::Kubernetes && !data_link.is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(PathFailure::Unavailable(format!(
             "{}: no `..data` link; `provider = kubernetes` is for a kubelet mount",
             root.display()
@@ -67,7 +71,7 @@ pub(crate) fn read_key(root: &Path, key: &str, layout: Layout) -> Result<String,
         let Some(resolved) = resolve(&root, key)? else {
             return Err(PathFailure::NotFound);
         };
-        match open_checked(&resolved, layout) {
+        match open_checked(&root, key, &resolved, layout) {
             Err(Gone) => {}
             Ok(result) => return result,
         }
@@ -88,9 +92,15 @@ fn resolve(root: &Path, key: &str) -> Result<Option<PathBuf>, PathFailure> {
     }
 }
 
-/// Opens the resolved name (the file that was checked is the file that is read) and reads it.
-fn open_checked(path: &Path, layout: Layout) -> Result<Result<String, PathFailure>, Gone> {
-    let file = match std::fs::File::open(path) {
+/// Opens the resolved name, checks the opened file, then resolves the key again: the file that
+/// was checked is the file that is read, or the read is retried ([`Gone`]).
+fn open_checked(
+    root: &Path,
+    key: &str,
+    path: &Path,
+    layout: Layout,
+) -> Result<Result<String, PathFailure>, Gone> {
+    let file = match open_nonblocking(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Gone),
         Err(e) => return Ok(Err(PathFailure::Unavailable(format!("{}", e.kind())))),
@@ -101,6 +111,11 @@ fn open_checked(path: &Path, layout: Layout) -> Result<Result<String, PathFailur
     };
     if let Err(f) = check_mode(&meta, layout) {
         return Ok(Err(f));
+    }
+    match resolve(root, key) {
+        Ok(Some(again)) if same_file(&again, &meta) => {}
+        Ok(_) => return Err(Gone),
+        Err(f) => return Ok(Err(f)),
     }
     let mut bytes = Vec::new();
     if let Err(e) = file
@@ -124,6 +139,38 @@ fn open_checked(path: &Path, layout: Layout) -> Result<Result<String, PathFailur
         }
     }
     Ok(Ok(text))
+}
+
+/// Opens for reading without waiting on a FIFO (`O_NONBLOCK` does not change reads of a regular
+/// file, the only kind [`check_mode`] lets through).
+#[cfg(unix)]
+fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{Mode, OFlags};
+    rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map(std::fs::File::from)
+    .map_err(std::io::Error::from)
+}
+
+#[cfg(not(unix))]
+fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
+/// Whether `path` (followed) is the opened file.
+#[cfg(unix)]
+fn same_file(path: &Path, opened: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).is_ok_and(|m| m.dev() == opened.dev() && m.ino() == opened.ino())
+}
+
+/// No inode here: the length is the best check available without `unsafe`.
+#[cfg(not(unix))]
+fn same_file(path: &Path, opened: &std::fs::Metadata) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == opened.len())
 }
 
 #[cfg(unix)]
