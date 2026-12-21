@@ -17,6 +17,7 @@
   import Streams from "./pages/Streams.svelte";
   import Mvs from "./pages/Mvs.svelte";
   import MvPage from "./pages/MvDetail.svelte";
+  import PipelinePage from "./pages/PipelineDetail.svelte";
   import Mcp from "./pages/Mcp.svelte";
   import Workload from "./pages/Workload.svelte";
   import Advisor from "./pages/Advisor.svelte";
@@ -113,9 +114,11 @@
   const links = $derived(pages.map((id) => [id, labels[id]]));
   // An address of a page this mode lacks (or none) opens the mode's first page. A stored profile is a query's
   // page, so `queries/<id>` stays reachable where the live list is not. The embedded view is a query's or a stream's.
+  // A pipeline has a page but no list, so it is not in the menu; only a server has pipelines.
   const page = $derived(
     pages.includes(route.page) ||
       (route.page === "queries" && route.id) ||
+      (embed === null && consoleInfo.mode === "server" && route.page === "pipelines" && route.id) ||
       (embed !== null && route.page === "streams" && route.id)
       ? route.page
       : pages[0],
@@ -232,6 +235,8 @@
       <MvPage name={route.id} />
     {:else if page === "mvs"}
       <Mvs />
+    {:else if page === "pipelines" && route.id}
+      <PipelinePage name={route.id} />
     {:else if page === "mcp"}
       <Mcp />
     {:else if page === "workload"}

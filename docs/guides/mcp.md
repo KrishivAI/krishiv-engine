@@ -98,8 +98,8 @@ first and the last ones.
 - **Read outside `--data`.** A symbolic link that leaves the directory is not served; `list_tables` says so
   (`-- not served: leak (a link that leaves the --data directory)`) and the other tables keep working.
 - **Run without bounds.** A result shows at most 1,000 rows and 200,000 bytes of table text, a cell over 500
-  characters is cut with `…`, and a query is stopped after 30 seconds; a call may lower the row, byte and time caps,
-  never raise them. A query estimated to scan 1 GiB or more does not run unless the call sets `allow_heavy`. One
+  characters is cut with `…` (the plan text of `explain` is not: only the byte cap applies to it), and a query is
+  stopped after 30 seconds; a call may lower the row, byte and time caps, never raise them. A query estimated to scan 1 GiB or more does not run unless the call sets `allow_heavy`. One
   query runs at a time and four may wait; beyond that a call fails with `KRISHIV_MCP_QUEUE_FULL`.
 - **Run as root**, unless you pass `--allow-root`.
 

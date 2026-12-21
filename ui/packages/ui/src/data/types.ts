@@ -326,3 +326,68 @@ export interface MvRefresh {
   duration_ms?: number | null;
   error?: string | null;
 }
+
+/**
+ * One pipeline with its members (`GET /api/internal/pipelines/{name}`): the row of `system.pipelines`. Neither it
+ * nor a run holds a stored source or an option value.
+ */
+export interface PipelineDetail {
+  pipeline_id: string;
+  name: string;
+  /** What identifies it besides its id: its storage location, or its name. */
+  key?: string | null;
+  owner: string;
+  /** `active`, `paused` or `stopped`. */
+  state: string;
+  deployment_version?: number | null;
+  graph_fingerprint?: string | null;
+  member_count: number;
+  /** Members whose last refresh is more than 100 deployment versions old. */
+  stale_members?: number | null;
+  last_run_id?: string | null;
+  /** A run's status, see [`PipelineRun`]. */
+  last_run_status?: string | null;
+  last_run_ended_at?: number | null;
+  last_epoch?: number | null;
+  created_at?: number | null;
+  updated_at?: number | null;
+  /** After an owner transfer: the new owner, who alone may resume the pipeline. */
+  awaiting_owner?: string | null;
+  members: PipelineMember[];
+}
+
+/** One member of a pipeline: a materialized view, a streaming table or a stream. */
+export interface PipelineMember {
+  /** The three-part name, or the stream's name (its id when it has none). */
+  name: string;
+  /** `mv`, `streaming_table` or `stream`. */
+  kind: string;
+  /** The state of the MV or the stream; null when it has none yet. */
+  state?: string | null;
+}
+
+/** One row of `system.pipeline_runs`, newest first. */
+export interface PipelineRun {
+  run_id: string;
+  deployment_version?: number | null;
+  /** `manual`, `schedule`, `sdp` or `admin`. */
+  trigger: string;
+  triggered_by?: string | null;
+  run_as?: string | null;
+  started_at?: number | null;
+  finished_at?: number | null;
+  /** `queued`, `running`, `succeeded`, `failed` or `cancelled`. */
+  status: string;
+  error_class?: string | null;
+  sqlstate?: string | null;
+  epoch?: number | null;
+  members: PipelineRunMember[];
+}
+
+/** What a run did to one member. */
+export interface PipelineRunMember {
+  name: string;
+  outcome: string;
+  /** The member's refresh record (`MvRefresh.refresh_id`). */
+  refresh_id?: string | null;
+}

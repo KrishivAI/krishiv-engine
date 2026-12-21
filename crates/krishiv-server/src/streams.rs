@@ -152,8 +152,11 @@ pub(crate) async fn embed_stream(
     }
     let stream = match stream_row(&s, &id).await {
         Ok(stream) => stream,
-        // An unknown stream in a pipeline's link is no member: refused, not 404.
-        Err(_) if pipeline.is_some() => return link_refused(),
+        // An unknown stream in a pipeline's link is no member: refused, not 404. A failed or throttled read says
+        // nothing about the stream and stays what it is, so the page tries again.
+        Err(e) if pipeline.is_some() && e.status() == StatusCode::NOT_FOUND => {
+            return link_refused();
+        }
         Err(e) => return *e,
     };
     if let Some(p) = &pipeline

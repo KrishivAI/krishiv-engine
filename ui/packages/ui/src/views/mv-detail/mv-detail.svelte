@@ -12,12 +12,15 @@
   let {
     mv,
     refreshes,
+    refreshesError = null,
     mvNames = null,
     pipelineHref = null,
   }: {
     mv: MaterializedViewDetail;
-    /** Newest first; `null` while they load. */
+    /** Newest first; `null` until they have loaded. */
     refreshes: MvRefresh[] | null;
+    /** Why the last read of the refreshes failed; what loaded before it stays shown. */
+    refreshesError?: string | null;
     /** The names known to be MVs, whose nodes link to their page; `null` links none (the embedded view). */
     mvNames?: ReadonlySet<string> | null;
     /** The address of a pipeline's page; `null` shows the pipeline's name without a link. */
@@ -72,7 +75,7 @@
       <dt class="text-muted-foreground">Pipeline</dt>
       <dd class="wrap-anywhere" data-pipeline>
         {#if pipelineHref}
-          <a class="inline-flex min-h-10 items-center pointer-coarse:min-h-11 underline underline-offset-4" href={pipelineHref(mv.pipeline)}>{mv.pipeline}</a>
+          <a class="inline-flex min-h-10 items-center pointer-coarse:min-h-11 pointer-coarse:min-w-11 underline underline-offset-4" href={pipelineHref(mv.pipeline)}>{mv.pipeline}</a>
         {:else}{mv.pipeline}{/if}
       </dd>
     {/if}
@@ -108,8 +111,11 @@
 </section>
 
 <h2 class="mb-2 text-base">Refreshes</h2>
+{#if refreshesError !== null}
+  <p class="mb-2 text-error" role="status" data-refreshes-error>Could not load the refreshes: {refreshesError}</p>
+{/if}
 {#if refreshes === null}
-  <p class="text-muted-foreground">Loading…</p>
+  {#if refreshesError === null}<p class="text-muted-foreground">Loading…</p>{/if}
 {:else}
   <ResponsiveTable {columns} rows={refreshes} rowKey={(r) => r.refresh_id} empty="This MV has not been refreshed yet.">
     {#snippet cell(r, c)}

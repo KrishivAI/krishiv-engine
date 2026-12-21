@@ -38,7 +38,7 @@ export function mcpLimitLines(l: McpLimits): { label: string; value: string }[] 
   return [
     { label: "Rows per result", value: count(l.max_rows) },
     { label: "Table text per result", value: bytes(l.max_bytes) },
-    { label: "Characters per cell", value: `${count(l.max_cell_chars)}, then …` },
+    { label: "Characters per cell", value: `${count(l.max_cell_chars)}, then … (plans are not cut)` },
     { label: "Time per query", value: s(l.max_seconds, "second") },
     { label: "Scan estimate that needs allow_heavy", value: bytes(l.heavy_scan_bytes) },
     { label: "Queries at once", value: `${count(l.running)} running, ${count(l.queued)} waiting` },

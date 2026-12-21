@@ -99,7 +99,7 @@
       <dt class="text-muted-foreground">Pipeline</dt>
       <dd class="wrap-anywhere" data-pipeline>
         {#if pipelineHref}
-          <a class="inline-flex min-h-10 items-center underline underline-offset-4" href={pipelineHref(stream.pipeline)}>{stream.pipeline}</a>
+          <a class="inline-flex min-h-10 items-center pointer-coarse:min-h-11 pointer-coarse:min-w-11 underline underline-offset-4" href={pipelineHref(stream.pipeline)}>{stream.pipeline}</a>
         {:else}{stream.pipeline}{/if}
       </dd>
     {/if}
@@ -128,7 +128,7 @@
       {#if lines.length > 0}
         <svg class="mt-2 block h-6 w-full text-primary" viewBox="0 0 96 24" preserveAspectRatio="none" role="img" aria-label={`${m.label} since this page opened`}>
           {#each lines as points, i (i)}
-            <polyline fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke" {points} />
+            <polyline fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" vector-effect="non-scaling-stroke" {points} />
           {/each}
         </svg>
       {/if}

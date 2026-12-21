@@ -69,6 +69,7 @@ SERVER_PAGES = [
     ("stream-detail", "#/streams/orders", "State advisor"),
     ("mvs", "#/mvs", "source_schema_changed"),
     ("mv-detail", "#/mvs/spark_catalog.sales.daily_orders", "Lineage"),
+    ("pipeline-detail", "#/pipelines/etl", "deployment version 7"),
     ("sessions", "#/sessions", "ADBC Flight SQL"),
     ("workload", "#/workload", "nightly"),
     ("advisor", "#/advisor", "event_date"),

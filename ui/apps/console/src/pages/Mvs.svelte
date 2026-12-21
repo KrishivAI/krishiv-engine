@@ -5,6 +5,7 @@
   import { api, type MaterializedView } from "../api";
   import { count, when } from "@krishiv/ui/data/format";
   import { MV_POLL_MS, mvHref, mvStateVariant, reasonWords } from "@krishiv/ui/data/mv";
+  import { pipelineHref } from "@krishiv/ui/data/pipeline";
   import { Badge } from "@krishiv/ui/components/badge";
   import ResponsiveTable, { type Column } from "@krishiv/ui/components/responsive-table";
 
@@ -42,7 +43,7 @@
     {#snippet cell(m, c)}
       {#if c.key === "mv"}
         <a class="inline-flex min-h-10 items-center font-medium pointer-coarse:min-h-11 wrap-anywhere underline underline-offset-4" href={mvHref(m.name)}>{m.name}</a>
-        {#if m.pipeline}<div class="text-xs text-muted-foreground wrap-anywhere">pipeline {m.pipeline}</div>{/if}
+        {#if m.pipeline}<div class="text-xs text-muted-foreground wrap-anywhere">pipeline <a class="inline-flex min-h-10 items-center pointer-coarse:min-h-11 pointer-coarse:min-w-11 underline underline-offset-4" href={pipelineHref(m.pipeline)}>{m.pipeline}</a></div>{/if}
         <div class="text-xs text-muted-foreground">next refresh {m.refresh_mode}</div>
       {:else if c.key === "state"}
         <Badge variant={mvStateVariant(m.state)}>{m.state}</Badge>

@@ -31,6 +31,14 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Whether a failed poll says that what is on screen may no longer be shown (signed out, refused, gone). After any
+ * other failure (network, throttled, server error) a page keeps what it has loaded and says it is out of date.
+ */
+export function endsView(e: unknown): boolean {
+  return e instanceof ApiError && [401, 403, 404].includes(e.status);
+}
+
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(path, { ...init, headers: { ...(init.headers as Record<string, string>), "X-Krishiv-Csrf": "1" } });
   const body = await res.json().catch(() => ({}));

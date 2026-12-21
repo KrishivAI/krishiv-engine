@@ -144,6 +144,26 @@ PAGES = [
             "The last 100 refreshes, newest first.",
         ],
     ),
+    # One pipeline (T056): no list and no menu entry; an MV or a stream links to it.
+    (
+        "pipeline-detail",
+        "#/pipelines/etl",
+        [
+            "Krishiv Pipelines",
+            "owner alice",
+            "deployment version 7",
+            "s3://lake/pipelines/etl",
+            "4 in the pipeline · 1 not refreshed for more than 100 deployment versions",
+            "materialized view",
+            "streaming table",
+            "spark_catalog.sales.raw_orders",
+            "by bob",
+            "(22012)",
+            "spark_catalog.sales.top_customers: skipped",
+            "2,500 ms",
+            "The last 100 runs, newest first.",
+        ],
+    ),
     (
         "mcp",
         "#/mcp",
@@ -188,6 +208,10 @@ PAGES = [
 STREAM_PAGES = sum(1 for _, frag, _ in PAGES if frag.startswith("#/streams/"))
 # The pages of one materialized view in PAGES, likewise.
 MV_PAGES = sum(1 for _, frag, _ in PAGES if frag.startswith("#/mvs/"))
+# The pages of one pipeline in PAGES, likewise.
+PIPELINE_PAGES = sum(1 for _, frag, _ in PAGES if frag.startswith("#/pipelines/"))
+# The pages of PAGES below another page.
+SUB_PAGES = STREAM_PAGES + MV_PAGES + PIPELINE_PAGES
 AXE_PAGES = [
     "#/queries",
     "#/catalog",
@@ -195,6 +219,7 @@ AXE_PAGES = [
     "#/environment",
     "#/streams/orders",
     "#/mvs/spark_catalog.sales.daily_orders",
+    "#/pipelines/etl",
 ]
 AXE = Path(__file__).parent.parent / "node_modules" / "axe-core" / "axe.min.js"
 SMALL_TARGETS = """
@@ -832,10 +857,20 @@ def page_checks(origin: str) -> list[str]:
         try:
             # Attached, not visible: a steady value draws a flat line, a box of no height.
             page.locator("[data-stream-tiles] svg polyline").first.wait_for(
-                state="attached", timeout=12000
+                state="attached", timeout=30000
             )
         except PlaywrightTimeout:
             problems.append("stream detail: no sparkline after two polls")
+        # A failed poll keeps the page and its history, and says it is out of date.
+        failing = "**/api/internal/streams/orders"
+        page.route(failing, lambda route: route.fulfill(status=500, json={}))
+        try:
+            page.locator("[data-stale]").first.wait_for(timeout=30000)
+            if page.locator("[data-stream-tiles] svg polyline").count() == 0:
+                problems.append("stream detail: a failed poll drops the history")
+        except PlaywrightTimeout:
+            problems.append("stream detail: a failed poll is not shown as out of date")
+        page.unroute(failing)
         # One MV: an unknown name says so (its 404 is expected); its error is text; a source that is an MV links to
         # its page, a table does not.
         page.evaluate("window.location.hash = '#/mvs/spark_catalog.sales.nope'")
@@ -849,15 +884,78 @@ def page_checks(origin: str) -> list[str]:
         page.locator("[data-mv-error]").first.wait_for(timeout=10000)
         if page.locator("[data-mv-error] img, [data-mv-error] script").count() != 0:
             problems.append("mv detail: the MV's error is rendered as markup")
+        shown = page.locator("[data-mv-error]").first.text_content()
+        if shown != fixture_server.MV_ERROR:
+            problems.append(f"mv detail: the MV's error reads {shown!r}")
+        # Refreshes that cannot be read are not "no refreshes".
+        failing = "**/api/internal/mvs/*top_customers/refreshes"
+        page.route(failing, lambda route: route.fulfill(status=500, json={}))
         page.evaluate(
             "window.location.hash = '#/mvs/spark_catalog.sales.top_customers'"
         )
         page.locator("[data-mv-graph]:visible a").first.wait_for(timeout=10000)
+        try:
+            page.locator("[data-refreshes-error]").first.wait_for(timeout=30000)
+            if page.get_by_text("This MV has not been refreshed yet.").count() != 0:
+                problems.append("mv detail: failed refreshes read as none")
+        except PlaywrightTimeout:
+            problems.append("mv detail: a failed read of the refreshes is not shown")
+        page.unroute(failing)
         hrefs = page.locator("[data-mv-graph]:visible a").evaluate_all(
             "as => as.map(a => a.getAttribute('href'))"
         )
         if hrefs != ["#/mvs/spark_catalog.sales.daily_orders"]:
             problems.append(f"mv detail: the lineage links {hrefs}")
+        # A pipeline is reached from an MV and from a stream of it, and links back to both; a streaming table has no
+        # page. Its error classes are text, and runs that cannot be read are not "no runs".
+        for frag in (
+            "#/mvs/spark_catalog.sales.daily_orders",
+            "#/streams/orders",
+            "#/mvs",
+        ):
+            page.evaluate(f"window.location.hash = '{frag}'")
+            try:
+                page.locator("main a[href='#/pipelines/etl']:visible").first.wait_for(
+                    timeout=10000
+                )
+            except PlaywrightTimeout:
+                problems.append(f"{frag}: no link to its pipeline")
+        page.evaluate("window.location.hash = '#/pipelines/etl'")
+        page.locator("[data-run-error]:visible").first.wait_for(timeout=10000)
+        if page.locator("[data-run-error] img, [data-run-error] script").count() != 0:
+            problems.append("pipeline detail: a run's error is rendered as markup")
+        hrefs = page.locator("[data-members] a:visible").evaluate_all(
+            "as => as.map(a => a.getAttribute('href'))"
+        )
+        if hrefs != [
+            "#/streams/orders",
+            "#/mvs/spark_catalog.sales.daily_orders",
+            "#/mvs/spark_catalog.sales.top_customers",
+        ]:
+            problems.append(f"pipeline detail: the members link {hrefs}")
+        page.evaluate("window.location.hash = '#/pipelines/nope'")
+        if not shows(page, ["nope", "No pipeline has this name"]):
+            problems.append("pipeline detail: an unknown pipeline does not say so")
+        failing = "**/api/internal/pipelines/idle/runs"
+        page.route(failing, lambda route: route.fulfill(status=500, json={}))
+        page.evaluate("window.location.hash = '#/pipelines/idle'")
+        if not shows(
+            page,
+            [
+                "The owner has changed. The pipeline stays stopped until bob<img",
+                "This pipeline has no members.",
+            ],
+        ):
+            problems.append("pipeline detail: a transferred pipeline does not say so")
+        if page.locator("[data-awaiting-owner] img").count() != 0:
+            problems.append("pipeline detail: the new owner is rendered as markup")
+        try:
+            page.locator("[data-runs-error]").first.wait_for(timeout=30000)
+            if page.get_by_text("This pipeline has not run yet.").count() != 0:
+                problems.append("pipeline detail: failed runs read as none")
+        except PlaywrightTimeout:
+            problems.append("pipeline detail: a failed read of the runs is not shown")
+        page.unroute(failing)
         # Accessibility: no serious or critical axe violation on these pages.
         if not AXE.exists():
             problems.append(
@@ -1018,11 +1116,8 @@ def mode_checks() -> list[str]:
                         problems.append(
                             f"profiles: the menu lists {links}, not only History"
                         )
-                    # Every page but a query's own, a stream's, an MV's and the five a server alone has.
-                    if (
-                        mode == "embedded"
-                        and len(links) != len(PAGES) - 6 - STREAM_PAGES - MV_PAGES
-                    ):
+                    # Every page but a query's own, a stream's, an MV's, a pipeline's and the five a server alone has.
+                    if mode == "embedded" and len(links) != len(PAGES) - 6 - SUB_PAGES:
                         problems.append(f"embedded: the menu lists {links}")
                     tail = fixture_server.SESSION_ID[-8:]
                     if mode == "embedded" and tail not in page.inner_text("header"):
@@ -1625,10 +1720,7 @@ def role_checks() -> list[str]:
         page.goto(f"http://127.0.0.1:{server.server_address[1]}/?token=fixture")
         page.locator("header nav a").first.wait_for(timeout=10000)
         links = page.locator("header nav a").all_inner_texts()
-        if (
-            "Environment" in links
-            or len(links) != len(PAGES) - 2 - STREAM_PAGES - MV_PAGES
-        ):
+        if "Environment" in links or len(links) != len(PAGES) - 2 - SUB_PAGES:
             problems.append(f"operator: the menu lists {links}")
         page.evaluate("window.location.hash = '#/environment'")
         shows(page, ["uptime"], "main")

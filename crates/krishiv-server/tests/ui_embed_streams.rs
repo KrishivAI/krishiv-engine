@@ -13,7 +13,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use krishiv_server::embed::{EmbedPolicy, Scope};
 use krishiv_server::guard::TokenGuard;
-use krishiv_server::internal::{Row, SystemTable, UiFuture, UiSource, router_with_ui_policy};
+use krishiv_server::internal::{
+    Row, SystemTable, UiError, UiFuture, UiSource, router_with_ui_policy,
+};
 use krishiv_server::pages::UiPolicy;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -54,15 +56,36 @@ impl UiSource for Streams {
     }
 }
 
+/// A source whose reads fail; `busy` says it has too much running to answer.
+struct Failing {
+    busy: bool,
+}
+
+impl UiSource for Failing {
+    fn rows(&self, _table: SystemTable) -> UiFuture<'_, Vec<Row>> {
+        let mut e = UiError::new("no answer");
+        e.busy = self.busy;
+        Box::pin(async move { Err(e) })
+    }
+
+    fn cancel<'a>(&'a self, _query_id: &'a str) -> UiFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+}
+
 /// The server and a copy of its policy (same key), to sign the scopes no endpoint issues yet.
 async fn start() -> (std::net::SocketAddr, EmbedPolicy) {
+    start_with(Arc::new(Streams)).await
+}
+
+async fn start_with(source: Arc<dyn UiSource>) -> (std::net::SocketAddr, EmbedPolicy) {
     let embed = EmbedPolicy::new(
         vec!["https://console.example.com".to_owned()],
         false,
         Duration::from_secs(600),
     );
     let app = router_with_ui_policy(
-        Arc::new(Streams),
+        source,
         Arc::new(TokenGuard::new(TOKEN)),
         UiPolicy::loopback().with_embed(embed.clone()),
     );
@@ -111,7 +134,7 @@ async fn a_stream_link_needs_the_token_to_issue_and_opens_its_stream_only() {
     let (addr, _) = start().await;
     let (status, _) = get(addr, "/api/internal/streams/s1/embed-link", false).await;
     assert_eq!(status, 401);
-    let (status, v) = get(addr, "/api/internal/streams/s1/embed-link?ttl=60", true).await;
+    let (status, v) = get(addr, "/api/internal/streams/s1/embed-link?ttl=600", true).await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(v["stream"], "s1");
     let url = v["url"].as_str().unwrap();
@@ -216,6 +239,7 @@ async fn a_pipeline_link_opens_its_members_only() {
         .await;
         assert_eq!(status, 200, "{member}: {body}");
         assert_eq!(body["pipeline"], "etl");
+        assert_eq!(body["stream_id"], member);
     }
     // A stream outside the pipeline and an unknown one are refused alike: the link tells nothing of them.
     for other in ["s3", "nope"] {
@@ -238,4 +262,22 @@ async fn a_pipeline_link_opens_its_members_only() {
     assert_eq!(status, 401);
     let (status, _) = get(addr, &format!("/api/internal/embed/streams/s1?{q}"), false).await;
     assert_eq!(status, 401);
+}
+
+/// Only "no such stream" is refused as an invalid link: a page that polls through a link tries again after a
+/// failure of the source.
+#[tokio::test]
+async fn a_failed_read_through_a_pipeline_link_is_not_an_invalid_link() {
+    for (busy, expected) in [(false, 500), (true, 429)] {
+        let (addr, embed) = start_with(Arc::new(Failing { busy })).await;
+        let q = link(&embed, Scope::Pipeline("etl"), soon());
+        let (status, body) = get(
+            addr,
+            &format!("/api/internal/embed/streams/s1?{q}&pipeline=etl"),
+            false,
+        )
+        .await;
+        assert_eq!(status, expected, "{body}");
+        assert_eq!(body["error"], "source_failed");
+    }
 }

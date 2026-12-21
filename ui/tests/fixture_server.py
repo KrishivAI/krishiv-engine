@@ -170,6 +170,7 @@ def fresh_streams() -> list[dict]:
 MV_ORDERS = "spark_catalog.sales.daily_orders"
 MV_TOP = "spark_catalog.sales.top_customers"
 MV_BROKEN = "spark_catalog.ops.<b>broken</b>"
+MV_ERROR = "refresh failed: " + XSS
 
 
 def fresh_mvs() -> list[dict]:
@@ -188,7 +189,7 @@ def fresh_mvs() -> list[dict]:
             "last_refresh_reason_text": None,
             "freshness_lag_ms": 1_800_000,
             "sources": ["spark_catalog.ops.events"],
-            "error": "refresh failed: " + XSS,
+            "error": MV_ERROR,
         },
         {
             "name": MV_ORDERS,
@@ -252,6 +253,105 @@ def mv_refreshes(name: str) -> list[dict]:
             "rows_deleted": 0,
             "duration_ms": 60_000,
             "error": None,
+        },
+    ]
+
+
+PIPELINE_ERROR = "KRISHIV_" + XSS
+
+
+def fresh_pipelines() -> list[dict]:
+    """The pipelines of a server with their members (`system.pipelines`, design/0.4-M4-pipeline-deploy.md §7).
+    `idle` changed owner, has never run and has no members."""
+    now = int(time.time() * 1_000_000)
+    return [
+        {
+            "pipeline_id": "pl-0001",
+            "name": "etl",
+            "key": "s3://lake/pipelines/etl",
+            "owner": "alice",
+            "state": "active",
+            "deployment_version": 7,
+            "graph_fingerprint": "9f2c41d07be35a68",
+            "member_count": 4,
+            "stale_members": 1,
+            "last_run_id": "run-3",
+            "last_run_status": "running",
+            "last_run_ended_at": None,
+            "last_epoch": 41,
+            "created_at": now - 9000 * MINUTE,
+            "updated_at": now - 60 * MINUTE,
+            "awaiting_owner": None,
+            "members": [
+                {"name": "orders", "kind": "stream", "state": "running"},
+                {"name": MV_ORDERS, "kind": "mv", "state": "fresh"},
+                {"name": MV_TOP, "kind": "mv", "state": "stale"},
+                {
+                    "name": "spark_catalog.sales.raw_orders",
+                    "kind": "streaming_table",
+                    "state": None,
+                },
+            ],
+        },
+        {
+            "pipeline_id": "pl-0002",
+            "name": "idle",
+            "key": "idle",
+            "owner": "alice",
+            "state": "stopped",
+            "deployment_version": 1,
+            "member_count": 0,
+            "awaiting_owner": "bob" + XSS,
+            "members": [],
+        },
+    ]
+
+
+def pipeline_runs(name: str) -> list[dict]:
+    """The runs of one pipeline (`system.pipeline_runs`), newest first: a running, a failed and a finished one."""
+    now = int(time.time() * 1_000_000)
+    if name != "etl":
+        return []
+    return [
+        {
+            "run_id": "run-3",
+            "deployment_version": 7,
+            "trigger": "schedule",
+            "triggered_by": None,
+            "run_as": "alice",
+            "started_at": now - 10_000_000,
+            "status": "running",
+            "members": [],
+        },
+        {
+            "run_id": "run-2",
+            "deployment_version": 7,
+            "trigger": "manual",
+            "triggered_by": "bob",
+            "run_as": "alice",
+            "started_at": now - 30 * MINUTE,
+            "finished_at": now - 30 * MINUTE + 2_500_000,
+            "status": "failed",
+            "error_class": PIPELINE_ERROR,
+            "sqlstate": "22012",
+            "members": [
+                {"name": MV_ORDERS, "outcome": "failed", "refresh_id": None},
+                {"name": MV_TOP, "outcome": "skipped", "refresh_id": None},
+            ],
+        },
+        {
+            "run_id": "run-1",
+            "deployment_version": 6,
+            "trigger": "sdp",
+            "triggered_by": "alice",
+            "run_as": "alice",
+            "started_at": now - 60 * MINUTE,
+            "finished_at": now - 59 * MINUTE,
+            "status": "succeeded",
+            "epoch": 41,
+            "members": [
+                {"name": MV_ORDERS, "outcome": "succeeded", "refresh_id": "r-1"},
+            ],
         },
     ]
 
@@ -674,6 +774,17 @@ def route(
             (s for s in streams if s["stream_id"] == wanted), None
         )
         return found
+    if (
+        path.startswith("/api/internal/pipelines/")
+        and len(parts) in (5, 6)
+        and mode == "server"
+    ):
+        # One pipeline by its name (encoded once); an unknown one is a 404. There is no list in 0.4.
+        wanted = unquote(parts[4])
+        found = next((p for p in fresh_pipelines() if p["name"] == wanted), None)
+        if found is None or len(parts) == 5:
+            return found
+        return {"runs": pipeline_runs(wanted)} if parts[5] == "runs" else None
     if path == "/api/internal/mvs" and mode == "server":
         return {"mvs": fresh_mvs(), "truncated": False}
     if (

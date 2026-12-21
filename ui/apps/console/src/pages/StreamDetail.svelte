@@ -4,7 +4,8 @@
   // `embed` (T056): the embedded view reads through its signed link (a stream's, or its pipeline's) and shows no
   // navigation; any refusal reads as an invalid link.
   import { createQuery } from "@tanstack/svelte-query";
-  import { api, ApiError, type Stream } from "../api";
+  import { api, ApiError, endsView, type Stream } from "../api";
+  import { pipelineHref } from "@krishiv/ui/data/pipeline";
   import { POLL_MS } from "@krishiv/ui/data/stream";
   import { StreamDetail } from "@krishiv/ui/views/stream-detail";
   import { embedParams, type EmbedLink } from "../embed";
@@ -30,7 +31,13 @@
     <a class="inline-flex min-h-11 min-w-11 items-center underline underline-offset-4" href="#/streams">← Streams</a>
   </p>
 {/if}
-{#if q.isPending}
+{#if q.data && !endsView(q.error)}
+  <!-- Stays mounted when a poll fails: the view holds the history the sparklines draw. -->
+  {#if q.isError}
+    <p class="mb-3 text-error" role="status" data-stale>Out of date, trying again: {q.error.message}</p>
+  {/if}
+  <StreamDetail stream={q.data} polledAt={q.dataUpdatedAt} pipelineHref={embed ? null : pipelineHref} />
+{:else if q.isPending}
   <p class="text-muted-foreground">Loading…</p>
 {:else if q.isError}
   {#if embed && q.error instanceof ApiError && q.error.status === 401}
@@ -41,7 +48,4 @@
   {:else}
     <p class="text-error">Could not load the stream: {q.error.message}</p>
   {/if}
-{:else}
-  <!-- Pipelines have no page of their own until T056; the name is shown as text. -->
-  <StreamDetail stream={q.data} polledAt={q.dataUpdatedAt} />
 {/if}
