@@ -435,6 +435,13 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_MV_TABLE_STATE_MISMATCH" : {
+    "message" : [
+      "The materialized view <mvName> has an incremental state that disagrees with its table: <reason>. The state was discarded; the next refresh recomputes the view in full."
+    ],
+    "sqlState" : "XX000",
+    "audience" : "operator"
+  },
   "KRISHIV_NATIVE_ENGINE_UNAVAILABLE" : {
     "message" : [
       "The embedded engine could not be loaded: <reason>."

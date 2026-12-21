@@ -8,12 +8,14 @@
 //! [`variants`], a key's variants and its emitted representative (R1), under `distinct` and `agg_keys`;
 //! [`weighted`], the weighted multiset under the per-row states with its check before emit;
 //! [`arrangement`], the per (input, key) join arrangement of `DeltaJoinOp` and the n-way delta-join terms; and
-//! [`recompute`], the `groups` / `out` state of `RecomputeGroupsOp` (float and order-dependent aggregates).
+//! [`recompute`], the `groups` / `out` state of `RecomputeGroupsOp` (float and order-dependent aggregates); and
+//! [`serve_index`], the `pk` rows of `ServeIndexOp` (0.4 M5) with its state-mismatch check.
 
 pub mod agg_state;
 pub mod arrangement;
 pub mod distinct;
 pub mod recompute;
+pub mod serve_index;
 pub mod variants;
 pub mod weighted;
 

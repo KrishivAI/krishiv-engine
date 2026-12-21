@@ -571,6 +571,14 @@ SQLSTATE `0A000`.
 The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER.
 ~~~
 
+## KRISHIV_MV_TABLE_STATE_MISMATCH
+
+SQLSTATE `XX000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The materialized view <mvName> has an incremental state that disagrees with its table: <reason>. The state was discarded; the next refresh recomputes the view in full.
+~~~
+
 ## KRISHIV_NATIVE_ENGINE_UNAVAILABLE
 
 SQLSTATE `58030`.
