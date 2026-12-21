@@ -17,6 +17,7 @@ workspace = true
 [dependencies]
 arrow-array.workspace = true
 arrow-buffer.workspace = true
+arrow-cast.workspace = true
 arrow-data.workspace = true
 arrow-row.workspace = true
 arrow-schema.workspace = true

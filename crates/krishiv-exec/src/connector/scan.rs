@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use arrow_array::RecordBatch;
-use arrow_schema::SchemaRef;
+use arrow_schema::{DataType, SchemaRef};
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use krishiv_connector_sdk::{
@@ -494,6 +494,68 @@ impl ConnectorSource {
             }
             _ => batch,
         };
+        self.check(&batch)?;
         Ok(batch)
+    }
+
+    /// A batch must be what the connector declared: the planned columns in order, each of the declared
+    /// type, and no null in a column declared `NOT NULL`. A mismatch is the connector's fault and is
+    /// refused here by name; it would otherwise reach a kernel as a wrong array type (a panic on a
+    /// compute thread) or as nulls an optimization assumed away (wrong answers).
+    fn check(&self, batch: &RecordBatch) -> Result<()> {
+        let want = self.output.fields();
+        let have = batch.schema();
+        let refuse = |what: String| {
+            Err(self.shared.error(&ConnectorError::io(format!(
+                "a batch does not match the table's declared schema: {what}"
+            ))))
+        };
+        if have.fields().len() != want.len() {
+            return refuse(format!(
+                "{} columns returned, {} declared",
+                have.fields().len(),
+                want.len()
+            ));
+        }
+        for (i, (got, decl)) in have.fields().iter().zip(want.iter()).enumerate() {
+            if got.name() != decl.name() || !same_type(got.data_type(), decl.data_type()) {
+                return refuse(format!(
+                    "column {i} is `{}` of type {}, declared `{}` of type {}",
+                    got.name(),
+                    got.data_type(),
+                    decl.name(),
+                    decl.data_type()
+                ));
+            }
+            if !decl.is_nullable() && batch.column(i).null_count() > 0 {
+                return refuse(format!(
+                    "column `{}` is declared NOT NULL and holds {} null(s)",
+                    decl.name(),
+                    batch.column(i).null_count()
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether two Arrow types are the same type of column: nested field names and nullability are a
+/// connector's choice (`item` or `element` in a list), the types underneath are not.
+fn same_type(a: &DataType, b: &DataType) -> bool {
+    match (a, b) {
+        (DataType::List(x), DataType::List(y))
+        | (DataType::LargeList(x), DataType::LargeList(y)) => {
+            same_type(x.data_type(), y.data_type())
+        }
+        (DataType::FixedSizeList(x, n), DataType::FixedSizeList(y, m)) => {
+            n == m && same_type(x.data_type(), y.data_type())
+        }
+        (DataType::Struct(x), DataType::Struct(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y.iter())
+                    .all(|(p, q)| p.name() == q.name() && same_type(p.data_type(), q.data_type()))
+        }
+        _ => a == b,
     }
 }

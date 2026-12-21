@@ -163,6 +163,38 @@ pub(crate) fn workspace_version(root_manifest: &str) -> Result<String, String> {
 /// 2026-12-21 11:35): they need not inherit the workspace version. Their dependents pin them with `=`.
 const EXPERIMENTAL_VERSION: &[&str] = &["krishiv-connector-sdk"];
 
+/// The crates whose manifest names an experimental crate without `version = "=<its version>"`: a release
+/// builds a dependent against the version it pins, so a pin that lags the crate's source ships a mismatch.
+fn unpinned_experimental(manifests: &BTreeMap<String, String>) -> Vec<String> {
+    let mut bad = Vec::new();
+    for name in EXPERIMENTAL_VERSION {
+        let Some(version) = manifests.get(*name).and_then(|m| own_version(m)) else {
+            continue;
+        };
+        let want = format!("version = \"={version}\"");
+        for (dependent, manifest) in manifests {
+            if dependent == name {
+                continue;
+            }
+            let uses = manifest
+                .lines()
+                .any(|l| l.trim_start().starts_with(&format!("{name} =")) && !l.contains(&want));
+            if uses {
+                bad.push(format!("{dependent} -> {name}"));
+            }
+        }
+    }
+    bad
+}
+
+/// The `version = "x"` line of a crate's own `[package]` table.
+fn own_version(manifest: &str) -> Option<String> {
+    manifest.lines().find_map(|l| {
+        let rest = l.trim().strip_prefix("version = \"")?;
+        Some(rest.strip_suffix('"')?.to_owned())
+    })
+}
+
 /// True when a crate manifest takes its version from the workspace.
 fn inherits_version(manifest: &str) -> bool {
     toml::from_str::<toml::Table>(manifest)
@@ -361,6 +393,13 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
     r.check(
         loose.is_empty(),
         format!("every crate inherits the workspace version (not: {loose:?})"),
+    );
+    let unpinned = unpinned_experimental(&manifests);
+    r.check(
+        unpinned.is_empty(),
+        format!(
+            "every dependent of an experimental crate pins its own version with `=` (not: {unpinned:?})"
+        ),
     );
 
     let list = read(".github/scripts/publish-crates.txt").unwrap_or_default();
@@ -710,6 +749,22 @@ mod tests {
         )
         .expect("write");
         one(failures(&d), "inherits the workspace version");
+        // A dependent of the experimental crate must pin the crate's own version with `=`.
+        let sdk = "[package]\nname = \"krishiv-connector-sdk\"\nversion = \"0.0.2\"\n".to_owned();
+        let pinned = |v: &str| {
+            format!(
+                "[dependencies]\nkrishiv-connector-sdk = {{ path = \"../x\", version = \"={v}\" }}\n"
+            )
+        };
+        let mut m = BTreeMap::new();
+        m.insert("krishiv-connector-sdk".to_owned(), sdk);
+        m.insert("krishiv-exec".to_owned(), pinned("0.0.2"));
+        assert!(unpinned_experimental(&m).is_empty());
+        m.insert("krishiv-exec".to_owned(), pinned("0.0.1"));
+        assert_eq!(
+            unpinned_experimental(&m),
+            ["krishiv-exec -> krishiv-connector-sdk"]
+        );
         // An experimental crate keeps its own version.
         let d = fixture("0.3.0", "krishiv-a\nkrishiv-b\n", "krishiv-a = \"1\"");
         std::fs::create_dir_all(d.path().join("crates/krishiv-connector-sdk")).expect("mkdir");

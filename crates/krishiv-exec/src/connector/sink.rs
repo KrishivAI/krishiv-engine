@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::RecordBatch;
+use arrow_cast::cast::{CastOptions, cast_with_options};
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
@@ -57,6 +58,8 @@ struct Began {
 pub(super) struct ConnectorSink {
     shared: Arc<Shared>,
     request: SdkWriteRequest,
+    /// The table's schema: what the connector is told it writes, and what every batch is cast to.
+    table_schema: SchemaRef,
 }
 
 impl std::fmt::Debug for ConnectorSink {
@@ -95,10 +98,57 @@ impl ConnectorSink {
                 NEXT_WRITE.fetch_add(1, Ordering::Relaxed)
             )
         });
+        // A write is resolved against the table, by position as `INSERT INTO` is: the connector sees the
+        // table's own schema and arrays of its types, never the engine's (`Utf8View`, `Decimal64`).
+        let table_schema = shared.table.schema();
+        let (given, declared) = (
+            request.input_schema.fields().len(),
+            table_schema.fields().len(),
+        );
+        if given != declared {
+            return Err(shared.error(&ConnectorError::io(format!(
+                "the write has {given} column(s), the table has {declared}"
+            ))));
+        }
         Ok(Self {
             shared,
-            request: SdkWriteRequest::new(mode, SchemaRef::clone(&request.input_schema), write_id),
+            request: SdkWriteRequest::new(mode, SchemaRef::clone(&table_schema), write_id),
+            table_schema,
         })
+    }
+
+    /// `batch` as the table's schema: each column cast to the declared type (a value that does not fit
+    /// is an error, never a null), and no null in a column declared `NOT NULL`.
+    fn conform(&self, batch: &RecordBatch) -> Result<RecordBatch> {
+        let options = CastOptions {
+            safe: false,
+            ..CastOptions::default()
+        };
+        let mut columns = Vec::with_capacity(batch.num_columns());
+        for (column, field) in batch.columns().iter().zip(self.table_schema.fields()) {
+            let column = if column.data_type() == field.data_type() {
+                Arc::clone(column)
+            } else {
+                cast_with_options(column, field.data_type(), &options).map_err(|e| {
+                    self.shared.error(&ConnectorError::io(format!(
+                        "column `{}` ({}) does not convert to the table's {}: {e}",
+                        field.name(),
+                        column.data_type(),
+                        field.data_type()
+                    )))
+                })?
+            };
+            if !field.is_nullable() && column.null_count() > 0 {
+                return Err(self.shared.error(&ConnectorError::io(format!(
+                    "column `{}` is declared NOT NULL and the write holds {} null(s)",
+                    field.name(),
+                    column.null_count()
+                ))));
+            }
+            columns.push(column);
+        }
+        RecordBatch::try_new(SchemaRef::clone(&self.table_schema), columns)
+            .map_err(|e| internal(format!("a conformed write batch: {e}")))
     }
 
     fn context(ctx: &TaskContext) -> WriteContext {
@@ -366,12 +416,12 @@ impl Sink for ConnectorSink {
             ));
         }
         // Charged before it is queued: a slow connector holds up to `QUEUED_BATCHES` per driver.
-        let bytes = input.data().get_array_memory_size();
+        let data = self.conform(input.data())?;
+        let bytes = data.get_array_memory_size();
         if local.memory.try_grow(bytes).is_err() {
             return Ok(SinkStatus::NeedMemory { bytes });
         }
         let charged = local.memory.split(bytes);
-        let (data, _) = input.into_parts();
         match local.batches.try_send((data, charged)) {
             Ok(()) if local.batches.capacity() == 0 => {
                 let tx = local.batches.clone();

@@ -1,7 +1,7 @@
 # krishiv-connector-sdk
 
 **Layer:** L1 (may depend only on crates in L1 or lower; `cargo xtask layering`).
-**Status:** experimental, `publish = false`, version line `0.0.x` (ADR 0065, design `0.4-IE-11d-connector-sdk.md`).
+**Status:** experimental, on crates.io with its own version line `0.0.x` (ADR 0065, design `0.4-IE-11d-connector-sdk.md`).
 
 ## Purpose
 The contract for batch sources and sinks: `Connector` opens a `Table`; a table gives a schema, takes filters,

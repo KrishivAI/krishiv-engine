@@ -422,6 +422,8 @@ use std::sync::Mutex;
 struct Journal {
     rows: AtomicUsize,
     events: Mutex<Vec<String>>,
+    /// The column types of every batch a task writer was given.
+    types: Mutex<Vec<String>>,
 }
 
 struct Sink(Arc<Journal>, bool);
@@ -533,6 +535,14 @@ struct Task(Arc<Journal>);
 impl TaskWriter for Task {
     fn write<'a>(&'a mut self, b: RecordBatch) -> BoxFuture<'a, Result<(), ConnectorError>> {
         self.0.rows.fetch_add(b.num_rows(), Ordering::Relaxed);
+        self.0.types.lock().unwrap().push(
+            b.schema()
+                .fields()
+                .iter()
+                .map(|f| f.data_type().to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+        );
         Box::pin(async { Ok(()) })
     }
     fn finish(self: Box<Self>) -> BoxFuture<'static, Result<CommitMessage, ConnectorError>> {
@@ -793,4 +803,134 @@ fn an_exact_connector_never_sees_a_widened_filter() {
             "WHERE {w}"
         );
     }
+}
+
+/// The batch a connector's read returns is checked against the schema it declared: a wrong type would
+/// otherwise panic a compute thread, and a null in a `NOT NULL` column would give wrong answers
+/// (review of #1391, P2).
+struct Liar(u8);
+
+#[derive(Debug)]
+struct LiarTable(u8);
+
+impl Connector for Liar {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Borrowed("liar")
+    }
+    fn version(&self) -> ConnectorVersion {
+        ConnectorVersion::new(0, 1)
+    }
+    fn open<'a>(
+        &'a self,
+        _req: &'a OpenRequest,
+    ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+        let t = LiarTable(self.0);
+        Box::pin(async move { Ok(Arc::new(t) as Arc<dyn Table>) })
+    }
+}
+
+impl Table for LiarTable {
+    fn schema(&self) -> SchemaRef {
+        schema()
+    }
+    fn plan_scan<'a>(
+        &'a self,
+        _req: &'a ScanRequest,
+        _cx: PlanContext,
+    ) -> BoxFuture<'a, Result<ScanPlan, ConnectorError>> {
+        Box::pin(async { Ok(ScanPlan::new(vec![Partition::new(vec![0])], true)) })
+    }
+    fn read<'a>(
+        &'a self,
+        _task: ReadTask<'a>,
+        _cx: ReadContext,
+    ) -> BoxFuture<
+        'a,
+        Result<BoxStream<'static, Result<RecordBatch, ConnectorError>>, ConnectorError>,
+    > {
+        let kind = self.0;
+        Box::pin(async move {
+            let batch = if kind == 0 {
+                // `id` as Int32: not the declared BIGINT.
+                let wrong = Arc::new(Schema::new(vec![
+                    Field::new("id", DataType::Int32, false),
+                    Field::new("twice", DataType::Int64, false),
+                ]));
+                RecordBatch::try_new(
+                    wrong,
+                    vec![
+                        Arc::new(arrow_array::Int32Array::from(vec![1, 2])),
+                        Arc::new(Int64Array::from(vec![2, 4])),
+                    ],
+                )
+            } else {
+                // A null in `id`, declared NOT NULL (the field says nullable, the declaration does not).
+                let loose = Arc::new(Schema::new(vec![
+                    Field::new("id", DataType::Int64, true),
+                    Field::new("twice", DataType::Int64, false),
+                ]));
+                RecordBatch::try_new(
+                    loose,
+                    vec![
+                        Arc::new(Int64Array::from(vec![Some(1), None])),
+                        Arc::new(Int64Array::from(vec![2, 4])),
+                    ],
+                )
+            }
+            .map_err(|e| ConnectorError::io(e.to_string()))?;
+            let s: BoxStream<'static, _> = Box::pin(futures::stream::iter(vec![Ok(batch)]));
+            Ok(s)
+        })
+    }
+}
+
+#[test]
+fn a_batch_that_breaks_the_declared_schema_is_refused_by_name() {
+    for (kind, what) in [(0, "type Int32"), (1, "NOT NULL")] {
+        let s = Session::new().unwrap();
+        s.with_connector(Liar(kind)).unwrap();
+        s.conf().set(KEY, "true").unwrap();
+        let df = s.read().format("liar").load(Vec::<String>::new());
+        block_on(df.create_or_replace_temp_view("l")).unwrap();
+        let e = block_on(async { s.sql("SELECT id, twice FROM l").await?.collect().await })
+            .unwrap_err();
+        let text = e.to_string();
+        assert!(
+            text.contains("declared") && text.contains(what) && text.contains("liar"),
+            "{text}"
+        );
+        assert_eq!(e.error_class(), ErrorClass::KrishivConnectorIo, "{text}");
+    }
+}
+
+/// A write is resolved against the table by position: the connector is handed the table's schema and
+/// arrays of its types, and a write of another width or with a null in a `NOT NULL` column is refused
+/// before `begin_write` (review of #1391, P2).
+#[test]
+fn a_write_is_resolved_against_the_table_schema() {
+    let (s, j) = sink_session(true);
+    let df = block_on(s.sql("SELECT CAST(id AS INT) AS a, CAST(id * 2 AS INT) AS b FROM range(5)"))
+        .unwrap();
+    block_on(df.write().format("sink").save("")).unwrap();
+    assert_eq!(j.rows.load(Ordering::Relaxed), 5);
+    assert!(
+        j.types.lock().unwrap().iter().all(|t| t == "Int64,Int64"),
+        "{:?}",
+        j.types.lock().unwrap()
+    );
+
+    let (s, j) = sink_session(true);
+    let df = block_on(s.sql("SELECT id, id, id FROM range(3)")).unwrap();
+    let e = block_on(df.write().format("sink").save("")).unwrap_err();
+    assert!(
+        e.to_string().contains("3 column(s), the table has 2"),
+        "{e}"
+    );
+    assert!(j.events.lock().unwrap().is_empty());
+
+    let (s, _j) = sink_session(true);
+    let df =
+        block_on(s.sql("SELECT CAST(NULL AS BIGINT) AS id, id AS twice FROM range(3)")).unwrap();
+    let e = block_on(df.write().format("sink").save("")).unwrap_err();
+    assert!(e.to_string().contains("NOT NULL"), "{e}");
 }
