@@ -126,3 +126,29 @@ fn a_user_column_named_x_is_not_captured() {
     );
     assert_eq!(got, want);
 }
+
+/// Without an alias the column is named as the SQL lambda's is, and a lambda inside a lambda that reads its
+/// parent's variable gives the SQL form's rows.
+#[test]
+fn names_and_nesting_equal_sql() {
+    let s = Session::builder().build().unwrap();
+    let base = block_on(s.sql("SELECT array(array(1, 2), array(3)) AS xss, array(3, 1, 2) AS xs"))
+        .unwrap();
+    let name =
+        |df: &krishiv_session::DataFrame| block_on(df.schema()).unwrap().field(0).name().clone();
+    let built = base.select([transform(col("xs"), |x| x + lit(1))]);
+    let sql =
+        block_on(s.sql("SELECT transform(xs, x -> x + 1) FROM (SELECT array(3, 1, 2) AS xs)"))
+            .unwrap();
+    assert_eq!(name(&built), name(&sql));
+    let nested = base.select([transform(col("xss"), |row| {
+        transform(row, |e| e + aggregate(col("xs"), lit(0), |a, y| a + y))
+    })
+    .alias("v")]);
+    let want = block_on(s.sql(
+        "SELECT transform(xss, row -> transform(row, e -> e + aggregate(xs, 0, (a, y) -> a + y))) AS v \
+         FROM (SELECT array(array(1, 2), array(3)) AS xss, array(3, 1, 2) AS xs)",
+    ))
+    .unwrap();
+    assert_eq!(show(&nested), show(&want));
+}

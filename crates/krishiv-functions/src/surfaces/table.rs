@@ -291,51 +291,51 @@ pub(super) const EXCLUSIONS: &[Exclusion] = &[
     ),
     Exclusion::python_rust(
         "transform",
-        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions); JS generates through `js/src/functions/lambda.ts`",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "filter",
-        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions); JS generates through `js/src/functions/lambda.ts`",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "exists",
-        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions); JS generates through `js/src/functions/lambda.ts`",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "forall",
-        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions); JS generates through `js/src/functions/lambda.ts`",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "aggregate",
-        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions); JS generates through `js/src/functions/lambda.ts`",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "reduce",
-        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions); JS generates through `js/src/functions/lambda.ts`",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "zip_with",
-        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions); JS generates through `js/src/functions/lambda.ts`",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "map_filter",
-        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions); JS generates through `js/src/functions/lambda.ts`",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "map_zip_with",
-        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions); JS generates through `js/src/functions/lambda.ts`",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "transform_keys",
-        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions); JS generates through `js/src/functions/lambda.ts`",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "transform_values",
-        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions); JS generates through `js/src/functions/lambda.ts`",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python_rust(
         "array_sort",
-        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions); JS generates through `js/src/functions/lambda.ts`",
+        "takes a lambda: written by hand, Python's in `functions.py`, Rust's in `krishiv-session/src/functions/lambda.rs` (closures; a one- and a two-variable form are two functions)",
     ),
     Exclusion::python(
         "make_ym_interval",

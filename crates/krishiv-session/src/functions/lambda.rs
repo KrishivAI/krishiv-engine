@@ -5,24 +5,39 @@
 //! A closure's parameters are the lambda's variables: `transform(col("xs"), |x| x + lit(1))` is the SQL
 //! `transform(xs, x -> x + 1)`. Rust cannot read a closure's arity, so a function Spark takes with one or two
 //! lambda variables is a pair: `transform` (the element) and `transform_indexed` (the element and its
-//! position). Each variable has a name of its own (`__krishiv_lambda_<n>_x`), so a lambda inside a lambda
-//! never captures its parent's variable, and a user column called `x` stays the user's.
+//! position). Each variable is named by how deeply its lambda is nested in the closures being built
+//! (`__krishiv_lambda_<depth>_x`), so a lambda inside a lambda never captures its parent's variable, a user column
+//! called `x` stays the user's, and the same expression built twice has the same plan text.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::cell::Cell;
 
 use super::{call_function, col, lambda};
 use crate::Column;
 
-static NEXT: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    /// How many lambda closures the current thread is inside of.
+    static DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Restores the depth when a closure returns or unwinds.
+struct Level(usize);
+
+impl Drop for Level {
+    fn drop(&mut self) {
+        DEPTH.with(|d| d.set(self.0));
+    }
+}
 
 /// One lambda of `n` variables (`n` is 1 to 3): `f` is called with a column per variable.
 fn make(names: &[&str], f: impl FnOnce(&[Column]) -> Column) -> Column {
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let depth = DEPTH.with(Cell::get);
     let params: Vec<String> = names
         .iter()
-        .map(|n| format!("__krishiv_lambda_{id}_{n}"))
+        .map(|n| format!("__krishiv_lambda_{depth}_{n}"))
         .collect();
     let vars: Vec<Column> = params.iter().map(|p| col(p)).collect();
+    DEPTH.with(|d| d.set(depth + 1));
+    let _level = Level(depth);
     lambda(params, f(&vars))
 }
 
@@ -130,7 +145,7 @@ pub fn aggregate(
 ///
 /// ```
 /// use krishiv_session::functions::{aggregate_finish, col, lit};
-/// let mean = aggregate_finish(col("xs"), lit(0.0), |acc, x| acc + x, |acc| acc / lit(2.0));
+/// let half_sum = aggregate_finish(col("xs"), lit(0.0), |acc, x| acc + x, |acc| acc / lit(2.0));
 /// ```
 #[must_use]
 pub fn aggregate_finish(
@@ -275,27 +290,27 @@ mod tests {
     }
 
     #[test]
-    fn each_lambda_has_variables_of_its_own() {
+    fn the_same_expression_built_twice_is_the_same_text() {
         let a = text(&transform(col("x"), |x| x + lit(1)));
         let b = text(&transform(col("x"), |x| x + lit(1)));
-        assert_ne!(a, b, "two lambdas share variable names");
-        assert!(a.contains("__krishiv_lambda_"), "{a}");
+        assert_eq!(a, b);
+        assert!(a.contains("__krishiv_lambda_0_x"), "{a}");
     }
 
     #[test]
     fn a_user_column_named_like_a_variable_is_not_captured() {
         let c = text(&transform(col("xs"), |x| x + col("x")));
-        // The body holds the user's `x` and the fresh variable, which differ.
+        // The body holds the user's `x` and the lambda's variable, which are two names.
+        assert!(c.contains("\"__krishiv_lambda_0_x\""), "{c}");
         assert!(c.matches("\"x\"").count() >= 1, "{c}");
     }
 
     #[test]
-    fn nested_lambdas_do_not_share_names() {
+    fn nested_lambdas_have_variables_of_their_own() {
         let c = text(&transform(col("xss"), |row| transform(row, |x| x + lit(1))));
-        let ids: std::collections::BTreeSet<_> = c
-            .match_indices("__krishiv_lambda_")
-            .map(|(i, _)| c[i..].split('"').next().unwrap_or("").to_owned())
-            .collect();
-        assert!(ids.len() >= 2, "{c}");
+        assert!(c.contains("__krishiv_lambda_0_x"), "{c}");
+        assert!(c.contains("__krishiv_lambda_1_x"), "{c}");
+        // The depth comes back: a lambda built afterwards starts at 0 again.
+        assert!(text(&transform(col("x"), |x| x)).contains("__krishiv_lambda_0_x"));
     }
 }
