@@ -29,7 +29,7 @@ use arrow_schema::{DataType, Fields};
 use krishiv_common::error::{ApproxTopKSketchSizeNotMatch, ApproxTopKSketchTypeNotMatch};
 use krishiv_functions::registry::approx_top_k::{MAX_ITEMS_TRACKED_LIMIT, VOID_MAX_ITEMS_TRACKED};
 use krishiv_functions::sketch::approx_top_k::{
-    JavaDouble, JavaFloat, SparkDecimal, TopKBuffer, lg_max_map_size,
+    ItemsSketch, JavaDouble, JavaFloat, SparkDecimal, TopKBuffer, lg_max_map_size,
 };
 
 use krishiv_functions::sketch::top_k_arrow::{
@@ -293,6 +293,8 @@ pub(crate) struct ApproxTopKAcc {
     /// The DDL of the item type (the state's `itemDataType` for a combine).
     ddl: String,
     groups: AnyGroups,
+    /// The item type (the decoded map's slot size, Fable P3).
+    kind: ItemKind,
     /// For a combine, each group's size and item type.
     meta: Vec<CombineMeta>,
     /// Each group's charge, and their sum.
@@ -310,6 +312,7 @@ impl ApproxTopKAcc {
             op,
             ddl,
             groups: AnyGroups::new(kind, op.lg()),
+            kind,
             meta: Vec::new(),
             charges: Vec::new(),
             total: 0,
@@ -390,6 +393,8 @@ impl ApproxTopKAcc {
     /// bytes, so a short sketch can ask for a large map. `states`: `arg` holds partial states (binary), else a
     /// combine's raw input (the state struct, buffer bytes first).
     pub(crate) fn largest_decoded(&self, arg: &ArrayRef, states: bool) -> usize {
+        let kind = self.kind;
+        let decoded_map_bytes = |buffer: &[u8]| krishiv_functions::with_top_k_item!(kind, T => ItemsSketch::<T>::decoded_map_bytes(buffer));
         let largest = |rows: &dyn Fn(usize) -> Option<usize>, n: usize| {
             (0..n).filter_map(rows).max().unwrap_or(0)
         };
@@ -700,19 +705,6 @@ fn join_combine(max: i32, ddl: &str, buf: &[u8]) -> Vec<u8> {
 }
 
 /// The parts of a [`join_combine`] state.
-/// The bytes a buffer's sketch decodes into before any item: its map of `2^lgCurMapSize` slots, read from the
-/// header (`None` for bytes too short or past the decoder's limit, which refuses them unallocated).
-fn decoded_map_bytes(buffer: &[u8]) -> Option<usize> {
-    let lg_cur = u32::from(*buffer.get(4)?).max(3);
-    if lg_cur > 21 {
-        return None;
-    }
-    let slot = std::mem::size_of::<Option<String>>()
-        + std::mem::size_of::<i64>()
-        + std::mem::size_of::<u16>();
-    Some(slot << lg_cur)
-}
-
 fn split_combine(bytes: &[u8]) -> Result<(i32, String, &[u8])> {
     let bad = || internal("an approx_top_k_combine state whose bytes do not decode".to_owned());
     let (max, rest) = bytes.split_first_chunk::<4>().ok_or_else(bad)?;

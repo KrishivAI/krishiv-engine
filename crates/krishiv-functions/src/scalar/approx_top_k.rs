@@ -78,11 +78,16 @@ fn estimate<T: ArrowItem>(
             continue;
         }
         check_sizes(k, maxes.value(i))?;
-        let buf =
-            TopKBuffer::<T>::from_bytes(sketches.value(i), T::ctx(kind)).ok_or_else(|| {
-                internal("approx_top_k_estimate: a sketch whose bytes do not decode".to_owned())
-            })?;
-        rows.push(Some(buf.top_k(usize::try_from(k).unwrap_or(0))));
+        // Fable P2 (I2 @9b2b3b618): no `2^lgCur`-slot map per row when the items fit it.
+        let top = TopKBuffer::<T>::top_k_of_bytes(
+            sketches.value(i),
+            T::ctx(kind),
+            usize::try_from(k).unwrap_or(0),
+        )
+        .ok_or_else(|| {
+            internal("approx_top_k_estimate: a sketch whose bytes do not decode".to_owned())
+        })?;
+        rows.push(Some(top));
     }
     result_column(rows, out)
 }

@@ -111,3 +111,28 @@ fn combine_state_round_trips() -> Result<()> {
     assert_eq!(ddl_sql_type("item string not null"), "\"STRING\"");
     Ok(())
 }
+
+/// Fable P3 (I2 @9b2b3b618): the map a state's header asks for is charged at the item type's slot size, so a
+/// decimal map (a 16-byte value and its precision and scale a slot) is charged more than a string one.
+#[test]
+fn the_decoded_map_is_charged_at_the_item_types_slot_size() -> Result<()> {
+    let mut header = vec![4_u8, 1, 10, 21, 21, 0, 0, 0];
+    header.resize(48, 0);
+    let states: ArrayRef = Arc::new(BinaryArray::from(vec![
+        Some(&header[..8]),
+        Some(&header[..]),
+    ]));
+    let charged = |item: &DataType| -> Result<usize> {
+        let acc = ApproxTopKAcc::new(TopKOp::Agg { k: 2, max: 10 }, item)?;
+        Ok(acc.largest_decoded(&states, true))
+    };
+    let string = charged(&DataType::Utf8)?;
+    let decimal = charged(&DataType::Decimal128(10, 2))?;
+    assert_eq!(string, 34 << 21);
+    assert_eq!(
+        decimal,
+        (std::mem::size_of::<Option<SparkDecimal>>() + 10) << 21
+    );
+    assert!(decimal > string, "{decimal} > {string}");
+    Ok(())
+}

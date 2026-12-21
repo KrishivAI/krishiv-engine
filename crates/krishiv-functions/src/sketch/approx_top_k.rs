@@ -288,14 +288,7 @@ impl<T: JavaItem> ItemMap<T> {
     /// Active slots in the order Java's `Iterator` visits them (a golden-ratio stride).
     fn iter_order(&self) -> Vec<usize> {
         let len = self.len();
-        let reciprocal = (5_f64.sqrt() - 1.0) / 2.0;
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss,
-            reason = "Java's (int) (length * GOLDEN_RATIO_RECIPROCAL) | 1"
-        )]
-        let stride = ((len as f64 * reciprocal) as usize) | 1;
+        let stride = iter_stride(len);
         let mask = len - 1;
         let mut out = Vec::with_capacity(self.num_active);
         let mut i = 0_usize.wrapping_sub(stride);
@@ -307,6 +300,45 @@ impl<T: JavaItem> ItemMap<T> {
         }
         out
     }
+}
+
+/// The stride of Java's `Iterator` over a map of `len` slots: `(int) (len * GOLDEN_RATIO_RECIPROCAL) | 1`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "Java's (int) (length * GOLDEN_RATIO_RECIPROCAL) | 1"
+)]
+fn iter_stride(len: usize) -> usize {
+    let reciprocal = (5_f64.sqrt() - 1.0) / 2.0;
+    ((len as f64 * reciprocal) as usize) | 1
+}
+
+/// Where the iterator visits `slot` of a map of `mask + 1` slots: the `p` with `p * stride = slot`. The stride
+/// is odd and the length a power of two, so the stride has an inverse modulo the length.
+fn iter_position(slot: usize, stride: usize, mask: usize) -> usize {
+    // Newton's iteration doubles the correct low bits each step: 1, 2, 4, ..., 64.
+    let mut inv = stride;
+    for _ in 0..6 {
+        inv = inv.wrapping_mul(2_usize.wrapping_sub(stride.wrapping_mul(inv)));
+    }
+    slot.wrapping_mul(inv) & mask
+}
+
+/// `getFrequentItems(NO_FALSE_POSITIVES)` over `(item, count)` in iterator order and the sketch's offset.
+fn frequent_rows<'a, T: Clone + 'a>(
+    slots: impl Iterator<Item = (&'a T, i64)>,
+    offset: i64,
+) -> Vec<FrequentItem<T>> {
+    let mut rows: Vec<FrequentItem<T>> = slots
+        .filter(|(_, lb)| *lb >= offset)
+        .map(|(k, lb)| FrequentItem {
+            item: k.clone(),
+            estimate: if lb > 0 { lb.wrapping_add(offset) } else { 0 },
+        })
+        .collect();
+    rows.sort_by_key(|a| std::cmp::Reverse(a.estimate));
+    rows
 }
 
 #[expect(
@@ -483,25 +515,12 @@ impl<T: JavaItem> ItemsSketch<T> {
     /// by estimate descending, ties in iterator order (Java's stable sort).
     #[must_use]
     pub fn frequent_items(&self) -> Vec<FrequentItem<T>> {
-        let mut rows = Vec::new();
-        for slot in self.map.iter_order() {
-            let lb = self.map.values[slot];
-            if lb >= self.offset
-                && let Some(k) = self.map.keys[slot].as_ref()
-            {
-                let estimate = if lb > 0 {
-                    lb.wrapping_add(self.offset)
-                } else {
-                    0
-                };
-                rows.push(FrequentItem {
-                    item: k.clone(),
-                    estimate,
-                });
-            }
-        }
-        rows.sort_by_key(|a| std::cmp::Reverse(a.estimate));
-        rows
+        let slots = self.map.iter_order().into_iter().filter_map(|slot| {
+            self.map.keys[slot]
+                .as_ref()
+                .map(|k| (k, self.map.values[slot]))
+        });
+        frequent_rows(slots, self.offset)
     }
 
     /// The estimate of one item (`getEstimate`).
@@ -569,6 +588,53 @@ impl<T: ItemSerDe> ItemsSketch<T> {
     /// maximum map size past 2^21 or below 2^1 (a sample of no counts), or a current one past the maximum.
     #[must_use]
     pub fn from_bytes(bytes: &[u8], ctx: T::Context) -> Option<Self> {
+        Some(Self::from_parsed(&Parsed::read(bytes, ctx)?))
+    }
+
+    /// The sketch `parsed` decodes into: a map of `2^lgCur` slots the items are re-added to.
+    fn from_parsed(parsed: &Parsed<T>) -> Self {
+        if parsed.empty {
+            return Self::with_sizes(parsed.lg_max, LG_MIN_MAP_SIZE);
+        }
+        let mut sketch = Self::with_sizes(parsed.lg_max, parsed.lg_cur);
+        for (item, &count) in parsed.items.iter().zip(&parsed.counts) {
+            sketch.update(item, count);
+        }
+        sketch.stream_weight = parsed.stream_weight;
+        sketch.offset = parsed.offset;
+        sketch
+    }
+
+    /// The bytes [`Self::from_bytes`] allocates for the map before it reads an item (`2^lgCur` slots), read from
+    /// the header; `None` for a header it refuses unallocated.
+    #[must_use]
+    pub fn decoded_map_bytes(bytes: &[u8]) -> Option<usize> {
+        let lg_cur = u32::from(*bytes.get(4)?).max(LG_MIN_MAP_SIZE);
+        if lg_cur > LG_MAP_SIZE_LIMIT {
+            return None;
+        }
+        Some(Self::slot_bytes() << lg_cur)
+    }
+
+    fn slot_bytes() -> usize {
+        std::mem::size_of::<Option<T>>() + std::mem::size_of::<i64>() + std::mem::size_of::<u16>()
+    }
+}
+
+/// A serialized sketch as `getInstance` reads it, before it builds the map.
+struct Parsed<T> {
+    lg_max: u32,
+    lg_cur: u32,
+    empty: bool,
+    items: Vec<T>,
+    counts: Vec<i64>,
+    stream_weight: i64,
+    offset: i64,
+}
+
+impl<T: ItemSerDe> Parsed<T> {
+    /// The checks of [`ItemsSketch::from_bytes`]; `None` for bytes it refuses.
+    fn read(bytes: &[u8], ctx: T::Context) -> Option<Self> {
         let pre = bytes.get(..8)?;
         let (pre_longs, ser_ver, family) = (pre[0] & 0x3f, pre[1], pre[2]);
         let (lg_max, lg_cur) = (u32::from(pre[3]), u32::from(pre[4]));
@@ -583,8 +649,17 @@ impl<T: ItemSerDe> ItemsSketch<T> {
         {
             return None;
         }
+        let mut parsed = Self {
+            lg_max,
+            lg_cur,
+            empty,
+            items: Vec::new(),
+            counts: Vec::new(),
+            stream_weight: 0,
+            offset: 0,
+        };
         if empty {
-            return Some(Self::with_sizes(lg_max, LG_MIN_MAP_SIZE));
+            return Some(parsed);
         }
         let long_at = |i: usize| -> Option<i64> {
             let b = bytes.get(i * 8..i * 8 + 8)?;
@@ -593,19 +668,55 @@ impl<T: ItemSerDe> ItemsSketch<T> {
         // `extractActiveItems`: the low int of the second long.
         #[expect(clippy::cast_possible_truncation, reason = "Java's (int) narrowing")]
         let active = usize::try_from(long_at(1)? as i32).ok()?;
-        let (stream_weight, offset) = (long_at(2)?, long_at(3)?);
-        let counts: Vec<i64> = (0..active).map(|i| long_at(4 + i)).collect::<Option<_>>()?;
-        let items = T::read_items(bytes.get((4 + active) * 8..)?, active, ctx)?;
-        let mut sketch = Self::with_sizes(lg_max, lg_cur);
-        for (item, count) in items.iter().zip(counts) {
-            if count < 0 {
+        (parsed.stream_weight, parsed.offset) = (long_at(2)?, long_at(3)?);
+        parsed.counts = (0..active).map(|i| long_at(4 + i)).collect::<Option<_>>()?;
+        if parsed.counts.iter().any(|&c| c < 0) {
+            return None;
+        }
+        parsed.items = T::read_items(bytes.get((4 + active) * 8..)?, active, ctx)?;
+        Some(parsed)
+    }
+}
+
+impl<T: JavaItem> Parsed<T> {
+    /// `frequent_items` of the decoded sketch without building its `2^lgCur`-slot map (Fable P2): the items
+    /// re-added in order land in the slots the map's linear probing gives them, kept sparse, and the iterator
+    /// visits a slot at its [`iter_position`]. `None` when the items overflow the map's load threshold (the
+    /// decode then resizes or purges; such bytes are at least as long as the map they ask for).
+    fn sparse_frequent_items(&self) -> Option<Vec<FrequentItem<T>>> {
+        let len = 1_usize << self.lg_cur.max(LG_MIN_MAP_SIZE);
+        let (mask, cap) = (len - 1, load_threshold(len));
+        let mut by_slot: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+        let mut entries: Vec<(usize, &T, i64)> = Vec::new();
+        for (item, &count) in self.items.iter().zip(&self.counts) {
+            if count <= 0 {
+                continue;
+            }
+            let mut probe = home_slot(item, mask);
+            loop {
+                match by_slot.get(&probe) {
+                    Some(&e) if entries[e].1 == item => {
+                        entries[e].2 = entries[e].2.wrapping_add(count);
+                        break;
+                    }
+                    Some(_) => probe = (probe + 1) & mask,
+                    None => {
+                        by_slot.insert(probe, entries.len());
+                        entries.push((probe, item, count));
+                        break;
+                    }
+                }
+            }
+            if entries.len() > cap {
                 return None;
             }
-            sketch.update(item, count);
         }
-        sketch.stream_weight = stream_weight;
-        sketch.offset = offset;
-        Some(sketch)
+        let stride = iter_stride(len);
+        entries.sort_by_key(|(slot, _, _)| iter_position(*slot, stride, mask));
+        Some(frequent_rows(
+            entries.into_iter().map(|(_, k, v)| (k, v)),
+            self.offset,
+        ))
     }
 }
 
@@ -652,23 +763,29 @@ impl<T: JavaItem> TopKBuffer<T> {
     /// first item whose estimate it beats (ties keep the item first), else last.
     #[must_use]
     pub fn top_k(&self, k: usize) -> Vec<(Option<T>, i64)> {
-        let items = self.sketch.frequent_items();
-        let total = items.len() + usize::from(self.null_count > 0);
+        top_k_rows(self.sketch.frequent_items(), self.null_count, k)
+    }
+}
+
+/// `eval(k)` over a sketch's frequent items and the NULL count.
+fn top_k_rows<T>(items: Vec<FrequentItem<T>>, null_count: i64, k: usize) -> Vec<(Option<T>, i64)> {
+    {
+        let total = items.len() + usize::from(null_count > 0);
         let len = total.min(k);
         let mut out = Vec::with_capacity(len);
         let mut null_added = false;
         let mut it = items.into_iter().peekable();
         while out.len() < len {
             let Some(next) = it.peek() else { break };
-            if !null_added && self.null_count > next.estimate {
+            if !null_added && null_count > next.estimate {
                 null_added = true;
-                out.push((None, self.null_count));
+                out.push((None, null_count));
             } else if let Some(row) = it.next() {
                 out.push((Some(row.item), row.estimate));
             }
         }
-        if out.len() < len && self.null_count > 0 && !null_added {
-            out.push((None, self.null_count));
+        if out.len() < len && null_count > 0 && !null_added {
+            out.push((None, null_count));
         }
         out
     }
@@ -681,6 +798,25 @@ impl<T: ItemSerDe> TopKBuffer<T> {
         let mut out = self.sketch.to_bytes();
         out.extend_from_slice(&self.null_count.to_be_bytes());
         out
+    }
+
+    /// `eval(k)` of the buffer `bytes` hold ([`Self::from_bytes`] then [`Self::top_k`]) without building the
+    /// sketch's map when its items fit it unresized: a header may ask for `2^21` slots over a few items.
+    #[must_use]
+    pub fn top_k_of_bytes(
+        bytes: &[u8],
+        ctx: T::Context,
+        k: usize,
+    ) -> Option<Vec<(Option<T>, i64)>> {
+        let split = bytes.len().checked_sub(8)?;
+        let (sketch, tail) = bytes.split_at(split);
+        let null_count = i64::from_be_bytes(tail.try_into().ok()?);
+        let parsed = Parsed::read(sketch, ctx)?;
+        let items = match parsed.sparse_frequent_items() {
+            Some(items) => items,
+            None => ItemsSketch::from_parsed(&parsed).frequent_items(),
+        };
+        Some(top_k_rows(items, null_count, k))
     }
 
     /// `ApproxTopKAggregateBuffer.deserialize`; `None` for bytes it refuses.
@@ -1032,6 +1168,62 @@ mod tests {
             .map(String::capacity)
             .sum();
         assert_eq!(merged.sketch.map.heap, held);
+    }
+
+    /// The buffer's bytes with the header's map sizes set to `lg_max` and `lg_cur`.
+    fn with_lg<T: JavaItem + ItemSerDe>(buf: &TopKBuffer<T>, lg_max: u8, lg_cur: u8) -> Vec<u8> {
+        let mut bytes = buf.to_bytes();
+        if bytes.len() > 16 {
+            bytes[3] = lg_max;
+            bytes[4] = lg_cur;
+        }
+        bytes
+    }
+
+    /// Fable P2 (I2 @9b2b3b618): the estimate read without the map gives what the decoded sketch gives, for
+    /// a header larger than its items need, a purged sketch, a NULL count, and items that overflow the map.
+    #[test]
+    fn the_estimate_without_the_map_matches_the_decoded_sketch() {
+        fn check<T: JavaItem + ItemSerDe<Context = ()> + std::fmt::Debug>(bytes: &[u8]) {
+            let decoded = TopKBuffer::<T>::from_bytes(bytes, ());
+            for k in [1, 2, 3, 5, 17, 1000] {
+                assert_eq!(
+                    TopKBuffer::<T>::top_k_of_bytes(bytes, (), k),
+                    decoded.as_ref().map(|b| b.top_k(k)),
+                    "k {k}"
+                );
+            }
+        }
+        let mut strings = TopKBuffer::<String>::new(10);
+        for i in 0..400_u32 {
+            let item = format!("v{}", i % 37 + i % 5);
+            strings.update(Some(&item));
+            if i % 7 == 0 {
+                strings.update(None);
+            }
+        }
+        check::<String>(&strings.to_bytes());
+        check::<String>(&with_lg(&strings, 21, 21));
+        check::<String>(&with_lg(&strings, 16, 12));
+        // Fewer slots than items: the decode resizes, the sparse read gives way to it.
+        check::<String>(&with_lg(&strings, 10, 3));
+        let mut ints = TopKBuffer::<i64>::new(4);
+        for i in 0..3000_i64 {
+            ints.update(Some(&(i % 50 + i % 3)));
+        }
+        assert!(ints.sketch.offset > 0, "purged");
+        check::<i64>(&ints.to_bytes());
+        check::<i64>(&with_lg(&ints, 19, 19));
+        check::<i64>(&TopKBuffer::<i64>::new(5).to_bytes());
+        assert_eq!(TopKBuffer::<i64>::top_k_of_bytes(&[1, 2, 3], (), 2), None);
+        assert_eq!(
+            ItemsSketch::<String>::decoded_map_bytes(&with_lg(&strings, 21, 21)),
+            Some(34 << 21)
+        );
+        assert_eq!(
+            ItemsSketch::<String>::decoded_map_bytes(&[1, 1, 10, 22, 22]),
+            None
+        );
     }
 
     #[test]

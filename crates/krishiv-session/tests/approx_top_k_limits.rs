@@ -110,3 +110,27 @@ fn a_union_of_two_item_types_names_them_as_spark() -> R {
     assert!(matches!((big, int), (Some(b), Some(i)) if b < i), "{error}");
     Ok(())
 }
+
+/// Fable P2 (I2 @9b2b3b618): a sketch whose header asks for `2^21` slots over no items (40 bytes) cost
+/// `approx_top_k_estimate` a 71 MB map per row, unreserved: 2,000 rows took 16 s at 1.1 GB peak under `256m`. The
+/// estimate now reads such bytes without building the map; 500 rows under `64m` answer within seconds.
+#[test]
+fn an_estimate_over_large_headers_builds_no_map_per_row() -> R {
+    let s = Session::builder()
+        .config("krishiv.memory.limit", "64m")
+        .build()?;
+    let sketch = "04010A1515000000".to_owned() + &"00".repeat(32);
+    let started = std::time::Instant::now();
+    let rows = run(
+        &s,
+        &format!(
+            "SELECT concat(count(*), ':', max(size(approx_top_k_estimate(named_struct('sketch', \
+             if(id >= 0, X'{sketch}', X''), 'maxItemsTracked', 10, 'itemDataType', cast(null as string), \
+             'itemDataTypeDDL', 'item string not null'), 2)))) FROM range(500)"
+        ),
+    )?;
+    assert_eq!(rows, ["500:0"]);
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+    Ok(())
+}
