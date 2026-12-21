@@ -10,7 +10,7 @@ description: Write or fix PySpark code, Spark SQL, Python UDFs and PySpark tests
 Krishiv keeps the PySpark API and the Apache Spark SQL dialect and runs in the Python process, with no JVM.
 Every snippet below was run against the `krishiv==0.3.2` wheel. The full list of differences is in
 `docs/concepts/known-differences.md`; check it before you claim that Krishiv matches Spark on a point.
-The `docs/` paths in this file are in the krishiv-engine repository, https://github.com/KrishivAI/krishiv-engine;
+The `docs/` paths in this file are in the krishiv-engine repository, [github.com/KrishivAI/krishiv-engine](https://github.com/KrishivAI/krishiv-engine);
 read them there when the project does not contain them.
 
 ## Install
