@@ -311,6 +311,31 @@ mod tests {
     }
 
     #[test]
+    fn a_token_endpoint_may_carry_a_query_but_not_a_fragment_credentials_or_plain_http() {
+        let with_endpoint = |endpoint: &str| {
+            let mut c = RestConfig::new("https://h").unwrap();
+            c.auth = RestAuth::ClientCredentials {
+                client_id: Some("id".into()),
+                client_secret: SecretString::new("s"),
+                token_endpoint: Some(Url::parse(endpoint).unwrap()),
+                scope: None,
+                extra: Vec::new(),
+            };
+            c
+        };
+        with_endpoint("https://idp/token?tenant=a")
+            .validate()
+            .unwrap();
+        for bad in [
+            "https://idp/token#frag",
+            "https://user:pw@idp/token",
+            "http://idp/token",
+        ] {
+            assert!(with_endpoint(bad).validate().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn the_onelake_form_names_the_fabric_endpoint_and_warehouse() {
         let c = RestConfig::onelake("ws", "sales.Lakehouse", SecretString::new("t")).unwrap();
         assert_eq!(c.uri.as_str(), ONELAKE_URI);
