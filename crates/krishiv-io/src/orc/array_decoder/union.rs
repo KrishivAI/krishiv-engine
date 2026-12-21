@@ -36,6 +36,7 @@ use crate::orc::column::Column;
 use crate::orc::encoding::PrimitiveValueDecoder;
 use crate::orc::encoding::byte::ByteRleDecoder;
 use crate::orc::error::ArrowSnafu;
+use crate::orc::error::OrcError;
 use crate::orc::error::Result;
 use crate::orc::proto::stream::Kind;
 use crate::orc::stripe::Stripe;
@@ -160,14 +161,22 @@ impl ArrayBatchDecoder for UnionArrayDecoder {
             n
         };
 
-        // Skip tags (only non-null values have tags)
-        self.tags.skip(non_null_count)?;
-
-        // Skip values in all variant decoders
-        // For sparse union, each variant stores n values regardless of which variant is active
-        // Pass the present buffer to children
-        for decoder in &mut self.variants {
-            decoder.skip_values(n, present.as_ref())?;
+        // Read the skipped tags (only non-null values have one): each variant's stream holds
+        // values only for the rows tagged with it, so each variant skips its own count.
+        let mut tags = vec![0_i8; non_null_count];
+        self.tags.decode(&mut tags)?;
+        let mut counts = vec![0_usize; self.variants.len()];
+        for &tag in &tags {
+            let slot = usize::try_from(tag)
+                .ok()
+                .and_then(|index| counts.get_mut(index))
+                .ok_or_else(|| OrcError::OutOfSpec {
+                    msg: format!("union tag {tag} names no variant"),
+                })?;
+            *slot += 1;
+        }
+        for (decoder, count) in self.variants.iter_mut().zip(counts) {
+            decoder.skip_values(count, None)?;
         }
 
         Ok(())

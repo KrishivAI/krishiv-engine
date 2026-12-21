@@ -334,6 +334,11 @@ impl RowLevelTable for IcebergRowLevel {
         self.cow_sink(request, target, true)
     }
 
+    /// Whether the table takes a metadata-only `DELETE` (see `can_delete_where`).
+    fn supports_delete_where(&self) -> bool {
+        true
+    }
+
     /// Spark's `SparkTable.canDeleteWhere` (iceberg-spark 1.12.0,
     /// `SparkTable.java:196-260`): every part of `filter` converts and every
     /// live data file of the pinned snapshot the filter may select is taken

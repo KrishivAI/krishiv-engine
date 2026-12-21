@@ -29,7 +29,7 @@ use crate::orc::error::{Result, UnexpectedSnafu};
 use crate::orc::predicate::{ComparisonOp, Predicate, PredicateValue};
 use crate::orc::row_index::RowGroupEntry;
 use crate::orc::row_index::StripeRowIndex;
-use crate::orc::schema::RootDataType;
+use crate::orc::schema::{DataType, NamedColumn, RootDataType};
 use tracing::debug;
 
 /// Evaluate a predicate against row group statistics
@@ -148,14 +148,38 @@ fn evaluate_predicate_recursive(
 }
 
 fn find_column_index(schema: &RootDataType, column_name: &str) -> Result<usize> {
+    find_column_type(schema, column_name).map(DataType::column_index)
+}
+
+fn find_column_type<'a>(schema: &'a RootDataType, column_name: &str) -> Result<&'a DataType> {
     schema
         .children()
         .iter()
         .find(|col| col.name() == column_name)
-        .map(|col| col.data_type().column_index())
+        .map(NamedColumn::data_type)
         .context(UnexpectedSnafu {
             msg: format!("Column '{column_name}' not found in schema"),
         })
+}
+
+/// Whether an ORC Bloom filter of a column of `data_type` can prove a Spark equality false.
+///
+/// Only where the bytes or the long the writer hashed are the ones a Spark-equal literal hashes
+/// to. Not floats (Spark has `-0.0 = 0.0` and one NaN; ORC hashes the bits), decimals (ORC hashes
+/// `HiveDecimal.toString()`, so `10.0` misses `10`), timestamps (the literal's unit is not pinned),
+/// `CHAR` (padded on disk) or binary.
+fn bloom_probe_is_spark_equality(data_type: &DataType) -> bool {
+    matches!(
+        data_type,
+        DataType::Boolean { .. }
+            | DataType::Byte { .. }
+            | DataType::Short { .. }
+            | DataType::Int { .. }
+            | DataType::Long { .. }
+            | DataType::Date { .. }
+            | DataType::String { .. }
+            | DataType::Varchar { .. }
+    )
 }
 
 fn evaluate_comparison(
@@ -166,8 +190,9 @@ fn evaluate_comparison(
     schema: &RootDataType,
     result: &mut [bool],
 ) -> Result<()> {
-    // Find column index
-    let column_idx = find_column_index(schema, column)?;
+    let column_type = find_column_type(schema, column)?;
+    let column_idx = column_type.column_index();
+    let probe_bloom = bloom_probe_is_spark_equality(column_type);
 
     // Get row group index for this column
     let col_index = row_index.column(column_idx).context(UnexpectedSnafu {
@@ -201,7 +226,7 @@ fn evaluate_comparison(
         }
 
         // After statistics say "maybe", use bloom filter (if available) to rule out equality predicates
-        *result_item = row_group_might_match_bloom(entry, op, value);
+        *result_item = !probe_bloom || row_group_might_match_bloom(entry, op, value);
     }
 
     Ok(())
@@ -233,7 +258,11 @@ fn evaluate_comparison_with_stats(
                     .build());
                 }
             };
-            evaluate_integer_comparison(*min, *max, op, v)
+            match (min, max) {
+                (Some(min), Some(max)) => evaluate_integer_comparison(*min, *max, op, v),
+                // A bound the writer left out proves nothing: keep the group.
+                _ => true,
+            }
         }
 
         // Float comparisons
@@ -248,7 +277,10 @@ fn evaluate_comparison_with_stats(
                     .build());
                 }
             };
-            evaluate_float_comparison(*min, *max, op, v)
+            match (min, max) {
+                (Some(min), Some(max)) => evaluate_float_comparison(*min, *max, op, v),
+                _ => true,
+            }
         }
 
         // String comparisons
@@ -259,14 +291,13 @@ fn evaluate_comparison_with_stats(
             is_exact_max,
             ..
         } => match value {
-            PredicateValue::Utf8(Some(v)) => evaluate_string_comparison(
-                lower_bound,
-                upper_bound,
-                op,
-                v,
-                *is_exact_min,
-                *is_exact_max,
-            ),
+            PredicateValue::Utf8(Some(v)) => match (lower_bound, upper_bound) {
+                (Some(lower), Some(upper)) => {
+                    evaluate_string_comparison(lower, upper, op, v, *is_exact_min, *is_exact_max)
+                }
+                // A bound the file does not give proves nothing.
+                _ => true,
+            },
             _ => {
                 return Err(UnexpectedSnafu {
                     msg: "Type mismatch: expected string value".to_string(),
@@ -287,16 +318,23 @@ fn evaluate_comparison_with_stats(
                     .build());
                 }
             };
-            evaluate_integer_comparison(i64::from(*min), i64::from(*max), op, v)
+            match (min, max) {
+                (Some(min), Some(max)) => {
+                    evaluate_integer_comparison(i64::from(*min), i64::from(*max), op, v)
+                }
+                _ => true,
+            }
         }
 
         // Timestamp comparisons (using UTC)
         TypeStatistics::Timestamp {
             min_utc, max_utc, ..
         } => match value {
-            PredicateValue::Int64(Some(v)) => {
-                evaluate_integer_comparison(*min_utc, *max_utc, op, *v)
-            }
+            // The literal is milliseconds since the epoch, UTC: the unit of the statistics.
+            PredicateValue::Int64(Some(v)) => match (min_utc, max_utc) {
+                (Some(min), Some(max)) => evaluate_integer_comparison(*min, *max, op, *v),
+                _ => true,
+            },
             _ => {
                 return Err(UnexpectedSnafu {
                     msg: "Type mismatch: expected integer value for timestamp".to_string(),
@@ -306,12 +344,12 @@ fn evaluate_comparison_with_stats(
         },
 
         // Decimal comparisons
-        TypeStatistics::Decimal { min, max, .. } => {
+        TypeStatistics::Decimal { .. } => {
             match value {
-                PredicateValue::Utf8(Some(v)) => {
-                    // For decimal, we need to compare strings
-                    // This is a simplified implementation
-                    evaluate_string_comparison(min, max, op, v, true, true)
+                PredicateValue::Utf8(Some(_)) => {
+                    // Krishiv: decimal text does not order as numbers ("10" < "2"); without a
+                    // numeric comparison the bounds prove nothing.
+                    true
                 }
                 _ => {
                     return Err(UnexpectedSnafu {
@@ -326,8 +364,14 @@ fn evaluate_comparison_with_stats(
         TypeStatistics::Bucket { true_count } => {
             match value {
                 PredicateValue::Boolean(Some(v)) => {
-                    let total_values = stats.number_of_values();
-                    let false_count = total_values - *true_count;
+                    // Krishiv: counts the file does not give, or that contradict each other,
+                    // prove nothing: keep the group.
+                    let Some(false_count) = stats
+                        .number_of_values()
+                        .and_then(|total| total.checked_sub(*true_count))
+                    else {
+                        return Ok(true);
+                    };
                     match (v, op) {
                         (true, ComparisonOp::Equal) => {
                             // col = true: keep if true_count > 0
@@ -444,34 +488,18 @@ fn evaluate_integer_comparison(min: i64, max: i64, op: ComparisonOp, value: i64)
 }
 
 fn evaluate_float_comparison(min: f64, max: f64, op: ComparisonOp, value: f64) -> bool {
+    // Krishiv: bounds are compared exactly, never within a tolerance. NaN sorts above every
+    // value in Spark and a writer's bounds may leave NaN rows out, so a NaN bound or literal
+    // proves nothing, and `>`, `>=` and `!=` (which a NaN row satisfies) keep the group.
+    if min.is_nan() || max.is_nan() || value.is_nan() {
+        return true;
+    }
     match op {
-        ComparisonOp::Equal => {
-            // col = value: keep if value is within [min, max]
-            // Use epsilon for floating point comparison
-            const EPSILON: f64 = 1e-9;
-            (min - EPSILON) <= value && value <= (max + EPSILON)
-        }
-        ComparisonOp::NotEqual => {
-            // col != value: keep if value is not the only value
-            // If min and max are very close to value, skip
-            const EPSILON: f64 = 1e-9;
-            !((min - value).abs() < EPSILON && (max - value).abs() < EPSILON)
-        }
-        ComparisonOp::LessThan => {
-            // col < value: keep if min < value
-            min < value
-        }
-        ComparisonOp::LessThanOrEqual => {
-            // col <= value: keep if min <= value
-            min <= value
-        }
-        ComparisonOp::GreaterThan => {
-            // col > value: keep if max > value
-            max > value
-        }
-        ComparisonOp::GreaterThanOrEqual => {
-            // col >= value: keep if max >= value
-            max >= value
+        ComparisonOp::Equal => min <= value && value <= max,
+        ComparisonOp::LessThan => min < value,
+        ComparisonOp::LessThanOrEqual => min <= value,
+        ComparisonOp::GreaterThan | ComparisonOp::GreaterThanOrEqual | ComparisonOp::NotEqual => {
+            true
         }
     }
 }
@@ -534,7 +562,8 @@ fn evaluate_is_null(
         if let Some(entry) = col_index.entry(row_group_idx) {
             if let Some(stats) = &entry.statistics {
                 // IS NULL: keep if has_null is true
-                *result_item = stats.has_null();
+                // An omitted `hasNull` is unknown, not `false`.
+                *result_item = stats.has_null().unwrap_or(true);
             } else {
                 // No statistics, keep row group (maybe)
                 *result_item = true;
@@ -564,7 +593,8 @@ fn evaluate_is_not_null(
         if let Some(entry) = col_index.entry(row_group_idx) {
             if let Some(stats) = &entry.statistics {
                 // IS NOT NULL: keep if number_of_values > 0 (has non-null values)
-                *result_item = stats.number_of_values() > 0;
+                // An omitted count is unknown, not zero.
+                *result_item = stats.number_of_values().is_none_or(|n| n > 0);
             } else {
                 // No statistics, keep row group (maybe)
                 *result_item = true;
@@ -578,10 +608,146 @@ fn evaluate_is_not_null(
 #[cfg(test)]
 mod tests {
     use crate::orc::bloom_filter::BloomFilter;
+    use crate::orc::predicate::{Predicate, PredicateValue};
     use crate::orc::proto;
     use crate::orc::row_index::{RowGroupEntry, RowGroupIndex, StripeRowIndex};
+    use crate::orc::schema::RootDataType;
     use crate::orc::statistics::ColumnStatistics;
     use std::collections::HashMap;
+
+    fn stats(p: &proto::ColumnStatistics) -> ColumnStatistics {
+        ColumnStatistics::try_from(p).unwrap()
+    }
+
+    #[test]
+    fn absent_bounds_keep_the_group_and_explicit_zero_bounds_prune() {
+        use super::evaluate_comparison_with_stats;
+        use crate::orc::predicate::{ComparisonOp, PredicateValue};
+        let seven = PredicateValue::Int64(Some(7));
+        let absent = stats(&proto::ColumnStatistics {
+            number_of_values: Some(1),
+            int_statistics: Some(proto::IntegerStatistics::default()),
+            ..Default::default()
+        });
+        assert!(evaluate_comparison_with_stats(&absent, ComparisonOp::Equal, &seven).unwrap());
+        let zero = stats(&proto::ColumnStatistics {
+            number_of_values: Some(1),
+            int_statistics: Some(proto::IntegerStatistics {
+                minimum: Some(0),
+                maximum: Some(0),
+                sum: Some(0),
+            }),
+            ..Default::default()
+        });
+        assert!(!evaluate_comparison_with_stats(&zero, ComparisonOp::Equal, &seven).unwrap());
+        let double = stats(&proto::ColumnStatistics {
+            number_of_values: Some(1),
+            double_statistics: Some(proto::DoubleStatistics::default()),
+            ..Default::default()
+        });
+        let v = PredicateValue::Float64(Some(7.0));
+        assert!(evaluate_comparison_with_stats(&double, ComparisonOp::Equal, &v).unwrap());
+        let date = stats(&proto::ColumnStatistics {
+            number_of_values: Some(1),
+            date_statistics: Some(proto::DateStatistics::default()),
+            ..Default::default()
+        });
+        let v = PredicateValue::Int32(Some(7));
+        assert!(evaluate_comparison_with_stats(&date, ComparisonOp::Equal, &v).unwrap());
+    }
+
+    #[test]
+    fn inexact_bounds_keep_the_group() {
+        use super::{evaluate_comparison_with_stats, evaluate_float_comparison};
+        use crate::orc::predicate::{ComparisonOp, PredicateValue};
+        // Floats: no tolerance, and NaN rows may sit outside the bounds.
+        assert!(evaluate_float_comparison(
+            1e-10,
+            1e-10,
+            ComparisonOp::NotEqual,
+            0.0
+        ));
+        assert!(!evaluate_float_comparison(
+            1e-10,
+            1e-10,
+            ComparisonOp::Equal,
+            0.0
+        ));
+        assert!(evaluate_float_comparison(
+            1.0,
+            2.0,
+            ComparisonOp::GreaterThan,
+            5.0
+        ));
+        assert!(evaluate_float_comparison(
+            f64::NAN,
+            2.0,
+            ComparisonOp::Equal,
+            5.0
+        ));
+        assert!(!evaluate_float_comparison(
+            1.0,
+            2.0,
+            ComparisonOp::LessThan,
+            1.0
+        ));
+        // Decimal text is not numeric order: "2" < "10".
+        let dec = stats(&proto::ColumnStatistics {
+            number_of_values: Some(1),
+            decimal_statistics: Some(proto::DecimalStatistics {
+                minimum: Some("2".into()),
+                maximum: Some("2".into()),
+                sum: Some("2".into()),
+            }),
+            ..Default::default()
+        });
+        let ten = PredicateValue::Utf8(Some("10".into()));
+        assert!(evaluate_comparison_with_stats(&dec, ComparisonOp::LessThan, &ten).unwrap());
+        // Boolean counts that contradict each other.
+        let bucket = stats(&proto::ColumnStatistics {
+            number_of_values: Some(1),
+            bucket_statistics: Some(proto::BucketStatistics { count: vec![2] }),
+            ..Default::default()
+        });
+        let f = PredicateValue::Boolean(Some(false));
+        assert!(evaluate_comparison_with_stats(&bucket, ComparisonOp::Equal, &f).unwrap());
+        // No string maximum and no upper bound; no UTC bounds (before ORC-135).
+        let s = stats(&proto::ColumnStatistics {
+            number_of_values: Some(1),
+            string_statistics: Some(proto::StringStatistics {
+                minimum: Some("a".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let b = PredicateValue::Utf8(Some("b".into()));
+        assert!(evaluate_comparison_with_stats(&s, ComparisonOp::Equal, &b).unwrap());
+        let ts = stats(&proto::ColumnStatistics {
+            number_of_values: Some(1),
+            timestamp_statistics: Some(proto::TimestampStatistics {
+                minimum: Some(0),
+                maximum: Some(0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let t = PredicateValue::Int64(Some(5));
+        assert!(evaluate_comparison_with_stats(&ts, ComparisonOp::Equal, &t).unwrap());
+        // Omitted null facts stay unknown.
+        let bare = stats(&proto::ColumnStatistics::default());
+        assert_eq!(bare.has_null(), None);
+        assert_eq!(bare.number_of_values(), None);
+    }
+
+    #[test]
+    fn an_empty_boolean_bucket_is_no_statistics_not_a_panic() {
+        let s = stats(&proto::ColumnStatistics {
+            number_of_values: Some(3),
+            bucket_statistics: Some(proto::BucketStatistics::default()),
+            ..Default::default()
+        });
+        assert!(s.type_statistics().is_none());
+    }
 
     // Note: Tests are simplified as we can't directly construct RootDataType and NamedColumn
     // due to private fields. In real usage, these would come from parsing an ORC file.
@@ -841,6 +1007,124 @@ mod tests {
 
         assert_eq!(result.len(), 1);
         assert!(!result[0]); // Bloom filter proves value 20 absent
+    }
+
+    /// A one-column schema `c` of `kind` (column index 1), plus `extra` fields of the proto type.
+    fn one_column_schema(
+        kind: crate::orc::proto::r#type::Kind,
+        extra: crate::orc::proto::Type,
+    ) -> RootDataType {
+        use crate::orc::proto::Type;
+        use crate::orc::proto::r#type::Kind;
+        let types = vec![
+            Type {
+                kind: Some(Kind::Struct as i32),
+                subtypes: vec![1],
+                field_names: vec!["c".to_string()],
+                ..Default::default()
+            },
+            Type {
+                kind: Some(kind as i32),
+                ..extra
+            },
+        ];
+        RootDataType::from_proto(&types).unwrap()
+    }
+
+    /// Row-group results of `c = value` against one row group whose Bloom filter holds only `hash`.
+    fn bloom_only_group(schema: &RootDataType, hash: u64, value: PredicateValue) -> Vec<bool> {
+        let mut bloom_filter = BloomFilter::from_parts(3, vec![0u64; 2]);
+        bloom_filter.add_hash(hash);
+        let entry = RowGroupEntry::new(None, vec![]).with_bloom_filter(Some(bloom_filter));
+        let mut columns = HashMap::new();
+        columns.insert(1, RowGroupIndex::new(vec![entry], 10_000, 1));
+        let row_index = StripeRowIndex::new(columns, 10_000, 10_000);
+        super::evaluate_predicate(&Predicate::eq("c", value), &row_index, schema).unwrap()
+    }
+
+    #[test]
+    fn bloom_filters_prune_only_where_the_hash_is_spark_equality() {
+        use crate::orc::proto::{Type, r#type::Kind};
+
+        // A group of only -0.0 holds a row equal to 0.0 in Spark; ORC hashed the bits of -0.0.
+        let double = one_column_schema(Kind::Double, Type::default());
+        let neg_zero = BloomFilter::hash_long((-0.0_f64).to_bits().cast_signed());
+        assert_eq!(
+            bloom_only_group(&double, neg_zero, PredicateValue::Float64(Some(0.0))),
+            [true]
+        );
+        let float = one_column_schema(Kind::Float, Type::default());
+        assert_eq!(
+            bloom_only_group(&float, neg_zero, PredicateValue::Float32(Some(0.0))),
+            [true]
+        );
+
+        // ORC hashes HiveDecimal.toString(): a written 10 is "10", and 10.0 equals it.
+        let decimal = one_column_schema(
+            Kind::Decimal,
+            Type {
+                precision: Some(10),
+                scale: Some(1),
+                ..Type::default()
+            },
+        );
+        let ten = BloomFilter::hash_bytes(b"10");
+        assert_eq!(
+            bloom_only_group(&decimal, ten, PredicateValue::Utf8(Some("10.0".into()))),
+            [true]
+        );
+
+        // CHAR is padded on disk, so the unpadded literal's hash says nothing.
+        let char_col = one_column_schema(
+            Kind::Char,
+            Type {
+                maximum_length: Some(4),
+                ..Type::default()
+            },
+        );
+        let padded = BloomFilter::hash_bytes(b"ab  ");
+        assert_eq!(
+            bloom_only_group(&char_col, padded, PredicateValue::Utf8(Some("ab".into()))),
+            [true]
+        );
+
+        // Strings, longs and dates still prune on a miss and keep on a hit.
+        let string = one_column_schema(Kind::String, Type::default());
+        let ab = BloomFilter::hash_bytes(b"ab");
+        assert_eq!(
+            bloom_only_group(&string, ab, PredicateValue::Utf8(Some("ab".into()))),
+            [true]
+        );
+        assert_eq!(
+            bloom_only_group(&string, ab, PredicateValue::Utf8(Some("cd".into()))),
+            [false]
+        );
+        let long = one_column_schema(Kind::Long, Type::default());
+        assert_eq!(
+            bloom_only_group(
+                &long,
+                BloomFilter::hash_long(7),
+                PredicateValue::Int64(Some(8))
+            ),
+            [false]
+        );
+        let date = one_column_schema(Kind::Date, Type::default());
+        assert_eq!(
+            bloom_only_group(
+                &date,
+                BloomFilter::hash_long(7),
+                PredicateValue::Int32(Some(7))
+            ),
+            [true]
+        );
+        assert_eq!(
+            bloom_only_group(
+                &date,
+                BloomFilter::hash_long(7),
+                PredicateValue::Int32(Some(8))
+            ),
+            [false]
+        );
     }
 
     #[test]

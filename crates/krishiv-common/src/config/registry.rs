@@ -42,6 +42,7 @@ mod spill;
 mod sql_session;
 mod state;
 mod statement;
+mod stream;
 mod ui_embed;
 pub use access::{
     ACCESS_EXTERNAL_ENDPOINT, ACCESS_EXTERNAL_SECURABLES, ACCESS_EXTERNAL_TIMEOUT,
@@ -96,10 +97,7 @@ pub use runtime_filter::{
     RUNTIME_FILTER_BLOOM_MIN_APPLICATION_ROWS, RUNTIME_FILTER_ENABLED,
     RUNTIME_FILTER_EXACT_SET_MAX_VALUES, RUNTIME_FILTER_IN_LIST_MAX_VALUES,
 };
-pub use runtime_filter_bloom::{
-    RUNTIME_FILTER_BLOOM_AT_SCALE, RUNTIME_FILTER_BLOOM_MEMORY_TIER, RUNTIME_FILTER_EQUATED_SITES,
-    RUNTIME_FILTER_RESIDUAL_BOUNDS, RUNTIME_FILTER_SMALL_TABLE_WAIT,
-};
+pub use runtime_filter_bloom::*;
 // Every public item of `server` and `state` is a config entry.
 pub use server::*;
 pub use spill::{
@@ -113,13 +111,18 @@ pub use sql_session::{
     IO_PARQUET_VARIANT_SHRED, IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME,
     IO_TEXT_JAVA_CHARSETS, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS, MAP_KEY_DEDUP_POLICY,
     SCHEMA_LEVEL_COLLATIONS_ENABLED, SESSION_TIME_ZONE, SQL_DEFAULT_PATH, SQL_PATH_ENABLED,
-    STORE_ASSIGNMENT_POLICY, TIME_TRAVEL_AT_SYNTAX_ENABLED, TIME_TYPE,
+    STORE_ASSIGNMENT_POLICY, TIME_TRAVEL_AT_SYNTAX_ENABLED, TIME_TYPE, VARIANT_PUSH_INTO_SCAN,
 };
 pub use state::*;
 pub use statement::{
     STATEMENT_CHUNK_BYTES, STATEMENT_ENABLED, STATEMENT_MAX_ACTIVE_PER_CALLER,
     STATEMENT_MAX_RESULT_BYTES, STATEMENT_MAX_STORE_BYTES, STATEMENT_RESULT_DIR,
     STATEMENT_RESULT_TTL, STATEMENT_STREAM_IDLE_TIMEOUT,
+};
+pub use stream::{
+    EXPERIMENTAL_STREAM_ADAPT_EPOCHS, EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
+    STREAM_MAX_EPOCH_INTERVAL, STREAM_MAX_FRAME_BYTES, STREAM_MIN_INPUT_BYTES,
+    STREAM_RECEIVER_BYTES,
 };
 pub use ui_embed::{
     UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS, UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL,
@@ -158,6 +161,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &IO_JSON_SURROGATES,
     &IO_PARQUET_INFER_EMPTY_FILES,
     &IO_PARQUET_VARIANT_ANNOTATE,
+    &VARIANT_PUSH_INTO_SCAN,
     &IO_PARQUET_VARIANT_SHRED,
     &IO_PARQUET_VARIANT_INFER,
     &IO_PARQUET_VARIANT_MAX_WIDTH,
@@ -289,11 +293,19 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &STATE_BLOCK_CACHE_BYTES,
     &EXPERIMENTAL_IVM,
     &EXPERIMENTAL_UNALIGNED_CHECKPOINTS,
+    &STREAM_MIN_INPUT_BYTES,
+    &STREAM_RECEIVER_BYTES,
+    &STREAM_MAX_FRAME_BYTES,
+    &STREAM_MAX_EPOCH_INTERVAL,
+    &EXPERIMENTAL_STREAM_ADAPT_EPOCHS,
     &RUNTIME_FILTER_BLOOM_AT_SCALE,
     &RUNTIME_FILTER_BLOOM_MEMORY_TIER,
     &RUNTIME_FILTER_EQUATED_SITES,
     &RUNTIME_FILTER_RESIDUAL_BOUNDS,
     &RUNTIME_FILTER_SMALL_TABLE_WAIT,
+    &DPP_ENABLED,
+    &DPP_REUSE_BROADCAST_ONLY,
+    &EXCHANGE_REUSE,
     &IO_STRICT_OPTIONS,
     &FILES_MAX_PARTITION_BYTES,
     &FILES_OPEN_COST_IN_BYTES,
@@ -1094,18 +1106,6 @@ pub static EXPERIMENTAL_IVM: ConfigEntry = ConfigEntry {
     doc: "Experimental: incremental maintenance of materialized views.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
-    version_added: "0.1.0",
-    spark_alias: None,
-};
-
-/// Experimental: unaligned streaming checkpoints.
-pub static EXPERIMENTAL_UNALIGNED_CHECKPOINTS: ConfigEntry = ConfigEntry {
-    key: "krishiv.experimental.unalignedCheckpoints",
-    value_type: ValueType::Bool,
-    default: Some(ConfigValue::Bool(false)),
-    doc: "Experimental: allow unaligned checkpoints under sustained backpressure.",
-    scope: Scope::Cluster,
-    settable_by: SettableBy::Startup,
     version_added: "0.1.0",
     spark_alias: None,
 };

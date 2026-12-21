@@ -7,5 +7,6 @@
   "text": "Text",
   "orc": "ORC",
   "binaryFile": "Binary files",
-  "image": "Images"
+  "image": "Images",
+  "xml": "XML"
 }

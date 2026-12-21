@@ -1,0 +1,833 @@
+{
+ "cases": [
+  {
+   "columns": [
+    [
+     "_id",
+     "bigint",
+     true
+    ],
+    [
+     "_lang",
+     "string",
+     true
+    ],
+    [
+     "price",
+     "string",
+     true
+    ],
+    [
+     "tags",
+     "struct<t:array<string>>",
+     true
+    ],
+    [
+     "title",
+     "string",
+     true
+    ]
+   ],
+   "input": "<?xml version=\"1.0\"?>\n<books>\n  <book id=\"1\" lang=\"en\"><title>A</title><price>10.5</price><tags><t>x</t><t>y</t></tags></book>\n  <book id=\"2\"><title>B</title><price>7</price></book>\n  <book id=\"3\" lang=\"fr\"><title>C &amp; D</title><price>n/a</price><!-- c --></book>\n</books>\n",
+   "kind": "read",
+   "name": "infer_default",
+   "options": {
+    "rowTag": "book"
+   },
+   "rows": [
+    [
+     "1",
+     "en",
+     "10.5",
+     {
+      "t": [
+       "x",
+       "y"
+      ]
+     },
+     "A"
+    ],
+    [
+     "2",
+     null,
+     "7",
+     null,
+     "B"
+    ],
+    [
+     "3",
+     "fr",
+     "n/a",
+     null,
+     "C & D"
+    ]
+   ],
+   "schema_ddl": null
+  },
+  {
+   "columns": [
+    [
+     "_id",
+     "string",
+     true
+    ],
+    [
+     "_lang",
+     "string",
+     true
+    ],
+    [
+     "price",
+     "string",
+     true
+    ],
+    [
+     "tags",
+     "struct<t:array<string>>",
+     true
+    ],
+    [
+     "title",
+     "string",
+     true
+    ]
+   ],
+   "input": "<?xml version=\"1.0\"?>\n<books>\n  <book id=\"1\" lang=\"en\"><title>A</title><price>10.5</price><tags><t>x</t><t>y</t></tags></book>\n  <book id=\"2\"><title>B</title><price>7</price></book>\n  <book id=\"3\" lang=\"fr\"><title>C &amp; D</title><price>n/a</price><!-- c --></book>\n</books>\n",
+   "kind": "read",
+   "name": "no_infer",
+   "options": {
+    "inferSchema": "false",
+    "rowTag": "book"
+   },
+   "rows": [
+    [
+     "1",
+     "en",
+     "10.5",
+     {
+      "t": [
+       "x",
+       "y"
+      ]
+     },
+     "A"
+    ],
+    [
+     "2",
+     null,
+     "7",
+     null,
+     "B"
+    ],
+    [
+     "3",
+     "fr",
+     "n/a",
+     null,
+     "C & D"
+    ]
+   ],
+   "schema_ddl": null
+  },
+  {
+   "columns": [
+    [
+     "@id",
+     "bigint",
+     true
+    ],
+    [
+     "@lang",
+     "string",
+     true
+    ],
+    [
+     "price",
+     "string",
+     true
+    ],
+    [
+     "tags",
+     "struct<t:array<string>>",
+     true
+    ],
+    [
+     "title",
+     "string",
+     true
+    ]
+   ],
+   "input": "<?xml version=\"1.0\"?>\n<books>\n  <book id=\"1\" lang=\"en\"><title>A</title><price>10.5</price><tags><t>x</t><t>y</t></tags></book>\n  <book id=\"2\"><title>B</title><price>7</price></book>\n  <book id=\"3\" lang=\"fr\"><title>C &amp; D</title><price>n/a</price><!-- c --></book>\n</books>\n",
+   "kind": "read",
+   "name": "attr_prefix",
+   "options": {
+    "attributePrefix": "@",
+    "rowTag": "book"
+   },
+   "rows": [
+    [
+     "1",
+     "en",
+     "10.5",
+     {
+      "t": [
+       "x",
+       "y"
+      ]
+     },
+     "A"
+    ],
+    [
+     "2",
+     null,
+     "7",
+     null,
+     "B"
+    ],
+    [
+     "3",
+     "fr",
+     "n/a",
+     null,
+     "C & D"
+    ]
+   ],
+   "schema_ddl": null
+  },
+  {
+   "columns": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "lang",
+     "string",
+     true
+    ],
+    [
+     "price",
+     "string",
+     true
+    ],
+    [
+     "tags",
+     "struct<t:array<string>>",
+     true
+    ],
+    [
+     "title",
+     "string",
+     true
+    ]
+   ],
+   "input": "<?xml version=\"1.0\"?>\n<books>\n  <book id=\"1\" lang=\"en\"><title>A</title><price>10.5</price><tags><t>x</t><t>y</t></tags></book>\n  <book id=\"2\"><title>B</title><price>7</price></book>\n  <book id=\"3\" lang=\"fr\"><title>C &amp; D</title><price>n/a</price><!-- c --></book>\n</books>\n",
+   "kind": "read",
+   "name": "attr_prefix_empty",
+   "options": {
+    "attributePrefix": "",
+    "rowTag": "book"
+   },
+   "rows": [
+    [
+     "1",
+     "en",
+     "10.5",
+     {
+      "t": [
+       "x",
+       "y"
+      ]
+     },
+     "A"
+    ],
+    [
+     "2",
+     null,
+     "7",
+     null,
+     "B"
+    ],
+    [
+     "3",
+     "fr",
+     "n/a",
+     null,
+     "C & D"
+    ]
+   ],
+   "schema_ddl": null
+  },
+  {
+   "columns": [
+    [
+     "v",
+     "string",
+     true
+    ]
+   ],
+   "input": "<r><row><v><![CDATA[a < b]]></v></row><row><v>plain</v></row></r>",
+   "kind": "read",
+   "name": "cdata",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "a < b"
+    ],
+    [
+     "plain"
+    ]
+   ],
+   "schema_ddl": null
+  },
+  {
+   "columns": [
+    [
+     "p:v",
+     "bigint",
+     true
+    ],
+    [
+     "w",
+     "bigint",
+     true
+    ]
+   ],
+   "input": "<r xmlns:p=\"urn:p\"><row><p:v>1</p:v><w>2</w></row></r>",
+   "kind": "read",
+   "name": "namespaces_kept",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     "2"
+    ]
+   ],
+   "schema_ddl": null
+  },
+  {
+   "columns": [
+    [
+     "v",
+     "bigint",
+     true
+    ],
+    [
+     "w",
+     "bigint",
+     true
+    ]
+   ],
+   "input": "<r xmlns:p=\"urn:p\"><row><p:v>1</p:v><w>2</w></row></r>",
+   "kind": "read",
+   "name": "namespaces_ignored",
+   "options": {
+    "ignoreNamespace": "true",
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     "2"
+    ]
+   ],
+   "schema_ddl": null
+  },
+  {
+   "columns": [
+    [
+     "d",
+     "date",
+     true
+    ],
+    [
+     "t",
+     "timestamp",
+     true
+    ]
+   ],
+   "input": "<r><row><d>2020-01-02</d><t>2020-01-02T03:04:05.678Z</t></row></r>",
+   "kind": "read",
+   "name": "dates_inferred",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "2020-01-02",
+     "2020-01-02 03:04:05.678000"
+    ]
+   ],
+   "schema_ddl": null
+  },
+  {
+   "columns": [
+    [
+     "d",
+     "date",
+     true
+    ],
+    [
+     "t",
+     "timestamp",
+     true
+    ]
+   ],
+   "input": "<r><row><d>2020-01-02</d><t>2020-01-02T03:04:05.678Z</t></row></r>",
+   "kind": "read",
+   "name": "dates_formats",
+   "options": {
+    "dateFormat": "yyyy-MM-dd",
+    "rowTag": "row",
+    "timestampFormat": "yyyy-MM-dd'T'HH:mm:ss.SSSX"
+   },
+   "rows": [
+    [
+     "2020-01-02",
+     "2020-01-02 03:04:05.678000"
+    ]
+   ],
+   "schema_ddl": null
+  },
+  {
+   "columns": [
+    [
+     "_VALUE",
+     "string",
+     true
+    ],
+    [
+     "_id",
+     "bigint",
+     true
+    ],
+    [
+     "c",
+     "bigint",
+     true
+    ]
+   ],
+   "input": "<r><row id=\"1\">text<c>2</c></row><row id=\"2\">only</row></r>",
+   "kind": "read",
+   "name": "value_tag_default",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "text",
+     "1",
+     "2"
+    ],
+    [
+     "only",
+     "2",
+     null
+    ]
+   ],
+   "schema_ddl": null
+  },
+  {
+   "columns": [
+    [
+     "VT",
+     "string",
+     true
+    ],
+    [
+     "_id",
+     "bigint",
+     true
+    ],
+    [
+     "c",
+     "bigint",
+     true
+    ]
+   ],
+   "input": "<r><row id=\"1\">text<c>2</c></row><row id=\"2\">only</row></r>",
+   "kind": "read",
+   "name": "value_tag_custom",
+   "options": {
+    "rowTag": "row",
+    "valueTag": "VT"
+   },
+   "rows": [
+    [
+     "text",
+     "1",
+     "2"
+    ],
+    [
+     "only",
+     "2",
+     null
+    ]
+   ],
+   "schema_ddl": null
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "string",
+     true
+    ],
+    [
+     "b",
+     "bigint",
+     true
+    ]
+   ],
+   "input": "<r><row><a>NA</a><b>1</b></row><row><a>x</a><b></b></row></r>",
+   "kind": "read",
+   "name": "null_value",
+   "options": {
+    "nullValue": "NA",
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     null,
+     "1"
+    ],
+    [
+     "x",
+     null
+    ]
+   ],
+   "schema_ddl": null
+  },
+  {
+   "columns": [
+    [
+     "n",
+     "int",
+     true
+    ],
+    [
+     "_corrupt_record",
+     "string",
+     true
+    ]
+   ],
+   "input": "<r><row><n>1</n></row><row><n>oops</n></row><row><n>3</n></row></r>",
+   "kind": "read",
+   "name": "schema_permissive",
+   "options": {
+    "columnNameOfCorruptRecord": "_corrupt_record",
+    "mode": "PERMISSIVE",
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1",
+     null
+    ],
+    [
+     null,
+     "<r><row><n>1</n></row><row><n>oops</n></row><row><n>3</n></row></r>"
+    ],
+    [
+     "3",
+     null
+    ]
+   ],
+   "schema_ddl": "n INT, _corrupt_record STRING"
+  },
+  {
+   "columns": [
+    [
+     "n",
+     "int",
+     true
+    ]
+   ],
+   "input": "<r><row><n>1</n></row><row><n>oops</n></row><row><n>3</n></row></r>",
+   "kind": "read",
+   "name": "schema_dropmalformed",
+   "options": {
+    "mode": "DROPMALFORMED",
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1"
+    ],
+    [
+     "3"
+    ]
+   ],
+   "schema_ddl": "n INT"
+  },
+  {
+   "error": {
+    "error_class": "FAILED_READ_FILE.NO_HINT",
+    "refused": true
+   },
+   "input": "<r><row><n>1</n></row><row><n>oops</n></row><row><n>3</n></row></r>",
+   "kind": "read",
+   "name": "schema_failfast",
+   "options": {
+    "mode": "FAILFAST",
+    "rowTag": "row"
+   },
+   "schema_ddl": "n INT"
+  },
+  {
+   "columns": [
+    [
+     "n",
+     "string",
+     true
+    ]
+   ],
+   "input": "<r><row><n>1</n></row><row><n>oops</n></row><row><n>3</n></row></r>",
+   "kind": "read",
+   "name": "infer_permissive_corrupt",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1"
+    ],
+    [
+     "oops"
+    ],
+    [
+     "3"
+    ]
+   ],
+   "schema_ddl": null
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "string",
+     true
+    ]
+   ],
+   "input": "<r><row><a>  s  </a></row></r>",
+   "kind": "read",
+   "name": "whitespace_trimmed",
+   "options": {
+    "ignoreSurroundingSpaces": "true",
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "s"
+    ]
+   ],
+   "schema_ddl": null
+  },
+  {
+   "columns": [
+    [
+     "a",
+     "string",
+     true
+    ]
+   ],
+   "input": "<r><row><a>  s  </a></row></r>",
+   "kind": "read",
+   "name": "whitespace_kept",
+   "options": {
+    "ignoreSurroundingSpaces": "false",
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "  s  "
+    ]
+   ],
+   "schema_ddl": null
+  },
+  {
+   "error": {
+    "error_class": "XML_ROW_TAG_MISSING",
+    "refused": true
+   },
+   "input": "<?xml version=\"1.0\"?>\n<books>\n  <book id=\"1\" lang=\"en\"><title>A</title><price>10.5</price><tags><t>x</t><t>y</t></tags></book>\n  <book id=\"2\"><title>B</title><price>7</price></book>\n  <book id=\"3\" lang=\"fr\"><title>C &amp; D</title><price>n/a</price><!-- c --></book>\n</books>\n",
+   "kind": "read",
+   "name": "rowtag_missing",
+   "options": {},
+   "schema_ddl": null
+  },
+  {
+   "columns": [],
+   "input": "<?xml version=\"1.0\"?>\n<books>\n  <book id=\"1\" lang=\"en\"><title>A</title><price>10.5</price><tags><t>x</t><t>y</t></tags></book>\n  <book id=\"2\"><title>B</title><price>7</price></book>\n  <book id=\"3\" lang=\"fr\"><title>C &amp; D</title><price>n/a</price><!-- c --></book>\n</books>\n",
+   "kind": "read",
+   "name": "rowtag_absent_in_doc",
+   "options": {
+    "rowTag": "nothing"
+   },
+   "rows": [],
+   "schema_ddl": null
+  },
+  {
+   "error": {
+    "error_class": null,
+    "refused": true
+   },
+   "input": "<?xml version=\"1.0\"?>\n<books>\n  <book id=\"1\" lang=\"en\"><title>A</title><price>10.5</price><tags><t>x</t><t>y</t></tags></book>\n  <book id=\"2\"><title>B</title><price>7</price></book>\n  <book id=\"3\" lang=\"fr\"><title>C &amp; D</title><price>n/a</price><!-- c --></book>\n</books>\n",
+   "kind": "read",
+   "name": "xsd_option",
+   "options": {
+    "rowTag": "book",
+    "rowValidationXSDPath": "/nonexistent.xsd"
+   },
+   "schema_ddl": null
+  },
+  {
+   "error": {
+    "error_class": "UNSUPPORTED_FEATURE.QUERY_ONLY_CORRUPT_RECORD_COLUMN",
+    "refused": true
+   },
+   "input": "<!DOCTYPE r [<!ENTITY a \"aaaa\"><!ENTITY b \"&a;&a;&a;&a;\">]><r><row><v>&b;</v></row></r>",
+   "kind": "read",
+   "name": "entity_expansion",
+   "options": {
+    "rowTag": "row"
+   },
+   "schema_ddl": null
+  },
+  {
+   "columns": [
+    [
+     "v",
+     "bigint",
+     true
+    ]
+   ],
+   "input": "<!DOCTYPE r SYSTEM \"file:///etc/passwd\"><r><row><v>1</v></row></r>",
+   "kind": "read",
+   "name": "external_dtd",
+   "options": {
+    "rowTag": "row"
+   },
+   "rows": [
+    [
+     "1"
+    ]
+   ],
+   "schema_ddl": null
+  },
+  {
+   "kind": "write",
+   "name": "write_default",
+   "options": {
+    "rowTag": "row"
+   },
+   "output": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<ROWS>\n    <row>\n        <id>1</id>\n        <s>a</s>\n        <d>1.5</d>\n        <b>true</b>\n    </row>\n</ROWS>",
+   "query": "select 1 id, 'a' s, cast(1.5 as double) d, true b, cast(null as string) n"
+  },
+  {
+   "kind": "write",
+   "name": "write_root",
+   "options": {
+    "rootTag": "items",
+    "rowTag": "item"
+   },
+   "output": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<items>\n    <item>\n        <id>1</id>\n        <s>a</s>\n    </item>\n</items>",
+   "query": "select 1 id, 'a' s"
+  },
+  {
+   "kind": "write",
+   "name": "write_nested",
+   "options": {
+    "rowTag": "row"
+   },
+   "output": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<ROWS>\n    <row>\n        <st>\n            <x>1</x>\n            <y>1</y>\n            <y>2</y>\n        </st>\n        <m>\n            <k>v</k>\n        </m>\n    </row>\n</ROWS>",
+   "query": "select named_struct('x', 1, 'y', array(1,2)) st, map('k','v') m"
+  },
+  {
+   "kind": "write",
+   "name": "write_attr_prefix",
+   "options": {
+    "attributePrefix": "_",
+    "rowTag": "row"
+   },
+   "output": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<ROWS>\n    <row id=\"1\">\n        <s>a</s>\n    </row>\n</ROWS>",
+   "query": "select 1 `_id`, 'a' s"
+  },
+  {
+   "kind": "write",
+   "name": "write_value_tag",
+   "options": {
+    "rowTag": "row"
+   },
+   "output": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<ROWS>\n    <row n=\"3\">text</row>\n</ROWS>",
+   "query": "select 'text' `_VALUE`, 3 `_n`"
+  },
+  {
+   "kind": "write",
+   "name": "write_null_value",
+   "options": {
+    "nullValue": "NULLED",
+    "rowTag": "row"
+   },
+   "output": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<ROWS>\n    <row>\n        <a>NULLED</a>\n        <b>b</b>\n    </row>\n</ROWS>",
+   "query": "select cast(null as string) a, 'b' b"
+  },
+  {
+   "kind": "write",
+   "name": "write_dates",
+   "options": {
+    "rowTag": "row"
+   },
+   "output": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<ROWS>\n    <row>\n        <d>2020-01-02</d>\n        <t>2020-01-02T03:04:05.678Z</t>\n    </row>\n</ROWS>",
+   "query": "select date'2020-01-02' d, timestamp'2020-01-02 03:04:05.678' t"
+  },
+  {
+   "kind": "write",
+   "name": "write_date_formats",
+   "options": {
+    "dateFormat": "dd/MM/yyyy",
+    "rowTag": "row",
+    "timestampFormat": "yyyy/MM/dd HH:mm"
+   },
+   "output": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<ROWS>\n    <row>\n        <d>02/01/2020</d>\n        <t>2020/01/02 03:04</t>\n    </row>\n</ROWS>",
+   "query": "select date'2020-01-02' d, timestamp'2020-01-02 03:04:05.678' t"
+  },
+  {
+   "kind": "write",
+   "name": "write_escape",
+   "options": {
+    "rowTag": "row"
+   },
+   "output": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<ROWS>\n    <row>\n        <s>a&lt;b&amp;c\"d</s>\n    </row>\n</ROWS>",
+   "query": "select 'a<b&c\"d' s"
+  },
+  {
+   "kind": "write",
+   "name": "write_decl_off",
+   "options": {
+    "declaration": "",
+    "rowTag": "row"
+   },
+   "output": "<ROWS>\n    <row>\n        <id>1</id>\n    </row>\n</ROWS>",
+   "query": "select 1 id"
+  },
+  {
+   "error": {
+    "error_class": "XML_ROW_TAG_MISSING",
+    "refused": true
+   },
+   "kind": "write",
+   "name": "write_no_rowtag",
+   "options": {},
+   "query": "select 1 id"
+  }
+ ],
+ "format_version": 1,
+ "generator": "tests/scripts/gen_xml_goldens.py",
+ "spark_version": "4.3.0"
+}
