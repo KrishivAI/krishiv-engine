@@ -458,7 +458,7 @@ def main(argv=None) -> None:
                 else:
                     src_file = a.file
                 d = gharchive_data.generate_real(src_file, pin)
-        except (ValueError, FileExistsError) as e:
+        except (ValueError, FileExistsError, OSError) as e:
             ap.error(str(e))
         print(d)
         print("manifest:", write_manifest(d, f"gharchive-{d.name}"))
