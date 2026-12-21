@@ -145,6 +145,19 @@ impl Write for Job {
             "unknown" => Err(CommitError::StateUnknown(ConnectorError::io("timed out"))),
             // The request left and no answer comes back (the query is cancelled meanwhile).
             "hang" => return Box::pin(std::future::pending()),
+            // The answer comes after the query was cancelled.
+            "late-ok" | "late-fail" => {
+                let (log, fail) = (Arc::clone(&self.0), self.1 == "late-fail");
+                return Box::pin(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                    log.push("commit answered");
+                    if fail {
+                        Err(CommitError::Failed(ConnectorError::io("rejected late")))
+                    } else {
+                        Ok(())
+                    }
+                });
+            }
             _ => Ok(()),
         };
         Box::pin(async move { outcome })
@@ -228,15 +241,31 @@ fn run(fail_write: bool, write_id: Option<&str>) -> (Arc<Log>, crate::Result<()>
     run_at(fail_write, "", write_id)
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a test drives one query to its end on its own thread"
-)]
 fn run_at(
     fail_write: bool,
     fail_at: &'static str,
     write_id: Option<&str>,
 ) -> (Arc<Log>, crate::Result<()>, Option<String>) {
+    let (log, out, _executor) = run_keeping_executor(fail_write, fail_at, write_id);
+    let class = out.as_ref().err().map(|e| format!("{:?}", e.error_class()));
+    (log, out, class)
+}
+
+/// [`run_at`], handing back the executor: a task the query leaves behind (a commit that outlives
+/// a cancel) runs only while it lives.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test drives one query to its end on its own thread"
+)]
+fn run_keeping_executor(
+    fail_write: bool,
+    fail_at: &'static str,
+    write_id: Option<&str>,
+) -> (
+    Arc<Log>,
+    crate::Result<()>,
+    (tokio::runtime::Runtime, Arc<TokioExecutor>),
+) {
     let log = Arc::new(Log::default());
     let provider = ConnectorTable::new(
         "sinkhole",
@@ -274,15 +303,16 @@ fn run_at(
         .enable_all()
         .build()
         .unwrap();
-    let out = rt.block_on(async {
-        let runner = QueryRunner::new(TokioExecutor::deterministic(2).unwrap());
+    let (out, executor) = rt.block_on(async {
+        let executor = TokioExecutor::deterministic(2).unwrap();
+        let runner = QueryRunner::new(Arc::clone(&executor) as _);
         let query = QueryContext::new(
             QueryId(1),
             WorkloadClass::Interactive,
             ExecConfig::default(),
             pool,
         );
-        if fail_at == "hang" {
+        if matches!(fail_at, "hang" | "late-ok" | "late-fail") {
             // Cancel the query once the commit request has left.
             let (log, query) = (Arc::clone(&log), Arc::clone(&query));
             drop(tokio::spawn(async move {
@@ -292,7 +322,10 @@ fn run_at(
                 query.cancel();
             }));
         }
-        let mut stream = runner.execute(node, Arc::clone(&query)).await?;
+        let mut stream = match runner.execute(node, Arc::clone(&query)).await {
+            Ok(stream) => stream,
+            Err(e) => return (Err(e), executor),
+        };
         let mut first = None;
         while let Some(b) = stream.next().await {
             if let Err(e) = b {
@@ -300,10 +333,9 @@ fn run_at(
             }
         }
         query.finished().await;
-        first.map_or(Ok(()), Err)
+        (first.map_or(Ok(()), Err), executor)
     });
-    let class = out.as_ref().err().map(|e| format!("{:?}", e.error_class()));
-    (log, out, class)
+    (log, out, (rt, executor))
 }
 
 #[test]
@@ -495,6 +527,37 @@ fn a_cancel_during_the_commit_undoes_nothing() {
     assert_eq!(log.count("commit w-6"), 1);
     assert_eq!(log.count("abort_task"), 0);
     assert_eq!(log.count("abort w-6"), 0);
+}
+
+/// The commit is not dropped with the cancelled query: its answer is read, and a definite failure
+/// still aborts the write. (An answer of success leaves nothing to undo.)
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test drives the executor's runtime on its own thread"
+)]
+fn a_commit_outlives_a_cancel_and_a_late_failure_still_aborts() {
+    for (mode, aborts) in [("late-ok", 0), ("late-fail", 1)] {
+        let (log, out, (rt, _executor)) = run_keeping_executor(false, mode, Some("w-9"));
+        assert!(out.is_err(), "{mode}: the cancelled query fails");
+        // The executor runs on this thread's runtime: drive it until the commit has been answered.
+        rt.block_on(async {
+            for _ in 0..300 {
+                if log.count("commit answered") == 1 && log.count("abort w-9") == aborts {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        });
+        assert_eq!(log.count("commit w-9"), 1, "{mode}");
+        assert_eq!(
+            log.count("commit answered"),
+            1,
+            "{mode}: the commit was dropped"
+        );
+        assert_eq!(log.count("abort w-9"), aborts, "{mode}");
+        assert_eq!(log.count("abort_task"), 0, "{mode}");
+    }
 }
 
 /// A queued batch is charged to the query's memory until the connector has taken it, and a sink

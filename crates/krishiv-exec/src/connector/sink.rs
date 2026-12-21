@@ -448,13 +448,13 @@ impl Sink for ConnectorSink {
             {
                 first_error = Some(self.shared.error(&e));
             }
-            let Some(began) = g.job.began.get() else {
+            if g.job.began.get().is_none() {
                 for s in settled {
                     let _ = s.send(true);
                 }
                 return Err(first_error
                     .unwrap_or_else(|| internal("the connector write never began".to_owned())));
-            };
+            }
             let slots = messages
                 .iter()
                 .map(|(p, _)| *p as usize + 1)
@@ -479,15 +479,34 @@ impl Sink for ConnectorSink {
             for s in settled {
                 let _ = s.send(true);
             }
-            match began.write.commit(id, by_partition.clone()).await {
-                Ok(()) => Ok(()),
-                Err(CommitError::StateUnknown(e)) => Err(self.shared.error(&e)),
-                Err(CommitError::Failed(e)) => {
-                    g.job.abort_once(&self.shared, id, by_partition).await;
-                    Err(self.shared.error(&e))
-                }
-                Err(_) => Err(internal("an unknown connector commit error".to_owned())),
-            }
+            // The commit runs on a task of its own: a cancelled query drops this future, and the
+            // request that has left must still be answered and, when it definitely failed, undone.
+            let (done_tx, done_rx) = oneshot::channel::<Result<()>>();
+            let (job, shared, id) = (Arc::clone(&g.job), Arc::clone(&self.shared), id.clone());
+            drop(crate::console::spawn_named(
+                ctx.executor(),
+                ctx.query(),
+                ctx.query().class(),
+                &crate::console::io_task_name("connector-commit"),
+                Box::pin(async move {
+                    let Some(began) = job.began.get() else {
+                        return;
+                    };
+                    let outcome = match began.write.commit(&id, by_partition.clone()).await {
+                        Ok(()) => Ok(()),
+                        Err(CommitError::StateUnknown(e)) => Err(shared.error(&e)),
+                        Err(CommitError::Failed(e)) => {
+                            job.abort_once(&shared, &id, by_partition).await;
+                            Err(shared.error(&e))
+                        }
+                        Err(_) => Err(internal("an unknown connector commit error".to_owned())),
+                    };
+                    let _ = done_tx.send(outcome);
+                }),
+            ));
+            done_rx
+                .await
+                .unwrap_or_else(|_| Err(internal("the connector commit task died".to_owned())))
         })
     }
 }
