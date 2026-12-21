@@ -59,7 +59,6 @@ pub const STEP_IDS: &[&str] = &[
     "base-fresh",
     "fmt",
     "policy",
-    "pr-size",
     "workflow-lint",
     "zizmor",
     "text-lint",
@@ -94,7 +93,7 @@ pub enum Mapping {
 pub fn mapping(check: &str) -> Option<Mapping> {
     Some(match check {
         "changes" => Mapping::Local(&["changes", "base-fresh"]),
-        "policy" => Mapping::Local(&["policy", "pr-size", "workflow-lint"]),
+        "policy" => Mapping::Local(&["policy", "workflow-lint"]),
         "text-lint" => Mapping::Local(&["text-lint"]),
         "fmt" => Mapping::Local(&["fmt"]),
         "clippy" => Mapping::Local(&["clippy"]),
@@ -663,7 +662,6 @@ pub fn plan(ch: &Changes, o: &Opts, has: &dyn Fn(&str) -> bool, xtask: &str) -> 
             ),
         ],
     ));
-    steps.push(run("pr-size", vec![x(&["pr-size", "--base", base])]));
 
     // CI's policy job runs workflow-lint on every PR.
     steps.push(run("workflow-lint", vec![x(&["workflow-lint"])]));

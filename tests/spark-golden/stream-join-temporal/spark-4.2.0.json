@@ -1,0 +1,380 @@
+{
+ "format_version": 1,
+ "spark_version": "4.2.0",
+ "session": {
+  "timeZone": "UTC",
+  "master": "local[2]",
+  "shufflePartitions": 2
+ },
+ "left": [
+  {
+   "k": "a",
+   "t": "2026-01-01 00:00:10",
+   "v": "l1"
+  },
+  {
+   "k": "b",
+   "t": "2026-01-01 00:00:20",
+   "v": "l2"
+  }
+ ],
+ "right": [
+  {
+   "k": "a",
+   "t": "2026-01-01 00:00:05",
+   "w": "r1"
+  },
+  {
+   "k": "a",
+   "t": "2026-01-01 00:00:15",
+   "w": "r2"
+  },
+  {
+   "k": "b",
+   "t": "2026-01-01 00:00:30",
+   "w": "r3"
+  }
+ ],
+ "cases": [
+  {
+   "id": "system_time_col",
+   "mode": "batch",
+   "sql": "SELECT l.k, l.t, l.v, r.t AS rt, r.w FROM l AS l JOIN r FOR SYSTEM_TIME AS OF l.t AS r ON l.k = r.k",
+   "error": {
+    "condition": "_LEGACY_ERROR_TEMP_0056",
+    "sqlstate": null,
+    "parameters": {
+     "reason": "timestamp expression cannot refer to any columns"
+    },
+    "message": "Invalid time travel spec: timestamp expression cannot refer to any columns."
+   }
+  },
+  {
+   "id": "timestamp_col",
+   "mode": "batch",
+   "sql": "SELECT l.k, l.t, l.v, r.t AS rt, r.w FROM l AS l JOIN r TIMESTAMP AS OF l.t AS r ON l.k = r.k",
+   "error": {
+    "condition": "_LEGACY_ERROR_TEMP_0056",
+    "sqlstate": null,
+    "parameters": {
+     "reason": "timestamp expression cannot refer to any columns"
+    },
+    "message": "Invalid time travel spec: timestamp expression cannot refer to any columns."
+   }
+  },
+  {
+   "id": "system_time_const_view",
+   "mode": "batch",
+   "sql": "SELECT l.k, l.t, l.v, r.t AS rt, r.w FROM l AS l JOIN r FOR SYSTEM_TIME AS OF TIMESTAMP'2026-01-01 00:00:12' AS r ON l.k = r.k",
+   "error": {
+    "condition": "UNSUPPORTED_FEATURE.TIME_TRAVEL",
+    "sqlstate": "0A000",
+    "parameters": {
+     "relationId": "`r`"
+    },
+    "message": "[UNSUPPORTED_FEATURE.TIME_TRAVEL] The feature is not supported: Time travel on the relation: `r`. SQLSTATE: 0A000"
+   }
+  },
+  {
+   "id": "system_time_const_table",
+   "mode": "batch",
+   "sql": "SELECT l.k, l.t, l.v, r.t AS rt, r.w FROM l AS l JOIN rt FOR SYSTEM_TIME AS OF TIMESTAMP'2026-01-01 00:00:12' AS r ON l.k = r.k",
+   "error": {
+    "condition": "UNSUPPORTED_FEATURE.TIME_TRAVEL",
+    "sqlstate": "0A000",
+    "parameters": {
+     "relationId": "`spark_catalog`.`default`.`rt`"
+    },
+    "message": "[UNSUPPORTED_FEATURE.TIME_TRAVEL] The feature is not supported: Time travel on the relation: `spark_catalog`.`default`.`rt`. SQLSTATE: 0A000"
+   }
+  },
+  {
+   "id": "system_time_col_table",
+   "mode": "batch",
+   "sql": "SELECT l.k, l.t, l.v, r.t AS rt, r.w FROM l AS l JOIN rt FOR SYSTEM_TIME AS OF l.t AS r ON l.k = r.k",
+   "error": {
+    "condition": "_LEGACY_ERROR_TEMP_0056",
+    "sqlstate": null,
+    "parameters": {
+     "reason": "timestamp expression cannot refer to any columns"
+    },
+    "message": "Invalid time travel spec: timestamp expression cannot refer to any columns."
+   }
+  },
+  {
+   "id": "system_time_proctime",
+   "mode": "batch",
+   "sql": "SELECT l.k, l.t, l.v, r.t AS rt, r.w FROM l AS l JOIN r FOR SYSTEM_TIME AS OF current_timestamp() AS r ON l.k = r.k",
+   "error": {
+    "condition": "UNSUPPORTED_FEATURE.TIME_TRAVEL",
+    "sqlstate": "0A000",
+    "parameters": {
+     "relationId": "`r`"
+    },
+    "message": "[UNSUPPORTED_FEATURE.TIME_TRAVEL] The feature is not supported: Time travel on the relation: `r`. SQLSTATE: 0A000"
+   }
+  },
+  {
+   "id": "system_time_col_stream",
+   "mode": "stream",
+   "sql": "SELECT l.k, l.t, l.v, r.t AS rt, r.w FROM ls AS l JOIN r FOR SYSTEM_TIME AS OF l.t AS r ON l.k = r.k",
+   "error": {
+    "condition": "_LEGACY_ERROR_TEMP_0056",
+    "sqlstate": null,
+    "parameters": {
+     "reason": "timestamp expression cannot refer to any columns"
+    },
+    "message": "Invalid time travel spec: timestamp expression cannot refer to any columns."
+   }
+  },
+  {
+   "id": "system_time_col_table_stream",
+   "mode": "stream",
+   "sql": "SELECT l.k, l.t, l.v, r.t AS rt, r.w FROM ls AS l JOIN rt FOR SYSTEM_TIME AS OF l.t AS r ON l.k = r.k",
+   "error": {
+    "condition": "_LEGACY_ERROR_TEMP_0056",
+    "sqlstate": null,
+    "parameters": {
+     "reason": "timestamp expression cannot refer to any columns"
+    },
+    "message": "Invalid time travel spec: timestamp expression cannot refer to any columns."
+   }
+  }
+ ],
+ "lookup_hint": [
+  {
+   "id": "lookup",
+   "mode": "batch",
+   "sql": "SELECT /*+ LOOKUP(r) */ l.k, l.v, r.w FROM l AS l JOIN r ON l.k = r.k",
+   "warnings": [
+    "WARN HintErrorLogger: Unrecognized hint: LOOKUP(r)"
+   ],
+   "rows": [
+    [
+     "a",
+     "l1",
+     "r1"
+    ],
+    [
+     "a",
+     "l1",
+     "r2"
+    ],
+    [
+     "b",
+     "l2",
+     "r3"
+    ]
+   ],
+   "plan": [
+    "+- Join Inner, (k#N = k#N)",
+    "   :- Project [k#N, v#N]",
+    "   :  +- Filter isnotnull(k#N)",
+    "   :     +- Relation [k#N,t#N,v#N] json",
+    "   +- Project [k#N, w#N]",
+    "      +- Filter isnotnull(k#N)",
+    "         +- Relation [k#N,t#N,w#N] json"
+   ]
+  },
+  {
+   "id": "lookup",
+   "mode": "stream",
+   "sql": "SELECT /*+ LOOKUP(r) */ l.k, l.v, r.w FROM ls AS l JOIN r ON l.k = r.k",
+   "warnings": [
+    "WARN HintErrorLogger: Unrecognized hint: LOOKUP(r)"
+   ],
+   "rows": [
+    [
+     "a",
+     "l1",
+     "r1"
+    ],
+    [
+     "a",
+     "l1",
+     "r2"
+    ],
+    [
+     "b",
+     "l2",
+     "r3"
+    ]
+   ],
+   "plan": [
+    "   +- ~Join Inner, (k#N = k#N)",
+    "      :- ~Project [k#N, v#N]",
+    "      :  +- ~Filter isnotnull(k#N)",
+    "      :     +- Relation [k#N,t#N,v#N] json",
+    "      +- Project [k#N, w#N]",
+    "         +- Filter isnotnull(k#N)",
+    "            +- Relation [k#N,t#N,w#N] json"
+   ]
+  },
+  {
+   "id": "lookup_args",
+   "mode": "batch",
+   "sql": "SELECT /*+ LOOKUP(r, 'async', 100) */ l.k, l.v, r.w FROM l AS l JOIN r ON l.k = r.k",
+   "warnings": [
+    "WARN HintErrorLogger: Unrecognized hint: LOOKUP(r, async, 100)"
+   ],
+   "rows": [
+    [
+     "a",
+     "l1",
+     "r1"
+    ],
+    [
+     "a",
+     "l1",
+     "r2"
+    ],
+    [
+     "b",
+     "l2",
+     "r3"
+    ]
+   ],
+   "plan": [
+    "+- Join Inner, (k#N = k#N)",
+    "   :- Project [k#N, v#N]",
+    "   :  +- Filter isnotnull(k#N)",
+    "   :     +- Relation [k#N,t#N,v#N] json",
+    "   +- Project [k#N, w#N]",
+    "      +- Filter isnotnull(k#N)",
+    "         +- Relation [k#N,t#N,w#N] json"
+   ]
+  },
+  {
+   "id": "lookup_args",
+   "mode": "stream",
+   "sql": "SELECT /*+ LOOKUP(r, 'async', 100) */ l.k, l.v, r.w FROM ls AS l JOIN r ON l.k = r.k",
+   "warnings": [
+    "WARN HintErrorLogger: Unrecognized hint: LOOKUP(r, async, 100)"
+   ],
+   "rows": [
+    [
+     "a",
+     "l1",
+     "r1"
+    ],
+    [
+     "a",
+     "l1",
+     "r2"
+    ],
+    [
+     "b",
+     "l2",
+     "r3"
+    ]
+   ],
+   "plan": [
+    "   +- ~Join Inner, (k#N = k#N)",
+    "      :- ~Project [k#N, v#N]",
+    "      :  +- ~Filter isnotnull(k#N)",
+    "      :     +- Relation [k#N,t#N,v#N] json",
+    "      +- Project [k#N, w#N]",
+    "         +- Filter isnotnull(k#N)",
+    "            +- Relation [k#N,t#N,w#N] json"
+   ]
+  },
+  {
+   "id": "lookup_kv_args",
+   "mode": "batch",
+   "sql": "SELECT /*+ LOOKUP('table'='r') */ l.k, l.v, r.w FROM l AS l JOIN r ON l.k = r.k",
+   "warnings": [],
+   "error": {
+    "condition": "PARSE_SYNTAX_ERROR",
+    "sqlstate": "42601",
+    "parameters": {
+     "error": "'='",
+     "hint": ""
+    },
+    "message": "[PARSE_SYNTAX_ERROR] Syntax error at or near '='. SQLSTATE: 42601 (line 1, pos 25)"
+   }
+  },
+  {
+   "id": "lookup_kv_args",
+   "mode": "stream",
+   "sql": "SELECT /*+ LOOKUP('table'='r') */ l.k, l.v, r.w FROM ls AS l JOIN r ON l.k = r.k",
+   "warnings": [],
+   "error": {
+    "condition": "PARSE_SYNTAX_ERROR",
+    "sqlstate": "42601",
+    "parameters": {
+     "error": "'='",
+     "hint": ""
+    },
+    "message": "[PARSE_SYNTAX_ERROR] Syntax error at or near '='. SQLSTATE: 42601 (line 1, pos 25)"
+   }
+  },
+  {
+   "id": "lookup_and_broadcast",
+   "mode": "batch",
+   "sql": "SELECT /*+ LOOKUP(r), BROADCAST(r) */ l.k, l.v, r.w FROM l AS l JOIN r ON l.k = r.k",
+   "warnings": [
+    "WARN HintErrorLogger: Unrecognized hint: LOOKUP(r)"
+   ],
+   "rows": [
+    [
+     "a",
+     "l1",
+     "r1"
+    ],
+    [
+     "a",
+     "l1",
+     "r2"
+    ],
+    [
+     "b",
+     "l2",
+     "r3"
+    ]
+   ],
+   "plan": [
+    "+- Join Inner, (k#N = k#N), rightHint=(strategy=broadcast)",
+    "   :- Project [k#N, v#N]",
+    "   :  +- Filter isnotnull(k#N)",
+    "   :     +- Relation [k#N,t#N,v#N] json",
+    "   +- Project [k#N, w#N]",
+    "      +- Filter isnotnull(k#N)",
+    "         +- Relation [k#N,t#N,w#N] json"
+   ]
+  },
+  {
+   "id": "lookup_and_broadcast",
+   "mode": "stream",
+   "sql": "SELECT /*+ LOOKUP(r), BROADCAST(r) */ l.k, l.v, r.w FROM ls AS l JOIN r ON l.k = r.k",
+   "warnings": [
+    "WARN HintErrorLogger: Unrecognized hint: LOOKUP(r)"
+   ],
+   "rows": [
+    [
+     "a",
+     "l1",
+     "r1"
+    ],
+    [
+     "a",
+     "l1",
+     "r2"
+    ],
+    [
+     "b",
+     "l2",
+     "r3"
+    ]
+   ],
+   "plan": [
+    "   +- ~Join Inner, (k#N = k#N), rightHint=(strategy=broadcast)",
+    "      :- ~Project [k#N, v#N]",
+    "      :  +- ~Filter isnotnull(k#N)",
+    "      :     +- Relation [k#N,t#N,v#N] json",
+    "      +- Project [k#N, w#N]",
+    "         +- Filter isnotnull(k#N)",
+    "            +- Relation [k#N,t#N,w#N] json"
+   ]
+  }
+ ]
+}

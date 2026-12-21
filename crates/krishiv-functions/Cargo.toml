@@ -45,6 +45,7 @@ datasketches = { workspace = true, features = ["hll", "theta", "tuple", "kll"] }
 [dev-dependencies]
 arrow-buffer.workspace = true
 serde_json = { workspace = true, features = ["std"] }
+sha2.workspace = true
 
 [lints]
 workspace = true

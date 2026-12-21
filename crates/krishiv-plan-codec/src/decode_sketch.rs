@@ -59,6 +59,50 @@ pub(crate) fn count_min_function(a: &pb::AggregateExpr) -> Result<AggregateFunct
     })
 }
 
+/// Which `approx_top_k` aggregate a wire function names.
+#[derive(Clone, Copy)]
+pub(crate) enum TopKKind {
+    /// `approx_top_k`.
+    Agg,
+    /// `approx_top_k_accumulate`.
+    Accumulate,
+    /// `approx_top_k_combine`.
+    Combine,
+}
+
+/// An `approx_top_k` aggregate from its wire form: `top_k` (`approx_top_k` only, at least 1 and at most the size) and
+/// `top_k_max_items` (1 to 1000000; -1 for a combine without one).
+pub(crate) fn top_k_function(a: &pb::AggregateExpr, kind: TopKKind) -> Result<AggregateFunction> {
+    use krishiv_exec::aggregate::VOID_MAX_ITEMS_TRACKED;
+    let bad = || corrupt("an approx_top_k aggregate of bad parameters");
+    if !a.percentages.is_empty()
+        || a.percentile_array
+        || a.percentile_reverse
+        || a.percentile_accuracy != 0
+        || a.percentile_legacy
+        || a.hll_precision != 0
+        || a.histogram_bins != 0
+    {
+        return Err(bad());
+    }
+    let (k, max) = (a.top_k, a.top_k_max_items);
+    let fits = crate::encode_sketch::top_k_max_fits(max);
+    match kind {
+        TopKKind::Agg if fits && (1..=max).contains(&k) => {
+            Ok(AggregateFunction::ApproxTopK { k, max })
+        }
+        TopKKind::Accumulate if fits && k == 0 => {
+            Ok(AggregateFunction::ApproxTopKAccumulate { max })
+        }
+        TopKKind::Combine if k == 0 && (fits || max == VOID_MAX_ITEMS_TRACKED) => {
+            Ok(AggregateFunction::ApproxTopKCombine {
+                max: fits.then_some(max),
+            })
+        }
+        _ => Err(bad()),
+    }
+}
+
 /// Which Theta aggregate a wire function names.
 #[derive(Clone, Copy)]
 pub(crate) enum ThetaKind {
