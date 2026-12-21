@@ -53,6 +53,18 @@ fn the_encoding_tells_connectors_options_and_schemas_apart() {
     }
 }
 
+/// A connector read has a source tag of its own: tag 5 is a table read with a time-travel
+/// clause, and the two layouts share their first fields (a name, then options).
+#[test]
+fn a_connector_read_has_its_own_source_tag() {
+    let p = plan(read("range", options(&[])));
+    let bytes = p.canonical_encoding();
+    // The `Read` record: plan tag 1, the source tag, then the name (a u64 length and its bytes).
+    let mut want = vec![1_u8, 8, 5, 0, 0, 0, 0, 0, 0, 0];
+    want.extend_from_slice(b"range");
+    assert!(bytes.windows(want.len()).any(|w| w == want), "{bytes:?}");
+}
+
 #[test]
 fn a_connector_read_is_not_a_files_read() {
     let files = plan(LogicalPlan::new(PlanNode::Read(ReadSource::files(
@@ -163,6 +175,64 @@ mod analysis {
     fn without_a_resolver_a_connector_read_is_unsupported() {
         let e = analyze(None).unwrap_err();
         assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    }
+
+    /// Denies `USAGE` on every secret scope and allows everything else.
+    struct NoSecrets;
+
+    impl crate::analyzer::AccessPolicy for NoSecrets {
+        fn version(&self) -> crate::analyzer::PolicyVersion {
+            crate::analyzer::PolicyVersion(1)
+        }
+        fn check<'a>(
+            &'a self,
+            _: &'a crate::analyzer::Principal,
+            s: &'a crate::analyzer::Securable,
+            _: crate::analyzer::Privilege,
+        ) -> BoxFuture<'a, Result<crate::analyzer::AccessDecision, KrishivError>> {
+            let d = if matches!(s, crate::analyzer::Securable::Secret { .. }) {
+                crate::analyzer::AccessDecision::Deny {
+                    reason: String::new(),
+                }
+            } else {
+                crate::analyzer::AccessDecision::Allow
+            };
+            Box::pin(std::future::ready(Ok(d)))
+        }
+    }
+
+    /// A resolved connector scan (a temporary view's stored plan, analyzed again on every read)
+    /// is checked like a fresh read: a secret reference in its options needs `USAGE` each time.
+    #[test]
+    fn a_resolved_connector_scan_still_needs_usage_on_its_secrets() {
+        let source = ReadSource::Connector {
+            name: "range".to_owned(),
+            options: BTreeMap::from([("token".to_owned(), OptionValue::reference("prod", "k"))]),
+            user_schema: None,
+        };
+        for resolved in [false, true] {
+            let node = if resolved {
+                PlanNode::Scan(crate::Scan {
+                    source: source.clone(),
+                    output: Vec::new(),
+                    version: None,
+                })
+            } else {
+                PlanNode::Read(source.clone())
+            };
+            let mut ctx = context(MemoryCatalog::default(), ResolutionConf::default());
+            ctx.connectors = Some(Arc::new(Stub(false)));
+            ctx.policy = Arc::new(NoSecrets);
+            let p = plan(crate::LogicalPlan::new(node));
+            let e = block_on(DefaultAnalyzer.analyze(&p, &ctx))
+                .unwrap_err()
+                .error;
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::KrishivInsufficientPermissions,
+                "resolved: {resolved}"
+            );
+        }
     }
 
     #[test]

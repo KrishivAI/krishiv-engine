@@ -25,7 +25,8 @@ impl<'a> Encoder<'_, 'a> {
         }
     }
 
-    /// Tag 5 of a read source: a connector read (name, options, optional declared schema).
+    /// Tag 8 of a read source: a connector read (name, options, optional declared schema). Its own
+    /// tag: 5 is a table read with a time-travel clause, whose first fields have the same shape.
     pub(super) fn connector(&mut self, s: &'a ReadSource) {
         let ReadSource::Connector {
             name,
@@ -35,7 +36,7 @@ impl<'a> Encoder<'_, 'a> {
         else {
             return;
         };
-        self.u8(5);
+        self.u8(8);
         self.str(name);
         self.options(options);
         self.bool(user_schema.is_some());

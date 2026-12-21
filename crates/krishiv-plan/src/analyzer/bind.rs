@@ -341,9 +341,19 @@ fn visit<'a>(
                     source @ ReadSource::Files { .. } => {
                         found.push(Found::FileScan(source, &s.output, p.origin));
                     }
-                    // The session's connector registry checks the experimental key
-                    // and resolves a connector read (E-3); no securable to ask here.
-                    ReadSource::Local(_) | ReadSource::Connector { .. } => {}
+                    // A connector scan (a stored view's plan) is checked like a fresh read:
+                    // a secret needs `USAGE` on its scope and a server-scoped option `Manage`, on
+                    // every analysis. Its columns stay as resolved.
+                    ReadSource::Connector { options, .. } => {
+                        let scopes = super::access::secret_scopes(options.values());
+                        if !scopes.is_empty() {
+                            found.push(Found::Secrets(scopes, p.origin));
+                        }
+                        if server_scoped(options) {
+                            found.push(Found::StoreOptions(p.origin));
+                        }
+                    }
+                    ReadSource::Local(_) => {}
                 },
                 PlanNode::WithCte { input, ctes } => {
                     p.for_each_expr(&mut |e| next.push((Node::Expr(e), Arc::clone(env))));
