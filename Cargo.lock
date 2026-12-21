@@ -4032,6 +4032,7 @@ dependencies = [
  "insta",
  "jiff",
  "krishiv-common",
+ "krishiv-connector-sdk",
  "krishiv-exec",
  "krishiv-functions",
  "krishiv-io",
