@@ -83,6 +83,7 @@ nd = "nd"                   # "nondeterministic" shorthand in the function-matri
 unparseable = "unparseable" # key in committed function-matrix manifest
 SER = "SER"                 # the _SER storage levels (MEMORY_ONLY_SER)
 ba = "ba"
+caf = "caf"                 # "café" cut before its non-ASCII byte in the XML encoding tests
 sesion = "sesion"           # invalid qualifier in the session-variable golden (`system.sesion.var1`)
 sesson = "sesson"           # invalid qualifier in the session-variable golden (`b.sesson.var1`)
 WRONLY = "WRONLY"           # `OFlags::WRONLY` (write-only open flag) in the anchored store

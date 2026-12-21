@@ -7,5 +7,6 @@
   "text": "Text",
   "orc": "ORC",
   "mcap": "MCAP (preview)",
-  "binaryFile": "Binary files"
+  "binaryFile": "Binary files",
+  "xml": "XML"
 }

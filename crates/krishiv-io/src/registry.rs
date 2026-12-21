@@ -27,6 +27,7 @@ pub const SPARK_FILE_SOURCES: &[&str] = &[
     "json",
     "csv",
     "text",
+    "xml",
     "binaryfile",
     "image",
     "libsvm",
@@ -80,6 +81,7 @@ impl FormatRegistry {
         let _ = r.register(Arc::new(crate::avro::AvroFormat));
         let _ = r.register(Arc::new(crate::json::JsonFormat));
         let _ = r.register(Arc::new(crate::text_format::TextFormat));
+        let _ = r.register(Arc::new(crate::xml_format::XmlFormat));
         let _ = r.register(Arc::new(crate::binary_file::BinaryFileFormat));
         // Not a Spark source: a Krishiv extension, read-only, in preview.
         let _ = r.register(Arc::new(crate::mcap::McapFormat));
@@ -141,10 +143,9 @@ mod tests {
 
     #[test]
     fn spark_file_sources_match_sparks_builtins() {
-        // `xml` is the external spark-xml package, not a built-in; `image`
-        // is a built-in image source.
-        assert!(!is_spark_file_source("xml"));
-        assert!(!is_spark_file_source("XML"));
+        // `xml` is built in from Spark 4.0; `image` is a built-in image source.
+        assert!(is_spark_file_source("xml"));
+        assert!(is_spark_file_source("XML"));
         assert!(!is_spark_file_source("delta"));
         for name in [
             "parquet",
@@ -210,7 +211,8 @@ mod tests {
                 "mcap",
                 "orc",
                 "parquet",
-                "text"
+                "text",
+                "xml"
             ]
         );
     }
