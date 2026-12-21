@@ -45,15 +45,73 @@ fn pixel_count(w: u32, h: u32) -> u64 {
     u64::from(w) * u64::from(h)
 }
 
-/// Whether a JPEG has a progressive frame (`SOF2`). `FF C2` cannot occur inside entropy-coded data, where a `FF`
-/// byte is followed by `00`, so a match is a marker (or, rarely, bytes of a header segment: then it only reserves more).
-fn is_progressive_jpeg(file: &[u8]) -> bool {
-    file.windows(2).any(|p| p == [0xFF, 0xC2])
+/// Whether the JPEG decoder buffers the whole image's coefficients before it converts: a progressive frame, more
+/// than one scan, or a first scan that carries fewer components than the frame (a baseline file written
+/// non-interleaved). Read from the markers (SOF, SOS and the entropy data between them, in which a `FF` is
+/// followed by `00`, a restart or more fill). A file that does not parse to its end counts as buffering: the
+/// decode refuses it anyway, and the reservation errs high.
+fn jpeg_buffers_coefficients(file: &[u8]) -> bool {
+    let mut i = 2; // past SOI
+    let mut frame_components = None;
+    let mut scans = 0u32;
+    loop {
+        // The next marker: fill bytes `FF` may precede it.
+        if file.get(i) != Some(&0xFF) {
+            return true;
+        }
+        while file.get(i) == Some(&0xFF) {
+            i += 1;
+        }
+        let Some(&marker) = file.get(i) else {
+            return true;
+        };
+        i += 1;
+        match marker {
+            0xD9 => return false, // EOI
+            0x01 | 0xD0..=0xD8 => continue,
+            _ => {}
+        }
+        let Some(len) = file
+            .get(i..i + 2)
+            .map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))
+        else {
+            return true;
+        };
+        let Some(segment) = file.get(i..i + len) else {
+            return true;
+        };
+        match marker {
+            // Progressive SOF2, SOF6, SOF10, SOF14.
+            0xC2 | 0xC6 | 0xCA | 0xCE => return true,
+            0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) => {
+                frame_components = segment.get(7).copied();
+            }
+            0xDA => {
+                scans += 1;
+                if scans > 1 || segment.get(2).copied() != frame_components {
+                    return true;
+                }
+                // Skip the entropy-coded data to the next marker.
+                i += len;
+                while i < file.len() {
+                    if file[i] == 0xFF
+                        && !matches!(file.get(i + 1), Some(0x00 | 0xD0..=0xD7) | None)
+                    {
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        i += len;
+    }
 }
 
 /// What decoding a file holds at its peak, beyond the file: the decoder's own buffer (`decoded` bytes, held twice
 /// by the TIFF codec, which copies `tiff`'s result into its own), the 8-bit output the converted image takes
-/// (`w * h * 1, 3 or 4`), and a progressive JPEG's coefficient planes (three `i16` components a pixel).
+/// (`w * h * 1, 3 or 4`), and what a buffering JPEG (`jpeg_buffers_coefficients`) or a GIF holds besides.
 /// Measured on the worst files of each format: 16-bit RGBA PNG 12 bytes a pixel, progressive JPEG 9, float RGBA
 /// TIFF 31, 8-bit baseline JPEG, BMP and WBMP 3.
 fn peak_bytes(
@@ -73,15 +131,17 @@ fn peak_bytes(
         3
     };
     let copies = if format == ImageFormat::Tiff { 2 } else { 1 };
-    let coefficients = if format == ImageFormat::Jpeg && is_progressive_jpeg(file) {
-        px.saturating_mul(6)
-    } else {
-        0
+    // A buffering JPEG holds the coefficient planes too (measured 14.4 bytes a pixel in all for a non-interleaved
+    // baseline file); a GIF whose frame is smaller than its screen holds the frame and the composited screen.
+    let extra = match format {
+        ImageFormat::Jpeg if jpeg_buffers_coefficients(file) => px.saturating_mul(9),
+        ImageFormat::Gif => decoded,
+        _ => 0,
     };
     decoded
         .saturating_mul(copies)
         .saturating_add(px.saturating_mul(out_channels))
-        .saturating_add(coefficients)
+        .saturating_add(extra)
 }
 
 /// A WBMP's width, height and where its rows start: type 0, fixed header 0, two multi-byte integers, and rows of
@@ -326,12 +386,37 @@ mod tests {
         assert_eq!(probed.3, 64 * 36);
     }
 
+    /// SOI, a frame of `frame` components (marker `sof`), the scans `(components)` each followed by entropy data
+    /// with a stuffed `FF 00` and a restart marker, and EOI.
+    fn jpeg(sof: u8, frame: u8, scans: &[u8]) -> Vec<u8> {
+        let mut f = vec![0xFF, 0xD8, 0xFF, sof, 0, 17, 8, 0, 8, 0, 8, frame];
+        f.extend((0..frame).flat_map(|i| [i + 1, 0x11, 0]));
+        for &n in scans {
+            f.extend([0xFF, 0xDA, 0, 6 + 2 * n, n]);
+            f.extend((0..n).flat_map(|i| [i + 1, 0]));
+            f.extend([0, 63, 0]);
+            f.extend([1, 2, 0xFF, 0x00, 3, 0xFF, 0xD0, 4]);
+        }
+        f.extend([0xFF, 0xD9]);
+        f
+    }
+
     #[test]
-    fn a_progressive_jpeg_reserves_its_coefficient_planes() {
+    fn a_jpeg_that_buffers_its_coefficients_reserves_for_them() {
+        use super::jpeg_buffers_coefficients as buffers;
+        // One interleaved baseline scan streams.
+        assert!(!buffers(&jpeg(0xC0, 3, &[3])));
+        // A progressive frame, a scan of fewer components than the frame, and more than one scan buffer.
+        assert!(buffers(&jpeg(0xC2, 3, &[3])));
+        assert!(buffers(&jpeg(0xC0, 3, &[1])));
+        assert!(buffers(&jpeg(0xC0, 3, &[1, 1, 1])));
+        // A file that stops early or is not a JPEG errs high.
+        assert!(buffers(&jpeg(0xC0, 3, &[3])[..20]));
+        assert!(buffers(&[0xFF, 0xD8, 1, 2, 3]));
         let px = 1u64 << 20;
-        let at = |file: &[u8]| {
+        let at = |file: &[u8], format| {
             super::peak_bytes(
-                image::ImageFormat::Jpeg,
+                format,
                 image::ColorType::Rgb8,
                 1 << 10,
                 1 << 10,
@@ -339,8 +424,10 @@ mod tests {
                 file,
             )
         };
-        assert_eq!(at(&[0xFF, 0xC0]), px * 6);
-        assert_eq!(at(&[0, 0xFF, 0xC2]), px * 12);
+        assert_eq!(at(&jpeg(0xC0, 3, &[3]), image::ImageFormat::Jpeg), px * 6);
+        assert_eq!(at(&jpeg(0xC0, 3, &[1]), image::ImageFormat::Jpeg), px * 15);
+        // A GIF holds its frame and the composited screen.
+        assert_eq!(at(&[], image::ImageFormat::Gif), px * 9);
     }
 
     #[test]

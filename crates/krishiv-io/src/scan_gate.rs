@@ -457,7 +457,14 @@ impl ScanGate {
                 let mut share = st.get(id);
                 let on = turn.is_some_and(ScanTurn::is_on);
                 let on_held = held && st.others_all_held(id);
-                if st.busy_other(id, on) && share.bytes() == 0 && !(on_held && expired) {
+                // A held stream that already holds its unit's bytes and asks for the rest (the image source:
+                // the file, then what its decode builds) waits for another stream's share as a fresh one
+                // does; it cannot be what another waits on, since it has no batch yet.
+                let growing_held = held && share.held && share.bytes() > 0;
+                if st.busy_other(id, on)
+                    && (share.bytes() == 0 || growing_held)
+                    && !(on_held && expired)
+                {
                     waits_on_held = on_held;
                     false
                 } else {
