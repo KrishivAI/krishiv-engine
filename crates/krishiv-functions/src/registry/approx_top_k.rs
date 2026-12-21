@@ -14,7 +14,8 @@
 
 use krishiv_common::error::{
     ApproxTopKMaxItemsTrackedExceedsLimit, ApproxTopKNonPositiveArg, ApproxTopKNullArg,
-    DatatypeMismatchTypeCheckFailureWithHint, DatatypeMismatchUnexpectedInputType, KrishivError,
+    DatatypeMismatchTypeCheckFailureWithHint, DatatypeMismatchUnexpectedInputType,
+    FailedFunctionCall, KrishivError,
 };
 use krishiv_types::{ArrayType, DataType, StructField, StructType};
 
@@ -195,13 +196,22 @@ fn check_state(name: &str, c: &CallTypes<'_>) -> Result<DataType, KrishivError> 
 }
 
 /// The result rule of `approx_top_k_combine(state, maxItemsTracked)`. A given size is checked first, as Spark's
-/// two-argument constructor checks it before analysis.
+/// two-argument constructor checks it before analysis. That constructor reads the constant as a Java `Integer`, so
+/// a size of any type stored otherwise (not `INT`, `DATE` or a year-month interval) fails the call as
+/// `FAILED_FUNCTION_CALL` (Spark 4.2.0 function matrix); a `DATE` or year-month interval reads, then fails the type
+/// check.
 pub(super) fn combine(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     const NAME: &str = "approx_top_k_combine";
     match c.constant(1) {
         Some(Constant::Null) => {
             return Err(ApproxTopKNullArg {
                 arg_name: "`maxItemsTracked`".to_owned(),
+            }
+            .into());
+        }
+        _ if unreadable_size(c) => {
+            return Err(FailedFunctionCall {
+                func_name: format!("`{NAME}`"),
             }
             .into());
         }
@@ -213,6 +223,32 @@ pub(super) fn combine(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     let item = check_state(NAME, c)?;
     check_constant(NAME, c, 1, SIZE_CONSTANT)?;
     Ok(ArgType::new(state_type(item), false))
+}
+
+/// The input types of `approx_top_k_combine`: a size of a type Spark does not hold as a Java `Integer` is
+/// left uncast, so [`combine`] sees its type and fails the call as Spark's constructor does; any other size is cast
+/// to `INT` (a `DATE` or year-month interval then fails the type check, as in Spark).
+pub(super) fn combine_inputs(c: &CallTypes<'_>) -> Vec<InputType> {
+    let size = if unreadable_size(c) {
+        InputType::Any
+    } else {
+        InputType::Exact(DataType::Integer)
+    };
+    vec![InputType::Any, size]
+}
+
+/// Whether the size argument has a type Spark's constructor cannot read as a Java `Integer` (NULL has its own error).
+fn unreadable_size(c: &CallTypes<'_>) -> bool {
+    c.data_type(1)
+        .is_some_and(|t| *t != DataType::Null && !is_stored_as_int(t))
+}
+
+/// Whether Spark holds a value of type `t` as a Java `Integer`.
+fn is_stored_as_int(t: &DataType) -> bool {
+    matches!(
+        t,
+        DataType::Integer | DataType::Date | DataType::YearMonthInterval { .. }
+    )
 }
 
 /// The result rule of `approx_top_k_estimate(state, k)`.

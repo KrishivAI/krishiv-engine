@@ -2,7 +2,7 @@
 //! The `approx_top_k` family's rules against Spark 4.2.0 (`tests/spark-golden/functions/approx_top_k/fixture.json`,
 //! cases 66-105: what Spark checks at analysis).
 
-use krishiv_types::{StructField, StructType};
+use krishiv_types::{StructField, StructType, YearMonthField};
 
 use super::*;
 use crate::registry::approx_top_k::{result_type, state_type};
@@ -174,4 +174,40 @@ fn the_combine_checks_a_given_size_first() {
     );
     assert_eq!(class(r), ErrorClass::ApproxTopKNonPositiveArg);
     assert!(result("approx_top_k_combine", &[s, i], &[None, int(1_000_000)]).is_ok());
+}
+
+#[test]
+fn a_combine_size_spark_does_not_hold_as_an_int_fails_the_call() {
+    let s = state(DataType::Integer);
+    // Spark 4.2.0 function matrix: the constructor reads the size as a Java `Integer`, so these fail the call
+    // before any check, even an integral value in range.
+    for (t, v) in [
+        (DataType::Short, int(1)),
+        (DataType::Byte, int(1)),
+        (DataType::Long, int(1)),
+        (DataType::String, Some(Constant::String("abc".to_owned()))),
+        (DataType::Boolean, Some(Constant::Boolean(true))),
+        (DataType::Double, Some(Constant::Fractional(15))),
+        (DataType::Binary, Some(Constant::Binary(vec![1]))),
+    ] {
+        let r = result(
+            "approx_top_k_combine",
+            &[s.clone(), ty(t.clone())],
+            &[None, v],
+        );
+        assert_eq!(class(r), ErrorClass::FailedFunctionCall, "{t:?}");
+    }
+    // A DATE or year-month interval reads as an `Integer` (the type check, not this rule, refuses it).
+    let ym = DataType::YearMonthInterval {
+        start: YearMonthField::Year,
+        end: YearMonthField::Month,
+    };
+    for t in [DataType::Date, ym] {
+        let r = result(
+            "approx_top_k_combine",
+            &[s.clone(), ty(t.clone())],
+            &[None, int(10)],
+        );
+        assert!(r.is_ok(), "{t:?}");
+    }
 }

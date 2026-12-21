@@ -710,7 +710,7 @@ pub(super) fn aggregates() -> Vec<Spec> {
         ),
         aggregate(
             "approx_top_k_combine",
-            Inputs::Expects(vec![InputType::Any, InputType::Exact(DataType::Integer)]),
+            Inputs::Built(InputBuilder(super::super::approx_top_k::combine_inputs)),
             super::super::approx_top_k::combine,
             Aggregate::ApproxTopKCombine,
         ),
