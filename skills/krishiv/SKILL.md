@@ -56,7 +56,7 @@ assert [tuple(r) for r in rows] == [("east", 2), ("west", 1)]
 assert spark.table("orders").count() == 3
 ```
 
-The SQL is Spark SQL as in Spark 4.2, the default profile in Krishiv 0.2 and 0.3. Use Spark's function names and argument order.
+The SQL is Spark SQL as in Spark 4.3, the default profile in Krishiv 0.3 (0.2 used Spark 4.2). Use Spark's function names and argument order.
 
 ## Python UDFs
 
