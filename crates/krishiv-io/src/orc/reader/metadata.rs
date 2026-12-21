@@ -72,11 +72,16 @@ const MAX_SECTION_BYTES: u64 = 256 << 20;
 const MAX_RATIO: u64 = 32;
 const MIN_INFLATED: u64 = 1 << 20;
 
-/// Krishiv: the footer decodes to at most this many messages and repeated values, plus
-/// [`ELEMENTS_PER_STORED_BYTE`] per stored byte. Each becomes a struct of up to about 150 bytes,
-/// so this bounds what the decode builds by the file's bytes, not the inflated ones.
-const BASE_ELEMENTS: u64 = 1 << 16;
-const ELEMENTS_PER_STORED_BYTE: u64 = 4;
+/// Krishiv: the footer decodes to at most [`BASE_BUILT`] bytes of structs, vector entries and
+/// strings, plus [`BUILT_PER_STORED_BYTE`] per stored byte. A message of two bytes on the wire
+/// becomes a struct of a hundred bytes or more, so a footer that inflates well (empty stripes,
+/// empty statistics) is bounded by the file's bytes, not the inflated ones (review of 2b3592bf9,
+/// P2: four elements per stored byte let a 1 MB file build 617 MiB). Writers' footers build 14 to
+/// 33 times their stored bytes (pyarrow zlib, zstd and uncompressed files of 50 to 5,000 columns
+/// with statistics, Spark 4.2.0 files of every codec); the base covers small footers whose
+/// statistics compress well. Vectors may hold up to twice what they are charged while they grow.
+const BASE_BUILT: u64 = 16 << 20;
+const BUILT_PER_STORED_BYTE: u64 = 32;
 
 /// The bytes a footer of `stored` bytes may inflate to.
 fn inflate_limit(stored: u64) -> u64 {
@@ -85,11 +90,11 @@ fn inflate_limit(stored: u64) -> u64 {
         .clamp(MIN_INFLATED, MAX_SECTION_BYTES)
 }
 
-/// The messages and repeated values a footer of `stored` bytes may decode to.
-fn element_budget(stored: u64) -> u64 {
+/// The bytes of structs, vector entries and strings a footer of `stored` bytes may decode to.
+fn built_limit(stored: u64) -> u64 {
     stored
-        .saturating_mul(ELEMENTS_PER_STORED_BYTE)
-        .saturating_add(BASE_ELEMENTS)
+        .saturating_mul(BUILT_PER_STORED_BYTE)
+        .saturating_add(BASE_BUILT)
 }
 
 /// The file's metadata.
@@ -307,7 +312,7 @@ fn to_usize(length: u64) -> Result<usize> {
 fn deserialize_footer(bytes: Bytes, compression: Option<Compression>) -> Result<Footer> {
     let stored = bytes.len() as u64;
     let buffer = decompress_section(bytes, compression, "footer", inflate_limit(stored))?;
-    Footer::decode_bounded(buffer.as_slice(), element_budget(stored))
+    Footer::decode_limited(buffer.as_slice(), u64::MAX, built_limit(stored))
         .context(error::DecodeProtoSnafu)
 }
 
@@ -413,6 +418,83 @@ mod tail_tests {
             .to_string();
         assert!(
             err.contains("metadata decompresses to more than 5 bytes"),
+            "{err}"
+        );
+    }
+
+    fn field_varint(tag: u64, v: u64, out: &mut Vec<u8>) {
+        varint(tag << 3, out);
+        varint(v, out);
+    }
+
+    fn field_bytes(tag: u64, b: &[u8], out: &mut Vec<u8>) {
+        varint(tag << 3 | 2, out);
+        varint(b.len() as u64, out);
+        out.extend_from_slice(b);
+    }
+
+    /// ORC compression chunks of `data`: each a 3-byte header (`len << 1`, low bit set when
+    /// stored), then raw deflate or the bytes as they are.
+    fn chunks(data: &[u8], deflate: bool, out: &mut Vec<u8>) {
+        use std::io::Write;
+        for piece in data.chunks(BLOCK) {
+            let (body, original) = if deflate {
+                let mut e =
+                    flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+                e.write_all(piece).unwrap();
+                (e.finish().unwrap(), 0)
+            } else {
+                (piece.to_vec(), 1)
+            };
+            let header = (body.len() << 1 | original).to_le_bytes();
+            out.extend_from_slice(&header[..3]);
+            out.extend_from_slice(&body);
+        }
+    }
+
+    const BLOCK: usize = (1 << 23) - 2;
+
+    #[test]
+    fn a_footer_of_empty_stripes_is_refused_by_the_bytes_it_builds() {
+        // Review of 2b3592bf9, P2: a footer whose stored bytes are mostly an unknown field (stored
+        // chunks), then millions of empty StripeInformation entries (two bytes each, deflated to
+        // almost nothing). It inflates within 32 times its stored bytes, and each entry is a struct
+        // of a hundred bytes or more: four elements per stored byte let it build 617 MiB.
+        let pad = 1 << 20;
+        let mut head = vec![];
+        field_varint(1, 3, &mut head);
+        field_varint(2, 0, &mut head);
+        let mut ty = vec![];
+        field_varint(1, 12, &mut ty);
+        field_bytes(4, &ty, &mut head);
+        field_varint(6, 0, &mut head);
+        field_bytes(900, &vec![0; pad], &mut head);
+        let stripes = 15 * pad;
+        let mut footer = vec![];
+        chunks(&head, false, &mut footer);
+        chunks(&[0x1a, 0x00].repeat(stripes), true, &mut footer);
+        let stored = footer.len() as u64;
+        assert!(stored < 2 * pad as u64, "{stored}");
+        assert!(super::built_limit(stored) < 50 << 20);
+
+        let mut postscript = vec![];
+        field_varint(1, stored, &mut postscript);
+        field_varint(2, 1, &mut postscript);
+        field_varint(3, BLOCK as u64, &mut postscript);
+        field_bytes(4, &[0, 12], &mut postscript);
+        field_varint(5, 0, &mut postscript);
+        field_bytes(8000, b"ORC", &mut postscript);
+        let mut file = b"ORC".to_vec();
+        file.extend_from_slice(&footer);
+        file.extend_from_slice(&postscript);
+        file.push(u8::try_from(postscript.len()).unwrap());
+
+        let err = read_metadata(&mut Bytes::from(file))
+            .unwrap_err()
+            .to_string();
+        let limit = super::built_limit(stored);
+        assert!(
+            err.contains(&format!("decodes to more than {limit} bytes")),
             "{err}"
         );
     }

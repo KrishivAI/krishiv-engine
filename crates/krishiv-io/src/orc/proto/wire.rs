@@ -38,6 +38,11 @@ pub(crate) enum ProtoError {
     /// small section that inflates well cannot fill memory with them.
     #[error("protobuf section holds more than {0} messages and repeated values")]
     TooManyElements(u64),
+    /// The decoded structs, vectors and strings would take more than this many
+    /// bytes of memory: a footer of many small messages, each a few bytes on the
+    /// wire and a hundred or more in memory, is refused by what it builds.
+    #[error("protobuf section decodes to more than {0} bytes of structs and values")]
+    TooManyBytes(u64),
     /// Messages nested deeper than [`MAX_DEPTH`].
     #[error("protobuf messages nest deeper than {MAX_DEPTH}")]
     TooDeep,
@@ -74,9 +79,18 @@ pub(crate) trait Decode: Default {
     /// The message in `buf`, refused with [`ProtoError::TooManyElements`]
     /// past `elements` messages and repeated values in all.
     fn decode_bounded(buf: &[u8], elements: u64) -> Result<Self, ProtoError> {
+        Self::decode_limited(buf, elements, u64::MAX)
+    }
+
+    /// The message in `buf`, refused past `elements` messages and repeated
+    /// values ([`ProtoError::TooManyElements`]) or past `bytes` bytes of
+    /// decoded structs, vector entries and strings ([`ProtoError::TooManyBytes`]).
+    fn decode_limited(buf: &[u8], elements: u64, bytes: u64) -> Result<Self, ProtoError> {
         let budget = Budget {
             left: Cell::new(elements),
             limit: elements,
+            bytes_left: Cell::new(bytes),
+            bytes_limit: bytes,
         };
         let mut message = Self::default();
         message.merge(&mut Wire::new(buf, 0, &budget))?;
@@ -98,15 +112,29 @@ pub(crate) trait Decode: Default {
 pub(crate) struct Budget {
     left: Cell<u64>,
     limit: u64,
+    bytes_left: Cell<u64>,
+    bytes_limit: u64,
 }
 
 impl Budget {
-    fn take(&self) -> Result<(), ProtoError> {
+    /// One element of `size` bytes in memory.
+    fn take(&self, size: usize) -> Result<(), ProtoError> {
         let left = self.left.get();
         if left == 0 {
             return Err(ProtoError::TooManyElements(self.limit));
         }
         self.left.set(left - 1);
+        self.charge(size)
+    }
+
+    /// `size` bytes of memory the decode builds.
+    fn charge(&self, size: usize) -> Result<(), ProtoError> {
+        let size = size as u64;
+        let left = self.bytes_left.get();
+        if size > left {
+            return Err(ProtoError::TooManyBytes(self.bytes_limit));
+        }
+        self.bytes_left.set(left - size);
         Ok(())
     }
 }
@@ -263,7 +291,9 @@ impl<'a> Wire<'a> {
     /// A `bytes` field.
     pub(crate) fn bytes(&mut self, tag: u32, wire: u8) -> Result<Vec<u8>, ProtoError> {
         Self::expect(tag, wire, LEN)?;
-        Ok(self.len_delimited()?.to_vec())
+        let body = self.len_delimited()?;
+        self.budget.charge(body.len())?;
+        Ok(body.to_vec())
     }
 
     /// A `string` field.
@@ -284,7 +314,7 @@ impl<'a> Wire<'a> {
             return Err(ProtoError::TooDeep);
         }
         let body = self.len_delimited()?;
-        self.budget.take()?;
+        self.budget.take(size_of::<M>())?;
         into.merge(&mut Wire::new(body, depth, self.budget))
     }
 
@@ -307,13 +337,13 @@ impl<'a> Wire<'a> {
             let mut packed = Wire::new(self.len_delimited()?, self.depth, self.budget);
             while !packed.is_empty() {
                 let v = packed.raw_varint()?;
-                self.budget.take()?;
+                self.budget.take(size_of::<T>())?;
                 out.push(convert(v));
             }
             Ok(())
         } else {
             let v = self.varint(tag, wire)?;
-            self.budget.take()?;
+            self.budget.take(size_of::<T>())?;
             out.push(convert(v));
             Ok(())
         }
@@ -352,7 +382,7 @@ impl<'a> Wire<'a> {
                 return Err(ProtoError::Truncated);
             }
             for _ in 0..body.len() / 8 {
-                self.budget.take()?;
+                self.budget.take(size_of::<u64>())?;
             }
             out.extend(
                 body.as_chunks::<8>()
@@ -363,7 +393,7 @@ impl<'a> Wire<'a> {
             Ok(())
         } else {
             let v = self.fixed64(tag, wire)?;
-            self.budget.take()?;
+            self.budget.take(size_of::<u64>())?;
             out.push(v);
             Ok(())
         }
@@ -377,7 +407,7 @@ impl<'a> Wire<'a> {
         out: &mut Vec<String>,
     ) -> Result<(), ProtoError> {
         let s = self.string(tag, wire)?;
-        self.budget.take()?;
+        self.budget.take(size_of::<String>())?;
         out.push(s);
         Ok(())
     }
@@ -390,7 +420,7 @@ impl<'a> Wire<'a> {
         out: &mut Vec<Vec<u8>>,
     ) -> Result<(), ProtoError> {
         let b = self.bytes(tag, wire)?;
-        self.budget.take()?;
+        self.budget.take(size_of::<Vec<u8>>())?;
         out.push(b);
         Ok(())
     }
@@ -458,6 +488,56 @@ mod tests {
         );
         // Unbounded decode: one element per byte at most, so the buffer's length always suffices.
         assert_eq!(Outer::decode(&bytes).unwrap(), all);
+    }
+
+    #[test]
+    fn the_byte_budget_counts_what_the_decode_builds() {
+        // Two empty messages (field 6), a packed list of two ids (field 3) and a 2-byte string.
+        let bytes = [
+            0x32, 0x00, 0x32, 0x00, 0x1a, 0x02, 1, 2, 0x12, 0x02, b'h', b'i',
+        ];
+        let built = (2 * size_of::<Inner>() + 2 * size_of::<u32>() + 2) as u64;
+        let all = Outer::decode_limited(&bytes, u64::MAX, built).unwrap();
+        assert_eq!((all.inners.len(), all.ids.len()), (2, 2));
+        assert_eq!(
+            Outer::decode_limited(&bytes, u64::MAX, built - 1),
+            Err(ProtoError::TooManyBytes(built - 1))
+        );
+        // The element budget still applies alongside.
+        assert_eq!(
+            Outer::decode_limited(&bytes, 3, u64::MAX),
+            Err(ProtoError::TooManyElements(3))
+        );
+        // Repeated strings, bytes and fixed64 values are charged their entries.
+        let list = [
+            0x0a, 0x01, b'a', 0x12, 0x01, 0x07, 0x19, 1, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let need = (size_of::<String>() + 1 + size_of::<Vec<u8>>() + 1 + size_of::<u64>()) as u64;
+        let many = Many::decode_limited(&list, u64::MAX, need).unwrap();
+        assert_eq!((many.s.len(), many.b.len(), many.f.len()), (1, 1, 1));
+        assert_eq!(
+            Many::decode_limited(&list, u64::MAX, need - 1),
+            Err(ProtoError::TooManyBytes(need - 1))
+        );
+    }
+
+    #[derive(Debug, Default, PartialEq)]
+    struct Many {
+        s: Vec<String>,
+        b: Vec<Vec<u8>>,
+        f: Vec<u64>,
+    }
+
+    impl Decode for Many {
+        fn merge_field(&mut self, tag: u32, wire: u8, r: &mut Wire<'_>) -> Result<(), ProtoError> {
+            match tag {
+                1 => r.repeated_string(tag, wire, &mut self.s)?,
+                2 => r.repeated_bytes(tag, wire, &mut self.b)?,
+                3 => r.repeated_fixed64(tag, wire, &mut self.f)?,
+                _ => r.skip(wire)?,
+            }
+            Ok(())
+        }
     }
 
     #[test]
