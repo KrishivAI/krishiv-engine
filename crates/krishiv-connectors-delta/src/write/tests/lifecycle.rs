@@ -192,3 +192,58 @@ fn a_scan_row_without_partition_values_is_refused() {
         "{e}"
     );
 }
+
+/// ALTER TABLE on a real table (D5, DF-7): the feature is added by the protocol commit, then a
+/// default is set and dropped, and a column is added.
+#[test]
+fn column_defaults_are_enabled_set_and_dropped_on_a_table() {
+    use crate::alter::{AlterAction, AlterRequest, ColumnChange, NewColumn};
+    let env = Env::fixture("write-features/append-only");
+    let alter = |action: AlterAction| {
+        let table = env.open().unwrap();
+        let request = AlterRequest {
+            action,
+            table: "`t`".to_owned(),
+            case_sensitive: false,
+            user_metadata: None,
+        };
+        env.rt.block_on(table.alter(&request))
+    };
+    let set = || AlterAction::ChangeColumn {
+        path: vec!["id".to_owned()],
+        change: ColumnChange::SetDefault("7".to_owned()),
+    };
+    let e = alter(set()).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::WrongColumnDefaultsForDeltaFeatureNotEnabled
+    );
+    let added = alter(AlterAction::AddColumns(vec![NewColumn {
+        parent: vec![],
+        field: Field::new("extra", ArrowType::Int32, true),
+        position: None,
+    }]))
+    .unwrap();
+    let enabled = alter(AlterAction::SupportColumnDefaults(
+        "delta.feature.allowColumnDefaults".to_owned(),
+    ))
+    .unwrap();
+    assert_eq!(enabled, added + 1);
+    let table = env.open().unwrap();
+    assert!(
+        table
+            .snapshot()
+            .table_configuration()
+            .protocol()
+            .writer_features()
+            .unwrap_or_default()
+            .iter()
+            .any(|f| f.to_string() == "allowColumnDefaults")
+    );
+    alter(set()).unwrap();
+    alter(AlterAction::ChangeColumn {
+        path: vec!["id".to_owned()],
+        change: ColumnChange::DropDefault,
+    })
+    .unwrap();
+}
