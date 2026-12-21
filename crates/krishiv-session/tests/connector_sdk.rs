@@ -11,6 +11,7 @@ use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::executor::block_on;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use krishiv_common::error::ErrorClass;
 use krishiv_connector_sdk::{
     BoxFuture, BoxStream, CompareOp, Connector, ConnectorError, ConnectorVersion, Filter,
     FilterSupport, Literal, OpenRequest, Partition, PlanContext, PushdownResult, ReadContext,
@@ -64,10 +65,12 @@ impl Table for RangeTable {
         _req: &'a ScanRequest,
         _cx: PlanContext,
     ) -> BoxFuture<'a, Result<ScanPlan, ConnectorError>> {
+        // A partition carries both of its bounds: with `n = 1` both start at 0.
         let half = self.0 / 2;
+        let bounds = |from: i64, to: i64| [from.to_le_bytes(), to.to_le_bytes()].concat();
         let parts = vec![
-            Partition::new(0_i64.to_le_bytes().to_vec()).with_estimated_rows(half.cast_unsigned()),
-            Partition::new(half.to_le_bytes().to_vec()),
+            Partition::new(bounds(0, half)).with_estimated_rows(half.cast_unsigned()),
+            Partition::new(bounds(half, self.0)),
         ];
         Box::pin(async move { Ok(ScanPlan::new(parts, true)) })
     }
@@ -79,9 +82,8 @@ impl Table for RangeTable {
         'a,
         Result<BoxStream<'static, Result<RecordBatch, ConnectorError>>, ConnectorError>,
     > {
-        let n = self.0;
-        let from = i64::from_le_bytes(task.partition.bytes.clone().try_into().unwrap());
-        let to = if from == 0 { n / 2 } else { n };
+        let from = i64::from_le_bytes(task.partition.bytes[..8].try_into().unwrap());
+        let to = i64::from_le_bytes(task.partition.bytes[8..].try_into().unwrap());
         Box::pin(async move {
             let ids: Vec<i64> = (from..to).collect();
             let batch = RecordBatch::try_new(
@@ -120,13 +122,11 @@ fn scalar(s: &Session, sql: &str) -> i64 {
         .value(0)
 }
 
-#[test]
-fn a_registered_connector_reads_every_partition() {
-    let s = session(true);
+fn ids(s: &Session, n: &str) -> Vec<i64> {
     let df = s
         .read()
         .format("range")
-        .option("n", "10")
+        .option("n", n)
         .load(Vec::<String>::new());
     let batches = block_on(df.collect()).unwrap();
     let mut ids: Vec<i64> = batches
@@ -137,7 +137,29 @@ fn a_registered_connector_reads_every_partition() {
         })
         .collect();
     ids.sort_unstable();
-    assert_eq!(ids, (0..10).collect::<Vec<_>>());
+    ids
+}
+
+#[test]
+fn a_registered_connector_reads_every_partition() {
+    let s = session(true);
+    assert_eq!(ids(&s, "10"), (0..10).collect::<Vec<_>>());
+    assert_eq!(ids(&s, "1"), [0]);
+    assert_eq!(ids(&s, "0"), Vec::<i64>::new());
+}
+
+/// A clone of the session reads a copied view over a connector as its source does.
+#[test]
+fn a_cloned_session_reads_a_connector_view() {
+    let s = session(true);
+    let df = s
+        .read()
+        .format("range")
+        .option("n", "5")
+        .load(Vec::<String>::new());
+    block_on(df.create_or_replace_temp_view("r")).unwrap();
+    let c = s.clone_session().unwrap();
+    assert_eq!(scalar(&c, "SELECT count(*) FROM r"), 5);
 }
 
 #[test]
@@ -169,7 +191,11 @@ fn the_key_gates_the_read() {
         .option("n", "4")
         .load(Vec::<String>::new());
     let err = block_on(df.collect()).unwrap_err();
-    assert!(err.to_string().contains("connectorSdk"), "{err}");
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivExperimentalFeatureDisabled,
+        "{err}"
+    );
 }
 
 #[test]
@@ -181,8 +207,9 @@ fn a_connector_error_keeps_its_class() {
         .option("n", "many")
         .load(Vec::<String>::new());
     let err = block_on(df.collect()).unwrap_err();
-    assert!(
-        err.to_string().contains("KRISHIV_CONNECTOR_INVALID_OPTION"),
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivConnectorInvalidOption,
         "{err}"
     );
 }
@@ -205,7 +232,11 @@ fn a_connector_may_not_shadow_a_builtin_format() {
         }
     }
     let s = Session::new().unwrap();
-    assert!(s.with_connector(Parquet).is_err());
+    let err = s.with_connector(Parquet).unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::DataSourceAlreadyExists);
+    let s = session(true);
+    let err = s.with_connector(Range).unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::DataSourceAlreadyExists);
 }
 
 /// `id = 0..100` that takes `id < k` exactly (and `id >= k` inexactly when `inexact`), counting its asks.
@@ -407,8 +438,13 @@ impl Connector for Sink {
     }
     fn open<'a>(
         &'a self,
-        _: &'a OpenRequest,
+        req: &'a OpenRequest,
     ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+        self.0
+            .events
+            .lock()
+            .unwrap()
+            .extend(req.paths.iter().map(|p| format!("open {p}")));
         let t = SinkTable(Arc::clone(&self.0), self.1);
         Box::pin(async move { Ok(Arc::new(t) as Arc<dyn Table>) })
     }
@@ -536,7 +572,7 @@ fn overwrite_truncates_and_an_undeclared_mode_is_refused() {
     let e = block_on(df.write().format("sink").mode("overwrite").save("")).unwrap_err();
     assert_eq!(
         e.error_class(),
-        krishiv_common::error::ErrorClass::UnsupportedFeatureTableOperation
+        ErrorClass::UnsupportedFeatureTableOperation
     );
     assert!(j.events.lock().unwrap().is_empty());
 }
@@ -547,6 +583,36 @@ fn the_key_gates_the_write() {
     s.conf().set(KEY, "false").unwrap();
     let df = block_on(s.sql("SELECT id FROM range(3)")).unwrap();
     let e = block_on(df.write().format("sink").save("")).unwrap_err();
-    assert!(e.to_string().contains(KEY), "{e}");
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivExperimentalFeatureDisabled,
+        "{e}"
+    );
+    assert!(j.events.lock().unwrap().is_empty());
+}
+
+/// `save(path)` hands the path to the connector's `open`; `save("")` hands none.
+#[test]
+fn the_save_path_reaches_the_connector() {
+    let (s, j) = sink_session(true);
+    let df = block_on(s.sql("SELECT id, id * 2 AS twice FROM range(3)")).unwrap();
+    block_on(df.write().format("sink").save("target-a")).unwrap();
+    assert_eq!(
+        *j.events.lock().unwrap(),
+        ["open target-a", "begin false", "commit"]
+    );
+}
+
+/// A connector write has no partitioning: `partition_by` is refused before anything is written.
+#[test]
+fn partition_by_is_refused_on_a_connector_write() {
+    let (s, j) = sink_session(true);
+    let df = block_on(s.sql("SELECT id, id * 2 AS twice FROM range(3)")).unwrap();
+    let e = block_on(df.write().format("sink").partition_by(["id"]).save("")).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
     assert!(j.events.lock().unwrap().is_empty());
 }

@@ -18,7 +18,7 @@ use krishiv_common::secret::OptionValue;
 use krishiv_connector_sdk::OpenRequest;
 use krishiv_exec::connector::{ConnectorTable, SDK_KEY, krishiv_error, sdk_options};
 use krishiv_exec::physical::TableWriteRequest;
-use krishiv_exec::planner::{TableProvider as _, WriteMode, WriteRequest};
+use krishiv_exec::planner::{WriteMode, WriteRequest};
 use krishiv_io::SaveMode;
 use krishiv_plan::{AttrId, BoundColumn, ReadSource, Scan};
 
@@ -38,7 +38,8 @@ impl Session {
         self.state.connectors.get(format).is_ok()
     }
 
-    /// Writes the rows of `df` into the connector `format` opened with `options`.
+    /// Writes the rows of `df` into the connector `format` opened with `options` and `paths` (the
+    /// `save(path)` argument, when one was given).
     ///
     /// # Errors
     /// `KRISHIV_EXPERIMENTAL_FEATURE_DISABLED` without the SDK key; `UNSUPPORTED_FEATURE.TABLE_OPERATION`
@@ -49,6 +50,7 @@ impl Session {
         format: &str,
         mode: SaveMode,
         options: &BTreeMap<String, OptionValue>,
+        paths: Vec<String>,
     ) -> Result<(), KrishivError> {
         let analysis = df.action_analysis().await?;
         if !krishiv_common::experimental::is_enabled(&analysis.env.config, "connectorSdk") {
@@ -66,12 +68,12 @@ impl Session {
         let connector = self.state.connectors.get(format)?;
         let opts = sdk_options(format, options)?;
         let table = connector
-            .open(&OpenRequest::analyze(opts.clone(), Vec::new(), None))
+            .open(&OpenRequest::analyze(opts.clone(), paths, None))
             .await
             .map_err(|e| krishiv_error(format, &opts, &e))?;
         let provider = Arc::new(ConnectorTable::new(format, opts, table));
         let quoted = format!("`{format}`");
-        provider.capabilities().check(&mode, &quoted)?;
+        provider.check(&mode, &quoted)?;
 
         let source = ReadSource::connector(format.to_owned(), options.clone());
         analysis
