@@ -403,7 +403,7 @@ fn copy_dir(from: &Path, to: &Path) {
 /// `DROP NOT NULL` with its mapping metadata kept, and refuses `ADD COLUMNS` by name: the new
 /// column would need a physical name and an id.
 #[test]
-fn a_column_mapped_table_takes_comments_but_not_new_columns() {
+fn a_column_mapped_table_takes_comments_and_new_columns() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("t");
     copy_dir(
@@ -474,16 +474,34 @@ fn a_column_mapped_table_takes_comments_but_not_new_columns() {
     // The table still reads through its mapping.
     let read = rows(&run(&s, "select cast(id as string), a2 from cm where id = 1").unwrap());
     assert_eq!(read, [vec![Some("1".to_owned()), Some("a1".to_owned())]]);
-    let e = run(&s, "ALTER TABLE cm ADD COLUMNS (extra INT)").unwrap_err();
-    assert_eq!(
-        e.error_class().name(),
-        "UNSUPPORTED_FEATURE.TABLE_OPERATION",
-        "{e}"
+    // A new column takes the next id and a fresh physical name (D4).
+    run(&s, "ALTER TABLE cm ADD COLUMNS (extra INT)").unwrap();
+    let commits = log(&dir);
+    let meta = action(&commits.last().unwrap().1, "metaData")
+        .unwrap()
+        .clone();
+    let schema: Value = serde_json::from_str(meta["schemaString"].as_str().unwrap()).unwrap();
+    let extra = schema["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "extra")
+        .unwrap();
+    assert!(
+        extra["metadata"]["delta.columnMapping.physicalName"]
+            .as_str()
+            .is_some_and(|n| n.starts_with("col-")),
+        "{extra}"
     );
     assert_eq!(
-        param(&e, "operation"),
-        "ALTER TABLE ... ADD COLUMNS on a Delta table with column mapping",
-        "{e}"
+        extra["metadata"]["delta.columnMapping.id"]
+            .as_i64()
+            .unwrap(),
+        meta["configuration"]["delta.columnMapping.maxColumnId"]
+            .as_str()
+            .unwrap()
+            .parse::<i64>()
+            .unwrap()
     );
 }
 

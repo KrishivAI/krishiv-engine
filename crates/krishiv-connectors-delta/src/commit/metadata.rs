@@ -37,6 +37,8 @@ pub(crate) struct MetadataCommit {
     pub(crate) parameters: Map<String, Value>,
     /// The body of the `metaData` action.
     pub(crate) metadata: Value,
+    /// The body of a `protocol` action written with it, when the protocol changes.
+    pub(crate) protocol: Option<Value>,
     /// `commitInfo.userMetadata`.
     pub(crate) user_metadata: Option<String>,
 }
@@ -84,10 +86,14 @@ fn commit_file(
     tags.insert(WRITE_ID_TAG.to_owned(), Value::from(write_id));
     info.insert("tags".to_owned(), Value::Object(tags));
     let mut lines = Vec::new();
-    for (kind, body) in [
+    let mut actions = vec![
         ("commitInfo", Value::Object(info)),
         ("metaData", c.metadata.clone()),
-    ] {
+    ];
+    if let Some(protocol) = &c.protocol {
+        actions.push(("protocol", protocol.clone()));
+    }
+    for (kind, body) in actions {
         let mut action = Map::new();
         action.insert(kind.to_owned(), body);
         lines.push(
@@ -121,7 +127,7 @@ pub(crate) async fn commit_metadata(
         read_set: ReadSet::default(),
         removes: Vec::new(),
         changes_metadata: true,
-        changes_protocol: false,
+        changes_protocol: change.protocol.is_some(),
         domains: Vec::new(),
         blind_append: true,
         limits: *engine.limits(),

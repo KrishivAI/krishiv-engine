@@ -25,6 +25,15 @@ enum Ask {
         path: Vec<String>,
         change: ColumnChange,
     },
+    /// `SET TBLPROPERTIES` of the column mapping mode (and protocol versions).
+    Properties(Vec<(String, String)>),
+    /// `RENAME COLUMN`.
+    Rename { path: Vec<String>, to: String },
+    /// `DROP COLUMN [IF EXISTS]`.
+    Drop {
+        columns: Vec<Vec<String>>,
+        if_exists: bool,
+    },
 }
 
 /// Whether `action` is one a Delta table takes (the rest are refused by name); the keys of a
@@ -34,6 +43,8 @@ pub(super) fn delta_alter_action(action: &AlterTableAction) -> bool {
         AlterTableAction::AddColumns(..)
         | AlterTableAction::SetComment(_)
         | AlterTableAction::SetTblProperties(_)
+        | AlterTableAction::RenameColumn { .. }
+        | AlterTableAction::DropColumns(..)
         | AlterTableAction::UnsetTblProperties { .. } => true,
         AlterTableAction::ChangeColumn { action, .. } => matches!(
             action,
@@ -96,9 +107,12 @@ impl Session {
                 let props = options_of(props, original);
                 match props.iter().collect::<Vec<_>>().as_slice() {
                     [(k, v)] if k.as_str() == "comment" => Ask::Comment(Some((*v).clone())),
-                    _ => {
-                        return Err(refused("ALTER TABLE"));
-                    }
+                    _ => Ask::Properties(
+                        props
+                            .into_iter()
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .collect(),
+                    ),
                 }
             }
             AlterTableAction::UnsetTblProperties { keys, .. } => {
@@ -109,6 +123,14 @@ impl Session {
                     return Err(refused("ALTER TABLE"));
                 }
             }
+            AlterTableAction::RenameColumn { from, to, .. } => Ask::Rename {
+                path: path_of(from)?,
+                to: ident_of(to)?,
+            },
+            AlterTableAction::DropColumns(columns, if_exists) => Ask::Drop {
+                columns: columns.iter().map(path_of).collect::<Result<_, _>>()?,
+                if_exists: *if_exists,
+            },
             AlterTableAction::AddColumns(defs, positions) => {
                 self.delta_new_columns(defs, positions, table, name)?
             }
@@ -162,6 +184,15 @@ impl Session {
                     path: path.clone(),
                     change: change.clone(),
                 },
+                Ask::Properties(props) => AlterAction::SetProperties(props.clone()),
+                Ask::Rename { path, to } => AlterAction::RenameColumn {
+                    path: path.clone(),
+                    to: to.clone(),
+                },
+                Ask::Drop { columns, if_exists } => AlterAction::DropColumns {
+                    columns: columns.clone(),
+                    if_exists: *if_exists,
+                },
             },
             table: name.quoted(),
             case_sensitive: env.analysis.conf.case_sensitive,
@@ -182,7 +213,11 @@ impl Session {
         let mut changed = (**table).clone();
         match &ask {
             Ask::Comment(comment) => changed.comment.clone_from(comment),
-            Ask::Add(_) | Ask::Column { .. } => {
+            Ask::Add(_)
+            | Ask::Column { .. }
+            | Ask::Properties(_)
+            | Ask::Rename { .. }
+            | Ask::Drop { .. } => {
                 let fresh = self.query_env();
                 let logged = fresh.catalog.delta.columns(&source, label).await?;
                 changed.columns = logged
