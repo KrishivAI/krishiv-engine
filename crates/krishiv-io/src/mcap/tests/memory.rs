@@ -682,3 +682,114 @@ fn a_large_malformed_json_message_fails_without_being_tokenised_again() {
         }
     }
 }
+
+/// A descriptor set of one file `t.proto`, package `package`, with `messages` (encoded `DescriptorProto`s).
+fn descriptor_of(package: &str, messages: &[Vec<u8>]) -> &'static [u8] {
+    let mut file = Vec::new();
+    bytes_field(&mut file, 1, b"t.proto");
+    bytes_field(&mut file, 2, package.as_bytes());
+    for m in messages {
+        bytes_field(&mut file, 4, m);
+    }
+    bytes_field(&mut file, 12, b"proto3");
+    let mut set = Vec::new();
+    bytes_field(&mut set, 1, &file);
+    Box::leak(set.into_boxed_slice())
+}
+
+/// A field `name` (number `number`, optional) of kind `kind` (11 message, 3 int64), of type `type_name` for a message.
+fn field_of(name: &str, number: u64, kind: u64, type_name: &str) -> Vec<u8> {
+    let mut f = Vec::new();
+    bytes_field(&mut f, 1, name.as_bytes());
+    int_field(&mut f, 3, number);
+    int_field(&mut f, 4, 1);
+    int_field(&mut f, 5, kind);
+    if !type_name.is_empty() {
+        bytes_field(&mut f, 6, type_name.as_bytes());
+    }
+    f
+}
+
+/// A message `name` of `fields`.
+fn message_of(name: &str, fields: &[Vec<u8>]) -> Vec<u8> {
+    let mut m = Vec::new();
+    bytes_field(&mut m, 1, name.as_bytes());
+    for f in fields {
+        bytes_field(&mut m, 2, f);
+    }
+    m
+}
+
+/// The refusal of a schema whose expansion or names no reservation covers: not an out-of-memory
+/// error (the pool holds the record), but a refusal naming the limit, for both layouts.
+fn assert_refused(env: &Env, set: &'static [u8], full: &str, name: &str, says: &str) {
+    for layout in layouts() {
+        let schemas: &[build::Sch<'_>] = &[(1, full, "protobuf", set)];
+        let channels: &[Chan] = &[(1, 1, "/a", "protobuf", &[])];
+        let w = build::write(layout, schemas, channels, &messages(3, b""));
+        let file = env.put(&format!("{name}-{}.mcap", layout.summary), w.bytes);
+        let o = env.options(&[("decode", "typed")]);
+        let e = env
+            .metadata(&file, &o, LARGE)
+            .expect_err("refused before it is built");
+        assert!(!out_of_memory(&e), "{name} {layout:?}: {e}");
+        assert!(e.to_string().contains(says), "{name} {layout:?}: {e}");
+    }
+}
+
+#[test]
+fn a_protobuf_schema_that_fans_out_over_many_fields_is_refused() {
+    // 11 messages, each with two fields of the next, the last with 1,000 int64 fields: 15 KB of
+    // schema that expands to about a million fields (451 MiB built, with 2 MiB reserved before).
+    let env = Env::new();
+    let wide: Vec<Vec<u8>> = (0..1000)
+        .map(|i| field_of(&format!("f{i}"), i + 1, 3, ""))
+        .collect();
+    let mut messages = Vec::new();
+    for i in 0..10 {
+        let next = format!(".t.M{}", i + 1);
+        messages.push(message_of(
+            &format!("M{i}"),
+            &[field_of("a", 1, 11, &next), field_of("b", 2, 11, &next)],
+        ));
+    }
+    messages.push(message_of("M10", &wide));
+    let set = descriptor_of("t", &messages);
+    assert!(set.len() < 20_000, "{}", set.len());
+    assert_refused(&env, set, "t.M0", "fanout", "expands to more than");
+}
+
+#[test]
+fn a_protobuf_schema_whose_names_repeat_a_long_package_is_refused() {
+    // A package name of 1 MiB is part of the full name of each of 600 empty messages: 600 MiB of
+    // names from a 1 MiB file, before the parse is done.
+    let env = Env::new();
+    let package = "p".repeat(1 << 20);
+    let messages: Vec<Vec<u8>> = (0..600)
+        .map(|i| message_of(&format!("E{i}"), &[]))
+        .collect();
+    let set = descriptor_of(&package, &messages);
+    assert_refused(&env, set, "p.E0", "names", "message names total more than");
+}
+
+#[test]
+fn a_schema_past_the_limit_is_refused_by_name_even_in_a_small_pool() {
+    // 5 MB of JSON Schema: the refusal names the limit, not the 384 MiB it would have reserved.
+    let env = Env::new();
+    let doc = format!(
+        r#"{{"type":"object","properties":{{"a":{{"enum":[{}1]}}}}}}"#,
+        "1,".repeat(2_600_000)
+    );
+    let doc: &'static [u8] = Box::leak(doc.into_bytes().into_boxed_slice());
+    assert!(doc.len() > 4 << 20);
+    for layout in layouts() {
+        let schemas: &[build::Sch<'_>] = &[(1, "A", "jsonschema", doc)];
+        let channels: &[Chan] = &[(1, 1, "/a", "json", &[])];
+        let w = build::write(layout, schemas, channels, &messages(3, b"{}"));
+        let file = env.put(&format!("big-{}.mcap", layout.summary), w.bytes);
+        let o = env.options(&[("decode", "typed")]);
+        let e = env.metadata(&file, &o, SMALL).expect_err("refused");
+        assert!(!out_of_memory(&e), "{layout:?}: {e}");
+        assert!(e.to_string().contains("typed read parses"), "{e}");
+    }
+}

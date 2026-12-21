@@ -97,36 +97,32 @@ impl Decoder {
         options: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Result<Self, KrishivError> {
         let msg = set.message(message)?;
-        Self::of(set, &msg, options)
+        Self::of(set, &msg, options, schema::MAX_EXPANDED_FIELDS)
     }
 
-    /// A decoder of the message whose full name is exactly `name`, nested
-    /// messages included (an MCAP schema names its message so). A short name
-    /// does not match: it could pick another message of that name.
-    ///
-    /// # Errors
-    /// `PROTOBUF_MESSAGE_NOT_FOUND` when no message has that full name, else as
-    /// [`Self::new`].
+    /// The decoder of the message `name`, refusing a schema that expands to more than `max_fields` fields.
     pub(crate) fn for_full_name<'a>(
         set: &DescriptorSet,
         name: &str,
         options: impl IntoIterator<Item = (&'a str, &'a str)>,
+        max_fields: usize,
     ) -> Result<Self, KrishivError> {
         let msg = set.message_by_full_name(name).ok_or_else(|| {
             KrishivError::from(ProtobufMessageNotFound {
                 message_name: name.to_owned(),
             })
         })?;
-        Self::of(set, &msg, options)
+        Self::of(set, &msg, options, max_fields)
     }
 
     fn of<'a>(
         set: &DescriptorSet,
         msg: &MessageDescriptor,
         options: impl IntoIterator<Item = (&'a str, &'a str)>,
+        max_fields: usize,
     ) -> Result<Self, KrishivError> {
         let opts = ProtoOptions::parse(options)?;
-        let (spark, plan) = schema::build(msg, &opts)?;
+        let (spark, plan) = schema::build(msg, &opts, max_fields)?;
         let arrow = spark.to_arrow();
         let ambiguous = has_case_clash(&plan);
         let cost = Cost::of(&plan, &arrow);

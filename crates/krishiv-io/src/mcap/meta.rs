@@ -1209,7 +1209,9 @@ pub(crate) async fn read_meta(
                 scanned = scan_catalog(io, file, opts).await?;
                 &scanned
             };
-            // Parsing the schema takes many times its size: reserved first.
+            // A schema past the limit is refused with the message that names it, then the parse
+            // (many times the size of the schema) is reserved.
+            Typed::refuse_oversized(from, opts)?;
             let mut parse_mem = io.reservation();
             io.resize_reservation(&mut parse_mem, Typed::build_bytes(from, opts))
                 .await?;

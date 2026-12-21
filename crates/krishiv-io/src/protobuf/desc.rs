@@ -84,6 +84,10 @@ pub(crate) struct Pool {
     message_names: HashMap<String, usize>,
     /// The top-level messages of each file, files in set order.
     top_level: Vec<usize>,
+    /// Bytes of the full names declared so far, each counted twice (the message and the name index).
+    name_bytes: usize,
+    /// Set when [`declare`] stopped because `name_bytes` passed the budget of [`parse`].
+    names_over: bool,
 }
 
 /// A message type.
@@ -142,7 +146,14 @@ pub(crate) enum Refused {
 
 /// Reads a `FileDescriptorSet`. `Err` for bytes that are not one or an unresolvable type name; `Ok(Err(..))` for a file this
 /// reader refuses (editions) or an import that is not in the set.
-pub(crate) fn parse(bytes: &[u8]) -> Result<Result<Arc<Pool>, Refused>, Malformed> {
+///
+/// `name_budget` bounds the bytes of all the messages' full names (a package or message name repeats in the name of every message
+/// below it, so a small descriptor can name gigabytes); past it the set is refused (`Refused::Unsupported`) before the names are
+/// built. `usize::MAX` for no bound.
+pub(crate) fn parse(
+    bytes: &[u8],
+    name_budget: usize,
+) -> Result<Result<Arc<Pool>, Refused>, Malformed> {
     let mut files: Vec<FileProto> = Vec::new();
     for (number, raw) in tagged_values(bytes)? {
         if let (1, Raw::Len(b)) = (number, raw) {
@@ -169,7 +180,21 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Result<Arc<Pool>, Refused>, Malforme
             format!("{}.", f.package)
         };
         for m in &f.messages {
-            let id = declare(&mut pool, &mut enum_ids, m, &prefix, proto2, &mut pending)?;
+            let declared = declare(
+                &mut pool,
+                &mut enum_ids,
+                m,
+                &prefix,
+                proto2,
+                &mut pending,
+                name_budget,
+            );
+            if pool.names_over {
+                return Ok(Err(Refused::Unsupported(format!(
+                    "a protobuf descriptor whose message names total more than {name_budget} bytes"
+                ))));
+            }
+            let id = declared?;
             pool.top_level.push(id);
         }
         for e in &f.enums {
@@ -249,7 +274,15 @@ fn declare<'a>(
     prefix: &str,
     proto2: bool,
     pending: &mut Vec<(usize, &'a MessageProto)>,
+    name_budget: usize,
 ) -> Result<usize, Malformed> {
+    pool.name_bytes = pool
+        .name_bytes
+        .saturating_add(2 * (prefix.len() + m.name.len()));
+    if pool.name_bytes > name_budget {
+        pool.names_over = true;
+        return Err(Malformed);
+    }
     let full_name = format!("{prefix}{}", m.name);
     let id = pool.messages.len();
     pool.messages.push(MessageData {
@@ -265,7 +298,15 @@ fn declare<'a>(
     pending.push((id, m));
     let nested_prefix = format!("{full_name}.");
     for n in &m.nested {
-        declare(pool, enum_ids, n, &nested_prefix, proto2, pending)?;
+        declare(
+            pool,
+            enum_ids,
+            n,
+            &nested_prefix,
+            proto2,
+            pending,
+            name_budget,
+        )?;
     }
     for e in &m.enums {
         declare_enum(pool, enum_ids, e, &nested_prefix, proto2);

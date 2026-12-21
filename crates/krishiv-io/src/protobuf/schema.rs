@@ -27,7 +27,13 @@ pub(crate) const MAX_NESTING: usize = 100;
 /// each refer twice to the next would otherwise expand to about 2^30 leaves). Ordinary schemas are far below it.
 const MAX_EXPANDED_MESSAGES: usize = 100_000;
 
+/// The most fields (of every expanded message, counted over every field path) one schema may expand to. A message of 1,000
+/// fields reached by 1,000 paths is a million; ordinary schemas are far below it.
+pub(crate) const MAX_EXPANDED_FIELDS: usize = 1_000_000;
+
 std::thread_local! {
+    /// Fields of the message structs expanded so far, and the most allowed, by the derivation running on this thread.
+    static FIELDS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, MAX_EXPANDED_FIELDS)) };
     /// Message structs expanded so far by the schema derivation running on this thread.
     static EXPANDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -89,11 +95,13 @@ pub(crate) struct StructPlan {
     pub(crate) dummy: bool,
 }
 
-/// The root plan and Spark type of `msg`.
+/// The root plan and Spark type of `msg`, refusing a schema that expands to more than `max_fields` fields.
 pub(crate) fn build(
     msg: &MessageDescriptor,
     opts: &ProtoOptions,
+    max_fields: usize,
 ) -> Result<(DataType, StructPlan), KrishivError> {
+    FIELDS.with(|c| c.set((0, max_fields)));
     let existing = HashMap::from([(msg.full_name().to_owned(), 1)]);
     EXPANDED.with(|c| c.set(0));
     let (fields, plan) = struct_of(msg, &existing, opts, 0)?;
@@ -129,6 +137,17 @@ fn struct_of(
     if expanded > MAX_EXPANDED_MESSAGES {
         return Err(unsupported(format!(
             "a protobuf schema that expands to more than {MAX_EXPANDED_MESSAGES} messages (at {})",
+            msg.full_name()
+        )));
+    }
+    let (seen, max_fields) = FIELDS.with(|c| {
+        let (n, max) = c.get();
+        c.set((n.saturating_add(msg.fields().count()), max));
+        c.get()
+    });
+    if seen > max_fields {
+        return Err(unsupported(format!(
+            "a protobuf schema that expands to more than {max_fields} fields (at {})",
             msg.full_name()
         )));
     }

@@ -139,9 +139,15 @@ impl Typed {
                     ));
                 };
                 too_big(s)?;
-                let set = DescriptorSet::parse(&s.data).map_err(FormatError::Other)?;
-                let decoder = protobuf::Decoder::for_full_name(&set, &s.name, std::iter::empty())
+                let set = DescriptorSet::parse_bounded(&s.data, PROTOBUF_NAME_BYTES)
                     .map_err(FormatError::Other)?;
+                let decoder = protobuf::Decoder::for_full_name(
+                    &set,
+                    &s.name,
+                    std::iter::empty(),
+                    PROTOBUF_MAX_FIELDS,
+                )
+                .map_err(FormatError::Other)?;
                 Ok(Self::Protobuf {
                     decoder,
                     descriptor_bytes: s.data.len(),
@@ -197,7 +203,9 @@ impl Typed {
                     .data
                     .len()
                     .min(MAX_SCHEMA_BYTES)
-                    .saturating_mul(PROTOBUF_PARSE_BYTES),
+                    .saturating_mul(PROTOBUF_PARSE_BYTES)
+                    .saturating_add(PROTOBUF_NAME_BYTES.saturating_mul(2))
+                    .saturating_add(PROTOBUF_MAX_FIELDS.saturating_mul(PROTOBUF_FIELD_BYTES)),
                 "jsonschema" if opts.message_schema.is_none() => s
                     .data
                     .len()
@@ -208,6 +216,24 @@ impl Typed {
             .max()
             .unwrap_or(0)
             .max(ddl)
+    }
+
+    /// Refuses a schema above [`MAX_SCHEMA_BYTES`] that [`Self::of`] would parse, before anything is reserved for the parse (so a small
+    /// pool reports the limit, not `UNABLE_TO_ACQUIRE_MEMORY` for the 4 MiB it would have asked for).
+    pub(crate) fn refuse_oversized(catalog: &Catalog, opts: &McapOptions) -> FormatResult<()> {
+        for s in catalog
+            .channels
+            .values()
+            .filter(|ch| selected(&ch.topic, opts))
+            .filter_map(|ch| catalog.schema_of(ch))
+        {
+            match &*s.encoding {
+                "protobuf" => too_big(s)?,
+                "jsonschema" if opts.message_schema.is_none() => too_big(s)?,
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     fn json(target: ArrowType, from_channel: bool) -> Self {
@@ -433,8 +459,20 @@ const PROTOBUF_SCHEMA_BYTES: usize = 64;
 const PROTOBUF_PARSE_BYTES: usize = 160;
 
 /// Bytes of memory the parse of a JSON Schema takes at its peak for each
-/// byte of its text, at most: an `enum` of `{"":1}` takes 94 (measured).
-const JSON_PARSE_BYTES: usize = 96;
+/// byte of its text, at most: an `enum` of `{"":1}` takes 94 and one of `{"":{"":1}}` 107 (measured).
+const JSON_PARSE_BYTES: usize = 112;
+
+/// The most bytes the full names of a protobuf schema's messages may total, each counted twice (a package or message name repeats
+/// in the name of every message below it, so a small descriptor can name gigabytes): far above a real schema. Reserved twice over
+/// by [`Typed::build_bytes`].
+const PROTOBUF_NAME_BYTES: usize = 4 << 20;
+
+/// The most fields a protobuf schema may expand to, counted over every field path (a message reached by two paths counts twice):
+/// far above a real schema.
+const PROTOBUF_MAX_FIELDS: usize = 16 * 1024;
+
+/// Bytes the type and plan built for one expanded field take, at most (measured at about 450).
+const PROTOBUF_FIELD_BYTES: usize = 1024;
 
 /// The largest schema (protobuf descriptor set or JSON Schema) a typed read
 /// parses, in bytes: far above any real one, and the ceiling of what
