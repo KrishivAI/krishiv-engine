@@ -742,6 +742,24 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES" : {
+    "message" : [
+      "The streaming query refused to start: checkpoint <file> was written by Krishiv <version> for a plan that uses features [<missing>], which this build does not implement. Start the query with Krishiv <version> or a newer build."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_STREAM_FAILED_STARTS_LIMIT" : {
+    "message" : [
+      "The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STREAM_STATE_ANCESTRY_LIMIT" : {
+    "message" : [
+      "The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0)."
+    ],
+    "sqlState" : "54000"
+  },
   "KRISHIV_SUBSTITUTION_LIMIT" : {
     "message" : [
       "The <what> of a ${..} substitution exceeds <limit>."

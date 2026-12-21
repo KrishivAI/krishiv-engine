@@ -971,6 +971,30 @@ SQLSTATE `22023`.
 requirement failed: Percentiles must be in the range [0, 1]
 ~~~
 
+## KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES
+
+SQLSTATE `0A000`.
+
+~~~text
+The streaming query refused to start: checkpoint <file> was written by Krishiv <version> for a plan that uses features [<missing>], which this build does not implement. Start the query with Krishiv <version> or a newer build.
+~~~
+
+## KRISHIV_STREAM_FAILED_STARTS_LIMIT
+
+SQLSTATE `54000`.
+
+~~~text
+The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count.
+~~~
+
+## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT
+
+SQLSTATE `54000`.
+
+~~~text
+The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0).
+~~~
+
 ## KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE
 
 SQLSTATE `22023`.
