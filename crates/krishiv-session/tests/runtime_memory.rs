@@ -275,3 +275,72 @@ fn a_session_limit_bounds_the_footer_reads() {
         .unwrap();
     assert_eq!(sums.value(0), 6);
 }
+
+/// A collected result larger than the query's memory limit comes back
+/// whole instead of hanging (MEM-HANG, 2026-12-18): a driver ahead of the
+/// result's order waits for its turn while its scan holds a decode share,
+/// and the driver whose turn it is waits in the scan gate for that share.
+/// The waiting driver's share is parked and the turn holder passes it, so
+/// the wait ends; no other driver passes it, so the gate's bytes stay
+/// bounded (reviews of 99b75f33b and 1f31ca8de: a turn kept past its
+/// morsel, or held before a driver's first claim, let each driver pass
+/// once, 65.9 MB unreserved at 12 drivers and 147.4 MB at 24). The whole
+/// table, about 480 MB of rows under a 32 MB limit, read by 12 and by 24
+/// ordered drivers: the scans' over-commit stays under a quarter of the
+/// limit and the reserved peak within the limit. Bounded: a hang fails
+/// within two minutes.
+fn collect_the_whole_table(drivers: usize) {
+    let top = tempfile::tempdir().unwrap();
+    let dir = top.path().join("p").display().to_string();
+    let rows = 400_000_usize;
+    {
+        let s = Session::builder().build().unwrap();
+        let create = format!(
+            "CREATE TABLE t USING parquet LOCATION '{dir}' AS \
+             SELECT id, repeat(cast(id AS STRING), 200) s FROM range(0, 400000)"
+        );
+        block_on(async { s.sql(&create).await?.collect().await }).unwrap();
+    }
+    // The drivers whatever the host has.
+    let executor = krishiv_exec::TokioExecutor::new(&krishiv_exec::ExecutorConfig {
+        compute_threads: drivers,
+        io_threads: 2,
+        blocking_threads: 4,
+        io_blocking_threads: 2,
+        release_when_idle: true,
+    })
+    .unwrap();
+    let limit = 32_u64 << 20;
+    let rt = EngineRuntime::builder()
+        .executor(executor)
+        .config("krishiv.memory.limit", "32MB")
+        .build()
+        .unwrap();
+    let s = Session::builder().runtime(rt).build().unwrap();
+    let q = format!("SELECT cast(s AS BINARY) c FROM parquet.`{dir}` WHERE id < {rows}");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let r = block_on(async { s.sql(&q).await?.collect_with_profile().await });
+        let _ = tx.send(
+            r.map(|(b, p)| (row_count(&b), p.metrics.memory))
+                .map_err(|e| e.to_string()),
+        );
+    });
+    let (got, memory) = rx
+        .recv_timeout(std::time::Duration::from_secs(120))
+        .expect("the query hung")
+        .unwrap();
+    assert_eq!(got, rows);
+    assert!(memory.peak_reserved <= limit, "{memory:?}");
+    assert!(memory.scan_unreserved_peak <= limit / 4, "{memory:?}");
+}
+
+#[test]
+fn a_collected_result_larger_than_the_limit_does_not_hang() {
+    collect_the_whole_table(12);
+}
+
+#[test]
+fn a_collected_result_read_by_24_drivers_stays_bounded() {
+    collect_the_whole_table(24);
+}

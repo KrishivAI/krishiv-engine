@@ -1072,6 +1072,7 @@ pub fn krishiv_session::catalog_registry::ServerIdentity::invalidate(&self, &kri
 pub fn krishiv_session::catalog_registry::ServerIdentity::list_namespaces<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::vec::Vec<alloc::string::String>>>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::list_tables<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::string::String>>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::load_declared<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::load_declared_with<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm, core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::load_procedure<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_session::catalog_registry::ScanInputs, &'a str) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::sync::Arc<dyn krishiv_plan::procedure::Procedure>>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::load_table<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_plan::analyzer::catalog::TableMeta>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::refresh<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
@@ -1085,6 +1086,7 @@ pub fn krishiv_session::catalog_registry::CallerCatalog::invalidate(&self, &kris
 pub fn krishiv_session::catalog_registry::CallerCatalog::list_namespaces<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::vec::Vec<alloc::string::String>>>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::CallerCatalog::list_tables<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::string::String>>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::CallerCatalog::load_declared<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::CallerCatalog::load_declared_with<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm, core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::CallerCatalog::load_procedure<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_session::catalog_registry::ScanInputs, &'a str) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::sync::Arc<dyn krishiv_plan::procedure::Procedure>>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::CallerCatalog::load_table<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_plan::analyzer::catalog::TableMeta>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::CallerCatalog::refresh<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
@@ -1095,6 +1097,7 @@ pub fn krishiv_session::catalog_registry::ServerIdentity::invalidate(&self, &kri
 pub fn krishiv_session::catalog_registry::ServerIdentity::list_namespaces<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::vec::Vec<alloc::string::String>>>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::list_tables<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::string::String>>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::load_declared<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::load_declared_with<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm, core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::load_procedure<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_session::catalog_registry::ScanInputs, &'a str) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::sync::Arc<dyn krishiv_plan::procedure::Procedure>>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::load_table<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_plan::analyzer::catalog::TableMeta>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::refresh<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
@@ -1884,6 +1887,7 @@ pub fn krishiv_session::functions::vector_sum(krishiv_session::Column) -> krishi
 pub fn krishiv_session::functions::version() -> krishiv_session::Column
 pub fn krishiv_session::functions::weekday(krishiv_session::Column) -> krishiv_session::Column
 pub fn krishiv_session::functions::weekofyear(krishiv_session::Column) -> krishiv_session::Column
+pub fn krishiv_session::functions::when(krishiv_session::Column, krishiv_session::Column) -> krishiv_session::Column
 pub fn krishiv_session::functions::width_bucket(krishiv_session::Column, krishiv_session::Column, krishiv_session::Column, impl krishiv_session::functions::IntOrColumn) -> krishiv_session::Column
 pub fn krishiv_session::functions::xxhash64(impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::Column
 pub fn krishiv_session::functions::year(krishiv_session::Column) -> krishiv_session::Column
@@ -2385,28 +2389,45 @@ pub fn krishiv_session::Column::alias(self, &str) -> Self
 pub fn krishiv_session::Column::alias_all(self, alloc::vec::Vec<alloc::string::String>) -> Self
 pub fn krishiv_session::Column::and(self, impl core::convert::Into<Self>) -> Self
 pub fn krishiv_session::Column::asc(self) -> Self
+pub fn krishiv_session::Column::asc_nulls_first(self) -> Self
 pub fn krishiv_session::Column::asc_nulls_last(self) -> Self
+pub fn krishiv_session::Column::astype(self, krishiv_types::data_type::DataType) -> Self
 pub fn krishiv_session::Column::between(self, impl core::convert::Into<Self>, impl core::convert::Into<Self>) -> Self
+pub fn krishiv_session::Column::bitwise_and(self, impl core::convert::Into<Self>) -> Self
+pub fn krishiv_session::Column::bitwise_or(self, impl core::convert::Into<Self>) -> Self
+pub fn krishiv_session::Column::bitwise_xor(self, impl core::convert::Into<Self>) -> Self
 pub fn krishiv_session::Column::cast(self, krishiv_types::data_type::DataType) -> Self
+pub fn krishiv_session::Column::contains(self, Self) -> Self
 pub fn krishiv_session::Column::desc(self) -> Self
 pub fn krishiv_session::Column::desc_nulls_first(self) -> Self
+pub fn krishiv_session::Column::desc_nulls_last(self) -> Self
 pub fn krishiv_session::Column::drop_fields(self, alloc::vec::Vec<alloc::string::String>) -> Self
+pub fn krishiv_session::Column::endswith(self, Self) -> Self
 pub fn krishiv_session::Column::eq(self, impl core::convert::Into<Self>) -> Self
 pub fn krishiv_session::Column::eq_null_safe(self, impl core::convert::Into<Self>) -> Self
 pub fn krishiv_session::Column::get_field(self, &str) -> Self
+pub fn krishiv_session::Column::get_item(self, Self) -> Self
 pub fn krishiv_session::Column::gt(self, impl core::convert::Into<Self>) -> Self
 pub fn krishiv_session::Column::gt_eq(self, impl core::convert::Into<Self>) -> Self
+pub fn krishiv_session::Column::ilike(self, &str) -> Self
 pub fn krishiv_session::Column::is_in(self, impl core::iter::traits::collect::IntoIterator<Item = Self>) -> Self
+pub fn krishiv_session::Column::is_nan(self) -> Self
 pub fn krishiv_session::Column::is_not_null(self) -> Self
 pub fn krishiv_session::Column::is_null(self) -> Self
 pub fn krishiv_session::Column::like(self, &str) -> Self
 pub fn krishiv_session::Column::lt(self, impl core::convert::Into<Self>) -> Self
 pub fn krishiv_session::Column::lt_eq(self, impl core::convert::Into<Self>) -> Self
+pub fn krishiv_session::Column::name(self, &str) -> Self
 pub fn krishiv_session::Column::not_eq(self, impl core::convert::Into<Self>) -> Self
 pub fn krishiv_session::Column::or(self, impl core::convert::Into<Self>) -> Self
+pub fn krishiv_session::Column::rlike(self, &str) -> Self
+pub fn krishiv_session::Column::startswith(self, Self) -> Self
+pub fn krishiv_session::Column::substr(self, Self, Self) -> Self
 pub fn krishiv_session::Column::try_cast(self, krishiv_types::data_type::DataType) -> Self
+pub fn krishiv_session::Column::when(self, Self, Self) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub fn krishiv_session::Column::with_field(self, &str, Self) -> Self
 impl krishiv_session::Column
+pub fn krishiv_session::Column::otherwise(self, Self) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub fn krishiv_session::Column::over(self, krishiv_session::WindowSpec) -> Self
 impl core::clone::Clone for krishiv_session::Column
 pub fn krishiv_session::Column::clone(&self) -> krishiv_session::Column
@@ -2483,6 +2504,10 @@ pub fn krishiv_session::DataFrame::col(&self, &str) -> krishiv_session::Column
 pub async fn krishiv_session::DataFrame::collect(&self) -> core::result::Result<alloc::vec::Vec<arrow_array::record_batch::RecordBatch>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::DataFrame::cross_join(&self, &Self) -> Self
 pub fn krishiv_session::DataFrame::cube(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::Into<krishiv_session::Column>>) -> krishiv_session::GroupedData
+pub async fn krishiv_session::DataFrame::corr(&self, col1: &str, col2: &str) -> core::result::Result<f64, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::cov(&self, col1: &str, col2: &str) -> core::result::Result<f64, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::crosstab(&self, &str, &str) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::describe(&self, &[&str]) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::execute_stream(&self) -> core::result::Result<krishiv_session::RecordBatchStream, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::explain(&self, krishiv_session::ExplainMode) -> core::result::Result<alloc::string::String, krishiv_common::error::KrishivError>
 pub fn krishiv_session::DataFrame::filter(&self, krishiv_session::Column) -> Self
@@ -2498,9 +2523,14 @@ pub fn krishiv_session::DataFrame::persist(&self, krishiv_session::StorageLevel)
 pub fn krishiv_session::DataFrame::rollup(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::Into<krishiv_session::Column>>) -> krishiv_session::GroupedData
 pub fn krishiv_session::DataFrame::sample(&self, bool, f64, i64) -> Self
 pub async fn krishiv_session::DataFrame::schema(&self) -> core::result::Result<arrow_schema::schema::SchemaRef, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::schema_tree_string(&self) -> core::result::Result<alloc::string::String, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::show(&self) -> core::result::Result<(), krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::show_string(&self, usize, usize, bool) -> core::result::Result<alloc::string::String, krishiv_common::error::KrishivError>
+pub fn krishiv_session::DataFrame::sample_by(&self, column: &krishiv_session::Column, fractions: impl core::iter::traits::collect::IntoIterator<Item = (krishiv_session::Column, f64)>, seed: core::option::Option<i64>) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub fn krishiv_session::DataFrame::select(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::Into<krishiv_session::Column>>) -> Self
 pub fn krishiv_session::DataFrame::select_expr(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::storage_level(&self) -> core::result::Result<krishiv_session::StorageLevel, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::summary(&self, &[&str]) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::unpersist(&self) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub fn krishiv_session::DataFrame::unpivot(&self, impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>, impl core::iter::traits::collect::IntoIterator<Item = (alloc::string::String, krishiv_session::Column)>, &str, &str) -> Self
 pub async fn krishiv_session::DataFrame::warnings(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, krishiv_common::error::KrishivError>
@@ -2531,6 +2561,27 @@ pub async fn krishiv_session::DataFrame::explain_analyze_verbose(&self) -> core:
 pub async fn krishiv_session::DataFrame::explain_analyze_with(&self, krishiv_session::GraphFormat) -> core::result::Result<alloc::string::String, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::explain_verbose(&self) -> core::result::Result<krishiv_session::ExplainVerbose, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::DataFrame::explain_verbose_with(&self, krishiv_session::GraphFormat) -> core::result::Result<alloc::string::String, krishiv_common::error::KrishivError>
+impl krishiv_session::DataFrame
+pub async fn krishiv_session::DataFrame::columns(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::print_schema(&self) -> core::result::Result<(), krishiv_common::error::KrishivError>
+pub fn krishiv_session::DataFrame::drop(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> Self
+pub fn krishiv_session::DataFrame::drop_duplicates(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> Self
+pub fn krishiv_session::DataFrame::dropna(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>, core::option::Option<u32>) -> Self
+pub async fn krishiv_session::DataFrame::dtypes(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String)>, krishiv_common::error::KrishivError>
+pub fn krishiv_session::DataFrame::fillna(&self, krishiv_session::Column, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> Self
+pub async fn krishiv_session::DataFrame::first(&self) -> core::result::Result<core::option::Option<arrow_array::record_batch::RecordBatch>, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::head(&self, i32) -> core::result::Result<alloc::vec::Vec<arrow_array::record_batch::RecordBatch>, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::is_empty(&self) -> core::result::Result<bool, krishiv_common::error::KrishivError>
+pub fn krishiv_session::DataFrame::melt(&self, impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>, impl core::iter::traits::collect::IntoIterator<Item = (alloc::string::String, krishiv_session::Column)>, &str, &str) -> Self
+pub fn krishiv_session::DataFrame::replace(&self, impl core::iter::traits::collect::IntoIterator<Item = (krishiv_session::Column, krishiv_session::Column)>, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> Self
+pub fn krishiv_session::DataFrame::spark_session(&self) -> &krishiv_session::Session
+pub async fn krishiv_session::DataFrame::tail(&self, i32) -> core::result::Result<alloc::vec::Vec<arrow_array::record_batch::RecordBatch>, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::DataFrame::take(&self, i32) -> core::result::Result<alloc::vec::Vec<arrow_array::record_batch::RecordBatch>, krishiv_common::error::KrishivError>
+pub fn krishiv_session::DataFrame::transform(&self, impl core::ops::function::FnOnce(&Self) -> Self) -> Self
+pub fn krishiv_session::DataFrame::union_all(&self, &Self) -> Self
+pub fn krishiv_session::DataFrame::with_column_renamed(&self, &str, &str) -> Self
+pub fn krishiv_session::DataFrame::with_columns<'a>(&self, impl core::iter::traits::collect::IntoIterator<Item = (&'a str, krishiv_session::Column)>) -> Self
+pub fn krishiv_session::DataFrame::with_columns_renamed<'a>(&self, impl core::iter::traits::collect::IntoIterator<Item = (&'a str, &'a str)>) -> Self
 impl krishiv_session::DataFrame
 pub async fn krishiv_session::DataFrame::count(&self) -> core::result::Result<u64, krishiv_common::error::KrishivError>
 impl krishiv_session::DataFrame
@@ -2567,12 +2618,17 @@ impl core::fmt::Debug for krishiv_session::DataFrame
 pub fn krishiv_session::DataFrame::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct krishiv_session::DataFrameReader
 impl krishiv_session::DataFrameReader
+pub fn krishiv_session::DataFrameReader::csv<S: core::convert::AsRef<str>>(self, impl core::iter::traits::collect::IntoIterator<Item = S>) -> krishiv_session::DataFrame
 pub fn krishiv_session::DataFrameReader::format(self, &str) -> Self
+pub fn krishiv_session::DataFrameReader::json<S: core::convert::AsRef<str>>(self, impl core::iter::traits::collect::IntoIterator<Item = S>) -> krishiv_session::DataFrame
 pub fn krishiv_session::DataFrameReader::load<S: core::convert::AsRef<str>>(self, impl core::iter::traits::collect::IntoIterator<Item = S>) -> krishiv_session::DataFrame
 pub fn krishiv_session::DataFrameReader::option(self, &str, &str) -> Self
+pub fn krishiv_session::DataFrameReader::options<'a>(self, impl core::iter::traits::collect::IntoIterator<Item = (&'a str, &'a str)>) -> Self
 pub fn krishiv_session::DataFrameReader::parquet<S: core::convert::AsRef<str>>(self, impl core::iter::traits::collect::IntoIterator<Item = S>) -> krishiv_session::DataFrame
 pub fn krishiv_session::DataFrameReader::schema(self, krishiv_types::nested::StructType) -> Self
 pub fn krishiv_session::DataFrameReader::schema_ddl(self, &str) -> core::result::Result<Self, krishiv_common::error::KrishivError>
+pub fn krishiv_session::DataFrameReader::table(self, &str) -> krishiv_session::DataFrame
+pub fn krishiv_session::DataFrameReader::text<S: core::convert::AsRef<str>>(self, impl core::iter::traits::collect::IntoIterator<Item = S>) -> krishiv_session::DataFrame
 pub fn krishiv_session::DataFrameReader::xml<S: core::convert::AsRef<str>>(self, impl core::iter::traits::collect::IntoIterator<Item = S>) -> krishiv_session::DataFrame
 impl core::clone::Clone for krishiv_session::DataFrameReader
 pub fn krishiv_session::DataFrameReader::clone(&self) -> krishiv_session::DataFrameReader
@@ -2701,6 +2757,13 @@ impl krishiv_session::GroupedData
 pub fn krishiv_session::GroupedData::agg(&self, impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> krishiv_session::DataFrame
 impl krishiv_session::GroupedData
 pub fn krishiv_session::GroupedData::apply_in_python(&self, &krishiv_session::PythonUdfDef, u32) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
+impl krishiv_session::GroupedData
+pub async fn krishiv_session::GroupedData::avg(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
+pub fn krishiv_session::GroupedData::count(&self) -> krishiv_session::DataFrame
+pub async fn krishiv_session::GroupedData::max(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::GroupedData::mean(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::GroupedData::min(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::GroupedData::sum(&self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::AsRef<str>>) -> core::result::Result<krishiv_session::DataFrame, krishiv_common::error::KrishivError>
 impl krishiv_session::GroupedData
 pub fn krishiv_session::GroupedData::pivot(&self, krishiv_session::Column, impl core::iter::traits::collect::IntoIterator<Item = krishiv_session::Column>) -> Self
 impl core::clone::Clone for krishiv_session::GroupedData
@@ -3316,11 +3379,14 @@ pub fn krishiv_session::Unlimited::queued_group(&self, &krishiv_session::QueryRe
 pub fn krishiv_session::Unlimited::uses_estimate(&self) -> bool
 pub struct krishiv_session::WindowSpec
 impl krishiv_session::WindowSpec
+pub const fn krishiv_session::WindowSpec::current_row() -> i64
 pub fn krishiv_session::WindowSpec::new() -> Self
 pub fn krishiv_session::WindowSpec::order_by(self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::Into<krishiv_session::Column>>) -> Self
 pub fn krishiv_session::WindowSpec::partition_by(self, impl core::iter::traits::collect::IntoIterator<Item = impl core::convert::Into<krishiv_session::Column>>) -> Self
 pub fn krishiv_session::WindowSpec::range_between(self, i64, i64) -> Self
 pub fn krishiv_session::WindowSpec::rows_between(self, i64, i64) -> Self
+pub const fn krishiv_session::WindowSpec::unbounded_following() -> i64
+pub const fn krishiv_session::WindowSpec::unbounded_preceding() -> i64
 impl core::clone::Clone for krishiv_session::WindowSpec
 pub fn krishiv_session::WindowSpec::clone(&self) -> krishiv_session::WindowSpec
 impl core::cmp::Eq for krishiv_session::WindowSpec

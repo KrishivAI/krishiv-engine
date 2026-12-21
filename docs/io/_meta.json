@@ -8,5 +8,6 @@
   "orc": "ORC",
   "mcap": "MCAP (preview)",
   "binaryFile": "Binary files",
-  "xml": "XML"
+  "xml": "XML",
+  "excel": "Excel"
 }

@@ -66,10 +66,11 @@ impl FormatRegistry {
         }
     }
 
-    /// The built-in formats (Parquet, CSV, Avro, JSON, text and ORC, which
-    /// reads but does not write) and MCAP, a Krishiv extension that is
-    /// read-only and in preview: the only formats a session sees, so no
-    /// other format becomes user-visible by accident.
+    /// The built-in formats (Parquet, CSV, Avro, JSON, text, ORC, which
+    /// reads but does not write, Excel and MCAP): the only formats a session
+    /// sees, so no other format becomes user-visible by accident. Excel and
+    /// MCAP are Krishiv extensions, not Apache Spark sources (see
+    /// [`crate::excel`]); MCAP is read-only and in preview.
     #[must_use]
     pub fn with_defaults() -> Self {
         let mut r = Self::new();
@@ -86,6 +87,7 @@ impl FormatRegistry {
         // Not a Spark source: a Krishiv extension, read-only, in preview.
         let _ = r.register(Arc::new(crate::mcap::McapFormat));
         let _ = r.register(Arc::new(crate::orc::OrcFormat));
+        let _ = r.register(Arc::new(crate::excel::ExcelFormat));
         r
     }
 
@@ -168,7 +170,7 @@ mod tests {
         let r = FormatRegistry::with_defaults();
         for name in [
             "parquet", "PARQUET", "csv", "CSV", "avro", "AVRO", "json", "JSON", "text", "TEXT",
-            "orc", "ORC",
+            "orc", "ORC", "excel", "Excel",
         ] {
             assert!(r.get(name).is_ok(), "{name}");
             assert!(r.contains(name), "{name}");
@@ -207,6 +209,7 @@ mod tests {
                 "avro",
                 "binaryFile",
                 "csv",
+                "excel",
                 "json",
                 "mcap",
                 "orc",

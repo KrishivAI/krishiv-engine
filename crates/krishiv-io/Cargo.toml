@@ -24,6 +24,10 @@ async-trait.workspace = true
 # Measures a Brotli Parquet page before its declared size is trusted (thrift_guard).
 brotli-decompressor.workspace = true
 bytes.workspace = true
+# The Excel reader (`src/excel/`).
+calamine.workspace = true
+cfb.workspace = true
+zip.workspace = true
 bzip2.workspace = true
 flate2.workspace = true
 # Not the `safe-encode`/`safe-decode` features: cargo unifies them workspace-wide and they switch arrow-ipc's LZ4 spill
@@ -76,6 +80,8 @@ rustix.workspace = true
 
 [dev-dependencies]
 arrow-buffer.workspace = true
+# The heap peaks of the Excel reader (`tests/excel_memory.rs`).
+krishiv-alloc = { path = "../krishiv-alloc", features = ["heap-stats"] }
 criterion.workspace = true
 tempfile.workspace = true
 proptest = { workspace = true, features = ["std"] }
@@ -108,3 +114,7 @@ harness = false
 [[bench]]
 name = "runtime_filter"
 harness = false
+
+# `zip` is a dependency only to pin the version `excel/zip_guard.rs` was read against (root Cargo.toml).
+[package.metadata.cargo-machete]
+ignored = ["zip"]

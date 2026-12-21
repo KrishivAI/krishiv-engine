@@ -25,10 +25,11 @@ build checks that each registered format has a page here (`cargo xtask docs-io -
 | ORC | yes | no | yes (stripes) | — | [ORC](orc.md) |
 | MCAP (preview) | yes | no | yes (chunks), when the summary has statistics, lists every channel and schema, and has usable chunk and message indexes (conditions under [MCAP filters and splits](mcap.md#filters-and-splits)) | none (read only) | [MCAP](mcap.md) |
 | XML | yes | yes | no | none | [XML](xml.md) |
+| Excel (Krishiv extension) | yes | no | no (a workbook is read whole) | n/a | [Excel](excel.md) |
 
 **Not available.** The other Spark file sources (`image`, `libsvm`) are recognised by name and refused with
-`KRISHIV_UNSUPPORTED_FEATURE`; an ORC write is refused the same way; any other name is `DATA_SOURCE_NOT_FOUND`. There is no Arrow IPC (Feather),
-Excel reader in 0.3 (Arrow IPC and your own formats can be read through a [Python data source](../connectors/python-data-sources.md)).
+`KRISHIV_UNSUPPORTED_FEATURE`; an ORC write is refused the same way; any other name is `DATA_SOURCE_NOT_FOUND`. There is no Arrow IPC (Feather)
+reader in 0.3 (Arrow IPC and your own formats can be read through a [Python data source](../connectors/python-data-sources.md)).
 JDBC is not available either: see [Connectors](../connectors/index.md#not-available-in-03).
 
 ## Options
