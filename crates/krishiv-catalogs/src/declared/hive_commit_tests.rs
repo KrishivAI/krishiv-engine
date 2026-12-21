@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use krishiv_common::error::ErrorClass;
 use krishiv_connectors_iceberg::pointer_store::spec::{
@@ -368,6 +368,37 @@ fn a_lock_not_granted_in_time_is_a_conflict() {
     assert_eq!(calls(&r, "alter_table_with_environment_context"), 0);
     assert_eq!(r.fake.state().unlocked.len(), 1);
     assert_eq!(r.swapped.load(Ordering::SeqCst), 0);
+}
+
+/// A swap future dropped while the lock is awaited stops the blocking task: it releases the lock and sends no alter.
+#[test]
+fn a_dropped_swap_stops_before_the_alter() {
+    let mut s = settings(true);
+    s.lock_timeout = Duration::from_secs(20);
+    let r = rig(
+        State {
+            lock_waits: usize::MAX,
+            ..State::default()
+        },
+        s,
+    );
+    let (new, old) = (metadata("00001"), metadata("00000"));
+    let rt = runtime();
+    let timed_out = rt.block_on(async {
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            r.store
+                .swap(&Pointer::new(BASE, None), Proposed::new(NEW, &new, &old)),
+        )
+        .await
+    });
+    assert!(timed_out.is_err(), "the swap should still be waiting");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while r.fake.state().unlocked.is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(r.fake.state().unlocked.len(), 1, "the lock is released");
+    assert_eq!(calls(&r, "alter_table_with_environment_context"), 0);
 }
 
 /// Another writer moved the pointer: a conflict found before the alter, the lock released.

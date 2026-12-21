@@ -42,6 +42,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -511,6 +512,13 @@ enum Stop {
     Unknown(String),
 }
 
+impl Stop {
+    /// The swap future was dropped before the alter went out.
+    fn cancelled() -> Self {
+        Self::Failed("the swap was cancelled before the alter was sent".to_owned())
+    }
+}
+
 impl HmsPointerStore {
     pub(crate) fn new(
         catalog: HiveCatalog,
@@ -556,7 +564,7 @@ impl HmsPointerStore {
     }
 
     /// Waits for the lock: `Conflict` when it is not granted in time.
-    fn acquire(&self, agent: &str) -> Result<i64, Stop> {
+    fn acquire(&self, agent: &str, stop: &AtomicBool) -> Result<i64, Stop> {
         let request = TableLock {
             database: self.database.clone(),
             table: self.table.clone(),
@@ -582,6 +590,10 @@ impl HmsPointerStore {
                 self.release(id);
                 return Err(Stop::Conflict);
             };
+            if stop.load(Ordering::Acquire) {
+                self.release(id);
+                return Err(Stop::cancelled());
+            }
             std::thread::sleep(wait.min(left));
             wait = wait.mul_f64(1.5).min(self.settings.lock_check_max);
             state = match self.catalog.call(|c| c.check_lock(id)) {
@@ -614,7 +626,16 @@ impl HmsPointerStore {
     }
 
     /// The swap on the blocking pool.
-    fn swap_blocking(&self, base: &str, proposed: &Proposed<'_>, lock: bool) -> Result<(), Stop> {
+    ///
+    /// `stop` is set when the swap future was dropped: it is checked before the lock, while waiting for it and
+    /// before the alter, so a cancelled swap never sends the alter (once sent, it cannot be taken back).
+    fn swap_blocking(
+        &self,
+        base: &str,
+        proposed: &Proposed<'_>,
+        lock: bool,
+        stop: &AtomicBool,
+    ) -> Result<(), Stop> {
         if proposed.metadata.properties().contains_key(ENCRYPTION_KEY) {
             return Err(Stop::Failed(
                 "an encrypted Iceberg table (encryption.key-id)".to_owned(),
@@ -629,12 +650,15 @@ impl HmsPointerStore {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos())
         );
+        if stop.load(Ordering::Acquire) {
+            return Err(Stop::cancelled());
+        }
         let held = if lock {
-            Some((self.acquire(&agent)?, Instant::now()))
+            Some((self.acquire(&agent, stop)?, Instant::now()))
         } else {
             None
         };
-        let result = self.alter(base, proposed, held);
+        let result = self.alter(base, proposed, held, stop);
         if let Some((id, _)) = held {
             self.release(id);
         }
@@ -646,6 +670,7 @@ impl HmsPointerStore {
         base: &str,
         proposed: &Proposed<'_>,
         held: Option<(i64, Instant)>,
+        stop: &AtomicBool,
     ) -> Result<(), Stop> {
         let current = self.read_table()?;
         let pointer = current
@@ -656,11 +681,16 @@ impl HmsPointerStore {
             return Err(Stop::Conflict);
         }
         let table = altered_table(current, proposed, base, &self.settings).map_err(Stop::Failed)?;
+        // The lock is held only for the table read and this alter, so the interval (4 min by default) passes here
+        // only when the metastore is slow; Java heartbeats from a timer thread, which a blocking call cannot.
         if let Some((id, since)) = held
             && since.elapsed() >= self.settings.heartbeat_interval
             && let Err(e) = self.catalog.call(|c| c.heartbeat(id))
         {
             return Err(Stop::Failed(format!("the lock could not be kept ({e:?})")));
+        }
+        if stop.load(Ordering::Acquire) {
+            return Err(Stop::cancelled());
         }
         let mut environment =
             BTreeMap::from([("DO_NOT_UPDATE_STATS".to_owned(), "true".to_owned())]);
@@ -760,9 +790,13 @@ impl PointerStore for HmsPointerStore {
             new.base.clone(),
         );
         let (this, base_location) = (self.clone(), base.location.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        // Dropping the future (a cancelled query) stops a task that has not yet sent the alter.
+        let _on_drop = StopOnDrop(Arc::clone(&stop));
+        let task_stop = Arc::clone(&stop);
         let joined = tokio::task::spawn_blocking(move || {
             let proposed = Proposed::new(&location, &metadata, &base_metadata);
-            let done = this.swap_blocking(&base_location, &proposed, lock);
+            let done = this.swap_blocking(&base_location, &proposed, lock, &task_stop);
             // Invalidate here, not after the await: a dropped swap future must still
             // drop the cache when the alter went out.
             if matches!(done, Ok(()) | Err(Stop::Unknown(_))) {
@@ -782,5 +816,14 @@ impl PointerStore for HmsPointerStore {
                 SwapOutcome::Unknown(format!("the swap did not finish ({e})"))
             }
         }
+    }
+}
+
+/// Sets the flag when dropped.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
     }
 }
