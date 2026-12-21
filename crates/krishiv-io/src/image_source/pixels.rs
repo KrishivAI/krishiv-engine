@@ -4,7 +4,7 @@
 
 use std::io::Cursor;
 
-use image::{DynamicImage, ImageFormat, ImageReader, Limits};
+use image::{ColorType, DynamicImage, ImageDecoder as _, ImageFormat, ImageReader, Limits};
 
 /// One decoded image as Spark stores it.
 #[derive(Debug)]
@@ -16,29 +16,72 @@ pub(super) struct Pixels {
     pub(super) data: Vec<u8>,
 }
 
-/// Bytes a decode may hold at its peak, per pixel: a 16-bit RGBA PNG takes 8 decoded and 4 converted, a progressive
-/// JPEG 9 (`i16` coefficients of three components and the output). Measured on the worst files of each format.
-pub(super) const PEAK_BYTES_PER_PIXEL: u64 = 12;
-
-/// What [`probe`] found: the format (`None` for WBMP, which the `image` crate has no reader for) and the size.
-pub(super) type Probed = (Option<ImageFormat>, u32, u32);
+/// What [`probe`] found: the format (`None` for WBMP, which the `image` crate has no reader for), the size and
+/// what a decode holds at its peak beyond the file (see [`peak_bytes`]).
+pub(super) type Probed = (Option<ImageFormat>, u32, u32, u64);
 
 /// The format and size of a file, when it is an image of at most `max_pixels`.
 pub(super) fn probe(file: &[u8], max_pixels: u64) -> Option<Probed> {
     let r = ImageReader::new(Cursor::new(file))
         .with_guessed_format()
         .ok()?;
-    let (format, w, h) = match r.format() {
+    let (format, w, h, peak) = match r.format() {
         Some(format) => {
-            let (w, h) = r.into_dimensions().ok()?;
-            (Some(format), w, h)
+            let d = r.into_decoder().ok()?;
+            let (w, h) = d.dimensions();
+            let peak = peak_bytes(format, d.color_type(), w, h, d.total_bytes(), file);
+            (Some(format), w, h, peak)
         }
         None => {
             let (w, h, _) = wbmp_header(file)?;
-            (None, w, h)
+            // The 3-byte pixels are the whole decode.
+            (None, w, h, pixel_count(w, h).saturating_mul(3))
         }
     };
-    (u64::from(w) * u64::from(h) <= max_pixels).then_some((format, w, h))
+    (pixel_count(w, h) <= max_pixels).then_some((format, w, h, peak))
+}
+
+fn pixel_count(w: u32, h: u32) -> u64 {
+    u64::from(w) * u64::from(h)
+}
+
+/// Whether a JPEG has a progressive frame (`SOF2`). `FF C2` cannot occur inside entropy-coded data, where a `FF`
+/// byte is followed by `00`, so a match is a marker (or, rarely, bytes of a header segment: then it only reserves more).
+fn is_progressive_jpeg(file: &[u8]) -> bool {
+    file.windows(2).any(|p| p == [0xFF, 0xC2])
+}
+
+/// What decoding a file holds at its peak, beyond the file: the decoder's own buffer (`decoded` bytes, held twice
+/// by the TIFF codec, which copies `tiff`'s result into its own), the 8-bit output the converted image takes
+/// (`w * h * 1, 3 or 4`), and a progressive JPEG's coefficient planes (three `i16` components a pixel).
+/// Measured on the worst files of each format: 16-bit RGBA PNG 12 bytes a pixel, progressive JPEG 9, float RGBA
+/// TIFF 31, 8-bit baseline JPEG, BMP and WBMP 3.
+fn peak_bytes(
+    format: ImageFormat,
+    color: ColorType,
+    w: u32,
+    h: u32,
+    decoded: u64,
+    file: &[u8],
+) -> u64 {
+    let px = pixel_count(w, h);
+    let out_channels = if !color.has_color() {
+        1
+    } else if color.has_alpha() {
+        4
+    } else {
+        3
+    };
+    let copies = if format == ImageFormat::Tiff { 2 } else { 1 };
+    let coefficients = if format == ImageFormat::Jpeg && is_progressive_jpeg(file) {
+        px.saturating_mul(6)
+    } else {
+        0
+    };
+    decoded
+        .saturating_mul(copies)
+        .saturating_add(px.saturating_mul(out_channels))
+        .saturating_add(coefficients)
 }
 
 /// A WBMP's width, height and where its rows start: type 0, fixed header 0, two multi-byte integers, and rows of
@@ -86,14 +129,9 @@ fn wbmp_pixels(file: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// What a decode of `w` x `h` pixels holds at its peak.
-pub(super) fn peak_bytes(w: u32, h: u32) -> u64 {
-    u64::from(w) * u64::from(h) * PEAK_BYTES_PER_PIXEL
-}
-
 /// Decodes a file [`probe`] accepted.
 pub(super) fn decode(file: &[u8], probed: Probed, max_bytes: u64) -> Option<Pixels> {
-    let (format, w, h) = probed;
+    let (format, w, h, _) = probed;
     let Some(format) = format else {
         return Some(Pixels {
             height: i32::try_from(h).ok()?,
@@ -251,8 +289,70 @@ mod tests {
     }
 
     #[test]
-    fn the_peak_is_twelve_bytes_a_pixel() {
-        assert_eq!(super::peak_bytes(4, 3), 144);
-        assert_eq!(super::peak_bytes(1 << 13, 1 << 13), 12 << 26);
+    fn the_peak_follows_the_decoders_own_size() {
+        // A 4x3 24-bit BMP: 36 decoded bytes and 36 converted.
+        assert_eq!(super::probe(&bmp(), u64::MAX).expect("probe").3, 72);
+        // A 16-bit RGBA PNG's 8 decoded bytes a pixel and 4 converted: the 12 measured.
+        let px = 1u64 << 20;
+        let png16 = super::peak_bytes(
+            image::ImageFormat::Png,
+            image::ColorType::Rgba16,
+            1 << 10,
+            1 << 10,
+            px * 8,
+            &[],
+        );
+        assert_eq!(png16, px * 12);
+        // A float RGBA TIFF is held twice, plus its 8-bit output: 36 bytes a pixel reserved for the 31 measured.
+        let tiff = super::peak_bytes(
+            image::ImageFormat::Tiff,
+            image::ColorType::Rgba32F,
+            1 << 10,
+            1 << 10,
+            px * 16,
+            &[],
+        );
+        assert_eq!(tiff, px * 36);
+    }
+
+    #[test]
+    fn a_float_tiff_probes_at_its_held_size() {
+        let img = image::DynamicImage::ImageRgba32F(image::Rgba32FImage::new(8, 8));
+        let mut file = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut file, image::ImageFormat::Tiff)
+            .expect("encode");
+        // 16 bytes decoded, held twice, and 4 converted: 36 a pixel.
+        let probed = super::probe(file.get_ref(), u64::MAX).expect("probe");
+        assert_eq!(probed.3, 64 * 36);
+    }
+
+    #[test]
+    fn a_progressive_jpeg_reserves_its_coefficient_planes() {
+        let px = 1u64 << 20;
+        let at = |file: &[u8]| {
+            super::peak_bytes(
+                image::ImageFormat::Jpeg,
+                image::ColorType::Rgb8,
+                1 << 10,
+                1 << 10,
+                px * 3,
+                file,
+            )
+        };
+        assert_eq!(at(&[0xFF, 0xC0]), px * 6);
+        assert_eq!(at(&[0, 0xFF, 0xC2]), px * 12);
+    }
+
+    #[test]
+    fn a_huge_header_saturates_instead_of_overflowing() {
+        let peak = super::peak_bytes(
+            image::ImageFormat::Tiff,
+            image::ColorType::Rgba32F,
+            u32::MAX,
+            u32::MAX,
+            u64::MAX,
+            &[],
+        );
+        assert_eq!(peak, u64::MAX);
     }
 }

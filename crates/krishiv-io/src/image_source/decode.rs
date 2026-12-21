@@ -78,10 +78,7 @@ impl ImageDecoder {
 
     /// What decoding the probed file holds beyond the file itself.
     fn peak(&self) -> usize {
-        let wanted = self
-            .probed
-            .flatten()
-            .map_or(0, |(_, w, h)| pixels::peak_bytes(w, h));
+        let wanted = self.probed.flatten().map_or(0, |(_, _, _, peak)| peak);
         usize::try_from(wanted).unwrap_or(usize::MAX)
     }
 
@@ -90,7 +87,7 @@ impl ImageDecoder {
         let len = data.len();
         let mut b = BinaryViewBuilder::new();
         let block = b.append_block(Buffer::from_vec(data));
-        // A view's length and offset are 32 bits; the pixel limit keeps a buffer under 256 MiB.
+        // A view's length and offset are 32 bits; `step` makes a longer buffer an invalid image first.
         match (u32::try_from(len), len) {
             (Ok(n), 1..) => b
                 .try_append_view(block, 0, n)
@@ -148,11 +145,14 @@ impl Decoder for ImageDecoder {
         }
         self.done = true;
         let probed = self.probed.take().flatten();
+        // A view's length is 32 bits: a buffer past that (a WBMP has no decoder limit but `maxPixels`) is an
+        // invalid image, not a row with valid sizes and empty data.
         let pixels = self
             .file
             .take()
             .zip(probed)
-            .and_then(|(f, p)| pixels::decode(&f, p, MAX_DECODED_BYTES));
+            .and_then(|(f, p)| pixels::decode(&f, p, MAX_DECODED_BYTES))
+            .filter(|p| u32::try_from(p.data.len()).is_ok());
         if self.drop_invalid && pixels.is_none() {
             return Ok(Step::Done);
         }

@@ -11,7 +11,6 @@ use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt, memory::InMemory};
 
-use super::pixels::peak_bytes;
 use super::{ImageFormat, OPTIONS, data_schema};
 use crate::request::{ColumnPath, ScanRequest};
 use crate::{
@@ -105,7 +104,8 @@ fn assert_refused(got: crate::error::Result<Option<RecordBatch>>) {
 }
 
 fn held() -> usize {
-    bmp().len() + usize::try_from(peak_bytes(4, 3)).expect("small")
+    // The decoder holds its 36 bytes and the 36 converted ones.
+    bmp().len() + 72
 }
 
 #[tokio::test]

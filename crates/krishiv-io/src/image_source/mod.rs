@@ -46,7 +46,7 @@ static SPECS: [OptionSpec; 2] = [
         default: OptionDefault::Int(MAX_PIXELS),
         conf_fallback: Some(MAX_PIXELS_CONF),
         metadata_key: false,
-        doc: "The session's `krishiv.io.image.maxPixels`: an image of more pixels is a row with -1 sizes and empty data (Spark decodes it). Decoding reserves 12 bytes a pixel.",
+        doc: "The session's `krishiv.io.image.maxPixels`: an image of more pixels is a row with -1 sizes and empty data (Spark decodes it). Decoding reserves what the decoder reports for the image (a TIFF twice), plus the 8-bit output.",
     },
     OptionSpec {
         name: DROP_INVALID,

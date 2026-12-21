@@ -300,6 +300,8 @@ mod idle_runs;
 mod ignore_corrupt_parquet;
 #[path = "image_source_goldens.rs"]
 mod image_source_goldens;
+#[path = "image_source_memory.rs"]
+mod image_source_memory;
 #[path = "in_null_semantics.rs"]
 mod in_null_semantics;
 #[path = "in_subquery_positions.rs"]
