@@ -51,6 +51,8 @@ mod read_only;
 mod row_policies;
 #[path = "service/served_environment.rs"]
 mod served_environment;
+#[path = "service/session_open.rs"]
+mod session_open;
 #[path = "service/session_options.rs"]
 mod session_options;
 #[path = "service/updates.rs"]
@@ -117,6 +119,8 @@ struct Setup {
     factory: Option<Box<krishiv_connect_server::manager::SessionFactory>>,
     /// The server's base session (its config is every caller's default); a plain one when `None`.
     base: Option<Session>,
+    /// The platform's session-open check (MCP-E3); none when `None`.
+    gate: Option<Arc<krishiv_connect_server::auth::SessionOpenGate>>,
 }
 
 async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
@@ -126,6 +130,7 @@ async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
         limits,
         factory,
         base,
+        gate,
     } = setup;
     let dir = tempfile::tempdir().expect("tempdir");
     let auth = server_auth(dir.path());
@@ -136,7 +141,11 @@ async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
         Some(f) => f,
         None => role_sessions(base, &Config::new(), Arc::clone(&denials)).expect("factory"),
     };
-    let manager = Arc::new(SessionManager::new(factory, limits));
+    let manager = SessionManager::new(factory, limits);
+    let manager = Arc::new(match gate {
+        Some(gate) => manager.with_open_gate(gate),
+        None => manager,
+    });
     let connect_auth = || {
         ConnectAuth::new(Arc::clone(&auth) as Arc<dyn Authenticator>)
             .with_denials(Arc::clone(&denials))

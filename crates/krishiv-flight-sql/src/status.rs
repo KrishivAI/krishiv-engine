@@ -78,7 +78,10 @@ fn capped(message: String, error_id: &str) -> String {
 #[must_use]
 pub fn code_of(class: &str, sql_state: Option<&str>) -> Code {
     match class {
-        "KRISHIV_INSUFFICIENT_PERMISSIONS" => return Code::PermissionDenied,
+        "KRISHIV_INSUFFICIENT_PERMISSIONS" | "KRISHIV_COMPUTE_RUN_REQUIRED" => {
+            return Code::PermissionDenied;
+        }
+        "KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE" => return Code::Unavailable,
         "OPERATION_CANCELED" | "KRISHIV_QUERY_KILLED" => return Code::Cancelled,
         "KRISHIV_QUERY_TIMEOUT"
         | "KRISHIV_FLIGHT_SQL_FETCH_IDLE"
