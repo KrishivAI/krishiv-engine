@@ -54,7 +54,7 @@ use krishiv_exec::{
     ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdowns, Source, WorkloadClass,
 };
 use krishiv_io::ColumnPath;
-use krishiv_memory::ConsumerHandle;
+use krishiv_memory::{ConsumerHandle, Reservation};
 
 use super::append::WRITE_ID_PROP;
 use super::mv::{IcebergMvTable, head_id, internal, version_at};
@@ -168,10 +168,10 @@ impl IcebergMvTable {
         .boxed()
         .await?
         .with_write_target(target);
-        // The resolved set holds at most one entry per retraction and was charged to the pool while
-        // `resolve` collected it (file reference + entry bytes per candidate), so holding it whole
-        // adds no unaccounted memory; only the bitmaps staged below are settled per chunk.
-        let positions = self.resolve(w, &provider, change).boxed().await?;
+        // The resolved set holds at most one entry per retraction. `_held` charges it (file
+        // reference + entry bytes per candidate) to the pool until this function returns, after
+        // the commit, so the bitmaps staged below are settled per chunk on top of it.
+        let (positions, _held) = self.resolve(w, &provider, change).boxed().await?;
 
         let [query, sink, epoch] = commit.mark().iceberg_summary(commit.epoch());
         let write = MergeOnReadWrite::for_mv(
@@ -350,7 +350,7 @@ impl IcebergMvTable {
         w: &MvWriter,
         provider: &IcebergTableProvider,
         change: &MvDelta,
-    ) -> Result<Vec<RowId>, KrishivError> {
+    ) -> Result<(Vec<RowId>, Reservation), KrishivError> {
         let enc = change.encoder()?;
         // Every buffer of the resolution is charged to the sink's pool as it grows, so a
         // refusal comes before the buffers outgrow it.
@@ -384,7 +384,7 @@ impl IcebergMvTable {
             mem.grow(bytes).await?;
         }
         if remaining == 0 && fresh.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), mem));
         }
         let schema = change.schema();
         let identity = enc.columns().to_vec();
@@ -504,12 +504,15 @@ impl IcebergMvTable {
             remaining -= u64::try_from(heap.len()).unwrap_or(u64::MAX);
             out.extend(heap.into_iter().map(|c| (c.file, c.pos)));
         }
+        // The key maps and the candidates not kept are gone: charge only the kept set.
+        let kept: usize = out.iter().map(|(f, _)| f.len() + ENTRY_BYTES).sum();
+        mem.shrink(mem.size().saturating_sub(kept));
         if remaining > 0 {
             return Err(
                 change.mismatch(remaining, "retractions without a matching row in the table")
             );
         }
-        Ok(out)
+        Ok((out, mem))
     }
 }
 

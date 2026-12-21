@@ -118,27 +118,25 @@ impl MvDelta {
             }
             let (data, weights) = b.into_parts();
             // Size the copies before any is made (the weights are counts, not rows).
-            let copies = match &weights {
-                Weights::Const(w) => w
-                    .unsigned_abs()
-                    .checked_mul(data.num_rows() as u64)
-                    .ok_or_else(too_many_copies)?,
-                Weights::Column(c) => c.values().iter().try_fold(0_u64, |a, w| {
-                    a.checked_add(w.unsigned_abs()).ok_or_else(too_many_copies)
-                })?,
-            };
             let row_bytes = data.get_array_memory_size() / data.num_rows().max(1) + 4;
+            // Saturating: an overflow still reports the (capped) size the change asked for.
+            let copies = match &weights {
+                Weights::Const(w) => w.unsigned_abs().saturating_mul(data.num_rows() as u64),
+                Weights::Column(c) => c
+                    .values()
+                    .iter()
+                    .fold(0_u64, |a, w| a.saturating_add(w.unsigned_abs())),
+            };
             let bytes = usize::try_from(copies)
-                .ok()
-                .and_then(|c| c.checked_mul(row_bytes))
-                .ok_or_else(too_many_copies)?;
+                .unwrap_or(usize::MAX)
+                .saturating_mul(row_bytes);
             match reservation.as_deref_mut() {
                 Some(r) => r.try_grow(bytes).map_err(KrishivError::from)?,
                 None => {
-                    unmetered_copies = unmetered_copies
-                        .checked_add(copies)
-                        .filter(|c| *c <= MAX_UNMETERED_COPIES)
-                        .ok_or_else(too_many_copies)?;
+                    unmetered_copies = unmetered_copies.saturating_add(copies);
+                    if unmetered_copies > MAX_UNMETERED_COPIES {
+                        return Err(too_many_copies(unmetered_copies, row_bytes));
+                    }
                 }
             }
             let w: Vec<i64> = match &weights {
@@ -352,9 +350,13 @@ impl MvDelta {
 /// ([`MvDelta::new`]); past it the change is refused, not allocated.
 const MAX_UNMETERED_COPIES: u64 = 1 << 24;
 
-fn too_many_copies() -> KrishivError {
+/// The refusal of a change of `copies` rows of about `row_bytes` each: it names the bytes the
+/// change would take (saturated), not `usize::MAX`.
+fn too_many_copies(copies: u64, row_bytes: usize) -> KrishivError {
     krishiv_memory::MemoryError::Exhausted {
-        requested: usize::MAX,
+        requested: usize::try_from(copies)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(row_bytes),
         available: 0,
     }
     .into()

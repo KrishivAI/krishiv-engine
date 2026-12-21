@@ -444,3 +444,48 @@ fn a_huge_weight_is_refused_before_any_copy_is_made() {
     // A small weight is unchanged.
     MvDelta::new("mv", None, vec![rows(&[(Some(1), 0.0, 3)])]).unwrap();
 }
+
+/// A reservation of `limit` bytes' pool for the copies of a change.
+fn reservation(
+    limit: usize,
+) -> (
+    Arc<dyn krishiv_memory::MemoryPool>,
+    krishiv_memory::Reservation,
+) {
+    use krishiv_memory::{ConsumerHandle, MemoryConfig, MemoryPool as _, TreePool};
+    let pool = TreePool::new(&MemoryConfig {
+        limit: Some(limit),
+        ..MemoryConfig::default()
+    });
+    let pool: Arc<dyn krishiv_memory::MemoryPool> = pool.child("delta", None);
+    let r = ConsumerHandle::register(Arc::clone(&pool), "mv delta", None).reservation();
+    (pool, r)
+}
+
+#[test]
+fn a_change_whose_copies_do_not_fit_its_reservation_is_refused_then_a_fitting_one_is_sized() {
+    let change = || vec![rows(&[(Some(1), 0.0, 1_000), (Some(2), 0.0, 1_000)])];
+    let (_p, mut small) = reservation(1_024);
+    let e = MvDelta::with_reservation("mv", None, change(), &mut small).unwrap_err();
+    assert!(e.to_string().contains("UNABLE_TO_ACQUIRE_MEMORY"), "{e}");
+    assert_eq!(small.size(), 0, "a refused change holds nothing");
+
+    let (_p, mut big) = reservation(64 << 20);
+    let d = MvDelta::with_reservation("mv", None, change(), &mut big).unwrap();
+    assert!(!d.is_empty());
+    assert!(big.size() > 0, "the copies are charged to the reservation");
+    let held = big.size();
+    drop(d);
+    assert_eq!(
+        big.size(),
+        held,
+        "the caller releases the bytes, not the delta"
+    );
+}
+
+#[test]
+fn the_unmetered_refusal_names_the_size_of_the_change() {
+    let e = MvDelta::new("mv", None, vec![rows(&[(Some(1), 0.0, 1 << 30)])]).unwrap_err();
+    let text = e.to_string();
+    assert!(!text.contains("18446744073709551615"), "{text}");
+}

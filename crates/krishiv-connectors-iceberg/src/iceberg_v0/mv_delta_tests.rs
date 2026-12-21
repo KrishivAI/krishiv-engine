@@ -786,3 +786,43 @@ fn a_keyed_insert_of_an_epoch_that_landed_after_the_mark_check_is_a_noop() {
         rendered(&[(0, "n0"), (1, "n1")])
     );
 }
+
+/// The resolved positions stay charged while they are staged and committed: the smallest pool a
+/// delete commits in holds the resolution *and* the writer, so a pool between the two is refused
+/// before any write, and the one that suffices ends with nothing reserved.
+#[test]
+fn the_resolved_positions_stay_charged_until_the_commit() {
+    let attempt = |limit: usize| {
+        let f = Fixture::new(ixn_schema());
+        let first = seeded(&f, &mv_sink(&f, "main"), &[(0, "n0"), (1, "n1")]);
+        let snapshots = f.catalog.metadata().snapshots().count();
+        let pool = TreePool::new(&MemoryConfig::default()).child("sized", Some(limit));
+        let sink = f
+            .sink_in("main", Arc::clone(&pool))
+            .with_executor(executor());
+        let out = apply(
+            &f,
+            &sink,
+            &commit(own(), 2),
+            first,
+            &keyed(&[(1, "n1", -1)]),
+        );
+        if out.is_err() {
+            assert_eq!(f.catalog.metadata().snapshots().count(), snapshots);
+        }
+        assert_eq!(pool.reserved(), 0);
+        out.map(|_| ())
+    };
+    let mut limit = 64;
+    let fits = loop {
+        match attempt(limit) {
+            Ok(()) => break limit,
+            Err(e) => assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory, "{e}"),
+        }
+        limit += 64;
+        assert!(limit <= 16 << 20, "no pool size commits the delete");
+    };
+    // The resolution alone (one candidate: its file reference and `ENTRY_BYTES`, twice with the
+    // retraction's key) fits long before the writer's first charge does.
+    assert!(fits > 3 * 64, "the commit fits in {fits} bytes");
+}
