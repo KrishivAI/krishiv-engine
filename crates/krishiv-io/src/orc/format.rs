@@ -16,7 +16,8 @@ use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
 use arrow_array::types::{
-    Decimal64Type, DurationMicrosecondType, IntervalYearMonthType, TimestampMicrosecondType,
+    Decimal64Type, DurationMicrosecondType, IntervalYearMonthType, Time64NanosecondType,
+    TimestampMicrosecondType,
 };
 use arrow_array::{
     Array, ArrayRef, BinaryArray, BinaryViewArray, Decimal128Array, Int32Array, Int64Array,
@@ -74,6 +75,28 @@ fn corrupt(reason: impl Into<String>) -> FormatError {
     FormatError::Corrupt(reason.into())
 }
 
+/// A failure decoding a stripe's values: Spark's class where Spark fails the same read with one
+/// of its own (a decimal wider than its column), otherwise a corrupt file.
+fn decode_error(e: super::error::OrcError) -> FormatError {
+    match e {
+        super::error::OrcError::DecimalOutOfRange {
+            rounded,
+            original,
+            precision,
+            scale,
+        } => FormatError::Other(
+            krishiv_common::error::NumericValueOutOfRangeWithoutSuggestion {
+                rounded_value: rounded,
+                original_value: original,
+                precision: precision.to_string(),
+                scale: scale.to_string(),
+            }
+            .into(),
+        ),
+        e => corrupt(e.to_string()),
+    }
+}
+
 /// Bytes of the file from `start`, read by the ported reader as the whole file (`len` bytes).
 /// A read outside the window is an `UnexpectedEof`.
 struct Window {
@@ -96,6 +119,21 @@ impl ChunkReader for Window {
             .filter(|&at| at <= self.bytes.len())
             .ok_or(std::io::ErrorKind::UnexpectedEof)?;
         Ok(self.bytes.slice(at..).reader())
+    }
+
+    /// A slice of the stripe bytes, not a copy: the stripe is the only buffer the scan
+    /// reserved while it decodes.
+    fn get_bytes(&self, offset_from_start: u64, length: u64) -> std::io::Result<Bytes> {
+        let at = offset_from_start
+            .checked_sub(self.start)
+            .and_then(|at| usize::try_from(at).ok());
+        let end = at
+            .zip(usize::try_from(length).ok())
+            .and_then(|(at, n)| at.checked_add(n));
+        match (at, end) {
+            (Some(at), Some(end)) if end <= self.bytes.len() => Ok(self.bytes.slice(at..end)),
+            _ => Err(std::io::ErrorKind::UnexpectedEof.into()),
+        }
     }
 }
 
@@ -158,7 +196,8 @@ fn native_schema(root: &RootDataType) -> Schema {
 /// The engine type of a decoded type: strings and binary as views, decimals on their carrier,
 /// every ORC timestamp an instant labelled UTC, and the type Spark recorded in a column's
 /// `spark.sql.catalyst.type` attribute (`OrcUtils.toCatalystType`): TIMESTAMP_NTZ on a LONG of
-/// microseconds, ANSI intervals on an INT of months or a LONG of microseconds.
+/// microseconds, ANSI intervals on an INT of months or a LONG of microseconds, TIME on a LONG
+/// of nanoseconds since midnight.
 fn spark_type(dt: &ArrowType) -> FormatResult<ArrowType> {
     Ok(match dt {
         ArrowType::Utf8 => ArrowType::Utf8View,
@@ -190,6 +229,7 @@ fn spark_field(f: &FieldRef) -> FormatResult<FieldRef> {
                 ArrowType::Int64,
                 ArrowType::Timestamp(TimeUnit::Microsecond, None)
                     | ArrowType::Duration(TimeUnit::Microsecond)
+                    | ArrowType::Time64(TimeUnit::Nanosecond)
             ) | (
                 ArrowType::Int32,
                 ArrowType::Interval(IntervalUnit::YearMonth)
@@ -254,6 +294,7 @@ fn retype(array: ArrayRef, to: &ArrowType) -> FormatResult<ArrayRef> {
         }
         ArrowType::Timestamp(TimeUnit::Microsecond, None)
         | ArrowType::Duration(TimeUnit::Microsecond)
+        | ArrowType::Time64(TimeUnit::Nanosecond)
             if array.data_type() == &ArrowType::Int64 =>
         {
             let a = array
@@ -263,6 +304,10 @@ fn retype(array: ArrayRef, to: &ArrowType) -> FormatResult<ArrayRef> {
             Ok(match to {
                 ArrowType::Duration(_) => {
                     Arc::new(a.reinterpret_cast::<DurationMicrosecondType>()) as ArrayRef
+                }
+                // Spark 4.2 writes TIME(p) as nanoseconds since midnight in a LONG.
+                ArrowType::Time64(_) => {
+                    Arc::new(a.reinterpret_cast::<Time64NanosecondType>()) as ArrayRef
                 }
                 _ => Arc::new(a.reinterpret_cast::<TimestampMicrosecondType>()),
             })
@@ -543,7 +588,17 @@ struct Open {
     rows: VecDeque<Range<u64>>,
     /// The stripe's bytes, held until it is read.
     bytes: usize,
+    /// The stripe's decoding estimate ([`OrcDecoder::decode_bytes`]).
+    decode: usize,
 }
+
+/// The streams of one column that each hold a decompressed block while it is decoded: PRESENT,
+/// DATA and LENGTH or SECONDARY (a dictionary's streams are read whole when the stripe opens and
+/// sit in the stripe's bytes, so they are not counted again).
+const STREAMS_PER_COLUMN: usize = 3;
+
+/// The widest fixed Arrow slot a column's value takes in a batch: a string view or a decimal.
+const ARROW_SLOT_BYTES: usize = 16;
 
 /// The decoder of one split's stripes.
 struct OrcDecoder {
@@ -557,6 +612,8 @@ struct OrcDecoder {
     projected: RootDataType,
     /// Whether any column is read.
     columns: bool,
+    /// The ORC columns read (every projected column and its children).
+    leaves: usize,
     /// The schema the reader decodes into and the Spark schema of the same columns.
     native: SchemaRef,
     spark: SchemaRef,
@@ -582,8 +639,14 @@ impl OrcDecoder {
             units: units.units.len() as u64,
             ..ScanUnitMetrics::default()
         };
+        let leaves = projected
+            .children()
+            .iter()
+            .map(|c| c.data_type().all_indices().len())
+            .sum();
         Ok(Self {
             columns: !projected.children().is_empty(),
+            leaves,
             meta,
             units: units.units,
             next: 0,
@@ -599,6 +662,32 @@ impl OrcDecoder {
             metrics,
             done: false,
         })
+    }
+
+    /// What decoding `unit` holds beyond its bytes: one decompressed block per stream of each
+    /// column read, and one output batch: per row the stripe's average stored width plus an
+    /// Arrow slot per column ([`ARROW_SLOT_BYTES`]). ORC records
+    /// no uncompressed sizes, so for a compressed file the batch is a lower bound; the block size
+    /// comes from the postscript and is clamped to the 23-bit chunk length. An estimate to
+    /// reserve, saturating.
+    fn decode_bytes(&self, unit: &ScanUnit) -> usize {
+        if !self.columns {
+            return 0;
+        }
+        let blocks = self
+            .meta
+            .file
+            .compression()
+            .map_or(0, |c| c.max_block_size())
+            .saturating_mul(STREAMS_PER_COLUMN)
+            .saturating_mul(self.leaves);
+        let rows = unit.rows.max(1);
+        let stored = (unit.bytes.end - unit.bytes.start).div_ceil(rows);
+        let slots = (ARROW_SLOT_BYTES as u64).saturating_mul(self.leaves as u64);
+        let batch = stored
+            .saturating_add(slots)
+            .saturating_mul((BATCH_ROWS as u64).min(rows));
+        blocks.saturating_add(usize::try_from(batch).unwrap_or(usize::MAX))
     }
 
     /// The file rows of `unit` to read, in order.
@@ -663,10 +752,12 @@ impl OrcDecoder {
             selection,
         )
         .map_err(|e| corrupt(e.to_string()))?;
+        let decode = self.decode_bytes(unit);
         self.open = Some(Open {
             decoder: Some(decoder),
             rows,
             bytes: held,
+            decode,
         });
         Ok(())
     }
@@ -740,7 +831,7 @@ impl Decoder for OrcDecoder {
                 match &mut open.decoder {
                     Some(decoder) => match decoder.next() {
                         Some(batch) => {
-                            let batch = batch.map_err(|e| corrupt(e.to_string()))?;
+                            let batch = batch.map_err(decode_error)?;
                             if batch.num_rows() == 0 {
                                 continue;
                             }
@@ -779,6 +870,7 @@ impl Decoder for OrcDecoder {
                     decoder: None,
                     rows,
                     bytes: 0,
+                    decode: 0,
                 });
                 continue;
             }
@@ -827,10 +919,14 @@ impl Decoder for OrcDecoder {
         self.pending_bytes + self.open.as_ref().map_or(0, |o| o.bytes)
     }
 
+    fn working_bytes(&self) -> usize {
+        self.open.as_ref().map_or(0, |o| o.decode)
+    }
+
     fn next_decode_bytes(&self) -> usize {
-        self.units.get(self.next).map_or(0, |u| {
-            usize::try_from(u.bytes.end - u.bytes.start).unwrap_or(usize::MAX)
-        })
+        self.units
+            .get(self.next)
+            .map_or(0, |u| self.decode_bytes(u))
     }
 
     fn metrics(&self) -> ScanUnitMetrics {

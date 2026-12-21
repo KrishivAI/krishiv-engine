@@ -9,6 +9,7 @@ registration that names one is refused. This guide shows what to use instead.
 A statement that registers a function implemented by a JVM class fails at parse time with
 `KRISHIV_JVM_FUNCTION_UNSUPPORTED` (SQLSTATE `0A000`), which names the function and points at a replacement:
 
+<!-- no-run: shows the JVM UDF refusal on purpose (KRISHIV_JVM_FUNCTION_UNSUPPORTED) -->
 ```sql
 CREATE TEMPORARY FUNCTION my_upper AS 'com.example.MyUpper' USING JAR 'my-udfs.jar';
 -- KRISHIV_JVM_FUNCTION_UNSUPPORTED: The function my_upper is implemented by a JVM class, which Krishiv cannot load:

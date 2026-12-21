@@ -149,6 +149,7 @@ The image's `HEALTHCHECK` calls `/healthz` every 15 seconds (over HTTPS when TLS
 
 Install the thin client (no JVM) and connect with the token and TLS. Put the token in `KRISHIV_SERVER_TOKEN` in the shell that runs Python (`export KRISHIV_SERVER_TOKEN=<the token you started the container with>`; with the one-variable start that is the value you gave `KRISHIV_AUTH_TOKEN`). `cert.pem` is the certificate you copied out:
 
+<!-- no-run: needs PySpark and a running Krishiv server -->
 ```python
 # pip install pyspark-client
 import os
