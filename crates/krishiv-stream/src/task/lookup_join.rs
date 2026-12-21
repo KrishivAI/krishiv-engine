@@ -6,13 +6,18 @@
 //! between reads, so its calls would stall while the loop waits on input, and a barrier step's stages are
 //! synchronous. [`LookupJoinInput::next`] races the wrapped input against the calls in flight:
 //! - a `Data` batch's rows with a null key make no call (an inner join drops them, a left outer join null-extends
-//!   them); its distinct keys go out in calls of at most [`LookupSource::max_batch_keys`] keys;
+//!   them); its distinct keys go out in calls of at most [`LookupSource::max_batch_keys`] keys,
+//!   and at most `capacity`;
 //! - the wrapped input is not read while the keys of unemitted batches reach [`LookupJoinConfig::capacity`], so
-//!   backpressure reaches the sources through the awaits (S3), and calls in flight hold at most `capacity` keys
-//!   (at least one call);
-//! - each call has [`LookupJoinConfig::timeout`] on the executor's clock and up to
-//!   [`LookupJoinConfig::max_attempts`] attempts; the last failure fails the query with `KRISHIV_LOOKUP_FAILED`,
-//!   never a row without its lookup values;
+//!   backpressure reaches the sources through the awaits (S3), and calls in flight hold at most `capacity`
+//!   keys;
+//! - each call has up to [`LookupJoinConfig::max_attempts`] attempts, [`LookupJoinConfig::retry_delay`] apart, and
+//!   [`LookupJoinConfig::timeout`] on the executor's clock for all of them together (so a drain is bounded by it);
+//!   the last failure fails the query with `KRISHIV_LOOKUP_FAILED`, never a row without its lookup values; with
+//!   [`LookupJoinConfig::retry_on_miss`] the keys with no row are asked for again, and a miss stands (and is
+//!   cached) once no attempt, or no time for one, is left;
+//! - with a cache ([`LookupJoinInput::with_cache`], `lookup_cache.rs`) only the distinct keys it does not hold go
+//!   out; a batch it answers whole makes no call, and keeps its place in the order all the same;
 //! - [`LookupOutputMode::Ordered`] emits batches in input order; [`LookupOutputMode::Unordered`] as their calls
 //!   complete, but no row passes a control frame either way: a `Watermark`, `Barrier`, `EpochStart` or `End`
 //!   goes out once every row read before it is out;
@@ -34,17 +39,18 @@ use std::time::{Duration, Instant};
 use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchOptions, UInt32Array};
 use arrow_cast::cast;
 use arrow_row::{RowConverter, SortField};
-use arrow_schema::{Field, Schema, SchemaRef};
+use arrow_schema::{ArrowError, Field, Schema, SchemaRef};
 use arrow_select::concat::concat_batches;
-use arrow_select::take::take;
+use arrow_select::take::{take, take_record_batch};
 use futures::future::{BoxFuture, Either, select};
 use futures::stream::{FuturesUnordered, StreamExt};
 use krishiv_common::error::{InternalError, KrishivError, KrishivLookupFailed};
 use krishiv_connector_sdk::{LookupAnswer, LookupSource};
-use krishiv_exec::exchange::stream::StreamFrame;
-use krishiv_memory::Clock;
+use krishiv_exec::exchange::stream::{StreamFrame, compact_batch};
+use krishiv_memory::{Clock, Reservation};
 use krishiv_types::batch::{Batch, Weights};
 
+use super::lookup_cache::{LookupCache, LookupCacheConfig};
 use super::{FrameInput, SourceCut};
 
 /// Which input rows a lookup join keeps.
@@ -78,10 +84,14 @@ pub struct LookupJoinConfig {
     pub left_keys: Vec<usize>,
     /// The most keys of unemitted batches before the input is no longer read; at least 1.
     pub capacity: usize,
-    /// One call's time limit.
+    /// One call's time limit, from its first attempt to the end of its last.
     pub timeout: Duration,
     /// Attempts per call before the query fails; at least 1.
     pub max_attempts: u32,
+    /// The wait between an attempt and the next.
+    pub retry_delay: Duration,
+    /// Ask again, within `max_attempts` and `timeout`, for keys the source has no row for.
+    pub retry_on_miss: bool,
 }
 
 /// What a lookup join did, for the query's metrics.
@@ -91,8 +101,12 @@ pub struct LookupJoinStats {
     pub calls: u64,
     /// Keys sent in those calls.
     pub keys: u64,
-    /// Attempts that failed or timed out and were tried again.
+    /// Attempts after a call's first.
     pub retries: u64,
+    /// Distinct keys of a batch the cache answered; 0 without a cache.
+    pub cache_hits: u64,
+    /// Distinct keys of a batch the cache did not hold; 0 without a cache.
+    pub cache_misses: u64,
     /// Barriers and ends passed.
     pub barriers: u64,
     /// The time from reading each barrier or end to emitting it, summed (`lookupBarrierDrainMs`).
@@ -126,6 +140,7 @@ pub struct LookupJoinInput<I> {
     draining: bool,
     inner_done: bool,
     cut: SourceCut,
+    cache: Option<LookupCache>,
     stats: LookupJoinStats,
 }
 
@@ -144,7 +159,13 @@ struct DataEntry {
     /// Per input row, its distinct key, or `None` for a null key.
     key_of_row: Vec<Option<u32>>,
     distinct: usize,
-    /// The first distinct key of each chunk.
+    /// The distinct keys sent to the source, in the order sent; the cache answered the others.
+    sent: Vec<u32>,
+    /// With a cache, the row bytes of `sent`; else empty.
+    sent_bytes: Vec<Arc<[u8]>>,
+    /// The cached rows by distinct key; a key cached as missing has none.
+    cached: Vec<(u32, RecordBatch)>,
+    /// The first of each chunk's keys in `sent`.
     chunk_starts: Vec<usize>,
     answers: Vec<Option<LookupAnswer>>,
     unanswered: usize,
@@ -157,6 +178,8 @@ struct CallResult {
     chunk: usize,
     keys: usize,
     retries: u32,
+    /// When the first attempt the source answered started.
+    asked_at: Instant,
     answer: Result<LookupAnswer, KrishivError>,
 }
 
@@ -229,7 +252,8 @@ impl<I: FrameInput> LookupJoinInput<I> {
                 }
             }))
             .collect();
-        let max_batch_keys = source.max_batch_keys().max(1);
+        // No call may be over the in-flight limit on its own.
+        let max_batch_keys = source.max_batch_keys().clamp(1, config.capacity);
         Ok(Self {
             inner,
             source,
@@ -248,8 +272,16 @@ impl<I: FrameInput> LookupJoinInput<I> {
             draining: false,
             inner_done: false,
             cut: SourceCut::default(),
+            cache: None,
             stats: LookupJoinStats::default(),
         })
+    }
+
+    /// Answers keys from a cache first, its memory held by `reservation` (module docs of `lookup_cache.rs`).
+    #[must_use]
+    pub fn with_cache(mut self, config: LookupCacheConfig, reservation: Reservation) -> Self {
+        self.cache = Some(LookupCache::new(config, reservation));
+        self
     }
 
     /// The output's schema: the input's columns, then the source's.
@@ -377,8 +409,33 @@ impl<I: FrameInput> LookupJoinInput<I> {
             key_of_row.push(Some(id));
         }
         let distinct = firsts.len();
+        let mut sent = Vec::with_capacity(distinct);
+        let mut sent_bytes = Vec::new();
+        let mut cached = Vec::new();
+        if let Some(cache) = &mut self.cache {
+            let now = self.clock.now();
+            let mut send = Vec::with_capacity(distinct);
+            for (id, first) in (0_u32..).zip(firsts) {
+                let row = key_rows.row(first as usize);
+                match cache.get(row.data(), now) {
+                    Some(rows) => {
+                        self.stats.cache_hits += 1;
+                        cached.extend(rows.map(|rows| (id, rows)));
+                    }
+                    None => {
+                        self.stats.cache_misses += 1;
+                        sent.push(id);
+                        sent_bytes.push(Arc::from(row.data()));
+                        send.push(first);
+                    }
+                }
+            }
+            firsts = send;
+        } else {
+            sent.extend((0_u32..).take(distinct));
+        }
         let mut chunk_starts = Vec::new();
-        if distinct > 0 {
+        if !firsts.is_empty() {
             let firsts = UInt32Array::from(firsts);
             let keys: Vec<ArrayRef> = columns
                 .iter()
@@ -388,8 +445,8 @@ impl<I: FrameInput> LookupJoinInput<I> {
             let keys = RecordBatch::try_new(Arc::clone(&self.key_schema), keys)
                 .map_err(|e| self.arrow(&e))?;
             let mut start = 0;
-            while start < distinct {
-                let len = self.max_batch_keys.min(distinct - start);
+            while start < sent.len() {
+                let len = self.max_batch_keys.min(sent.len() - start);
                 self.waiting
                     .push_back((seq, chunk_starts.len(), keys.slice(start, len)));
                 chunk_starts.push(start);
@@ -403,6 +460,9 @@ impl<I: FrameInput> LookupJoinInput<I> {
             left,
             key_of_row,
             distinct,
+            sent,
+            sent_bytes,
+            cached,
             answers: vec![None; chunk_starts.len()],
             unanswered: chunk_starts.len(),
             chunk_starts,
@@ -411,10 +471,12 @@ impl<I: FrameInput> LookupJoinInput<I> {
     }
 
     fn start_calls(&mut self) {
-        while self.in_flight.is_empty() || self.keys_in_flight < self.config.capacity {
-            let Some((seq, chunk, keys)) = self.waiting.pop_front() else {
-                return;
-            };
+        let capacity = self.config.capacity;
+        // A call has at most `capacity` keys (`max_batch_keys`), so with none in flight the next one always fits.
+        while let Some((seq, chunk, keys)) = self
+            .waiting
+            .pop_front_if(|(_, _, keys)| self.keys_in_flight + keys.num_rows() <= capacity)
+        {
             self.keys_in_flight += keys.num_rows();
             self.in_flight.push(call(
                 Arc::clone(&self.source),
@@ -446,6 +508,15 @@ impl<I: FrameInput> LookupJoinInput<I> {
         };
         match entry.answers.get_mut(done.chunk) {
             Some(a @ None) => {
+                if let Some(cache) = &mut self.cache {
+                    let start = entry.chunk_starts.get(done.chunk).copied().unwrap_or(0);
+                    let keys = entry
+                        .sent_bytes
+                        .get(start..start + done.keys)
+                        .unwrap_or(&[]);
+                    fill_cache(cache, keys, &answer, done.asked_at)
+                        .map_err(|e| lookup_error(&self.config, &e))?;
+                }
                 *a = Some(answer);
                 entry.unanswered -= 1;
                 Ok(())
@@ -531,7 +602,8 @@ impl<I: FrameInput> LookupJoinInput<I> {
             };
             let start = entry.chunk_starts.get(chunk).copied().unwrap_or(0);
             for (row, key) in answer.key_index.values().iter().enumerate() {
-                let key = start + *key as usize;
+                let sent = entry.sent.get(start + *key as usize);
+                let key = *sent.ok_or_else(|| self.unknown_key())? as usize;
                 let at = u32::try_from(offset + row).map_err(|_| self.too_many())?;
                 pairs.push((key, at));
                 if let Some(c) = counts.get_mut(key + 1) {
@@ -540,6 +612,18 @@ impl<I: FrameInput> LookupJoinInput<I> {
             }
             offset += answer.rows.num_rows();
             parts.push(answer.rows);
+        }
+        for (key, rows) in entry.cached {
+            let key = key as usize;
+            for row in 0..rows.num_rows() {
+                let at = u32::try_from(offset + row).map_err(|_| self.too_many())?;
+                pairs.push((key, at));
+            }
+            if let Some(c) = counts.get_mut(key + 1) {
+                *c += rows.num_rows();
+            }
+            offset += rows.num_rows();
+            parts.push(rows);
         }
         for i in 1..counts.len() {
             counts[i] += counts[i - 1];
@@ -609,8 +693,15 @@ impl<I: FrameInput> LookupJoinInput<I> {
         Ok(Some(batch))
     }
 
-    fn arrow(&self, e: &arrow_schema::ArrowError) -> KrishivError {
-        internal(format!("lookup join on {}: {e}", self.config.relation))
+    fn arrow(&self, e: &ArrowError) -> KrishivError {
+        lookup_error(&self.config, e)
+    }
+
+    fn unknown_key(&self) -> KrishivError {
+        internal(format!(
+            "lookup join on {}: an answer for a key not asked for",
+            self.config.relation
+        ))
     }
 
     fn too_many(&self) -> KrishivError {
@@ -643,7 +734,38 @@ impl<I: FrameInput> FrameInput for LookupJoinInput<I> {
     }
 }
 
-/// One call with its timeout and retries; `'static`, so it owns what it reads.
+/// Caches one call's answer to `keys` (row bytes, in the call's order), each key's rows copied out of the answer.
+fn fill_cache(
+    cache: &mut LookupCache,
+    keys: &[Arc<[u8]>],
+    answer: &LookupAnswer,
+    read_at: Instant,
+) -> Result<(), ArrowError> {
+    let mut rows_of_key: Vec<Vec<u32>> = vec![Vec::new(); keys.len()];
+    for (row, key) in (0_u32..).zip(answer.key_index.values().iter()) {
+        if let Some(rows) = rows_of_key.get_mut(*key as usize) {
+            rows.push(row);
+        }
+    }
+    for (key, rows) in keys.iter().zip(rows_of_key) {
+        let rows = if rows.is_empty() {
+            if !cache.missing_keys() {
+                continue;
+            }
+            None
+        } else {
+            let copy = take_record_batch(&answer.rows, &UInt32Array::from(rows))?;
+            // `take` keeps a view column's buffers: without this one row would pin the whole answer.
+            let copy = compact_batch(&Batch::new(copy))
+                .map_err(|e| ArrowError::ExternalError(Box::new(e)))?;
+            Some(copy.data().clone())
+        };
+        cache.insert(Arc::clone(key), rows, read_at);
+    }
+    Ok(())
+}
+
+/// One call with its retries under one timeout; `'static`, so it owns what it reads.
 fn call(
     source: Arc<dyn LookupSource>,
     keys: RecordBatch,
@@ -653,53 +775,168 @@ fn call(
     chunk: usize,
 ) -> BoxFuture<'static, CallResult> {
     Box::pin(async move {
-        let mut cause = String::new();
-        let mut retries = 0;
-        let mut answer = None;
-        for attempt in 1..=config.max_attempts {
-            if attempt > 1 {
-                retries += 1;
+        let mut asked_at = clock.now();
+        let mut attempt = 1;
+        let answer = match sleep(clock.as_ref(), config.timeout) {
+            Err(e) => Err(e),
+            Ok(mut expiry) => {
+                let mut found = Found::new(&keys);
+                loop {
+                    let start = clock.now();
+                    // The call's future ends here: it borrows `found`. `None` is the timeout.
+                    let asked = match select(source.lookup(&found.asking), &mut expiry).await {
+                        Either::Left((answer, _)) => Some(answer),
+                        Either::Right(((), _)) => None,
+                    };
+                    // `None` when only misses are left to retry.
+                    let cause = match asked {
+                        Some(Ok(answer)) => {
+                            if let Err(e) = answer.validate(found.asking.num_rows()) {
+                                break Err(failed(&config, attempt, &e.to_string()));
+                            }
+                            if found.parts.is_empty() {
+                                asked_at = start;
+                            }
+                            match found.add(answer, config.retry_on_miss) {
+                                Ok(true) => None,
+                                Ok(false) => break found.answer(&config),
+                                Err(e) => break Err(lookup_error(&config, &e)),
+                            }
+                        }
+                        Some(Err(e)) => Some(e.to_string()),
+                        None => {
+                            let cause = format!("the call timed out after {:?}", config.timeout);
+                            break Err(failed(&config, attempt, &cause));
+                        }
+                    };
+                    if attempt >= config.max_attempts {
+                        break match cause {
+                            Some(cause) => Err(failed(&config, attempt, &cause)),
+                            None => found.answer(&config),
+                        };
+                    }
+                    if !config.retry_delay.is_zero() {
+                        let pause = match sleep(clock.as_ref(), config.retry_delay) {
+                            Ok(pause) => pause,
+                            Err(e) => break Err(e),
+                        };
+                        if let Either::Right(_) = select(pause, &mut expiry).await {
+                            break match cause {
+                                Some(cause) => {
+                                    let cause = format!(
+                                        "{cause}; no time for another attempt within {:?}",
+                                        config.timeout
+                                    );
+                                    Err(failed(&config, attempt, &cause))
+                                }
+                                None => found.answer(&config),
+                            };
+                        }
+                    }
+                    attempt += 1;
+                }
             }
-            let sleep = match clock
-                .now()
-                .checked_add(config.timeout)
-                .ok_or_else(|| {
-                    internal(format!(
-                        "lookup timeout {:?} past the clock's range",
-                        config.timeout
-                    ))
-                })
-                .and_then(|deadline| clock.sleep_until(deadline).map_err(KrishivError::from))
-            {
-                Ok(sleep) => sleep,
-                Err(e) => {
-                    answer = Some(Err(e));
-                    break;
-                }
-            };
-            match select(source.lookup(&keys), sleep).await {
-                Either::Left((Ok(found), _)) => {
-                    answer = Some(match found.validate(keys.num_rows()) {
-                        Ok(()) => Ok(found),
-                        Err(e) => Err(failed(&config, attempt, &e.to_string())),
-                    });
-                    break;
-                }
-                Either::Left((Err(e), _)) => cause = e.to_string(),
-                Either::Right(((), _)) => {
-                    cause = format!("the call timed out after {:?}", config.timeout);
-                }
-            }
-        }
-        let answer = answer.unwrap_or_else(|| Err(failed(&config, config.max_attempts, &cause)));
+        };
         CallResult {
             seq,
             chunk,
             keys: keys.num_rows(),
-            retries,
+            retries: attempt - 1,
+            asked_at,
             answer,
         }
     })
+}
+
+/// What one call has found so far, and the keys it still asks for.
+struct Found {
+    /// The keys of the next attempt.
+    asking: RecordBatch,
+    /// Per row of `asking`, its row in the call's keys.
+    rows: Vec<u32>,
+    /// The answers, their key indices those of the call's keys.
+    parts: Vec<LookupAnswer>,
+}
+
+impl Found {
+    fn new(keys: &RecordBatch) -> Self {
+        Self {
+            asking: keys.clone(),
+            rows: (0_u32..).take(keys.num_rows()).collect(),
+            parts: Vec::new(),
+        }
+    }
+
+    /// Takes a validated answer to `asking`; with `retry_misses`, whether keys with no row are left to ask for.
+    fn add(&mut self, mut answer: LookupAnswer, retry_misses: bool) -> Result<bool, ArrowError> {
+        let mut missed = vec![true; self.rows.len()];
+        for key in answer.key_index.values() {
+            if let Some(m) = missed.get_mut(*key as usize) {
+                *m = false;
+            }
+        }
+        if !self.parts.is_empty() {
+            answer.key_index = answer
+                .key_index
+                .values()
+                .iter()
+                .filter_map(|k| self.rows.get(*k as usize).copied())
+                .collect::<Vec<u32>>()
+                .into();
+        }
+        self.parts.push(answer);
+        if !retry_misses || !missed.contains(&true) {
+            return Ok(false);
+        }
+        let misses: Vec<u32> = (0_u32..)
+            .zip(&missed)
+            .filter_map(|(row, m)| m.then_some(row))
+            .collect();
+        self.rows = misses
+            .iter()
+            .filter_map(|m| self.rows.get(*m as usize).copied())
+            .collect();
+        self.asking = take_record_batch(&self.asking, &UInt32Array::from(misses))?;
+        Ok(true)
+    }
+
+    fn answer(mut self, config: &LookupJoinConfig) -> Result<LookupAnswer, KrishivError> {
+        if self.parts.len() == 1
+            && let Some(answer) = self.parts.pop()
+        {
+            return Ok(answer);
+        }
+        let Some(first) = self.parts.first() else {
+            return Err(internal(format!(
+                "lookup join on {}: a call ended with no answer",
+                config.relation
+            )));
+        };
+        let rows = concat_batches(&first.rows.schema(), self.parts.iter().map(|p| &p.rows))
+            .map_err(|e| lookup_error(config, &e))?;
+        let mut answer = first.clone();
+        answer.key_index = self
+            .parts
+            .iter()
+            .flat_map(|p| p.key_index.values().iter().copied())
+            .collect::<Vec<u32>>()
+            .into();
+        answer.rows = rows;
+        Ok(answer)
+    }
+}
+
+/// A sleep of `time` from now on `clock`.
+fn sleep(clock: &dyn Clock, time: Duration) -> Result<BoxFuture<'static, ()>, KrishivError> {
+    let deadline = clock
+        .now()
+        .checked_add(time)
+        .ok_or_else(|| internal(format!("lookup wait {time:?} past the clock's range")))?;
+    clock.sleep_until(deadline).map_err(KrishivError::from)
+}
+
+fn lookup_error(config: &LookupJoinConfig, e: &ArrowError) -> KrishivError {
+    internal(format!("lookup join on {}: {e}", config.relation))
 }
 
 fn failed(config: &LookupJoinConfig, attempts: u32, cause: &str) -> KrishivError {

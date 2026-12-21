@@ -13,12 +13,14 @@ use futures::future::BoxFuture;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connector_sdk::{ConnectorError, LookupAnswer, LookupSource};
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind, StreamFrame};
-use krishiv_memory::{Clock, MemoryError};
+use krishiv_memory::{Clock, MemoryError, Reservation};
 use krishiv_types::batch::{Batch, Weights};
 use krishiv_types::stream::{EpochId, SourceId, SourceSplit, SplitId};
 
+use super::tests::pool;
 use super::{
-    FrameInput, LookupJoinConfig, LookupJoinInput, LookupJoinType, LookupOutputMode, SourceCut,
+    FrameInput, LookupCacheConfig, LookupJoinConfig, LookupJoinInput, LookupJoinType,
+    LookupOutputMode, SourceCut,
 };
 
 #[derive(Debug)]
@@ -41,6 +43,8 @@ struct Fake {
     max_batch: usize,
     delay: HashMap<i64, Duration>,
     fail_first: AtomicU32,
+    /// Rows found only from the given call (from 0) on.
+    late: Vec<(usize, i64, &'static str)>,
     block: bool,
     invalid: bool,
     calls: Mutex<Vec<Vec<i64>>>,
@@ -94,7 +98,11 @@ impl LookupSource for Fake {
                 .unwrap()
                 .values()
                 .to_vec();
-            self.calls.lock().unwrap().push(ks.clone());
+            let call = {
+                let mut calls = self.calls.lock().unwrap();
+                calls.push(ks.clone());
+                calls.len() - 1
+            };
             if self.block {
                 futures::future::pending::<()>().await;
             }
@@ -116,11 +124,17 @@ impl LookupSource for Fake {
             let mut k = Vec::new();
             let mut v = Vec::new();
             for (i, key) in ks.iter().enumerate() {
-                for (rk, rv) in &self.rows {
-                    if rk == key {
+                let late = self.late.iter().filter(|(from, ..)| call >= *from);
+                for (rk, rv) in self
+                    .rows
+                    .iter()
+                    .copied()
+                    .chain(late.map(|(_, k, v)| (*k, *v)))
+                {
+                    if rk == *key {
                         index.push(u32::try_from(i).unwrap());
-                        k.push(*rk);
-                        v.push(*rv);
+                        k.push(rk);
+                        v.push(rv);
                     }
                 }
             }
@@ -228,6 +242,8 @@ fn config(join_type: LookupJoinType, output_mode: LookupOutputMode) -> LookupJoi
         capacity: 100,
         timeout: Duration::from_secs(1),
         max_attempts: 1,
+        retry_delay: Duration::ZERO,
+        retry_on_miss: false,
     }
 }
 
@@ -440,6 +456,28 @@ async fn one_batch_over_capacity_keeps_calls_within_capacity() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn calls_of_several_keys_stay_within_capacity() {
+    // A second call of 2 keys would make 4 of 3; a call of 4 keys would be over a capacity of 2 by itself.
+    for (max_batch, capacity) in [(2, 3), (4, 2)] {
+        let mut fake = Fake::new(table());
+        fake.block = true;
+        fake.max_batch = max_batch;
+        let fake = Arc::new(fake);
+        let mut cfg = config(LookupJoinType::Inner, LookupOutputMode::Ordered);
+        cfg.capacity = capacity;
+        cfg.timeout = Duration::from_secs(3600);
+        let (mut j, _) = join(
+            vec![left(&[1, 2, 3, 4], &[Some(1), Some(2), Some(3), Some(4)])],
+            Arc::clone(&fake),
+            cfg,
+        );
+        let waited = tokio::time::timeout(Duration::from_secs(60), j.next()).await;
+        assert!(waited.is_err());
+        assert_eq!(fake.calls(), [vec![1, 2]], "{max_batch} {capacity}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_failed_attempt_is_retried() {
     let fake = Fake::new(table());
     fake.fail_first.store(1, Ordering::Relaxed);
@@ -457,7 +495,7 @@ async fn a_failed_attempt_is_retried() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_last_timeout_fails_the_query() {
+async fn the_timeout_covers_every_attempt_and_fails_the_query() {
     let mut fake = Fake::new(table());
     fake.delay.insert(3, Duration::from_secs(5));
     let fake = Arc::new(fake);
@@ -473,8 +511,187 @@ async fn the_last_timeout_fails_the_query() {
     assert_eq!(err.error_class(), ErrorClass::KrishivLookupFailed);
     assert!(err.to_string().contains("timed out"), "{err}");
     assert!(err.to_string().contains("dim"), "{err}");
-    assert_eq!(start.elapsed(), Duration::from_secs(2));
-    assert_eq!(fake.calls().len(), 2);
+    assert_eq!(start.elapsed(), Duration::from_secs(1));
+    assert_eq!(fake.calls().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn retries_wait_the_delay_within_the_timeout() {
+    for (delay_ms, retries, elapsed_ms) in [(300, 2, 600), (600, 1, 1000)] {
+        let fake = Fake::new(table());
+        fake.fail_first.store(2, Ordering::Relaxed);
+        let fake = Arc::new(fake);
+        let mut cfg = config(LookupJoinType::Inner, LookupOutputMode::Ordered);
+        cfg.max_attempts = 3;
+        cfg.retry_delay = Duration::from_millis(delay_ms);
+        let (mut j, _) = join(
+            vec![left(&[1], &[Some(3)]), StreamFrame::End],
+            Arc::clone(&fake),
+            cfg,
+        );
+        let start = tokio::time::Instant::now();
+        let out = drain(&mut j).await;
+        assert_eq!(start.elapsed(), Duration::from_millis(elapsed_ms));
+        assert_eq!(j.stats().retries, retries);
+        if delay_ms == 300 {
+            assert_eq!(out.unwrap(), ["1:c", "E"]);
+        } else {
+            let err = out.unwrap_err();
+            assert_eq!(err.error_class(), ErrorClass::KrishivLookupFailed);
+            assert!(err.to_string().contains("flaky source"), "{err}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn missed_keys_are_asked_for_again() {
+    // (attempts, delay ms) -> output, calls. Key 8 appears in the second call, 9 in the third, 7 never.
+    for (attempts, delay_ms, expected, calls) in [
+        (
+            3,
+            100,
+            "1:b 1:b2 2:nine 3:eight 4:-",
+            vec![vec![2, 9, 8, 7], vec![9, 8, 7], vec![9, 7]],
+        ),
+        (
+            2,
+            100,
+            "1:b 1:b2 2:- 3:eight 4:-",
+            vec![vec![2, 9, 8, 7], vec![9, 8, 7]],
+        ),
+        // No time for the third attempt: the misses stand.
+        (
+            3,
+            600,
+            "1:b 1:b2 2:- 3:eight 4:-",
+            vec![vec![2, 9, 8, 7], vec![9, 8, 7]],
+        ),
+    ] {
+        let mut fake = Fake::new(table());
+        fake.late = vec![(1, 8, "eight"), (2, 9, "nine")];
+        let fake = Arc::new(fake);
+        let mut cfg = config(LookupJoinType::LeftOuter, LookupOutputMode::Ordered);
+        cfg.max_attempts = attempts;
+        cfg.retry_delay = Duration::from_millis(delay_ms);
+        cfg.retry_on_miss = true;
+        let rows = left(&[1, 2, 3, 4], &[Some(2), Some(9), Some(8), Some(7)]);
+        let (j, _) = join(
+            vec![rows.clone(), barrier(1), rows, StreamFrame::End],
+            Arc::clone(&fake),
+            cfg,
+        );
+        // The last answers, misses included, are what is cached.
+        let mut j = cached(j, None, true);
+        assert_eq!(
+            drain(&mut j).await.unwrap(),
+            [expected, "B1", expected, "E"]
+        );
+        assert_eq!(fake.calls(), calls);
+    }
+}
+
+fn cached(
+    join: LookupJoinInput<ListInput>,
+    ttl: Option<Duration>,
+    missing_keys: bool,
+) -> LookupJoinInput<ListInput> {
+    let query = pool(1 << 24).child("q", None);
+    let id = query.register("lookup cache", None);
+    let config = LookupCacheConfig {
+        ttl,
+        max_bytes: 1 << 20,
+        missing_keys,
+    };
+    join.with_cache(config, Reservation::new(query, id))
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_keys_not_cached_go_out() {
+    for (missing_keys, calls, hits) in [
+        (true, vec![vec![2, 9], vec![1]], 4),
+        (false, vec![vec![2, 9], vec![9, 1], vec![9]], 2),
+    ] {
+        let fake = Arc::new(Fake::new(table()));
+        let (j, _) = join(
+            vec![
+                left(&[1, 2], &[Some(2), Some(9)]),
+                barrier(1),
+                left(&[3, 4, 5, 6], &[Some(9), Some(1), None, Some(2)]),
+                barrier(2),
+                left(&[7, 8], &[Some(2), Some(9)]),
+                StreamFrame::End,
+            ],
+            Arc::clone(&fake),
+            config(LookupJoinType::LeftOuter, LookupOutputMode::Ordered),
+        );
+        let mut j = cached(j, None, missing_keys);
+        assert_eq!(
+            drain(&mut j).await.unwrap(),
+            [
+                "1:b 1:b2 2:-",
+                "B1",
+                "3:- 4:a 5:- 6:b 6:b2",
+                "B2",
+                "7:b 7:b2 8:-",
+                "E"
+            ]
+        );
+        assert_eq!(fake.calls(), calls);
+        assert_eq!(j.stats().cache_hits, hits);
+        assert_eq!(j.stats().cache_misses, 7 - hits);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cached_answer_expires_its_ttl_after_its_call_started() {
+    // Key 1's call takes 500 ms: its answer is 500 ms old when it arrives.
+    for (ttl_ms, calls) in [(500, 2), (501, 1)] {
+        let mut fake = Fake::new(table());
+        fake.delay.insert(1, Duration::from_millis(500));
+        let fake = Arc::new(fake);
+        let (j, _) = join(
+            vec![
+                left(&[1], &[Some(1)]),
+                barrier(1),
+                left(&[2], &[Some(1)]),
+                StreamFrame::End,
+            ],
+            Arc::clone(&fake),
+            config(LookupJoinType::Inner, LookupOutputMode::Ordered),
+        );
+        let mut j = cached(j, Some(Duration::from_millis(ttl_ms)), true);
+        assert_eq!(drain(&mut j).await.unwrap(), ["1:a", "B1", "2:a", "E"]);
+        assert_eq!(fake.calls().len(), calls);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_batch_the_cache_answers_waits_its_turn_when_ordered() {
+    for (mode, expected) in [
+        (LookupOutputMode::Ordered, ["1:c", "B1", "2:a", "3:c", "E"]),
+        (
+            LookupOutputMode::Unordered,
+            ["1:c", "B1", "3:c", "2:a", "E"],
+        ),
+    ] {
+        let mut fake = Fake::new(table());
+        fake.delay.insert(1, Duration::from_millis(500));
+        let fake = Arc::new(fake);
+        let (j, _) = join(
+            vec![
+                left(&[1], &[Some(3)]),
+                barrier(1),
+                left(&[2], &[Some(1)]),
+                left(&[3], &[Some(3)]),
+                StreamFrame::End,
+            ],
+            Arc::clone(&fake),
+            config(LookupJoinType::Inner, mode),
+        );
+        let mut j = cached(j, None, true);
+        assert_eq!(drain(&mut j).await.unwrap(), expected);
+        assert_eq!(fake.calls(), [vec![3], vec![1]]);
+    }
 }
 
 #[tokio::test(start_paused = true)]
