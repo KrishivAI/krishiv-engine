@@ -365,6 +365,10 @@ pub(crate) struct QueryCatalog {
     scans: FileScans,
     /// Entries loaded by this query, by lower-case name.
     loaded: Mutex<HashMap<String, Arc<TempTable>>>,
+    /// The mean value bytes `ANALYZE ... FOR COLUMNS` stored (`avgLen`) of each permanent table this
+    /// query loaded, by the keys of `loaded`: given to the table's file statistics when it is opened
+    /// (design `0.4-MEM-EST` 4.5).
+    widths: Mutex<HashMap<String, Vec<(String, f64)>>>,
     /// With `spark.sql.caseSensitive`, the spelling each temporary view was read under, by
     /// lower-case name: `loaded` cannot hold two that differ in case.
     spellings: Mutex<HashMap<String, String>>,
@@ -438,6 +442,7 @@ impl QueryCatalog {
             delta,
             scans,
             loaded: Mutex::new(HashMap::new()),
+            widths: Mutex::new(HashMap::new()),
             spellings: Mutex::new(HashMap::new()),
             bound_scans: Mutex::new(Vec::new()),
             opened: Mutex::new(Vec::new()),
@@ -1155,12 +1160,22 @@ impl QueryCatalog {
             permanent: true,
             partitions: file_tables::known_partitions(&table),
         });
-        let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        let widths: Vec<(String, f64)> = table
+            .column_stats
+            .iter()
+            .filter_map(|(c, s)| Some((c.clone(), s.avg_col_len.parse::<f64>().ok()?)))
+            .collect();
         // Keys are lower case whatever the session's case sensitivity: `entry_key` spells scans that way.
-        loaded.insert(
-            format!("{}.{}", namespace.to_lowercase(), name.to_lowercase()),
-            Arc::clone(&entry),
-        );
+        let qualified = format!("{}.{}", namespace.to_lowercase(), name.to_lowercase());
+        {
+            let mut stored = self.widths.lock().unwrap_or_else(PoisonError::into_inner);
+            stored.insert(qualified.clone(), widths.clone());
+            if !form.qualified {
+                stored.insert(name.to_lowercase(), widths);
+            }
+        }
+        let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        loaded.insert(qualified, Arc::clone(&entry));
         if !form.qualified {
             loaded.insert(name.to_lowercase(), entry);
         }

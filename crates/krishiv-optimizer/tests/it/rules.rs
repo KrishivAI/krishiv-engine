@@ -867,6 +867,7 @@ fn expansion_copies_keep_their_input_ndv() {
             columns: HashMap::from([(
                 "a".to_owned(),
                 ColumnStats {
+                    avg_width: None,
                     source: StatSource::default(),
                     distinct: Some(10),
                     nulls: Some(0),

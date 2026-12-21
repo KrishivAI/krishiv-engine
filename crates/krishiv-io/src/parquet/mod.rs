@@ -646,3 +646,5 @@ mod page_size_tests;
 mod store_reads_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod width_tests;

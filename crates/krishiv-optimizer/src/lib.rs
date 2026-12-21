@@ -101,6 +101,7 @@ mod share_scan;
 mod stats;
 mod sum_rewrite;
 mod variant_pushdown;
+mod width;
 mod win_magic;
 
 use std::sync::Arc;
@@ -138,6 +139,7 @@ pub use stats::{
     AttrStats, ColumnStats, DEFAULT_ROWS, DEFAULT_SELECTIVITY, NoStatistics, RelStats, StatSource,
     Statistics, TableStats, estimated_rows,
 };
+pub use width::{DEFAULT_BINARY_BYTES, DEFAULT_STRING_BYTES, RowBytes, VIEW_BYTES, row_bytes};
 
 /// The most rounds a rule batch runs before its result is taken as is.
 pub const MAX_ITERATIONS: usize = 100;
