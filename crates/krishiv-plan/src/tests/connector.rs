@@ -216,6 +216,7 @@ mod analysis {
                     source: source.clone(),
                     output: Vec::new(),
                     version: None,
+                    variant_requests: Vec::new(),
                 })
             } else {
                 PlanNode::Read(source.clone())

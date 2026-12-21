@@ -62,6 +62,12 @@ impl Planner<'_> {
         if scan.metadata_column().is_some() {
             return Ok(None);
         }
+        // The fetch reads its deferred columns raw, so `take` cannot apply the
+        // scan's variant extractions (`check_late_fetch` refuses such a scan):
+        // plan the ordinary sort and limit.
+        if !scan.variant_requests.is_empty() {
+            return Ok(None);
+        }
         let provider = self.cx.tables.provider(scan)?;
         let factory = provider.scan()?;
         if !factory.supports_take() {

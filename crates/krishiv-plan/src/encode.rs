@@ -40,6 +40,7 @@
 //! function `>` analyze differently when an argument is a star.
 //! An aggregate encodes its map-order boundary (`unsorted_map_keys_from`, version 15): where a distinct
 //! argument that holds a map keeps its entry order instead of being sorted.
+//! A scan encodes its variant requests (version 16).
 //!
 //! Plans and expressions can share subtrees through `Arc` (a DAG), so the
 //! encoding is a canonical DAG rather than an expanded tree: one record per
@@ -80,9 +81,10 @@ use crate::{
 };
 
 mod time_travel;
+mod variant;
 
 /// The version of the canonical encoding layout.
-pub const ENCODING_VERSION: u16 = 15;
+pub const ENCODING_VERSION: u16 = 16;
 
 /// The tag that starts a plan node's encoding: one per node kind, never
 /// reused (`plan_tags_are_unique`). A new kind takes the next number; a
@@ -899,6 +901,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 source,
                 output,
                 version,
+                variant_requests,
             }) => {
                 self.source(source);
                 self.len(output.len());
@@ -910,6 +913,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                         self.i64(v.0);
                     }
                 }
+                self.variant_requests(variant_requests);
             }
             PlanNode::Project { exprs, .. } => {
                 self.exprs(exprs);

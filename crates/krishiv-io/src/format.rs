@@ -287,6 +287,10 @@ pub struct Capabilities {
     pub page_checksums: bool,
     /// Whether [`FileFormat::writer`] is implemented.
     pub write: bool,
+    /// Whether the decoder honours [`ScanRequest::variant_requests`]
+    /// (design 0.4-VS1 §3). The planner pushes variant extractions only
+    /// into formats that do.
+    pub variant_requests: bool,
     /// Whether [`FileFormat::infer_schema`] answers without reading a file, so
     /// a read that lists no files still has a schema (`binaryFile`).
     pub fixed_schema: bool,
@@ -323,6 +327,7 @@ impl Capabilities {
             page_pruning: false,
             page_checksums: false,
             write: false,
+            variant_requests: false,
             fixed_schema: false,
             random_access: None,
             suffixes: CompressionSuffixes::default(),

@@ -144,6 +144,7 @@ mod subquery_legacy;
 mod subquery_lift;
 mod subquery_shapes;
 mod suggest;
+pub use suggest::proposal as suggest_columns;
 pub mod table_functions;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
