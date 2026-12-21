@@ -121,7 +121,7 @@ impl FlightSqlServer {
     /// # Errors
     /// `UNAVAILABLE "server shutting down"` when the manager is shut; the manager's refusals
     /// (`KRISHIV_SESSION_LIMIT`) as Flight statuses.
-    pub(crate) fn call_session(
+    pub(crate) async fn call_session(
         &self,
         metadata: &MetadataMap,
         caller: &Authenticated,
@@ -141,7 +141,7 @@ impl FlightSqlServer {
                 SessionState::Cookie
             }
         };
-        self.create(owner, caller, state, metadata)
+        self.create(owner, caller, state, metadata).await
     }
 
     /// Starts a call on the existing Flight session `id` of `owner` (`via_cookie`: the call
@@ -188,7 +188,7 @@ impl FlightSqlServer {
     }
 
     /// Creates a Flight session of `state` for `caller` once (design §3.2: never a retry loop).
-    fn create(
+    async fn create(
         &self,
         owner: SessionOwner,
         caller: &Authenticated,
@@ -199,13 +199,14 @@ impl FlightSqlServer {
         let id = mint_session_id().map_err(|e| flight_status(&e))?;
         let entry = inner
             .manager
-            .get_or_create_with(
+            .open_with(
                 caller,
                 &id,
                 None,
                 &caller.principal.name,
                 Transport::FlightSql,
             )
+            .await
             .map_err(|e| create_status(&e))?;
         entry.session().set_client_info(
             Transport::FlightSql,
