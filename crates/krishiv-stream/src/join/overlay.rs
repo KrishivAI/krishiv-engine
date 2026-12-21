@@ -55,6 +55,12 @@ fn cost(key: &Bytes, value: Option<&Bytes>) -> usize {
 }
 
 impl Overlay {
+    /// What one write adds to [`held_bytes`](Self::held_bytes), at most.
+    #[must_use]
+    pub fn entry_bytes(key: &Bytes, value: &Bytes) -> usize {
+        cost(key, Some(value))
+    }
+
     /// The bytes held, to charge to the task's reservation.
     #[must_use]
     pub fn held_bytes(&self) -> usize {
