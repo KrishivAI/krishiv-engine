@@ -93,10 +93,9 @@ pub trait PointerStore: Send + Sync {
     /// is about to write or delete, because the metastore (not Krishiv) chose the base.
     ///
     /// # Errors
-    /// `KRISHIV_CATALOG_LOCATION_REFUSED` when the location is refused. The default accepts all.
-    fn check_location(&self, _location: &str) -> Result<(), KrishivError> {
-        Ok(())
-    }
+    /// `KRISHIV_CATALOG_LOCATION_REFUSED` when the location is refused. Required: a store that accepts
+    /// everything must say so.
+    fn check_location(&self, location: &str) -> Result<(), KrishivError>;
 
     /// Moves the pointer from `base` to `new.location` atomically, or reports why not; sent
     /// once, never retried blind.

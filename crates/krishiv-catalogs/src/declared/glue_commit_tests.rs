@@ -506,3 +506,16 @@ fn current_refuses_a_location_the_policy_refuses() {
         );
     }
 }
+
+/// A refused location names the declared catalog as written, not the quoted relation's first segment.
+#[test]
+fn a_refused_location_names_the_catalog() {
+    let r = rig(true);
+    let e = r
+        .store
+        .check_location("s3://b/../x")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("glue"), "{e}");
+    assert!(!e.contains("`glue`.`glue`"), "{e}");
+}

@@ -457,6 +457,33 @@ fn delete_after_commit_removes_expired_metadata_files() {
     assert!(local_path(&f.store.location()).exists());
 }
 
+/// An expired metadata file whose location the catalog's rules refuse is kept, never deleted.
+#[test]
+fn an_expired_file_at_a_refused_location_is_kept() {
+    let f = fixture(&[
+        ("write.metadata.previous-versions-max", "1"),
+        ("write.metadata.delete-after-commit.enabled", "true"),
+    ]);
+    let base = f.store.location();
+    committed(f.set("a", "1"));
+    *f.store.refused.lock().unwrap() = Some(base.clone());
+    // The base falls out of the log on this commit; its location is refused, so it stays.
+    let first = f.store.location();
+    *f.store.refused.lock().unwrap() = Some(
+        std::path::Path::new(&base)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+    );
+    committed(f.set("a", "2"));
+    assert!(
+        local_path(&base).exists(),
+        "refused expired file deleted: {base}"
+    );
+    assert!(local_path(&first).exists());
+}
+
 /// The append loop through the metastore commit: one request, add-snapshot and set-snapshot-ref
 /// applied, the rows read back from the file the pointer names.
 #[test]

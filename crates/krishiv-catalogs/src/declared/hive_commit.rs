@@ -743,8 +743,12 @@ impl PointerStore for HmsPointerStore {
     }
 
     fn check_location(&self, location: &str) -> Result<(), KrishivError> {
-        let catalog = self.relation.split('.').next().unwrap_or_default();
-        check_location(catalog, &self.relation, location, self.policy.as_ref())
+        check_location(
+            krishiv_plan::analyzer::Catalog::name(&self.catalog),
+            &self.relation,
+            location,
+            self.policy.as_ref(),
+        )
     }
 
     async fn current(&self) -> Result<Pointer, KrishivError> {

@@ -284,8 +284,14 @@ impl CommitTable for MetastoreCommit {
                     .is_some_and(|v| v.eq_ignore_ascii_case("true"));
                 if delete_old {
                     for log in &built.expired_metadata_logs {
-                        if self.store.check_location(&log.metadata_file).is_ok() {
-                            self.delete(&log.metadata_file).await;
+                        match self.store.check_location(&log.metadata_file) {
+                            Ok(()) => self.delete(&log.metadata_file).await,
+                            Err(e) => tracing::warn!(
+                                target: "krishiv::catalog",
+                                table = self.store.name().as_str(),
+                                error = %e,
+                                "an expired Iceberg metadata file was kept: its location is refused"
+                            ),
                         }
                     }
                 }
