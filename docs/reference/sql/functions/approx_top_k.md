@@ -10,7 +10,7 @@ Returns top k items with their frequency.
 `k` An optional INTEGER literal greater than 0. If k is not specified, it defaults to 5.
 `maxItemsTracked` An optional INTEGER literal greater than or equal to k and has upper limit of 1000000. If maxItemsTracked is not specified, it defaults to 10000.
 
-**Applies to:** not available in Krishiv yet. Spark: 4.1 and later.
+**Applies to:** Krishiv 0.4.0 and above. Spark: 4.1 and later.
 
 ## Syntax
 
@@ -22,7 +22,7 @@ approx_top_k(expr, k, maxItemsTracked)
 
 | | |
 |---|---|
-| Krishiv | Not implemented yet |
+| Krishiv | Implemented |
 | Group | `agg_funcs` |
 | Kind | aggregate (function) |
 | Added in Spark | 4.1.0 |
@@ -35,24 +35,25 @@ approx_top_k(expr, k, maxItemsTracked)
 ```sql
 -- approx_top_k, example 1
 > SELECT approx_top_k(expr) FROM VALUES (0), (0), (1), (1), (2), (3), (4), (4) AS tab(expr);
-Error: KRISHIV_UNSUPPORTED_FEATURE
+[{"item":0,"count":2},{"item":4,"count":2},{"item":1,"count":2},{"item":2,"count":1},{"item":3,"count":1}]
 ```
 
 ```sql
 -- approx_top_k, example 2
 > SELECT approx_top_k(expr, 2) FROM VALUES 'a', 'b', 'c', 'c', 'c', 'c', 'd', 'd' AS tab(expr);
-Error: KRISHIV_UNSUPPORTED_FEATURE
+[{"item":"c","count":4},{"item":"d","count":2}]
 ```
 
 ```sql
 -- approx_top_k, example 3
 > SELECT approx_top_k(expr, 10, 100) FROM VALUES (0), (1), (1), (2), (2), (2) AS tab(expr);
-Error: KRISHIV_UNSUPPORTED_FEATURE
+[{"item":2,"count":3},{"item":1,"count":2},{"item":0,"count":1}]
 ```
 
 ## Version history
 
 - Added in Spark 4.1.0.
+- Added in Krishiv 0.4.0.
 
 ## Related
 

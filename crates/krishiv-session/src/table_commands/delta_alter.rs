@@ -107,12 +107,7 @@ impl Session {
                 let props = options_of(props, original);
                 match props.iter().collect::<Vec<_>>().as_slice() {
                     [(k, v)] if k.as_str() == "comment" => Ask::Comment(Some((*v).clone())),
-                    _ => Ask::Properties(
-                        props
-                            .into_iter()
-                            .map(|(k, v)| (k.clone(), v.clone()))
-                            .collect(),
-                    ),
+                    _ => Ask::Properties(props.into_iter().collect()),
                 }
             }
             AlterTableAction::UnsetTblProperties { keys, .. } => {
