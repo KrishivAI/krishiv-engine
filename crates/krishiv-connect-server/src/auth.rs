@@ -36,6 +36,7 @@
 mod act_as;
 mod layer;
 pub(crate) mod read_only;
+pub mod session_open;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -61,6 +62,7 @@ use tonic::{Request, Status};
 
 pub use act_as::{ACT_AS_GROUPS, ACT_AS_TENANT, ACT_AS_TOKEN, ACT_AS_USER};
 pub use layer::{AuthLayer, AuthService, surface_of_path};
+pub use session_open::{SessionOpenCheck, SessionOpenGate};
 
 use crate::manager::SessionFactory;
 use crate::status::status_of;
