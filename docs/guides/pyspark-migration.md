@@ -34,17 +34,13 @@ assert [tuple(r) for r in out.collect()] == [("east", 15.5), ("west", 20.0)]
 
 Search your project for the function names in the tables below. The `krishiv check-compat` scanner that automates this is not part of 0.2.0 (see [check-compat](check-compat.md)).
 
-## Spark functions Krishiv does not run yet (12)
+## Spark functions Krishiv does not run yet (8)
 
 A name that is not in the data is reported as unknown and is not supported. A workaround is given only where one exists;
 an empty cell means there is none yet.
 
 | Function | Status | Workaround |
 | --- | --- | --- |
-| [`approx_top_k`](../reference/sql/functions/approx_top_k.md) | not yet | exact top k, one row per value: SELECT x, count(*) AS c FROM t GROUP BY x ORDER BY c DESC LIMIT k (a full count, not a sketch) |
-| [`approx_top_k_accumulate`](../reference/sql/functions/approx_top_k_accumulate.md) | not yet |  |
-| [`approx_top_k_combine`](../reference/sql/functions/approx_top_k_combine.md) | not yet |  |
-| [`approx_top_k_estimate`](../reference/sql/functions/approx_top_k_estimate.md) | not yet |  |
 | [`collations`](../reference/sql/functions/collations.md) | not yet |  |
 | [`java_method`](../reference/sql/functions/java_method.md) | not yet | Krishiv has no JVM to call into; register a UDF instead (see the Native Rust UDFs reference) |
 | [`python_worker_logs`](../reference/sql/functions/python_worker_logs.md) | not yet |  |
@@ -86,6 +82,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`repartition(n)`, `coalesce(n)` and the files a write makes](../concepts/known-differences.md#repartitionn-coalescen-and-the-files-a-write-makes) |
 | [`TABLESAMPLE` rows follow the input's partitions](../concepts/known-differences.md#tablesample-rows-follow-the-inputs-partitions) |
 | [`histogram_numeric` bins depend on where partial histograms merge](../concepts/known-differences.md#histogram_numeric-bins-depend-on-where-partial-histograms-merge) |
+| [`approx_top_k` argument checks and window use](../concepts/known-differences.md#approx_top_k-argument-checks-and-window-use) |
 | [`SELECT *` next to `window(..)` or `session_window(..)`](../concepts/known-differences.md#select--next-to-window-or-session_window) |
 | [`session_window` next to a table column named `__sw_start`](../concepts/known-differences.md#session_window-next-to-a-table-column-named-__sw_start) |
 | [Grouping a `session_window` column](../concepts/known-differences.md#grouping-a-session_window-column) |
