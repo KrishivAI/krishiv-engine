@@ -31,7 +31,7 @@ pub use checkpoint_file::WriterId;
 pub use checkpoint_log::CheckpointLog;
 pub use context::StreamTaskContext;
 pub use manifest::{MANIFEST_FORMAT_VERSION, Manifest, SinkGroup, SinkManifest};
-pub use operator::{EmitStep, EmitTrigger, StreamStateOp};
+pub use operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 pub use sink::{
     Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter,
     TxnPayload,
