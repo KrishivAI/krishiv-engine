@@ -165,7 +165,7 @@ WindowSpec.def partition_by(self, cols: list[Column]) -> WindowSpec
 WindowSpec.def range_between(self, start: int, end: int) -> WindowSpec
 WindowSpec.def rows_between(self, start: int, end: int) -> WindowSpec
 __all__
-__all__ = ['AnonymousPythonUdf', 'ArrowStream', 'Column', 'Console', 'DataFrame', 'GroupedData', 'LocalConnectServer', 'Observation', 'Session', 'WindowSpec', '__allocator__', '__allocator_policy__', '__commit__', '__ui__', '__version__', '_pressure_epoch', '_spatial_crs', '_spatial_srid', '_udf_pool_shutdown', '_udf_runner_conf', 'call_function', 'col', 'count_distinct', 'count_star', 'expr', 'lambda_function', 'lit', 'map_literal', 'typed_literal']
+__all__ = ['AnonymousPythonUdf', 'ArrowStream', 'Column', 'Console', 'DataFrame', 'GroupedData', 'LocalConnectServer', 'Observation', 'Session', 'WindowSpec', '__allocator__', '__allocator_policy__', '__commit__', '__mcp__', '__ui__', '__version__', '_mcp_main', '_pressure_epoch', '_spatial_crs', '_spatial_srid', '_udf_pool_shutdown', '_udf_runner_conf', 'call_function', 'col', 'count_distinct', 'count_star', 'expr', 'lambda_function', 'lit', 'map_literal', 'typed_literal']
 class AnonymousPythonUdf()
 class ArrowStream()
 class Column()
@@ -1703,7 +1703,7 @@ DataFrameReader.def parquet(self, *paths: str, **options: object) -> DataFrame
 DataFrameReader.def schema(self, schema: StructType | str) -> DataFrameReader
 DataFrameReader.def table(self, tableName: str) -> DataFrame
 DataFrameReader.def text(self, paths: str | list[str], wholetext: bool=False, lineSep: str | None=None, pathGlobFilter: str | None=None, recursiveFileLookup: bool | None=None, modifiedBefore: str | None=None, modifiedAfter: str | None=None) -> DataFrame
-DataFrameReader.def xml(self, path: str | list[str], **options: object) -> DataFrame
+DataFrameReader.def xml(self, path: str | list[str], rowTag: str | None=None, schema: StructType | str | None=None, excludeAttribute: bool | None=None, attributePrefix: str | None=None, valueTag: str | None=None, ignoreSurroundingSpaces: bool | None=None, rowValidationXSDPath: str | None=None, ignoreNamespace: bool | None=None, wildcardColName: str | None=None, encoding: str | None=None, inferSchema: bool | None=None, nullValue: str | None=None, dateFormat: str | None=None, timestampFormat: str | None=None, mode: str | None=None, columnNameOfCorruptRecord: str | None=None, multiLine: bool | None=None, samplingRatio: float | None=None, locale: str | None=None) -> DataFrame
 DataFrameWriter.def __init__(self, df: DataFrame) -> None
 DataFrameWriter.def bucketBy(self, numBuckets: int, col: str | list[str] | tuple[str, ...], *cols: str) -> DataFrameWriter
 DataFrameWriter.def clusterBy(self, col: str | list[str] | tuple[str, ...], *cols: str) -> DataFrameWriter
@@ -1722,7 +1722,7 @@ DataFrameWriter.def save(self, path: str | None=None, format: str | None=None, m
 DataFrameWriter.def saveAsTable(self, name: str, format: str | None=None, mode: str | None=None, partitionBy: str | list[str] | tuple[str, ...] | None=None, **options: object) -> None
 DataFrameWriter.def sortBy(self, col: str | list[str] | tuple[str, ...], *cols: str) -> DataFrameWriter
 DataFrameWriter.def text(self, path: str, compression: str | None=None, lineSep: str | None=None) -> None
-DataFrameWriter.def xml(self, path: str, **options: object) -> None
+DataFrameWriter.def xml(self, path: str, rowTag: str | None=None, mode: str | None=None, partitionBy: str | list[str] | tuple[str, ...] | None=None, **options: object) -> None
 DataFrameWriterV2.def __init__(self, df: DataFrame, table: str) -> None
 DataFrameWriterV2.def append(self) -> None
 DataFrameWriterV2.def clusterBy(self, col: str, *cols: str) -> DataFrameWriterV2

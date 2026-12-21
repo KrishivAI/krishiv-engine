@@ -326,6 +326,12 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_INVALID_SAMPLE_FRACTION" : {
+    "message" : [
+      "Fractions must be in [0, 1], but got <fraction>. Spark raises a bare `IllegalArgumentException` for it."
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_INVALID_PYTHON_RELATION" : {
     "message" : [
       "The Python relation (mapInPandas, applyInPandas and their Arrow forms) is invalid: <reason>."
@@ -397,6 +403,29 @@
     "message" : [
       "The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>"
     ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_LOOKUP_JOIN_UNSUPPORTED" : {
+    "message" : [
+      "The LOOKUP hint on the join with <relation> cannot be a lookup join:"
+    ],
+    "subClass" : {
+      "JOIN_TYPE" : {
+        "message" : [
+          "a lookup join is an inner or left outer join, not <joinType>. Remove the hint, or change the join type."
+        ]
+      },
+      "NOT_BUILT" : {
+        "message" : [
+          "this build has no lookup join operator yet. Turn \"krishiv.experimental.streaming.lookupJoin.enabled\" off to run the join as a stream-static join."
+        ]
+      },
+      "NO_KEY_EQUALITY" : {
+        "message" : [
+          "the join condition has no equality on the lookup key <key> of <relation>. Add one, or remove the hint."
+        ]
+      }
+    },
     "sqlState" : "0A000"
   },
   "KRISHIV_MALFORMED_JSON" : {
@@ -742,6 +771,57 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES" : {
+    "message" : [
+      "The streaming query refused to start: checkpoint <file> was written by Krishiv <version> for a plan that uses features [<missing>], which this build does not implement. Start the query with Krishiv <version> or a newer build."
+    ],
+    "sqlState" : "0A000"
+  },
+  "KRISHIV_STREAM_FAILED_STARTS_LIMIT" : {
+    "message" : [
+      "The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STREAM_STATE_ANCESTRY_LIMIT" : {
+    "message" : [
+      "The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0)."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_TEMPORAL_JOIN_UNSUPPORTED" : {
+    "message" : [
+      "The join with <relation> FOR SYSTEM_TIME AS OF <timeColumn> cannot be a temporal join:"
+    ],
+    "subClass" : {
+      "JOIN_TYPE" : {
+        "message" : [
+          "a temporal join is an inner or left outer join, not <joinType>."
+        ]
+      },
+      "NOT_BUILT" : {
+        "message" : [
+          "this build has no temporal join operator yet. Turn \"krishiv.experimental.streaming.temporalJoin.enabled\" off for Spark's time travel."
+        ]
+      },
+      "NOT_VERSIONED" : {
+        "message" : [
+          "<relation> is neither a changelog with a declared primary key nor an append stream with one."
+        ]
+      },
+      "NO_PRIMARY_KEY_EQUALITY" : {
+        "message" : [
+          "the join condition does not compare every column of the primary key <key> of <relation> for equality. Add the missing equalities."
+        ]
+      },
+      "NO_WATERMARK" : {
+        "message" : [
+          "the <side> side has no watermark. Declare one with WATERMARK or withWatermark."
+        ]
+      }
+    },
+    "sqlState" : "0A000"
+  },
   "KRISHIV_SUBSTITUTION_LIMIT" : {
     "message" : [
       "The <what> of a ${..} substitution exceeds <limit>."
@@ -751,6 +831,12 @@
   "KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE" : {
     "message" : [
       "requirement failed: Circular reference in <text>: <reference>"
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STATISTICS_REQUIREMENT" : {
+    "message" : [
+      "requirement failed: <message>"
     ],
     "sqlState" : "22023"
   },
@@ -791,5 +877,11 @@
       "The feature <feature> is not supported by Krishiv yet."
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_XPATH_FAILED" : {
+    "message" : [
+      "The XPath function <function> failed: <reason>"
+    ],
+    "sqlState" : "22018"
   }
 }

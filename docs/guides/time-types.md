@@ -31,6 +31,7 @@ In Python or Scala set it on the session: `spark.conf.set("spark.sql.timeType.en
 
 ## Make and read values
 
+<!-- no-run: TIME type is not supported in 0.3.2 (krishiv-engine#1425) -->
 ```sql
 SELECT CAST(make_time(9, 30, 15.5) AS STRING);           -- 09:30:15.5
 SELECT hour(TIME'12:34:56'), minute(TIME'12:34:56'), second(TIME'12:34:56');   -- 12, 34, 56

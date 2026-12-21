@@ -31,7 +31,9 @@ fn text_source() -> Capabilities {
         page_pruning: false,
         page_checksums: false,
         write: false,
+        variant_requests: false,
         random_access: None,
+        fixed_schema: Default::default(),
         suffixes: crate::text::codec::CompressionSuffixes::default(),
     }
 }

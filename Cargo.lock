@@ -3338,9 +3338,12 @@ name = "krishiv-connect-server"
 version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
+ "arrow-buffer 60.2.0",
  "arrow-cast 60.2.0",
  "arrow-ipc 60.2.0",
+ "arrow-row",
  "arrow-schema 60.2.0",
+ "arrow-select 60.2.0",
  "aws-lc-rs",
  "axum",
  "bytes",
@@ -3410,6 +3413,7 @@ dependencies = [
  "krishiv-plan",
  "krishiv-types",
  "object_store",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -3578,6 +3582,7 @@ dependencies = [
  "object_store",
  "parquet 60.2.0",
  "proptest",
+ "quick-xml",
  "rustix",
  "serde_json",
  "snap",
@@ -3690,6 +3695,7 @@ dependencies = [
  "insta",
  "krishiv-common",
  "krishiv-functions",
+ "krishiv-io",
  "krishiv-kernels",
  "krishiv-plan",
  "krishiv-sql",
@@ -3756,6 +3762,7 @@ dependencies = [
  "krishiv-connect-server",
  "krishiv-exec",
  "krishiv-io",
+ "krishiv-mcp",
  "krishiv-memory",
  "krishiv-plan",
  "krishiv-server",
@@ -3917,6 +3924,7 @@ dependencies = [
  "krishiv-scheduler",
  "krishiv-shuffle",
  "krishiv-sql",
+ "krishiv-stream",
  "krishiv-types",
  "krishiv-udf-sdk",
  "object_store",
@@ -3980,15 +3988,24 @@ dependencies = [
 name = "krishiv-stream"
 version = "0.3.0"
 dependencies = [
+ "arrow-array 60.2.0",
+ "arrow-cast 60.2.0",
  "arrow-schema 60.2.0",
+ "async-trait",
+ "bytes",
  "futures",
  "krishiv-common",
  "krishiv-exec",
+ "krishiv-memory",
+ "krishiv-plan-codec",
  "krishiv-state",
  "krishiv-types",
+ "object_store",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

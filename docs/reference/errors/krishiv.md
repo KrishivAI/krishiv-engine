@@ -459,6 +459,14 @@ SQLSTATE `42000`.
 The Python relation (mapInPandas, applyInPandas and their Arrow forms) is invalid: <reason>.
 ~~~
 
+## KRISHIV_INVALID_SAMPLE_FRACTION
+
+SQLSTATE `22023`.
+
+~~~text
+Fractions must be in [0, 1], but got <fraction>. Spark raises a bare `IllegalArgumentException` for it.
+~~~
+
 ## KRISHIV_INVALID_STORAGE_LEVEL
 
 SQLSTATE `22023`.
@@ -521,6 +529,30 @@ SQLSTATE `0A000`.
 
 ~~~text
 The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>
+~~~
+
+## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.JOIN_TYPE
+
+SQLSTATE `0A000`.
+
+~~~text
+The LOOKUP hint on the join with <relation> cannot be a lookup join: a lookup join is an inner or left outer join, not <joinType>. Remove the hint, or change the join type.
+~~~
+
+## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NOT_BUILT
+
+SQLSTATE `0A000`.
+
+~~~text
+The LOOKUP hint on the join with <relation> cannot be a lookup join: this build has no lookup join operator yet. Turn "krishiv.experimental.streaming.lookupJoin.enabled" off to run the join as a stream-static join.
+~~~
+
+## KRISHIV_LOOKUP_JOIN_UNSUPPORTED.NO_KEY_EQUALITY
+
+SQLSTATE `0A000`.
+
+~~~text
+The LOOKUP hint on the join with <relation> cannot be a lookup join: the join condition has no equality on the lookup key <key> of <relation>. Add one, or remove the hint.
 ~~~
 
 ## KRISHIV_MALFORMED_JSON
@@ -971,6 +1003,38 @@ SQLSTATE `22023`.
 requirement failed: Percentiles must be in the range [0, 1]
 ~~~
 
+## KRISHIV_STATISTICS_REQUIREMENT
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: <message>
+~~~
+
+## KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES
+
+SQLSTATE `0A000`.
+
+~~~text
+The streaming query refused to start: checkpoint <file> was written by Krishiv <version> for a plan that uses features [<missing>], which this build does not implement. Start the query with Krishiv <version> or a newer build.
+~~~
+
+## KRISHIV_STREAM_FAILED_STARTS_LIMIT
+
+SQLSTATE `54000`.
+
+~~~text
+The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count.
+~~~
+
+## KRISHIV_STREAM_STATE_ANCESTRY_LIMIT
+
+SQLSTATE `54000`.
+
+~~~text
+The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0).
+~~~
+
 ## KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE
 
 SQLSTATE `22023`.
@@ -985,6 +1049,46 @@ SQLSTATE `54000`.
 
 ~~~text
 The <what> of a ${..} substitution exceeds <limit>.
+~~~
+
+## KRISHIV_TEMPORAL_JOIN_UNSUPPORTED.JOIN_TYPE
+
+SQLSTATE `0A000`.
+
+~~~text
+The join with <relation> FOR SYSTEM_TIME AS OF <timeColumn> cannot be a temporal join: a temporal join is an inner or left outer join, not <joinType>.
+~~~
+
+## KRISHIV_TEMPORAL_JOIN_UNSUPPORTED.NOT_BUILT
+
+SQLSTATE `0A000`.
+
+~~~text
+The join with <relation> FOR SYSTEM_TIME AS OF <timeColumn> cannot be a temporal join: this build has no temporal join operator yet. Turn "krishiv.experimental.streaming.temporalJoin.enabled" off for Spark's time travel.
+~~~
+
+## KRISHIV_TEMPORAL_JOIN_UNSUPPORTED.NOT_VERSIONED
+
+SQLSTATE `0A000`.
+
+~~~text
+The join with <relation> FOR SYSTEM_TIME AS OF <timeColumn> cannot be a temporal join: <relation> is neither a changelog with a declared primary key nor an append stream with one.
+~~~
+
+## KRISHIV_TEMPORAL_JOIN_UNSUPPORTED.NO_PRIMARY_KEY_EQUALITY
+
+SQLSTATE `0A000`.
+
+~~~text
+The join with <relation> FOR SYSTEM_TIME AS OF <timeColumn> cannot be a temporal join: the join condition does not compare every column of the primary key <key> of <relation> for equality. Add the missing equalities.
+~~~
+
+## KRISHIV_TEMPORAL_JOIN_UNSUPPORTED.NO_WATERMARK
+
+SQLSTATE `0A000`.
+
+~~~text
+The join with <relation> FOR SYSTEM_TIME AS OF <timeColumn> cannot be a temporal join: the <side> side has no watermark. Declare one with WATERMARK or withWatermark.
 ~~~
 
 ## KRISHIV_TIME_TRAVEL_NOT_FOUND
@@ -1033,4 +1137,12 @@ SQLSTATE `0A000`.
 
 ~~~text
 The feature <feature> is not supported by Krishiv yet.
+~~~
+
+## KRISHIV_XPATH_FAILED
+
+SQLSTATE `22018`.
+
+~~~text
+The XPath function <function> failed: <reason>
 ~~~

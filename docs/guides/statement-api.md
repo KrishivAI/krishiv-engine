@@ -88,6 +88,7 @@ curl -s "https://host:15002/api/sql/v1/statements/$ID/result?chunk=0" \
   -H "Authorization: Bearer $TOKEN" -H 'Accept: application/vnd.apache.arrow.stream' -o chunk0.arrows
 ```
 
+<!-- no-run: needs chunk0.arrows written by a Statement API download -->
 ```python
 import pyarrow as pa
 table = pa.ipc.open_stream(open("chunk0.arrows", "rb")).read_all()

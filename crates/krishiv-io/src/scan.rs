@@ -21,6 +21,9 @@
 //! bytes the decoder needs to progress (one unit's column chunks, in
 //! dependency order) are reserved with waiting ([`Reservation::grow`],
 //! which may arbitrate) and the unit being decoded is not counted.
+//! A decoder whose fetched bytes become its batch's
+//! ([`Decoder::holds_batches`]) has them reserved before the fetch, without
+//! over-commit, and kept until the next [`ScanStream::next_batch`] call.
 //! Dropping the stream returns everything.
 //!
 //! **Cancellation.** Every await is drop-safe: dropping a pending
@@ -278,6 +281,9 @@ pub struct ScanStream {
     gate_wait_ns: u64,
     /// What the stream's reads cost.
     reads: ReadStats,
+    /// Bytes the last batch holds, or the next one will
+    /// ([`Decoder::holds_batches`]): kept reserved until the next call.
+    pinned: usize,
 }
 
 impl Drop for ScanStream {
@@ -350,6 +356,7 @@ impl ScanStream {
             overcommitted: 0,
             gate_wait_ns: 0,
             reads: ReadStats::default(),
+            pinned: 0,
         };
         match stream.open_inner(format, split, req, format_options).await {
             Ok(()) => Ok(stream),
@@ -418,6 +425,11 @@ impl ScanStream {
         if self.done {
             return Ok(None);
         }
+        // The caller is done with the last batch.
+        if self.pinned > 0 {
+            self.pinned = 0;
+            self.account();
+        }
         match self.next_inner().await {
             Ok(Some(b)) => Ok(Some(b)),
             Ok(None) => {
@@ -483,7 +495,7 @@ impl ScanStream {
             0 if self.unit_open => d.next_decode_bytes(),
             w => w,
         };
-        d.buffered_bytes().saturating_add(unit)
+        d.buffered_bytes().saturating_add(unit).max(self.pinned)
     }
 
     /// Grows the gate share by what the decoder is about to hold: `incoming`
@@ -511,6 +523,32 @@ impl ScanStream {
                 got?;
             }
         }
+        Ok(())
+    }
+
+    /// Reserves `incoming` bytes that become the next batch's
+    /// ([`Decoder::holds_batches`]), before they are fetched.
+    async fn hold(&mut self, incoming: u64) -> Result<()> {
+        let bytes = usize::try_from(incoming).unwrap_or(usize::MAX);
+        match self.gate.clone() {
+            Some((gate, id)) => {
+                let more = bytes.saturating_sub(gate.share(id));
+                if more > 0 {
+                    let waiting = tokio::time::Instant::now();
+                    let got = gate.acquire_held(id, more).await;
+                    let waited = u64::try_from(waiting.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                    self.gate_wait_ns = self.gate_wait_ns.saturating_add(waited);
+                    got?;
+                }
+            }
+            None => {
+                let more = bytes.saturating_sub(self.mem.size());
+                if more > 0 {
+                    self.mem.grow_without_abort(more).await?;
+                }
+            }
+        }
+        self.pinned = bytes;
         Ok(())
     }
 
@@ -636,7 +674,12 @@ impl ScanStream {
         // With a gate, everything pushed into the decoder is the share's,
         // asked for before anything is fetched.
         let incoming = ranges.iter().map(|r| r.end - r.start).sum();
-        self.grow_share(incoming).await?;
+        let holds = self.decoder.as_ref().is_some_and(|d| d.holds_batches());
+        if holds {
+            self.hold(incoming).await?;
+        } else {
+            self.grow_share(incoming).await?;
+        }
         let no_ranges = ranges.is_empty();
         let mut out = Vec::with_capacity(ranges.len());
         let mut missing = Vec::new();
@@ -748,7 +791,11 @@ impl ScanStream {
     fn held_bytes(&self) -> u64 {
         let buffered = match &self.gate {
             Some(_) => 0,
-            None => self.decoder.as_ref().map_or(0, |d| d.buffered_bytes()) as u64,
+            None => self
+                .decoder
+                .as_ref()
+                .map_or(0, |d| d.buffered_bytes())
+                .max(self.pinned) as u64,
         };
         buffered + self.prefetched()
     }
