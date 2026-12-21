@@ -81,6 +81,25 @@ fn combine_without_a_size_refuses_two_sizes() -> Result<()> {
 }
 
 #[test]
+fn combine_refuses_a_state_of_another_item_type() -> Result<()> {
+    // A state whose item type is not the combine's (a UNION of sketches of two types) is refused, as Spark refuses
+    // to merge sketches of two item types.
+    let mut acc = ApproxTopKAcc::new(TopKOp::Combine { max: None }, &DataType::Int32)?;
+    acc.resize(1);
+    let strings = accumulate(&[Some("a")])?;
+    let e = acc
+        .update(&[0], &strings, |_| true)
+        .err()
+        .map(|e| e.to_string());
+    assert!(
+        e.as_deref()
+            .is_some_and(|e| e.contains("APPROX_TOP_K_SKETCH_TYPE_NOT_MATCH")),
+        "{e:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn combine_state_round_trips() -> Result<()> {
     let bytes = join_combine(10, "item INT NOT NULL", &[1, 2, 3]);
     let (max, ddl, rest) = split_combine(&bytes)?;
