@@ -811,17 +811,19 @@ impl SessionManager {
     }
 
     /// Whether `caller` has no live session `session_id` built for its role and may create one
-    /// (not released, manager not shut). Read only: nothing is stamped or retired.
+    /// (not released, manager not shut, not another owner's id, within the session caps). Read
+    /// only: nothing is stamped or retired. A create the caps or the id would refuse asks the
+    /// platform nothing (review of 27cbed3d2, P3-1: a caller at its cap must not cost one
+    /// uncached call per attempt); the create path then answers it with its own error.
     fn would_create(&self, caller: &Authenticated, session_id: &str) -> bool {
         let key = Self::key(caller, session_id);
         let mut inner = self.lock();
-        if inner.shut || inner.closed.contains(&key) {
-            return false;
+        match inner.live.get(&key) {
+            // A live session of another role is retired by the create, which frees its slot:
+            // the caps are checked again there.
+            Some(entry) => entry.caller.role != caller.role && !inner.shut,
+            None => Self::check_create_locked(&mut inner, &key, &self.limits).is_ok(),
         }
-        inner
-            .live
-            .get(&key)
-            .is_none_or(|entry| entry.caller.role != caller.role)
     }
 
     fn get_or_create_inner(

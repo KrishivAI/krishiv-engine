@@ -57,7 +57,7 @@ impl AccessCheckConfig {
     ///
     /// # Errors
     /// `KRISHIV_INVALID_CONFIG_VALUE` for a URL that is not `https://` or `http://` to a loopback
-    /// IP literal, or that carries user info, a query or a fragment; for a missing token file;
+    /// IP literal, or that carries user info, a query or a fragment; for `krishiv.platform.accessCheck.tokenFile` unset (the file itself is read per call, so it may be written after the start);
     /// for a URL without an explicitly set `krishiv.compute.id`.
     pub fn from_config(config: &Config) -> Result<Option<Self>, KrishivError> {
         let Some(url) = non_empty(config, &PLATFORM_ACCESS_CHECK_URL) else {

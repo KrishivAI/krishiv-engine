@@ -86,6 +86,11 @@ An allowed answer is kept for 30 seconds per caller, so a client that opens seve
 whose allowed answer is still kept while the platform is briefly away, is not refused. A refusal is never kept. A
 server its owner registered with the platform, rather than one the platform runs, has no such setting and asks nothing.
 
+The platform is told only the caller's name and tenant, not how this server proved them. On a compute the platform
+runs, do not configure impersonation (`krishiv.auth.principals.<name>.privileges = impersonate`), local users or
+`Basic` sign-in until a later release sends the sign-in method along: the platform would answer for an end user it
+did not authenticate.
+
 The platform renews the member token and the platform's CA file (`krishiv.platform.accessCheck.caFile`) in place: the
 token file is read for every check, and the CA file is read again when it changes (a file that no longer reads keeps
 the last good roots, with a warning in the log). A `401` or `403` from the platform is logged as this compute's member

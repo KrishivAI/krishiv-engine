@@ -1025,6 +1025,29 @@ mod open_gate {
     }
 
     #[tokio::test]
+    async fn a_caller_at_its_cap_asks_the_platform_nothing() {
+        let check = Arc::new(Counting::default());
+        let gate = SessionOpenGate::new(Arc::clone(&check) as Arc<dyn SessionOpenCheck>, "cmp-1")
+            .with_cache_capacity(0);
+        let m = manager(SessionLimits {
+            max_sessions_per_principal: 1,
+            ..SessionLimits::default()
+        })
+        .with_open_gate(Arc::new(gate));
+        m.open_declared(&alice(), ID, None, "u", None)
+            .await
+            .expect("open");
+        for _ in 0..3 {
+            let e = m
+                .open_declared(&alice(), ID2, None, "u", None)
+                .await
+                .unwrap_err();
+            assert_eq!(e.error_class(), ErrorClass::KrishivSessionLimit);
+        }
+        assert_eq!(check.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn a_clone_is_checked_and_a_denied_clone_builds_nothing() {
         let check = Arc::new(Counting::default());
         let m = gated(&check);
