@@ -46,7 +46,7 @@ use std::sync::Arc;
 use iceberg::io::FileIO;
 use iceberg::spec::{
     DataContentType, DataFile, DataFileFormat, FormatVersion, ManifestContentType, ManifestFile,
-    ManifestListWriter, Operation, Snapshot, SnapshotReference, SnapshotRetention,
+    ManifestListWriter, Operation, Schema, Snapshot, SnapshotReference, SnapshotRetention,
     SnapshotSummaryCollector, StatisticsFile, Summary, TableMetadata, UNASSIGNED_SEQUENCE_NUMBER,
 };
 use iceberg::{TableRequirement, TableUpdate};
@@ -185,6 +185,22 @@ pub(crate) struct NewManifests {
     /// `manifests` replace, by path. Every attempt's base must still list each of them;
     /// `None`: not a rewrite.
     pub(crate) replaces: Option<Vec<String>>,
+    /// The schema an overwrite replaces the table's with (design `0.4-M3-lake-mvs.md` §2.5, r23 F1),
+    /// with the field ids its data files were written under: every attempt adds it (or makes an
+    /// equal schema of its base current, as Java's transaction reuses one) and stamps its snapshot
+    /// with that schema's id, never the replaced schema's. `None`: the schema is kept.
+    pub(crate) schema: Option<Schema>,
+    /// The last column id [`Self::schema`] was built against when it assigned fresh field ids
+    /// (above that id; review P2-4). Every attempt then requires the table's last column id to
+    /// be still this one, and a rebase onto a base past it is a conflict (`commit.rs`): a
+    /// foreign `ADD COLUMN` in the window took those ids, and Iceberg never reuses an id.
+    /// `None`: the schema assigned no id, and each attempt requires its base's.
+    pub(crate) schema_last_column_id: Option<i32>,
+    /// Table properties an overwrite puts back (design `0.4-M3-lake-mvs.md` §2.4, §3.1: a
+    /// reverted property): every attempt adds `set-properties` for all of them, so a foreign
+    /// change landing at any point before the request is applied is reverted too. Empty:
+    /// properties are kept.
+    pub(crate) properties: Vec<(String, String)>,
     /// Attempts prepared so far (Java's `SnapshotProducer.attempt`).
     attempts: u32,
 }
@@ -214,9 +230,22 @@ impl NewManifests {
             changed: HashSet::new(),
             removals: None,
             replaces: Some(replaces),
+            schema: None,
+            schema_last_column_id: None,
+            properties: Vec::new(),
             attempts: 0,
         }
     }
+}
+
+/// `set-properties` for every one of `wanted`, whatever the base holds: no requirement names a
+/// property, so a change that lands after this attempt's base was read would survive a
+/// comparison with it, while the catalog applies this update to its own current metadata.
+/// `None` when `wanted` is empty.
+fn put_back_properties(wanted: &[(String, String)]) -> Option<TableUpdate> {
+    (!wanted.is_empty()).then(|| TableUpdate::SetProperties {
+        updates: wanted.iter().cloned().collect(),
+    })
 }
 
 /// Writes the manifests of `files` (data files, each with the id of the spec of
@@ -359,6 +388,9 @@ pub(crate) async fn write_new_manifests(
         changed,
         removals: None,
         replaces: None,
+        schema: None,
+        schema_last_column_id: None,
+        properties: Vec::new(),
         attempts: 0,
     })
 }
@@ -377,9 +409,8 @@ pub(crate) struct WriteIds<'a> {
     ///
     /// The key is matched over every snapshot of the table, not only the
     /// branch's ancestry, so a key is one write to one branch: a caller must
-    /// never reuse it for a write to another branch (re-review nit 2; only
-    /// `main` is written today, and branch writes, PR-36d, must either keep
-    /// this or restrict the match to the target branch's ancestry).
+    /// never reuse it for a write to another branch (re-review nit 2; the MV
+    /// sink, `mv_sink.rs`, writes its ref with a fresh id per write).
     pub(crate) write_id: &'a str,
     /// The query that wrote, when known.
     pub(crate) query_id: Option<&'a str>,
@@ -387,6 +418,10 @@ pub(crate) struct WriteIds<'a> {
     /// this write, whatever its write id: a retried statement has a new write id, so the commit
     /// loop's own-key search matches the key too.
     pub(crate) idempotency_key: Option<&'a str>,
+    /// More `krishiv.*` summary entries, written after the ids (an MV sink's mark, epoch and
+    /// source versions: krishiv-exec `mv_table`, design `0.4-M3-lake-mvs.md` §2.4). Empty for
+    /// every other write.
+    pub(crate) extra: &'a [(&'a str, String)],
 }
 
 /// One commit attempt: the request's body and the files written for it.
@@ -497,6 +532,10 @@ pub(crate) async fn prepare(
     };
 
     let snapshot_id = new.snapshot_id;
+    let (schema_id, schema_updates) = match &new.schema {
+        None => (metadata.current_schema_id(), Vec::new()),
+        Some(schema) => replace_schema(metadata, schema)?,
+    };
     let parent_id = parent.map(|p| p.snapshot_id());
     let sequence_number = match version {
         FormatVersion::V1 => 0,
@@ -671,6 +710,9 @@ pub(crate) async fn prepare(
     if let Some(q) = ids.query_id {
         props.insert(QUERY_ID_PROP.to_owned(), q.to_owned());
     }
+    for (key, value) in ids.extra {
+        props.insert((*key).to_owned(), value.clone());
+    }
 
     let builder = Snapshot::builder()
         .with_snapshot_id(snapshot_id)
@@ -678,7 +720,7 @@ pub(crate) async fn prepare(
         .with_sequence_number(sequence_number)
         .with_timestamp_ms(timestamp_ms)
         .with_manifest_list(path)
-        .with_schema_id(metadata.current_schema_id())
+        .with_schema_id(schema_id)
         .with_summary(Summary {
             operation: operation(new),
             additional_properties: props,
@@ -692,7 +734,8 @@ pub(crate) async fn prepare(
     let retention = base_ref
         .as_ref()
         .map_or_else(main_retention, |r| r.retention.clone());
-    let mut updates = vec![
+    let mut updates = schema_updates;
+    updates.extend([
         TableUpdate::AddSnapshot {
             snapshot: snapshot.clone(),
         },
@@ -700,7 +743,10 @@ pub(crate) async fn prepare(
             ref_name: branch.to_owned(),
             reference: SnapshotReference::new(snapshot_id, retention),
         },
-    ];
+    ]);
+    if let Some(update) = put_back_properties(&new.properties) {
+        updates.push(update);
+    }
     if let Some(statistics) = attempt_statistics_file(
         io,
         AttemptSnapshot {
@@ -716,16 +762,31 @@ pub(crate) async fn prepare(
     {
         updates.push(TableUpdate::SetStatistics { statistics });
     }
+    let mut requirements = vec![
+        TableRequirement::UuidMatch {
+            uuid: metadata.uuid(),
+        },
+        TableRequirement::RefSnapshotIdMatch {
+            r#ref: branch.to_owned(),
+            snapshot_id: base_ref.as_ref().map(|r| r.snapshot_id),
+        },
+    ];
+    if new.schema.is_some() {
+        // The added schema's id is chosen against this base's schemas, so the base's current
+        // schema must still hold when the request is applied, and so must the last column id:
+        // the one fresh field ids were assigned after, else this base's (the loop refuses a
+        // rebase past the former, so the two agree here).
+        requirements.push(TableRequirement::CurrentSchemaIdMatch {
+            current_schema_id: metadata.current_schema_id(),
+        });
+        requirements.push(TableRequirement::LastAssignedFieldIdMatch {
+            last_assigned_field_id: new
+                .schema_last_column_id
+                .unwrap_or_else(|| metadata.last_column_id()),
+        });
+    }
     Ok(Attempt {
-        requirements: vec![
-            TableRequirement::UuidMatch {
-                uuid: metadata.uuid(),
-            },
-            TableRequirement::RefSnapshotIdMatch {
-                r#ref: branch.to_owned(),
-                snapshot_id: base_ref.as_ref().map(|r| r.snapshot_id),
-            },
-        ],
+        requirements,
         updates,
         snapshot,
     })
@@ -829,6 +890,50 @@ fn operation(new: &NewManifests) -> Operation {
         (true, false) => Operation::Append,
         _ => Operation::Overwrite,
     }
+}
+
+/// The schema id an attempt that replaces the schema with `schema` stamps on its snapshot, and the
+/// updates that make it current on `metadata` (design `0.4-M3-lake-mvs.md` §2.5, r23 F1): a schema
+/// of `metadata` equal to it (Java's `Schema.sameSchema`: the same struct, field ids included, and
+/// identifier fields) is reused, else it is added under the highest schema id + 1, as
+/// `TableMetadataBuilder::add_schema` assigns it.
+fn replace_schema(
+    metadata: &TableMetadata,
+    schema: &Schema,
+) -> Result<(i32, Vec<TableUpdate>), KrishivError> {
+    let same = |s: &Schema| {
+        s.as_struct() == schema.as_struct()
+            && s.identifier_field_ids().eq(schema.identifier_field_ids())
+    };
+    if let Some(existing) = metadata.schemas_iter().find(|s| same(s)) {
+        let id = existing.schema_id();
+        let updates = if id == metadata.current_schema_id() {
+            Vec::new()
+        } else {
+            vec![TableUpdate::SetCurrentSchema { schema_id: id }]
+        };
+        return Ok((id, updates));
+    }
+    let id = metadata
+        .schemas_iter()
+        .map(|s| s.schema_id())
+        .max()
+        .unwrap_or(metadata.current_schema_id())
+        .checked_add(1)
+        .ok_or_else(|| internal("the table's schema ids are exhausted".to_owned()))?;
+    let added = Schema::builder()
+        .with_schema_id(id)
+        .with_fields(schema.as_struct().fields().iter().cloned())
+        .with_identifier_field_ids(schema.identifier_field_ids())
+        .build()
+        .map_err(|e| internal(format!("the replacing schema is invalid: {e}")))?;
+    Ok((
+        id,
+        vec![
+            TableUpdate::AddSchema { schema: added },
+            TableUpdate::SetCurrentSchema { schema_id: -1 },
+        ],
+    ))
 }
 
 /// A branch with no retention of its own (the table's defaults apply).

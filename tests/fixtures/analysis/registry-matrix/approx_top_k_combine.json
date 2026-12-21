@@ -1,0 +1,38 @@
+{
+  "entries": [
+    {
+      "id": "approx_top_k_combine#3399e14f4dd5/ansi_on",
+      "reason": "SELECT approx_top_k_estimate(approx_top_k_combine(sketch, CAST(2147483647 AS INT)), 5) FROM (SELECT approx_top_k_accumulate(expr) AS sketch FROM VALUES (0), (0), (1), (1) AS tab(expr) UNION ALL SELECT approx_top_k_accumulate(expr) AS sketch FROM VALUES (2), (3), (4), (4) AS tab(expr)) | APPROX_TOP_K_MAX_ITEMS_TRACKED_EXCEEDS_LIMIT"
+    },
+    {
+      "id": "approx_top_k_combine#3399e14f4dd5/ansi_off",
+      "reason": "SELECT approx_top_k_estimate(approx_top_k_combine(sketch, CAST(2147483647 AS INT)), 5) FROM (SELECT approx_top_k_accumulate(expr) AS sketch FROM VALUES (0), (0), (1), (1) AS tab(expr) UNION ALL SELECT approx_top_k_accumulate(expr) AS sketch FROM VALUES (2), (3), (4), (4) AS tab(expr)) | APPROX_TOP_K_MAX_ITEMS_TRACKED_EXCEEDS_LIMIT"
+    },
+    {
+      "id": "approx_top_k_combine#58ee3cc6b6a1/ansi_on",
+      "reason": "SELECT approx_top_k_estimate(approx_top_k_combine(sketch, CAST(-2147483648 AS INT)), 5) FROM (SELECT approx_top_k_accumulate(expr) AS sketch FROM VALUES (0), (0), (1), (1) AS tab(expr) UNION ALL SELECT approx_top_k_accumulate(expr) AS sketch FROM VALUES (2), (3), (4), (4) AS tab(expr)) | APPROX_TOP_K_NON_POSITIVE_ARG"
+    },
+    {
+      "id": "approx_top_k_combine#58ee3cc6b6a1/ansi_off",
+      "reason": "SELECT approx_top_k_estimate(approx_top_k_combine(sketch, CAST(-2147483648 AS INT)), 5) FROM (SELECT approx_top_k_accumulate(expr) AS sketch FROM VALUES (0), (0), (1), (1) AS tab(expr) UNION ALL SELECT approx_top_k_accumulate(expr) AS sketch FROM VALUES (2), (3), (4), (4) AS tab(expr)) | APPROX_TOP_K_NON_POSITIVE_ARG"
+    },
+    {
+      "id": "approx_top_k_combine#c9432f284f25/ansi_on",
+      "reason": "SELECT approx_top_k_estimate(approx_top_k_combine(sketch, CAST(NULL AS int)), 5) FROM (SELECT approx_top_k_accumulate(expr) AS sketch FROM VALUES (0), (0), (1), (1) AS tab(expr) UNION ALL SELECT approx_top_k_accumulate(expr) AS sketch FROM VALUES (2), (3), (4), (4) AS tab(expr)) | APPROX_TOP_K_NULL_ARG"
+    },
+    {
+      "id": "approx_top_k_combine#c9432f284f25/ansi_off",
+      "reason": "SELECT approx_top_k_estimate(approx_top_k_combine(sketch, CAST(NULL AS int)), 5) FROM (SELECT approx_top_k_accumulate(expr) AS sketch FROM VALUES (0), (0), (1), (1) AS tab(expr) UNION ALL SELECT approx_top_k_accumulate(expr) AS sketch FROM VALUES (2), (3), (4), (4) AS tab(expr)) | APPROX_TOP_K_NULL_ARG"
+    },
+    {
+      "id": "approx_top_k_combine#f74afc94564e/ansi_on",
+      "reason": "SELECT approx_top_k_estimate(approx_top_k_combine(sketch, NULL), 5) FROM (SELECT approx_top_k_accumulate(expr) AS sketch FROM VALUES (0), (0), (1), (1) AS tab(expr) UNION ALL SELECT approx_top_k_accumulate(expr) AS sketch FROM VALUES (2), (3), (4), (4) AS tab(expr)) | APPROX_TOP_K_NULL_ARG"
+    },
+    {
+      "id": "approx_top_k_combine#f74afc94564e/ansi_off",
+      "reason": "SELECT approx_top_k_estimate(approx_top_k_combine(sketch, NULL), 5) FROM (SELECT approx_top_k_accumulate(expr) AS sketch FROM VALUES (0), (0), (1), (1) AS tab(expr) UNION ALL SELECT approx_top_k_accumulate(expr) AS sketch FROM VALUES (2), (3), (4), (4) AS tab(expr)) | APPROX_TOP_K_NULL_ARG"
+    }
+  ],
+  "format_version": 1,
+  "function": "approx_top_k_combine"
+}
