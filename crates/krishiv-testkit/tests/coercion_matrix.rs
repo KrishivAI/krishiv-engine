@@ -205,7 +205,7 @@ fn coercion_matrix_analyzes_as_spark_does() {
     // a timestamp; 270 more since comparisons, `IN` and `CASE` coerce a
     // string implicitly with ANSI off, R1-Q-3; 336 more since an equality
     // over maps is named `=` and `nullif` shows Spark's rewritten comparison).
-    assert_eq!((total, passed), (15038, 13221));
+    assert_eq!((total, passed), (15038, 13233));
     let dir = root.join(MANIFEST_DIR);
     if std::env::var_os("KRISHIV_UPDATE_MANIFEST").is_some() {
         let mut by_form: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
