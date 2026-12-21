@@ -2188,6 +2188,7 @@ dependencies = [
  "num-traits",
  "object_store",
  "parquet",
+ "quick-xml",
  "rustix",
  "serde_json",
  "snap",

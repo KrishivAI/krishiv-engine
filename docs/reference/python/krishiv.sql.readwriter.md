@@ -141,10 +141,11 @@ file per row with `wholetext`).
 ### `xml`
 
 ```python
-def xml(self, path: str | list[str], **options: object) -> DataFrame
+def xml(self, path: str | list[str], rowTag: str | None=None, schema: StructType | str | None=None, excludeAttribute: bool | None=None, attributePrefix: str | None=None, valueTag: str | None=None, ignoreSurroundingSpaces: bool | None=None, rowValidationXSDPath: str | None=None, ignoreNamespace: bool | None=None, wildcardColName: str | None=None, encoding: str | None=None, inferSchema: bool | None=None, nullValue: str | None=None, dateFormat: str | None=None, timestampFormat: str | None=None, mode: str | None=None, columnNameOfCorruptRecord: str | None=None, multiLine: bool | None=None, samplingRatio: float | None=None, locale: str | None=None) -> DataFrame
 ```
 
-Not supported: the engine reads no XML (`KRISHIV_UNSUPPORTED_FEATURE`).
+Reads XML file(s) at `path`; `rowTag` names the element that holds a row. As PySpark's: the
+parameters are its own, in its order, and one given as `None` is not set.
 
 ## `DataFrameWriter`
 
@@ -297,10 +298,10 @@ Writes the rows as text files: one string column, as in Spark.
 ### `xml`
 
 ```python
-def xml(self, path: str, **options: object) -> None
+def xml(self, path: str, rowTag: str | None=None, mode: str | None=None, partitionBy: str | list[str] | tuple[str, ...] | None=None, **options: object) -> None
 ```
 
-Not supported: the engine writes no XML (`KRISHIV_UNSUPPORTED_FEATURE`).
+Writes the rows as XML files; `rowTag` is required, as in Spark.
 
 ## `DataFrameWriterV2`
 

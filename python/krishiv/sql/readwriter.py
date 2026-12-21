@@ -191,9 +191,53 @@ class DataFrameReader:
         given = {k: v for k, v in options.items() if v is not None}
         return self.load(path, format="orc", **given)
 
-    def xml(self, path: str | list[str], **options: object) -> DataFrame:
-        """Not supported: the engine reads no XML (``KRISHIV_UNSUPPORTED_FEATURE``)."""
-        raise unsupported_feature("reading the xml format")
+    def xml(
+        self,
+        path: str | list[str],
+        rowTag: str | None = None,
+        schema: StructType | str | None = None,
+        excludeAttribute: bool | None = None,
+        attributePrefix: str | None = None,
+        valueTag: str | None = None,
+        ignoreSurroundingSpaces: bool | None = None,
+        rowValidationXSDPath: str | None = None,
+        ignoreNamespace: bool | None = None,
+        wildcardColName: str | None = None,
+        encoding: str | None = None,
+        inferSchema: bool | None = None,
+        nullValue: str | None = None,
+        dateFormat: str | None = None,
+        timestampFormat: str | None = None,
+        mode: str | None = None,
+        columnNameOfCorruptRecord: str | None = None,
+        multiLine: bool | None = None,
+        samplingRatio: float | None = None,
+        locale: str | None = None,
+    ) -> DataFrame:
+        """Reads XML file(s) at ``path``; ``rowTag`` names the element that holds a row. As PySpark's: the
+        parameters are its own, in its order, and one given as ``None`` is not set."""
+        given = {
+            "rowTag": rowTag,
+            "schema": schema,
+            "excludeAttribute": excludeAttribute,
+            "attributePrefix": attributePrefix,
+            "valueTag": valueTag,
+            "ignoreSurroundingSpaces": ignoreSurroundingSpaces,
+            "rowValidationXSDPath": rowValidationXSDPath,
+            "ignoreNamespace": ignoreNamespace,
+            "wildcardColName": wildcardColName,
+            "encoding": encoding,
+            "inferSchema": inferSchema,
+            "nullValue": nullValue,
+            "dateFormat": dateFormat,
+            "timestampFormat": timestampFormat,
+            "mode": mode,
+            "columnNameOfCorruptRecord": columnNameOfCorruptRecord,
+            "multiLine": multiLine,
+            "samplingRatio": samplingRatio,
+            "locale": locale,
+        }
+        return self.load(path, format="xml", **{k: v for k, v in given.items() if v is not None})
 
     def jdbc(self, *args: object, **kwargs: object) -> DataFrame:
         """Not supported: there is no JDBC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
@@ -435,10 +479,6 @@ class DataFrameWriter:
         """Not supported: the engine writes no ORC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
         raise unsupported_feature("writing the orc format")
 
-    def xml(self, path: str, **options: object) -> None:
-        """Not supported: the engine writes no XML (``KRISHIV_UNSUPPORTED_FEATURE``)."""
-        raise unsupported_feature("writing the xml format")
-
     def jdbc(self, *args: object, **kwargs: object) -> None:
         """Not supported: there is no JDBC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
         raise unsupported_feature("writing to JDBC")
@@ -469,6 +509,19 @@ class DataFrameWriter:
         **options: object,
     ) -> None:
         self.save(path, format="json", mode=mode, partitionBy=partitionBy, **options)
+
+    def xml(
+        self,
+        path: str,
+        rowTag: str | None = None,
+        mode: str | None = None,
+        partitionBy: str | list[str] | tuple[str, ...] | None = None,
+        **options: object,
+    ) -> None:
+        """Writes the rows as XML files; ``rowTag`` is required, as in Spark."""
+        if rowTag is not None:
+            options["rowTag"] = rowTag
+        self.save(path, format="xml", mode=mode, partitionBy=partitionBy, **options)
 
     def text(
         self,

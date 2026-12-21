@@ -792,6 +792,10 @@ mod write_modes_oracle;
 mod write_under_file;
 #[path = "xml_functions.rs"]
 mod xml_functions;
+#[path = "xml_source_goldens.rs"]
+mod xml_source_goldens;
+#[path = "xml_source_sql.rs"]
+mod xml_source_sql;
 
 #[path = "distinct_map_order.rs"]
 mod distinct_map_order;
