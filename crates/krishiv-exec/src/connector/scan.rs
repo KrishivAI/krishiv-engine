@@ -490,7 +490,12 @@ impl ConnectorSource {
     fn shape(&self, batch: RecordBatch) -> Result<RecordBatch> {
         let batch = match &self.projection {
             Some(paths) if batch.schema().fields() != self.output.fields() => {
-                krishiv_io::project_batch(&batch, paths)?
+                krishiv_io::project_batch(&batch, paths).map_err(|e| {
+                    // A batch without a planned column is the connector's fault, by name.
+                    self.shared.error(&ConnectorError::io(format!(
+                        "a batch does not match the table's declared schema: {e}"
+                    )))
+                })?
             }
             _ => batch,
         };

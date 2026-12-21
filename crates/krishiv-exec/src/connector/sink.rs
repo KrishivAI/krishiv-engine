@@ -25,9 +25,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::RecordBatch;
 use arrow_cast::cast::{CastOptions, cast_with_options};
+use arrow_schema::DataType;
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{
+    IncompatibleDataForTableCannotFindData, IncompatibleDataForTableCannotSafelyCast,
+    InsertColumnArityMismatchNotEnoughDataColumns, InsertColumnArityMismatchTooManyDataColumns,
+    KrishivError, NotNullAssertViolation,
+};
 use krishiv_connector_sdk::{
     CommitError, CommitMessage, ConnectorError, Write, WriteContext, WriteHandle, WriteMode,
     WriteRequest as SdkWriteRequest,
@@ -98,18 +103,13 @@ impl ConnectorSink {
                 NEXT_WRITE.fetch_add(1, Ordering::Relaxed)
             )
         });
-        // A write is resolved against the table, by position as `INSERT INTO` is: the connector sees the
-        // table's own schema and arrays of its types, never the engine's (`Utf8View`, `Decimal64`).
+        // 0.0.x takes exact schemas only: the frame's columns are the table's, by name and in order, each
+        // of the table's logical type (the engine's physical `Utf8View` or `Decimal64` are not a
+        // difference). Anything else is Spark's `byName` store assignment, which this SDK does not do yet:
+        // it is refused here, before `begin_write`, with Spark's classes, as the user's frame and not as
+        // a connector failure.
         let table_schema = shared.table.schema();
-        let (given, declared) = (
-            request.input_schema.fields().len(),
-            table_schema.fields().len(),
-        );
-        if given != declared {
-            return Err(shared.error(&ConnectorError::io(format!(
-                "the write has {given} column(s), the table has {declared}"
-            ))));
-        }
+        check_frame(&request.table_name, &request.input_schema, &table_schema)?;
         Ok(Self {
             shared,
             request: SdkWriteRequest::new(mode, SchemaRef::clone(&table_schema), write_id),
@@ -117,8 +117,9 @@ impl ConnectorSink {
         })
     }
 
-    /// `batch` as the table's schema: each column cast to the declared type (a value that does not fit
-    /// is an error, never a null), and no null in a column declared `NOT NULL`.
+    /// `batch` as the table's schema: each column mapped from the engine's physical type to the declared
+    /// one (the frame was checked by `check_frame`, so no value changes), and no null in a column declared
+    /// `NOT NULL`.
     fn conform(&self, batch: &RecordBatch) -> Result<RecordBatch> {
         let options = CastOptions {
             safe: false,
@@ -139,11 +140,10 @@ impl ConnectorSink {
                 })?
             };
             if !field.is_nullable() && column.null_count() > 0 {
-                return Err(self.shared.error(&ConnectorError::io(format!(
-                    "column `{}` is declared NOT NULL and the write holds {} null(s)",
-                    field.name(),
-                    column.null_count()
-                ))));
+                return Err(NotNullAssertViolation {
+                    walked_type_path: format!("\n{}\n", field.name()),
+                }
+                .into());
             }
             columns.push(column);
         }
@@ -159,6 +159,89 @@ impl ConnectorSink {
             rows: Arc::new(AtomicU64::new(0)),
         }))
     }
+}
+
+/// Whether two types are one logical type: the engine's physical forms (`Utf8View`, `LargeUtf8`,
+/// `BinaryView`, `Decimal64`) are the same column as the declared one.
+fn same_logical(a: &DataType, b: &DataType) -> bool {
+    use DataType as T;
+    match (a, b) {
+        (T::Utf8 | T::LargeUtf8 | T::Utf8View, T::Utf8 | T::LargeUtf8 | T::Utf8View)
+        | (
+            T::Binary | T::LargeBinary | T::BinaryView,
+            T::Binary | T::LargeBinary | T::BinaryView,
+        ) => true,
+        (
+            T::Decimal32(p, s) | T::Decimal64(p, s) | T::Decimal128(p, s) | T::Decimal256(p, s),
+            T::Decimal32(q, t) | T::Decimal64(q, t) | T::Decimal128(q, t) | T::Decimal256(q, t),
+        ) => p == q && s == t,
+        (T::List(x) | T::LargeList(x), T::List(y) | T::LargeList(y)) => {
+            same_logical(x.data_type(), y.data_type())
+        }
+        (T::FixedSizeList(x, n), T::FixedSizeList(y, m)) => {
+            n == m && same_logical(x.data_type(), y.data_type())
+        }
+        (T::Struct(x), T::Struct(y)) => {
+            x.len() == y.len()
+                && x.iter().zip(y.iter()).all(|(p, q)| {
+                    p.name().eq_ignore_ascii_case(q.name())
+                        && same_logical(p.data_type(), q.data_type())
+                })
+        }
+        _ => a == b,
+    }
+}
+
+/// The frame must be the table's columns, by name and in order, of the table's logical types
+/// (0.0.x takes exact schemas; see `docs/connectors/sdk.md`). Spark's classes: the arity
+/// (`INSERT_COLUMN_ARITY_MISMATCH`), a name the table lacks (`INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_FIND_DATA`)
+/// and a type the ANSI store assignment would not take or this SDK does not convert
+/// (`INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST`).
+fn check_frame(table_name: &str, frame: &SchemaRef, table: &SchemaRef) -> Result<()> {
+    let list = |s: &SchemaRef| {
+        s.fields()
+            .iter()
+            .map(|f| format!("`{}`", f.name().replace('`', "``")))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let (given, declared) = (frame.fields().len(), table.fields().len());
+    if given > declared {
+        return Err(InsertColumnArityMismatchTooManyDataColumns {
+            table_name: table_name.to_owned(),
+            table_columns: list(table),
+            data_columns: list(frame),
+        }
+        .into());
+    }
+    if given < declared {
+        return Err(InsertColumnArityMismatchNotEnoughDataColumns {
+            table_name: table_name.to_owned(),
+            table_columns: list(table),
+            data_columns: list(frame),
+        }
+        .into());
+    }
+    for (got, want) in frame.fields().iter().zip(table.fields()) {
+        let col_name = format!("`{}`", want.name().replace('`', "``"));
+        if !got.name().eq_ignore_ascii_case(want.name()) {
+            return Err(IncompatibleDataForTableCannotFindData {
+                table_name: table_name.to_owned(),
+                col_name,
+            }
+            .into());
+        }
+        if !same_logical(got.data_type(), want.data_type()) {
+            return Err(IncompatibleDataForTableCannotSafelyCast {
+                table_name: table_name.to_owned(),
+                col_name,
+                src_type: format!("\"{}\"", got.data_type()),
+                target_type: format!("\"{}\"", want.data_type()),
+            }
+            .into());
+        }
+    }
+    Ok(())
 }
 
 /// The job's state, shared by the writer tasks and `finalize`.
@@ -415,13 +498,14 @@ impl Sink for ConnectorSink {
                 "a connector write takes insert-only rows (weight 1)".to_owned(),
             ));
         }
-        // Charged before it is queued: a slow connector holds up to `QUEUED_BATCHES` per driver.
-        let data = self.conform(input.data())?;
-        let bytes = data.get_array_memory_size();
+        // Charged before it is converted and queued (a sink told `NeedMemory` converts nothing): a slow
+        // connector holds up to `QUEUED_BATCHES` per driver.
+        let bytes = input.data().get_array_memory_size();
         if local.memory.try_grow(bytes).is_err() {
             return Ok(SinkStatus::NeedMemory { bytes });
         }
         let charged = local.memory.split(bytes);
+        let data = self.conform(input.data())?;
         match local.batches.try_send((data, charged)) {
             Ok(()) if local.batches.capacity() == 0 => {
                 let tx = local.batches.clone();

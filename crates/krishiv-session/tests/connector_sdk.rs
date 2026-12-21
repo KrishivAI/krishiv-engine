@@ -903,14 +903,13 @@ fn a_batch_that_breaks_the_declared_schema_is_refused_by_name() {
     }
 }
 
-/// A write is resolved against the table by position: the connector is handed the table's schema and
+/// A write must be the table's columns by name: the connector is handed the table's schema and
 /// arrays of its types, and a write of another width or with a null in a `NOT NULL` column is refused
 /// before `begin_write` (review of #1391, P2).
 #[test]
 fn a_write_is_resolved_against_the_table_schema() {
     let (s, j) = sink_session(true);
-    let df = block_on(s.sql("SELECT CAST(id AS INT) AS a, CAST(id * 2 AS INT) AS b FROM range(5)"))
-        .unwrap();
+    let df = block_on(s.sql("SELECT id, id * 2 AS twice FROM range(5)")).unwrap();
     block_on(df.write().format("sink").save("")).unwrap();
     assert_eq!(j.rows.load(Ordering::Relaxed), 5);
     assert!(
@@ -922,15 +921,39 @@ fn a_write_is_resolved_against_the_table_schema() {
     let (s, j) = sink_session(true);
     let df = block_on(s.sql("SELECT id, id, id FROM range(3)")).unwrap();
     let e = block_on(df.write().format("sink").save("")).unwrap_err();
-    assert!(
-        e.to_string().contains("3 column(s), the table has 2"),
+    assert_eq!(
+        e.error_class().name(),
+        "INSERT_COLUMN_ARITY_MISMATCH.TOO_MANY_DATA_COLUMNS",
         "{e}"
     );
     assert!(j.events.lock().unwrap().is_empty());
+
+    // 0.0.x takes exact schemas: another order of the table's names, or a type the table does not
+    // have, is the user's frame (Spark's classes), refused before `begin_write`.
+    for (sql, class) in [
+        (
+            "SELECT 2 AS twice, 1 AS id",
+            "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_FIND_DATA",
+        ),
+        (
+            "SELECT TIMESTAMP'2026-01-01 00:00:00' AS id, 1L AS twice",
+            "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST",
+        ),
+        (
+            "SELECT '12' AS id, 7L AS twice",
+            "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST",
+        ),
+    ] {
+        let (s, j) = sink_session(true);
+        let df = block_on(s.sql(sql)).unwrap();
+        let e = block_on(df.write().format("sink").save("")).unwrap_err();
+        assert_eq!(e.error_class().name(), class, "{sql}: {e}");
+        assert!(j.events.lock().unwrap().is_empty(), "{sql}");
+    }
 
     let (s, _j) = sink_session(true);
     let df =
         block_on(s.sql("SELECT CAST(NULL AS BIGINT) AS id, id AS twice FROM range(3)")).unwrap();
     let e = block_on(df.write().format("sink").save("")).unwrap_err();
-    assert!(e.to_string().contains("NOT NULL"), "{e}");
+    assert_eq!(e.error_class().name(), "NOT_NULL_ASSERT_VIOLATION", "{e}");
 }

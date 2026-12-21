@@ -165,21 +165,65 @@ const EXPERIMENTAL_VERSION: &[&str] = &["krishiv-connector-sdk"];
 
 /// The crates whose manifest names an experimental crate without `version = "=<its version>"`: a release
 /// builds a dependent against the version it pins, so a pin that lags the crate's source ships a mismatch.
-fn unpinned_experimental(manifests: &BTreeMap<String, String>) -> Vec<String> {
+/// Every dependency table is read as TOML (`[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`,
+/// their target-specific forms and the workspace root's `[workspace.dependencies]`, named `(workspace)`),
+/// in the short, inline-table and `[dependencies.name]` forms. An entry of `workspace = true` is checked
+/// at the root's entry.
+fn unpinned_experimental(manifests: &BTreeMap<String, String>, root: Option<&str>) -> Vec<String> {
     let mut bad = Vec::new();
+    let parse = |m: &str| toml::from_str::<toml::Table>(m).ok();
     for name in EXPERIMENTAL_VERSION {
         let Some(version) = manifests.get(*name).and_then(|m| own_version(m)) else {
             continue;
         };
-        let want = format!("version = \"={version}\"");
+        let want = format!("={version}");
+        let pinned = |dep: &toml::Value| {
+            dep.as_table()
+                .and_then(|t| t.get("version"))
+                .and_then(toml::Value::as_str)
+                == Some(want.as_str())
+        };
+        let root_table = root.and_then(parse);
+        let root_dep = root_table
+            .as_ref()
+            .and_then(|r| r.get("workspace")?.get("dependencies")?.get(*name));
+        if root_dep.is_some_and(|d| !pinned(d)) {
+            bad.push(format!("(workspace) -> {name}"));
+        }
         for (dependent, manifest) in manifests {
             if dependent == name {
                 continue;
             }
-            let uses = manifest
-                .lines()
-                .any(|l| l.trim_start().starts_with(&format!("{name} =")) && !l.contains(&want));
-            if uses {
+            let Some(doc) = parse(manifest) else {
+                continue;
+            };
+            let mut tables = Vec::new();
+            for key in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                tables.extend(doc.get(key).and_then(toml::Value::as_table));
+                for target in doc
+                    .get("target")
+                    .and_then(toml::Value::as_table)
+                    .into_iter()
+                    .flat_map(toml::map::Map::values)
+                {
+                    tables.extend(target.get(key).and_then(toml::Value::as_table));
+                }
+            }
+            let uses_loosely = tables.iter().any(|t| {
+                t.get(*name).is_some_and(|dep| {
+                    let inherits = dep
+                        .as_table()
+                        .and_then(|d| d.get("workspace"))
+                        .and_then(toml::Value::as_bool)
+                        == Some(true);
+                    if inherits {
+                        root_dep.is_none_or(|d| !pinned(d))
+                    } else {
+                        !pinned(dep)
+                    }
+                })
+            });
+            if uses_loosely {
                 bad.push(format!("{dependent} -> {name}"));
             }
         }
@@ -187,12 +231,14 @@ fn unpinned_experimental(manifests: &BTreeMap<String, String>) -> Vec<String> {
     bad
 }
 
-/// The `version = "x"` line of a crate's own `[package]` table.
+/// A crate's own `package.version`.
 fn own_version(manifest: &str) -> Option<String> {
-    manifest.lines().find_map(|l| {
-        let rest = l.trim().strip_prefix("version = \"")?;
-        Some(rest.strip_suffix('"')?.to_owned())
-    })
+    toml::from_str::<toml::Table>(manifest)
+        .ok()?
+        .get("package")?
+        .get("version")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// True when a crate manifest takes its version from the workspace.
@@ -394,7 +440,8 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
         loose.is_empty(),
         format!("every crate inherits the workspace version (not: {loose:?})"),
     );
-    let unpinned = unpinned_experimental(&manifests);
+    let root_manifest = read("Cargo.toml").ok();
+    let unpinned = unpinned_experimental(&manifests, root_manifest.as_deref());
     r.check(
         unpinned.is_empty(),
         format!(
@@ -759,10 +806,38 @@ mod tests {
         let mut m = BTreeMap::new();
         m.insert("krishiv-connector-sdk".to_owned(), sdk);
         m.insert("krishiv-exec".to_owned(), pinned("0.0.2"));
-        assert!(unpinned_experimental(&m).is_empty());
+        assert!(unpinned_experimental(&m, None).is_empty());
         m.insert("krishiv-exec".to_owned(), pinned("0.0.1"));
         assert_eq!(
-            unpinned_experimental(&m),
+            unpinned_experimental(&m, None),
+            ["krishiv-exec -> krishiv-connector-sdk"]
+        );
+        // The workspace form is checked at the root's entry, and a `[dependencies.name]` table is read.
+        let ws = "[dependencies]\nkrishiv-connector-sdk.workspace = true\n".to_owned();
+        m.insert("krishiv-exec".to_owned(), ws);
+        let root = |v: &str| {
+            format!(
+                "[workspace.dependencies]\nkrishiv-connector-sdk = {{ path = \"x\", version = \"={v}\" }}\n"
+            )
+        };
+        assert!(unpinned_experimental(&m, Some(&root("0.0.2"))).is_empty());
+        assert_eq!(
+            unpinned_experimental(&m, Some(&root("0.0.1"))),
+            [
+                "(workspace) -> krishiv-connector-sdk",
+                "krishiv-exec -> krishiv-connector-sdk"
+            ]
+        );
+        assert_eq!(
+            unpinned_experimental(&m, None),
+            ["krishiv-exec -> krishiv-connector-sdk"]
+        );
+        m.insert(
+            "krishiv-exec".to_owned(),
+            "[dependencies.krishiv-connector-sdk]\npath = \"x\"\nversion = \"0.0.2\"\n".to_owned(),
+        );
+        assert_eq!(
+            unpinned_experimental(&m, None),
             ["krishiv-exec -> krishiv-connector-sdk"]
         );
         // An experimental crate keeps its own version.
