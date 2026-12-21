@@ -4,7 +4,7 @@ description: "Unity Catalog: declare a Unity server as a catalog; which artifact
 
 # Unity Catalog
 
-**Source: yes, in the wheels, the release binaries and the image. Sink: external tables only, in the source tree.** `krishiv.catalog.<name>.type = unity`
+**Source: yes, in the wheels, the release binaries and the image. Sink: external tables only, with `krishiv.catalog.<name>.option.write = true` (default `false`, read-only).** `krishiv.catalog.<name>.type = unity`
 (or Spark's `io.unitycatalog.spark.UCSingleCatalog` class under `spark.sql.catalog.<name>`) declares a Unity Catalog server; the declaration needs a `uri`, and
 the common keys are in [Iceberg REST catalog](iceberg-rest-catalog.md#iceberg-rest-catalog). Every request goes through the egress policy over `rustls`.
 

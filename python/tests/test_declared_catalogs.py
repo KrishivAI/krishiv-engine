@@ -182,6 +182,6 @@ def test_the_wheel_builds_declared_unity_catalogs() -> None:
         b = b.config(f"krishiv.catalog.uc.{k}", v)
     s = b.create()
     try:
-        assert "uc" in [c.name for c in s.catalog.listCatalogs()]
+        assert sorted(c.name for c in s.catalog.listCatalogs()) == ["spark_catalog", "uc"]
     finally:
         s.stop()
