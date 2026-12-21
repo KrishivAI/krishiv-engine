@@ -148,9 +148,9 @@ def fresh_streams() -> list[dict]:
             "state_size_bytes": 4_194_304,
             "late_rows_dropped": 3,
             "error": None,
-            "freshness_ms": 900,
-            "backfill_ratio": None,
-            "state_hint": "State grows 4 MiB an hour: add a watermark to the join.",
+            "freshness_ms": 1750,
+            "backfill_ratio": 0.429,
+            "state_hint": "set a watermark delay to bound this state",
             "pipeline": "etl",
         },
         {
