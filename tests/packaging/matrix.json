@@ -221,12 +221,12 @@
         {
           "artifact": "cargo-install",
           "available": false,
-          "reason": "no artifact enables `krishiv-catalogs/unity` yet"
+          "reason": "the CLI's default features have no `catalog-unity`; `cargo install krishiv-cli --features catalog-unity`"
         },
         {
           "artifact": "crate",
           "available": false,
-          "reason": "no artifact enables `krishiv-catalogs/unity` yet"
+          "reason": "opt-in feature `unity`"
         },
         {
           "artifact": "crate-full",
@@ -236,7 +236,7 @@
         {
           "artifact": "npm",
           "available": false,
-          "reason": "no artifact enables `krishiv-catalogs/unity` yet"
+          "reason": "the addon has no catalog support yet"
         }
       ],
       "key": "unity",
