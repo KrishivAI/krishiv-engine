@@ -1003,6 +1003,14 @@ SQLSTATE `22023`.
 requirement failed: Percentiles must be in the range [0, 1]
 ~~~
 
+## KRISHIV_STATISTICS_REQUIREMENT
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: <message>
+~~~
+
 ## KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES
 
 SQLSTATE `0A000`.

@@ -1254,6 +1254,13 @@ fn rewrite_aggregate(node: &Arc<LogicalPlan>, next: &mut Fresh<'_>) -> Arc<Logic
         for agg in aggregates_in(a) {
             if let ExprNode::Resolved(ResolvedExpr::Function(f)) = &agg.node {
                 for arg in &f.args {
+                    // A constant argument (`percentile_approx`'s `array(0.25, 0.5)`) is read by
+                    // the aggregate as a literal: as a column it would no longer lower.
+                    let mut refs = Attrs::default();
+                    references_into(arg, &mut refs);
+                    if refs.is_empty() {
+                        continue;
+                    }
                     if f.filter.is_some() {
                         conditional_roots.push(Arc::clone(arg));
                     } else {
