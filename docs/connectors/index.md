@@ -16,7 +16,7 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 | Iceberg tables | yes (through a declared REST catalog) | no | batch | yes (0.3.1) | yes | yes | [Iceberg](iceberg.md) |
 | Iceberg REST catalog | yes | no | n/a | yes (0.3.1) | yes | yes | [Iceberg REST catalog](iceberg-rest-catalog.md) |
 | Hive metastore catalog | declared, not served | no | n/a | no | no | no | [Hive metastore](hive-metastore.md) |
-| Unity Catalog | yes (through a declared catalog) | external tables, with `option.write = true` | n/a | yes | yes | yes | [Unity Catalog](unity-catalog.md) |
+| Unity Catalog | yes (through a declared catalog) | not yet (the write path exists behind `option.write = true`, but `INSERT` is not routed to declared tables) | n/a | yes | yes | yes | [Unity Catalog](unity-catalog.md) |
 | Object stores: S3, GCS, Azure | yes | yes | batch | yes | yes | yes | [Object stores](object-stores.md) |
 | `hf://` Hugging Face datasets | yes | no | batch | yes | yes | yes | [Object stores](object-stores.md#hugging-face-datasets-hf) |
 | `http://`, `https://` | limited | no | batch | yes | yes | yes | [Object stores](object-stores.md#http-and-https) |
