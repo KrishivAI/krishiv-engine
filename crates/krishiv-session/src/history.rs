@@ -440,6 +440,38 @@ impl QueryHistory {
         Ok(())
     }
 
+    /// Keeps `probe` on the running query `id` of session `session`, when events have a reader.
+    pub(crate) fn set_live(&self, session: &str, id: &str, probe: crate::progress::LiveProbe) {
+        if self.events.is_active() {
+            self.update(session, id, |row| row.live = Some(Arc::new(probe)));
+        }
+    }
+
+    /// Emits one `progress` event for every running query.
+    pub(crate) fn sample(&self) {
+        if !self.events.is_active() {
+            return;
+        }
+        // Declared before the lock: a query whose last owner this is drops after it.
+        let mut queries = Vec::new();
+        let mut rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
+        for row in &mut rows.rows {
+            if row.ended_ms.is_some() || row.state != "running" || row.started_ms.is_none() {
+                continue;
+            }
+            let Some(probe) = row.live.clone() else {
+                continue;
+            };
+            let Some(query) = probe.query.upgrade() else {
+                continue;
+            };
+            // Under the rows lock, so no sample follows the query's end event.
+            let event = self.events.progress(row, &probe.read(&query));
+            self.events.emit(event);
+            queries.push(query);
+        }
+    }
+
     /// Applies `f` to the row `id` of session `session`, if it is still
     /// remembered.
     pub(crate) fn update(&self, session: &str, id: &str, f: impl FnOnce(&mut QueryRow)) {
@@ -522,6 +554,7 @@ impl QueryHistory {
                 })
                 .collect();
             row.hints = done.hints.as_deref().map(Arc::from);
+            row.live = None;
             if let Some(t) = done.totals {
                 row.workload_class = Some(t.workload_class);
                 row.cpu_ns = Some(t.cpu_ns);

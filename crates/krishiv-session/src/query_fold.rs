@@ -81,6 +81,22 @@ impl QueryStart {
         move || IoCounters::get(&io.counters().bytes_read).saturating_sub(baseline)
     }
 
+    /// What `progress` samples of `query` read, against the baselines of [`Self::capture`].
+    pub(crate) fn live_probe(
+        &self,
+        query: &std::sync::Arc<QueryContext>,
+        withheld: bool,
+    ) -> crate::progress::LiveProbe {
+        crate::progress::LiveProbe {
+            query: std::sync::Arc::downgrade(query),
+            io: self.io.clone(),
+            bytes_read: self.bytes_read,
+            bytes_written: self.bytes_written,
+            files_written: self.files_written,
+            withheld,
+        }
+    }
+
     /// Bytes the query's own I/O context has read since [`Self::capture`].
     pub(crate) fn bytes_read_since(&self) -> u64 {
         IoCounters::get(&self.io.counters().bytes_read).saturating_sub(self.bytes_read)
@@ -204,7 +220,16 @@ impl QueryStart {
                         .map(|e| i64::try_from(e.metrics.rows_in).unwrap_or(i64::MAX))
                         .fold(0, i64::saturating_add),
                     workload_class: query.class().as_str(),
-                    cpu_ns: i64::try_from(metrics.drivers.busy.as_nanos()).unwrap_or(i64::MAX),
+                    // Drivers still ending when a cancelled query is folded have not merged
+                    // their time: the live counter has it, so a sample is never above this.
+                    cpu_ns: i64::try_from(
+                        metrics
+                            .drivers
+                            .busy
+                            .max(query.live_counters().busy)
+                            .as_nanos(),
+                    )
+                    .unwrap_or(i64::MAX),
                     spill_bytes: shown(
                         metrics
                             .operators

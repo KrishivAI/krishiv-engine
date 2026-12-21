@@ -108,6 +108,7 @@ mod profile_history;
 mod undrop;
 pub use profile_history::{StoredProfile, read_history as read_profile_history};
 mod information_schema;
+mod progress;
 mod python_sources;
 mod python_udfs;
 mod query_fold;

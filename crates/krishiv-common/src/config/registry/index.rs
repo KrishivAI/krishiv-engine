@@ -157,6 +157,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         "krishiv.delta.maxCommitAttempts",
         &DELTA_MAX_COMMIT_ATTEMPTS,
     ),
+    ("krishiv.events.progressInterval", &EVENTS_PROGRESS_INTERVAL),
     ("krishiv.exec.dataflowScheduling", &EXEC_DATAFLOW_SCHEDULING),
     ("krishiv.io.binaryFile.maxLength", &BINARY_FILE_MAX_LENGTH),
     (

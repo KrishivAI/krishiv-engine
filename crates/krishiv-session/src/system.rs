@@ -719,6 +719,8 @@ pub(crate) struct QueryRow {
     pub(crate) hints: Option<Arc<[HintRow]>>,
     /// The `seq` of the next query event of this row (P3 E9).
     pub(crate) event_seq: u64,
+    /// The counters a `progress` sample reads while the query runs.
+    pub(crate) live: Option<Arc<crate::progress::LiveProbe>>,
 }
 
 /// One operator of a finished query, as `system.operators` lists it.
@@ -1017,6 +1019,7 @@ impl QueryLog {
             cancel_reason: None,
             hints: None,
             event_seq: 0,
+            live: None,
         }
     }
 
@@ -1137,6 +1140,11 @@ impl QueryLog {
     pub(crate) fn set_state(&self, id: &str, state: &'static str) {
         self.history
             .update(&self.session_id, id, |row| row.state = state);
+    }
+
+    /// Keeps what `progress` samples of live row `id` read.
+    pub(crate) fn set_live(&self, id: &str, probe: crate::progress::LiveProbe) {
+        self.history.set_live(&self.session_id, id, probe);
     }
 
     /// Names the group the controller queued live row `id` in.

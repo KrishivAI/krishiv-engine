@@ -1841,6 +1841,10 @@ impl Session {
             }),
             None,
         );
+        if let Some(fold) = &pending.0 {
+            let probe = fold.start.live_probe(&query, withheld);
+            self.state.queries.set_live(&row_id, probe);
+        }
         held.bound();
         // Closed after `check_open`: the pending fold cancels the query
         // and records it as it drops.

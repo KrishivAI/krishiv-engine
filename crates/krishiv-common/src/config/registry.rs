@@ -220,6 +220,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &EVENTS_FILE_MAX_FILES,
     &EVENTS_TEXT_MAX_BYTES,
     &EVENTS_QUEUE_CAPACITY,
+    &EVENTS_PROGRESS_INTERVAL,
     &ADVISOR_ENABLED,
     &ADVISOR_SPILL_MIN_PERCENT,
     &ADVISOR_SPILL_MIN_BYTES,
@@ -866,6 +867,18 @@ pub static EVENTS_TEXT_MAX_BYTES: ConfigEntry = ConfigEntry {
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.3.0",
+    spark_alias: None,
+};
+
+/// How often a running query reports its usage so far (EN-B2).
+pub static EVENTS_PROGRESS_INTERVAL: ConfigEntry = ConfigEntry {
+    key: "krishiv.events.progressInterval",
+    value_type: ValueType::Duration,
+    default: Some(ConfigValue::Duration(Duration::from_secs(10))),
+    doc: "How often each running query sends a `progress` event with its usage so far to the query event sinks. `0` sends none; other values below `1s` are refused. Without an event sink nothing is sampled.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
     spark_alias: None,
 };
 

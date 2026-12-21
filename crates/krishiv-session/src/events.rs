@@ -12,7 +12,9 @@
 //! the text is always masked (`krishiv_sql::mask_literals`), whatever `krishiv.system.queryText.literals`
 //! says for `system.queries`, then cut to `krishiv.events.textMaxBytes`.
 //!
-//! Not built yet (design §6, §3.2, §4.2): `Progress` samples, `AuditEvent`s, the OTLP logs sink, `reads` /
+//! A running query also sends `Progress` usage samples (EN-B2, the `progress` module).
+//!
+//! Not built yet (design §6, §3.2, §4.2): `AuditEvent`s, the OTLP logs sink, `reads` /
 //! `writes` / `profile` on a finished query, store request counters in the usage record.
 
 use std::collections::VecDeque;
@@ -27,6 +29,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::progress::LiveUsage;
 use crate::system::{QueryRow, now_ms};
 
 /// The `schema` member of a serialized event.
@@ -820,22 +823,7 @@ impl EventBus {
 
     /// The event of `row` for the transition `kind` of query `row`, with its next `seq`.
     pub(crate) fn make(&self, row: &mut QueryRow, kind: Transition) -> EngineEvent {
-        // One counter for the bus: an operation id reused by a later execution never repeats a `seq`.
-        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
-        row.event_seq = seq + 1;
-        let query = QueryRef {
-            query_id: row.id.clone(),
-            session_id: row.session_id.clone(),
-            principal: row.principal.clone(),
-            delegated_by: row.delegated_by.clone(),
-            compute_id: self.compute_id.clone(),
-            trace_id: row.trace_id.clone(),
-            tags: row.tags.clone(),
-            stage_id: None,
-            task_id: None,
-            attempt: None,
-            worker_id: None,
-        };
+        let (seq, query) = self.next(row);
         let kind = match kind {
             Transition::Submitted => QueryEventKind::Submitted {
                 statement_class: row.statement_class.map(str::to_owned),
@@ -864,6 +852,55 @@ impl EventBus {
                 result_cache_hit: row.result_cache_hit,
             })),
         };
+        Self::envelope(seq, query, kind)
+    }
+
+    /// The `progress` event of the running query `row`: its usage so far. Rows and files read and
+    /// rows written are counted when operators end, so they are not known yet.
+    pub(crate) fn progress(&self, row: &mut QueryRow, live: &LiveUsage) -> EngineEvent {
+        let (seq, query) = self.next(row);
+        let signed = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+        let nanos = |d: Duration| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX);
+        let counters = live.counters;
+        let spill = |n: u64| (!live.withheld).then_some(signed(n));
+        let usage = UsageRecord {
+            kind: UsageKind::Progress,
+            workload_class: live.workload_class.map(str::to_owned),
+            wall_ns: counters.elapsed.map(nanos),
+            cpu_ns: Some(nanos(counters.busy)),
+            bytes_scanned: live.bytes_read.map(signed),
+            bytes_written: Some(signed(live.bytes_written)),
+            files_written: Some(signed(live.files_written)),
+            spill_bytes: spill(counters.spill_bytes),
+            spill_files: spill(counters.spill_files),
+            peak_memory_bytes: Some(signed(counters.peak_memory)),
+            ..self.usage(row, seq)
+        };
+        Self::envelope(seq, query, QueryEventKind::Progress(usage))
+    }
+
+    /// The next `seq` of `row`, and what names its query.
+    fn next(&self, row: &mut QueryRow) -> (u64, QueryRef) {
+        // One counter for the bus: an operation id reused by a later execution never repeats a `seq`.
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        row.event_seq = seq + 1;
+        let query = QueryRef {
+            query_id: row.id.clone(),
+            session_id: row.session_id.clone(),
+            principal: row.principal.clone(),
+            delegated_by: row.delegated_by.clone(),
+            compute_id: self.compute_id.clone(),
+            trace_id: row.trace_id.clone(),
+            tags: row.tags.clone(),
+            stage_id: None,
+            task_id: None,
+            attempt: None,
+            worker_id: None,
+        };
+        (seq, query)
+    }
+
+    fn envelope(seq: u64, query: QueryRef, kind: QueryEventKind) -> EngineEvent {
         EngineEvent::Query(QueryEvent {
             version: SCHEMA_VERSION,
             seq,

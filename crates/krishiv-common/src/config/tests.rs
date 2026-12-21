@@ -1865,3 +1865,20 @@ fn stream_join_flags_default_off() {
         Some(true)
     );
 }
+
+#[test]
+fn the_progress_interval_defaults_to_ten_seconds() {
+    let entry = &EVENTS_PROGRESS_INTERVAL;
+    let config = Config::default();
+    assert_eq!(
+        config.get(entry).and_then(ConfigValue::as_duration),
+        Some(std::time::Duration::from_secs(10))
+    );
+    for (raw, secs) in [("0", 0), ("1s", 1), ("2m", 120)] {
+        assert_eq!(
+            entry.parse(entry.key, raw).unwrap().as_duration(),
+            Some(std::time::Duration::from_secs(secs))
+        );
+    }
+    assert!(entry.parse(entry.key, "often").is_err());
+}
