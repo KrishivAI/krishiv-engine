@@ -101,5 +101,6 @@ def test_queries_run_on_json_in_duckdb(tiny):
     """The same questions asked of the raw JSON in DuckDB: they answer, and q01's counts add up to the rows."""
     con = duckdb.connect()
     con.execute(f"CREATE VIEW ev AS SELECT raw::JSON AS v FROM read_parquet('{tiny}/events.parquet')")
-    n = con.execute("SELECT sum(n) FROM (SELECT count(*) n FROM ev GROUP BY v->>'$.type')").fetchone()[0]
-    assert n == ROWS
+    row = con.execute("SELECT sum(n) FROM (SELECT count(*) n FROM ev GROUP BY v->>'$.type')").fetchone()
+    assert row is not None
+    assert row[0] == ROWS
