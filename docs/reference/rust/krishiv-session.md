@@ -694,6 +694,7 @@ pub struct Authenticated {
     pub token_id: Option<String>,
     pub credential: Option<InboundCredential>,
     pub read_only: bool,
+    pub no_paths: bool,
 }
 ```
 
@@ -707,6 +708,7 @@ pub struct Authenticated {
 | `token_id` | `Option<String>` | The credential's own id (an OIDC token's `jti`), for the audit record; never enforced. |
 | `credential` | `Option<InboundCredential>` | The user token itself, kept for delegated catalogs: an OIDC token or a<br>signed assertion; `None` for a static token, a certificate or plain act-as metadata. |
 | `read_only` | `bool` | Whether the caller asked for a session that only reads (ON-E1): its policy is then wrapped<br>in [`crate::access::ReadOnlyPolicy`] for the session's life. A caller may always ask for<br>less than its role allows. |
+| `no_paths` | `bool` | Whether the caller asked for a session that runs reads, writes and DDL under its grants but<br>uses no path and no client code (WR-1). A read-only request wins over it. |
 
 ##### Implementations
 
@@ -721,6 +723,11 @@ pub struct Authenticated {
   pub fn with_read_only(self: Self, read_only: bool) -> Self { /* ... */ }
   ```
   This result asking for a read-only session when `read_only` is true.
+
+- ```rust
+  pub fn with_no_paths(self: Self, no_paths: bool) -> Self { /* ... */ }
+  ```
+  This result asking for a no-paths session when `no_paths` is true (WR-1).
 
 - ```rust
   pub fn with_credential(self: Self, credential: Option<InboundCredential>) -> Self { /* ... */ }
@@ -5565,6 +5572,27 @@ let call = call_function("transform", [col("xs"), plus_one]);
 pub fn lambda<S: Into<String>>(params: impl IntoIterator<Item = S>, body: crate::Column) -> crate::Column { /* ... */ }
 ```
 
+#### Function `when`
+
+**Attributes:**
+
+- `MustUse { reason: None }`
+
+Starts a `CASE WHEN`: `value` where `condition` is true, as PySpark's `functions.when`.
+More branches come from [`Column::when`], the default from [`Column::otherwise`].
+
+```
+fn example() -> Result<(), krishiv_common::error::KrishivError> {
+    use krishiv_session::functions::{col, lit, when};
+    let size = when(col("a").gt(lit(10)), lit("big")).otherwise(lit("small"))?;
+    Ok(())
+}
+```
+
+```rust
+pub fn when(condition: crate::Column, value: crate::Column) -> crate::Column { /* ... */ }
+```
+
 #### Function `lit_null`
 
 **Attributes:**
@@ -8274,6 +8302,18 @@ rows or its time is up; one call renders whatever it read.
 
 ```rust
 pub fn render_batches(schema: &arrow_schema::Schema, batches: &[arrow_array::RecordBatch], opts: &AgentRender<'_>) -> AgentResult { /* ... */ }
+```
+
+#### Function `render_counted`
+
+Renders a result that was read to its end but of which only the first
+and last rows were kept: `head` holds the first rows, `tail` the last
+ones (together at most `max_rows`) and `total` is the exact row count.
+The status is [`AgentStatus::Truncated`] with the rows that fit
+`max_bytes`; no hash (the rows in between were dropped).
+
+```rust
+pub fn render_counted(schema: &arrow_schema::Schema, head: &[arrow_array::RecordBatch], tail: &[arrow_array::RecordBatch], total: usize, opts: &AgentRender<'_>) -> AgentResult { /* ... */ }
 ```
 
 #### Function `escape_text`

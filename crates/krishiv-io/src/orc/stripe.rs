@@ -22,6 +22,7 @@
 
 use std::{collections::HashMap, io::Read, sync::Arc};
 
+use crate::orc::error::OptionExt;
 use crate::orc::error::ResultExt;
 use crate::orc::proto::wire::Decode;
 use bytes::Bytes;
@@ -145,6 +146,26 @@ impl Stripe {
             file_metadata.compression(),
         )?);
 
+        // Krishiv: every projected column (nested ones too) needs its encoding in the footer,
+        // which `Column` looks up by position.
+        let encodings = footer.columns.len();
+        for col in projected_data_type.children() {
+            if col
+                .data_type()
+                .all_indices()
+                .iter()
+                .any(|&i| i >= encodings)
+            {
+                return OutOfSpecSnafu {
+                    msg: format!(
+                        "stripe footer has {encodings} column encodings, too few for column {:?}",
+                        col.name()
+                    ),
+                }
+                .fail();
+            }
+        }
+
         let columns: Vec<Column> = projected_data_type
             .children()
             .iter()
@@ -159,15 +180,24 @@ impl Stripe {
 
         let mut stream_map = HashMap::new();
         let mut stream_offset = info.offset();
+        // Krishiv: streams lie before the stripe footer; a length past it (or one that
+        // overflows) is a corrupt file, whether or not the stream is projected.
+        let streams_end = info.footer_offset();
         for stream in &footer.streams {
             let length = stream.length();
             let column_id = stream.column();
+            let end = stream_offset
+                .checked_add(length)
+                .filter(|&end| end <= streams_end)
+                .context(OutOfSpecSnafu {
+                    msg: "stripe stream extends past the stripe footer",
+                })?;
             if projected_data_type.contains_column_index(column_id as usize) {
                 let kind = stream.kind();
                 let data = reader.get_bytes(stream_offset, length).context(IoSnafu)?;
                 stream_map.insert((column_id, kind), data);
             }
-            stream_offset += length;
+            stream_offset = end;
         }
 
         // Krishiv: an unknown zone is an error, not a panic.

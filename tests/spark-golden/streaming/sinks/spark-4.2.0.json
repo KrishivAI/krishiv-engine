@@ -1,0 +1,250 @@
+{
+ "format_version": 1,
+ "spark_version": "4.2.0",
+ "status": "oracle",
+ "generator": "tests/scripts/gen_streaming_sinks_goldens.py",
+ "mode": "local[2], in-memory catalog, session time zone UTC, shuffle partitions 2",
+ "cases": [
+  {
+   "id": "memory-append",
+   "what": "Append mode over one file.",
+   "observed": {
+    "table": [
+     [
+      1
+     ],
+     [
+      2
+     ]
+    ]
+   }
+  },
+  {
+   "id": "memory-complete",
+   "what": "Complete mode over a grouped count.",
+   "observed": {
+    "table": [
+     [
+      0,
+      1
+     ],
+     [
+      1,
+      2
+     ]
+    ]
+   }
+  },
+  {
+   "id": "memory-update",
+   "what": "Update mode over a grouped count.",
+   "observed": {
+    "table": [
+     [
+      0,
+      1
+     ],
+     [
+      1,
+      2
+     ]
+    ]
+   }
+  },
+  {
+   "id": "memory-append-restart",
+   "what": "Append mode, then a restart from the same checkpoint.",
+   "observed": {
+    "runs": [
+     {
+      "table": [
+       [
+        1
+       ]
+      ]
+     },
+     {
+      "error": {
+       "kind": "error",
+       "python_type": "AnalysisException",
+       "condition": "_LEGACY_ERROR_TEMP_1299",
+       "sqlstate": null,
+       "parameters": {
+        "checkpointPath": "<dir>/ck/offsets"
+       },
+       "message": "This query does not support recovering from checkpoint location. Delete <dir>/ck/offsets to start over."
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "memory-complete-restart",
+   "what": "Complete mode, then a restart from the same checkpoint with one more file.",
+   "observed": {
+    "runs": [
+     {
+      "table": [
+       [
+        0,
+        1
+       ],
+       [
+        1,
+        1
+       ]
+      ]
+     },
+     {
+      "table": [
+       [
+        0,
+        1
+       ],
+       [
+        1,
+        2
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "memory-same-name-new-checkpoint",
+   "what": "A second, finished-then-started query with the same name and another checkpoint.",
+   "observed": {
+    "runs": [
+     {
+      "table": [
+       [
+        1
+       ]
+      ]
+     },
+     {
+      "table": [
+       [
+        1
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "foreach-two-epochs",
+   "what": "Two files, one per epoch, one partition: the calls in order.",
+   "observed": {
+    "events": [
+     [
+      "open",
+      0,
+      0
+     ],
+     [
+      "process",
+      1
+     ],
+     [
+      "process",
+      2
+     ],
+     [
+      "close",
+      null
+     ],
+     [
+      "open",
+      0,
+      1
+     ],
+     [
+      "process",
+      3
+     ],
+     [
+      "close",
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "foreach-open-false",
+   "what": "open returns False.",
+   "observed": {
+    "events": [
+     [
+      "open",
+      0,
+      0
+     ],
+     [
+      "close",
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "foreach-process-raises",
+   "what": "process raises on the second of three rows.",
+   "observed": {
+    "error": {
+     "kind": "error",
+     "python_type": "StreamingQueryException",
+     "condition": "STREAM_FAILED",
+     "sqlstate": "XXKST"
+    },
+    "events": [
+     [
+      "open",
+      0,
+      0
+     ],
+     [
+      "process",
+      1
+     ],
+     [
+      "process",
+      2
+     ],
+     [
+      "close",
+      "error"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "console-defaults",
+   "what": "22 rows, no options: the default row count and truncation.",
+   "observed": {
+    "stdout": "-------------------------------------------\nBatch: 0\n-------------------------------------------\n+---+--------------------+\n|  v|                   s|\n+---+--------------------+\n|  0|abcdefghijklmnopq...|\n|  1|abcdefghijklmnopq...|\n|  2|abcdefghijklmnopq...|\n|  3|abcdefghijklmnopq...|\n|  4|abcdefghijklmnopq...|\n|  5|abcdefghijklmnopq...|\n|  6|abcdefghijklmnopq...|\n|  7|abcdefghijklmnopq...|\n|  8|abcdefghijklmnopq...|\n|  9|abcdefghijklmnopq...|\n| 10|abcdefghijklmnopq...|\n| 11|abcdefghijklmnopq...|\n| 12|abcdefghijklmnopq...|\n| 13|abcdefghijklmnopq...|\n| 14|abcdefghijklmnopq...|\n| 15|abcdefghijklmnopq...|\n| 16|abcdefghijklmnopq...|\n| 17|abcdefghijklmnopq...|\n| 18|abcdefghijklmnopq...|\n| 19|abcdefghijklmnopq...|\n+---+--------------------+\nonly showing top 20 rows\n"
+   }
+  },
+  {
+   "id": "console-num-rows",
+   "what": "Three rows, numRows = 2.",
+   "observed": {
+    "stdout": "-------------------------------------------\nBatch: 0\n-------------------------------------------\n+---+--------------------+\n|  v|                   s|\n+---+--------------------+\n|  0|abcdefghijklmnopq...|\n|  1|abcdefghijklmnopq...|\n+---+--------------------+\nonly showing top 2 rows\n"
+   }
+  },
+  {
+   "id": "console-no-truncate",
+   "what": "One row, truncate = false.",
+   "observed": {
+    "stdout": "-------------------------------------------\nBatch: 0\n-------------------------------------------\n+---+--------------------------+\n|v  |s                         |\n+---+--------------------------+\n|0  |abcdefghijklmnopqrstuvwxyz|\n+---+--------------------------+\n\n"
+   }
+  },
+  {
+   "id": "console-num-rows-text",
+   "what": "numRows = abc.",
+   "observed": {
+    "stdout": "error: [STREAM_FAILED] Query [id = <uuid>, runId = <uuid>] terminated with exception: For input string: \"abc\" SQLSTATE: XXKST\n"
+   }
+  }
+ ]
+}

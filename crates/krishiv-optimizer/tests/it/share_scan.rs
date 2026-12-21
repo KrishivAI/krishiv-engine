@@ -461,6 +461,26 @@ fn an_anti_join_moves_into_the_tree_ordering_forms() {
     assert_eq!(eval::rows(&db, once.root()), eval::rows(&db, plan.root()));
 }
 
+/// A disjunction over a right join's inputs implies more on the input ordering
+/// builds than on the one it stood on: a fixed point (props seed 8099053376257679818).
+#[test]
+fn a_disjunction_implied_on_a_grown_join_input_is_a_fixed_point() {
+    let sql = "SELECT * FROM (SELECT x1.b AS c0 FROM t AS x1 CROSS JOIN t AS x2 \
+         RIGHT JOIN u AS x3 ON x2.a = x3.a AND x1.b IS NOT NULL \
+         LEFT SEMI JOIN u AS x4 ON x2.c = x4.a AND x2.b > 'x' \
+         WHERE ((x1.c <=> -1 AND x3.d <=> 'z') OR (x3.a = -1 AND coalesce(x2.b, 'x') = 'y'))) \
+         ORDER BY c0 LIMIT 3";
+    let plan = support::resolve(sql, &support::ctx());
+    let once = optimize_with_udfs(&plan, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    let again = optimize_with_udfs(&once, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    assert!(
+        again.structurally_eq(&once),
+        "not a fixed point:\n{}\n{}",
+        once.root(),
+        again.root()
+    );
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 

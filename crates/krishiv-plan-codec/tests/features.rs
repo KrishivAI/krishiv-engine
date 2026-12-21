@@ -149,6 +149,11 @@ fn the_header_lists_exactly_the_features_in_use() {
     assert_eq!(message("aggregate_filter").features, ["aggregate_filter"]);
     assert_eq!(message("fused_probe").features, ["fused_probe"]);
     assert_eq!(message("join_filter_bound").features, ["join_filter_bound"]);
+    assert_eq!(message("spark_dpp_filter").features, ["spark_dpp_filter"]);
+    assert_eq!(
+        message("variant_scan_request").features,
+        ["variant_scan_request"]
+    );
     assert_eq!(message("session_zone_name").features, ["session_zone_name"]);
     assert_eq!(
         message("legacy_charset_switches").features,
@@ -163,6 +168,15 @@ fn the_header_lists_exactly_the_features_in_use() {
         ["binary_output_style"]
     );
     assert_eq!(message("spark_version").features, ["spark_version"]);
+    assert_eq!(message("stream_exchange").features, ["stream_exchange"]);
+    assert_eq!(
+        message("stream_exchange_global").features,
+        ["stream_exchange"]
+    );
+    assert_eq!(
+        message("stream_exchange_source").features,
+        ["stream_exchange"]
+    );
     assert_eq!(message("second_offsets").features, ["second_offsets"]);
     // Dropping the seconds is what a reader without the feature does, so it lists none.
     assert!(message("no_second_offsets").features.is_empty());
@@ -854,6 +868,19 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
             missing: vec!["second_offsets".to_owned()]
         }
     );
+    // A reader without `stream_exchange` refuses a stream plan's exchange
+    // and its source (batch instantiation would refuse them anyway).
+    for name in ["stream_exchange", "stream_exchange_source"] {
+        let bytes = encode(&cases().into_iter().find(|(n, _)| n == name).unwrap().1).unwrap();
+        let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+        assert_eq!(
+            err,
+            CodecError::UnsupportedFeatures {
+                missing: vec!["stream_exchange".to_owned()]
+            },
+            "{name}"
+        );
+    }
     // A reader without `partial_aggregate` refuses states computed below a
     // join.
     let bytes = encode(
@@ -903,6 +930,40 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         err,
         CodecError::UnsupportedFeatures {
             missing: vec!["join_filter_bound".to_owned()]
+        }
+    );
+    // A reader without `spark_dpp_filter` refuses a scan with a marked
+    // filter (it would read the partitions the filter prunes).
+    let bytes = encode(
+        &cases()
+            .into_iter()
+            .find(|(n, _)| n == "spark_dpp_filter")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::UnsupportedFeatures {
+            missing: vec!["spark_dpp_filter".to_owned()]
+        }
+    );
+    // A reader without `variant_scan_request` refuses a scan with pushed
+    // variant extractions (it would return the variant, not the struct).
+    let bytes = encode(
+        &cases()
+            .into_iter()
+            .find(|(n, _)| n == "variant_scan_request")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::UnsupportedFeatures {
+            missing: vec!["variant_scan_request".to_owned()]
         }
     );
     // A reader without `shared_subplan` refuses a plan with shared plans.
@@ -3621,6 +3682,49 @@ fn a_pinned_table_write_needs_its_feature() {
     }
 }
 
+/// A metadata-only `DELETE` needs `table_delete_where` (semantic: a reader without it would run
+/// the table's rewriter over no rows and delete nothing); a copy-on-write rewrite lists none.
+#[test]
+fn a_metadata_only_delete_needs_its_feature() {
+    assert_eq!(Feature::TableDeleteWhere.kind(), FeatureKind::Semantic);
+    assert_eq!(
+        feature_of(Construct::TableDeleteWhere),
+        Some(Feature::TableDeleteWhere)
+    );
+    let features = message("table_delete_where").features;
+    assert!(
+        features.contains(&"table_delete_where".to_owned()),
+        "{features:?}"
+    );
+    let root = cases()
+        .into_iter()
+        .find(|(n, _)| n == "table_delete_where")
+        .unwrap()
+        .1;
+    let bytes = encode(&root).unwrap();
+    let err = decode_with(
+        &bytes,
+        &Limits::default(),
+        &ReaderFeatures::only(
+            Feature::ALL
+                .iter()
+                .copied()
+                .filter(|f| *f != Feature::TableDeleteWhere),
+        ),
+    )
+    .unwrap_err();
+    let CodecError::UnsupportedFeatures { missing } = err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(missing, vec!["table_delete_where".to_owned()]);
+    assert_eq!(decode(&bytes).unwrap(), root);
+    let features = message("table_write_row_level").features;
+    assert!(
+        !features.contains(&"table_delete_where".to_owned()),
+        "{features:?}"
+    );
+}
+
 #[test]
 fn a_table_write_never_carries_an_inline_secret() {
     use krishiv_exec::physical::TableWriteRequest;
@@ -3908,4 +4012,45 @@ fn text_scans_and_writes_under_legacy_list_the_feature() {
     assert!(!lists(PhysNode::OneRow, legacy()));
     assert!(!lists(files("json"), inventory::env()));
     assert!(!lists(write("csv"), inventory::env()));
+}
+
+/// The scan of a change feed is encoded whole, so a pushed variant extraction or a Spark DPP mark on it lists
+/// its feature, and a reader without the feature refuses the plan (it would return the variant column itself,
+/// or read the partitions the filter prunes).
+#[test]
+fn a_change_feed_scan_lists_the_variant_and_dpp_features() {
+    let base = cases()
+        .into_iter()
+        .find(|(n, _)| n == "ivm_delta_scan")
+        .unwrap()
+        .1;
+    let PhysNode::StreamDeltaScan(plan) = base.root().clone() else {
+        panic!("not a change feed");
+    };
+    let mut variant = plan.clone();
+    variant.scan.scan.variant_requests = vec![krishiv_io::VariantRequest {
+        column: krishiv_io::ColumnPath::new("v"),
+        fields: Vec::new(),
+    }];
+    let mut dpp = plan;
+    dpp.scan.runtime_filters[0].spark_dpp = true;
+    for (feature, kind, scan) in [
+        ("variant_scan_request", Feature::VariantScanRequest, variant),
+        ("spark_dpp_filter", Feature::SparkDppFilter, dpp),
+    ] {
+        let bytes = encode(&plan_of(PhysNode::StreamDeltaScan(scan))).unwrap();
+        let m = pb::PhysicalPlan::decode(bytes.as_slice()).unwrap();
+        assert!(
+            m.features.iter().any(|f| f == feature),
+            "{feature}: {:?}",
+            m.features
+        );
+        let older = ReaderFeatures::only(Feature::ALL.iter().copied().filter(|f| *f != kind));
+        assert_eq!(
+            decode_with(&bytes, &Limits::default(), &older).unwrap_err(),
+            CodecError::UnsupportedFeatures {
+                missing: vec![feature.to_owned()]
+            },
+        );
+    }
 }

@@ -420,6 +420,7 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
                     },
                     output: Vec::new(),
                     version: None,
+                    variant_requests: Vec::new(),
                 },
                 projection: Vec::new(),
                 filter: None,
@@ -504,4 +505,137 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
         assert_eq!(e.error_class(), ErrorClass::InternalError, "{e}");
         assert!(e.to_string().contains("batch instantiation"), "{e}");
     }
+}
+
+/// Stream exchanges are krishiv-stream's to lower: a batch plan holding
+/// one, or its source, fails with an internal error naming the edge (S0
+/// §1.4, one physical plan type).
+#[test]
+fn batch_instantiation_refuses_a_stream_exchange() {
+    use arrow_schema::{DataType, Field, Schema};
+    use krishiv_types::stream::EdgeId;
+
+    use crate::physical::{PhysNode, PhysicalPlan, StreamExchangePlan};
+
+    let id = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+    let worker = super::WorkerContext::new(Arc::new(crate::planner::MemoryTables::new()));
+    for root in [
+        PhysNode::StreamExchange(StreamExchangePlan {
+            edge: EdgeId(5),
+            input: Box::new(range(1)),
+            keys: vec![0],
+            schema: Arc::clone(&id),
+        }),
+        PhysNode::StreamExchangeSource {
+            edge: EdgeId(5),
+            keys: Vec::new(),
+            schema: Arc::clone(&id),
+        },
+    ] {
+        let plan = PhysicalPlan::new(
+            root,
+            Arc::clone(&id),
+            crate::planner::ExplainNode::leaf("StreamExchange", ""),
+            crate::physical::ExprEnv {
+                ansi: true,
+                legacy_statistical_aggregate: false,
+                zone: Some(0),
+                zone_name: None,
+                query_start_micros: 0,
+                user: Arc::from("u"),
+                map_key_dedup_last_win: false,
+                legacy_java_charsets: false,
+                legacy_coding_error_action: false,
+                legacy_time_parser: false,
+                exception_time_parser: false,
+                no_second_offsets: false,
+                binary_output_style: None,
+                spark_version: None,
+            },
+        );
+        let Err(e) = super::instantiate(&plan, &worker) else {
+            panic!("a stream exchange instantiated as batch");
+        };
+        assert!(e.to_string().contains("stream exchange (edge 5)"), "{e}");
+    }
+}
+
+/// A scan whose source cannot read variant extractions (an in-memory
+/// table) is refused at instantiation instead of returning the variant
+/// where the plan expects the extracted struct (design 0.4-VS1 §3).
+#[test]
+fn a_scan_that_cannot_read_variant_extractions_is_refused() {
+    use arrow_schema::{DataType, Field, Schema};
+    use krishiv_plan::{ReadSource, Scan};
+
+    use crate::physical::{PhysNode, ScanId, ScanNode};
+
+    let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+    let tables = crate::planner::MemoryTables::new().with_table(
+        &["t"],
+        Arc::new(crate::planner::MemoryTable::new(
+            Arc::clone(&schema),
+            Vec::new(),
+        )),
+    );
+    let scan = |variant_requests| {
+        PhysNode::Scan(ScanNode {
+            decided: None,
+            id: ScanId(0),
+            scan: Scan {
+                source: ReadSource::Table {
+                    name: vec!["t".to_owned()],
+                    options: std::collections::BTreeMap::new(),
+                    time_travel: None,
+                },
+                output: Vec::new(),
+                version: None,
+                variant_requests,
+            },
+            projection: vec![krishiv_io::ColumnPath::new("id")],
+            filter: None,
+            runtime_filters: Vec::new(),
+            row_stage: crate::operators::RowStageSettings::default(),
+            row_id: false,
+        })
+    };
+    let plan = |root| {
+        crate::physical::PhysicalPlan::new(
+            root,
+            Arc::clone(&schema),
+            crate::planner::ExplainNode::leaf("Scan", ""),
+            crate::physical::ExprEnv {
+                ansi: true,
+                legacy_statistical_aggregate: false,
+                zone: Some(0),
+                zone_name: None,
+                query_start_micros: 0,
+                user: Arc::from("u"),
+                map_key_dedup_last_win: false,
+                legacy_java_charsets: false,
+                legacy_coding_error_action: false,
+                legacy_time_parser: false,
+                exception_time_parser: false,
+                no_second_offsets: false,
+                binary_output_style: None,
+                spark_version: None,
+            },
+        )
+    };
+    let worker = super::WorkerContext::new(Arc::new(tables));
+    if let Err(e) = super::instantiate(&plan(scan(Vec::new())), &worker) {
+        panic!("{e}");
+    }
+    let request = krishiv_io::VariantRequest {
+        column: krishiv_io::ColumnPath(vec!["v".to_owned()]),
+        fields: Vec::new(),
+    };
+    let e = super::instantiate(&plan(scan(vec![request])), &worker)
+        .err()
+        .unwrap();
+    assert_eq!(
+        e.error_class(),
+        krishiv_common::error::ErrorClass::InternalError
+    );
+    assert!(e.to_string().contains("variant extractions"), "{e}");
 }

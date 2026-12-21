@@ -211,10 +211,10 @@ message Node {
     PythonUdtfNode python_udtf = 34;
     // feature: tail
     TailNode tail = 35;
-
-    // 36 and 37 are reserved for S1's stream_exchange nodes (branch p4/p4-1-s1-exchanges, PR #1263); do not
-    // take them.
-
+    // feature: stream_exchange
+    StreamExchangeNode stream_exchange = 36;
+    // feature: stream_exchange
+    StreamExchangeSourceNode stream_exchange_source = 37;
     // feature: ivm_v1
     StreamDeltaScanNode stream_delta_scan = 38;
     // feature: ivm_v1
@@ -579,6 +579,28 @@ message ExchangeSourceNode {
   uint64 id = 1;
   // How the exchange placed its rows.
   Partitioning partitioning = 2;
+  // Its columns (Arrow IPC `Schema` flatbuffer).
+  bytes schema = 3;
+}
+
+// feature: stream_exchange
+// A stream exchange (0.4 S1): the rows of `input` sent over the stream edge
+// `edge` to the task owning each row's key group (key-group hash of `keys`;
+// none: the owner of the empty key's group). Stream plans only.
+message StreamExchangeNode {
+  uint32 edge = 1;
+  uint32 input = 2;
+  repeated uint64 keys = 3;
+  // Its input's columns (Arrow IPC `Schema` flatbuffer).
+  bytes schema = 4;
+}
+
+// feature: stream_exchange
+// The rows a stream task receives on `edge`: a leaf of a stream plan
+// fragment. Which senders it reads is task data.
+message StreamExchangeSourceNode {
+  uint32 edge = 1;
+  repeated uint64 keys = 2;
   // Its columns (Arrow IPC `Schema` flatbuffer).
   bytes schema = 3;
 }
@@ -1514,6 +1536,29 @@ message ScanNode {
   RowStageSettings row_stage = 8;
   // feature: late_fetch
   bool row_id = 9;
+  // The variant extractions pushed into the read (design 0.4-VS1 §3): each
+  // named variant column is returned as the struct of its fields.
+  // feature: variant_scan_request
+  repeated VariantScanRequest variant_requests = 10;
+}
+
+// The extractions of one variant column (`krishiv_io::VariantRequest`).
+// feature: variant_scan_request
+message VariantScanRequest {
+  ColumnPath column = 1;
+  repeated VariantScanField fields = 2;
+}
+
+// One extraction (`krishiv_io::VariantField`): `variant_get(v, path, type)`.
+// feature: variant_scan_request
+message VariantScanField {
+  // Set for Spark 4.3's `deferCastError` companion: the sibling field whose
+  // cast error this `STRING` field holds; unset for the extracted value.
+  optional string cast_error_for = 1;
+  string path = 2;
+  DataType data_type = 3;
+  bool fail_on_error = 4;
+  string time_zone = 5;
 }
 
 message ColumnPath {
@@ -1531,6 +1576,9 @@ message ScanRuntimeFilter {
   ColumnPath column = 2;
   // Arrow IPC `Schema` flatbuffer of one field.
   bytes key_type = 3;
+  // Spark's dynamic partition pruning filter (VS-1 note §4 item 2).
+  // feature: spark_dpp_filter
+  bool spark_dpp = 4;
 }
 
 message RowStageSettings {

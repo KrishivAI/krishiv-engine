@@ -231,3 +231,10 @@ fn variant_columns_convert_to_the_connect_form() {
     let not_variant: ArrayRef = Arc::new(BinaryArray::from(vec![&b"x"[..]]));
     assert!(super::variant_column(&not_variant).is_err());
 }
+
+#[test]
+fn a_row_past_the_end_of_a_variant_column_is_an_error_not_a_panic() {
+    let empty: ArrayRef = Arc::new(arrow_array::Int32Array::from(Vec::<i32>::new()));
+    let e = super::variant_text(empty.as_ref(), 0, true).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::InternalError);
+}

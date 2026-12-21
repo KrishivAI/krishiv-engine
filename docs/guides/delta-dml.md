@@ -9,6 +9,7 @@ and other Delta readers see the result.
 
 ## Run a statement
 
+<!-- no-run: needs a writable /data/trips -->
 ```sql
 CREATE TABLE trips (id BIGINT, region STRING, amount DOUBLE)
   USING delta PARTITIONED BY (region) LOCATION '/data/trips';
@@ -35,6 +36,7 @@ or append with `df.write.format("delta").mode("append").save(path)`.
 `MERGE INTO` applies a source (a table, a view or a query) to the target in one commit. It takes `WHEN MATCHED`
 (`UPDATE` or `DELETE`), `WHEN NOT MATCHED` (`INSERT`) and `WHEN NOT MATCHED BY SOURCE` clauses:
 
+<!-- no-run: reads the table that block 1 writes -->
 ```sql
 CREATE TEMPORARY VIEW updates AS SELECT * FROM VALUES
   (1, 'east', 99.0), (2, 'west', NULL), (4, 'north', 5.0) AS updates(id, region, amount);

@@ -36,6 +36,11 @@ on:
       main_measure:
         type: boolean
         default: false
+      # Set by ci.yml in the merge queue: only the aarch64 wheels (the Arm link is the one that failed on main-push),
+      # so the other targets stay nightly.
+      aarch64_only:
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -48,7 +53,7 @@ env:
   KRISHIV_GIT_SHA: ${{ github.sha }}
   # maturin build flags per flavour; `dist` is the LTO + stripped profile of the workspace Cargo.toml.
   ABI3_ARGS: --profile dist --locked
-  FT_ARGS: --profile dist --locked --no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest
+  FT_ARGS: --profile dist --locked --no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,mcp
   # The shipped CPU levels (see README.md, "Supported CPUs").
   # The branch-alignment flag is what krishiv-bench-runner is benchmarked with (0.928x on six scan-bound queries).
   X86_RUSTFLAGS: -C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries
@@ -89,6 +94,7 @@ jobs:
   # qemu-user-static, which ubuntu-latest (26.04) no longer packages. Runner
   # images are upgraded deliberately, in their own PR, never by drift.
   linux-x86_64:
+    if: inputs.aarch64_only != true
     runs-on: ubuntu-24.04
     needs: notices
     timeout-minutes: 60
@@ -192,6 +198,7 @@ jobs:
   # abi3 manylinux flavour is built. The name is set on a CI checkout; the
   # import name stays `krishiv`.
   linux-x86_64-compat:
+    if: inputs.aarch64_only != true
     runs-on: ubuntu-latest
     needs: notices
     timeout-minutes: 60
@@ -270,6 +277,20 @@ jobs:
         with:
           name: notices-wheel
           path: python/krishiv
+      # The fat-LTO link of krishiv-python is killed by the kernel (rustc "signal: 9", about 19 minutes in)
+      # on the 16 GB Arm runner; some runs squeak through, so the peak is just over RAM. A swap file on the
+      # host (the build container shares its memory) absorbs the overshoot; the shipped profile is unchanged.
+      - name: Swap file for the fat-LTO link
+        run: |
+          free -g; df -h / /mnt 2> /dev/null || true
+          sudo swapoff -a || true
+          for f in /mnt/krishiv-swap /krishiv-swap; do
+            if sudo fallocate -l 24G "$f" 2> /dev/null; then
+              sudo chmod 600 "$f"; sudo mkswap "$f"; sudo swapon "$f"; break
+            fi
+            sudo rm -f "$f"
+          done
+          free -g
       - name: A release-candidate tag builds the candidate's version
         shell: bash
         run: .github/scripts/rc-version.sh
@@ -311,7 +332,7 @@ jobs:
   # runners queue for hours; owner 2026-12-03): add the label before the run starts (labels start no run, and a
   # re-run reads the old labels: push, or close and reopen). Every other event (nightly, release, manual) builds it.
   macos-arm64:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')
+    if: inputs.aarch64_only != true && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos'))
     runs-on: macos-15
     needs: notices
     # The dist-profile build alone takes 47 to 54 minutes on the macOS runner (since the Delta feature went into
@@ -382,6 +403,7 @@ jobs:
   # flavour only (Python 3.11 and 3.14); the free-threaded flavour has no Windows leg yet. Built for the plain
   # x86-64 baseline, so there is no CPU level marker and no compat twin. The scripts run in Git Bash.
   windows-x86_64:
+    if: inputs.aarch64_only != true
     needs: notices
     runs-on: windows-2025
     timeout-minutes: 90

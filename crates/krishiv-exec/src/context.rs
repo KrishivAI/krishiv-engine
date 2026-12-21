@@ -20,7 +20,7 @@ use krishiv_memory::{
 use crate::cancel::CancellationToken;
 use crate::error::{Result, cancelled};
 use crate::executor::{Executor, WorkloadClass, run_blocking};
-use crate::metrics::{PipelineMetrics, QueryMemory, QueryMetrics};
+use crate::metrics::{OperatorMetrics, PipelineMetrics, QueryMemory, QueryMetrics};
 use crate::morsel::Lane;
 use crate::operator::GlobalState;
 use crate::sync::{AtomicBool, AtomicUsize, Event, Mutex, Ordering, lock};
@@ -826,6 +826,15 @@ impl QueryContext {
         f(&mut lock(&self.metrics));
     }
 
+    /// Adds the counters of one task that ran operator `op` outside a
+    /// driver (a streaming task's step) as one driver's contribution, as a
+    /// driver merges its own when it ends.
+    pub fn merge_operator_metrics(&self, op: OperatorId, metrics: &OperatorMetrics) {
+        let mut om = metrics.clone();
+        om.as_driver();
+        self.merge_metrics(|m| m.operators.entry(op).or_default().metrics.merge(&om));
+    }
+
     /// Marks the start of execution at `now` (once; later calls keep it).
     pub(crate) fn start_clock(&self, now: Instant) {
         let _ = self.epoch.set(now);
@@ -955,6 +964,21 @@ impl TaskContext {
             numbering_base: 0,
             blocking_ns: Arc::default(),
         }
+    }
+
+    /// A context for operator `op` run outside the pipeline driver: a
+    /// streaming task (krishiv-stream's barrier step) builds one per epoch to
+    /// drive stream-safe operators itself. It has its own spill owner, so the
+    /// operator's memory consumer is not shared with any driver; partition,
+    /// lane and numbering bases are 0 and there are no pipeline dependencies.
+    #[must_use]
+    pub fn for_stream(
+        query: Arc<QueryContext>,
+        executor: Arc<dyn Executor>,
+        op: OperatorId,
+        name: &'static str,
+    ) -> Self {
+        Self::new(query, executor, SpillOwner::new(), op, name)
     }
 
     /// The same context for the driver of lane `lane` out of `lanes`.
