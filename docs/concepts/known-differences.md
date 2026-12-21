@@ -701,7 +701,7 @@ Krishiv also infers at the semi and anti joins that `IN`/`EXISTS`/`NOT EXISTS` s
 q22: `isnotnull` on their keys); Spark rewrites those subqueries after its inference and adds none there. A null key
 never matches, so these filters drop only rows the join drops.
 
-The rows returned are the same. ADR 0023 (update 2026-11-06).
+The rows returned are the same.
 
 ## A multi-table `INSERT` that fails while it runs keeps the clauses written before
 
@@ -749,12 +749,11 @@ relation's column ids of the first, where Spark shows fresh ones.
 
 Spark's `CacheManager` lives in the `SharedState` of a `SparkContext` (believed shared by every session of it, not
 yet confirmed against a Spark run): a frame cached in one session reads as cached, and is reused, in another.
-Krishiv keeps `cache()` / `persist()` registrations and their data per session (owner decision 2026-11-12, design
-P3-T083 §3.7), because each session can have its own memory pool (`krishiv.session.memoryLimit`) and a shared
+Krishiv keeps `cache()` / `persist()` registrations and their data per session, because each session can have its own memory pool (`krishiv.session.memoryLimit`) and a shared
 entry would charge one tenant for another's cache. `isCached` and `storageLevel` in one session do not see a
 `cache()` made in another, and closing a session drops its entries (memory and spill files). Invalidation does
 cross sessions: a write or `REFRESH TABLE` in one session drops what every session cached over the table, as in
-Spark. To be revisited with multi-tenant resource groups (P3-T003).
+Spark. This may change with multi-tenant resource groups.
 
 Storage levels: `_2`/`_3` replication and `OFF_HEAP` are accepted and reported as asked, but one copy is kept, in
 the engine's memory or one local spill file. Spilled and `DISK_ONLY` entries are scratch data in the spill
@@ -1003,7 +1002,7 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   catalog when it is first used. In server mode that would mean fetching from an endpoint the client chose. Embedded
   sessions are unchanged. Registered settings such as `krishiv.catalog.default` are not declaration keys.
 
-## `Dataset.observe`: where the counts differ from Spark's (follow-up P3-T084c)
+## `Dataset.observe`: where the counts differ from Spark's
 
 `DataFrame::observe` / PySpark `Observation` match Spark 4.2.0 on every case of
 `tests/fixtures/spark-4.2.0/observe-goldens.json` except the ones below
@@ -1013,7 +1012,7 @@ or above projections only, counts exactly the rows it takes, as Spark's `Collect
 its consumer pulled; the cap is one budget per node instance, so over several partitions the rows
 counted are the first the racing drivers hand over (Spark's are partition 0's: a `sum` metric can differ).
 The budget is per instantiation, not global: in a staged or distributed run every task that instantiates the
-observed node has its own, so the count can exceed `n` (P3-T084c).
+observed node has its own, so the count can exceed `n`.
 
 - **Limit not last, or a filter in between:** Spark counts the rows its limit operator *pulled* through the node, and
   which limit operator runs depends on the action (`observe-goldens-followup.json`, `limit_counts`, run on Spark 4.2.0,
