@@ -664,7 +664,7 @@ async fn submit_as(
         None => {
             // The session first: statements share the Connect session limits, and one that cannot
             // get a session never ran, so it is refused here (`429`), not answered `failed`.
-            match run::open_session(inner, caller) {
+            match run::open_session(inner, caller).await {
                 Ok(s) => session = Some(s),
                 Err(e) => return session_refusal(&e),
             }

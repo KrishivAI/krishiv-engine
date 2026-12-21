@@ -382,9 +382,11 @@ pub(crate) fn status_with_id(error: &KrishivError, error_id: Option<&str>) -> St
         ErrorClass::KrishivSessionLimit
         | ErrorClass::KrishivOperationLimit
         | ErrorClass::KrishivArtifactLimit => Code::ResourceExhausted,
-        ErrorClass::KrishivInsufficientPermissions | ErrorClass::KrishivAuthImpersonationDenied => {
-            Code::PermissionDenied
-        }
+        ErrorClass::KrishivInsufficientPermissions
+        | ErrorClass::KrishivAuthImpersonationDenied
+        | ErrorClass::KrishivComputeRunRequired => Code::PermissionDenied,
+        // MCP-E3: the platform's session-open check did not answer; the client may retry.
+        ErrorClass::KrishivComputeAccessCheckUnavailable => Code::Unavailable,
         _ => Code::Internal,
     };
     let message = abbreviate(&error.to_string(), MAX_MESSAGE);
