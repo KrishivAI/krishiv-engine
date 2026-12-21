@@ -140,6 +140,8 @@ object Smoke {
         data.toDF("i", "s").withColumnRenamed("i", "k").orderBy(col("k").asc)),
       want("range_sample_count", "[10]")(
         spark.range(10).sample(withReplacement = false, 1.0, 1L).groupBy().count()),
+      want("range_sample_none", "[0]")(
+        spark.range(10).sample(withReplacement = false, 0.0, 1L).groupBy().count()),
       want("describe_count", "[3]") {
         data.toDF("i", "s").describe("i").filter(col("summary") === "count").select("i")
       },
