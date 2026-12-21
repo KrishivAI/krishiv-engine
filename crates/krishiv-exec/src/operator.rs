@@ -490,7 +490,7 @@ pub trait Sink: Send + Sync {
         let _ = (local, global, position);
     }
     /// A source claimed the morsel at ordinal `position` for the driver of
-    /// `partition` ([`ClaimReport`]); its first batch has not come yet.
+    /// `partition` (`ClaimReport`); its first batch has not come yet.
     /// Default: ignored.
     fn claimed(&self, global: &GlobalState, partition: u32, position: u64) {
         let _ = (global, partition, position);
