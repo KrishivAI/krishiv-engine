@@ -769,7 +769,7 @@ fn a_protobuf_schema_whose_names_repeat_a_long_package_is_refused() {
         .map(|i| message_of(&format!("E{i}"), &[]))
         .collect();
     let set = descriptor_of(&package, &messages);
-    assert_refused(&env, set, "p.E0", "names", "message names total more than");
+    assert_refused(&env, set, "p.E0", "names", "message and enum names");
 }
 
 #[test]
@@ -792,4 +792,59 @@ fn a_schema_past_the_limit_is_refused_by_name_even_in_a_small_pool() {
         assert!(!out_of_memory(&e), "{layout:?}: {e}");
         assert!(e.to_string().contains("typed read parses"), "{e}");
     }
+}
+
+/// An enum `name` with one value.
+fn enum_of(name: &str) -> Vec<u8> {
+    let mut value = Vec::new();
+    bytes_field(&mut value, 1, b"A");
+    int_field(&mut value, 2, 0);
+    let mut e = Vec::new();
+    bytes_field(&mut e, 1, name.as_bytes());
+    bytes_field(&mut e, 2, &value);
+    e
+}
+
+#[test]
+fn a_protobuf_schema_whose_enums_repeat_a_long_package_is_refused() {
+    // A package name of 1 MiB is part of the full name of each of 4,000 enums: 4 GB of names.
+    let env = Env::new();
+    let package = "p".repeat(1 << 20);
+    let mut file = Vec::new();
+    bytes_field(&mut file, 1, b"t.proto");
+    bytes_field(&mut file, 2, package.as_bytes());
+    bytes_field(&mut file, 4, &message_of("M", &[field_of("a", 1, 3, "")]));
+    for i in 0..4000 {
+        bytes_field(&mut file, 5, &enum_of(&format!("E{i}")));
+    }
+    bytes_field(&mut file, 12, b"proto3");
+    let mut set = Vec::new();
+    bytes_field(&mut set, 1, &file);
+    let set: &'static [u8] = Box::leak(set.into_boxed_slice());
+    assert_refused(&env, set, "p.M", "enum-package", "message and enum names");
+}
+
+#[test]
+fn a_protobuf_schema_whose_nested_enums_repeat_a_long_message_name_is_refused() {
+    // One message named with 1 MiB holds 4,000 nested enums, each full name repeating it.
+    let env = Env::new();
+    let mut m = message_of(&"m".repeat(1 << 20), &[field_of("a", 1, 3, "")]);
+    for i in 0..4000 {
+        bytes_field(&mut m, 4, &enum_of(&format!("E{i}")));
+    }
+    let set = descriptor_of("t", &[m]);
+    assert_refused(&env, set, "t.m", "enum-nested", "message and enum names");
+}
+
+#[test]
+fn a_protobuf_schema_that_copies_a_long_field_name_along_many_paths_is_refused() {
+    // M0 has 8,000 fields of M1, and M1 one field with a name of 500,000 bytes: 8,000 copies of it
+    // in the type and the plan (4 GB), from 683 KB of schema and 8,001 expanded fields.
+    let env = Env::new();
+    let many: Vec<Vec<u8>> = (0..8000)
+        .map(|i| field_of(&format!("f{i}"), i + 1, 11, ".t.M1"))
+        .collect();
+    let long = field_of(&"n".repeat(500_000), 1, 3, "");
+    let set = descriptor_of("t", &[message_of("M0", &many), message_of("M1", &[long])]);
+    assert_refused(&env, set, "t.M0", "field-names", "expanded field names");
 }

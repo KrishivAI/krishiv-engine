@@ -190,15 +190,17 @@ pub(crate) fn parse(
                 name_budget,
             );
             if pool.names_over {
-                return Ok(Err(Refused::Unsupported(format!(
-                    "a protobuf descriptor whose message names total more than {name_budget} bytes"
-                ))));
+                return Ok(Err(names_refused(name_budget)));
             }
             let id = declared?;
             pool.top_level.push(id);
         }
         for e in &f.enums {
-            declare_enum(&mut pool, &mut enum_ids, e, &prefix, proto2);
+            let declared = declare_enum(&mut pool, &mut enum_ids, e, &prefix, proto2, name_budget);
+            if pool.names_over {
+                return Ok(Err(names_refused(name_budget)));
+            }
+            declared?;
         }
     }
     for (id, m) in &pending {
@@ -220,6 +222,14 @@ pub(crate) fn parse(
         data.by_number = by_number;
     }
     Ok(Ok(Arc::new(pool)))
+}
+
+/// The refusal of a set whose full names pass `name_budget` (each name is counted twice, so the names may total half of it).
+fn names_refused(name_budget: usize) -> Refused {
+    Refused::Unsupported(format!(
+        "a protobuf descriptor whose message and enum names, with the package and the enclosing names they repeat, total more than {} bytes",
+        name_budget / 2
+    ))
 }
 
 /// The first import the set does not hold, in the order Spark's `ProtobufUtils.buildFileDescriptor` meets it: files in set order,
@@ -267,6 +277,18 @@ fn is_map_entry_shape(fields: &[FieldData]) -> bool {
     fields.len() == 2 && singular(1) && singular(2)
 }
 
+/// Charges the full name `prefix` + `name` (kept twice, in the item and in a name index) to the budget of [`parse`]; `false`
+/// (and `names_over` set) when it passes.
+fn charge(pool: &mut Pool, prefix: &str, name: &str, name_budget: usize) -> bool {
+    pool.name_bytes = pool
+        .name_bytes
+        .saturating_add(2 * (prefix.len() + name.len()));
+    if pool.name_bytes > name_budget {
+        pool.names_over = true;
+    }
+    !pool.names_over
+}
+
 fn declare<'a>(
     pool: &mut Pool,
     enum_ids: &mut HashMap<String, usize>,
@@ -276,11 +298,7 @@ fn declare<'a>(
     pending: &mut Vec<(usize, &'a MessageProto)>,
     name_budget: usize,
 ) -> Result<usize, Malformed> {
-    pool.name_bytes = pool
-        .name_bytes
-        .saturating_add(2 * (prefix.len() + m.name.len()));
-    if pool.name_bytes > name_budget {
-        pool.names_over = true;
+    if !charge(pool, prefix, &m.name, name_budget) {
         return Err(Malformed);
     }
     let full_name = format!("{prefix}{}", m.name);
@@ -309,7 +327,7 @@ fn declare<'a>(
         )?;
     }
     for e in &m.enums {
-        declare_enum(pool, enum_ids, e, &nested_prefix, proto2);
+        declare_enum(pool, enum_ids, e, &nested_prefix, proto2, name_budget)?;
     }
     Ok(id)
 }
@@ -320,7 +338,11 @@ fn declare_enum(
     e: &EnumProto,
     prefix: &str,
     proto2: bool,
-) {
+    name_budget: usize,
+) -> Result<(), Malformed> {
+    if !charge(pool, prefix, &e.name, name_budget) {
+        return Err(Malformed);
+    }
     let full_name = format!("{prefix}{}", e.name);
     enum_ids.insert(full_name, pool.enums.len());
     pool.enums.push(EnumData {
@@ -328,6 +350,7 @@ fn declare_enum(
         proto2,
         values: e.values.clone(),
     });
+    Ok(())
 }
 
 type Fields = (Vec<FieldData>, Vec<OneofData>);

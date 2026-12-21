@@ -146,6 +146,7 @@ impl Typed {
                     &s.name,
                     std::iter::empty(),
                     PROTOBUF_MAX_FIELDS,
+                    PROTOBUF_FIELD_NAME_BYTES,
                 )
                 .map_err(FormatError::Other)?;
                 Ok(Self::Protobuf {
@@ -205,7 +206,8 @@ impl Typed {
                     .min(MAX_SCHEMA_BYTES)
                     .saturating_mul(PROTOBUF_PARSE_BYTES)
                     .saturating_add(PROTOBUF_NAME_BYTES.saturating_mul(2))
-                    .saturating_add(PROTOBUF_MAX_FIELDS.saturating_mul(PROTOBUF_FIELD_BYTES)),
+                    .saturating_add(PROTOBUF_MAX_FIELDS.saturating_mul(PROTOBUF_FIELD_BYTES))
+                    .saturating_add(PROTOBUF_FIELD_NAME_BYTES.saturating_mul(PROTOBUF_NAME_COPIES)),
                 "jsonschema" if opts.message_schema.is_none() => s
                     .data
                     .len()
@@ -471,7 +473,14 @@ const PROTOBUF_NAME_BYTES: usize = 4 << 20;
 /// far above a real schema.
 const PROTOBUF_MAX_FIELDS: usize = 16 * 1024;
 
-/// Bytes the type and plan built for one expanded field take, at most (measured at about 450).
+/// The most bytes the names of a protobuf schema's expanded fields may total (one long field name reached by many paths is
+/// copied for each).
+const PROTOBUF_FIELD_NAME_BYTES: usize = 1 << 20;
+
+/// Copies of a field's name the Spark type, the plan and the Arrow type hold, at most.
+const PROTOBUF_NAME_COPIES: usize = 4;
+
+/// Bytes the type and plan built for one expanded field take, besides its name, at most (measured at about 450).
 const PROTOBUF_FIELD_BYTES: usize = 1024;
 
 /// The largest schema (protobuf descriptor set or JSON Schema) a typed read

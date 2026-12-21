@@ -31,9 +31,19 @@ const MAX_EXPANDED_MESSAGES: usize = 100_000;
 /// fields reached by 1,000 paths is a million; ordinary schemas are far below it.
 pub(crate) const MAX_EXPANDED_FIELDS: usize = 1_000_000;
 
+/// What the expansion of one schema has used of its limits: fields, and the bytes of their names (each field's name is copied into
+/// the Spark type and the plan every time its message is expanded).
+#[derive(Clone, Copy)]
+struct FieldBudget {
+    fields: usize,
+    max_fields: usize,
+    name_bytes: usize,
+    max_name_bytes: usize,
+}
+
 std::thread_local! {
     /// Fields of the message structs expanded so far, and the most allowed, by the derivation running on this thread.
-    static FIELDS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, MAX_EXPANDED_FIELDS)) };
+    static FIELDS: std::cell::Cell<FieldBudget> = const { std::cell::Cell::new(FieldBudget { fields: 0, max_fields: MAX_EXPANDED_FIELDS, name_bytes: 0, max_name_bytes: usize::MAX }) };
     /// Message structs expanded so far by the schema derivation running on this thread.
     static EXPANDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -100,8 +110,16 @@ pub(crate) fn build(
     msg: &MessageDescriptor,
     opts: &ProtoOptions,
     max_fields: usize,
+    max_name_bytes: usize,
 ) -> Result<(DataType, StructPlan), KrishivError> {
-    FIELDS.with(|c| c.set((0, max_fields)));
+    FIELDS.with(|c| {
+        c.set(FieldBudget {
+            fields: 0,
+            max_fields,
+            name_bytes: 0,
+            max_name_bytes,
+        });
+    });
     let existing = HashMap::from([(msg.full_name().to_owned(), 1)]);
     EXPANDED.with(|c| c.set(0));
     let (fields, plan) = struct_of(msg, &existing, opts, 0)?;
@@ -140,14 +158,26 @@ fn struct_of(
             msg.full_name()
         )));
     }
-    let (seen, max_fields) = FIELDS.with(|c| {
-        let (n, max) = c.get();
-        c.set((n.saturating_add(msg.fields().count()), max));
-        c.get()
+    let used = FIELDS.with(|c| {
+        let mut b = c.get();
+        for fd in msg.fields() {
+            b.fields = b.fields.saturating_add(1);
+            b.name_bytes = b.name_bytes.saturating_add(fd.name().len());
+        }
+        c.set(b);
+        b
     });
-    if seen > max_fields {
+    if used.fields > used.max_fields {
         return Err(unsupported(format!(
-            "a protobuf schema that expands to more than {max_fields} fields (at {})",
+            "a protobuf schema that expands to more than {} fields (at {})",
+            used.max_fields,
+            msg.full_name()
+        )));
+    }
+    if used.name_bytes > used.max_name_bytes {
+        return Err(unsupported(format!(
+            "a protobuf schema whose expanded field names total more than {} bytes (at {})",
+            used.max_name_bytes,
             msg.full_name()
         )));
     }

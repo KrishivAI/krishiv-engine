@@ -97,22 +97,24 @@ impl Decoder {
         options: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Result<Self, KrishivError> {
         let msg = set.message(message)?;
-        Self::of(set, &msg, options, schema::MAX_EXPANDED_FIELDS)
+        Self::of(set, &msg, options, schema::MAX_EXPANDED_FIELDS, usize::MAX)
     }
 
-    /// The decoder of the message `name`, refusing a schema that expands to more than `max_fields` fields.
+    /// The decoder of the message `name`, refusing a schema that expands to more than `max_fields` fields or whose expanded field
+    /// names total more than `max_name_bytes`.
     pub(crate) fn for_full_name<'a>(
         set: &DescriptorSet,
         name: &str,
         options: impl IntoIterator<Item = (&'a str, &'a str)>,
         max_fields: usize,
+        max_name_bytes: usize,
     ) -> Result<Self, KrishivError> {
         let msg = set.message_by_full_name(name).ok_or_else(|| {
             KrishivError::from(ProtobufMessageNotFound {
                 message_name: name.to_owned(),
             })
         })?;
-        Self::of(set, &msg, options, max_fields)
+        Self::of(set, &msg, options, max_fields, max_name_bytes)
     }
 
     fn of<'a>(
@@ -120,9 +122,10 @@ impl Decoder {
         msg: &MessageDescriptor,
         options: impl IntoIterator<Item = (&'a str, &'a str)>,
         max_fields: usize,
+        max_name_bytes: usize,
     ) -> Result<Self, KrishivError> {
         let opts = ProtoOptions::parse(options)?;
-        let (spark, plan) = schema::build(msg, &opts, max_fields)?;
+        let (spark, plan) = schema::build(msg, &opts, max_fields, max_name_bytes)?;
         let arrow = spark.to_arrow();
         let ambiguous = has_case_clash(&plan);
         let cost = Cost::of(&plan, &arrow);
