@@ -40,7 +40,11 @@ pub(crate) use observe::{Observers, PendingObservations, deliver};
 mod boxed;
 mod count;
 mod metadata;
+mod methods;
 mod pivot;
+pub(crate) mod show;
+mod stat;
+mod summary;
 mod temp_view;
 mod traced;
 
