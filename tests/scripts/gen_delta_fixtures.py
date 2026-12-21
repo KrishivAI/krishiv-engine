@@ -3155,7 +3155,7 @@ def schema_evolution_steps(case) -> None:
     """The cases of ``SCHEMA-EVOLUTION.json`` (D4, DF-6): column mapping, RENAME / DROP COLUMN,
     column positions, type widening, and schema evolution on write (``mergeSchema``, ``overwriteSchema``,
     ``autoMerge``, MERGE). Each runs on the ``wide`` table of ``ddl_cases``."""
-    cm = "ALTER TABLE {T} SET TBLPROPERTIES ('delta.columnMapping.mode' = 'name', 'delta.minReaderVersion' = '2', 'delta.minWriterVersion' = '5')"
+    cm = "ALTER TABLE {T} SET TBLPROPERTIES ('delta.columnMapping.mode' = 'name', 'delta.minReaderVersion' = '2', 'delta.minWriterVersion' = '5')"  # noqa: E501
     reset = "SET spark.databricks.delta.schema.autoMerge.enabled = false"
     case("rename_without_mapping", ["ALTER TABLE {T} RENAME COLUMN name TO nm", "ALTER TABLE {T} DROP COLUMN name"])
     case(
@@ -3206,7 +3206,7 @@ def schema_evolution_steps(case) -> None:
     case(
         "drop_every_column",
         [cm, "ALTER TABLE {T} DROP COLUMNS (id, name, s, arr, m)", "ALTER TABLE {T} DROP COLUMN p"],
-        create="CREATE TABLE {T} (id BIGINT, name STRING, s STRUCT<x: INT>, arr ARRAY<INT>, m MAP<STRING, INT>, p STRING) USING delta PARTITIONED BY (p) LOCATION '{PATH}'",
+        create="CREATE TABLE {T} (id BIGINT, name STRING, s STRUCT<x: INT>, arr ARRAY<INT>, m MAP<STRING, INT>, p STRING) USING delta PARTITIONED BY (p) LOCATION '{PATH}'",  # noqa: E501
     )
     case(
         "column_positions",
@@ -3238,13 +3238,13 @@ def schema_evolution_steps(case) -> None:
         "replace_columns",
         [
             "ALTER TABLE {T} REPLACE COLUMNS (id BIGINT, name STRING)",
-            "ALTER TABLE {T} REPLACE COLUMNS (id BIGINT, name STRING, s STRUCT<x: INT, y: STRING>, arr ARRAY<STRUCT<a: INT>>, m MAP<STRING, STRUCT<v: INT>>, p STRING)",
-            "ALTER TABLE {T} REPLACE COLUMNS (id BIGINT, name STRING, s STRUCT<x: INT, y: STRING>, arr ARRAY<STRUCT<a: INT>>, m MAP<STRING, STRUCT<v: INT>>, p STRING, extra INT)",
-            "ALTER TABLE {T} REPLACE COLUMNS (id STRING, name STRING, s STRUCT<x: INT, y: STRING>, arr ARRAY<STRUCT<a: INT>>, m MAP<STRING, STRUCT<v: INT>>, p STRING)",
+            "ALTER TABLE {T} REPLACE COLUMNS (id BIGINT, name STRING, s STRUCT<x: INT, y: STRING>, arr ARRAY<STRUCT<a: INT>>, m MAP<STRING, STRUCT<v: INT>>, p STRING)",  # noqa: E501
+            "ALTER TABLE {T} REPLACE COLUMNS (id BIGINT, name STRING, s STRUCT<x: INT, y: STRING>, arr ARRAY<STRUCT<a: INT>>, m MAP<STRING, STRUCT<v: INT>>, p STRING, extra INT)",  # noqa: E501
+            "ALTER TABLE {T} REPLACE COLUMNS (id STRING, name STRING, s STRUCT<x: INT, y: STRING>, arr ARRAY<STRUCT<a: INT>>, m MAP<STRING, STRUCT<v: INT>>, p STRING)",  # noqa: E501
         ],
     )
     tw = "ALTER TABLE {T} SET TBLPROPERTIES ('delta.enableTypeWidening' = 'true')"
-    narrow = "CREATE TABLE {T} (b TINYINT, sh SMALLINT, i INT, l BIGINT, f FLOAT, d DECIMAL(10, 2), dt DATE, s STRING) USING delta LOCATION '{PATH}'"
+    narrow = "CREATE TABLE {T} (b TINYINT, sh SMALLINT, i INT, l BIGINT, f FLOAT, d DECIMAL(10, 2), dt DATE, s STRING) USING delta LOCATION '{PATH}'"  # noqa: E501
     case(
         "type_widening",
         [
@@ -3282,7 +3282,7 @@ def schema_evolution_steps(case) -> None:
             "ALTER TABLE {T} ALTER COLUMN p TYPE INT",
         ],
     )
-    mg = "SELECT CAST(7 AS BIGINT) AS id, 'q' AS name, named_struct('x', 7, 'y', 'v') AS s, array(named_struct('a', 7)) AS arr, map('k', named_struct('v', 7)) AS m, 'x' AS p"
+    mg = "SELECT CAST(7 AS BIGINT) AS id, 'q' AS name, named_struct('x', 7, 'y', 'v') AS s, array(named_struct('a', 7)) AS arr, map('k', named_struct('v', 7)) AS m, 'x' AS p"  # noqa: E501
     case(
         "merge_schema_append",
         [
@@ -3294,8 +3294,8 @@ def schema_evolution_steps(case) -> None:
             "DF:append:mergeSchema:SELECT CAST(9 AS INT) AS id, 'r' AS name, 'x' AS p",
             "DF:append:mergeSchema:SELECT 'text' AS id, 'r' AS name, 'x' AS p",
             "DF:append:mergeSchema:SELECT CAST(10 AS BIGINT) AS id, 'r' AS name, 'x' AS p, 1 AS n1, 2 AS n2",
-            "DF:append:mergeSchema:SELECT CAST(11 AS BIGINT) AS id, 'r' AS name, named_struct('x', 1, 'y', 'u', 'z', 5) AS s, 'x' AS p",
-            "DF:append:mergeSchema:SELECT CAST(12 AS BIGINT) AS id, 'r' AS name, named_struct('x', CAST(1 AS BIGINT), 'y', 'u') AS s, 'x' AS p",
+            "DF:append:mergeSchema:SELECT CAST(11 AS BIGINT) AS id, 'r' AS name, named_struct('x', 1, 'y', 'u', 'z', 5) AS s, 'x' AS p",  # noqa: E501
+            "DF:append:mergeSchema:SELECT CAST(12 AS BIGINT) AS id, 'r' AS name, named_struct('x', CAST(1 AS BIGINT), 'y', 'u') AS s, 'x' AS p",  # noqa: E501
         ],
     )
     case(
@@ -3305,7 +3305,7 @@ def schema_evolution_steps(case) -> None:
             "DF:append::" + mg + ", 70 AS extra",
             "INSERT INTO {T} " + mg.replace("SELECT", "SELECT", 1) + ", 70 AS extra",
             "INSERT INTO {T} BY NAME SELECT CAST(5 AS BIGINT) AS id, 'q' AS name, 'x' AS p, 99 AS extra2",
-            "INSERT INTO {T} SELECT 6, 'q', named_struct('x', 7, 'y', 'v'), array(named_struct('a', 7)), map('k', named_struct('v', 7)), 'x', 1",
+            "INSERT INTO {T} SELECT 6, 'q', named_struct('x', 7, 'y', 'v'), array(named_struct('a', 7)), map('k', named_struct('v', 7)), 'x', 1",  # noqa: E501
             "SET spark.databricks.delta.schema.autoMerge.enabled = false",
             "INSERT INTO {T} BY NAME SELECT CAST(5 AS BIGINT) AS id, 'q' AS name, 'x' AS p, 98 AS extra3",
         ],
@@ -3313,21 +3313,21 @@ def schema_evolution_steps(case) -> None:
     case(
         "merge_into_auto_merge",
         [
-            "MERGE INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'z' AS name, 'x' AS p, 5 AS extra) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",
+            "MERGE INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'z' AS name, 'x' AS p, 5 AS extra) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",  # noqa: E501
             "SET spark.databricks.delta.schema.autoMerge.enabled = true",
-            "MERGE INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'z' AS name, 'x' AS p, 5 AS extra) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",
-            "MERGE INTO {T} t USING (SELECT CAST(9 AS BIGINT) AS id, 'n' AS name, 'x' AS p, 6 AS extra, 7 AS extra2) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",
-            "MERGE INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'w' AS name, 'x' AS p, 'e' AS extra) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",
-            "MERGE INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'w' AS name, 'x' AS p, 3 AS extra3) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET t.extra3 = s.extra3",
-            "MERGE WITH SCHEMA EVOLUTION INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'w' AS name, 'x' AS p, 3 AS extra4) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET *",
+            "MERGE INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'z' AS name, 'x' AS p, 5 AS extra) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",  # noqa: E501
+            "MERGE INTO {T} t USING (SELECT CAST(9 AS BIGINT) AS id, 'n' AS name, 'x' AS p, 6 AS extra, 7 AS extra2) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",  # noqa: E501
+            "MERGE INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'w' AS name, 'x' AS p, 'e' AS extra) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",  # noqa: E501
+            "MERGE INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'w' AS name, 'x' AS p, 3 AS extra3) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET t.extra3 = s.extra3",  # noqa: E501
+            "MERGE WITH SCHEMA EVOLUTION INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'w' AS name, 'x' AS p, 3 AS extra4) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET *",  # noqa: E501
             reset,
-            "MERGE INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'w' AS name, 'x' AS p, 3 AS extra5) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET *",
+            "MERGE INTO {T} t USING (SELECT CAST(1 AS BIGINT) AS id, 'w' AS name, 'x' AS p, 3 AS extra5) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET *",  # noqa: E501
         ],
     )
     case(
         "insert_with_schema_evolution",
         [
-            "INSERT WITH SCHEMA EVOLUTION INTO {T} BY NAME SELECT CAST(5 AS BIGINT) AS id, 'q' AS name, 'x' AS p, 99 AS extra",
+            "INSERT WITH SCHEMA EVOLUTION INTO {T} BY NAME SELECT CAST(5 AS BIGINT) AS id, 'q' AS name, 'x' AS p, 99 AS extra",  # noqa: E501
         ],
     )
     case(
