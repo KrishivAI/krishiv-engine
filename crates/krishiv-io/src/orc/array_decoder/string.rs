@@ -219,9 +219,8 @@ impl<T: ByteArrayType> ArrayBatchDecoder for GenericByteArrayDecoder<T> {
             skip_present_and_get_non_null_count(&mut self.present, parent_present, n)?;
 
         // Decode lengths to determine how many bytes to skip
-        let mut lengths = vec![0; non_null_count];
-        self.lengths.decode(&mut lengths)?;
-        let (_, total_bytes) = checked_lengths(&lengths, n)?;
+        let total_bytes =
+            super::skipped_total(non_null_count, n, |part| self.lengths.decode(part))?;
 
         // Skip the data bytes
         // TODO: can we use the decompressor to skip the bytes?

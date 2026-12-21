@@ -272,6 +272,38 @@ fn checked_lengths(lengths: &[i64], batch_size: usize) -> Result<(Vec<usize>, us
     Ok((out, usize::try_from(total).unwrap_or(0)))
 }
 
+/// Krishiv: how many values a skip decodes at a time: a skip under a list is as long as the
+/// list says (up to 2^31 values), so it never reads them into one vector (review of b59ea8cc3,
+/// P2: a union skip took 136 MB for one row).
+pub(super) const SKIP_CHUNK: usize = 4096;
+
+/// Krishiv: the total of `count` lengths read `SKIP_CHUNK` at a time by `decode`, checked as
+/// [`checked_lengths`] checks a batch's.
+fn skipped_total(
+    count: usize,
+    batch_size: usize,
+    mut decode: impl FnMut(&mut [i64]) -> Result<()>,
+) -> Result<usize> {
+    let mut chunk = vec![0_i64; count.min(SKIP_CHUNK)];
+    let (mut left, mut total) = (count, 0_i64);
+    while left > 0 {
+        let part = &mut chunk[..left.min(SKIP_CHUNK)];
+        decode(part)?;
+        let (_, sum) = checked_lengths(part, batch_size)?;
+        total = total.saturating_add(i64::try_from(sum).unwrap_or(i64::MAX));
+        ensure!(
+            total <= i64::from(i32::MAX),
+            error::OffsetOverflowSnafu {
+                total_length: total,
+                max_size: i32::MAX,
+                batch_size,
+            }
+        );
+        left -= part.len();
+    }
+    Ok(usize::try_from(total).unwrap_or(0))
+}
+
 fn derive_present_vec(
     present: &mut Option<PresentDecoder>,
     parent_present: Option<&NullBuffer>,
@@ -780,5 +812,35 @@ mod stripe_tests {
             }
         }
         assert!(seen, "no corrupt byte made a later batch fail");
+    }
+}
+
+#[cfg(test)]
+mod skip_chunk_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_skip_decodes_a_chunk_at_a_time() {
+        let mut largest = 0;
+        let total = skipped_total(1_000_000, 4096, |part| {
+            largest = largest.max(part.len());
+            part.fill(2);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((total, largest), (2_000_000, SKIP_CHUNK));
+        // The total stays within Arrow's offsets across chunks.
+        let e = skipped_total(3 * SKIP_CHUNK, 4096, |part| {
+            part.fill(1 << 20);
+            Ok(())
+        });
+        assert!(e.is_err());
+        assert!(
+            skipped_total(1, 1, |part| {
+                part.fill(-1);
+                Ok(())
+            })
+            .is_err()
+        );
     }
 }
