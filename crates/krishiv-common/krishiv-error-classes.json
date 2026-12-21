@@ -411,6 +411,29 @@
     ],
     "sqlState" : "08000"
   },
+  "KRISHIV_LOOKUP_JOIN_UNSUPPORTED" : {
+    "message" : [
+      "The LOOKUP hint on the join with <relation> cannot be a lookup join:"
+    ],
+    "subClass" : {
+      "JOIN_TYPE" : {
+        "message" : [
+          "a lookup join is an inner or left outer join, not <joinType>. Remove the hint, or change the join type."
+        ]
+      },
+      "NOT_BUILT" : {
+        "message" : [
+          "this build has no lookup join operator yet. Turn \"krishiv.experimental.streaming.lookupJoin.enabled\" off to run the join as a stream-static join."
+        ]
+      },
+      "NO_KEY_EQUALITY" : {
+        "message" : [
+          "the join condition has no equality on the lookup key <key> of <relation>. Add one, or remove the hint."
+        ]
+      }
+    },
+    "sqlState" : "0A000"
+  },
   "KRISHIV_MALFORMED_JSON" : {
     "message" : [
       "The JSON string <json> is malformed. Provide valid JSON."
@@ -772,6 +795,39 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_TEMPORAL_JOIN_UNSUPPORTED" : {
+    "message" : [
+      "The join with <relation> FOR SYSTEM_TIME AS OF <timeColumn> cannot be a temporal join:"
+    ],
+    "subClass" : {
+      "JOIN_TYPE" : {
+        "message" : [
+          "a temporal join is an inner or left outer join, not <joinType>."
+        ]
+      },
+      "NOT_BUILT" : {
+        "message" : [
+          "this build has no temporal join operator yet. Turn \"krishiv.experimental.streaming.temporalJoin.enabled\" off for Spark's time travel."
+        ]
+      },
+      "NOT_VERSIONED" : {
+        "message" : [
+          "<relation> is neither a changelog with a declared primary key nor an append stream with one."
+        ]
+      },
+      "NO_PRIMARY_KEY_EQUALITY" : {
+        "message" : [
+          "the join condition does not compare every column of the primary key <key> of <relation> for equality. Add the missing equalities."
+        ]
+      },
+      "NO_WATERMARK" : {
+        "message" : [
+          "the <side> side has no watermark. Declare one with WATERMARK or withWatermark."
+        ]
+      }
+    },
+    "sqlState" : "0A000"
+  },
   "KRISHIV_SUBSTITUTION_LIMIT" : {
     "message" : [
       "The <what> of a ${..} substitution exceeds <limit>."
@@ -781,6 +837,12 @@
   "KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE" : {
     "message" : [
       "requirement failed: Circular reference in <text>: <reference>"
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STATISTICS_REQUIREMENT" : {
+    "message" : [
+      "requirement failed: <message>"
     ],
     "sqlState" : "22023"
   },
