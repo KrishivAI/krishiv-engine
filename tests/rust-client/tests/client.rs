@@ -238,8 +238,9 @@ mod relations {
     fn filter_and_select() {
         let df = local(&session(), &DATA, "i", "s")
             .filter(col("i").gt(lit(1)))
-            .select([upper(col("s")).alias("u")]);
-        assert_eq!(text(&df), rows(&[&["B"], &["A"]]));
+            .select([upper(col("s")).alias("u")])
+            .order_by([col("u").asc()]);
+        assert_eq!(text(&df), rows(&[&["A"], &["B"]]));
     }
 
     #[test]
@@ -278,9 +279,12 @@ mod relations {
     #[test]
     #[ignore = "needs a running krishiv server"]
     fn union_and_distinct() {
-        let one = local(&session(), &DATA, "i", "s").select([col("s")]);
-        let df = one.union(&one).distinct().order_by([col("s").asc()]);
-        assert_eq!(text(&df), rows(&[&["a"], &["b"]]));
+        let spark = session();
+        let left = local(&spark, &DATA, "i", "s").select([col("s")]);
+        // The right operand shares "a" and adds "c": a union that drops either operand shows.
+        let right = local(&spark, &[(9, "a"), (10, "c")], "i", "s").select([col("s")]);
+        let df = left.union(&right).distinct().order_by([col("s").asc()]);
+        assert_eq!(text(&df), rows(&[&["a"], &["b"], &["c"]]));
     }
 
     #[test]
