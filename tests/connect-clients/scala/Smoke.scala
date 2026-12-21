@@ -112,6 +112,40 @@ object Smoke {
       want("temp_view_round_trip", "[3]") {
         data.toDF("i", "s").createOrReplaceTempView("i5_view")
         spark.sql("SELECT count(*) FROM i5_view")
+      },
+      want("left_outer_join", "[1 a NULL]", "[2 b x]")(
+        Seq((1L, "a"), (2L, "b")).toDF("i", "s")
+          .join(Seq((2L, "x")).toDF("j", "t"), col("i") === col("j"), "left_outer")
+          .select(col("i"), col("s"), col("t")).orderBy(col("i").asc)),
+      want("with_column_drop", "[1 2]", "[2 3]", "[3 4]") {
+        data.toDF("i", "s").withColumn("n", col("i") + 1L).drop("s").orderBy(col("i").asc)
+      },
+      want("window_row_number", "[1 a 1]", "[3 a 2]", "[2 b 1]") {
+        import org.apache.spark.sql.expressions.Window
+        import org.apache.spark.sql.functions.row_number
+        data.toDF("i", "s")
+          .withColumn("rn", row_number().over(Window.partitionBy("s").orderBy(col("i").asc)))
+          .orderBy(col("s").asc, col("i").asc)
+      },
+      want("explode", "[1]", "[2]", "[3]") {
+        import org.apache.spark.sql.functions.{array, explode, lit}
+        spark.range(1).select(explode(array(lit(1L), lit(2L), lit(3L))).as("e"))
+      },
+      want("drop_duplicates", "[a]", "[b]")(
+        data.toDF("i", "s").select("s").dropDuplicates().orderBy(col("s").asc)),
+      want("na_fill", "[1 a]", "[0 b]") {
+        Seq((Some(1L), "a"), (None, "b")).toDF("i", "s").na.fill(0L).orderBy(col("s").asc)
+      },
+      want("with_column_renamed", "[1 a]", "[2 b]", "[3 a]")(
+        data.toDF("i", "s").withColumnRenamed("i", "k").orderBy(col("k").asc)),
+      want("range_sample_count", "[10]")(
+        spark.range(10).sample(withReplacement = false, 1.0, 1L).groupBy().count()),
+      want("describe_count", "[3]") {
+        data.toDF("i", "s").describe("i").filter(col("summary") === "count").select("i")
+      },
+      want("join_using", "[2 b x]") {
+        Seq((1L, "a"), (2L, "b")).toDF("i", "s")
+          .join(Seq((2L, "x")).toDF("i", "t"), Seq("i"))
       }
     )
   }
