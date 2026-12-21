@@ -117,4 +117,5 @@ pub(crate) const PROVIDERS: &[&str] = &[
     "orc",
     "avro",
     "binaryfile",
+    "xml",
 ];

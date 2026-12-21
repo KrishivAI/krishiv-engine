@@ -802,7 +802,13 @@ impl Encoder {
             source,
             output,
             version,
+            variant_requests,
         } = table;
+        if !variant_requests.is_empty() {
+            return Err(CodecError::Unsupported(
+                "variant extractions on a written table".to_owned(),
+            ));
+        }
         let options = |o: &std::collections::BTreeMap<String, String>| {
             o.iter()
                 .map(|(k, v)| map_entry(k, v))
@@ -878,6 +884,7 @@ impl Encoder {
             source,
             output,
             version,
+            variant_requests,
         } = &node.scan;
         let filter = node
             .filter
@@ -907,6 +914,10 @@ impl Encoder {
                 .collect(),
             row_stage: Some(row_stage(&node.row_stage)),
             row_id: node.row_id,
+            variant_requests: variant_requests
+                .iter()
+                .map(|r| crate::encode_variant::variant_request(r, &self.nested))
+                .collect::<Result<_>>()?,
         })
     }
 
@@ -1751,7 +1762,7 @@ pub(crate) fn arrow_bytes(t: &arrow_schema::DataType, nested: &Cell<bool>) -> Ve
 }
 
 /// `t`; `nested` is set when it is an array, map or struct.
-fn spark_type(t: &DataType, nested: &Cell<bool>) -> Result<pb::DataType> {
+pub(crate) fn spark_type(t: &DataType, nested: &Cell<bool>) -> Result<pb::DataType> {
     use pb::data_type::Kind;
     if t.is_nested() {
         nested.set(true);

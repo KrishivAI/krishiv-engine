@@ -352,37 +352,31 @@ impl RowSelection {
             return Self::skip_all(total_rows);
         }
 
-        let num_row_groups = row_group_filter.len();
+        // Krishiv: each group covers the lesser of the stride and the rows left in the stripe
+        // (the last group is partial); rows past every group are skipped.
         let mut selectors: Vec<RowSelector> = Vec::new();
-
+        let mut remaining = total_rows;
+        let push = |skip: bool, rows: usize, selectors: &mut Vec<RowSelector>| {
+            if rows == 0 {
+                return;
+            }
+            match selectors.last_mut() {
+                Some(last) if last.skip == skip => {
+                    last.row_count = last.row_count.saturating_add(rows);
+                }
+                _ => selectors.push(if skip {
+                    RowSelector::skip(rows)
+                } else {
+                    RowSelector::select(rows)
+                }),
+            }
+        };
         for &keep in row_group_filter {
-            let selector = if keep {
-                RowSelector::select(rows_per_group)
-            } else {
-                RowSelector::skip(rows_per_group)
-            };
-
-            // Merge with previous selector if same type
-            match selectors.last_mut() {
-                Some(last) if last.skip == selector.skip => {
-                    last.row_count = last.row_count.saturating_add(rows_per_group);
-                }
-                _ => selectors.push(selector),
-            }
+            let rows = rows_per_group.min(remaining);
+            remaining -= rows;
+            push(!keep, rows, &mut selectors);
         }
-
-        // Handle remaining rows if row groups don't cover all rows
-        let covered_rows = num_row_groups * rows_per_group;
-        if covered_rows < total_rows {
-            let remaining = total_rows - covered_rows;
-            // Add remaining rows as skip (they're not in any row group)
-            match selectors.last_mut() {
-                Some(last) if last.skip => {
-                    last.row_count = last.row_count.saturating_add(remaining);
-                }
-                _ => selectors.push(RowSelector::skip(remaining)),
-            }
-        }
+        push(true, remaining, &mut selectors);
 
         Self { selectors }
     }
@@ -640,6 +634,16 @@ mod tests {
         let shorter = RowSelection::from(vec![RowSelector::select(2)]);
         assert_eq!(first.and_then(&shorter).row_count(), 5);
         assert_eq!(first.and_then(&shorter).selected_row_count(), 2);
+    }
+
+    #[test]
+    fn the_last_row_group_keeps_only_the_rows_left() {
+        let selection = RowSelection::from_row_group_filter(&[false, true], 10000, 10005);
+        assert_eq!(selection.row_count(), 10005);
+        assert_eq!(selection.selected_row_count(), 5);
+        let selection = RowSelection::from_row_group_filter(&[true, true, true], 10, 15);
+        assert_eq!(selection.row_count(), 15);
+        assert_eq!(selection.selected_row_count(), 15);
     }
 
     #[test]
