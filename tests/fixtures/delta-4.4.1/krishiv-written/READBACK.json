@@ -151,6 +151,61 @@
     "rows": 3
    }
   },
+  "mv-reverted-mapped": {
+   "count_id_ge_2": 3,
+   "error": null,
+   "history": [
+    {
+     "operation": "CREATE TABLE",
+     "version": 0
+    },
+    {
+     "operation": "MERGE",
+     "version": 1
+    },
+    {
+     "operation": "SET TBLPROPERTIES",
+     "version": 2
+    },
+    {
+     "operation": "WRITE",
+     "version": 3
+    }
+   ],
+   "protocol": {
+    "minReaderVersion": 3,
+    "minWriterVersion": 7,
+    "readerFeatures": [
+     "columnMapping",
+     "deletionVectors"
+    ],
+    "writerFeatures": [
+     "columnMapping",
+     "deletionVectors"
+    ]
+   },
+   "rows": [
+    "{\"id\":10,\"k\":1,\"v\":10}",
+    "{\"id\":20,\"k\":2,\"v\":20}",
+    "{\"id\":30,\"k\":3,\"v\":30}"
+   ],
+   "spark_append": {
+    "error": null,
+    "protocol": {
+     "minReaderVersion": 3,
+     "minWriterVersion": 7,
+     "readerFeatures": [
+      "columnMapping",
+      "deletionVectors"
+     ],
+     "writerFeatures": [
+      "columnMapping",
+      "deletionVectors"
+     ]
+    },
+    "rows": 4
+   }
+  },
   "overwrite": {
    "count_id_ge_2": 1,
    "error": null,

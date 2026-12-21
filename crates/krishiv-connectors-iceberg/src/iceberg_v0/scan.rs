@@ -667,11 +667,11 @@ pub(crate) async fn plan_files(
     };
     // Each manifest's entries are pruned as its read completes (in manifest
     // order), so only the files kept are listed, not every entry read.
-    let mut per_manifest = std::pin::pin!(
-        futures::stream::iter(kept.iter())
-            .map(|m| manifest_entries(io, m, env))
-            .buffered(MANIFEST_CONCURRENCY)
-    );
+    // The futures are made up front (not lazily by a closure the stream holds), so the plan's
+    // future is `Send` for any lifetime and a caller may box it (`mv_delta.rs`).
+    let reads: Vec<_> = kept.iter().map(|m| manifest_entries(io, m, env)).collect();
+    let mut per_manifest =
+        std::pin::pin!(futures::stream::iter(reads).buffered(MANIFEST_CONCURRENCY));
     while let Some(entries) = per_manifest.try_next().await? {
         for entry in entries.iter().cloned() {
             match entry {
