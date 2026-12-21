@@ -854,6 +854,7 @@ fn split_scan_plan(source: ReadSource) -> PhysicalPlan {
     use krishiv_plan::{AttrId, BoundColumn};
 
     let scan = Scan {
+        variant_requests: Vec::new(),
         source,
         output: vec![BoundColumn {
             id: AttrId(1),

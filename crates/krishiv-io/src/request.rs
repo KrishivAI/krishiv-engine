@@ -16,7 +16,7 @@ use arrow_array::{
     Array, ArrayRef, FixedSizeListArray, LargeListArray, ListArray, ListViewArray, MapArray,
     RecordBatch, RecordBatchOptions, StructArray,
 };
-use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef};
+use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef};
 
 use crate::error::{Result, internal};
 
@@ -581,6 +581,20 @@ impl RowLevel {
     pub const fn runtime_filters(&self) -> bool {
         matches!(self, Self::Full)
     }
+
+    /// Whether a runtime filter on a partition column may prune files and
+    /// splits before any is opened. `spark_dpp`: the filter is one Spark
+    /// plans as dynamic partition pruning, which it evaluates before files
+    /// are listed, so a conjunct above that may raise never sees the rows
+    /// of the partitions it drops. Under [`Self::Prefix`] only those may
+    /// prune; under [`Self::Full`] every one may.
+    #[must_use]
+    pub const fn partition_runtime_filters(&self, spark_dpp: bool) -> bool {
+        match self {
+            Self::Full => true,
+            Self::Prefix(_) => spark_dpp,
+        }
+    }
 }
 
 /// The `_metadata` columns a scan returns. The constant ones are appended by
@@ -658,6 +672,100 @@ impl Default for FieldMapping {
     }
 }
 
+/// What a [`VariantField`] holds (design 0.4-VS1 §3).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum VariantFieldKind {
+    /// The extracted value, cast to [`VariantField::data_type`].
+    Value,
+    /// Spark 4.3's `deferCastError` companion: a `STRING` with the cast
+    /// error of the named sibling field, `NULL` where that cast succeeds.
+    CastErrorFor(String),
+}
+
+/// One extraction a scan decodes from a variant column: Spark's
+/// `RequestedVariantField` (`variant_get(v, path, data_type)` with its
+/// `failOnError` and `timeZoneId`). A path of `$` with type `VARIANT` is the
+/// whole value.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VariantField {
+    /// What the field holds.
+    pub kind: VariantFieldKind,
+    /// The `variant_get` path, as written (`$.a[1]`); foldable.
+    pub path: String,
+    /// The Spark type of the result.
+    pub data_type: krishiv_types::DataType,
+    /// Strict (`variant_get`, `CAST`) rather than `try_`.
+    pub fail_on_error: bool,
+    /// The session time zone of the cast (Spark's `timeZoneId`).
+    pub time_zone: String,
+}
+
+/// The extractions of one variant column (design 0.4-VS1 §3): the scan
+/// returns the column as a struct of fields `"0"`, `"1"`, ... in
+/// [`Self::fields`] order instead of the variant, and a `NULL` variant as a
+/// `NULL` struct. With no field the struct is `__placeholder_field__:
+/// boolean` (only nullness is read).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VariantRequest {
+    /// The variant column, top level or inside structs.
+    pub column: ColumnPath,
+    /// The distinct extractions, in output order.
+    pub fields: Vec<VariantField>,
+}
+
+/// The struct field name of a request with no extraction (Spark's
+/// `PushVariantIntoScan` placeholder).
+pub const VARIANT_PLACEHOLDER_FIELD: &str = "__placeholder_field__";
+
+impl VariantField {
+    /// Whether extracting this field can raise on some row: a strict cast
+    /// to a type other than `VARIANT` or `STRING` (every variant value has
+    /// one of those). A scan that reads such a field evaluates it on every
+    /// row it reads, as Spark's reader does, so it may drop no row that a
+    /// plan above could not drop (no late materialisation, no runtime
+    /// filter at row or row-group level).
+    #[must_use]
+    pub fn may_raise(&self) -> bool {
+        self.fail_on_error
+            && !matches!(
+                self.data_type,
+                krishiv_types::DataType::Variant | krishiv_types::DataType::String
+            )
+    }
+}
+
+impl VariantRequest {
+    /// Whether any extraction of this column can raise
+    /// ([`VariantField::may_raise`]).
+    #[must_use]
+    pub fn may_raise(&self) -> bool {
+        self.fields.iter().any(VariantField::may_raise)
+    }
+
+    /// The Arrow type the scan returns for this column: a struct of the
+    /// fields `"0"`, `"1"`, ... (or the placeholder), each nullable.
+    #[must_use]
+    pub fn output_type(&self) -> DataType {
+        if self.fields.is_empty() {
+            return DataType::Struct(Fields::from(vec![Field::new(
+                VARIANT_PLACEHOLDER_FIELD,
+                DataType::Boolean,
+                true,
+            )]));
+        }
+        DataType::Struct(
+            self.fields
+                .iter()
+                .enumerate()
+                // As the plan's struct type converts (a variant field carries
+                // its extension name, which a nested declared type compares).
+                .map(|(i, f)| f.data_type.to_arrow_field(i.to_string(), true))
+                .collect(),
+        )
+    }
+}
+
 /// What a scan reads. Built once per scan by the planner, immutable.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -691,6 +799,10 @@ pub struct ScanRequest {
     pub metadata_cols: MetadataCols,
     /// Column resolution between table and file.
     pub mapping: FieldMapping,
+    /// Variant columns read as extractions (design 0.4-VS1): each column
+    /// here is also in `projection`, and the scan returns it as
+    /// [`VariantRequest::output_type`]. Empty reads variants whole.
+    pub variant_requests: Vec<VariantRequest>,
     /// The table's partition columns, which are not in `table_schema` (a
     /// format that checks its data schema needs to know which columns a
     /// partition column replaced).
@@ -714,6 +826,7 @@ impl ScanRequest {
             limit: None,
             metadata_cols: MetadataCols::default(),
             mapping: FieldMapping::default(),
+            variant_requests: Vec::new(),
             partition_columns: Vec::new(),
         }
     }
@@ -735,7 +848,10 @@ impl ScanRequest {
     /// # Errors
     /// `INTERNAL_ERROR` if a path does not exist in `table_schema`.
     pub fn output_schema(&self) -> Result<SchemaRef> {
-        let projected = project_schema(&self.table_schema, &self.projection)?;
+        let mut projected = project_schema(&self.table_schema, &self.projection)?;
+        if !self.variant_requests.is_empty() {
+            projected = with_variant_outputs(&projected, &self.variant_requests)?;
+        }
         if !self.metadata_cols.row_index {
             return Ok(projected);
         }
@@ -750,6 +866,62 @@ impl ScanRequest {
             projected.metadata().clone(),
         )))
     }
+}
+
+/// `schema` with each column of `requests` (top level or inside structs)
+/// typed as its [`VariantRequest::output_type`] instead of the variant.
+///
+/// # Errors
+/// `INTERNAL_ERROR` if a request's column is not in `schema` or its path
+/// crosses something other than a struct.
+pub(crate) fn with_variant_outputs(
+    schema: &Schema,
+    requests: &[VariantRequest],
+) -> Result<SchemaRef> {
+    let mut fields: Vec<FieldRef> = schema.fields().iter().cloned().collect();
+    for r in requests {
+        let missing = || {
+            internal(format!(
+                "variant request column {} is not in the schema",
+                r.column
+            ))
+        };
+        let (first, rest) = r.column.0.split_first().ok_or_else(missing)?;
+        let f = fields
+            .iter_mut()
+            .find(|f| f.name() == first)
+            .ok_or_else(missing)?;
+        *f = Arc::new(variant_output_field(f, rest, &r.output_type()).ok_or_else(missing)?);
+    }
+    Ok(Arc::new(Schema::new_with_metadata(
+        fields,
+        schema.metadata().clone(),
+    )))
+}
+
+/// `field` with its descendant at `rest` (itself when empty) typed `to`;
+/// `None` when the path leaves the structs.
+fn variant_output_field(field: &Field, rest: &[String], to: &DataType) -> Option<Field> {
+    let Some((name, rest)) = rest.split_first() else {
+        // A fresh field: the variant's own metadata does not describe it.
+        return Some(Field::new(field.name(), to.clone(), field.is_nullable()));
+    };
+    let DataType::Struct(children) = field.data_type() else {
+        return None;
+    };
+    let mut found = false;
+    let children = children
+        .iter()
+        .map(|c| {
+            if c.name() == name {
+                found = true;
+                variant_output_field(c, rest, to).map(Arc::new)
+            } else {
+                Some(Arc::clone(c))
+            }
+        })
+        .collect::<Option<Fields>>()?;
+    found.then(|| field.clone().with_data_type(DataType::Struct(children)))
 }
 
 /// The schema holding exactly the fields named by `paths`: top-level columns
@@ -1013,5 +1185,73 @@ fn project_type(data_type: &DataType, subs: &[&[String]], name: &str) -> Result<
         _ => Err(internal(format!(
             "cannot project into non-nested column {name}"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod variant_request_tests {
+    use super::*;
+
+    fn field(path: &str, data_type: krishiv_types::DataType) -> VariantField {
+        VariantField {
+            kind: VariantFieldKind::Value,
+            path: path.into(),
+            data_type,
+            fail_on_error: true,
+            time_zone: "UTC".into(),
+        }
+    }
+
+    #[test]
+    fn output_type_numbers_fields_in_order() {
+        let r = VariantRequest {
+            column: ColumnPath::new("v"),
+            fields: vec![
+                field("$.a", krishiv_types::DataType::Integer),
+                field("$", krishiv_types::DataType::String),
+            ],
+        };
+        let DataType::Struct(fields) = r.output_type() else {
+            panic!("not a struct");
+        };
+        let names: Vec<_> = fields.iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(names, ["0", "1"]);
+        assert_eq!(fields[0].data_type(), &DataType::Int32);
+        assert!(fields.iter().all(|f| f.is_nullable()));
+    }
+
+    #[test]
+    fn output_type_fields_convert_as_the_plan_types_do() {
+        // A whole-variant field keeps the variant's extension name, so a
+        // struct holding the request compares equal to the plan's type.
+        let r = VariantRequest {
+            column: ColumnPath::nested(["s", "x"]),
+            fields: vec![field("$", krishiv_types::DataType::Variant)],
+        };
+        let want = krishiv_types::DataType::Struct(krishiv_types::StructType::new([
+            krishiv_types::StructField::new("0", krishiv_types::DataType::Variant, true),
+        ]))
+        .to_arrow();
+        assert_eq!(r.output_type(), want);
+    }
+
+    #[test]
+    fn output_type_without_fields_is_the_placeholder() {
+        let r = VariantRequest {
+            column: ColumnPath::nested(["s", "v"]),
+            fields: Vec::new(),
+        };
+        let DataType::Struct(fields) = r.output_type() else {
+            panic!("not a struct");
+        };
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].name(), VARIANT_PLACEHOLDER_FIELD);
+        assert_eq!(fields[0].data_type(), &DataType::Boolean);
+    }
+
+    #[test]
+    fn new_request_reads_variants_whole() {
+        let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, true)]));
+        assert!(ScanRequest::all(schema).variant_requests.is_empty());
     }
 }
