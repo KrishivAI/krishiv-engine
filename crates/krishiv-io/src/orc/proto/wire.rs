@@ -515,6 +515,19 @@ mod tests {
         let need = (size_of::<String>() + 1 + size_of::<Vec<u8>>() + 1 + size_of::<u64>()) as u64;
         let many = Many::decode_limited(&list, u64::MAX, need).unwrap();
         assert_eq!((many.s.len(), many.b.len(), many.f.len()), (1, 1, 1));
+        // A packed fixed64 list is charged per value; an unknown field builds nothing.
+        let packed = [
+            0x1a, 0x10, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0x20, 0x05,
+        ];
+        let two = (2 * size_of::<u64>()) as u64;
+        assert_eq!(
+            Many::decode_limited(&packed, u64::MAX, two).unwrap().f,
+            vec![1, 2]
+        );
+        assert_eq!(
+            Many::decode_limited(&packed, u64::MAX, two - 1),
+            Err(ProtoError::TooManyBytes(two - 1))
+        );
         assert_eq!(
             Many::decode_limited(&list, u64::MAX, need - 1),
             Err(ProtoError::TooManyBytes(need - 1))
