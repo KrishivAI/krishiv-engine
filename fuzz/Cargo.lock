@@ -1987,6 +1987,7 @@ dependencies = [
  "krishiv-plan",
  "krishiv-types",
  "object_store",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",

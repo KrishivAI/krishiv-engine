@@ -16,6 +16,25 @@ fn query_start_micros() -> i64 {
         .unwrap_or_default()
 }
 
+/// What a plan is made for.
+#[derive(Clone, Copy, Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent switches, named at each use"
+)]
+struct PlanFor {
+    /// Also every optimizer rule application that changed the plan.
+    trace: bool,
+    /// Statistics and planning hints are withheld.
+    withheld: bool,
+    /// The plan is shown, never run.
+    inspected: bool,
+    /// Scans that decide once run user code to do so.
+    decisions: bool,
+    /// Aggregates may be answered from table metadata (`krishiv.optimizer.metadataAnswers`).
+    answers: bool,
+}
+
 impl Session {
     /// The physical plan of `analyzed`, once the files it scans are
     /// listed and their footers read.
@@ -25,7 +44,36 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<(Plan, Planned), KrishivError> {
         let (optimized, physical, _) = self
-            .physical_with(analyzed, env, false, false, false, true)
+            .physical_with(
+                analyzed,
+                env,
+                PlanFor {
+                    decisions: true,
+                    ..PlanFor::default()
+                },
+            )
+            .await?;
+        Ok((optimized, physical))
+    }
+
+    /// As [`Self::physical`] for a query that only reads: its aggregates may be answered from table
+    /// metadata. A statement that writes uses [`Self::physical`], so that it scans what its
+    /// commit's conflict check must know it read.
+    pub(crate) async fn physical_read(
+        &self,
+        analyzed: &AnalyzedPlan,
+        env: &QueryEnv,
+    ) -> Result<(Plan, Planned), KrishivError> {
+        let (optimized, physical, _) = self
+            .physical_with(
+                analyzed,
+                env,
+                PlanFor {
+                    decisions: true,
+                    answers: true,
+                    ..PlanFor::default()
+                },
+            )
             .await?;
         Ok((optimized, physical))
     }
@@ -40,21 +88,40 @@ impl Session {
         // A plan that is shown shows the queries of its definer views (P3-T062 §2.4).
         self.authorize_shown_definer_reads(analyzed).await?;
         let (optimized, physical, _) = self
-            .physical_with(analyzed, env, false, false, true, true)
+            .physical_with(
+                analyzed,
+                env,
+                PlanFor {
+                    inspected: true,
+                    decisions: true,
+                    answers: true,
+                    ..PlanFor::default()
+                },
+            )
             .await?;
         Ok((optimized, physical))
     }
 
     /// As [`Self::physical_inspected`] for a plan that only feeds a number or a list
     /// (`DataFrame::warnings`, `DataFrame::estimate`): no scan that decides once runs user code.
+    /// `reads` is as in [`Self::physical_read`]: false for the source of a write.
     pub(crate) async fn physical_counted(
         &self,
         analyzed: &AnalyzedPlan,
         env: &QueryEnv,
+        reads: bool,
     ) -> Result<(Plan, Planned), KrishivError> {
         self.authorize_shown_definer_reads(analyzed).await?;
         let (optimized, physical, _) = self
-            .physical_with(analyzed, env, false, false, true, false)
+            .physical_with(
+                analyzed,
+                env,
+                PlanFor {
+                    inspected: true,
+                    answers: reads,
+                    ..PlanFor::default()
+                },
+            )
             .await?;
         Ok((optimized, physical))
     }
@@ -69,8 +136,18 @@ impl Session {
         trace: bool,
     ) -> Result<(Plan, Planned, Vec<krishiv_optimizer::RuleStep>), KrishivError> {
         self.authorize_shown_definer_reads(analyzed).await?;
-        self.physical_with(analyzed, env, trace, false, true, true)
-            .await
+        self.physical_with(
+            analyzed,
+            env,
+            PlanFor {
+                trace,
+                inspected: true,
+                decisions: true,
+                answers: true,
+                ..PlanFor::default()
+            },
+        )
+        .await
     }
 
     /// As [`Self::physical_inspected`] with every table's statistics and planning hints withheld
@@ -83,7 +160,15 @@ impl Session {
     ) -> Result<(Plan, Planned), KrishivError> {
         self.authorize_shown_definer_reads(analyzed).await?;
         let (optimized, physical, _) = self
-            .physical_with(analyzed, env, false, true, true, false)
+            .physical_with(
+                analyzed,
+                env,
+                PlanFor {
+                    withheld: true,
+                    inspected: true,
+                    ..PlanFor::default()
+                },
+            )
             .await?;
         Ok((optimized, physical))
     }
@@ -96,7 +181,7 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<(Plan, Planned), KrishivError> {
         let (optimized, physical, _) = self
-            .physical_with(analyzed, env, false, false, false, false)
+            .physical_with(analyzed, env, PlanFor::default())
             .await?;
         Ok((optimized, physical))
     }
@@ -107,10 +192,13 @@ impl Session {
         &self,
         analyzed: &AnalyzedPlan,
         env: &QueryEnv,
-        trace: bool,
-        withheld: bool,
-        inspected: bool,
-        decisions: bool,
+        PlanFor {
+            trace,
+            withheld,
+            inspected,
+            decisions,
+            answers,
+        }: PlanFor,
     ) -> Result<(Plan, Planned, Vec<krishiv_optimizer::RuleStep>), KrishivError> {
         let began = std::time::Instant::now();
         let start = self.query_start.unwrap_or_else(query_start_micros);
@@ -216,7 +304,8 @@ impl Session {
             .with_udfs(Arc::clone(&self.state.udfs))
             .with_inspection(inspected)
             .with_spark_version(self.state.profile.kernel_version())
-            .with_decisions(decisions);
+            .with_decisions(decisions)
+            .with_metadata_answers(answers);
         // Planning recurses on a `krishiv-deep` thread this worker joins, and a data source's
         // `decide` may run user code there: tell the runtime the worker is blocked so its core
         // goes to another task (a one-thread executor would otherwise stall every other query).

@@ -308,6 +308,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &MEMORY_RESERVATION_QUANTUM,
     ),
     ("krishiv.optimizer.latePayloadJoin", &LATE_PAYLOAD_JOIN),
+    ("krishiv.optimizer.metadataAnswers", &METADATA_ANSWERS),
     (
         "krishiv.python.worker.executables",
         &PYTHON_WORKER_EXECUTABLES,

@@ -1,0 +1,3209 @@
+{
+ "format_version": 1,
+ "generator": "tests/scripts/gen_metadata_answers_goldens.py",
+ "format": "parquet",
+ "spark": "4.2.0",
+ "tables": [
+  {
+   "name": "data columns",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p int",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(id % 2 as int) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select count(*) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(1) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(null) from {t}",
+     "columns": [
+      [
+       "count(NULL)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(i) from {t}",
+     "columns": [
+      [
+       "count(i)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select count(l) from {t}",
+     "columns": [
+      [
+       "count(l)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "16"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select count(nn) from {t}",
+     "columns": [
+      [
+       "count(nn)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "0"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select min(i), max(i) from {t}",
+     "columns": [
+      [
+       "min(i)",
+       "int"
+      ],
+      [
+       "max(i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "19"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select min(l), max(l) from {t}",
+     "columns": [
+      [
+       "min(l)",
+       "bigint"
+      ],
+      [
+       "max(l)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "19"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select min(si), max(si) from {t}",
+     "columns": [
+      [
+       "min(si)",
+       "smallint"
+      ],
+      [
+       "max(si)",
+       "smallint"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "19"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select min(ti), max(ti) from {t}",
+     "columns": [
+      [
+       "min(ti)",
+       "tinyint"
+      ],
+      [
+       "max(ti)",
+       "tinyint"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "19"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select min(d), max(d) from {t}",
+     "columns": [
+      [
+       "min(d)",
+       "decimal(10,2)"
+      ],
+      [
+       "max(d)",
+       "decimal(10,2)"
+      ]
+     ],
+     "rows": [
+      [
+       "0.00",
+       "19.00"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select min(w), max(w) from {t}",
+     "columns": [
+      [
+       "min(w)",
+       "decimal(38,4)"
+      ],
+      [
+       "max(w)",
+       "decimal(38,4)"
+      ]
+     ],
+     "rows": [
+      [
+       "0.0000",
+       "19.0000"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select min(f), max(f) from {t}",
+     "columns": [
+      [
+       "min(f)",
+       "float"
+      ],
+      [
+       "max(f)",
+       "float"
+      ]
+     ],
+     "rows": [
+      [
+       "0.0",
+       "19.0"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select min(g), max(g) from {t}",
+     "columns": [
+      [
+       "min(g)",
+       "double"
+      ],
+      [
+       "max(g)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "0.0",
+       "NaN"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select min(s), max(s) from {t}",
+     "columns": [
+      [
+       "min(s)",
+       "string"
+      ],
+      [
+       "max(s)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "v0",
+       "v9"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select min(b), max(b) from {t}",
+     "columns": [
+      [
+       "min(b)",
+       "boolean"
+      ],
+      [
+       "max(b)",
+       "boolean"
+      ]
+     ],
+     "rows": [
+      [
+       "false",
+       "true"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select min(dt), max(dt) from {t}",
+     "columns": [
+      [
+       "min(dt)",
+       "date"
+      ],
+      [
+       "max(dt)",
+       "date"
+      ]
+     ],
+     "rows": [
+      [
+       "2020-01-01",
+       "2020-01-20"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select min(ts), max(ts) from {t}",
+     "columns": [
+      [
+       "min(ts)",
+       "timestamp"
+      ],
+      [
+       "max(ts)",
+       "timestamp"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000000000000",
+       "1600000019000000"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select min(ntz), max(ntz) from {t}",
+     "columns": [
+      [
+       "min(ntz)",
+       "timestamp_ntz"
+      ],
+      [
+       "max(ntz)",
+       "timestamp_ntz"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000000000000",
+       "1600000019000000"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select min(bin), max(bin) from {t}",
+     "columns": [
+      [
+       "min(bin)",
+       "binary"
+      ],
+      [
+       "max(bin)",
+       "binary"
+      ]
+     ],
+     "rows": [
+      [
+       "6230",
+       "6239"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select min(nn), max(nn) from {t}",
+     "columns": [
+      [
+       "min(nn)",
+       "int"
+      ],
+      [
+       "max(nn)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       null,
+       null
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select count(*), min(i), max(i) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(i)",
+       "int"
+      ],
+      [
+       "max(i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "0",
+       "19"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select max(distinct i) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "19"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select count(*), max(distinct i) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "max(DISTINCT i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "19"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select count(distinct i) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT i)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select sum(i) from {t}",
+     "columns": [
+      [
+       "sum(i)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "190"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select count(*) from {t} where p = 1",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(l) from {t} where p = 1",
+     "columns": [
+      [
+       "count(l)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "8"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select min(i), max(i) from {t} where p = 1",
+     "columns": [
+      [
+       "min(i)",
+       "int"
+      ],
+      [
+       "max(i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "19"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select count(*) from {t} where i < 5",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "5"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select p, count(*) from {t} group by p",
+     "columns": [
+      [
+       "p",
+       "int"
+      ],
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "10"
+      ],
+      [
+       "1",
+       "10"
+      ]
+     ],
+     "answered": true
+    }
+   ]
+  },
+  {
+   "name": "plan forms",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p int",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(id % 2 as int) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select count(*) as n from {t}",
+     "columns": [
+      [
+       "n",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) + 1 from {t}",
+     "columns": [
+      [
+       "(count(1) + 1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "21"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select cast(count(*) as int) from {t}",
+     "columns": [
+      [
+       "CAST(count(1) AS INT)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(p) + 1 from {t}",
+     "columns": [
+      [
+       "(min(p) + 1)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), sum(i) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "sum(i)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "190"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select count(*) filter (where p > 0) from {t}",
+     "columns": [
+      [
+       "count(1) FILTER (WHERE (p > 0))",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select (select count(*) from {t}) c",
+     "columns": [
+      [
+       "c",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select (select count(*) from {t}) c, (select max(p) from {t}) m",
+     "columns": [
+      [
+       "c",
+       "bigint"
+      ],
+      [
+       "m",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select id from range(30) where id < (select max(p) from {t})",
+     "columns": [
+      [
+       "id",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from {t} union all select count(*) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ],
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from {t} union all select max(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(p) from {t} union all select 1",
+     "columns": [
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from {t} limit 1",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from {t} having count(*) > 5",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(p) m from {t} order by m",
+     "columns": [
+      [
+       "m",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), max(p) from (select p from {t})",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), max(x) from (select p as x from {t})",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "max(x)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from (select p as x from {t})",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from (select p + 1 as x from {t})",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(x) from (select p + 1 as x from {t})",
+     "columns": [
+      [
+       "max(x)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": true
+    }
+   ]
+  },
+  {
+   "name": "null partition",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p int",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, if(id % 2 = 0, null, cast(id % 4 as int)) as p from range(0, 20, 1, 1) where true",
+   "files": 3,
+   "cases": [
+    {
+     "query": "select count(*) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(i) from {t}",
+     "columns": [
+      [
+       "count(i)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select min(i), max(i) from {t}",
+     "columns": [
+      [
+       "min(i)",
+       "int"
+      ],
+      [
+       "max(i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "19"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "int"
+      ],
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "3"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    }
+   ]
+  },
+  {
+   "name": "partition int",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p int",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(id % 2 as int) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "int"
+      ],
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from {t} where p = 1",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = 1",
+     "columns": [
+      [
+       "min(p)",
+       "int"
+      ],
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t} where p = 1",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    }
+   ]
+  },
+  {
+   "name": "partition bigint",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p bigint",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, id % 2 as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "int"
+      ],
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from {t} where p = 1",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = 1",
+     "columns": [
+      [
+       "min(p)",
+       "int"
+      ],
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t} where p = 1",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    }
+   ]
+  },
+  {
+   "name": "partition smallint",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p smallint",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(id % 2 as smallint) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "int"
+      ],
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from {t} where p = 1",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = 1",
+     "columns": [
+      [
+       "min(p)",
+       "int"
+      ],
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t} where p = 1",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    }
+   ]
+  },
+  {
+   "name": "partition tinyint",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p tinyint",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(id % 2 as tinyint) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "int"
+      ],
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from {t} where p = 1",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = 1",
+     "columns": [
+      [
+       "min(p)",
+       "int"
+      ],
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "1",
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t} where p = 1",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    }
+   ]
+  },
+  {
+   "name": "partition string",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p string",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, concat('v', id % 2) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "string"
+      ],
+      [
+       "max(p)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "v0",
+       "v1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "v1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "v0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "v1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from {t} where p = 'v1'",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = 'v1'",
+     "columns": [
+      [
+       "min(p)",
+       "string"
+      ],
+      [
+       "max(p)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "v1",
+       "v1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t} where p = 'v1'",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    }
+   ]
+  },
+  {
+   "name": "partition date",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p date",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, date_add(date'2020-01-01', cast(id % 2 as int)) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "date"
+      ],
+      [
+       "max(p)",
+       "date"
+      ]
+     ],
+     "rows": [
+      [
+       "2020-01-01",
+       "2020-01-02"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "date"
+      ]
+     ],
+     "rows": [
+      [
+       "2020-01-02"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "date"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "2020-01-01"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "date"
+      ]
+     ],
+     "rows": [
+      [
+       "2020-01-02"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from {t} where p = date'2020-01-02'",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = date'2020-01-02'",
+     "columns": [
+      [
+       "min(p)",
+       "date"
+      ],
+      [
+       "max(p)",
+       "date"
+      ]
+     ],
+     "rows": [
+      [
+       "2020-01-02",
+       "2020-01-02"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t} where p = date'2020-01-02'",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    }
+   ]
+  },
+  {
+   "name": "partition timestamp",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p timestamp",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, timestamp_seconds(1600000000 + id % 2) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "timestamp"
+      ],
+      [
+       "max(p)",
+       "timestamp"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000000000000",
+       "1600000001000000"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "timestamp"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000001000000"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "timestamp"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "1600000000000000"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "timestamp"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000001000000"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from {t} where p = timestamp_seconds(1600000001)",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = timestamp_seconds(1600000001)",
+     "columns": [
+      [
+       "min(p)",
+       "timestamp"
+      ],
+      [
+       "max(p)",
+       "timestamp"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000001000000",
+       "1600000001000000"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t} where p = timestamp_seconds(1600000001)",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    }
+   ]
+  },
+  {
+   "name": "partition timestamp_ntz",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p timestamp_ntz",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(timestamp_seconds(1600000000 + id % 2) as timestamp_ntz) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "timestamp"
+      ],
+      [
+       "max(p)",
+       "timestamp"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000000000000",
+       "1600000001000000"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "timestamp"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000001000000"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "timestamp"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "1600000000000000"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "timestamp"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000001000000"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from {t} where p = timestamp_ntz'2020-09-13 12:26:41'",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = timestamp_ntz'2020-09-13 12:26:41'",
+     "columns": [
+      [
+       "min(p)",
+       "timestamp"
+      ],
+      [
+       "max(p)",
+       "timestamp"
+      ]
+     ],
+     "rows": [
+      [
+       "1600000001000000",
+       "1600000001000000"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t} where p = timestamp_ntz'2020-09-13 12:26:41'",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    }
+   ]
+  },
+  {
+   "name": "partition decimal(10,2)",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p decimal(10,2)",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(id % 2 as decimal(10,2)) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "double"
+      ],
+      [
+       "max(p)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "0.0",
+       "1.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "1.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "0.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "1.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from {t} where p = 1.00",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = 1.00",
+     "columns": [
+      [
+       "min(p)",
+       "double"
+      ],
+      [
+       "max(p)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "1.0",
+       "1.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t} where p = 1.00",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    }
+   ]
+  },
+  {
+   "name": "partition boolean",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p boolean",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, id % 2 = 1 as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "string"
+      ],
+      [
+       "max(p)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "false",
+       "true"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "true"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "false"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "true"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from {t} where p = true",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = true",
+     "columns": [
+      [
+       "min(p)",
+       "string"
+      ],
+      [
+       "max(p)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "true",
+       "true"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t} where p = true",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    }
+   ]
+  },
+  {
+   "name": "partition float",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p float",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(id % 2 as float) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "double"
+      ],
+      [
+       "max(p)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "0.0",
+       "1.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "1.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "0.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "1.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from {t} where p = 1.0",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = 1.0",
+     "columns": [
+      [
+       "min(p)",
+       "double"
+      ],
+      [
+       "max(p)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "1.0",
+       "1.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t} where p = 1.0",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    }
+   ]
+  },
+  {
+   "name": "partition double",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p double",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(id % 2 as double) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "double"
+      ],
+      [
+       "max(p)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "0.0",
+       "1.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "1.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "0.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "1.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from {t} where p = 1.0",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = 1.0",
+     "columns": [
+      [
+       "min(p)",
+       "double"
+      ],
+      [
+       "max(p)",
+       "double"
+      ]
+     ],
+     "rows": [
+      [
+       "1.0",
+       "1.0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t} where p = 1.0",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    }
+   ]
+  },
+  {
+   "name": "partition binary",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p binary",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(concat('b', id % 2) as binary) as p from range(0, 20, 1, 1) where true",
+   "files": 2,
+   "cases": [
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "string"
+      ],
+      [
+       "max(p)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "b0",
+       "b1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(p) from {t}",
+     "columns": [
+      [
+       "max(p)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "b1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*), min(p) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ],
+      [
+       "min(p)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "20",
+       "b0"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select max(distinct p) from {t}",
+     "columns": [
+      [
+       "max(DISTINCT p)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "b1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(distinct p) from {t}",
+     "columns": [
+      [
+       "count(DISTINCT p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "2"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(*) from {t} where p = X'6231'",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select min(p), max(p) from {t} where p = X'6231'",
+     "columns": [
+      [
+       "min(p)",
+       "string"
+      ],
+      [
+       "max(p)",
+       "string"
+      ]
+     ],
+     "rows": [
+      [
+       "b1",
+       "b1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t} where p = X'6231'",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "10"
+      ]
+     ],
+     "answered": true
+    }
+   ]
+  },
+  {
+   "name": "a file without a row",
+   "columns": "i int, l bigint, si smallint, ti tinyint, d decimal(10,2), w decimal(38,4), f float, g double, s string, b boolean, dt date, ts timestamp, ntz timestamp_ntz, bin binary, nn int, p int",
+   "source": "select cast(id as int) as i, if(id % 5 = 0, null, id) as l, cast(id as smallint) as si, cast(id as tinyint) as ti, cast(id as decimal(10,2)) as d, cast(id as decimal(38,4)) as w, cast(id as float) as f, if(id = 7, double('NaN'), double(id)) as g, concat('v', id) as s, id % 2 = 0 as b, date_add(date'2020-01-01', cast(id as int)) as dt, timestamp_seconds(1600000000 + id) as ts, cast(timestamp_seconds(1600000000 + id) as timestamp_ntz) as ntz, cast(concat('b', id) as binary) as bin, cast(null as int) as nn, cast(id % 2 as int) as p from range(0, 20, 1, 1) where true",
+   "files": 3,
+   "empty_partition": "p=7",
+   "cases": [
+    {
+     "query": "select count(*) from {t}",
+     "columns": [
+      [
+       "count(1)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(i) from {t}",
+     "columns": [
+      [
+       "count(i)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select min(i), max(i) from {t}",
+     "columns": [
+      [
+       "min(i)",
+       "int"
+      ],
+      [
+       "max(i)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "19"
+      ]
+     ],
+     "answered": false,
+     "cause": "shaded.parquet.org.apache.thrift.protocol.TProtocolException"
+    },
+    {
+     "query": "select min(p), max(p) from {t}",
+     "columns": [
+      [
+       "min(p)",
+       "int"
+      ],
+      [
+       "max(p)",
+       "int"
+      ]
+     ],
+     "rows": [
+      [
+       "0",
+       "1"
+      ]
+     ],
+     "answered": true
+    },
+    {
+     "query": "select count(p) from {t}",
+     "columns": [
+      [
+       "count(p)",
+       "bigint"
+      ]
+     ],
+     "rows": [
+      [
+       "20"
+      ]
+     ],
+     "answered": true
+    }
+   ]
+  }
+ ]
+}

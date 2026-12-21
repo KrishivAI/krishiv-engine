@@ -833,3 +833,31 @@ macro_rules! named_debug {
     )*};
 }
 named_debug!(Scan, Pipe);
+
+/// A task context of its own (a query with an unlimited pool, a fresh executor), for tests of code
+/// above this crate that needs one to open a sink's writer.
+///
+/// # Errors
+/// `INTERNAL_ERROR` if the executor's runtimes cannot be started.
+pub fn standalone_task_context() -> Result<Arc<TaskContext>> {
+    use krishiv_memory::{MemoryConfig, MemoryPool, SpillOwner, TreePool};
+
+    use crate::context::{ExecConfig, OperatorId, QueryContext, QueryId};
+    use crate::executor::{ExecutorConfig, TokioExecutor, WorkloadClass};
+
+    let executor = TokioExecutor::new(&ExecutorConfig::default())?;
+    let root = TreePool::new(&MemoryConfig::default());
+    let query = QueryContext::new(
+        QueryId(1),
+        WorkloadClass::Batch,
+        ExecConfig::default(),
+        root.child("standalone", None),
+    );
+    Ok(Arc::new(TaskContext::new(
+        query,
+        executor,
+        SpillOwner::new(),
+        OperatorId(0),
+        "standalone",
+    )))
+}
