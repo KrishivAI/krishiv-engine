@@ -27,7 +27,7 @@
   import markLight from "@krishiv/ui/tokens/mark-light.svg";
   import "./app.css";
 
-  // The embedded view (`?embed=1` on /queries/{id}/profile) has no session: its signed link is the credential.
+  // The embedded view (`?embed=1` on /queries/{id}/profile or /streams/{id}) has no session: its signed link is the credential.
   const embed = embedLink(window.location.search);
   // The mark shows only once the config says it may (no flash in an embed that hides it).
   let hideAttribution = $state(true);
@@ -109,9 +109,13 @@
   const pages = $derived(pagesOf(consoleInfo.mode, consoleInfo.role));
   const links = $derived(pages.map((id) => [id, labels[id]]));
   // An address of a page this mode lacks (or none) opens the mode's first page. A stored profile is a query's
-  // page, so `queries/<id>` stays reachable where the live list is not. The embedded view is always a query's.
+  // page, so `queries/<id>` stays reachable where the live list is not. The embedded view is a query's or a stream's.
   const page = $derived(
-    pages.includes(route.page) || (route.page === "queries" && route.id) ? route.page : pages[0],
+    pages.includes(route.page) ||
+      (route.page === "queries" && route.id) ||
+      (embed !== null && route.page === "streams" && route.id)
+      ? route.page
+      : pages[0],
   );
   const linkClass = (id: string, wide: boolean) =>
     cn(
@@ -127,6 +131,8 @@
     <main class="mx-auto max-w-7xl px-3 py-4 md:px-4">
       {#if page === "queries" && route.id && route.sub === "profile"}
         <QueryDetail id={route.id} {embed} session={route.session} />
+      {:else if page === "streams" && route.id && !route.sub}
+        <StreamPage id={route.id} {embed} />
       {:else}
         <h1>This view cannot be embedded</h1>
       {/if}

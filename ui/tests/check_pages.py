@@ -184,12 +184,17 @@ def serve_html(body: str):
     return lambda route: route.fulfill(status=200, content_type="text/html", body=body)
 
 
+# The console's own bar and menu: a view's `<header>` inside `<main>` (a stream's title block) is not one.
+CONSOLE_CHROME = "header:not(main header), nav"
+
+
 def embed_checks(origin: str, shots: Path | None) -> list[str]:
     """Deep links navigate; the embedded profile renders when framed from an allowed origin and not from another,
     at three widths with the default and a sample theme; theme messages are applied only when valid and from an
     allowed origin, also one sent as the frame loads; the embedded view has no header or navigation."""
     problems: list[str] = []
     link = f"{origin}/queries/{QID}/profile?embed=1&exp=9999999999&sig=ok"
+    stream_link = f"{origin}/streams/orders?embed=1&exp=9999999999&sig=ok"
 
     def parent_html(src: str, onload: str = "") -> str:
         return f'<!doctype html><iframe id="f" src="{src}" style="width:100%;height:700px;border:0" onload="{escape(onload)}"></iframe>'
@@ -239,57 +244,94 @@ def embed_checks(origin: str, shots: Path | None) -> list[str]:
             )
         ctx.close()
 
-        # 2. Framed from the allowed origin: renders, with no header or navigation, at three widths.
-        for label, width, height in (
-            ("phone", 390, 844),
-            ("tablet", 820, 1180),
-            ("desktop", 1440, 900),
+        # 2. Framed from the allowed origin: a query's profile and a stream (T056) render, with no header or
+        # navigation, at three widths.
+        for kind, base, marker in (
+            ("", link, "HashJoin"),
+            ("stream-", stream_link, "orders"),
         ):
-            for theme_name, theme in (("default", None), ("sample", SAMPLE_THEME)):
-                src = link
-                if theme is not None:
-                    src += "&theme=" + quote(json.dumps(theme))
-                ctx = browser.new_context(viewport={"width": width, "height": height})
-                log: list[str] = []
-                body = parent_html(src)
-                ctx.route("http://parent.test/**", serve_html(body))
-                page = ctx.new_page()
-                _console(page, log)
-                page.goto("http://parent.test/")
-                frame = page.frame_locator("#f")
-                view = f"embed {label} {theme_name}"
-                try:
-                    frame.get_by_text("HashJoin").first.wait_for(timeout=10000)
-                except PlaywrightTimeout:
-                    problems.append(f"{view}: the framed profile does not render")
+            for label, width, height in (
+                ("phone", 390, 844),
+                ("tablet", 820, 1180),
+                ("desktop", 1440, 900),
+            ):
+                for theme_name, theme in (("default", None), ("sample", SAMPLE_THEME)):
+                    src = base
+                    if theme is not None:
+                        src += "&theme=" + quote(json.dumps(theme))
+                    ctx = browser.new_context(
+                        viewport={"width": width, "height": height}
+                    )
+                    log: list[str] = []
+                    body = parent_html(src)
+                    ctx.route("http://parent.test/**", serve_html(body))
+                    page = ctx.new_page()
+                    _console(page, log)
+                    page.goto("http://parent.test/")
+                    frame = page.frame_locator("#f")
+                    view = f"embed {kind}{label} {theme_name}"
+                    try:
+                        frame.get_by_text(marker).first.wait_for(timeout=10000)
+                    except PlaywrightTimeout:
+                        problems.append(f"{view}: the framed view does not render")
+                        ctx.close()
+                        continue
+                    if frame.locator(CONSOLE_CHROME).count() != 0:
+                        problems.append(
+                            f"{view}: the embedded view shows a header or navigation"
+                        )
+                    if frame.get_by_text("Powered by Krishiv").count() != 1:
+                        problems.append(f"{view}: the attribution mark is not shown")
+                    accent = frame.locator("html").evaluate(
+                        "e => getComputedStyle(e).getPropertyValue('--k-accent').trim()"
+                    )
+                    if (accent == "#ff0000") != (theme is not None):
+                        problems.append(f"{view}: --k-accent is {accent!r}")
+                    if (
+                        theme is not None
+                        and frame.locator("html").get_attribute("data-theme") != "dark"
+                    ):
+                        problems.append(f"{view}: the theme's mode was not applied")
+                    if shots is not None:
+                        shots.mkdir(parents=True, exist_ok=True)
+                        page.screenshot(
+                            path=str(shots / f"embed-{kind}{label}-{theme_name}.png"),
+                            full_page=True,
+                        )
+                    problems += [
+                        f"{view}: {m}"
+                        for m in log
+                        if m.startswith(("error", "warning"))
+                    ]
                     ctx.close()
-                    continue
-                if frame.locator("header, nav").count() != 0:
-                    problems.append(
-                        f"{view}: the embedded view shows a header or navigation"
-                    )
-                if frame.get_by_text("Powered by Krishiv").count() != 1:
-                    problems.append(f"{view}: the attribution mark is not shown")
-                accent = frame.locator("html").evaluate(
-                    "e => getComputedStyle(e).getPropertyValue('--k-accent').trim()"
-                )
-                if (accent == "#ff0000") != (theme is not None):
-                    problems.append(f"{view}: --k-accent is {accent!r}")
-                if (
-                    theme is not None
-                    and frame.locator("html").get_attribute("data-theme") != "dark"
-                ):
-                    problems.append(f"{view}: the theme's mode was not applied")
-                if shots is not None:
-                    shots.mkdir(parents=True, exist_ok=True)
-                    page.screenshot(
-                        path=str(shots / f"embed-{label}-{theme_name}.png"),
-                        full_page=True,
-                    )
-                problems += [
-                    f"{view}: {m}" for m in log if m.startswith(("error", "warning"))
-                ]
-                ctx.close()
+
+        # 2a. A pipeline's link (T056) opens its member streams only; the stream's own link without its signature
+        # does not open it. Every refusal reads as an invalid link.
+        for src, valid in (
+            (
+                f"{origin}/streams/orders?embed=1&exp=9999999999&sig=ok-pipeline&pipeline=etl",
+                True,
+            ),
+            (
+                f"{origin}/streams/st-clicks-0002?embed=1&exp=9999999999&sig=ok-pipeline&pipeline=etl",
+                False,
+            ),
+            (f"{origin}/streams/orders?embed=1&exp=9999999999&sig=ok-pipeline", False),
+            (f"{origin}/streams/orders?embed=1&exp=9999999999&sig=bad", False),
+        ):
+            ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+            ctx.route("http://parent.test/**", serve_html(parent_html(src)))
+            page = ctx.new_page()
+            page.goto("http://parent.test/")
+            frame = page.frame_locator("#f")
+            marker = "orders" if valid else "This link is not valid"
+            try:
+                frame.get_by_text(marker).first.wait_for(timeout=10000)
+            except PlaywrightTimeout:
+                problems.append(f"embed stream {src}: expected {marker!r}")
+            if frame.locator(CONSOLE_CHROME).count() != 0:
+                problems.append(f"embed stream {src}: shows a header or navigation")
+            ctx.close()
 
         # 2b. A link that names its query's session: the view sends the session with its read (the server signed
         # the link with it), and the same link without the session is not valid.

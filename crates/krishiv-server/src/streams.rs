@@ -3,12 +3,16 @@
 //! (`system.streams`), read through [`UiSource`](crate::internal::UiSource) like every other page
 //! and cut to the columns named here.
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde_json::{Value, json};
 
-use crate::internal::{Row, SystemTable, UiState, error, int, json_response, pick, table, text};
+use crate::embed::Scope;
+use crate::internal::{
+    Row, SystemTable, UiState, error, int, json_response, link_opens, link_refused, pick,
+    query_param, signed_link, table, text,
+};
 
 /// Streams one answer lists: the running ones first, so a long tail of stopped streams is what is cut.
 const MAX_STREAMS: usize = 1000;
@@ -85,23 +89,77 @@ fn find<'a>(rows: &'a [Row], id: &str) -> Option<&'a Row> {
         .copied()
 }
 
-/// `GET /api/internal/streams/{id}`: one stream's columns, by name or id (see [`find`]), with the state
-/// advisor's `state_hint` and the `pipeline` it belongs to (null when none). An unknown stream answers 404
-/// with the class the query lookup uses.
-pub(crate) async fn stream_detail(State(s): State<UiState>, Path(id): Path<String>) -> Response {
-    let rows = match table(&s, SystemTable::Streams).await {
-        Ok(r) => r,
-        Err(e) => return *e,
-    };
-    let Some(row) = find(&rows, &id) else {
-        return error(
+/// One stream's columns, by name or id (see [`find`]), with the state advisor's `state_hint` and the `pipeline`
+/// it belongs to (null when none). An unknown stream is 404 with the class the query lookup uses.
+async fn stream_row(s: &UiState, id: &str) -> Result<Row, Box<Response>> {
+    let rows = table(s, SystemTable::Streams).await?;
+    let Some(row) = find(&rows, id) else {
+        return Err(Box::new(error(
             StatusCode::NOT_FOUND,
             "no_such_query",
             "no stream with that name or id",
-        );
+        )));
     };
     let mut stream = pick(row, STREAM_COLUMNS);
     // A runtime without pipelines has no such column; the page hides the link on null.
     stream.entry("pipeline").or_insert(Value::Null);
+    Ok(stream)
+}
+
+/// `GET /api/internal/streams/{id}`: one stream (see [`stream_row`]).
+pub(crate) async fn stream_detail(State(s): State<UiState>, Path(id): Path<String>) -> Response {
+    match stream_row(&s, &id).await {
+        Ok(stream) => json_response(StatusCode::OK, &Value::Object(stream)),
+        Err(e) => *e,
+    }
+}
+
+/// `GET /api/internal/streams/{id}/embed-link[?ttl=seconds&theme=json]`: a signed read-only link to one stream's
+/// page (`stream:` scope, P4-T056) for an embedding console, as the query's link is issued. The stream need not
+/// exist yet: the link names it, and the page says when it is unknown.
+pub(crate) async fn stream_embed_link(
+    State(s): State<UiState>,
+    Path(id): Path<String>,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    let page = format!("/streams/{}", crate::embed::percent_encode(&id));
+    match signed_link(&s, Scope::Stream(&id), &page, raw.as_deref(), &[]) {
+        Ok((url, expires)) => json_response(
+            StatusCode::OK,
+            &json!({"url": url, "expires_at": expires, "stream": id}),
+        ),
+        Err(e) => *e,
+    }
+}
+
+/// `GET /api/internal/embed/streams/{id}?exp=&sig=[&pipeline=]`: the stream for a valid signed link, nothing
+/// else. A `stream:` link opens its own stream. A `pipeline:` link (with `pipeline` naming it) opens a stream
+/// whose `pipeline` is that one at the time of the request: a stream that left the pipeline, or never was in
+/// it, is refused as any other invalid link is, before anything about it is told.
+pub(crate) async fn embed_stream(
+    State(s): State<UiState>,
+    Path(id): Path<String>,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    let raw = raw.as_deref();
+    let pipeline = query_param(raw, "pipeline");
+    let scope = match &pipeline {
+        Some(p) => Scope::Pipeline(p),
+        None => Scope::Stream(&id),
+    };
+    if !link_opens(&s, scope, raw) {
+        return link_refused();
+    }
+    let stream = match stream_row(&s, &id).await {
+        Ok(stream) => stream,
+        // An unknown stream in a pipeline's link is no member: refused, not 404.
+        Err(_) if pipeline.is_some() => return link_refused(),
+        Err(e) => return *e,
+    };
+    if let Some(p) = &pipeline
+        && stream.get("pipeline").and_then(Value::as_str) != Some(p.as_str())
+    {
+        return link_refused();
+    }
     json_response(StatusCode::OK, &Value::Object(stream))
 }

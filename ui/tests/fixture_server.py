@@ -697,6 +697,27 @@ class Handler(BaseHTTPRequestHandler):
             if not valid:
                 return self.send_json(401, {"error": "unauthorized"})
             return self.send_json(200, DATA["detail"])
+        if url.path.startswith("/api/internal/embed/streams/"):
+            # `ok` opens the stream named in the path; `ok-pipeline` was signed for pipeline `etl` and opens only
+            # its members (any other stream is refused alike, as the server answers).
+            asked = parse_qs(url.query, keep_blank_values=True)
+            wanted = unquote(url.path.rsplit("/", 1)[1])
+            streams = fresh_streams()
+            found = next((s for s in streams if s["name"] == wanted), None) or next(
+                (s for s in streams if s["stream_id"] == wanted), None
+            )
+            if asked.get("sig") == ["ok"] and "pipeline" not in asked:
+                if found is None:
+                    return self.send_json(404, {"error": "no_such_query"})
+                return self.send_json(200, found)
+            if (
+                asked.get("sig") == ["ok-pipeline"]
+                and asked.get("pipeline") == ["etl"]
+                and found is not None
+                and found.get("pipeline") == "etl"
+            ):
+                return self.send_json(200, found)
+            return self.send_json(401, {"error": "unauthorized"})
         if url.path.startswith("/api/internal/"):
             authorised = (
                 self.headers.get("Authorization") == f"Bearer {TOKEN}"
@@ -768,11 +789,9 @@ class Handler(BaseHTTPRequestHandler):
         name = url.path.lstrip("/") or "index.html"
         parts = name.split("/")
         framed = (
-            len(parts) == 3
-            and parts[0] == "queries"
-            and parts[2] == "profile"
-            and parse_qs(url.query).get("embed") == ["1"]
-        )
+            (len(parts) == 3 and parts[0] == "queries" and parts[2] == "profile")
+            or (len(parts) == 2 and parts[0] == "streams" and parts[1] != "")
+        ) and parse_qs(url.query).get("embed") == ["1"]
         # The page's asset links are relative, so on a deep link they are asked for below the path: the root's files,
         # as the real server serves them.
         if "assets/" in name:
@@ -787,7 +806,7 @@ class Handler(BaseHTTPRequestHandler):
         file, content_type = served
         raw = file.read_bytes()
         if framed:
-            # Only the embedded profile may be framed, and only from the allowed origin.
+            # Only the embedded views may be framed, and only from the allowed origin.
             self.csp = CSP.replace(
                 "frame-ancestors 'none'",
                 f"frame-ancestors {EMBED_PARENT} {EMBED_OTHER}",
