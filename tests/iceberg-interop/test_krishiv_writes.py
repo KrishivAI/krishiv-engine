@@ -167,15 +167,7 @@ def test_a_session_without_the_write_option_cannot_write(pyiceberg_catalog, ns, 
     "ddl",
     [
         "CREATE TABLE lake.{ns}.c (id BIGINT)",
-        pytest.param(
-            "CREATE TABLE lake.{ns}.c (id BIGINT) USING iceberg",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason="refused with DATA_SOURCE_NOT_FOUND, not the KRISHIV_UNSUPPORTED_FEATURE that "
-                "docs/connectors/iceberg.md states",
-            ),
-        ),
+        "CREATE TABLE lake.{ns}.c (id BIGINT) USING iceberg",
     ],
 )
 def test_create_table_is_refused_in_0_3(ns, krishiv_writer, pyiceberg_catalog, ddl):
@@ -183,9 +175,6 @@ def test_create_table_is_refused_in_0_3(ns, krishiv_writer, pyiceberg_catalog, d
     with pytest.raises(PySparkException) as e:
         krishiv_writer.sql(ddl.format(ns=ns))
     condition = e.value.getCondition()
-    # Only the documented class, or today's wrong one with USING (the expected failure), may be seen.
-    if condition not in ("KRISHIV_UNSUPPORTED_FEATURE", "DATA_SOURCE_NOT_FOUND"):
-        pytest.fail(f"unexpected {condition}: {e.value}")
     assert not pyiceberg_catalog.table_exists(f"{ns}.c")
     assert condition == "KRISHIV_UNSUPPORTED_FEATURE"
 

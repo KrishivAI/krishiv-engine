@@ -64,6 +64,8 @@ mod take;
 pub mod text;
 pub mod text_format;
 mod write;
+pub mod xml;
+pub mod xml_format;
 
 pub use avro::AvroFormat;
 pub use commit::{DirectoryWrite, SUCCESS_MARKER, SaveMode};
@@ -142,6 +144,7 @@ pub use write::{
     FileWriter, WriteOptions, WrittenFileInfo, bucket_id_of_file_name, effective_job_uuid,
     spark_bucketed_file_name, spark_file_name,
 };
+pub use xml_format::XmlFormat;
 
 #[cfg(test)]
 mod tests;

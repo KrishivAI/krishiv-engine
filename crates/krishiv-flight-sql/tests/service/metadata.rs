@@ -168,10 +168,12 @@ async fn listings_show_the_catalog() {
     .await;
     let c = Some(cookie.as_str());
 
+    // The empty catalog first: the temporary views' (ADBC's `adbc_get_objects` walks the
+    // catalogs listed here, IE-8b).
     let l = listing(&mut h, OPS, c, &CommandGetCatalogs {})
         .await
         .expect("catalogs");
-    assert_eq!(column(&l.batches, "catalog_name"), ["spark_catalog"]);
+    assert_eq!(column(&l.batches, "catalog_name"), ["", "spark_catalog"]);
 
     let l = listing(&mut h, OPS, c, &schemas(None, None))
         .await
@@ -432,7 +434,8 @@ async fn listings_are_checked_as_show() {
         .err()
         .expect("schemas refused");
     assert_eq!(e.code(), Code::PermissionDenied, "{e:?}");
-    // GetCatalogs reads no namespace: the catalogs this principal sees.
+    // GetCatalogs reads no namespace: the catalogs this principal sees, without the empty one
+    // (it may not list the temporary views).
     let l = listing(&mut h, OTHER, None, &CommandGetCatalogs {})
         .await
         .expect("catalogs");
