@@ -405,6 +405,12 @@
     ],
     "sqlState" : "0A000"
   },
+  "KRISHIV_KAFKA_CLIENT_ERROR" : {
+    "message" : [
+      "The Kafka client could not <operation>: <reason>. Spark raises the Kafka client's Java exception here without an error class."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_MALFORMED_JSON" : {
     "message" : [
       "The JSON string <json> is malformed. Provide valid JSON."

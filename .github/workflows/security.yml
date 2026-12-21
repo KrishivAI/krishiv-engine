@@ -51,6 +51,8 @@ jobs:
           # deny.toml [licenses] exceptions (tiny-keccak is CC0-1.0, reached
           # only on wasm32; webpki-root-certs is CDLA-Permissive-2.0, the
           # root-certificate data reached through the object-store TLS stack;
+          # webpki-roots is the same CDLA-Permissive-2.0 root store, krafka's
+          # TLS trust store (krishiv-connectors-kafka);
           # libbz2-rs-sys is bzip2-1.0.6, owner-approved for .bz2 text files).
           # brotli-decompressor 5.x declares the legacy "BSD-3-Clause/MIT" (both
           # allowed; cargo-deny reads it as OR), which GitHub cannot parse; reached
@@ -83,6 +85,7 @@ jobs:
             pkg:pypi/wcwidth,
             pkg:cargo/tiny-keccak,
             pkg:cargo/webpki-root-certs,
+            pkg:cargo/webpki-roots,
             pkg:cargo/libbz2-rs-sys,
             pkg:cargo/brotli-decompressor,
             pkg:githubactions/Swatinem/rust-cache

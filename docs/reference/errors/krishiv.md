@@ -531,6 +531,14 @@ SQLSTATE `0A000`.
 The function <function> is implemented by a JVM class, which Krishiv cannot load: it runs no JVM. <hint>
 ~~~
 
+## KRISHIV_KAFKA_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Kafka client could not <operation>: <reason>. Spark raises the Kafka client's Java exception here without an error class.
+~~~
+
 ## KRISHIV_MALFORMED_JSON
 
 SQLSTATE `22018`.
