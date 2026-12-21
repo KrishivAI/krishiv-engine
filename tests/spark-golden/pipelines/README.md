@@ -15,6 +15,10 @@ What Spark does where the pipelines design (P4 M4, P4-T044) needs ground truth. 
 | 8 | `storage` holding another pipeline's checkpoints | Not detected: the checkpoint is matched by table name. Over the same source the run completes with an **empty table**; over another source it fails with `STREAM_FAILED` |
 | 9 | A spec without `storage` | `PIPELINE_SPEC_MISSING_REQUIRED_FIELD`, for `run` and `dry-run` |
 
+Spark 4.1.0 gives the same answers (`spark-4.1.0-probe.txt`, all nine scenarios). The two files differ in the order of
+some events, in how `DESCRIBE` output is laid out, and in one `INVALID_HANDLE.SESSION_CLOSED` line that 4.1.0 logs in
+scenario 1. The `Time taken` text of `spark-sql` is removed from both.
+
 ## The Spark Connect messages
 
 `spark-4.2.0-wire.txt` records what the stock client sends for a pipeline and what Spark answers, through a proxy
@@ -59,7 +63,7 @@ docker run --rm --network none --hostname localhost -e SPARK_LOCAL_IP=127.0.0.1 
 ```
 
 Scenario names can follow the script path to run a subset (`plain`, `unknown`, `foreign`, ...). `plain` needs only
-`spark-sql`, which is how the 4.1.0 and 4.3.0 files were captured.
+`spark-sql`, which is how the two `-plain` files were captured.
 
 `probe_wire.py` runs the same way, in about four minutes; pass `stock` or `raw` for one of
 its parts.
