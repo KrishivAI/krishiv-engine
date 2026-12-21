@@ -126,15 +126,18 @@ def new_session(rest_fixture):
 
     uri, warehouse = rest_fixture
 
-    def make():
-        return (
+    def make(*, write: bool = False):
+        builder = (
             SparkSession.builder
             .config("krishiv.catalog.lake.type", "iceberg-rest")
             .config("krishiv.catalog.lake.uri", uri)
             .config("krishiv.catalog.lake.warehouse", warehouse)
             .config("krishiv.catalog.lake.storage", "allowed-prefixes")
-            .create()
         )  # fmt: skip
+        if write:
+            # Without `option.write` every declared table is read-only (docs/connectors/iceberg.md).
+            builder = builder.config("krishiv.catalog.lake.option.write", "true")
+        return builder.create()
 
     return make
 
@@ -142,6 +145,12 @@ def new_session(rest_fixture):
 @pytest.fixture
 def krishiv(new_session):
     return new_session()
+
+
+@pytest.fixture
+def krishiv_writer(new_session):
+    """A session whose catalog `lake` accepts writes."""
+    return new_session(write=True)
 
 
 @pytest.fixture

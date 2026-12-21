@@ -25,13 +25,13 @@ use std::sync::Arc;
 
 use crate::orc::error::ResultExt;
 use arrow_array::ArrayRef;
-use arrow_array::types::Decimal128Type;
+use arrow_array::types::{Decimal128Type, DecimalType};
 use arrow_buffer::NullBuffer;
 
 use crate::orc::encoding::PrimitiveValueDecoder;
 use crate::orc::encoding::decimal::UnboundedVarintStreamDecoder;
 use crate::orc::encoding::integer::get_signed_int_decoder;
-use crate::orc::error::{ArrowSnafu, OutOfSpecSnafu};
+use crate::orc::error::{ArrowSnafu, OrcError, OutOfSpecSnafu};
 use crate::orc::proto::stream::Kind;
 use crate::orc::stripe::Stripe;
 use crate::orc::{column::Column, error::Result};
@@ -100,12 +100,42 @@ impl ArrayBatchDecoder for DecimalArrayDecoder {
             .next_primitive_batch(batch_size, parent_present)?
             .with_precision_and_scale(self.precision, self.scale)
             .context(ArrowSnafu)?;
+        // Krishiv: the type check above is on the parameters only; a value wider than the
+        // declared precision fails the read as Spark's does (`Decimal.toPrecision` after Hive's
+        // reader, NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION).
+        if let Some(v) = array
+            .iter()
+            .flatten()
+            .find(|v| !Decimal128Type::is_valid_decimal_precision(*v, self.precision))
+        {
+            return Err(out_of_range(v, self.precision, self.scale));
+        }
         let array = Arc::new(array) as ArrayRef;
         Ok(array)
     }
 
     fn skip_values(&mut self, n: usize, parent_present: Option<&NullBuffer>) -> Result<()> {
         self.inner.skip_values(n, parent_present)
+    }
+}
+
+/// The error for `value` (unscaled, at `scale`) that does not fit DECIMAL(`precision`, `scale`),
+/// with Spark's two renderings of the value.
+fn out_of_range(value: i128, precision: u8, scale: i8) -> OrcError {
+    let rounded = Decimal128Type::format_decimal(value, precision, scale);
+    let original = if rounded.contains('.') {
+        rounded
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned()
+    } else {
+        rounded.clone()
+    };
+    OrcError::DecimalOutOfRange {
+        rounded,
+        original,
+        precision,
+        scale,
     }
 }
 
@@ -176,6 +206,33 @@ fn fix_i128_scale(i: i128, fixed_scale: u32, varying_scale: i32) -> Result<i128>
 #[cfg(test)]
 mod tests {
     use super::fix_i128_scale;
+    use super::{ArrayBatchDecoder, DecimalArrayDecoder};
+    use crate::orc::encoding::PrimitiveValueDecoder;
+    use crate::orc::error::Result;
+
+    struct Values(Vec<i128>);
+
+    impl PrimitiveValueDecoder<i128> for Values {
+        fn skip(&mut self, n: usize) -> Result<()> {
+            self.0.drain(..n);
+            Ok(())
+        }
+
+        fn decode(&mut self, out: &mut [i128]) -> Result<()> {
+            out.copy_from_slice(&self.0[..out.len()]);
+            self.0.drain(..out.len());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_value_wider_than_the_declared_precision_is_an_error() {
+        // DECIMAL(4,1): 999.9 fits, 1234.5 does not.
+        let mut ok = DecimalArrayDecoder::new(4, 1, Box::new(Values(vec![9_999, -9_999])), None);
+        assert_eq!(ok.next_batch(2, None).unwrap().len(), 2);
+        let mut wide = DecimalArrayDecoder::new(4, 1, Box::new(Values(vec![9_999, 12_345])), None);
+        assert!(wide.next_batch(2, None).is_err());
+    }
 
     #[test]
     fn rescales_up_down_and_refuses_corrupt_scales() {
