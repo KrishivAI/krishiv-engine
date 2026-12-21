@@ -125,7 +125,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Window pandas UDFs in an embedded session](../concepts/known-differences.md#window-pandas-udfs-in-an-embedded-session) |
 | [`krishiv server` (Spark Connect)](../concepts/known-differences.md#krishiv-server-spark-connect) |
 | [Declared catalogs (`krishiv.catalog.<name>.*`, `spark.sql.catalog.<name>`)](../concepts/known-differences.md#declared-catalogs-krishivcatalogname-sparksqlcatalogname) |
-| [`Dataset.observe`: where the counts differ from Spark's (follow-up P3-T084c)](../concepts/known-differences.md#datasetobserve-where-the-counts-differ-from-sparks-follow-up-p3-t084c) |
+| [`Dataset.observe`: where the counts differ from Spark's](../concepts/known-differences.md#datasetobserve-where-the-counts-differ-from-sparks) |
 | [Delta Lake writes](../concepts/known-differences.md#delta-lake-writes) |
 | [Spark 4.3's nanosecond timestamps and nanosecond clocks](../concepts/known-differences.md#spark-43s-nanosecond-timestamps-and-nanosecond-clocks) |
 | [HLL sketches: the compact form (`hll_sketch_agg`, `hll_union_agg`, `hll_union`)](../concepts/known-differences.md#hll-sketches-the-compact-form-hll_sketch_agg-hll_union_agg-hll_union) |
