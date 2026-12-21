@@ -27,6 +27,7 @@ rejected.
 
 From Python with ADBC:
 
+<!-- no-run: needs adbc-driver-flightsql and a running Flight SQL server -->
 ```python
 import adbc_driver_flightsql.dbapi as flight
 
@@ -39,6 +40,8 @@ with flight.connect("grpc://localhost:15002", db_kwargs={
         cur.execute("SELECT 1 AS one")
         print(cur.fetch_arrow_table())
 ```
+
+To browse and query from DBeaver or Apache Superset, see [BI and SQL tools](bi-tools.md).
 
 ## What is supported
 
@@ -55,6 +58,7 @@ with flight.connect("grpc://localhost:15002", db_kwargs={
 
 ADBC's `adbc_ingest` (Flight SQL `CommandStatementIngest`) loads Arrow data into a table:
 
+<!-- no-run: continues the cursor of block 1 -->
 ```python
 cur.adbc_ingest("events", arrow_table, mode="create")  # or "append", "replace", "create_append"
 cur.adbc_ingest("scratch", arrow_table, temporary=True)  # a table of this session
@@ -74,13 +78,27 @@ cur.adbc_ingest("scratch", arrow_table, temporary=True)  # a table of this sessi
 
 | What a client does | What happens | Use instead |
 |---|---|---|
-| JDBC `executeUpdate` or `executeBatch` of an `INSERT` | the rows are written, but the update count is `0` (`[0]` for a batch) | none: no client call returns the count. For an estimate, count the rows of the source query before the `INSERT` (a separate read: it differs if the source changes in between) |
-| ADBC `adbc_get_objects` with temporary views | the views are not listed (the JDBC driver lists them) | `SHOW TABLES` |
+| JDBC `executeUpdate` or ADBC `execute_update` of an `INSERT` into a Delta or Iceberg table | the rows are written, but the update count is `0` | count the rows of the source query (a separate read) |
 | Reading a year-month interval result with pyarrow | pyarrow raises `KeyError: 21`: it has no type for it | cast the column to `STRING` in the query |
 | Any other Flight SQL command or action, such as transactions or Substrait plans | refused with `UNIMPLEMENTED` | send SQL text |
 
-The update count is read from a statement's `num_affected_rows` result; an `INSERT` returns none. The ADBC and
-JDBC behaviour above was observed with the ADBC Flight SQL driver and the Arrow Flight SQL JDBC driver 20.0.0.
+The update count (JDBC `executeUpdate`, ADBC `execute_update`) is:
+
+- the statement's `num_affected_rows` result, where it has one and it is not negative (`UPDATE`, `DELETE`, `MERGE`
+  on a Delta table; a Delta `DELETE` that drops whole files reports `-1` there, so its count is `0`);
+- else the rows that an `INSERT` or a `CREATE TABLE AS SELECT` wrote to a file-format table (a multi-table `INSERT`
+  sums its clauses; writes to Delta and Iceberg tables are not counted here);
+- else `0` (DDL, `SET`).
+
+A prepared update sums the counts of its bound rows. The rows written are read from the `system.queries` history,
+which drops a principal's oldest finished rows past any of three bounds: `krishiv.system.queries.capacity` rows in all
+(default 10,000), 1,000 finished rows per principal, and 64 MiB of rows. The principal's other queries running at the
+same time take room too. A multi-table `INSERT` whose clauses go past a bound counts too few, because the history has
+dropped its first clauses' rows.
+
+Temporary views are listed under the empty catalog: local ones in the empty schema, global ones in
+`global_temp`, so `adbc_get_objects` and JDBC's `getTables` both find them. The ADBC and JDBC behaviour above was
+observed with the ADBC Flight SQL driver and the Arrow Flight SQL JDBC driver 19.0.0.
 
 ## Limits
 

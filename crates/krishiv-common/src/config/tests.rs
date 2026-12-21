@@ -9,6 +9,8 @@ use crate::error::ErrorClass;
 mod handled_booleans;
 mod readiness;
 mod spark_value_errors;
+mod stream;
+mod stream_recovery;
 
 #[test]
 fn defaults_are_returned_when_unset() {

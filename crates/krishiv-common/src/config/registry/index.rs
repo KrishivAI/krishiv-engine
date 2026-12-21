@@ -115,6 +115,9 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.sql.timeType.enabled", &TIME_TYPE),
     ("krishiv.state.putBufferBytes", &STATE_PUT_BUFFER_BYTES),
     ("krishiv.statement.chunkBytes", &STATEMENT_CHUNK_BYTES),
+    ("krishiv.stream.maxFrameBytes", &STREAM_MAX_FRAME_BYTES),
+    ("krishiv.stream.minInputBytes", &STREAM_MIN_INPUT_BYTES),
+    ("krishiv.stream.receiverBytes", &STREAM_RECEIVER_BYTES),
     ("krishiv.write.idempotencyKey", &WRITE_IDEMPOTENCY_KEY),
     ("spark.sql.shuffle.partitions", &SHUFFLE_PARTITIONS_HINT),
     ("krishiv.access.external.token", &ACCESS_EXTERNAL_TOKEN),
@@ -155,6 +158,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &DELTA_MAX_COMMIT_ATTEMPTS,
     ),
     ("krishiv.exec.dataflowScheduling", &EXEC_DATAFLOW_SCHEDULING),
+    ("krishiv.io.binaryFile.maxLength", &BINARY_FILE_MAX_LENGTH),
     (
         "krishiv.io.coalesceWasteDivisor",
         &IO_COALESCE_WASTE_DIVISOR,
@@ -167,6 +171,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.statement.maxStoreBytes",
         &STATEMENT_MAX_STORE_BYTES,
+    ),
+    (
+        "krishiv.stream.maxEpochInterval",
+        &STREAM_MAX_EPOCH_INTERVAL,
     ),
     ("krishiv.system.queries.capacity", &SYSTEM_QUERIES_CAPACITY),
     ("spark.connect.grpc.binding.port", &CONNECT_PORT),
@@ -233,6 +241,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STATEMENT_MAX_RESULT_BYTES,
     ),
     (
+        "krishiv.stream.minEpochsToRetain",
+        &STREAM_MIN_EPOCHS_TO_RETAIN,
+    ),
+    (
         "krishiv.ui.embed.hideAttribution",
         &UI_EMBED_HIDE_ATTRIBUTION,
     ),
@@ -292,6 +304,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &MEMORY_RESERVATION_QUANTUM,
     ),
     ("krishiv.optimizer.latePayloadJoin", &LATE_PAYLOAD_JOIN),
+    ("krishiv.optimizer.metadataAnswers", &METADATA_ANSWERS),
     (
         "krishiv.python.worker.executables",
         &PYTHON_WORKER_EXECUTABLES,
@@ -482,6 +495,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STATEMENT_STREAM_IDLE_TIMEOUT,
     ),
     (
+        "krishiv.stream.recovery.verifyState",
+        &STREAM_RECOVERY_VERIFY_STATE,
+    ),
+    (
         "spark.sql.pyspark.plotting.max_rows",
         &PYSPARK_PLOTTING_MAX_ROWS,
     ),
@@ -540,6 +557,14 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.statement.maxActivePerCaller",
         &STATEMENT_MAX_ACTIVE_PER_CALLER,
+    ),
+    (
+        "krishiv.stream.recovery.closeTimeout",
+        &STREAM_RECOVERY_CLOSE_TIMEOUT,
+    ),
+    (
+        "krishiv.stream.recovery.maxAncestors",
+        &STREAM_RECOVERY_MAX_ANCESTORS,
     ),
     (
         "krishiv.workload.resourceGroups.file",
@@ -674,8 +699,16 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &LEGACY_VIEW_SCHEMA_BINDING_MODE,
     ),
     (
+        "spark.sql.sources.binaryFile.maxLength",
+        &BINARY_FILE_MAX_LENGTH,
+    ),
+    (
         "spark.sql.sources.bucketing.maxBuckets",
         &BUCKETING_MAX_BUCKETS,
+    ),
+    (
+        "spark.sql.streaming.minBatchesToRetain",
+        &STREAM_MIN_EPOCHS_TO_RETAIN,
     ),
     (
         "spark.sql.variant.inferShreddingSchema",
@@ -704,6 +737,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.connect.pythonFunctions.catalog",
         &CONNECT_PYTHON_FUNCTIONS_CATALOG,
+    ),
+    (
+        "krishiv.experimental.stream.adaptEpochs",
+        &EXPERIMENTAL_STREAM_ADAPT_EPOCHS,
     ),
     (
         "krishiv.flightSql.maxCommandResultBytes",
@@ -744,6 +781,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.timeTravel.atSyntax.enabled",
         &TIME_TRAVEL_AT_SYNTAX_ENABLED,
+    ),
+    (
+        "krishiv.stream.recovery.maxFailedStarts",
+        &STREAM_RECOVERY_MAX_FAILED_STARTS,
     ),
     (
         "spark.sql.avro.datetimeRebaseModeInRead",
@@ -904,6 +945,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.io.parquet.dictionaryFilter.enabled",
         &IO_PARQUET_DICTIONARY_FILTER_ENABLED,
+    ),
+    (
+        "krishiv.stream.recovery.onCorruptCheckpoint",
+        &STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT,
     ),
     (
         "spark.sql.execution.pythonUDF.arrow.enabled",

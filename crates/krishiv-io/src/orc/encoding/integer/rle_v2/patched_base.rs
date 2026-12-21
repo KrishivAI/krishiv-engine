@@ -135,37 +135,52 @@ pub(crate) fn read_patched_base<N: NInt, R: Read, S: EncodingSign>(
             return Ok((gap + current_gap, current_patch));
         }
     };
+    // Krishiv: a run may carry no patches (the spec allows a patch list length of 0), and a
+    // patch whose target lies past the run is an error, never silently dropped.
     let mut patch_index = 0;
-    let (mut actual_gap, mut current_patch) = next_patch(&mut patch_index)?;
+    let mut pending = if patches.is_empty() {
+        None
+    } else {
+        Some(next_patch(&mut patch_index)?)
+    };
 
     for (idx, value) in out_ints.iter_mut().enumerate() {
-        if usize::try_from(actual_gap).ok() == Some(idx) {
-            let patch_bits =
-                current_patch
-                    .checked_shl(value_bit_width_u32)
-                    .context(OutOfSpecSnafu {
-                        msg: "Overflow while shifting patch bits by value_bit_width",
-                    })?;
-            // Safe conversion without loss as we check the bit width prior
-            let patch_bits = N::from_i64(patch_bits);
-            let patched_value = *value | patch_bits;
+        match pending {
+            Some((actual_gap, current_patch)) if usize::try_from(actual_gap).ok() == Some(idx) => {
+                let patch_bits =
+                    current_patch
+                        .checked_shl(value_bit_width_u32)
+                        .context(OutOfSpecSnafu {
+                            msg: "Overflow while shifting patch bits by value_bit_width",
+                        })?;
+                // Safe conversion without loss as we check the bit width prior
+                let patch_bits = N::from_i64(patch_bits);
+                let patched_value = *value | patch_bits;
 
-            // The specification does not mention wrapping, but this is consistent at least
-            // with the C++ reader and writer and the Java reader
-            *value = patched_value.wrapping_add(&base);
+                // The specification does not mention wrapping, but this is consistent at least
+                // with the C++ reader and writer and the Java reader
+                *value = patched_value.wrapping_add(&base);
 
-            patch_index += 1;
-
-            if patch_index < patches.len() {
-                let (gap, patch) = next_patch(&mut patch_index)?;
-                actual_gap = gap + i64::try_from(idx).unwrap_or(i64::MAX);
-                current_patch = patch;
+                patch_index += 1;
+                pending = if patch_index < patches.len() {
+                    let (gap, patch) = next_patch(&mut patch_index)?;
+                    Some((gap + i64::try_from(idx).unwrap_or(i64::MAX), patch))
+                } else {
+                    None
+                };
             }
-        } else {
-            *value = value.checked_add(&base).context(OutOfSpecSnafu {
-                msg: "over/underflow when decoding patched base integer",
-            })?;
+            _ => {
+                *value = value.checked_add(&base).context(OutOfSpecSnafu {
+                    msg: "over/underflow when decoding patched base integer",
+                })?;
+            }
         }
+    }
+    if pending.is_some() {
+        return OutOfSpecSnafu {
+            msg: "patched base run has a patch past its last value",
+        }
+        .fail();
     }
 
     Ok(())
@@ -458,13 +473,29 @@ mod tests {
     }
 
     #[test]
-    fn empty_patch_list_is_an_error_not_a_panic() {
-        // Patched base, 1-bit values, run of 1, 1-byte base, 1-bit patches, no patch entries.
-        let bytes = [0x00, 0x00, 0x00, 0x00, 0x00];
+    fn an_empty_patch_list_decodes_the_run() {
+        // Patched base, 1-bit values, run of 2, base 5 in one byte, no patch entries: [5, 6].
+        let bytes = [0x01, 0x00, 0x00, 0x05, 0x40];
+        let mut out = vec![];
+        read_patched_base::<i64, _, SignedEncoding>(&mut Cursor::new(&bytes), &mut out, 0x80)
+            .expect("a run without patches is valid");
+        assert_eq!(out, vec![5, 6]);
+    }
+
+    #[test]
+    fn a_patch_past_the_run_is_an_error() {
+        // As above with one patch (2-bit gap, 1-bit patch): gap 1 patches the last value,
+        // gap 2 targets a row the run does not have.
+        let inside = [0x01, 0x00, 0x21, 0x05, 0x40, 0x60];
+        let mut out = vec![];
+        read_patched_base::<i64, _, SignedEncoding>(&mut Cursor::new(&inside), &mut out, 0x80)
+            .expect("a patch inside the run applies");
+        assert_eq!(out, vec![5, 8]);
+        let outside = [0x01, 0x00, 0x21, 0x05, 0x40, 0xA0];
         let mut out = vec![];
         let result =
-            read_patched_base::<i64, _, SignedEncoding>(&mut Cursor::new(&bytes), &mut out, 0x80);
-        assert!(result.is_err());
+            read_patched_base::<i64, _, SignedEncoding>(&mut Cursor::new(&outside), &mut out, 0x80);
+        assert!(result.is_err(), "got {out:?}");
     }
 
     #[test]

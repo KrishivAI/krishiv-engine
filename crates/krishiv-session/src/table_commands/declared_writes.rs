@@ -190,7 +190,8 @@ fn format_field(path: &[String], field: &StructField) -> String {
 }
 
 /// The struct arm of `SchemaUtils.validateTypeCompatibility`: each field of `before` in order
-/// (changed or removed), then each field only `after` has (added).
+/// (changed or removed), then each field only `after` has (added). Spark walks a Scala `Map`, which
+/// keeps the declared order only up to four fields; with more, its lines can come in another order.
 fn compare_fields(
     before: &[StructField],
     after: &[StructField],
@@ -417,7 +418,7 @@ impl Session {
     ///
     /// # Errors
     /// `TABLE_OR_VIEW_NOT_FOUND` when the catalog has no such table; the catalog's failures.
-    async fn load_declared_target(
+    pub(super) async fn load_declared_target(
         &self,
         parts: &[String],
         env: &QueryEnv,

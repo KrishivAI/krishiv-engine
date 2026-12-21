@@ -908,6 +908,7 @@ fn table_request(scan: &FileScan, p: &ScanPushdowns) -> Result<TableRequest> {
     } else {
         scan_row_level(&p.filters, usable.len())
     };
+    request.partition_columns = partition_fields.iter().map(|f| f.name().clone()).collect();
     request.limit = p.limit.filter(|_| p.filters.is_empty());
     request.metadata_cols = p.metadata;
     request.variant_requests.clone_from(&p.variant_requests);
