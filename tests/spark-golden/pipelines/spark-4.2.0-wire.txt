@@ -1,0 +1,1170 @@
+# Captured from apache/spark 4.2.0 running probe_wire.py (see README.md).
+# `>` is sent by the client, `<` answered by the server, `|` printed by spark-pipelines.
+
+===== the stock client
+
+$ spark-pipelines dry-run --remote sc://localhost
+> ExecutePlan pipeline_command
+  > pipeline_command {
+  >   create_dataflow_graph {
+  >     sql_conf {
+  >       key: "spark.sql.shuffle.partitions"
+  >       value: "3"
+  >     }
+  >   }
+  > }
+  < create_dataflow_graph_result {
+  <   dataflow_graph_id: "<uuid>"
+  < }
+> ExecutePlan pipeline_command
+  >ctx dataflow_graph_id: "<uuid>"
+  > pipeline_command {
+  >   define_output {
+  >     dataflow_graph_id: "<uuid>"
+  >     output_name: "m"
+  >     output_type: MATERIALIZED_VIEW
+  >     comment: "py"
+  >     source_code_location {
+  >       file_name: "/tmp/wire/stock/transformations/c_python.py"
+  >       line_number: 7
+  >     }
+  >     table_details {
+  >       table_properties {
+  >         key: "x"
+  >         value: "y"
+  >       }
+  >       partition_cols: "k"
+  >     }
+  >   }
+  > }
+  < define_output_result {
+  <   resolved_identifier {
+  <     catalog_name: "spark_catalog"
+  <     namespace: "default"
+  <     table_name: "m"
+  <   }
+  < }
+> ExecutePlan pipeline_command
+  >ctx dataflow_graph_id: "<uuid>"
+  > pipeline_command {
+  >   define_flow {
+  >     dataflow_graph_id: "<uuid>"
+  >     flow_name: "m"
+  >     target_dataset_name: "m"
+  >     source_code_location {
+  >       file_name: "/tmp/wire/stock/transformations/c_python.py"
+  >       line_number: 7
+  >     }
+  >     relation_flow_details {
+  >       relation {
+  >         common {
+  >           plan_id: <n>
+  >         }
+  >         filter {
+  >           input {
+  >             common {
+  >               plan_id: <n>
+  >             }
+  >             read {
+  >               named_table {
+  >                 unparsed_identifier: "a"
+  >               }
+  >             }
+  >           }
+  >           condition {
+  >             expression_string {
+  >               expression: "id > 1"
+  >             }
+  >           }
+  >         }
+  >       }
+  >     }
+  >   }
+  > }
+  < define_flow_result {
+  <   resolved_identifier {
+  <     catalog_name: "spark_catalog"
+  <     namespace: "default"
+  <     table_name: "m"
+  <   }
+  < }
+> ExecutePlan pipeline_command
+  >ctx dataflow_graph_id: "<uuid>"
+  > pipeline_command {
+  >   define_output {
+  >     dataflow_graph_id: "<uuid>"
+  >     output_name: "v"
+  >     output_type: TEMPORARY_VIEW
+  >     source_code_location {
+  >       file_name: "/tmp/wire/stock/transformations/c_python.py"
+  >       line_number: 13
+  >     }
+  >   }
+  > }
+  < define_output_result {
+  <   resolved_identifier {
+  <     table_name: "v"
+  <   }
+  < }
+> ExecutePlan sql_command
+  >ctx dataflow_graph_id: "<uuid>"
+  >ctx dataflow_graph_id: "<uuid>"
+  >ctx flow_name: "v"
+  > sql_command {
+  >   input {
+  >     common {
+  >       plan_id: <n>
+  >     }
+  >     sql {
+  >       query: "SELECT * FROM a"
+  >     }
+  >   }
+  > }
+> ExecutePlan pipeline_command
+  >ctx dataflow_graph_id: "<uuid>"
+  > pipeline_command {
+  >   define_flow {
+  >     dataflow_graph_id: "<uuid>"
+  >     flow_name: "v"
+  >     target_dataset_name: "v"
+  >     source_code_location {
+  >       file_name: "/tmp/wire/stock/transformations/c_python.py"
+  >       line_number: 13
+  >     }
+  >     relation_flow_details {
+  >       relation {
+  >         common {
+  >           plan_id: <n>
+  >         }
+  >         sql {
+  >           query: "SELECT * FROM a"
+  >         }
+  >       }
+  >     }
+  >   }
+  > }
+  < define_flow_result {
+  <   resolved_identifier {
+  <     table_name: "v"
+  <   }
+  < }
+> ExecutePlan pipeline_command
+  >ctx dataflow_graph_id: "<uuid>"
+  > pipeline_command {
+  >   define_output {
+  >     dataflow_graph_id: "<uuid>"
+  >     output_name: "sink_t"
+  >     output_type: TABLE
+  >     source_code_location {
+  >       file_name: "/tmp/wire/stock/transformations/c_python.py"
+  >       line_number: 17
+  >     }
+  >     table_details {
+  >       schema_string: "id LONG, k LONG"
+  >     }
+  >   }
+  > }
+  < define_output_result {
+  <   resolved_identifier {
+  <     catalog_name: "spark_catalog"
+  <     namespace: "default"
+  <     table_name: "sink_t"
+  <   }
+  < }
+> ExecutePlan pipeline_command
+  >ctx dataflow_graph_id: "<uuid>"
+  > pipeline_command {
+  >   define_flow {
+  >     dataflow_graph_id: "<uuid>"
+  >     flow_name: "into_sink"
+  >     target_dataset_name: "sink_t"
+  >     source_code_location {
+  >       file_name: "/tmp/wire/stock/transformations/c_python.py"
+  >       line_number: 20
+  >     }
+  >     relation_flow_details {
+  >       relation {
+  >         common {
+  >           plan_id: <n>
+  >         }
+  >         read {
+  >           named_table {
+  >             unparsed_identifier: "a"
+  >           }
+  >           is_streaming: true
+  >         }
+  >       }
+  >     }
+  >   }
+  > }
+  < define_flow_result {
+  <   resolved_identifier {
+  <     catalog_name: "spark_catalog"
+  <     namespace: "default"
+  <     table_name: "into_sink"
+  <   }
+  < }
+> ExecutePlan pipeline_command
+  > pipeline_command {
+  >   define_sql_graph_elements {
+  >     dataflow_graph_id: "<uuid>"
+  >     sql_file_path: "transformations/a_views.sql"
+  >     sql_text: "CREATE MATERIALIZED VIEW a COMMENT \'numbers\' AS SELECT id, id % 2 AS k FROM range(4);\n-- a comment between statements\nCREATE TEMPORARY VIEW t AS SELECT * FROM a;\nCREATE MATERIALIZED VIEW b PARTITIONED BY (k) TBLPROPERTIES (\'p\' = \'q\') AS SELECT count(*) AS n, k FROM t GROUP BY k;\n"
+  >   }
+  > }
+> ExecutePlan pipeline_command
+  > pipeline_command {
+  >   define_sql_graph_elements {
+  >     dataflow_graph_id: "<uuid>"
+  >     sql_file_path: "transformations/b_streams.sql"
+  >     sql_text: "CREATE STREAMING TABLE st;\nCREATE FLOW st_flow AS INSERT INTO st BY NAME SELECT * FROM STREAM a;\n"
+  >   }
+  > }
+> ExecutePlan pipeline_command
+  > pipeline_command {
+  >   start_run {
+  >     dataflow_graph_id: "<uuid>"
+  >     full_refresh_all: false
+  >     dry: true
+  >     storage: "file:///tmp/wire/stock/storage"
+  >   }
+  > }
+  < event 'Run is COMPLETED.'
+  | Loading pipeline spec from /tmp/wire/stock/spark-pipeline.yml...
+  | Creating Spark session...
+  | Creating dataflow graph...
+  | Registering graph elements...
+  | Loading definitions. Root directory: '/tmp/wire/stock'.
+  | Found 3 files matching glob 'transformations/**/*'
+  | Importing /tmp/wire/stock/transformations/c_python.py...
+  | Registering SQL file /tmp/wire/stock/transformations/a_views.sql...
+  | Registering SQL file /tmp/wire/stock/transformations/b_streams.sql...
+  | Starting run...
+  | Run is COMPLETED.
+  exit 0
+
+$ spark-pipelines run --remote sc://localhost
+> ExecutePlan pipeline_command
+  > pipeline_command {
+  >   start_run {
+  >     dataflow_graph_id: "<uuid>"
+  >     full_refresh_all: false
+  >     dry: false
+  >     storage: "file:///tmp/wire/stock/storage"
+  >   }
+  > }
+  < event 'Flow spark_catalog.default.m is QUEUED.'
+  < event 'Flow spark_catalog.default.b is QUEUED.'
+  < event 'Flow spark_catalog.default.st_flow is QUEUED.'
+  < event 'Flow spark_catalog.default.a is QUEUED.'
+  < event 'Flow spark_catalog.default.into_sink is QUEUED.'
+  < event 'Flow spark_catalog.default.a is PLANNING.'
+  < event 'Flow spark_catalog.default.a is STARTING.'
+  < event 'Flow spark_catalog.default.a is RUNNING.'
+  < event 'Flow spark_catalog.default.a has COMPLETED.'
+  < event 'Flow spark_catalog.default.m is PLANNING.'
+  < event 'Flow spark_catalog.default.m is STARTING.'
+  < event 'Flow spark_catalog.default.m is RUNNING.'
+  < event 'Flow spark_catalog.default.into_sink is STARTING.'
+  < event 'Flow spark_catalog.default.into_sink is RUNNING.'
+  < event 'Flow spark_catalog.default.b is PLANNING.'
+  < event 'Flow spark_catalog.default.b is STARTING.'
+  < event 'Flow spark_catalog.default.b is RUNNING.'
+  < event 'Flow spark_catalog.default.st_flow is STARTING.'
+  < event 'Flow spark_catalog.default.st_flow is RUNNING.'
+  < event 'Flow spark_catalog.default.m has COMPLETED.'
+  < event 'Flow spark_catalog.default.st_flow has COMPLETED.'
+  < event 'Flow spark_catalog.default.into_sink has COMPLETED.'
+  < event 'Flow spark_catalog.default.b has COMPLETED.'
+  < event 'Run is COMPLETED.'
+  | Loading pipeline spec from /tmp/wire/stock/spark-pipeline.yml...
+  | Creating Spark session...
+  | Creating dataflow graph...
+  | Registering graph elements...
+  | Loading definitions. Root directory: '/tmp/wire/stock'.
+  | Found 3 files matching glob 'transformations/**/*'
+  | Importing /tmp/wire/stock/transformations/c_python.py...
+  | Registering SQL file /tmp/wire/stock/transformations/a_views.sql...
+  | Registering SQL file /tmp/wire/stock/transformations/b_streams.sql...
+  | Starting run...
+  | Flow spark_catalog.default.m is QUEUED.
+  | Flow spark_catalog.default.b is QUEUED.
+  | Flow spark_catalog.default.st_flow is QUEUED.
+  | Flow spark_catalog.default.a is QUEUED.
+  | Flow spark_catalog.default.into_sink is QUEUED.
+  | Flow spark_catalog.default.a is PLANNING.
+  | Flow spark_catalog.default.a is STARTING.
+  | Flow spark_catalog.default.a is RUNNING.
+  | Flow spark_catalog.default.a has COMPLETED.
+  | Flow spark_catalog.default.m is PLANNING.
+  | Flow spark_catalog.default.m is STARTING.
+  | Flow spark_catalog.default.m is RUNNING.
+  | Flow spark_catalog.default.into_sink is STARTING.
+  | Flow spark_catalog.default.into_sink is RUNNING.
+  | Flow spark_catalog.default.b is PLANNING.
+  | Flow spark_catalog.default.b is STARTING.
+  | Flow spark_catalog.default.b is RUNNING.
+  | Flow spark_catalog.default.st_flow is STARTING.
+  | Flow spark_catalog.default.st_flow is RUNNING.
+  | Flow spark_catalog.default.m has COMPLETED.
+  | Flow spark_catalog.default.st_flow has COMPLETED.
+  | Flow spark_catalog.default.into_sink has COMPLETED.
+  | Flow spark_catalog.default.b has COMPLETED.
+  | Run is COMPLETED.
+  exit 0
+
+$ spark-pipelines run --refresh a --full-refresh st --remote sc://localhost
+> ExecutePlan pipeline_command
+  > pipeline_command {
+  >   start_run {
+  >     dataflow_graph_id: "<uuid>"
+  >     full_refresh_selection: "st"
+  >     full_refresh_all: false
+  >     refresh_selection: "a"
+  >     dry: false
+  >     storage: "file:///tmp/wire/stock/storage"
+  >   }
+  > }
+  < event 'Flow spark_catalog.default.a is QUEUED.'
+  < event 'Flow spark_catalog.default.st_flow is QUEUED.'
+  < event "Flow 'spark_catalog.default.b' is EXCLUDED."
+  < event "Flow 'spark_catalog.default.m' is EXCLUDED."
+  < event "Flow 'spark_catalog.default.into_sink' is EXCLUDED."
+  < event 'Flow spark_catalog.default.a is PLANNING.'
+  < event 'Flow spark_catalog.default.a is STARTING.'
+  < event 'Flow spark_catalog.default.a is RUNNING.'
+  < event 'Flow spark_catalog.default.a has COMPLETED.'
+  < event 'Flow spark_catalog.default.st_flow is STARTING.'
+  < event 'Flow spark_catalog.default.st_flow is RUNNING.'
+  < event 'Flow spark_catalog.default.st_flow has COMPLETED.'
+  < event 'Run is COMPLETED.'
+  | Loading pipeline spec from /tmp/wire/stock/spark-pipeline.yml...
+  | Creating Spark session...
+  | Creating dataflow graph...
+  | Registering graph elements...
+  | Loading definitions. Root directory: '/tmp/wire/stock'.
+  | Found 3 files matching glob 'transformations/**/*'
+  | Importing /tmp/wire/stock/transformations/c_python.py...
+  | Registering SQL file /tmp/wire/stock/transformations/a_views.sql...
+  | Registering SQL file /tmp/wire/stock/transformations/b_streams.sql...
+  | Starting run...
+  | Flow spark_catalog.default.a is QUEUED.
+  | Flow spark_catalog.default.st_flow is QUEUED.
+  | Flow 'spark_catalog.default.b' is EXCLUDED.
+  | Flow 'spark_catalog.default.m' is EXCLUDED.
+  | Flow 'spark_catalog.default.into_sink' is EXCLUDED.
+  | Flow spark_catalog.default.a is PLANNING.
+  | Flow spark_catalog.default.a is STARTING.
+  | Flow spark_catalog.default.a is RUNNING.
+  | Flow spark_catalog.default.a has COMPLETED.
+  | Flow spark_catalog.default.st_flow is STARTING.
+  | Flow spark_catalog.default.st_flow is RUNNING.
+  | Flow spark_catalog.default.st_flow has COMPLETED.
+  | Run is COMPLETED.
+  exit 0
+
+$ spark-pipelines run --full-refresh-all --remote sc://localhost
+> ExecutePlan pipeline_command
+  > pipeline_command {
+  >   start_run {
+  >     dataflow_graph_id: "<uuid>"
+  >     full_refresh_all: true
+  >     dry: false
+  >     storage: "file:///tmp/wire/stock/storage"
+  >   }
+  > }
+  < event 'Flow spark_catalog.default.b is QUEUED.'
+  < event 'Flow spark_catalog.default.into_sink is QUEUED.'
+  < event 'Flow spark_catalog.default.m is QUEUED.'
+  < event 'Flow spark_catalog.default.a is QUEUED.'
+  < event 'Flow spark_catalog.default.st_flow is QUEUED.'
+  < event 'Flow spark_catalog.default.a is PLANNING.'
+  < event 'Flow spark_catalog.default.a is STARTING.'
+  < event 'Flow spark_catalog.default.a is RUNNING.'
+  < event 'Flow spark_catalog.default.a has COMPLETED.'
+  < event 'Flow spark_catalog.default.m is PLANNING.'
+  < event 'Flow spark_catalog.default.m is STARTING.'
+  < event 'Flow spark_catalog.default.m is RUNNING.'
+  < event 'Flow spark_catalog.default.into_sink is STARTING.'
+  < event 'Flow spark_catalog.default.into_sink is RUNNING.'
+  < event 'Flow spark_catalog.default.b is PLANNING.'
+  < event 'Flow spark_catalog.default.b is STARTING.'
+  < event 'Flow spark_catalog.default.b is RUNNING.'
+  < event 'Flow spark_catalog.default.st_flow is STARTING.'
+  < event 'Flow spark_catalog.default.st_flow is RUNNING.'
+  < event 'Flow spark_catalog.default.m has COMPLETED.'
+  < event 'Flow spark_catalog.default.into_sink has COMPLETED.'
+  < event 'Flow spark_catalog.default.st_flow has COMPLETED.'
+  < event 'Flow spark_catalog.default.b has COMPLETED.'
+  < event 'Run is COMPLETED.'
+  | Loading pipeline spec from /tmp/wire/stock/spark-pipeline.yml...
+  | Creating Spark session...
+  | Creating dataflow graph...
+  | Registering graph elements...
+  | Loading definitions. Root directory: '/tmp/wire/stock'.
+  | Found 3 files matching glob 'transformations/**/*'
+  | Importing /tmp/wire/stock/transformations/c_python.py...
+  | Registering SQL file /tmp/wire/stock/transformations/a_views.sql...
+  | Registering SQL file /tmp/wire/stock/transformations/b_streams.sql...
+  | Starting run...
+  | Flow spark_catalog.default.b is QUEUED.
+  | Flow spark_catalog.default.into_sink is QUEUED.
+  | Flow spark_catalog.default.m is QUEUED.
+  | Flow spark_catalog.default.a is QUEUED.
+  | Flow spark_catalog.default.st_flow is QUEUED.
+  | Flow spark_catalog.default.a is PLANNING.
+  | Flow spark_catalog.default.a is STARTING.
+  | Flow spark_catalog.default.a is RUNNING.
+  | Flow spark_catalog.default.a has COMPLETED.
+  | Flow spark_catalog.default.m is PLANNING.
+  | Flow spark_catalog.default.m is STARTING.
+  | Flow spark_catalog.default.m is RUNNING.
+  | Flow spark_catalog.default.into_sink is STARTING.
+  | Flow spark_catalog.default.into_sink is RUNNING.
+  | Flow spark_catalog.default.b is PLANNING.
+  | Flow spark_catalog.default.b is STARTING.
+  | Flow spark_catalog.default.b is RUNNING.
+  | Flow spark_catalog.default.st_flow is STARTING.
+  | Flow spark_catalog.default.st_flow is RUNNING.
+  | Flow spark_catalog.default.m has COMPLETED.
+  | Flow spark_catalog.default.into_sink has COMPLETED.
+  | Flow spark_catalog.default.st_flow has COMPLETED.
+  | Flow spark_catalog.default.b has COMPLETED.
+  | Run is COMPLETED.
+  exit 0
+
+$ spark-pipelines run --remote sc://localhost
+> ExecutePlan pipeline_command
+  > pipeline_command {
+  >   start_run {
+  >     dataflow_graph_id: "<uuid>"
+  >     full_refresh_all: false
+  >     dry: false
+  >     storage: "file:///tmp/wire/failing/storage"
+  >   }
+  > }
+  < event 'Flow spark_catalog.default.f is QUEUED.'
+  < event 'Flow spark_catalog.default.f is PLANNING.'
+  < event 'Flow spark_catalog.default.f is STARTING.'
+  < event 'Flow spark_catalog.default.f is RUNNING.'
+  < event 'Flow \'spark_catalog.default.f\' has FAILED.\nError: [DIVIDE_BY_ZERO] Division by zero. Use `try_divide` to tolerate divisor being 0 and return NULL instead. If necessary set "spark.sql.ansi.enabled" to "false" to bypass this error. SQLSTATE: 22012\n== SQL (line 1, position 38) ==\n...E MATERIALIZED VIEW f AS SELECT 1 / 0 AS x\n                                   ^^^^^\n'
+  < event 'Flow spark_catalog.default.f is PLANNING.'
+  < event 'Flow spark_catalog.default.f is STARTING.'
+  < event 'Flow spark_catalog.default.f is RUNNING.'
+  < event 'Flow \'spark_catalog.default.f\' has FAILED.\nError: [DIVIDE_BY_ZERO] Division by zero. Use `try_divide` to tolerate divisor being 0 and return NULL instead. If necessary set "spark.sql.ansi.enabled" to "false" to bypass this error. SQLSTATE: 22012\n== SQL (line 1, position 38) ==\n...E MATERIALIZED VIEW f AS SELECT 1 / 0 AS x\n                                   ^^^^^\n'
+  < event 'Flow spark_catalog.default.f is PLANNING.'
+  < event 'Flow spark_catalog.default.f is STARTING.'
+  < event 'Flow spark_catalog.default.f is RUNNING.'
+  < event 'Flow \'spark_catalog.default.f\' has FAILED.\nError: [DIVIDE_BY_ZERO] Division by zero. Use `try_divide` to tolerate divisor being 0 and return NULL instead. If necessary set "spark.sql.ansi.enabled" to "false" to bypass this error. SQLSTATE: 22012\n== SQL (line 1, position 38) ==\n...E MATERIALIZED VIEW f AS SELECT 1 / 0 AS x\n                                   ^^^^^\n'
+  | Loading pipeline spec from /tmp/wire/failing/spark-pipeline.yml...
+  | Creating Spark session...
+  | Creating dataflow graph...
+  | Registering graph elements...
+  | Loading definitions. Root directory: '/tmp/wire/failing'.
+  | Found 1 files matching glob 'transformations/**/*'
+  | Registering SQL file /tmp/wire/failing/transformations/x.sql...
+  | Starting run...
+  | Flow spark_catalog.default.f is QUEUED.
+  | Flow spark_catalog.default.f is PLANNING.
+  | Flow spark_catalog.default.f is STARTING.
+  | Flow spark_catalog.default.f is RUNNING.
+  | Flow 'spark_catalog.default.f' has FAILED.
+  | Error: [DIVIDE_BY_ZERO] Division by zero. Use `try_divide` to tolerate divisor being 0 and return NULL instead. If necessary set "spark.sql.ansi.enabled" to "false" to bypass this error. SQLSTATE: 22012
+  | == SQL (line 1, position 38) ==
+  | ...E MATERIALIZED VIEW f AS SELECT 1 / 0 AS x
+  | 
+  | Flow spark_catalog.default.f is PLANNING.
+  | Flow spark_catalog.default.f is STARTING.
+  | Flow spark_catalog.default.f is RUNNING.
+  | Flow 'spark_catalog.default.f' has FAILED.
+  | Error: [DIVIDE_BY_ZERO] Division by zero. Use `try_divide` to tolerate divisor being 0 and return NULL instead. If necessary set "spark.sql.ansi.enabled" to "false" to bypass this error. SQLSTATE: 22012
+  | == SQL (line 1, position 38) ==
+  | ...E MATERIALIZED VIEW f AS SELECT 1 / 0 AS x
+  | 
+  | Flow spark_catalog.default.f is PLANNING.
+  | Flow spark_catalog.default.f is STARTING.
+  | Flow spark_catalog.default.f is RUNNING.
+  | Flow 'spark_catalog.default.f' has FAILED.
+  | Error: [DIVIDE_BY_ZERO] Division by zero. Use `try_divide` to tolerate divisor being 0 and return NULL instead. If necessary set "spark.sql.ansi.enabled" to "false" to bypass this error. SQLSTATE: 22012
+  | == SQL (line 1, position 38) ==
+  | ...E MATERIALIZED VIEW f AS SELECT 1 / 0 AS x
+  | 
+  | {"ts": "", "level": "ERROR", "logger": "SQLQueryContextLogger", "msg": "[DIVIDE_BY_ZERO] Division by zero. Use `try_divide` to tolerate divisor being 0 and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22012\n== SQL (line 1, position 38) ==\n...E MATERIALIZED VIEW f AS SELECT 1 / 0 AS x\n                                   ^^^^^\n", "c
+  |     run(
+  |     for result in iter:
+  | pyspark.errors.exceptions.connect.ArithmeticException: [DIVIDE_BY_ZERO] Division by zero. Use `try_divide` to tolerate divisor being 0 and return NULL instead. If necessary set "spark.sql.ansi.enabled" to "false" to bypass this error. SQLSTATE: 22012
+  | == SQL (line 1, position 38) ==
+  | ...E MATERIALIZED VIEW f AS SELECT 1 / 0 AS x
+  | 
+  exit 1
+
+$ spark-pipelines run --remote sc://localhost
+> ExecutePlan pipeline_command
+  > pipeline_command {
+  >   start_run {
+  >     dataflow_graph_id: "<uuid>"
+  >     full_refresh_all: false
+  >     dry: false
+  >     storage: "file:///tmp/wire/partition-first/storage"
+  >   }
+  > }
+  < event 'Flow spark_catalog.default.p is QUEUED.'
+  < event 'Flow spark_catalog.default.p is PLANNING.'
+  < event 'Flow spark_catalog.default.p is STARTING.'
+  < event 'Flow spark_catalog.default.p is RUNNING.'
+  < event "Flow 'spark_catalog.default.p' has FAILED.\nError: [INTERNAL_ERROR] The Spark SQL phase analysis failed with an internal error. You hit a bug in Spark or the Spark plugins you use. Please, report this bug to the corresponding communities or vendors, and provide the full stack trace. SQLSTATE: XX000\nassertion failed: Corrupted table metadata detected for table `spark_catalog`.`default`.`p`. The partition column names in the table schema do not match the declared partition columns. Table schema columns: [k, n] Declared partition columns: [k]. This indicates corrupted table metadata that needs to be repaired."
+  < event 'Flow spark_catalog.default.p is PLANNING.'
+  < event 'Flow spark_catalog.default.p is STARTING.'
+  < event 'Flow spark_catalog.default.p is RUNNING.'
+  < event "Flow 'spark_catalog.default.p' has FAILED.\nError: [INTERNAL_ERROR] The Spark SQL phase analysis failed with an internal error. You hit a bug in Spark or the Spark plugins you use. Please, report this bug to the corresponding communities or vendors, and provide the full stack trace. SQLSTATE: XX000\nassertion failed: Corrupted table metadata detected for table `spark_catalog`.`default`.`p`. The partition column names in the table schema do not match the declared partition columns. Table schema columns: [k, n] Declared partition columns: [k]. This indicates corrupted table metadata that needs to be repaired."
+  < event 'Flow spark_catalog.default.p is PLANNING.'
+  < event 'Flow spark_catalog.default.p is STARTING.'
+  < event 'Flow spark_catalog.default.p is RUNNING.'
+  < event "Flow 'spark_catalog.default.p' has FAILED.\nError: [INTERNAL_ERROR] The Spark SQL phase analysis failed with an internal error. You hit a bug in Spark or the Spark plugins you use. Please, report this bug to the corresponding communities or vendors, and provide the full stack trace. SQLSTATE: XX000\nassertion failed: Corrupted table metadata detected for table `spark_catalog`.`default`.`p`. The partition column names in the table schema do not match the declared partition columns. Table schema columns: [k, n] Declared partition columns: [k]. This indicates corrupted table metadata that needs to be repaired."
+  | Loading pipeline spec from /tmp/wire/partition-first/spark-pipeline.yml...
+  | Creating Spark session...
+  | Creating dataflow graph...
+  | Registering graph elements...
+  | Loading definitions. Root directory: '/tmp/wire/partition-first'.
+  | Found 1 files matching glob 'transformations/**/*'
+  | Registering SQL file /tmp/wire/partition-first/transformations/x.sql...
+  | Starting run...
+  | Flow spark_catalog.default.p is QUEUED.
+  | Flow spark_catalog.default.p is PLANNING.
+  | Flow spark_catalog.default.p is STARTING.
+  | Flow spark_catalog.default.p is RUNNING.
+  | Flow 'spark_catalog.default.p' has FAILED.
+  | Error: [INTERNAL_ERROR] The Spark SQL phase analysis failed with an internal error. You hit a bug in Spark or the Spark plugins you use. Please, report this bug to the corresponding communities or vendors, and provide the full stack trace. SQLSTATE: XX000
+  | assertion failed: Corrupted table metadata detected for table `spark_catalog`.`default`.`p`. The partition column names in the table schema do not match the declared partition columns. Table schema columns: [k, n] Declared partition columns: [k]. This indicates corrupted table metadata that needs to be repaired.
+  | Flow spark_catalog.default.p is PLANNING.
+  | Flow spark_catalog.default.p is STARTING.
+  | Flow spark_catalog.default.p is RUNNING.
+  | Flow 'spark_catalog.default.p' has FAILED.
+  | Error: [INTERNAL_ERROR] The Spark SQL phase analysis failed with an internal error. You hit a bug in Spark or the Spark plugins you use. Please, report this bug to the corresponding communities or vendors, and provide the full stack trace. SQLSTATE: XX000
+  | assertion failed: Corrupted table metadata detected for table `spark_catalog`.`default`.`p`. The partition column names in the table schema do not match the declared partition columns. Table schema columns: [k, n] Declared partition columns: [k]. This indicates corrupted table metadata that needs to be repaired.
+  | Flow spark_catalog.default.p is PLANNING.
+  | Flow spark_catalog.default.p is STARTING.
+  | Flow spark_catalog.default.p is RUNNING.
+  | Flow 'spark_catalog.default.p' has FAILED.
+  | Error: [INTERNAL_ERROR] The Spark SQL phase analysis failed with an internal error. You hit a bug in Spark or the Spark plugins you use. Please, report this bug to the corresponding communities or vendors, and provide the full stack trace. SQLSTATE: XX000
+  | assertion failed: Corrupted table metadata detected for table `spark_catalog`.`default`.`p`. The partition column names in the table schema do not match the declared partition columns. Table schema columns: [k, n] Declared partition columns: [k]. This indicates corrupted table metadata that needs to be repaired.
+  |     run(
+  |     for result in iter:
+  | pyspark.errors.exceptions.connect.SparkException: [INTERNAL_ERROR] The Spark SQL phase analysis failed with an internal error. You hit a bug in Spark or the Spark plugins you use. Please, report this bug to the corresponding communities or vendors, and provide the full stack trace. SQLSTATE: XX000
+  exit 1
+
+===== commands the stock client does not send
+
+--- an empty pipeline command
+  ! UnsupportedOperationException class=None sqlstate=None
+  ! COMMANDTYPE_NOT_SET not supported
+
+--- create: a catalog that does not exist
+  ! SparkException class=CATALOG_NOT_FOUND sqlstate=42P08
+  ! [CATALOG_NOT_FOUND] The catalog `nope` not found. Consider to set the SQL config "spark.sql.catalog.nope" to a catalog plugin. SQLSTATE: 42P08
+
+--- create: a database that does not exist
+  ! AnalysisException class=SCHEMA_NOT_FOUND sqlstate=42704
+  ! [SCHEMA_NOT_FOUND] The schema `spark_catalog`.`nope` cannot be found. Verify the spelling and correctness of the schema and catalog.
+  ! If you did not qualify the name with a catalog, verify the current_schema() output, or qualify the name with the correct catalog.
+  ! To tolerate the error on drop use DROP SCHEMA IF EXISTS. SQLSTATE: 42704
+
+--- define output: unknown graph
+  ! SparkException class=DATAFLOW_GRAPH_NOT_FOUND sqlstate=KD011
+  ! [DATAFLOW_GRAPH_NOT_FOUND] Dataflow graph with id <uuid> could not be found SQLSTATE: KD011
+
+--- define flow: unknown graph
+  ! SparkException class=DATAFLOW_GRAPH_NOT_FOUND sqlstate=KD011
+  ! [DATAFLOW_GRAPH_NOT_FOUND] Dataflow graph with id <uuid> could not be found SQLSTATE: KD011
+
+--- define SQL: unknown graph
+  ! SparkException class=DATAFLOW_GRAPH_NOT_FOUND sqlstate=KD011
+  ! [DATAFLOW_GRAPH_NOT_FOUND] Dataflow graph with id <uuid> could not be found SQLSTATE: KD011
+
+--- run: unknown graph
+  ! SparkException class=DATAFLOW_GRAPH_NOT_FOUND sqlstate=KD011
+  ! [DATAFLOW_GRAPH_NOT_FOUND] Dataflow graph with id <uuid> could not be found SQLSTATE: KD011
+
+--- drop: unknown graph
+  ok
+
+--- define output: no graph id
+  ! SparkException class=DATAFLOW_GRAPH_NOT_FOUND sqlstate=KD011
+  ! [DATAFLOW_GRAPH_NOT_FOUND] Dataflow graph with id  could not be found SQLSTATE: KD011
+
+--- create: no fields
+  < create_dataflow_graph_result {
+  <   dataflow_graph_id: "<uuid>"
+  < }
+  ok
+
+--- run: a graph with nothing in it
+  ! AnalysisException class=RUN_EMPTY_PIPELINE sqlstate=42617
+  ! [RUN_EMPTY_PIPELINE] Pipelines are expected to have at least one non-temporary dataset defined (tables, persisted views) but no non-temporary datasets were found in your pipeline.
+  ! Please verify that you have included the expected source files, and that your source code includes table definitions (e.g., CREATE MATERIALIZED VIEW in SQL code, @dp.table in python code). SQLSTATE: 42617
+
+--- output: no type
+  ! IllegalArgumentException class=None sqlstate=None
+  ! Unknown output type: OUTPUT_TYPE_UNSPECIFIED
+
+--- output: no name
+  ! ParseException class=PARSE_EMPTY_STATEMENT sqlstate=42617
+  ! [PARSE_EMPTY_STATEMENT] Syntax error, unexpected empty statement. SQLSTATE: 42617 (line 1, pos 0)
+  ! == SQL ==
+  ! ^^^
+
+--- output: materialized view
+  < define_output_result {
+  <   resolved_identifier {
+  <     catalog_name: "spark_catalog"
+  <     namespace: "default"
+  <     table_name: "o1"
+  <   }
+  < }
+  ok
+
+--- output: the same name again
+  < define_output_result {
+  <   resolved_identifier {
+  <     catalog_name: "spark_catalog"
+  <     namespace: "default"
+  <     table_name: "o1"
+  <   }
+  < }
+  ok
+
+--- output: the same name, another type
+  < define_output_result {
+  <   resolved_identifier {
+  <     catalog_name: "spark_catalog"
+  <     namespace: "default"
+  <     table_name: "O1"
+  <   }
+  < }
+  ok
+
+--- output: two-part name
+  < define_output_result {
+  <   resolved_identifier {
+  <     catalog_name: "spark_catalog"
+  <     namespace: "default"
+  <     table_name: "o2"
+  <   }
+  < }
+  ok
+
+--- output: unknown database
+  < define_output_result {
+  <   resolved_identifier {
+  <     catalog_name: "spark_catalog"
+  <     namespace: "nodb"
+  <     table_name: "o3"
+  <   }
+  < }
+  ok
+
+--- output: unknown catalog
+  < define_output_result {
+  <   resolved_identifier {
+  <     catalog_name: "nocat"
+  <     namespace: "default"
+  <     table_name: "o3"
+  <   }
+  < }
+  ok
+
+--- output: four-part name
+  ! UnsupportedOperationException class=None sqlstate=None
+  ! 4+ part table identifier a.b.c.d is not supported.
+
+--- output: temporary view
+  < define_output_result {
+  <   resolved_identifier {
+  <     table_name: "v1"
+  <   }
+  < }
+  ok
+
+--- output: temporary view, qualified
+  ! SparkException class=INTERNAL_ERROR sqlstate=XX000
+  ! [INTERNAL_ERROR] Cannot find main error class 'MULTIPART_TEMPORARY_VIEW_NAME_NOT_SUPPORTED' SQLSTATE: XX000
+
+--- output: sink
+  < define_output_result {
+  <   resolved_identifier {
+  <     table_name: "s1"
+  <   }
+  < }
+  ok
+
+--- output: sink, qualified
+  < define_output_result {
+  <   resolved_identifier {
+  <     namespace: "default"
+  <     table_name: "s2"
+  <   }
+  < }
+  ok
+
+--- output: sink, no details
+  < define_output_result {
+  <   resolved_identifier {
+  <     table_name: "s3"
+  <   }
+  < }
+  ok
+
+--- flow: no details
+  ! UnsupportedOperationException class=None sqlstate=None
+  ! Unsupported DefineFlow details case: DETAILS_NOT_SET
+
+--- flow: named as its target
+  < define_flow_result {
+  <   resolved_identifier {
+  <     catalog_name: "spark_catalog"
+  <     namespace: "default"
+  <     table_name: "o1"
+  <   }
+  < }
+  ok
+
+--- flow: the same name again
+  < define_flow_result {
+  <   resolved_identifier {
+  <     catalog_name: "spark_catalog"
+  <     namespace: "default"
+  <     table_name: "o1"
+  <   }
+  < }
+  ok
+
+--- flow: second flow into a materialized view
+  < define_flow_result {
+  <   resolved_identifier {
+  <     catalog_name: "spark_catalog"
+  <     namespace: "default"
+  <     table_name: "o1b"
+  <   }
+  < }
+  ok
+
+--- flow: once
+  ! AnalysisException class=DEFINE_FLOW_ONCE_OPTION_NOT_SUPPORTED sqlstate=0A000
+  ! [DEFINE_FLOW_ONCE_OPTION_NOT_SUPPORTED] Defining a one-time flow once1 with the 'once' option is not supported. SQLSTATE: 0A000
+
+--- flow: two-part name
+  ! AnalysisException class=MULTIPART_FLOW_NAME_NOT_SUPPORTED sqlstate=0A000
+  ! [MULTIPART_FLOW_NAME_NOT_SUPPORTED] Flow with multipart name 'default.f2' is not supported. SQLSTATE: 0A000
+
+--- flow: a target that is not defined
+  < define_flow_result {
+  <   resolved_identifier {
+  <     catalog_name: "spark_catalog"
+  <     namespace: "default"
+  <     table_name: "f3"
+  <   }
+  < }
+  ok
+
+--- flow: into the temporary view
+  < define_flow_result {
+  <   resolved_identifier {
+  <     table_name: "v1"
+  <   }
+  < }
+  ok
+
+--- run: this graph
+  ! AnalysisException class=PIPELINE_DUPLICATE_IDENTIFIERS.OUTPUT sqlstate=42710
+  ! [PIPELINE_DUPLICATE_IDENTIFIERS.OUTPUT] A duplicate identifier was found for elements registered in the pipeline's dataflow graph. Attempted to register a TABLE with identifier `spark_catalog`.`default`.`o1`, but a TABLE has already been registered with that identifier. Please ensure all outputs created within this pipeline have unique identifiers. SQLSTATE: 42710
+
+--- drop
+  ok
+
+--- drop: again
+  ok
+
+--- run: after the drop
+  ! SparkException class=DATAFLOW_GRAPH_NOT_FOUND sqlstate=KD011
+  ! [DATAFLOW_GRAPH_NOT_FOUND] Dataflow graph with id <uuid> could not be found SQLSTATE: KD011
+
+--- create
+  < create_dataflow_graph_result {
+  <   dataflow_graph_id: "<uuid>"
+  < }
+  ok
+
+--- SQL: empty text
+  ok
+
+--- run (dry): empty text
+  ! AnalysisException class=RUN_EMPTY_PIPELINE sqlstate=42617
+  ! [RUN_EMPTY_PIPELINE] Pipelines are expected to have at least one non-temporary dataset defined (tables, persisted views) but no non-temporary datasets were found in your pipeline.
+  ! Please verify that you have included the expected source files, and that your source code includes table definitions (e.g., CREATE MATERIALIZED VIEW in SQL code, @dp.table in python code). SQLSTATE: 42617
+
+--- drop
+  ok
+
+--- create
+  < create_dataflow_graph_result {
+  <   dataflow_graph_id: "<uuid>"
+  < }
+  ok
+
+--- SQL: only a comment
+  ok
+
+--- run (dry): only a comment
+  ! AnalysisException class=RUN_EMPTY_PIPELINE sqlstate=42617
+  ! [RUN_EMPTY_PIPELINE] Pipelines are expected to have at least one non-temporary dataset defined (tables, persisted views) but no non-temporary datasets were found in your pipeline.
+  ! Please verify that you have included the expected source files, and that your source code includes table definitions (e.g., CREATE MATERIALIZED VIEW in SQL code, @dp.table in python code). SQLSTATE: 42617
+
+--- drop
+  ok
+
+--- create
+  < create_dataflow_graph_result {
+  <   dataflow_graph_id: "<uuid>"
+  < }
+  ok
+
+--- SQL: a query
+  ! AnalysisException class=PIPELINE_SQL_GRAPH_ELEMENT_REGISTRATION_ERROR sqlstate=42000
+  ! [PIPELINE_SQL_GRAPH_ELEMENT_REGISTRATION_ERROR] Unsupported plan Project parsed from SQL query
+  ! Offending query:
+  ! SELECT 1
+  ! Query defined at f.sql:1 SQLSTATE: 42000
+
+--- run (dry): a query
+  ! AnalysisException class=RUN_EMPTY_PIPELINE sqlstate=42617
+  ! [RUN_EMPTY_PIPELINE] Pipelines are expected to have at least one non-temporary dataset defined (tables, persisted views) but no non-temporary datasets were found in your pipeline.
+  ! Please verify that you have included the expected source files, and that your source code includes table definitions (e.g., CREATE MATERIALIZED VIEW in SQL code, @dp.table in python code). SQLSTATE: 42617
+
+--- drop
+  ok
+
+--- create
+  < create_dataflow_graph_result {
+  <   dataflow_graph_id: "<uuid>"
+  < }
+  ok
+
+--- SQL: CREATE TABLE
+  ! AnalysisException class=PIPELINE_SQL_GRAPH_ELEMENT_REGISTRATION_ERROR sqlstate=42000
+  ! [PIPELINE_SQL_GRAPH_ELEMENT_REGISTRATION_ERROR] Unsupported plan CreateTable parsed from SQL query
+  ! Offending query:
+  ! CREATE TABLE q1 (id INT)
+  ! Query defined at f.sql:1 SQLSTATE: 42000
+
+--- run (dry): CREATE TABLE
+  ! AnalysisException class=RUN_EMPTY_PIPELINE sqlstate=42617
+  ! [RUN_EMPTY_PIPELINE] Pipelines are expected to have at least one non-temporary dataset defined (tables, persisted views) but no non-temporary datasets were found in your pipeline.
+  ! Please verify that you have included the expected source files, and that your source code includes table definitions (e.g., CREATE MATERIALIZED VIEW in SQL code, @dp.table in python code). SQLSTATE: 42617
+
+--- drop
+  ok
+
+--- create
+  < create_dataflow_graph_result {
+  <   dataflow_graph_id: "<uuid>"
+  < }
+  ok
+
+--- SQL: INSERT
+  ! AnalysisException class=PIPELINE_SQL_GRAPH_ELEMENT_REGISTRATION_ERROR sqlstate=42000
+  ! [PIPELINE_SQL_GRAPH_ELEMENT_REGISTRATION_ERROR] Unsupported plan InsertIntoStatement parsed from SQL query
+  ! Offending query:
+  ! INSERT INTO q1 VALUES (1)
+  ! Query defined at f.sql:1 SQLSTATE: 42000
+
+--- run (dry): INSERT
+  ! AnalysisException class=RUN_EMPTY_PIPELINE sqlstate=42617
+  ! [RUN_EMPTY_PIPELINE] Pipelines are expected to have at least one non-temporary dataset defined (tables, persisted views) but no non-temporary datasets were found in your pipeline.
+  ! Please verify that you have included the expected source files, and that your source code includes table definitions (e.g., CREATE MATERIALIZED VIEW in SQL code, @dp.table in python code). SQLSTATE: 42617
+
+--- drop
+  ok
+
+--- create
+  < create_dataflow_graph_result {
+  <   dataflow_graph_id: "<uuid>"
+  < }
+  ok
+
+--- SQL: DROP TABLE
+  ! AnalysisException class=PIPELINE_SQL_GRAPH_ELEMENT_REGISTRATION_ERROR sqlstate=42000
+  ! [PIPELINE_SQL_GRAPH_ELEMENT_REGISTRATION_ERROR] Unsupported plan DropTable parsed from SQL query
+  ! Offending query:
+  ! DROP TABLE IF EXISTS q1
+  ! Query defined at f.sql:1 SQLSTATE: 42000
+
+--- run (dry): DROP TABLE
+  ! AnalysisException class=RUN_EMPTY_PIPELINE sqlstate=42617
+  ! [RUN_EMPTY_PIPELINE] Pipelines are expected to have at least one non-temporary dataset defined (tables, persisted views) but no non-temporary datasets were found in your pipeline.
+  ! Please verify that you have included the expected source files, and that your source code includes table definitions (e.g., CREATE MATERIALIZED VIEW in SQL code, @dp.table in python code). SQLSTATE: 42617
+
+--- drop
+  ok
+
+--- create
+  < create_dataflow_graph_result {
+  <   dataflow_graph_id: "<uuid>"
+  < }
+  ok
+
+--- SQL: SET
+  ok
+
+--- run (dry): SET
+  < event 'Run is COMPLETED.'
+  ok
+
+--- drop
+  ok
+
+--- create
+  < create_dataflow_graph_result {
+  <   dataflow_graph_id: "<uuid>"
+  < }
+  ok
+
+--- SQL: USE an unknown database
+  ! AnalysisException class=PIPELINE_SQL_GRAPH_ELEMENT_REGISTRATION_ERROR sqlstate=42000
+  ! [PIPELINE_SQL_GRAPH_ELEMENT_REGISTRATION_ERROR] Unsupported plan SetCatalogAndNamespace parsed from SQL query
+  ! Offending query:
+  ! USE nodb
+  ! Query defined at f.sql:1 SQLSTATE: 42000
+
+--- run (dry): USE an unknown database
+  ! AnalysisException class=RUN_EMPTY_PIPELINE sqlstate=42617
+  ! [RUN_EMPTY_PIPELINE] Pipelines are expected to have at least one non-temporary dataset defined (tables, persisted views) but no non-temporary datasets were found in your pipeline.
+  ! Please verify that you have included the expected source files, and that your source code includes table definitions (e.g., CREATE MATERIALIZED VIEW in SQL code, @dp.table in python code). SQLSTATE: 42617
+
+--- drop
+  ok
+
+--- create
+  < create_dataflow_graph_result {
+  <   dataflow_graph_id: "<uuid>"
+  < }
+  ok
+
+--- SQL: USE DATABASE
+  ok
+
+--- run (dry): USE DATABASE
+  < event 'Run is COMPLETED.'
+  ok
+
+--- drop
+  ok
+
+--- create
+  < create_dataflow_graph_result {
+  <   dataflow_graph_id: "<uuid>"
+  < }
+  ok
+
+--- SQL: a syntax error
+  ! ParseException class=PARSE_SYNTAX_ERROR sqlstate=42601
+  ! [PARSE_SYNTAX_ERROR] Syntax error at or near '1': extra input '1'. SQLSTATE: 42601 (line 1, pos 40)
+  ! == SQL ==
+  ! CREATE MATERIALIZED VIEW s3 AS SELECT 1 1
+  ! ----------------------------------------^^^
+
+--- run (dry): a syntax error
+  ! AnalysisException class=RUN_EMPTY_PIPELINE sqlstate=42617
+  ! [RUN_EMPTY_PIPELINE] Pipelines are expected to have at least one non-temporary dataset defined (tables, persisted views) but no non-temporary datasets were found in your pipeline.
+  ! Please verify that you have included the expected source files, and that your source code includes table definitions (e.g., CREATE MATERIALIZED VIEW in SQL code, @dp.table in python code). SQLSTATE: 42617
+
+--- drop
+  ok
+
+--- create
+  < create_dataflow_graph_result {
+  <   dataflow_graph_id: "<uuid>"
+  < }
+  ok
+
+--- SQL: a materialized view with no query
+  ! ParseException class=_LEGACY_ERROR_TEMP_0035 sqlstate=None
+  ! Operation not allowed: Unable to find query for CREATE MATERIALIZED VIEW statement..
+  ! == SQL (line 1, position 1) ==
+  ! CREATE MATERIALIZED VIEW s4
+  ! ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+--- run (dry): a materialized view with no query
+  ! AnalysisException class=RUN_EMPTY_PIPELINE sqlstate=42617
+  ! [RUN_EMPTY_PIPELINE] Pipelines are expected to have at least one non-temporary dataset defined (tables, persisted views) but no non-temporary datasets were found in your pipeline.
+  ! Please verify that you have included the expected source files, and that your source code includes table definitions (e.g., CREATE MATERIALIZED VIEW in SQL code, @dp.table in python code). SQLSTATE: 42617
+
+--- drop
+  ok
+
+--- create
+  < create_dataflow_graph_result {
+  <   dataflow_graph_id: "<uuid>"
+  < }
+  ok
+
+--- SQL: IF NOT EXISTS
+  ok
+
+--- run (dry): IF NOT EXISTS
+  < event 'Run is COMPLETED.'
+  ok
+
+--- drop
+  ok
+
+--- create
+  < create_dataflow_graph_result {
+  <   dataflow_graph_id: "<uuid>"
+  < }
+  ok
+
+--- SQL: a duplicate in one file
+  ok
+
+--- run (dry): a duplicate in one file
+  ! AnalysisException class=PIPELINE_DUPLICATE_IDENTIFIERS.OUTPUT sqlstate=42710
+  ! [PIPELINE_DUPLICATE_IDENTIFIERS.OUTPUT] A duplicate identifier was found for elements registered in the pipeline's dataflow graph. Attempted to register a TABLE with identifier `spark_catalog`.`default`.`s6`, but a TABLE has already been registered with that identifier. Please ensure all outputs created within this pipeline have unique identifiers. SQLSTATE: 42710
+
+--- drop
+  ok
+
+--- create
+  < create_dataflow_graph_result {
+  <   dataflow_graph_id: "<uuid>"
+  < }
+  ok
+
+--- SQL: a streaming table with a batch query
+  ok
+
+--- run (dry): a streaming table with a batch query
+  ! AnalysisException class=INVALID_FLOW_QUERY_TYPE.BATCH_RELATION_FOR_STREAMING_TABLE sqlstate=42000
+  ! [INVALID_FLOW_QUERY_TYPE.BATCH_RELATION_FOR_STREAMING_TABLE] Flow `spark_catalog`.`default`.`s7` returns an invalid relation type. Streaming tables may only be defined by streaming relations, but the flow `spark_catalog`.`default`.`s7` attempts to write a batch relation to the streaming table `spark_catalog`.`default`.`s7`. Consider using the STREAM operator in Spark-SQL to convert the batch relation into a streaming relation, or populating the streaming table with an append once-flow instead. SQLSTATE: 42000
+
+--- drop
+  ok
+
+--- create
+  < create_dataflow_graph_result {
+  <   dataflow_graph_id: "<uuid>"
+  < }
+  ok
+
+--- SQL: CREATE VIEW
+  ok
+
+--- run (dry): CREATE VIEW
+  < event 'Run is COMPLETED.'
+  ok
+
+--- drop
+  ok
+
+--- create
+  < create_dataflow_graph_result {
+  <   dataflow_graph_id: "<uuid>"
+  < }
+  ok
+
+--- SQL: a flow into nothing
+  ok
+
+--- run (dry): a flow into nothing
+  ! AnalysisException class=RUN_EMPTY_PIPELINE sqlstate=42617
+  ! [RUN_EMPTY_PIPELINE] Pipelines are expected to have at least one non-temporary dataset defined (tables, persisted views) but no non-temporary datasets were found in your pipeline.
+  ! Please verify that you have included the expected source files, and that your source code includes table definitions (e.g., CREATE MATERIALIZED VIEW in SQL code, @dp.table in python code). SQLSTATE: 42617
+
+--- drop
+  ok
+
+--- create
+  < create_dataflow_graph_result {
+  <   dataflow_graph_id: "<uuid>"
+  < }
+  ok
+
+--- SQL: a flow without BY NAME
+  ! AnalysisException class=PIPELINE_SQL_GRAPH_ELEMENT_REGISTRATION_ERROR sqlstate=42000
+  ! [PIPELINE_SQL_GRAPH_ELEMENT_REGISTRATION_ERROR] Only INSERT INTO by name flows supported.
+  ! Offending query:
+  ! CREATE FLOW f1 AS INSERT INTO s9 SELECT 1
+  ! Query defined at f.sql:1 SQLSTATE: 42000
+
+--- run (dry): a flow without BY NAME
+  ! AnalysisException class=PIPELINE_DATASET_WITHOUT_FLOW sqlstate=0A000
+  ! [PIPELINE_DATASET_WITHOUT_FLOW] Pipeline dataset `spark_catalog`.`default`.`s9` does not have any defined flows. Please attach a query with the dataset's definition, or explicitly define at least one flow that writes to the dataset. SQLSTATE: 0A000
+
+--- drop
+  ok
+
+--- create
+  < create_dataflow_graph_result {
+  <   dataflow_graph_id: "<uuid>"
+  < }
+  ok
+
+--- SQL: INSERT OVERWRITE flow
+  ! AnalysisException class=PIPELINE_SQL_GRAPH_ELEMENT_REGISTRATION_ERROR sqlstate=42000
+  ! [PIPELINE_SQL_GRAPH_ELEMENT_REGISTRATION_ERROR] INSERT OVERWRITE flows not supported.
+  ! Offending query:
+  ! CREATE FLOW f2 AS INSERT OVERWRITE s9 SELECT 1 AS x
+  ! Query defined at f.sql:1 SQLSTATE: 42000
+
+--- run (dry): INSERT OVERWRITE flow
+  ! AnalysisException class=RUN_EMPTY_PIPELINE sqlstate=42617
+  ! [RUN_EMPTY_PIPELINE] Pipelines are expected to have at least one non-temporary dataset defined (tables, persisted views) but no non-temporary datasets were found in your pipeline.
+  ! Please verify that you have included the expected source files, and that your source code includes table definitions (e.g., CREATE MATERIALIZED VIEW in SQL code, @dp.table in python code). SQLSTATE: 42617
+
+--- drop
+  ok
+
+--- create
+  < create_dataflow_graph_result {
+  <   dataflow_graph_id: "<uuid>"
+  < }
+  ok
+
+--- SQL: one view
+  ok
+
+--- run: no storage
+  ! IllegalArgumentException class=None sqlstate=None
+  ! Storage must be specified to start a run.
+
+--- run: storage is a relative path
+  ! SparkException class=PIPELINE_STORAGE_ROOT_INVALID sqlstate=42K03
+  ! [PIPELINE_STORAGE_ROOT_INVALID] Pipeline storage root must be an absolute path with a URI scheme (e.g., file://, s3a://, hdfs://). Got: `rel/path`. SQLSTATE: 42K03
+
+--- run: full_refresh_all and a selection
+  ! IllegalArgumentException class=None sqlstate=None
+  ! Cannot specify a subset to refresh when full refresh all is set to true.
+
+--- run: one name in both selections
+  ! IllegalArgumentException class=None sqlstate=None
+  ! Datasets specified for refresh and full refresh cannot overlap: `spark_catalog`.`default`.`z1`
+
+--- run: a qualified name in the selection
+  < event 'Flow spark_catalog.default.z1 is QUEUED.'
+  < event 'Flow spark_catalog.default.z1 is PLANNING.'
+  < event 'Flow spark_catalog.default.z1 is STARTING.'
+  < event 'Flow spark_catalog.default.z1 is RUNNING.'
+  < event 'Flow spark_catalog.default.z1 has COMPLETED.'
+  < event 'Run is COMPLETED.'
+  ok
+
+--- run
+  ! UnknownException class=SPARK_CONNECT_ILLEGAL_STATE.EXECUTION_STATE_EXECUTE_HOLDER_ALREADY_EXISTS_GRAPH sqlstate=XXSC0
+  ! (org.apache.spark.SparkIllegalStateException) [SPARK_CONNECT_ILLEGAL_STATE.EXECUTION_STATE_EXECUTE_HOLDER_ALREADY_EXISTS_GRAPH] Spark Connect encountered an illegal state condition. Pipeline execution for graph ID <uuid> already exists. Stop the existing execution before starting a new one. SQLSTATE: XXSC0
+
+--- run: the same graph a second time
+  ! UnknownException class=SPARK_CONNECT_ILLEGAL_STATE.EXECUTION_STATE_EXECUTE_HOLDER_ALREADY_EXISTS_GRAPH sqlstate=XXSC0
+  ! (org.apache.spark.SparkIllegalStateException) [SPARK_CONNECT_ILLEGAL_STATE.EXECUTION_STATE_EXECUTE_HOLDER_ALREADY_EXISTS_GRAPH] Spark Connect encountered an illegal state condition. Pipeline execution for graph ID <uuid> already exists. Stop the existing execution before starting a new one. SQLSTATE: XXSC0
+
+--- run: the graph of another session
+  ! SparkException class=DATAFLOW_GRAPH_NOT_FOUND sqlstate=KD011
+  ! [DATAFLOW_GRAPH_NOT_FOUND] Dataflow graph with id <uuid> could not be found SQLSTATE: KD011
