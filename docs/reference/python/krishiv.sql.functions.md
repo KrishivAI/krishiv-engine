@@ -4429,7 +4429,7 @@ Not available: time windows through the Column API are not implemented.
 def xpath(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath`.
 
 ### `xpath_boolean`
 
@@ -4437,7 +4437,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_boolean(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_boolean`.
 
 ### `xpath_double`
 
@@ -4445,7 +4445,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_double(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_double`.
 
 ### `xpath_float`
 
@@ -4453,7 +4453,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_float(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_float`.
 
 ### `xpath_int`
 
@@ -4461,7 +4461,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_int(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_int`.
 
 ### `xpath_long`
 
@@ -4469,7 +4469,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_long(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_long`.
 
 ### `xpath_number`
 
@@ -4477,7 +4477,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_number(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_number`.
 
 ### `xpath_short`
 
@@ -4485,7 +4485,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_short(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_short`.
 
 ### `xpath_string`
 
@@ -4493,7 +4493,7 @@ Not supported by the engine yet: calling it raises `UnsupportedOperationExceptio
 def xpath_string(xml: ColumnOrName, path: ColumnOrName) -> Column
 ```
 
-Not supported by the engine yet: calling it raises `UnsupportedOperationException`.
+Calls the registry function `xpath_string`.
 
 ### `xxhash64`
 

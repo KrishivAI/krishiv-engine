@@ -502,7 +502,7 @@ impl Stream {
 impl Decode for Stream {
     fn merge_field(&mut self, tag: u32, wire: u8, r: &mut Wire<'_>) -> Result<(), ProtoError> {
         match tag {
-            1 => self.kind = Some(r.int32(tag, wire)?),
+            1 => self.kind = Some(r.enumeration::<stream::Kind>(tag, wire)?),
             2 => self.column = Some(r.uint32(tag, wire)?),
             3 => self.length = Some(r.uint64(tag, wire)?),
             _ => r.skip(wire)?,
@@ -586,7 +586,7 @@ impl ColumnEncoding {
 impl Decode for ColumnEncoding {
     fn merge_field(&mut self, tag: u32, wire: u8, r: &mut Wire<'_>) -> Result<(), ProtoError> {
         match tag {
-            1 => self.kind = Some(r.int32(tag, wire)?),
+            1 => self.kind = Some(r.enumeration::<column_encoding::Kind>(tag, wire)?),
             2 => self.dictionary_size = Some(r.uint32(tag, wire)?),
             _ => r.skip(wire)?,
         }
@@ -693,7 +693,7 @@ impl Type {
 impl Decode for Type {
     fn merge_field(&mut self, tag: u32, wire: u8, r: &mut Wire<'_>) -> Result<(), ProtoError> {
         match tag {
-            1 => self.kind = Some(r.int32(tag, wire)?),
+            1 => self.kind = Some(r.enumeration::<r#type::Kind>(tag, wire)?),
             2 => r.repeated_uint32(tag, wire, &mut self.subtypes)?,
             3 => r.repeated_string(tag, wire, &mut self.field_names)?,
             4 => self.maximum_length = Some(r.uint32(tag, wire)?),
@@ -963,7 +963,7 @@ impl Decode for PostScript {
     fn merge_field(&mut self, tag: u32, wire: u8, r: &mut Wire<'_>) -> Result<(), ProtoError> {
         match tag {
             1 => self.footer_length = Some(r.uint64(tag, wire)?),
-            2 => self.compression = Some(r.int32(tag, wire)?),
+            2 => self.compression = Some(r.enumeration::<CompressionKind>(tag, wire)?),
             3 => self.compression_block_size = Some(r.uint64(tag, wire)?),
             4 => r.repeated_uint32(tag, wire, &mut self.version)?,
             5 => self.metadata_length = Some(r.uint64(tag, wire)?),
