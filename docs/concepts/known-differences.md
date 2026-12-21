@@ -553,7 +553,6 @@ join follows Spark's dynamic partition pruning, with these differences:
   and raises the first failing expression's, so the error class is the same and the value it names can differ. With
   the setting on, both raise the first failing variant column's error.
 
-
 ## Temporary views whose names differ only in case
 
 With `spark.sql.caseSensitive=true`, `Foo` and `foo` are two temporary views, as in Spark. One query that reads
