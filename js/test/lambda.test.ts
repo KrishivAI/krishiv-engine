@@ -67,6 +67,20 @@ describe("stack, log and unixTimestamp", () => {
   it("stack takes the row count as a number", () => {
     expect(f.stack(2, "a", "b", "c", "d").sql).toBe("stack(2, `a`, `b`, `c`, `d`)");
   });
+  it("a callback that ignores trailing arguments still gets the arity Spark requires", () => {
+    expect(norm(f.transformKeys("m", (k) => k))).toBe("transform_keys(`m`, (L0x, L0y) -> L0x)");
+    expect(norm(f.mapZipWith("a", "b", (k) => k))).toBe("map_zip_with(`a`, `b`, (L0x, L0y, L0z) -> L0x)");
+    expect(norm(f.aggregate("a", "z", (acc) => acc))).toBe("aggregate(`a`, `z`, (L0x, L0y) -> L0x)");
+  });
+
+  it("a callback that wants more arguments than the function passes is refused", () => {
+    expect(() => f.exists("a", ((x: Column, y: Column) => x) as never)).toThrow(/WRONG_NUM_ARGS/);
+  });
+
+  it("log of a number is ln of a DOUBLE literal", () => {
+    expect(f.log(10).sql).toBe("ln(10.0D)");
+  });
+
   it("log is ln of one column and log(base, column) of two", () => {
     expect(f.log("a").sql).toBe("ln(`a`)");
     expect(f.log(2, "a").sql).toBe("log(2.0D, `a`)");

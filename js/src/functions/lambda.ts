@@ -13,12 +13,15 @@ let nextLambda = 0;
 const BASES = ["x", "y", "z"] as const;
 
 /** An arrow function of one to three parameters, as PySpark's lambdas are, as SQL's `x -> body`. */
-function lambda(f: (...args: Column[]) => Column, what: string): Column {
+function lambda(f: (...args: Column[]) => Column, what: string, arity?: number): Column {
   if (typeof f !== "function") throw new TypeError(`${what}: expected a function, got ${typeof f}`);
-  const n = f.length;
-  if (n < 1 || n > 3) {
+  // A function that fixes its arity (map_filter takes two) builds that many parameters whatever `f.length` says, so
+  // `k => k` still gives Spark the two it requires; transform and filter take one or two, so `f.length` decides
+  // (a default-valued parameter does not count in `length`: write `(x, i) => ...`).
+  const n = arity ?? f.length;
+  if (n < 1 || n > 3 || (arity !== undefined && f.length > arity)) {
     throw new TypeError(
-      `[WRONG_NUM_ARGS_FOR_HIGHER_ORDER_FUNCTION] ${what}: the function should take between 1 and 3 arguments, but takes ${n}.`,
+      `[WRONG_NUM_ARGS_FOR_HIGHER_ORDER_FUNCTION] ${what}: the function should take between 1 and 3 arguments, but takes ${arity !== undefined ? f.length : n}.`,
     );
   }
   // Fresh names, so a lambda inside a lambda never captures its parent's variable.
@@ -40,12 +43,12 @@ export function transform(column: ColumnOrName, f: (x: Column, i: Column) => Col
 
 /** Spark's `exists`: whether `f(element)` holds for at least one element. */
 export function exists(column: ColumnOrName, f: (x: Column) => Column): Column {
-  return s.call("exists", [s.name(column), lambda(f, "exists")]);
+  return s.call("exists", [s.name(column), lambda(f, "exists", 1)]);
 }
 
 /** Spark's `forall`: whether `f(element)` holds for every element. */
 export function forall(column: ColumnOrName, f: (x: Column) => Column): Column {
-  return s.call("forall", [s.name(column), lambda(f, "forall")]);
+  return s.call("forall", [s.name(column), lambda(f, "forall", 1)]);
 }
 
 /** Spark's `filter`: the elements for which `f(element)` or `f(element, index)` holds. */
@@ -60,8 +63,8 @@ export function aggregate(
   merge: (acc: Column, x: Column) => Column,
   finish?: (acc: Column) => Column,
 ): Column {
-  const args = [s.name(column), s.name(initialValue), lambda(merge, "aggregate")];
-  if (finish !== undefined) args.push(lambda(finish, "aggregate"));
+  const args = [s.name(column), s.name(initialValue), lambda(merge, "aggregate", 2)];
+  if (finish !== undefined) args.push(lambda(finish, "aggregate", 1));
   return s.call("aggregate", args);
 }
 
@@ -72,19 +75,19 @@ export function reduce(
   merge: (acc: Column, x: Column) => Column,
   finish?: (acc: Column) => Column,
 ): Column {
-  const args = [s.name(column), s.name(initialValue), lambda(merge, "reduce")];
-  if (finish !== undefined) args.push(lambda(finish, "reduce"));
+  const args = [s.name(column), s.name(initialValue), lambda(merge, "reduce", 2)];
+  if (finish !== undefined) args.push(lambda(finish, "reduce", 1));
   return s.call("reduce", args);
 }
 
 /** Spark's `zip_with`: the arrays merged element by element with `f(left, right)`. */
 export function zipWith(left: ColumnOrName, right: ColumnOrName, f: (l: Column, r: Column) => Column): Column {
-  return s.call("zip_with", [s.name(left), s.name(right), lambda(f, "zipWith")]);
+  return s.call("zip_with", [s.name(left), s.name(right), lambda(f, "zipWith", 2)]);
 }
 
 /** Spark's `map_filter`: the entries for which `f(key, value)` holds. */
 export function mapFilter(column: ColumnOrName, f: (k: Column, v: Column) => Column): Column {
-  return s.call("map_filter", [s.name(column), lambda(f, "mapFilter")]);
+  return s.call("map_filter", [s.name(column), lambda(f, "mapFilter", 2)]);
 }
 
 /** Spark's `map_zip_with`: the maps merged by key with `f(key, value1, value2)`. */
@@ -93,23 +96,23 @@ export function mapZipWith(
   col2: ColumnOrName,
   f: (k: Column, v1: Column, v2: Column) => Column,
 ): Column {
-  return s.call("map_zip_with", [s.name(col1), s.name(col2), lambda(f, "mapZipWith")]);
+  return s.call("map_zip_with", [s.name(col1), s.name(col2), lambda(f, "mapZipWith", 3)]);
 }
 
 /** Spark's `transform_keys`: the map with the keys `f(key, value)`. */
 export function transformKeys(column: ColumnOrName, f: (k: Column, v: Column) => Column): Column {
-  return s.call("transform_keys", [s.name(column), lambda(f, "transformKeys")]);
+  return s.call("transform_keys", [s.name(column), lambda(f, "transformKeys", 2)]);
 }
 
 /** Spark's `transform_values`: the map with the values `f(key, value)`. */
 export function transformValues(column: ColumnOrName, f: (k: Column, v: Column) => Column): Column {
-  return s.call("transform_values", [s.name(column), lambda(f, "transformValues")]);
+  return s.call("transform_values", [s.name(column), lambda(f, "transformValues", 2)]);
 }
 
 /** Spark's `array_sort`: ascending, nulls last, or by `comparator(left, right)` (a negative integer, 0 or a positive one). */
 export function arraySort(column: ColumnOrName, comparator?: (l: Column, r: Column) => Column): Column {
   const args = [s.name(column)];
-  if (comparator !== undefined) args.push(lambda(comparator, "arraySort"));
+  if (comparator !== undefined) args.push(lambda(comparator, "arraySort", 2));
   return s.call("array_sort", args);
 }
 
@@ -120,7 +123,7 @@ export function stack(...cols: (ColumnOrName | number | bigint)[]): Column {
 
 /** Spark's `ln` for one argument; with two, `log(base, column)`. A number is a DOUBLE literal; a string names a column. */
 export function log(arg1: ColumnOrName | number, arg2?: ColumnOrName): Column {
-  if (arg2 === undefined) return s.call("ln", [s.name(arg1 as ColumnOrName)]);
+  if (arg2 === undefined) return s.call("ln", [s.nameOrDouble(arg1)]);
   return s.call("log", [s.nameOrDouble(arg1), s.name(arg2)]);
 }
 
