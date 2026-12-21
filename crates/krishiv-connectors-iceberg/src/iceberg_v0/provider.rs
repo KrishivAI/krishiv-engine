@@ -39,7 +39,8 @@ use krishiv_common::config::{
 };
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::planner::{
-    RowLevelOperation, RowLevelTable, TableCapabilities, TableProvider, WriteMode, WriteRequest,
+    MetadataAnswer, MetadataQuestion, RowLevelOperation, RowLevelTable, TableCapabilities,
+    TableProvider, WriteMode, WriteRequest,
 };
 use krishiv_exec::{
     FileScan, FilterPushdown, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown,
@@ -532,6 +533,33 @@ impl TableProvider for IcebergTableProvider {
 
     fn scan_units(&self) -> Option<u64> {
         Some(super::stats::scan_units(&self.scan.entries))
+    }
+
+    /// Every data file is Parquet, whose row groups declare their rows. With
+    /// a delete file the scan keeps a column, as it does when a file needs the
+    /// mixed-spec check.
+    fn reads_rows_without_columns(&self) -> bool {
+        let s = &self.scan;
+        s.index.is_empty() && !s.entries.iter().any(|e| s.env.needs_mixed_check(e))
+    }
+
+    /// From the manifests (`metadata_answer.rs`), unless the snapshot has a
+    /// delete file or a scan may skip files.
+    fn answer(&self, question: &MetadataQuestion) -> Option<MetadataAnswer> {
+        let s = &self.scan;
+        let options = &s.parts.scan_options;
+        if options.ignore_corrupt_files || options.ignore_missing_files || !s.index.is_empty() {
+            return None;
+        }
+        super::metadata_answer::Manifests {
+            entries: &s.entries,
+            files: &s.files,
+            fields: &s.snapshot.fields,
+            partitions: &s.parts.constant_columns,
+            constants: &s.parts.constants,
+            mixed: &s.env.mixed,
+        }
+        .answer(question)
     }
 
     /// `BATCH_WRITE`, `TRUNCATE`, `OVERWRITE_BY_FILTER` and

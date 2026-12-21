@@ -29,6 +29,7 @@
 
 pub mod avro;
 mod binary_file;
+pub mod calendar_switch;
 mod commit;
 pub mod commit_log;
 mod constants;
