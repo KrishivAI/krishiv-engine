@@ -215,6 +215,18 @@ pub struct EpochContext {
     pub watermark: WatermarkView,
 }
 
+/// Which profile created an epoch's record (S4 §1): informational for replay and `system.*`,
+/// never used to decide a cut (a record is replayed as recorded whatever the run's profile, S4 §5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ProfileKind {
+    /// Records flow at once; the record holds no cut (S0 §2.5).
+    Continuous,
+    /// A processing-time trigger: epochs cut on a wall-clock grid.
+    EpochBatched,
+    /// `Once` or `AvailableNow`: epochs up to a target, then the query ends.
+    Triggered,
+}
+
 /// The record of one epoch, written before the epoch runs (the analogue of Spark's offset log
 /// entry, S0 §2.1). Its `context` reaches the tasks in the `EpochStart` frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,6 +245,8 @@ pub struct EpochRecord {
     pub checkpoint: bool,
     /// The confs that must not change on replay; fixed for a run.
     pub conf: BTreeMap<String, String>,
+    /// The profile of the run that created the record (S4 §1).
+    pub profile: ProfileKind,
 }
 
 /// The version of a static (batch) source an epoch reads (S0 §2.1, S2 §5).
@@ -339,6 +353,7 @@ mod tests {
             ctx.watermark.for_eviction_us
         );
         let r = EpochRecord {
+            profile: ProfileKind::EpochBatched,
             context: ctx.clone(),
             end_offsets: None,
             start_offsets: BTreeMap::new(),

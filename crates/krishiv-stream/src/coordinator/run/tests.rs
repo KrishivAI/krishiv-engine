@@ -107,6 +107,10 @@ struct FakeIo {
     sent: Mutex<Vec<(TaskId, SourceControl)>>,
     writer: FakeWriter,
     hook: Option<FakeHook>,
+    /// Every limit `latest_offset` was asked with (S4 §3.1).
+    limits: Mutex<Vec<ReadLimit>>,
+    /// `AvailableNow` targets asked (S4 §3.2).
+    prepared: AtomicUsize,
 }
 
 /// A `foreachBatch` fake. A call with an event set sends it, then runs until its actions are
@@ -219,6 +223,8 @@ impl FakeIo {
                 cancel_on_commit: Mutex::new(None),
             },
             hook: None,
+            limits: Mutex::new(Vec::new()),
+            prepared: AtomicUsize::new(0),
         }
     }
 
@@ -285,10 +291,55 @@ impl CoordinatorIo for FakeIo {
         &'a self,
         _source: SourceId,
         start: &'a Offsets,
-        _limit: &'a ReadLimit,
+        limit: &'a ReadLimit,
     ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
+        if let Ok(mut limits) = self.limits.lock() {
+            limits.push(limit.clone());
+        }
         let end = self.end.load(Ordering::SeqCst);
         Box::pin(async move { Ok(start.keys().map(|s| (s.clone(), off(end))).collect()) })
+    }
+
+    fn supports_available_now(&self, _source: SourceId) -> bool {
+        true
+    }
+
+    /// The targets: the end now.
+    fn prepare_available_now<'a>(
+        &'a self,
+        _source: SourceId,
+        start: &'a Offsets,
+    ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
+        self.prepared.fetch_add(1, Ordering::SeqCst);
+        let end = self.end.load(Ordering::SeqCst);
+        Box::pin(async move { Ok(start.keys().map(|s| (s.clone(), off(end))).collect()) })
+    }
+
+    /// `MaxRows(n)` moves at most `n` from the start, never past `until` or the end.
+    fn latest_offset_until<'a>(
+        &'a self,
+        _source: SourceId,
+        start: &'a Offsets,
+        limit: &'a ReadLimit,
+        until: &'a Offsets,
+    ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
+        let end = self.end.load(Ordering::SeqCst);
+        let step = match limit {
+            ReadLimit::MaxRows(n) => u8::try_from(*n).unwrap_or(u8::MAX),
+            _ => u8::MAX,
+        };
+        Box::pin(async move {
+            Ok(start
+                .iter()
+                .map(|(s, from)| {
+                    let to = from.bytes[0]
+                        .saturating_add(step)
+                        .min(end)
+                        .min(until.get(s).map_or(end, |u| u.bytes[0]));
+                    (s.clone(), off(to))
+                })
+                .collect())
+        })
     }
 
     fn splits(&self, _source: SourceId) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>> {
@@ -1341,6 +1392,7 @@ fn resume_refuses_a_missing_durable_record_and_a_record_past_the_next_epoch() {
     };
     assert!(message(&e).contains("durable epoch 3"), "{}", message(&e));
     let ahead = EpochRecord {
+        profile: krishiv_types::stream::ProfileKind::EpochBatched,
         context: krishiv_types::stream::EpochContext {
             epoch: EpochId(2),
             batch_timestamp_us: 0,
@@ -1372,6 +1424,7 @@ fn resume_refuses_a_missing_durable_record_and_a_record_past_the_next_epoch() {
     );
     let no_ends = new_loop(&io, &store).resume(Resume {
         records: vec![EpochRecord {
+            profile: krishiv_types::stream::ProfileKind::EpochBatched,
             end_offsets: None,
             ..ahead
         }],
@@ -1384,3 +1437,5 @@ fn resume_refuses_a_missing_durable_record_and_a_record_past_the_next_epoch() {
     };
     assert!(message(&e).contains("no end offsets"), "{}", message(&e));
 }
+
+mod bound;

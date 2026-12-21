@@ -565,6 +565,7 @@ impl<'a> ContinuousLoop<'a> {
         let checkpoint = self.kinds.kind(self.elapsed) == BarrierKind::Checkpoint;
         let since_start = i64::try_from(self.elapsed.as_micros()).unwrap_or(i64::MAX);
         let record = EpochRecord {
+            profile: krishiv_types::stream::ProfileKind::Continuous,
             context: EpochContext {
                 epoch,
                 batch_timestamp_us: self.start_timestamp_us.saturating_add(since_start),

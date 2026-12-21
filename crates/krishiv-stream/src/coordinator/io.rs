@@ -85,6 +85,54 @@ pub trait CoordinatorIo: Send + Sync {
         limit: &'a ReadLimit,
     ) -> BoxFuture<'a, Result<Offsets, KrishivError>>;
 
+    /// Whether `source` reads `AvailableNow` by its read limit up to targets (Spark's
+    /// `SupportsTriggerAvailableNow`, S4 §3.2). Default: no.
+    fn supports_available_now(&self, source: SourceId) -> bool {
+        let _ = source;
+        false
+    }
+
+    /// `source`'s targets for an `AvailableNow` run from `start` (Spark's
+    /// `prepareForTriggerAvailableNow`, S4 §3.2), read back only by
+    /// [`CoordinatorIo::latest_offset_until`]. Asked only of a source that
+    /// [`CoordinatorIo::supports_available_now`].
+    ///
+    /// # Errors
+    /// The source's error; by default `INTERNAL_ERROR`.
+    fn prepare_available_now<'a>(
+        &'a self,
+        source: SourceId,
+        start: &'a Offsets,
+    ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
+        let _ = start;
+        Box::pin(std::future::ready(Err(KrishivError::from(
+            krishiv_common::error::InternalError {
+                message: format!("source {} does not support AvailableNow", source.0),
+            },
+        ))))
+    }
+
+    /// [`CoordinatorIo::latest_offset`] never past `until`, the targets of
+    /// [`CoordinatorIo::prepare_available_now`] (S4 §3.2). Asked only of a source that
+    /// [`CoordinatorIo::supports_available_now`].
+    ///
+    /// # Errors
+    /// The source's error; by default `INTERNAL_ERROR` (the source does not support it).
+    fn latest_offset_until<'a>(
+        &'a self,
+        source: SourceId,
+        start: &'a Offsets,
+        limit: &'a ReadLimit,
+        until: &'a Offsets,
+    ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
+        let _ = (start, limit, until);
+        Box::pin(std::future::ready(Err(KrishivError::from(
+            krishiv_common::error::InternalError {
+                message: format!("source {} does not read up to a target", source.0),
+            },
+        ))))
+    }
+
     /// `source`'s current splits, re-listed for each record (R2).
     ///
     /// # Errors
