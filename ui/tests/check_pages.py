@@ -70,6 +70,18 @@ PAGES = [
         ["Streams", "1 running", "exactly-once", "at-least-once", "350 ms", "5,401 rows/s", "62%", "source unreachable", "4.0 MiB"],
     ),
     (
+        "mcp",
+        "#/mcp",
+        [
+            "MCP",
+            "Client configuration",
+            "Copy configuration",
+            "run_query",
+            "1,000",
+            "1 running, 4 waiting",
+        ],
+    ),
+    (
         "workload",
         "#/workload",
         ["Workload", "interactive", "nightly", "by priority · 2", "4 / 4", "removed"],
@@ -735,6 +747,7 @@ MODE_PAGES = {
         ),
         ("#/sql", ["Statements run in your session", "Run"], []),
         ("#/environment", ["The settings of this session", "***"], []),
+        ("#/mcp", ["Client configuration", "run_query"], []),
         # The sessions of every client, the resource groups and the advice folded from every principal's
         # queries are a server's: their addresses open the first page.
         ("#/sessions", ["This process and the session"], ["End session"]),
@@ -751,6 +764,7 @@ MODE_PAGES = {
         ("#/environment", ["DIVIDE_BY_ZERO"], ["Secrets show"]),
         ("#/sessions", ["DIVIDE_BY_ZERO"], ["End session"]),
         ("#/streams", ["DIVIDE_BY_ZERO"], ["Watermark lag"]),
+        ("#/mcp", ["DIVIDE_BY_ZERO"], ["Client configuration"]),
         ("#/workload", ["DIVIDE_BY_ZERO"], ["Scheduling"]),
         ("#/advisor", ["DIVIDE_BY_ZERO"], ["Partition by"]),
         (
@@ -1851,7 +1865,7 @@ if __name__ == "__main__":
     print(
         "\n".join(found)
         if found
-        else "ui pages: ok (11 pages x 4 widths x dark/light, xss, session, cancel, redaction, axe, deep links, embed, "
+        else "ui pages: ok (12 pages x 4 widths x dark/light, xss, session, cancel, redaction, axe, deep links, embed, "
         "embedded and profiles consoles, operator, history filters and comparison, sessions and workload, the advisor and session links, the plan heatmap, "
         "TPC-H Q9's profile, "
         "responsive: 3 consoles x 13 screen sizes, touch targets, SQL editor on a phone, text size, motion; "

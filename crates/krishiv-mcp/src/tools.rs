@@ -48,8 +48,10 @@ pub const DATA_FRAMING: &str =
 pub const DEFAULT_MAX_SECONDS: f64 = 30.0;
 /// Default scan estimate (bytes) at which `run_query` asks for `allow_heavy`.
 pub const DEFAULT_GATE_BYTES: u64 = 1 << 30;
+/// Calls that run at once.
+pub const MAX_RUNNING: usize = 1;
 /// Most calls waiting behind the running one.
-const QUEUE_DEPTH: usize = 4;
+pub const QUEUE_DEPTH: usize = 4;
 
 /// Server settings, fixed at start.
 #[derive(Debug, Clone)]
@@ -379,7 +381,7 @@ impl Tools {
     pub fn new(config: McpConfig) -> Self {
         Self {
             config,
-            running: Semaphore::new(1),
+            running: Semaphore::new(MAX_RUNNING),
             waiting: AtomicUsize::new(0),
             history: std::sync::Mutex::default(),
             next_id: AtomicUsize::new(1),
