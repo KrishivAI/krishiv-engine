@@ -21,6 +21,7 @@ mod metric_view;
 mod probe;
 mod sample;
 mod tail;
+mod temporal_join;
 mod work;
 
 /// The tree of `sql`, without Spark's post-parse checks (tree shapes).

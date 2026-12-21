@@ -645,7 +645,7 @@ fn glue_endpoint_checked_when_set() {
         ("krishiv.catalog.g.type", "glue"),
         (
             "krishiv.catalog.g.option.endpoint",
-            "http://169.254.169.254",
+            "https://169.254.169.254",
         ),
     ];
     assert!(parse(&pairs, DeclMode::Server).is_ok());
@@ -655,7 +655,7 @@ fn glue_endpoint_checked_when_set() {
     // A private on-premises endpoint is exempt by name for the Glue client.
     let pairs = [
         ("krishiv.catalog.g.type", "glue"),
-        ("krishiv.catalog.g.option.endpoint", "http://10.0.0.7:4566"),
+        ("krishiv.catalog.g.option.endpoint", "https://10.0.0.7:4566"),
     ];
     let decls = checked(&pairs).unwrap();
     assert_eq!(
@@ -663,7 +663,7 @@ fn glue_endpoint_checked_when_set() {
             .options
             .get("endpoint")
             .map(String::as_str),
-        Some("http://10.0.0.7:4566")
+        Some("https://10.0.0.7:4566")
     );
 }
 

@@ -82,6 +82,7 @@ fn wide(t: &DataType) -> arrow_schema::DataType {
 
 mod text;
 
+mod approx_top_k;
 mod signatures1;
 mod signatures2;
 mod signatures3;

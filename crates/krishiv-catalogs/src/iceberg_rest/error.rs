@@ -100,6 +100,7 @@ impl From<HttpError> for RestError {
             },
             HttpError::TokenRefused { status, error } => Self::TokenRefused { status, error },
             HttpError::Protocol(d) => Self::Protocol(d),
+            HttpError::TokenFile(d) => Self::TokenFile(d),
             HttpError::Transport(d) => Self::Transport(d),
             HttpError::Client {
                 detail,
@@ -109,7 +110,6 @@ impl From<HttpError> for RestError {
                 no_tls_roots,
             },
             HttpError::Egress(r) => Self::Egress(r),
-            HttpError::TokenFile(d) => Self::TokenFile(d),
             HttpError::Delegation(d) => Self::Delegation(d),
             HttpError::DelegationLimit {
                 what,

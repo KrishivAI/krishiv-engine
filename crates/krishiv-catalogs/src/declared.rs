@@ -9,7 +9,8 @@
 //! declared hosts with no redirect followed (§5.2). `table` maps a loaded table to the
 //! analyzer's metadata and opens its scans through the Iceberg connector (PR-58b), and, with
 //! `option.write = true` (default `false`), commits its writes through the catalog (PR-36c
-//! part 2).
+//! part 2). `UnityFactory` (`unity-session`), `HiveFactory` (`hive-session`) and `GlueFactory`
+//! (`glue-session`) build the other declared types.
 
 use std::sync::Arc;
 
@@ -41,10 +42,15 @@ fn unsupported(feature: String) -> KrishivError {
     KrishivUnsupportedFeature { feature }.into()
 }
 
-/// The boolean `option.<name>` of `decl`, `false` when unset.
-fn flag(decl: &CatalogDecl, name: &str) -> Result<bool, KrishivError> {
+/// `option.write` of `decl` (default `false`: the catalog's tables are read-only; PR-36c part 2).
+fn writes(decl: &CatalogDecl) -> Result<bool, KrishivError> {
+    bool_option(decl, "write", false)
+}
+
+/// `option.<name>` as `true` / `false` (any case), `default` when absent; anything else is refused.
+fn bool_option(decl: &CatalogDecl, name: &str, default: bool) -> Result<bool, KrishivError> {
     match decl.options.get(name).map(|v| v.trim()) {
-        None => Ok(false),
+        None => Ok(default),
         Some(v) if v.eq_ignore_ascii_case("true") => Ok(true),
         Some(v) if v.eq_ignore_ascii_case("false") => Ok(false),
         Some(v) => Err(KrishivInvalidConfigValue {
@@ -138,11 +144,6 @@ fn rest_auth(
     })
 }
 
-/// `option.write` of `decl` (default `false`: the catalog's tables are read-only; PR-36c part 2).
-fn writes(decl: &CatalogDecl) -> Result<bool, KrishivError> {
-    flag(decl, "write")
-}
-
 /// `option.actAsUser` of `decl` (default `false`): every request names the call's end user in
 /// `x-krishiv-act-as-user`, for a catalog (Krishiv Platform's) that takes the server's own token
 /// and decides by the user it acts for. Only with `auth = token`: a delegated catalog sends the
@@ -155,7 +156,7 @@ fn writes(decl: &CatalogDecl) -> Result<bool, KrishivError> {
 /// is the local OS user's (`Principal::local_user`), which nobody authenticated: the catalog must
 /// not hold a user of that name it would trust.
 fn acts_as_user(decl: &CatalogDecl) -> Result<bool, KrishivError> {
-    let on = flag(decl, "actAsUser")?;
+    let on = bool_option(decl, "actAsUser", false)?;
     if on && !matches!(decl.auth, CatalogAuth::Token(_)) {
         return Err(KrishivInvalidConfigValue {
             value: "'true'".to_owned(),
@@ -327,8 +328,32 @@ pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
     }
 }
 
+#[cfg(any(
+    feature = "unity-session",
+    feature = "hive-session",
+    feature = "glue-session"
+))]
+mod file_scan;
+#[cfg(feature = "glue-session")]
+mod glue;
+#[cfg(feature = "glue-session")]
+mod glue_commit;
+#[cfg(all(test, feature = "glue-session"))]
+mod glue_commit_tests;
+#[cfg(all(test, feature = "glue-session"))]
+mod glue_write_tests;
 mod hadoop;
+#[cfg(feature = "hive-session")]
+mod hive;
+#[cfg(feature = "hive-session")]
+mod hive_commit;
+#[cfg(all(test, feature = "hive-session"))]
+mod hive_commit_tests;
+#[cfg(all(test, feature = "hive-session"))]
+mod hive_write_tests;
 mod local_iceberg;
+#[cfg(any(feature = "hive-session", feature = "glue-session"))]
+mod metastore;
 #[cfg(feature = "sqlite")]
 mod sql;
 mod table;
@@ -342,7 +367,11 @@ mod unity_scan;
 mod unity_vended;
 mod vended;
 
+#[cfg(feature = "glue-session")]
+pub use glue::GlueFactory;
 pub use hadoop::IcebergHadoopFactory;
+#[cfg(feature = "hive-session")]
+pub use hive::HiveFactory;
 #[cfg(feature = "sqlite")]
 pub use sql::IcebergSqlFactory;
 pub(crate) use table::RestCatalog;
@@ -353,11 +382,19 @@ pub use unity::UnityFactory;
 mod act_as_tests;
 #[cfg(test)]
 mod call_tests;
+#[cfg(all(test, any(feature = "unity-session", feature = "hive-session")))]
+mod delta_test_tables;
 #[cfg(test)]
 mod dml_tests;
+#[cfg(all(test, feature = "glue-session"))]
+mod glue_tests;
 #[cfg(test)]
 #[cfg(unix)]
 mod hadoop_tests;
+#[cfg(all(test, feature = "hive-session"))]
+mod hive_tests;
+#[cfg(all(test, any(feature = "hive-session", feature = "glue-session")))]
+mod metastore_test_tables;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]
