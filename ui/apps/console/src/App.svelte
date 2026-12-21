@@ -10,6 +10,7 @@
   import Health from "./pages/Health.svelte";
   import Queries from "./pages/Queries.svelte";
   import QueryDetail from "./pages/QueryDetail.svelte";
+  import StreamPage from "./pages/StreamDetail.svelte";
   import History from "./pages/History.svelte";
   import Resources from "./pages/Resources.svelte";
   import Sessions from "./pages/Sessions.svelte";
@@ -214,6 +215,8 @@
       <History />
     {:else if page === "sessions"}
       <Sessions />
+    {:else if page === "streams" && route.id}
+      <StreamPage id={route.id} />
     {:else if page === "streams"}
       <Streams />
     {:else if page === "mcp"}

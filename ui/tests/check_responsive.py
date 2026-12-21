@@ -64,8 +64,9 @@ ALL_PAGES = [
     ("environment", "#/environment", "krishiv.auth.token"),
     ("mcp", "#/mcp", "Client configuration"),
 ]
-# The three pages a server console alone has.
+# The pages a server console alone has.
 SERVER_PAGES = [
+    ("stream-detail", "#/streams/orders", "State advisor"),
     ("sessions", "#/sessions", "ADBC Flight SQL"),
     ("workload", "#/workload", "nightly"),
     ("advisor", "#/advisor", "event_date"),

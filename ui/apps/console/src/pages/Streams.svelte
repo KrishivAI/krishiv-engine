@@ -3,6 +3,7 @@
   import { createQuery } from "@tanstack/svelte-query";
   import { api, type Stream } from "../api";
   import { bytes, count, elapsed, when } from "@krishiv/ui/data/format";
+  import { streamHref } from "@krishiv/ui/data/stream";
   import { Badge, type BadgeVariant } from "@krishiv/ui/components/badge";
   import Id from "@krishiv/ui/components/id";
   import ResponsiveTable, { type Column } from "@krishiv/ui/components/responsive-table";
@@ -99,7 +100,7 @@
   <ResponsiveTable {columns} {rows} rowKey={(s) => s.stream_id} empty="No streaming query has been started.">
     {#snippet cell(s, c)}
       {#if c.key === "stream"}
-        <span class="font-medium wrap-anywhere">{s.name ?? s.stream_id}</span>
+        <a class="inline-flex min-h-10 items-center font-medium wrap-anywhere underline underline-offset-4" href={streamHref(s)}>{s.name ?? s.stream_id}</a>
         <span class="text-muted-foreground"> by {s.principal}</span>
         <div><Id id={s.stream_id} /></div>
         <div class="text-xs text-muted-foreground">{guarantee(s.delivery_guarantee)}</div>

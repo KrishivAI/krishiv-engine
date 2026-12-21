@@ -17,7 +17,7 @@ import json
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 HERE = Path(__file__).parent
 ASSETS = HERE.parent.parent / "crates" / "krishiv-ui-assets" / "assets"
@@ -147,6 +147,10 @@ def fresh_streams() -> list[dict]:
             "state_size_bytes": 4_194_304,
             "late_rows_dropped": 3,
             "error": None,
+            "freshness_ms": 900,
+            "backfill_ratio": None,
+            "state_hint": "State grows 4 MiB an hour: add a watermark to the join.",
+            "pipeline": "etl",
         },
         {
             "stream_id": "st-clicks-0002",
@@ -157,7 +161,7 @@ def fresh_streams() -> list[dict]:
             "last_progress_at": None,
             "delivery_guarantee": "at_least_once",
             "late_rows_dropped": 0,
-            "error": "source unreachable",
+            "error": "source unreachable: <b>broker-1</b>",
         },
     ]
 
@@ -568,6 +572,18 @@ def route(
         return {"sessions": sessions or [], "truncated": False}
     if path == "/api/internal/streams" and mode == "server":
         return {"streams": fresh_streams(), "truncated": False}
+    if (
+        path.startswith("/api/internal/streams/")
+        and len(parts) == 5
+        and mode == "server"
+    ):
+        # One stream: its name first, then its id; an unknown one is a 404, as `stream_detail` answers.
+        wanted = unquote(parts[4])
+        streams = fresh_streams()
+        found = next((s for s in streams if s["name"] == wanted), None) or next(
+            (s for s in streams if s["stream_id"] == wanted), None
+        )
+        return found
     if path == "/api/internal/groups" and mode == "server":
         return {"groups": groups or []}
     if path == "/api/internal/advice" and mode == "server":

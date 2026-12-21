@@ -67,7 +67,48 @@ PAGES = [
     (
         "streams",
         "#/streams",
-        ["Streams", "1 running", "exactly-once", "at-least-once", "350 ms", "5,401 rows/s", "62%", "source unreachable", "4.0 MiB"],
+        [
+            "Streams",
+            "1 running",
+            "exactly-once",
+            "at-least-once",
+            "350 ms",
+            "5,401 rows/s",
+            "62%",
+            "source unreachable",
+            "4.0 MiB",
+        ],
+    ),
+    (
+        "stream-detail",
+        "#/streams/orders",
+        [
+            "← Streams",
+            "orders",
+            "exactly-once",
+            "by ann",
+            "Pipeline",
+            "etl",
+            "State advisor",
+            "State grows 4 MiB an hour: add a watermark to the join.",
+            "Watermark lag",
+            "350 ms",
+            "Freshness",
+            "900 ms",
+            "since this page opened",
+        ],
+    ),
+    # A stream without a name is found by its id; its error is text, never markup. Neither detail page is in the
+    # menu: see STREAM_PAGES.
+    (
+        "stream-by-id",
+        "#/streams/st-clicks-0002",
+        [
+            "st-clicks-0002",
+            "failed",
+            "at-least-once",
+            "source unreachable: <b>broker-1</b>",
+        ],
     ),
     (
         "mcp",
@@ -109,7 +150,9 @@ PAGES = [
     ("environment", "#/environment", ["Environment", "krishiv.auth.token", "***"]),
 ]
 # The four pages the axe check covers (the spec's "four pages": queries, catalog, SQL editor, environment).
-AXE_PAGES = ["#/queries", "#/catalog", "#/sql", "#/environment"]
+# The pages of one stream in PAGES: addresses below Streams, not in the menu.
+STREAM_PAGES = sum(1 for _, frag, _ in PAGES if frag.startswith("#/streams/"))
+AXE_PAGES = ["#/queries", "#/catalog", "#/sql", "#/environment", "#/streams/orders"]
 AXE = Path(__file__).parent.parent / "node_modules" / "axe-core" / "axe.min.js"
 SMALL_TARGETS = """
 () => [...document.querySelectorAll('button, a, input, select')]
@@ -690,7 +733,25 @@ def page_checks(origin: str) -> list[str]:
             problems.append(
                 f"resources: relation_cache is {named} rows of {pools} pools: {row!r}"
             )
-        # Accessibility: no serious or critical axe violation on the four pages.
+        # One stream: an unknown name or id says so (its 404 is expected, so this is checked here, where console
+        # errors are not collected); a stream's error is text; a second poll draws the sparklines.
+        page.evaluate("window.location.hash = '#/streams/no-such-stream'")
+        if not shows(page, ["no-such-stream", "No stream has this name or id"]):
+            problems.append("stream detail: an unknown stream does not say so")
+        page.evaluate("window.location.hash = '#/streams/st-clicks-0002'")
+        page.locator("[data-stream-error]").first.wait_for(timeout=10000)
+        if page.locator("[data-stream-error] b").count() != 0:
+            problems.append("stream detail: the stream's error is rendered as markup")
+        page.evaluate("window.location.hash = '#/streams/orders'")
+        page.locator("[data-state-hint]").first.wait_for(timeout=10000)
+        try:
+            # Attached, not visible: a steady value draws a flat line, a box of no height.
+            page.locator("[data-stream-tiles] svg polyline").first.wait_for(
+                state="attached", timeout=12000
+            )
+        except PlaywrightTimeout:
+            problems.append("stream detail: no sparkline after two polls")
+        # Accessibility: no serious or critical axe violation on these pages.
         if not AXE.exists():
             problems.append(
                 f"axe-core is not installed ({AXE}); run pnpm install in ui/"
@@ -847,8 +908,11 @@ def mode_checks() -> list[str]:
                         problems.append(
                             f"profiles: the menu lists {links}, not only History"
                         )
-                    # Every page but a query's own and the four a server alone has.
-                    if mode == "embedded" and len(links) != len(PAGES) - 5:
+                    # Every page but a query's own, a stream's and the four a server alone has.
+                    if (
+                        mode == "embedded"
+                        and len(links) != len(PAGES) - 5 - STREAM_PAGES
+                    ):
                         problems.append(f"embedded: the menu lists {links}")
                     tail = fixture_server.SESSION_ID[-8:]
                     if mode == "embedded" and tail not in page.inner_text("header"):
@@ -1444,7 +1508,7 @@ def role_checks() -> list[str]:
         page.goto(f"http://127.0.0.1:{server.server_address[1]}/?token=fixture")
         page.locator("header nav a").first.wait_for(timeout=10000)
         links = page.locator("header nav a").all_inner_texts()
-        if "Environment" in links or len(links) != len(PAGES) - 2:
+        if "Environment" in links or len(links) != len(PAGES) - 2 - STREAM_PAGES:
             problems.append(f"operator: the menu lists {links}")
         page.evaluate("window.location.hash = '#/environment'")
         shows(page, ["uptime"], "main")
