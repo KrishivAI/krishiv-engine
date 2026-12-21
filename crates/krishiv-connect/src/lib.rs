@@ -16,6 +16,7 @@ pub mod arrow;
 pub mod artifact;
 pub mod coverage;
 pub mod extension;
+pub mod pipelines;
 pub mod proto;
 mod stack;
 pub use stack::Deep;

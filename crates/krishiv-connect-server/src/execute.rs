@@ -834,7 +834,10 @@ async fn execution_plan(
         }
         Translated::Command(command) => {
             let TranslatedCommand {
-                check, run, input, ..
+                check,
+                run,
+                refusal,
+                input,
             } = *command;
             crate::auth::enforce(&check, session).await?;
             match run? {
@@ -872,6 +875,8 @@ async fn execution_plan(
                         command_source(entry, input, udfs, &cached, query_options.clone()).await?;
                     Box::pin(write_command::create_view(&source, spec)).await?;
                 }
+                // Decoded, not run yet (P4-T044); the class check above refuses it first.
+                RunCommand::Pipeline(_) => return Err(refusal),
                 RunCommand::WriteV2(spec) => {
                     let source =
                         command_source(entry, input, udfs, &cached, query_options.clone()).await?;

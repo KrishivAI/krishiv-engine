@@ -76,7 +76,7 @@
 
 mod cached;
 mod catalog;
-mod errors;
+pub(crate) mod errors;
 mod expression;
 mod literal;
 mod local;
@@ -84,7 +84,7 @@ mod names;
 mod relation;
 mod relation_udf;
 mod schema;
-mod types;
+pub(crate) mod types;
 mod udf;
 mod udtf;
 mod write;
