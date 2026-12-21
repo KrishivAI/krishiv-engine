@@ -42,7 +42,6 @@ pub mod conflict;
 pub(crate) mod metadata;
 pub(crate) mod protocol;
 pub(crate) mod replace;
-pub(crate) mod revert;
 mod run;
 pub mod winner;
 
@@ -55,8 +54,8 @@ use delta_kernel::expressions::PredicateRef;
 
 pub use self::run::commit;
 pub(crate) use self::run::{
-    commit_info, commit_info_schema, commit_once, latest_snapshot, map_row, replace_lost,
-    write_id_row, write_id_schema,
+    commit_info, commit_info_schema, latest_snapshot, map_row, replace_lost, write_id_row,
+    write_id_schema,
 };
 use self::winner::FileAction;
 

@@ -34,14 +34,14 @@
 //!
 //! A head that lost Q's schema or §2.4's properties (`delta.enableDeletionVectors`,
 //! `delta.enableChangeDataFeed`, `delta.appendOnly`, and `delta.setTransactionRetentionDuration`
-//! when the writer carries the catalog's retention, [`MvWriter::with_retention`]) is put back
-//! in the overwrite's own commit (§2.5, §3.1): `mv/revert.rs` builds the new `metaData` (Q's
-//! schema nullable everywhere, the head's comments and column-mapping ids by path), a
-//! `protocol` is added only when the head's lacks `deletionVectors` (or `timestampNtz` for
-//! such a column), and `commit/revert.rs` writes it at `head + 1` through the kernel's
-//! transaction on a virtual head carrying the new metadata, so the files are written under
-//! the new schema and column mapping. A file already at `head + 1` is a lost race (the next
-//! attempt); a store failure is followed by a look for this write id at `head + 1`.
+//! when the writer carries the catalog's retention, [`MvWriter::with_retention`]) is **not**
+//! rewritten (owner decision c22c2c391): putting them back would need a metadata commit that
+//! checks the table's identity atomically with its publish, which a path-only table cannot do
+//! (the log's only atomic primitive is "this file name is absent"), and coordinated commits and
+//! catalog-managed tables are refused by `features.rs`. The refresh fails with
+//! `KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR` naming the table root, id and version before any file
+//! is committed, and the table is repaired by hand (`docs/guides/delta-dml.md`). A redesign that
+//! needs no undo commit is 0.5 work (row MV-OVERWRITE-NO-UNDO-0.5).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -60,14 +60,8 @@ use krishiv_memory::{ConsumerHandle, MemoryPool};
 use serde_json::Value;
 
 use super::delta_apply::FileGuard;
-use super::revert::{MV_PROPERTIES, RETENTION, revert_metadata};
 use super::{DeltaMvTable, LogState, delta, internal};
-use crate::commit::metadata::landed;
-use crate::commit::replace::ProtocolSummary;
-use crate::commit::revert::{RevertActions, RevertCommitter, RevertState, pending_head};
-use crate::commit::{
-    CommitOperation, ReadSet, RetryLimits, SinkTxn, StagedCommit, commit, commit_once,
-};
+use crate::commit::{CommitOperation, ReadSet, RetryLimits, SinkTxn, StagedCommit, commit};
 use crate::engine::DeltaEngine;
 use crate::engine::schema::to_kernel_schema;
 use crate::error::from_kernel;
@@ -371,34 +365,19 @@ impl DeltaMvTable {
                 }));
             }
             allowed?;
-            // §2.5: Q's schema and §2.4's properties go back in the same commit when the head
-            // lost either; otherwise the files are written under the head's own metadata.
-            let revert = if shape(&state.schema) == q_shape
-                && properties_hold(&state.configuration, w.retention.as_deref())
+            // §2.5: a head that lost Q's schema or §2.4's properties is not rewritten: the new
+            // metadata would need a commit that checks the table's identity atomically with its
+            // publish, which a path-only table (the only kind Krishiv writes; coordinated commits
+            // and catalog-managed tables are refused, `features.rs`) cannot do. The refresh fails
+            // and the table is repaired by hand.
+            if shape(&state.schema) != q_shape
+                || !properties_hold(&state.configuration, w.retention.as_deref())
             {
-                None
-            } else {
-                Some(or_discard!(
-                    self.revert_state(&snapshot, &q_json, w.retention.as_deref())
-                        .await
-                ))
-            };
-            let (engine, target) = match &revert {
-                None => (self.engine.clone(), Arc::clone(&snapshot)),
-                Some(r) => {
-                    let e = or_discard!(
-                        pending_head(&self.engine, r).map_err(|e| from_kernel(&e, &name))
-                    );
-                    let at = snapshot.version() + 1;
-                    let v = or_discard!(virtual_snapshot(&e, &name, at).await);
-                    if let Err(err) = check_write(&name, &WriteProtocol::of(&v)) {
-                        discard(&self.engine, files.take()).await;
-                        guard.armed = false;
-                        return Err(err);
-                    }
-                    (e, v)
-                }
-            };
+                discard(&self.engine, files.take()).await;
+                guard.armed = false;
+                return Err(needs_repair(&name, &snapshot, &state, &q_shape));
+            }
+            let (engine, target) = (self.engine.clone(), Arc::clone(&snapshot));
             let key = WriteKey::of(&target);
             if files.as_ref().is_some_and(|(k, _)| *k != key) {
                 discard(&self.engine, files.take()).await;
@@ -463,9 +442,7 @@ impl DeltaMvTable {
                 sink: Some(txn.clone()),
             };
             #[cfg(test)]
-            if revert.is_none() {
-                crate::commit::revert::test_hooks::before_commit(self.engine.table_root());
-            }
+            super::test_hooks::before_commit(self.engine.table_root());
             // A retry starts a submission only inside the budget: nothing has been submitted yet,
             // so the staged files are unreferenced and go.
             if attempt > 1 && started.elapsed() >= w.retry.timeout {
@@ -475,67 +452,27 @@ impl DeltaMvTable {
             }
             // From here the commit may land: no cleanup on drop.
             guard.armed = false;
-            let lost = match revert {
-                None => match commit(&self.engine, snapshot, staged, w.retry).await {
-                    Ok(done) if done.deduplicated => {
-                        delete_files(&self.engine, &written.paths).await;
-                        guard.armed = false;
-                        let marked = self
-                            .marked_version(&txn.app_id, txn.version, done.version)
-                            .await;
-                        return Ok(SinkCommit::NoOp {
-                            version: delta(marked),
-                        });
-                    }
-                    Ok(done) => {
-                        return Ok(SinkCommit::Committed {
-                            version: delta(done.version),
-                        });
-                    }
-                    // A known lost race: this attempt did not land, so its files may serve the
-                    // next.
-                    Err(e) if is_conflict(&e) => e,
-                    // The outcome may be a landed commit: the files stay.
-                    Err(e) => return Err(e),
-                },
-                Some(r) => {
-                    let version = snapshot.version() + 1;
-                    let write_id = staged.write_id.clone();
-                    let (s, rs) = (Arc::clone(&target), Arc::clone(&r));
-                    let outcome = engine
-                        .delta_blocking(move |e| {
-                            commit_once(e, s, staged, version - 1, Box::new(RevertCommitter(rs)))
-                        })
-                        .await
-                        .and_then(|r| r);
-                    if r.landed() {
-                        return Ok(SinkCommit::Committed {
-                            version: delta(version),
-                        });
-                    }
-                    match outcome {
-                        _ if r.lost() => lost_race(version),
-                        // Nothing was put: the attempt failed before its commit file.
-                        Ok(()) => {
-                            return Err(internal(format!(
-                                "the MV full refresh of {name} ended without writing its commit"
-                            )));
-                        }
-                        Err(e) => {
-                            // A store failure while putting: the file may be there.
-                            let n = name.clone();
-                            let found = self
-                                .engine
-                                .delta_blocking(move |e| landed(e, version, &n, &write_id))
-                                .await
-                                .and_then(|r| r)?;
-                            return match found {
-                                Some(v) => Ok(SinkCommit::Committed { version: delta(v) }),
-                                None => Err(e),
-                            };
-                        }
-                    }
+            let lost = match commit(&self.engine, snapshot, staged, w.retry).await {
+                Ok(done) if done.deduplicated => {
+                    delete_files(&self.engine, &written.paths).await;
+                    guard.armed = false;
+                    let marked = self
+                        .marked_version(&txn.app_id, txn.version, done.version)
+                        .await;
+                    return Ok(SinkCommit::NoOp {
+                        version: delta(marked),
+                    });
                 }
+                Ok(done) => {
+                    return Ok(SinkCommit::Committed {
+                        version: delta(done.version),
+                    });
+                }
+                // A known lost race: this attempt did not land, so its files may serve the
+                // next.
+                Err(e) if is_conflict(&e) => e,
+                // The outcome may be a landed commit: the files stay.
+                Err(e) => return Err(e),
             };
             if attempt > w.retry.max_attempts || started.elapsed() >= w.retry.timeout {
                 delete_files(&self.engine, &written.paths).await;
@@ -564,85 +501,6 @@ impl DeltaMvTable {
             })
             .await?
     }
-
-    /// The revert of the head `snapshot` to Q's schema `q` and §2.4's properties.
-    async fn revert_state(
-        &self,
-        snapshot: &SnapshotRef,
-        q: &Value,
-        retention: Option<&str>,
-    ) -> Result<Arc<RevertState>, KrishivError> {
-        // Delta's in-commit timestamps strictly increase: the virtual head's must pass the head's.
-        let head_ict = if snapshot.table_properties().enable_in_commit_timestamps == Some(true) {
-            let (s, name) = (Arc::clone(snapshot), self.label());
-            let ts = self
-                .engine
-                .delta_blocking(move |e| s.get_timestamp(e).map_err(|err| from_kernel(&err, &name)))
-                .await
-                .and_then(|r| r)?;
-            Some(ts)
-        } else {
-            None
-        };
-        let head = serde_json::to_value(snapshot.table_configuration().metadata())
-            .map_err(|e| internal(format!("the head's metaData as JSON: {e}")))?;
-        let metadata = revert_metadata(&head, q, retention, &mut || format!("col-{}", file_uuid()))
-            .map_err(|e| internal(format!("the MV's revert metadata: {e}")))?;
-        // §2.4's deletion vectors, and `timestamp_ntz` columns, need their table features.
-        let mut needed = vec!["deletionVectors".to_owned()];
-        if uses_timestamp_ntz(q) {
-            needed.push("timestampNtz".to_owned());
-        }
-        let new = ProtocolSummary::new(3, 7, Some(needed.clone()), Some(needed));
-        let protocol = ProtocolSummary::of_snapshot(snapshot)
-            .union(&new)
-            .map(|p| p.to_json());
-        Ok(RevertState::new(
-            self.engine.table_root().clone(),
-            snapshot.version(),
-            head_ict,
-            RevertActions { protocol, metadata },
-            *self.engine.limits(),
-        ))
-    }
-}
-
-/// Whether a type node of the schema `ty` (a struct, array element, map key or value, at any
-/// depth) is `timestamp_ntz`; a field *named* `timestamp_ntz` does not count.
-fn uses_timestamp_ntz(ty: &Value) -> bool {
-    match ty {
-        Value::String(name) => name == "timestamp_ntz",
-        Value::Object(node) => {
-            node.get("fields")
-                .and_then(Value::as_array)
-                .is_some_and(|fields| {
-                    fields
-                        .iter()
-                        .any(|f| f.get("type").is_some_and(uses_timestamp_ntz))
-                })
-                || ["elementType", "keyType", "valueType"]
-                    .iter()
-                    .any(|k| node.get(*k).is_some_and(uses_timestamp_ntz))
-        }
-        _ => false,
-    }
-}
-
-/// The snapshot at `version` of the virtual-head engine `e`.
-async fn virtual_snapshot(
-    e: &DeltaEngine,
-    name: &str,
-    version: u64,
-) -> Result<SnapshotRef, KrishivError> {
-    let root = name.to_owned();
-    e.delta_blocking(move |e| -> Result<SnapshotRef, KrishivError> {
-        Snapshot::builder_for(&root)
-            .with_cancellation_token(e.kernel_cancellation())
-            .at_version(version)
-            .build(e)
-            .map_err(|err| snapshot_error(&err, &root))
-    })
-    .await?
 }
 
 /// Whether `config` holds §2.4's properties (and `retention`, when given).
@@ -855,21 +713,36 @@ impl MvSink for DeltaMvTable {
     }
 }
 
-#[cfg(test)]
-mod ntz_tests {
-    use serde_json::json;
+/// The properties §2.4 puts on every MV table, with their values.
+pub(crate) const MV_PROPERTIES: [(&str, &str); 3] = [
+    ("delta.enableDeletionVectors", "true"),
+    ("delta.enableChangeDataFeed", "false"),
+    ("delta.appendOnly", "false"),
+];
 
-    use super::uses_timestamp_ntz;
+/// `delta.setTransactionRetentionDuration`, which carries Krishiv's computed retention.
+pub(crate) const RETENTION: &str = "delta.setTransactionRetentionDuration";
 
-    #[test]
-    fn only_a_type_node_makes_timestamp_ntz() {
-        let named = json!({"type":"struct","fields":[{"name":"timestamp_ntz","type":"long"}]});
-        assert!(!uses_timestamp_ntz(&named));
-        let top = json!({"type":"struct","fields":[{"name":"t","type":"timestamp_ntz"}]});
-        assert!(uses_timestamp_ntz(&top));
-        let nested = json!({"type":"struct","fields":[{"name":"a","type":
-            {"type":"array","elementType":{"type":"map","keyType":"string","valueType":
-                {"type":"struct","fields":[{"name":"x","type":"timestamp_ntz"}]}}}}]});
-        assert!(uses_timestamp_ntz(&nested));
+/// The refusal of a refresh whose table lost Q's schema or §2.4's properties: it names the table
+/// root, its id and its version, so the table is repaired by hand.
+fn needs_repair(
+    name: &str,
+    snapshot: &Snapshot,
+    state: &LogState,
+    q_shape: &Value,
+) -> KrishivError {
+    let reason = if shape(&state.schema) == *q_shape {
+        "a property the view puts on its table (deletion vectors on, change data feed off, \
+         append-only off, the view's retention) was changed"
+    } else {
+        "its schema is not the view's query schema"
+    };
+    krishiv_common::error::KrishivMvDeltaTableNeedsRepair {
+        mv_name: name.to_owned(),
+        table_root: snapshot.table_root().to_string(),
+        table_id: state.id.clone(),
+        version: snapshot.version().to_string(),
+        reason: reason.to_owned(),
     }
+    .into()
 }

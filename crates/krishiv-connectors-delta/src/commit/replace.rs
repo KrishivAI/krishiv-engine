@@ -565,27 +565,6 @@ impl ProtocolSummary {
         })
     }
 
-    /// The protocol as the body of a `protocol` action in a commit file: feature lists only
-    /// at the table-features versions.
-    pub(crate) fn to_json(&self) -> serde_json::Value {
-        let mut m = serde_json::Map::new();
-        m.insert("minReaderVersion".to_owned(), self.reader.into());
-        m.insert("minWriterVersion".to_owned(), self.writer.into());
-        if self.reader >= 3 {
-            m.insert(
-                "readerFeatures".to_owned(),
-                self.reader_features.iter().cloned().collect(),
-            );
-        }
-        if self.writer >= 7 {
-            m.insert(
-                "writerFeatures".to_owned(),
-                self.writer_features.iter().cloned().collect(),
-            );
-        }
-        serde_json::Value::Object(m)
-    }
-
     /// The protocol as an action batch shaped as `like` (the create's protocol action).
     fn to_batch(&self, like: &RecordBatch) -> KernelResult<RecordBatch> {
         let bad = || KernelError::internal_error("a protocol action that is not a struct batch");

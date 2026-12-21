@@ -194,9 +194,6 @@ impl Shared {
 pub struct DeltaEngine {
     shared: Arc<Shared>,
     pool: &'static LogPool,
-    /// A commit file past the real head that this engine's log holds in memory (an MV revert's
-    /// virtual head, `commit/revert.rs`); `None` for every other engine.
-    pending: Option<Arc<crate::commit::revert::VirtualCommit>>,
 }
 
 impl DeltaEngine {
@@ -234,7 +231,6 @@ impl DeltaEngine {
                 listed: std::sync::Mutex::default(),
             }),
             pool,
-            pending: None,
         })
     }
 
@@ -257,7 +253,6 @@ impl DeltaEngine {
                 listed: std::sync::Mutex::default(),
             }),
             pool: self.pool,
-            pending: self.pending.clone(),
         }
     }
 
@@ -286,7 +281,6 @@ impl DeltaEngine {
                 listed: std::sync::Mutex::default(),
             }),
             pool: self.pool,
-            pending: None,
         }
     }
 
@@ -343,17 +337,6 @@ impl DeltaEngine {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(log_key(url)?)
             .copied()
-    }
-
-    /// This engine with `commit` in its log past the real head (see
-    /// [`crate::commit::revert`]).
-    #[must_use]
-    pub(crate) fn with_pending(&self, commit: Arc<crate::commit::revert::VirtualCommit>) -> Self {
-        Self {
-            shared: Arc::clone(&self.shared),
-            pool: self.pool,
-            pending: Some(commit),
-        }
     }
 
     /// The storage handler.
@@ -422,17 +405,11 @@ impl delta_kernel::Engine for DeltaEngine {
     }
 
     fn storage_handler(&self) -> Arc<dyn delta_kernel::StorageHandler> {
-        match &self.pending {
-            Some(v) => v.storage(self.storage()),
-            None => self.storage(),
-        }
+        self.storage()
     }
 
     fn json_handler(&self) -> Arc<dyn delta_kernel::JsonHandler> {
-        match &self.pending {
-            Some(v) => v.json(self.json()),
-            None => self.json(),
-        }
+        self.json()
     }
 
     fn parquet_handler(&self) -> Arc<dyn delta_kernel::ParquetHandler> {

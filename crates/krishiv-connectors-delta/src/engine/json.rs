@@ -419,37 +419,8 @@ impl KrishivJsonHandler {
         Self { shared }
     }
 
-    /// Fails with the kernel's `Cancelled` once the query is cancelled.
-    pub(crate) fn check_cancelled(&self) -> KernelResult<()> {
-        self.shared.check_cancelled()
-    }
-
     fn storage(&self) -> KrishivStorageHandler {
         KrishivStorageHandler::new(Arc::clone(&self.shared))
-    }
-
-    /// The log file `name` whose bytes are `bytes` (held in memory, not read from the store:
-    /// an MV revert's virtual commit, `commit/revert.rs`) in `schema`, as `read_json_files`
-    /// returns a file: one batch per decoder batch, `_file` columns filled, the same limits.
-    pub(crate) fn read_bytes(
-        &self,
-        name: &str,
-        bytes: &[u8],
-        schema: &SchemaRef,
-    ) -> KernelResult<Vec<Box<dyn EngineData>>> {
-        self.shared.check_cancelled()?;
-        let limits = &self.shared.limits;
-        check_size(limits, name, bytes.len() as u64).map_err(to_kernel)?;
-        check_depth(limits, name, bytes).map_err(to_kernel)?;
-        let target = Target::new(schema)?;
-        let batches = decode_lines(&target, bytes, name).map_err(|e| corrupt_commit(name, e))?;
-        batches
-            .into_iter()
-            .map(|b| {
-                check_batch(limits, name, &b).map_err(to_kernel)?;
-                Ok(Box::new(KrishivEngineData::new(b)) as Box<dyn EngineData>)
-            })
-            .collect()
     }
 
     /// Reads one commit file whole, with its limits.

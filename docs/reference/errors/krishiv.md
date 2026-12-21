@@ -555,6 +555,14 @@ SQLSTATE `42501`.
 A read-only session runs read statements only; this statement is of class <statementClass>.
 ~~~
 
+## KRISHIV_MV_DELTA_TABLE_NEEDS_REPAIR
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The Delta table of the materialized view <mvName> at <tableRoot> (table id <tableId>, version <version>) no longer has the schema or properties the view's refresh puts on it: <reason>. Krishiv does not rewrite the metadata of a path-only Delta table (a rewrite cannot check the table's identity atomically with its commit, so it could write into a table that replaced this one). Restore the table's schema and properties by hand (ALTER TABLE), or drop the view's table and refresh again.
+~~~
+
 ## KRISHIV_MV_INCREMENTAL_REFRESH_FAILED
 
 SQLSTATE `55000`.

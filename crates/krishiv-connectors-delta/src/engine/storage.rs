@@ -56,11 +56,6 @@ impl KrishivStorageHandler {
 
     /// Writes `data` at `path`: an overwrite, or a create that fails with `FileAlreadyExists`
     /// when the object exists (the commit primitive).
-    /// Fails with the kernel's `Cancelled` once the query is cancelled.
-    pub(crate) fn check_cancelled(&self) -> KernelResult<()> {
-        self.shared.check_cancelled()
-    }
-
     pub(crate) fn put_bytes(&self, url: &Url, data: Bytes, overwrite: bool) -> KernelResult<()> {
         self.shared.check_cancelled()?;
         let path = self.confine(url)?;

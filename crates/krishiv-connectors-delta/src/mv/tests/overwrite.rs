@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use arrow_array::RecordBatch;
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::mv_table::{ConstraintChange, SinkCommit, commit_overwrite};
 
 use super::sink::{batch, committed, group};
@@ -18,6 +19,18 @@ fn q() -> SchemaRef {
 }
 
 impl Env {
+    pub(super) fn try_overwrite_as(
+        &self,
+        epoch: u64,
+        table_id: &str,
+        q: SchemaRef,
+        rows: Vec<RecordBatch>,
+    ) -> Result<SinkCommit, krishiv_common::error::KrishivError> {
+        let sink = self.sink();
+        self.rt
+            .block_on(commit_overwrite(&sink, &group(epoch), table_id, q, rows))
+    }
+
     pub(super) fn overwrite_as(
         &self,
         epoch: u64,
@@ -25,15 +38,16 @@ impl Env {
         q: SchemaRef,
         rows: Vec<RecordBatch>,
     ) -> SinkCommit {
-        let sink = self.sink();
-        self.rt
-            .block_on(commit_overwrite(&sink, &group(epoch), table_id, q, rows))
-            .unwrap()
+        self.try_overwrite_as(epoch, table_id, q, rows).unwrap()
     }
 
     fn overwrite(&self, epoch: u64, rows: Vec<RecordBatch>) -> SinkCommit {
         self.overwrite_as(epoch, TABLE_ID, q(), rows)
     }
+}
+
+fn refusal(r: Result<SinkCommit, KrishivError>) -> KrishivError {
+    r.expect_err("the refresh is refused with an error")
 }
 
 fn refused(c: &SinkCommit) -> MetadataChange {
@@ -146,7 +160,7 @@ fn the_sinks_own_group_landing_during_an_overwrite_is_removed_on_the_retry() {
     let root = url::Url::from_directory_path(env.log.parent().unwrap()).unwrap();
     let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let once = Arc::clone(&fired);
-    crate::commit::revert::test_hooks::set_before_commit(
+    crate::mv::test_hooks::set_before_commit(
         &root,
         Arc::new(move || {
             if once.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -295,270 +309,66 @@ pub(super) fn wider_rows(keys: &[i64]) -> Vec<RecordBatch> {
     vec![RecordBatch::try_new(wider(), columns).unwrap()]
 }
 
-/// The `metaData` action of the commit at `version`, its schema parsed.
-pub(super) fn new_metadata(env: &Env, version: u64) -> (Value, Value) {
-    let actions = env.actions(version);
-    let meta = actions
-        .iter()
-        .find_map(|a| a.get("metaData"))
-        .unwrap_or_else(|| panic!("no metaData in {actions:?}"))
-        .clone();
-    let schema = serde_json::from_str(meta["schemaString"].as_str().unwrap()).unwrap();
-    (meta, schema)
-}
-
 #[test]
-fn a_changed_schema_is_put_back_in_the_overwrites_own_commit() {
+fn a_changed_schema_is_refused_naming_the_table_and_writes_nothing() {
     let mut env = Env::new();
     env.commit(&[info("WRITE", &json!({})), add("f.parquet", true)]);
     let head = env.head();
-    let version = committed(&env.overwrite_as(1, TABLE_ID, wider(), wider_rows(&[1, 2])));
-    assert_eq!(version, head + 1);
-    let actions = env.actions(version);
-    assert!(actions[0].get("commitInfo").is_some(), "{actions:?}");
-    assert!(actions[1].get("metaData").is_some(), "{actions:?}");
-    assert!(actions.iter().all(|a| a.get("protocol").is_none()));
-    let info = &actions[0]["commitInfo"];
-    assert_eq!(info["operation"], "WRITE");
-    assert_eq!(info["operationParameters"]["mode"], "Overwrite");
-    assert_eq!(info["readVersion"], head);
-    let (meta, schema) = new_metadata(&env, version);
-    assert_eq!(meta["id"], TABLE_ID);
-    assert_eq!(meta["createdTime"], 1_700_000_000_000_i64);
-    assert_eq!(meta["configuration"], mv_config());
-    let names: Vec<_> = schema["fields"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| {
-            (
-                f["name"].as_str().unwrap(),
-                f["nullable"].as_bool().unwrap(),
-            )
-        })
-        .collect();
-    assert_eq!(names, [("k", true), ("v", true), ("w", true)]);
-    let mut removed: Vec<&str> = actions
-        .iter()
-        .filter_map(|a| a.get("remove")?.get("path")?.as_str())
-        .collect();
-    removed.sort_unstable();
-    assert_eq!(removed, ["f.parquet", "own-0.parquet"]);
-    assert_eq!(actions.iter().filter(|a| a.get("add").is_some()).count(), 1);
-    assert!(
-        actions
-            .iter()
-            .any(|a| a["txn"]["appId"] == own().delta_app_id() && a["txn"]["version"] == 1),
-        "{actions:?}"
-    );
-    assert_eq!(env.data_files(), 1);
-    env.sync();
-    assert!(matches!(env.check(version), TableCheck::Clean { .. }));
-    // The kernel reads the new head: the same Q again writes no metaData.
-    let next = committed(&env.overwrite_as(2, TABLE_ID, wider(), wider_rows(&[3])));
-    assert!(
-        env.actions(next)
-            .iter()
-            .all(|a| a.get("metaData").is_none()),
-        "the reverted schema is the head's"
-    );
-}
-
-#[test]
-fn lost_mv_properties_are_put_back_with_the_schema_kept() {
-    let mut env = Env::new();
-    let commented =
-        json!({"name": "k", "type": "long", "nullable": true, "metadata": {"comment": "the key"}});
-    let mut config = mv_config();
-    config["delta.enableDeletionVectors"] = json!("false");
-    config["user.tag"] = json!("x");
-    env.alter(&json!([commented, field("v", true)]), &[], &config);
-    let version = committed(&env.overwrite(1, vec![batch(&[1])]));
-    let (meta, schema) = new_metadata(&env, version);
-    assert_eq!(meta["configuration"]["delta.enableDeletionVectors"], "true");
-    assert_eq!(meta["configuration"]["user.tag"], "x");
-    assert_eq!(schema["fields"][0]["metadata"]["comment"], "the key");
-}
-
-#[test]
-fn a_revert_over_a_head_whose_in_commit_timestamp_is_ahead_stays_above_it() {
-    let mut env = Env::new();
-    // Year 2100: ahead of any clock the commit could read.
-    let ahead = 4_102_444_800_000_i64;
-    let mut config = mv_config();
-    // A lost §2.4 property, so the overwrite reverts through the virtual head.
-    config["delta.enableDeletionVectors"] = json!("false");
-    config["delta.enableInCommitTimestamps"] = json!("true");
-    let enabled_at = env.head() + 1;
-    config["delta.inCommitTimestampEnablementVersion"] = json!(enabled_at.to_string());
-    config["delta.inCommitTimestampEnablementTimestamp"] = json!(ahead.to_string());
-    let at = env.commit(&[
-        json!({"commitInfo": {"timestamp": 1_700_000_000_000_i64, "inCommitTimestamp": ahead,
-            "operation": "SET TBLPROPERTIES"}}),
-        protocol(&["deletionVectors", "inCommitTimestamp"]),
-        metadata(TABLE_ID, &base_fields(), &[], &config),
-    ]);
-    assert_eq!(at, enabled_at);
-    let version = committed(&env.overwrite(1, vec![batch(&[1])]));
-    let ict = env
-        .actions(version)
-        .iter()
-        .find_map(|a| a.get("commitInfo")?.get("inCommitTimestamp")?.as_i64())
-        .unwrap();
-    assert!(ict > ahead, "{ict} <= the head's {ahead}");
+    let err = refusal(env.try_overwrite_as(1, TABLE_ID, wider(), wider_rows(&[1, 2])));
     assert_eq!(
-        new_metadata(&env, version).0["configuration"]["delta.enableDeletionVectors"],
-        "true"
+        err.error_class(),
+        ErrorClass::KrishivMvDeltaTableNeedsRepair
     );
-}
-
-/// A foreign commit that turns on column mapping by name over `k` and `v` (ids 1 and 2).
-pub(super) fn map_columns(env: &mut Env) {
-    let mapped = |name: &str, id: i64| {
-        json!({"name": name, "type": "long", "nullable": true, "metadata": {
-            "delta.columnMapping.id": id,
-            "delta.columnMapping.physicalName": format!("col-{name}"),
-        }})
-    };
-    let mut config = mv_config();
-    config["delta.columnMapping.mode"] = json!("name");
-    config["delta.columnMapping.maxColumnId"] = json!("2");
-    env.commit(&[
-        info("SET TBLPROPERTIES", &json!({})),
-        json!({"protocol": {
-            "minReaderVersion": 3,
-            "minWriterVersion": 7,
-            "readerFeatures": ["columnMapping", "deletionVectors"],
-            "writerFeatures": ["columnMapping", "deletionVectors"],
-        }}),
-        metadata(
-            TABLE_ID,
-            &json!([mapped("k", 1), mapped("v", 2)]),
-            &[],
-            &config,
-        ),
-    ]);
-}
-
-#[test]
-fn a_column_mapped_revert_keeps_ids_by_path_and_writes_physical_names() {
-    let mut env = Env::new();
-    map_columns(&mut env);
-    let version = committed(&env.overwrite_as(1, TABLE_ID, wider(), wider_rows(&[1])));
-    let (meta, schema) = new_metadata(&env, version);
-    let ids: Vec<_> = schema["fields"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| f["metadata"]["delta.columnMapping.id"].as_i64().unwrap())
-        .collect();
-    assert_eq!(ids, [1, 2, 3]);
-    assert_eq!(
-        schema["fields"][0]["metadata"]["delta.columnMapping.physicalName"],
-        "col-k"
-    );
-    let w = schema["fields"][2]["metadata"]["delta.columnMapping.physicalName"]
-        .as_str()
-        .unwrap();
-    assert!(w.starts_with("col-") && w != "col-w", "{w}");
-    assert_eq!(
-        meta["configuration"]["delta.columnMapping.maxColumnId"],
-        "3"
-    );
-    // The file is written under the new column mapping: its columns carry the physical names.
-    let actions = env.actions(version);
-    let adds: Vec<&str> = actions
-        .iter()
-        .filter_map(|a| a.get("add")?.get("path")?.as_str())
-        .collect();
-    assert_eq!(adds.len(), 1, "{actions:?}");
-    let bytes = std::fs::read(env.log.parent().unwrap().join(adds[0])).unwrap();
-    // The footer lists the schema in column order, so the first occurrence of each physical name
-    // sits at increasing offsets: a file with two names swapped would fail this.
-    let at = |name: &str| {
-        bytes
-            .windows(name.len())
-            .position(|b| b == name.as_bytes())
-            .unwrap_or_else(|| panic!("{name} missing from the footer"))
-    };
-    assert!(
-        at("col-k") < at("col-v") && at("col-v") < at(w),
-        "physical names in column order in the footer"
-    );
-}
-
-#[test]
-fn a_legacy_protocol_head_gets_the_deletion_vectors_feature_with_its_implied_features() {
-    let mut env = Env::new();
-    env.commit(&[
-        info("WRITE", &json!({})),
-        json!({"protocol": {"minReaderVersion": 1, "minWriterVersion": 2}}),
-    ]);
-    let version = committed(&env.overwrite_as(1, TABLE_ID, wider(), wider_rows(&[1])));
-    let actions = env.actions(version);
-    let protocol = actions
-        .iter()
-        .find_map(|a| a.get("protocol"))
-        .unwrap_or_else(|| panic!("no protocol in {actions:?}"));
-    assert_eq!(protocol["minReaderVersion"], 3);
-    assert_eq!(protocol["minWriterVersion"], 7);
-    assert_eq!(protocol["readerFeatures"], json!(["deletionVectors"]));
-    assert_eq!(
-        protocol["writerFeatures"],
-        json!(["appendOnly", "deletionVectors", "invariants"]),
-        "writer version 2's features stay listed"
-    );
-    assert!(actions[1].get("protocol").is_some(), "{actions:?}");
-    assert!(actions[2].get("metaData").is_some(), "{actions:?}");
-}
-
-/// Writes `mv-reverted-mapped` under `$KRISHIV_DELTA_READBACK_OUT` for Spark's read-back
-/// (`write/tests/readback.rs`): a column-mapped MV table whose full refresh puts back
-/// Q = (`id`, `k`, `v`), so `k` and `v` keep ids 1 and 2 and `id` takes 3.
-#[test]
-#[ignore = "generates fixtures: KRISHIV_DELTA_READBACK_OUT=<dir>"]
-fn write_mv_readback_table() {
-    let out = std::path::PathBuf::from(std::env::var("KRISHIV_DELTA_READBACK_OUT").unwrap())
-        .join("mv-reverted-mapped");
-    let mut env = Env::new();
-    map_columns(&mut env);
-    let q: SchemaRef = Arc::new(Schema::new(vec![
-        Field::new("id", DataType::Int64, true),
-        Field::new("k", DataType::Int64, true),
-        Field::new("v", DataType::Int64, true),
-    ]));
-    let b = batch(&[1, 2, 3]);
-    let rows = RecordBatch::try_new(
-        Arc::clone(&q),
-        vec![
-            Arc::new(arrow_array::Int64Array::from(vec![10_i64, 20, 30])),
-            Arc::clone(b.column(0)),
-            Arc::clone(b.column(1)),
-        ],
-    )
-    .unwrap();
-    let version = committed(&env.overwrite_as(1, TABLE_ID, q, vec![rows]));
-    let (_, schema) = new_metadata(&env, version);
-    let ids: Vec<_> = schema["fields"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| f["metadata"]["delta.columnMapping.id"].as_i64().unwrap())
-        .collect();
-    assert_eq!(ids, [3, 1, 2]);
-    drop(std::fs::remove_dir_all(&out));
-    copy_dir(env.log.parent().unwrap(), &out);
-}
-
-fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).unwrap();
-        }
+    let text = err.to_string();
+    for part in [TABLE_ID, &format!("version {head}"), "schema"] {
+        assert!(text.contains(part), "{part} in {text}");
     }
+    assert!(text.contains("at file://"), "the table root in {text}");
+    assert_eq!(env.head(), head, "no commit file was put");
+}
+
+#[test]
+fn lost_mv_properties_are_refused_and_write_nothing() {
+    let mut env = Env::new();
+    let mut config = mv_config();
+    config["delta.enableDeletionVectors"] = json!("false");
+    env.alter(&json!([field("k", true), field("v", true)]), &[], &config);
+    let head = env.head();
+    let err = refusal(env.try_overwrite_as(1, TABLE_ID, q(), vec![batch(&[1])]));
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivMvDeltaTableNeedsRepair
+    );
+    assert!(err.to_string().contains("property"), "{err}");
+    assert_eq!(env.head(), head);
+}
+
+/// A root replaced by another table at the same head never receives this table's actions: a
+/// refresh that needs a repair puts nothing, so no commit hook is reached and the replacement's
+/// log is as its creator left it.
+#[test]
+fn a_replacement_of_the_root_never_receives_the_refreshs_actions() {
+    let mut env = Env::new();
+    env.commit(&[info("WRITE", &json!({})), add("f.parquet", true)]);
+    let root = url::Url::from_directory_path(env.log.parent().unwrap()).unwrap();
+    let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = Arc::clone(&fired);
+    crate::mv::test_hooks::set_before_commit(
+        &root,
+        Arc::new(move || seen.store(true, std::sync::atomic::Ordering::SeqCst)),
+    );
+    let head = env.head();
+    let err = refusal(env.try_overwrite_as(1, TABLE_ID, wider(), wider_rows(&[1])));
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivMvDeltaTableNeedsRepair
+    );
+    assert!(
+        !fired.load(std::sync::atomic::Ordering::SeqCst),
+        "nothing reached a commit"
+    );
+    // The table another writer put in its place is refused as another table, also without a put.
+    let before = env.head();
+    refused(&env.overwrite_as(1, "another-id", wider(), wider_rows(&[1])));
+    assert_eq!((env.head(), before), (head, head));
 }

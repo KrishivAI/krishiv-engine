@@ -329,33 +329,6 @@ fn attempt(e: &DeltaEngine, snapshot: SnapshotRef, p: &Prepared) -> Result<Outco
     })
 }
 
-/// Commits `staged` once on `snapshot` through `committer`, as a commit that read
-/// `read_version` (written in its commitInfo; `snapshot` may be a virtual head past it, as an
-/// MV revert's is: `mv/sink.rs`). The kernel's outcome is not interpreted: the committer
-/// records what it wrote, and a kernel error after the commit file was written (its
-/// post-commit step) is the caller's to weigh.
-///
-/// # Errors
-/// Building the transaction, or the kernel's error.
-pub(crate) fn commit_once(
-    e: &DeltaEngine,
-    snapshot: SnapshotRef,
-    staged: StagedCommit,
-    read_version: u64,
-    committer: Box<dyn Committer>,
-) -> Result<(), KrishivError> {
-    let p = Prepared {
-        engine_info: format!("krishiv {}", env!("CARGO_PKG_VERSION")),
-        blind_append: false,
-        read_version,
-        staged,
-    };
-    let txn = transaction(e, snapshot, &p, Some(committer))?;
-    txn.commit(e)
-        .map(|_| ())
-        .map_err(|err| from_kernel(&err, &p.staged.table))
-}
-
 /// One attempt's kernel transaction on `snapshot`, committed through `committer` (when none,
 /// Krishiv's own actions pick the committer, see [`attempt`]).
 fn transaction(

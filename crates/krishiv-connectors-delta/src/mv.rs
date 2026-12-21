@@ -39,7 +39,39 @@ use crate::error::from_kernel;
 use crate::features::snapshot_error;
 
 mod delta_apply;
-mod revert;
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    //! A hook run just before an MV overwrite commits, for the tests of the windows around it.
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use url::Url;
+
+    /// A hook run before an MV overwrite commits.
+    pub(crate) type Before = Arc<dyn Fn() + Send + Sync>;
+
+    static BEFORE: Mutex<BTreeMap<String, Before>> = Mutex::new(BTreeMap::new());
+
+    /// Runs `hook` before every MV overwrite commit of the table at `root`.
+    pub(crate) fn set_before_commit(root: &Url, hook: Before) {
+        BEFORE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(root.to_string(), hook);
+    }
+
+    /// An MV overwrite of the table at `root` is about to commit.
+    pub(crate) fn before_commit(root: &Url) {
+        let hook = BEFORE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(root.as_str())
+            .cloned();
+        if let Some(h) = hook {
+            h();
+        }
+    }
+}
 mod sink;
 pub use self::sink::MvWriter;
 
