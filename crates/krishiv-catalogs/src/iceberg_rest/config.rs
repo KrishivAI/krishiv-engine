@@ -252,7 +252,12 @@ fn check_url(
         return Err(invalid(what, "it carries credentials"));
     }
     if url.fragment().is_some() || (!allow_query && url.query().is_some()) {
-        return Err(invalid(what, "it carries a query or fragment"));
+        let reason = if allow_query {
+            "it carries a fragment"
+        } else {
+            "it carries a query or fragment"
+        };
+        return Err(invalid(what, reason));
     }
     Ok(())
 }
