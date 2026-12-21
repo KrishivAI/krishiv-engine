@@ -459,6 +459,14 @@ SQLSTATE `42000`.
 The Python relation (mapInPandas, applyInPandas and their Arrow forms) is invalid: <reason>.
 ~~~
 
+## KRISHIV_INVALID_SAMPLE_FRACTION
+
+SQLSTATE `22023`.
+
+~~~text
+Fractions must be in [0, 1], but got <fraction>. Spark raises a bare `IllegalArgumentException` for it.
+~~~
+
 ## KRISHIV_INVALID_STORAGE_LEVEL
 
 SQLSTATE `22023`.

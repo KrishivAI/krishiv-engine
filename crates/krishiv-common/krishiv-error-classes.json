@@ -326,6 +326,12 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_INVALID_SAMPLE_FRACTION" : {
+    "message" : [
+      "Fractions must be in [0, 1], but got <fraction>. Spark raises a bare `IllegalArgumentException` for it."
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_INVALID_PYTHON_RELATION" : {
     "message" : [
       "The Python relation (mapInPandas, applyInPandas and their Arrow forms) is invalid: <reason>."
