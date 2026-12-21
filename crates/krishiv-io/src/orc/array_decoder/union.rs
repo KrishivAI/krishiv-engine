@@ -119,8 +119,9 @@ impl ArrayBatchDecoder for UnionArrayDecoder {
         // encodes this information, since as mentioned before, Arrow UnionArrays don't store
         // nullability and rely on their children. We default to first child to encode this
         // information so need to enforce that here.
-        if let Some(present) = &present {
-            let first_child = &mut children_nullability[0];
+        if let Some(present) = &present
+            && let Some(first_child) = children_nullability.first_mut()
+        {
             for idx in present
                 .iter()
                 .enumerate()

@@ -62,9 +62,35 @@ use crate::orc::reader::ChunkReader;
 
 const DEFAULT_FOOTER_SIZE: u64 = 16 * 1024;
 
-/// Krishiv: the most bytes the footer or the metadata section may decompress to (each), the same
-/// as the largest file tail read (`format.rs` `MAX_TAIL`).
+/// Krishiv: the most bytes the footer may decompress to, the same as the largest file tail read
+/// (`format.rs` `MAX_TAIL`).
 const MAX_SECTION_BYTES: u64 = 256 << 20;
+
+/// Krishiv: the footer may decompress to this many times its stored bytes, and to at least
+/// [`MIN_INFLATED`]: a writer's footer compresses a few times, not thousands (review of
+/// b59ea8cc3, P1: a 16 KB zlib footer inflated to 16 MiB of empty stripes).
+const MAX_RATIO: u64 = 32;
+const MIN_INFLATED: u64 = 1 << 20;
+
+/// Krishiv: the footer decodes to at most this many messages and repeated values, plus
+/// [`ELEMENTS_PER_STORED_BYTE`] per stored byte. Each becomes a struct of up to about 150 bytes,
+/// so this bounds what the decode builds by the file's bytes, not the inflated ones.
+const BASE_ELEMENTS: u64 = 1 << 16;
+const ELEMENTS_PER_STORED_BYTE: u64 = 4;
+
+/// The bytes a footer of `stored` bytes may inflate to.
+fn inflate_limit(stored: u64) -> u64 {
+    stored
+        .saturating_mul(MAX_RATIO)
+        .clamp(MIN_INFLATED, MAX_SECTION_BYTES)
+}
+
+/// The messages and repeated values a footer of `stored` bytes may decode to.
+fn element_budget(stored: u64) -> u64 {
+    stored
+        .saturating_mul(ELEMENTS_PER_STORED_BYTE)
+        .saturating_add(BASE_ELEMENTS)
+}
 
 /// The file's metadata.
 #[derive(Debug, Clone)]
@@ -261,12 +287,11 @@ pub(crate) fn read_metadata<R: ChunkReader>(reader: &mut R) -> Result<FileMetada
     )?;
     tail_bytes.truncate(tail_bytes.len() - footer_length);
 
-    let metadata = deserialize_footer_metadata(
-        tail_bytes.slice(tail_bytes.len() - metadata_length..),
-        compression,
-    )?;
-
-    FileMetadata::from_proto(&postscript, &footer, &metadata)
+    // Krishiv: the metadata section (stripe statistics) is neither inflated nor decoded: the scan
+    // does not prune by it yet, and it is the largest section a small file can inflate (review of
+    // b59ea8cc3, P1). Bound it as the footer is when pruning uses it.
+    let _ = metadata_length;
+    FileMetadata::from_proto(&postscript, &footer, &Metadata::default())
 }
 
 /// A length from the file as `usize` (it fits: it was checked against the file length).
@@ -280,13 +305,10 @@ fn to_usize(length: u64) -> Result<usize> {
 }
 
 fn deserialize_footer(bytes: Bytes, compression: Option<Compression>) -> Result<Footer> {
-    let buffer = decompress_section(bytes, compression, "footer", MAX_SECTION_BYTES)?;
-    Footer::decode(buffer.as_slice()).context(error::DecodeProtoSnafu)
-}
-
-fn deserialize_footer_metadata(bytes: Bytes, compression: Option<Compression>) -> Result<Metadata> {
-    let buffer = decompress_section(bytes, compression, "metadata", MAX_SECTION_BYTES)?;
-    Metadata::decode(buffer.as_slice()).context(error::DecodeProtoSnafu)
+    let stored = bytes.len() as u64;
+    let buffer = decompress_section(bytes, compression, "footer", inflate_limit(stored))?;
+    Footer::decode_bounded(buffer.as_slice(), element_budget(stored))
+        .context(error::DecodeProtoSnafu)
 }
 
 /// Krishiv: a tail section decompressed, refused past `limit` bytes. The compressed bytes are

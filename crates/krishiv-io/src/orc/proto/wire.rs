@@ -5,6 +5,8 @@
 //! forbids under `krishiv-plan` (a dependent of this crate). The bytes are file input: every read is
 //! bounded by the buffer, varints by ten bytes, and nesting by [`MAX_DEPTH`].
 
+use std::cell::Cell;
+
 /// The deepest message nesting decoded (ORC's messages nest at most three levels).
 pub(crate) const MAX_DEPTH: usize = 32;
 
@@ -31,6 +33,11 @@ pub(crate) enum ProtoError {
     /// A string field that is not UTF-8.
     #[error("protobuf string field is not UTF-8")]
     InvalidUtf8,
+    /// More messages and repeated values than the decode's budget: each
+    /// becomes a struct or a vector entry many times its encoded size, so a
+    /// small section that inflates well cannot fill memory with them.
+    #[error("protobuf section holds more than {0} messages and repeated values")]
+    TooManyElements(u64),
     /// Messages nested deeper than [`MAX_DEPTH`].
     #[error("protobuf messages nest deeper than {MAX_DEPTH}")]
     TooDeep,
@@ -58,10 +65,21 @@ pub(crate) trait Decode: Default {
     /// Reads field `tag` (wire type `wire`) into `self`, or skips it when unknown.
     fn merge_field(&mut self, tag: u32, wire: u8, r: &mut Wire<'_>) -> Result<(), ProtoError>;
 
-    /// The message in `buf`.
+    /// The message in `buf`. Every element takes at least one byte, so the
+    /// budget is the buffer's length.
     fn decode(buf: &[u8]) -> Result<Self, ProtoError> {
+        Self::decode_bounded(buf, buf.len() as u64)
+    }
+
+    /// The message in `buf`, refused with [`ProtoError::TooManyElements`]
+    /// past `elements` messages and repeated values in all.
+    fn decode_bounded(buf: &[u8], elements: u64) -> Result<Self, ProtoError> {
+        let budget = Budget {
+            left: Cell::new(elements),
+            limit: elements,
+        };
         let mut message = Self::default();
-        message.merge(&mut Wire::new(buf, 0))?;
+        message.merge(&mut Wire::new(buf, 0, &budget))?;
         Ok(message)
     }
 
@@ -75,11 +93,30 @@ pub(crate) trait Decode: Default {
     }
 }
 
+/// What one decode may still build, shared by its nested readers.
+#[derive(Debug)]
+pub(crate) struct Budget {
+    left: Cell<u64>,
+    limit: u64,
+}
+
+impl Budget {
+    fn take(&self) -> Result<(), ProtoError> {
+        let left = self.left.get();
+        if left == 0 {
+            return Err(ProtoError::TooManyElements(self.limit));
+        }
+        self.left.set(left - 1);
+        Ok(())
+    }
+}
+
 /// The unread part of one message's bytes.
 #[derive(Debug)]
 pub(crate) struct Wire<'a> {
     buf: &'a [u8],
     depth: usize,
+    budget: &'a Budget,
 }
 
 /// The low 32 bits of a varint, as protobuf reads `uint32`/`int32`/enum values.
@@ -89,9 +126,10 @@ fn low32(v: u64) -> [u8; 4] {
 }
 
 impl<'a> Wire<'a> {
-    /// A reader over `buf`, a message nested `depth` levels deep.
-    pub(crate) fn new(buf: &'a [u8], depth: usize) -> Self {
-        Self { buf, depth }
+    /// A reader over `buf`, a message nested `depth` levels deep, building
+    /// within `budget`.
+    pub(crate) fn new(buf: &'a [u8], depth: usize, budget: &'a Budget) -> Self {
+        Self { buf, depth, budget }
     }
 
     fn is_empty(&self) -> bool {
@@ -246,7 +284,8 @@ impl<'a> Wire<'a> {
             return Err(ProtoError::TooDeep);
         }
         let body = self.len_delimited()?;
-        into.merge(&mut Wire::new(body, depth))
+        self.budget.take()?;
+        into.merge(&mut Wire::new(body, depth, self.budget))
     }
 
     /// One occurrence of a repeated message field.
@@ -265,13 +304,16 @@ impl<'a> Wire<'a> {
         convert: impl Fn(u64) -> T,
     ) -> Result<(), ProtoError> {
         if wire == LEN {
-            let mut packed = Wire::new(self.len_delimited()?, self.depth);
+            let mut packed = Wire::new(self.len_delimited()?, self.depth, self.budget);
             while !packed.is_empty() {
-                out.push(convert(packed.raw_varint()?));
+                let v = packed.raw_varint()?;
+                self.budget.take()?;
+                out.push(convert(v));
             }
             Ok(())
         } else {
             let v = self.varint(tag, wire)?;
+            self.budget.take()?;
             out.push(convert(v));
             Ok(())
         }
@@ -309,6 +351,9 @@ impl<'a> Wire<'a> {
             if body.len() % 8 != 0 {
                 return Err(ProtoError::Truncated);
             }
+            for _ in 0..body.len() / 8 {
+                self.budget.take()?;
+            }
             out.extend(
                 body.as_chunks::<8>()
                     .0
@@ -318,6 +363,7 @@ impl<'a> Wire<'a> {
             Ok(())
         } else {
             let v = self.fixed64(tag, wire)?;
+            self.budget.take()?;
             out.push(v);
             Ok(())
         }
@@ -331,6 +377,7 @@ impl<'a> Wire<'a> {
         out: &mut Vec<String>,
     ) -> Result<(), ProtoError> {
         let s = self.string(tag, wire)?;
+        self.budget.take()?;
         out.push(s);
         Ok(())
     }
@@ -343,6 +390,7 @@ impl<'a> Wire<'a> {
         out: &mut Vec<Vec<u8>>,
     ) -> Result<(), ProtoError> {
         let b = self.bytes(tag, wire)?;
+        self.budget.take()?;
         out.push(b);
         Ok(())
     }
@@ -392,6 +440,24 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    #[test]
+    fn the_element_budget_counts_messages_and_repeated_values() {
+        // Three empty messages (field 6) and a packed list of four ids (field 3).
+        let bytes = [0x32, 0x00, 0x32, 0x00, 0x32, 0x00, 0x1a, 0x04, 1, 2, 3, 4];
+        let all = Outer::decode_bounded(&bytes, 7).unwrap();
+        assert_eq!((all.inners.len(), all.ids.len()), (3, 4));
+        assert_eq!(
+            Outer::decode_bounded(&bytes, 6),
+            Err(ProtoError::TooManyElements(6))
+        );
+        assert_eq!(
+            Outer::decode_bounded(&bytes[..6], 2),
+            Err(ProtoError::TooManyElements(2))
+        );
+        // Unbounded decode: one element per byte at most, so the buffer's length always suffices.
+        assert_eq!(Outer::decode(&bytes).unwrap(), all);
     }
 
     #[test]

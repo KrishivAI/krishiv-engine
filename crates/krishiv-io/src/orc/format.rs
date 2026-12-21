@@ -455,7 +455,13 @@ async fn read_meta(io: &IoContext, file: &FileRef) -> FormatResult<OrcMetadata> 
     let meta = read_metadata(&mut window).map_err(|e| corrupt_footer(e.to_string()))?;
     let mut stripes = Vec::with_capacity(meta.stripe_metadatas().len());
     let mut first_row = 0_u64;
+    // Krishiv: stripes hold bytes and follow each other, so there are at most as many as the
+    // file has bytes (review of b59ea8cc3, P1).
+    let mut previous_end = 0_u64;
     for s in meta.stripe_metadatas() {
+        if s.offset() < previous_end {
+            return Err(corrupt_footer("stripes overlap or go backwards"));
+        }
         let end = s
             .offset()
             .checked_add(s.index_length())
@@ -463,6 +469,10 @@ async fn read_meta(io: &IoContext, file: &FileRef) -> FormatResult<OrcMetadata> 
             .and_then(|e| e.checked_add(s.footer_length()))
             .filter(|&e| e <= file.size)
             .ok_or_else(|| corrupt_footer("a stripe lies outside the file"))?;
+        if end == s.offset() {
+            return Err(corrupt_footer("a stripe holds no bytes"));
+        }
+        previous_end = end;
         stripes.push(StripeUnit {
             bytes: s.offset()..end,
             first_row,
