@@ -143,3 +143,86 @@ pub(super) fn spark_location(store: &StoreId, key: &Path, roots: &PathRoots, pat
 pub(super) fn spark_file_name(file: &FileRef) -> String {
     uri_path(file.path.filename().unwrap_or(""))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decoded() -> SchemaRef {
+        Arc::new(Schema::new(vec![
+            Field::new("a", DataType::Int32, true),
+            Field::new(ROW_INDEX_COLUMN, DataType::Int64, false),
+        ]))
+    }
+
+    #[test]
+    fn no_metadata_field_keeps_the_mapped_schema() {
+        let mapped = decoded();
+        let out = with_metadata_column(&mapped, &MetadataCols::default());
+        assert!(Arc::ptr_eq(&out, &mapped));
+    }
+
+    #[test]
+    fn the_metadata_struct_has_sparks_order_and_types_and_replaces_the_row_index() {
+        let wanted = MetadataCols {
+            row_index: true,
+            file_modification_time: true,
+            file_path: true,
+            file_size: true,
+            ..MetadataCols::default()
+        };
+        let out = with_metadata_column(&decoded(), &wanted);
+        let names: Vec<&str> = out.fields().iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(names, ["a", METADATA_COLUMN]);
+        let meta = out.field(1);
+        assert!(!meta.is_nullable());
+        let DataType::Struct(children) = meta.data_type() else {
+            panic!("_metadata is a struct, got {}", meta.data_type());
+        };
+        let got: Vec<(&str, &DataType, bool)> = children
+            .iter()
+            .map(|f| (f.name().as_str(), f.data_type(), f.is_nullable()))
+            .collect();
+        let string = krishiv_types::DataType::String.to_arrow();
+        let timestamp = krishiv_types::DataType::Timestamp.to_arrow();
+        assert_eq!(
+            got,
+            [
+                ("file_path", &string, false),
+                ("file_size", &DataType::Int64, false),
+                ("file_modification_time", &timestamp, false),
+                ("row_index", &DataType::Int64, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_row_id_replaces_the_row_index_with_two_columns() {
+        let out = with_row_id(&decoded());
+        let got: Vec<(&str, &DataType)> = out
+            .fields()
+            .iter()
+            .map(|f| (f.name().as_str(), f.data_type()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("a", &DataType::Int32),
+                (ROW_FILE_COLUMN, &DataType::BinaryView),
+                (ROW_POSITION_COLUMN, &DataType::Int64),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_constant_string_repeats_short_and_long_values() {
+        for value in ["short", "a value longer than twelve bytes"] {
+            let array = constant_string(value, 3).unwrap_or_else(|e| panic!("{e}"));
+            let strings = array
+                .as_any()
+                .downcast_ref::<StringViewArray>()
+                .unwrap_or_else(|| panic!("a string view array"));
+            assert_eq!(strings.iter().collect::<Vec<_>>(), [Some(value); 3]);
+        }
+    }
+}
