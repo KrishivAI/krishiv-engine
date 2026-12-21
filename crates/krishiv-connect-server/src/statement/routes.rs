@@ -845,10 +845,15 @@ fn too_many(e: &KrishivError) -> Response {
 }
 
 /// A session the manager would not open: `429` past a Connect session limit, `503` while the
-/// server shuts down, `500` otherwise.
+/// server shuts down or the platform's session-open check cannot be asked, `403` when the
+/// platform refuses the caller `RUN` (MCP-E3), `500` otherwise.
 fn session_refusal(e: &KrishivError) -> Response {
     match e.error_class() {
         ErrorClass::KrishivSessionLimit => too_many(e),
+        ErrorClass::KrishivComputeRunRequired => error_response(StatusCode::FORBIDDEN, e),
+        ErrorClass::KrishivComputeAccessCheckUnavailable => {
+            error_response(StatusCode::SERVICE_UNAVAILABLE, e)
+        }
         ErrorClass::InvalidHandleSessionClosed => error_response(
             StatusCode::SERVICE_UNAVAILABLE,
             &KrishivServerDraining {}.into(),

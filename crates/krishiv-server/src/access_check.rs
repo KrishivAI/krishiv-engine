@@ -13,7 +13,7 @@
 //!   (a bad new file keeps the last good client). A 401 or 403 is logged as the member token
 //!   refused, apart from any other status.
 //! - `platformd` away: any status but 200, a body over [`MAX_BODY`] or that does not parse to the
-//!   answer's shape (an unknown denial reason included), a timeout, a transport failure, an
+//!   answer's shape, a timeout, a transport failure, an
 //!   unreadable or empty token file.
 
 use std::net::IpAddr;
@@ -402,7 +402,7 @@ pub fn parse_answer(body: &[u8]) -> Result<AccessCheckAnswer, PlatformAway> {
                 .get("reason")
                 .and_then(Value::as_str)
                 .and_then(DenyReason::parse)
-                .ok_or_else(|| malformed("no known reason"))?;
+                .unwrap_or(DenyReason::Unrecognized);
             Ok(AccessCheckAnswer::Denied(reason))
         }
         Some(Value::Bool(true)) => {

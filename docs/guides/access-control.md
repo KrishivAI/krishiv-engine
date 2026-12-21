@@ -79,6 +79,9 @@ Requests on a session that is already open are not asked again.
 | `PERMISSION_DENIED`, `KRISHIV_COMPUTE_RUN_REQUIRED` (42501) | The platform refused: the caller has no `RUN` on the compute, or its token is no longer live. The reason is in the server's `krishiv::audit` log, not in the error. |
 | `UNAVAILABLE`, `KRISHIV_COMPUTE_ACCESS_CHECK_UNAVAILABLE` (08004) | The platform did not answer within 2 seconds, or answered something the server cannot read. Retry. |
 
+The SQL statement API answers the first with HTTP `403` and the second with `503`, each with the same error class in
+its body.
+
 An allowed answer is kept for 30 seconds per caller, so a client that opens several sessions in a row, or a caller
 whose allowed answer is still kept while the platform is briefly away, is not refused. A refusal is never kept. A
 server its owner registered with the platform, rather than one the platform runs, has no such setting and asks nothing.

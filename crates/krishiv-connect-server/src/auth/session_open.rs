@@ -152,6 +152,9 @@ pub enum DenyReason {
     ActorMismatch,
     /// The program may not run here.
     ProgramNotAllowed,
+    /// A refusal without a reason this build knows (fail closed: still a denial, never "away",
+    /// so a kept allowed answer does not open over it; review of r-next, P3).
+    Unrecognized,
 }
 
 impl DenyReason {
@@ -177,6 +180,7 @@ impl DenyReason {
             Self::TokenNotLive => "token_not_live",
             Self::ActorMismatch => "actor_mismatch",
             Self::ProgramNotAllowed => "program_not_allowed",
+            Self::Unrecognized => "unrecognized",
         }
     }
 }

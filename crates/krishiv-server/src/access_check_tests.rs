@@ -192,6 +192,23 @@ async fn a_denial_carries_its_reason() {
 }
 
 #[tokio::test]
+async fn a_refusal_without_a_known_reason_is_still_a_denial() {
+    let f = Fixture::new(ok("{}")).await;
+    for body in [
+        r#"{"allowed": false}"#,
+        r#"{"allowed": false, "reason": "nope"}"#,
+        r#"{"allowed": false, "reason": 7}"#,
+    ] {
+        f.platform.set(StatusCode::OK, body);
+        assert_eq!(
+            f.check().await.unwrap(),
+            AccessCheckAnswer::Denied(DenyReason::Unrecognized),
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn every_unusable_answer_is_away() {
     let f = Fixture::new(ok("{}")).await;
     for (status, body) in [
@@ -204,8 +221,6 @@ async fn every_unusable_answer_is_away() {
         (StatusCode::OK, "[]"),
         (StatusCode::OK, "{}"),
         (StatusCode::OK, r#"{"allowed": "yes"}"#),
-        (StatusCode::OK, r#"{"allowed": false}"#),
-        (StatusCode::OK, r#"{"allowed": false, "reason": "nope"}"#),
         (
             StatusCode::OK,
             r#"{"allowed": true, "principal": {"name": "a"}}"#,
