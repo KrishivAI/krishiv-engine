@@ -48,7 +48,7 @@ use crate::held_reads::HeldReads;
 use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::FormatOptions;
 use crate::request::ScanRequest;
-use crate::scan_gate::ScanGate;
+use crate::scan_gate::{ScanGate, ScanTurn};
 use crate::schema_map::SchemaMapper;
 
 /// Per-scan settings.
@@ -271,6 +271,9 @@ pub struct ScanStream {
     done: bool,
     /// The query's gate and this stream's id in it (module docs).
     gate: Option<(Arc<ScanGate>, u64)>,
+    /// Whether this stream's driver holds an ordered result's turn
+    /// ([`ScanGate`], turns): only then does it pass parked shares.
+    turn: Option<Arc<ScanTurn>>,
     /// A unit's share was asked for and the unit has not ended.
     unit_open: bool,
     /// The open unit's reader holds data (its working bytes were seen).
@@ -351,6 +354,7 @@ impl ScanStream {
             settled: false,
             done: false,
             gate: None,
+            turn: None,
             unit_open: false,
             reading: false,
             overcommitted: 0,
@@ -470,6 +474,24 @@ impl ScanStream {
         self
     }
 
+    /// Waits for a gate share with `turn` (its driver's turn in an ordered
+    /// result): while it is on, parked shares are not waited for
+    /// ([`ScanGate`], turns).
+    #[must_use]
+    pub fn with_turn(mut self, turn: Option<Arc<ScanTurn>>) -> Self {
+        self.turn = turn;
+        self
+    }
+
+    /// Marks this stream's gate share parked while its driver waits for an
+    /// ordered result's turn, and not parked once it goes on: a stream whose
+    /// own turn is on does not wait for a parked share ([`ScanGate`], turns).
+    pub fn park(&self, parked: bool) {
+        if let Some((gate, id)) = &self.gate {
+            gate.park(*id, parked);
+        }
+    }
+
     /// Bytes of decode working sets that ended a unit over-committed
     /// (without a reservation; see [`ScanGate`]).
     #[must_use]
@@ -517,7 +539,7 @@ impl ScanStream {
             // (`decode_gate_wait_ns`).
             if !gate.try_acquire(id, target - held) {
                 let waiting = tokio::time::Instant::now();
-                let got = gate.acquire(id, target - held).await;
+                let got = gate.acquire(id, target - held, self.turn.as_deref()).await;
                 let waited = u64::try_from(waiting.elapsed().as_nanos()).unwrap_or(u64::MAX);
                 self.gate_wait_ns = self.gate_wait_ns.saturating_add(waited);
                 got?;
@@ -535,7 +557,7 @@ impl ScanStream {
                 let more = bytes.saturating_sub(gate.share(id));
                 if more > 0 {
                     let waiting = tokio::time::Instant::now();
-                    let got = gate.acquire_held(id, more).await;
+                    let got = gate.acquire_held(id, more, self.turn.as_deref()).await;
                     let waited = u64::try_from(waiting.elapsed().as_nanos()).unwrap_or(u64::MAX);
                     self.gate_wait_ns = self.gate_wait_ns.saturating_add(waited);
                     got?;

@@ -66,9 +66,10 @@ impl FormatRegistry {
         }
     }
 
-    /// The built-in formats (Parquet, CSV, Avro, JSON, text and ORC, which
-    /// reads but does not write): the only formats a session sees, so no
-    /// other format becomes user-visible by accident.
+    /// The built-in formats (Parquet, CSV, Avro, JSON, text, ORC, which
+    /// reads but does not write, and Excel): the only formats a session sees,
+    /// so no other format becomes user-visible by accident. Excel is a Krishiv
+    /// extension, not an Apache Spark source (see [`crate::excel`]).
     #[must_use]
     pub fn with_defaults() -> Self {
         let mut r = Self::new();
@@ -84,6 +85,7 @@ impl FormatRegistry {
         let _ = r.register(Arc::new(crate::binary_file::BinaryFileFormat));
         let _ = r.register(Arc::new(crate::image_source::ImageFormat));
         let _ = r.register(Arc::new(crate::orc::OrcFormat));
+        let _ = r.register(Arc::new(crate::excel::ExcelFormat));
         r
     }
 
@@ -166,7 +168,7 @@ mod tests {
         let r = FormatRegistry::with_defaults();
         for name in [
             "parquet", "PARQUET", "csv", "CSV", "avro", "AVRO", "json", "JSON", "text", "TEXT",
-            "orc", "ORC",
+            "orc", "ORC", "excel", "Excel",
         ] {
             assert!(r.get(name).is_ok(), "{name}");
             assert!(r.contains(name), "{name}");
@@ -205,6 +207,7 @@ mod tests {
                 "avro",
                 "binaryFile",
                 "csv",
+                "excel",
                 "image",
                 "json",
                 "orc",
