@@ -18,6 +18,22 @@ pub(super) const EXCLUSIONS: &[Exclusion] = &[
     Exclusion::all(">>>", "operator"),
     Exclusion::all("if", "no PySpark function"),
     Exclusion::all(
+        "approx_top_k",
+        "no PySpark function (SQL only in Spark 4.2.0 and 4.3.0; read through SQL or `F.expr`)",
+    ),
+    Exclusion::all(
+        "approx_top_k_accumulate",
+        "no PySpark function (SQL only in Spark 4.2.0 and 4.3.0; read through SQL or `F.expr`)",
+    ),
+    Exclusion::all(
+        "approx_top_k_combine",
+        "no PySpark function (SQL only in Spark 4.2.0 and 4.3.0; read through SQL or `F.expr`)",
+    ),
+    Exclusion::all(
+        "approx_top_k_estimate",
+        "no PySpark function (SQL only in Spark 4.2.0 and 4.3.0; read through SQL or `F.expr`)",
+    ),
+    Exclusion::all(
         "from_avro",
         "PySpark has it in `pyspark.sql.avro.functions`, not `pyspark.sql.functions`",
     ),

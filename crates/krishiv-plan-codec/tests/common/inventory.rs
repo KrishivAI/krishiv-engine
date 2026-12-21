@@ -330,6 +330,41 @@ pub(crate) fn theta_sketch_aggregate_exprs() -> Vec<AggregateExpr> {
     ]
 }
 
+/// The `approx_top_k` aggregates: `approx_top_k` over BIGINT, the accumulate over STRING, and a combine with and
+/// without a size over BIGINT states.
+pub(crate) fn approx_top_k_aggregate_exprs() -> Vec<AggregateExpr> {
+    let a = |function, arg_type| AggregateExpr {
+        function,
+        args: vec![0],
+        input: AggInput::Raw,
+        arg_type,
+        name: "x".to_owned(),
+        mask: None,
+        element: None,
+    };
+    let state = ArrowType::Struct(Fields::from(vec![
+        Field::new("sketch", ArrowType::Binary, false),
+        Field::new("maxItemsTracked", ArrowType::Int32, false),
+        Field::new("itemDataType", ArrowType::Int64, true),
+        Field::new("itemDataTypeDDL", ArrowType::Utf8, false),
+    ]));
+    vec![
+        a(
+            AggregateFunction::ApproxTopK { k: 5, max: 10_000 },
+            ArrowType::Int64,
+        ),
+        a(
+            AggregateFunction::ApproxTopKAccumulate { max: 1_000_000 },
+            ArrowType::Utf8,
+        ),
+        a(
+            AggregateFunction::ApproxTopKCombine { max: None },
+            state.clone(),
+        ),
+        a(AggregateFunction::ApproxTopKCombine { max: Some(1) }, state),
+    ]
+}
+
 /// The KLL aggregates, one of each element type, with and without a folded `k`.
 pub(crate) fn kll_sketch_aggregate_exprs() -> Vec<AggregateExpr> {
     use krishiv_exec::aggregate::KllType;
@@ -1829,6 +1864,21 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     group_by: vec![0],
                     aggregates: kll_sketch_aggregate_exprs(),
                     distinct: vec![false; 6],
+                    unsorted_map_keys_from: None,
+                    output: AggregateOutput::Final,
+                    unique_keys: false,
+                    sorted_key: None,
+                },
+            },
+        ),
+        (
+            "aggregate_approx_top_k",
+            PhysNode::Aggregate {
+                input: boxed(scan()),
+                aggregate: AggregatePlan {
+                    group_by: vec![0],
+                    aggregates: approx_top_k_aggregate_exprs(),
+                    distinct: vec![false; 4],
                     unsorted_map_keys_from: None,
                     output: AggregateOutput::Final,
                     unique_keys: false,
