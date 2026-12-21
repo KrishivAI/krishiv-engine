@@ -270,7 +270,7 @@ impl Encoder {
                 // plaintext never enters the key.
                 SecretValue::Inline(s) => {
                     self.tag("inline");
-                    self.out.extend_from_slice(&s.fingerprint());
+                    self.secret(s.fingerprint());
                 }
             },
             OptionValue::Url(u) => {
@@ -284,12 +284,26 @@ impl Encoder {
                         }
                         UrlPart::Secret(s) => {
                             self.tag("secret");
-                            self.out.extend_from_slice(&s.fingerprint());
+                            self.secret(s.fingerprint());
                         }
                     }
                 }
             }
         }
+    }
+
+    /// A secret's keyed hash. The key is per process, so the definition fingerprint, which a
+    /// catalog stores, leaves it out: a literal secret is not part of a definition.
+    fn secret(&mut self, keyed: impl AsRef<[u8]>) {
+        if !self.fingerprint {
+            self.out.extend_from_slice(keyed.as_ref());
+        }
+    }
+
+    /// A Python UDF's registration version counts the registrations of its name in one session,
+    /// so the definition fingerprint leaves it out (the deploy hashes the client code itself).
+    fn python_version(&self, version: u32) -> u32 {
+        if self.fingerprint { 0 } else { version }
     }
 
     fn source(&mut self, s: &ReadSource, bias: u64) {
@@ -606,8 +620,11 @@ impl Encoder {
         // compares a `PythonUDF`'s pickled function).
         self.text(f.id.name());
         match &f.id {
-            crate::FunctionId::PythonUdf { version, .. }
-            | crate::FunctionId::Udf { version, .. } => self.num(u64::from(*version)),
+            crate::FunctionId::PythonUdf { version, .. } => {
+                self.num(u64::from(self.python_version(*version)));
+            }
+            // A native UDF's version is the implementation's own: part of its definition.
+            crate::FunctionId::Udf { version, .. } => self.num(u64::from(*version)),
             _ => self.num(0),
         }
         self.debug(&f.kind);
@@ -716,7 +733,10 @@ impl Encoder {
 
     /// A relation node's Python UDF (by identity) and declared columns.
     fn python_udf(&mut self, udf: &crate::PythonUdfRef, output: &[BoundColumn], bias: u64) {
-        self.debug(udf);
+        self.debug(&crate::PythonUdfRef {
+            version: self.python_version(udf.version),
+            ..udf.clone()
+        });
         self.num(output.len() as u64);
         for c in output {
             self.bound(c, bias);
@@ -1163,7 +1183,11 @@ impl Encoder {
                     }
                 }
                 self.text(&policy.principal.to_string());
-                self.num(policy.version);
+                // The filters and masks are in the input; the provider's version moves on
+                // every grant, which is no change to a definition.
+                if !self.fingerprint {
+                    self.num(policy.version);
+                }
                 self.plan(input, bias);
             }
             PlanNode::Union {

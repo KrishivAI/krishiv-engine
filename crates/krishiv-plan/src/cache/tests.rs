@@ -986,3 +986,61 @@ fn barrier_paths_that_differ_only_in_a_credential_hash_apart() {
     assert_ne!(hash(&one), hash(&barrier("s3://u:pw2@host/x")));
     assert_eq!(hash(&one), hash(&barrier("s3://u:pw1@host/x")));
 }
+
+fn fingerprint_bytes(write: impl Fn(&mut Encoder)) -> Vec<u8> {
+    let mut enc = Encoder {
+        fingerprint: true,
+        ..Encoder::default()
+    };
+    write(&mut enc);
+    enc.out
+}
+
+#[test]
+fn the_fingerprint_leaves_out_a_literal_secret() {
+    let secret = |v: &str| {
+        OptionValue::Secret(SecretValue::Inline(
+            krishiv_common::secret::SecretString::new(v),
+        ))
+    };
+    let of = |v: &str| fingerprint_bytes(|e| e.option_value(&secret(v)));
+    assert_eq!(of("one"), of("two"));
+    let plan_key = |v: &str| {
+        let mut enc = Encoder::default();
+        enc.option_value(&secret(v));
+        enc.out
+    };
+    assert_ne!(plan_key("one"), plan_key("two"));
+}
+
+#[test]
+fn the_fingerprint_leaves_out_a_python_registration_version() {
+    let at = |version| crate::PythonUdfRef {
+        version,
+        ..py(crate::PythonEvalType::ArrowBatched)
+    };
+    assert_eq!(
+        fingerprint_bytes(|e| e.python_udf(&at(1), &[], 0)),
+        fingerprint_bytes(|e| e.python_udf(&at(2), &[], 0)),
+    );
+    let call = |version| ResolvedFunction {
+        id: FunctionId::PythonUdf {
+            name: "f".into(),
+            version,
+            eval_type: crate::PythonEvalType::ArrowBatched,
+            thread_safe: true,
+        },
+        kind: FunctionKind::Scalar,
+        args: Vec::new(),
+        distinct: false,
+        filter: None,
+        within_group: Vec::new(),
+        data_type: DataType::Integer,
+        nullable: true,
+        deterministic: true,
+    };
+    assert_eq!(
+        fingerprint_bytes(|e| e.function(&call(1), 0)),
+        fingerprint_bytes(|e| e.function(&call(2), 0)),
+    );
+}
