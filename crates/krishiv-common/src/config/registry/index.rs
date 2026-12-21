@@ -241,6 +241,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STATEMENT_MAX_RESULT_BYTES,
     ),
     (
+        "krishiv.stream.minEpochsToRetain",
+        &STREAM_MIN_EPOCHS_TO_RETAIN,
+    ),
+    (
         "krishiv.ui.embed.hideAttribution",
         &UI_EMBED_HIDE_ATTRIBUTION,
     ),
@@ -490,6 +494,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &STATEMENT_STREAM_IDLE_TIMEOUT,
     ),
     (
+        "krishiv.stream.recovery.verifyState",
+        &STREAM_RECOVERY_VERIFY_STATE,
+    ),
+    (
         "spark.sql.pyspark.plotting.max_rows",
         &PYSPARK_PLOTTING_MAX_ROWS,
     ),
@@ -548,6 +556,14 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.statement.maxActivePerCaller",
         &STATEMENT_MAX_ACTIVE_PER_CALLER,
+    ),
+    (
+        "krishiv.stream.recovery.closeTimeout",
+        &STREAM_RECOVERY_CLOSE_TIMEOUT,
+    ),
+    (
+        "krishiv.stream.recovery.maxAncestors",
+        &STREAM_RECOVERY_MAX_ANCESTORS,
     ),
     (
         "krishiv.workload.resourceGroups.file",
@@ -690,6 +706,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &BUCKETING_MAX_BUCKETS,
     ),
     (
+        "spark.sql.streaming.minBatchesToRetain",
+        &STREAM_MIN_EPOCHS_TO_RETAIN,
+    ),
+    (
         "spark.sql.variant.inferShreddingSchema",
         &IO_PARQUET_VARIANT_INFER,
     ),
@@ -760,6 +780,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.sql.timeTravel.atSyntax.enabled",
         &TIME_TRAVEL_AT_SYNTAX_ENABLED,
+    ),
+    (
+        "krishiv.stream.recovery.maxFailedStarts",
+        &STREAM_RECOVERY_MAX_FAILED_STARTS,
     ),
     (
         "spark.sql.avro.datetimeRebaseModeInRead",
@@ -920,6 +944,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.io.parquet.dictionaryFilter.enabled",
         &IO_PARQUET_DICTIONARY_FILTER_ENABLED,
+    ),
+    (
+        "krishiv.stream.recovery.onCorruptCheckpoint",
+        &STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT,
     ),
     (
         "spark.sql.execution.pythonUDF.arrow.enabled",
