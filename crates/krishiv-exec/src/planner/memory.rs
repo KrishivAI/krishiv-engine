@@ -223,6 +223,28 @@ impl Planner<'_> {
         MemoryEstimate::new(sizes, self.basis(plan), row.lower_bound)
     }
 
+    /// The estimated memory of a top-N (design 4.2) keeping `keep` rows of
+    /// `input`, planned from `plan`, by its key columns `keys`, on the
+    /// context's target.
+    pub(super) fn topn_memory(
+        &self,
+        plan: &LogicalPlan,
+        input: &Planned,
+        keys: &[usize],
+        keep: u64,
+    ) -> MemoryEstimate {
+        let row = self.columns_bytes(plan, input, 0..input.layout.len());
+        let key = self.columns_bytes(plan, input, keys.iter().copied());
+        let sizes = crate::operators::topn_estimate(
+            row_count(self.stats.rows(plan)),
+            usize::try_from(keep).unwrap_or(usize::MAX),
+            width_bytes(row),
+            width_bytes(key),
+            self.cx.memory_target.drivers,
+        );
+        MemoryEstimate::new(sizes, self.basis(plan), row.lower_bound)
+    }
+
     /// [`MemoryBasis::Statistics`] when every table `plan` reads has statistics.
     fn basis(&self, plan: &LogicalPlan) -> MemoryBasis {
         if self.stats.has_statistics(plan) {

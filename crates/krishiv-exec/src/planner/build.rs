@@ -876,8 +876,9 @@ impl<'a> Planner<'a> {
             if let Some(fetched) = self.late_fetch(sorted, order, skip, n, deterministic)? {
                 return Ok(fetched);
             }
+            let logical_sorted = sorted;
             let sorted = self.plan(sorted)?;
-            let top = self.top_n(sorted, order, total, deterministic)?;
+            let top = self.top_n(logical_sorted, sorted, order, total, deterministic)?;
             if skip == 0 {
                 return Ok(top);
             }
@@ -1966,12 +1967,19 @@ impl<'a> Planner<'a> {
 
     pub(super) fn top_n(
         &mut self,
+        logical: &LogicalPlan,
         input: Planned,
         order: &[SortOrder],
         n: u64,
         deterministic: bool,
     ) -> Result<Planned> {
         let (input, keys) = self.sort_keys(input, order)?;
+        let memory = self.topn_memory(
+            logical,
+            &input,
+            &keys.iter().map(|k| k.column).collect::<Vec<_>>(),
+            n,
+        );
         let bound = self.top_n_bound(&input, &keys, n, deterministic);
         let detail = |bound: Option<FilterId>| match bound {
             Some(id) => format!("{n}, {}, bound {id}", orders(order)),
@@ -1999,6 +2007,10 @@ impl<'a> Planner<'a> {
             layout,
             ("TopN", detail(bound)),
         );
+        planned.explain = planned.explain.with_facts(super::NodeFacts {
+            memory: Some(memory),
+            ..super::NodeFacts::default()
+        });
         planned.sites.clear();
         Ok(planned)
     }

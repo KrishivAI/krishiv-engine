@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Estimated memory on planned joins (MEM-EST, design `0.4-MEM-EST` 4.1-4.2): a hash join's
-//! build from its rows and column widths, a sort-merge join's key groups from the target.
+//! Estimated memory on planned joins, sorts and top-Ns (MEM-EST, design `0.4-MEM-EST` 4.1-4.2):
+//! a hash join's build from its rows and column widths, a sort-merge join's key groups from the
+//! target, a top-N's kept rows from its limit.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -121,4 +122,43 @@ fn a_sort_merge_join_holds_one_key_group_per_driver() {
     let m = memory(&env(30.0), JOIN, "SortMergeJoin", config);
     let drivers = ExecutorConfig::default().compute_threads as u64;
     assert_eq!((m.peak_bytes, m.min_bytes), (drivers << 20, drivers << 20));
+}
+
+const TOP: &str = "SELECT a, s FROM dim ORDER BY a LIMIT 100";
+
+#[test]
+fn a_top_n_holds_two_tops_of_its_limit_per_driver() {
+    let narrow = memory(&env(30.0), TOP, "TopN", Config::new());
+    let wide = memory(&env(130.0), TOP, "TopN", Config::new());
+    assert_eq!(narrow.basis, MemoryBasis::Statistics);
+    assert_eq!(narrow.peak_bytes, narrow.min_bytes);
+    // 100 more bytes in each of the 100 kept rows, held twice on every driver; `s` is no key.
+    let drivers = ExecutorConfig::default().compute_threads as u64;
+    assert_eq!(wide.peak_bytes - narrow.peak_bytes, 2 * drivers * 100 * 100);
+}
+
+#[test]
+fn a_top_n_keeps_no_more_rows_than_its_input() {
+    let few = memory(
+        &env(30.0),
+        "SELECT a, s FROM (SELECT * FROM dim LIMIT 10) ORDER BY a LIMIT 1000",
+        "TopN",
+        Config::new(),
+    );
+    let many = memory(
+        &env(30.0),
+        "SELECT a, s FROM dim ORDER BY a LIMIT 1000",
+        "TopN",
+        Config::new(),
+    );
+    assert!(few.peak_bytes * 50 < many.peak_bytes, "{few:?} {many:?}");
+}
+
+#[test]
+fn a_sort_estimate_grows_with_its_row_width() {
+    let sql = "SELECT a, s FROM dim ORDER BY a";
+    let narrow = memory(&env(30.0), sql, "Sort", Config::new());
+    let wide = memory(&env(130.0), sql, "Sort", Config::new());
+    assert_eq!(narrow.basis, MemoryBasis::Statistics);
+    assert!(wide.peak_bytes > narrow.peak_bytes, "{narrow:?} {wide:?}");
 }

@@ -624,3 +624,49 @@ mod tests {
         assert_eq!(kept.value(1), format!("{:064}", 1));
     }
 }
+
+/// The estimated memory of a `TopN` (MEM-EST, design 4.2) keeping `keep`
+/// (`offset + limit`, at most [`TopN::MAX_ROWS`]) of `rows` input rows of
+/// `row_bytes` data bytes and `key_bytes` bytes of key row each, on
+/// `drivers` drivers, as `(peak, min)`. Each driver's sink holds its top
+/// ([`Top::bytes`]: the batch and its key rows) and reserves the merged top
+/// before it releases the old one, so twice a top per driver. Bounded, so
+/// the minimum is the peak.
+pub(crate) fn topn_estimate(
+    rows: u64,
+    keep: usize,
+    row_bytes: usize,
+    key_bytes: usize,
+    drivers: usize,
+) -> (u64, u64) {
+    let kept = rows.min(keep.min(TopN::MAX_ROWS) as u64);
+    let per_row = row_bytes.saturating_add(key_bytes) as u64;
+    let peak = kept
+        .saturating_mul(per_row)
+        .saturating_mul(2)
+        .saturating_mul(drivers.max(1) as u64);
+    (peak, peak)
+}
+
+#[cfg(test)]
+mod estimate_tests {
+    use super::{TopN, topn_estimate};
+
+    #[test]
+    fn topn_holds_two_tops_per_driver() {
+        assert_eq!(topn_estimate(1_000_000, 100, 30, 10, 4), (32_000, 32_000));
+    }
+
+    #[test]
+    fn topn_keeps_no_more_than_its_input() {
+        assert_eq!(topn_estimate(10, 100, 30, 10, 1), (800, 800));
+    }
+
+    #[test]
+    fn topn_keep_is_capped_and_saturates() {
+        let (peak, min) = topn_estimate(u64::MAX, usize::MAX, usize::MAX, 1, usize::MAX);
+        assert_eq!((peak, min), (u64::MAX, u64::MAX));
+        let capped = topn_estimate(u64::MAX, usize::MAX, 1, 0, 1).0;
+        assert_eq!(capped, 2 * TopN::MAX_ROWS as u64);
+    }
+}
