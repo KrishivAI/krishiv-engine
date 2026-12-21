@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: Apache-2.0
+//! What the declared Iceberg catalogs without a server (`sql`, `hadoop`) share: the read of a table's metadata file
+//! from the local disk (checked as the file that was opened, capped, gzip refused) and the loaded table, read
+//! through the Iceberg connector at the version it was loaded at.
+
+use std::io::Read;
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use krishiv_common::error::{KrishivCatalogLimitExceeded, KrishivError};
+use krishiv_connectors_iceberg::plan::VersionSpec;
+use krishiv_connectors_iceberg::{IcebergMetadata, StorageRegistration};
+use krishiv_exec::planner::TableProvider;
+use krishiv_plan::TableVersion;
+use krishiv_plan::analyzer::{
+    BoxFuture, FileMetadata, TableColumn, TableIdent, TableKind, TableMeta,
+};
+use krishiv_session::catalog_registry::{DeclaredTable, LoadedDeclared, ScanInputs};
+
+use super::table::{OpenTable, open_iceberg};
+use super::{quoted, unsupported};
+use crate::location::{LocationPolicy, check_location};
+use crate::opened::{check_opened, failure};
+
+/// A table as the catalog found it: its metadata and where that is.
+pub(super) struct Found {
+    pub(super) metadata: IcebergMetadata,
+    pub(super) metadata_location: String,
+}
+
+/// Reads metadata files from the local disk for one catalog.
+pub(super) struct MetadataReader<'a> {
+    /// The declared catalog's name.
+    pub(super) catalog: &'a str,
+    /// The catalog kind as errors name it ("SQL catalog").
+    pub(super) kind: &'a str,
+    pub(super) policy: &'a dyn LocationPolicy,
+    pub(super) max_bytes: u64,
+}
+
+impl MetadataReader<'_> {
+    /// The metadata document at `location`: a bare absolute path, `file:/` or `file:///`. The location goes
+    /// through the policy, then the file that was opened does too, then at most `max_bytes` of it are read.
+    ///
+    /// # Errors
+    /// `KRISHIV_CATALOG_LOCATION_REFUSED`; `KRISHIV_UNSUPPORTED_FEATURE` for an object-store or gzip metadata
+    /// file; `KRISHIV_CATALOG_LIMIT_EXCEEDED` past `max_bytes`; `KRISHIV_CATALOG_FAILURE` for a file that cannot be
+    /// read or is not JSON.
+    pub(super) fn read(
+        &self,
+        location: &str,
+        relation: &str,
+    ) -> Result<IcebergMetadata, KrishivError> {
+        // PyIceberg writes a bare absolute path for a warehouse given as one; the policy reads `file:` URIs.
+        let as_uri = if location.starts_with('/') {
+            format!("file://{location}")
+        } else {
+            location.to_owned()
+        };
+        check_location(self.catalog, relation, &as_uri, self.policy)?;
+        let Some(rest) = as_uri
+            .get(..5)
+            .filter(|p| p.eq_ignore_ascii_case("file:"))
+            .and_then(|_| as_uri.get(5..))
+        else {
+            return Err(unsupported(format!(
+                "reading the metadata of {relation} from an object store through a {} (only a local \
+                 metadata file is read)",
+                self.kind
+            )));
+        };
+        let path = Path::new(rest.strip_prefix("//").unwrap_or(rest));
+        let fail = |reason: String| failure(self.catalog, relation, reason);
+        let mut bytes = Vec::new();
+        let file = std::fs::File::open(path)
+            .map_err(|e| fail(format!("its metadata file cannot be read ({})", e.kind())))?;
+        // The check above looked at the path; a link swapped since could make the open land elsewhere. Check
+        // the file that is open, and read that one (#1324).
+        check_opened(
+            self.catalog,
+            &file,
+            path,
+            relation,
+            self.policy,
+            "metadata file",
+        )?;
+        file.take(self.max_bytes.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|e| fail(format!("its metadata file cannot be read ({})", e.kind())))?;
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > self.max_bytes {
+            return Err(KrishivCatalogLimitExceeded {
+                source: format!(
+                    "The metadata file of {relation} in the {} {}",
+                    self.kind,
+                    quoted(self.catalog)
+                ),
+                limit: "bytes".to_owned(),
+                value: self.max_bytes.to_string(),
+                config: "krishiv.catalog.maxMetadataBytes".to_owned(),
+            }
+            .into());
+        }
+        // `write.metadata.compression-codec = gzip` (PyIceberg and Iceberg Java write `*.gz.metadata.json`).
+        if bytes.starts_with(&[0x1f, 0x8b]) {
+            return Err(unsupported(format!(
+                "reading the gzip-compressed metadata file of {relation} through a {} (only an uncompressed \
+                 metadata file is read; write the table with `write.metadata.compression-codec = none`)",
+                self.kind
+            )));
+        }
+        let value = serde_json::from_slice(&bytes)
+            .map_err(|e| fail(format!("its metadata file is not JSON ({e})")))?;
+        IcebergMetadata::from_json(value)
+    }
+}
+
+/// The loaded form of `found`, table `id` of the catalog named `catalog` at `version` (the current snapshot when
+/// `None`). `relation` names it in errors; `what` names the table kind in a scan failure.
+pub(super) fn loaded(
+    catalog: &str,
+    id: &TableIdent,
+    version: Option<TableVersion>,
+    found: Found,
+    relation: String,
+    what: &'static str,
+) -> Result<LoadedDeclared, KrishivError> {
+    let spec = version.map_or(VersionSpec::Current, |v| VersionSpec::Id(v.0));
+    let snapshot = found.metadata.snapshot(&spec)?;
+    let mut columns = Vec::new();
+    let mut column_comments = std::collections::BTreeMap::new();
+    for f in snapshot.schema.fields() {
+        columns.push(TableColumn::new(
+            f.name(),
+            f.data_type().clone(),
+            f.nullable(),
+        ));
+        if let Some(c) = f.metadata().comment() {
+            column_comments.insert(f.name().to_owned(), c.to_owned());
+        }
+    }
+    let meta = TableMeta {
+        ident: TableIdent {
+            catalog: catalog.to_owned(),
+            namespace: id.namespace.clone(),
+            name: id.name.clone(),
+        },
+        columns,
+        version: snapshot.snapshot_id.map(TableVersion),
+        kind: TableKind::Table,
+        file_metadata: FileMetadata::None,
+        column_comments,
+    };
+    let table = LocalTable {
+        relation,
+        namespace: id.namespace.clone(),
+        name: id.name.clone(),
+        spec: snapshot
+            .snapshot_id
+            .map_or(VersionSpec::Current, VersionSpec::Id),
+        found,
+        what,
+        registrations: Mutex::new(Vec::new()),
+    };
+    Ok(LoadedDeclared::new(meta, Some(Arc::new(table))))
+}
+
+/// One loaded table of a catalog without a server, read at the version it was loaded at.
+struct LocalTable {
+    relation: String,
+    namespace: Vec<String>,
+    name: String,
+    found: Found,
+    spec: VersionSpec,
+    what: &'static str,
+    /// The storage registrations of the providers opened, kept while the query holds the table.
+    registrations: Mutex<Vec<StorageRegistration>>,
+}
+
+impl std::fmt::Debug for LocalTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalTable")
+            .field("relation", &self.relation)
+            .field("spec", &self.spec)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DeclaredTable for LocalTable {
+    fn open(
+        self: Arc<Self>,
+        inputs: ScanInputs,
+    ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
+        Box::pin(async move {
+            let registration =
+                StorageRegistration::new(inputs.io.clone(), Arc::clone(&inputs.paths));
+            let table = OpenTable {
+                metadata: self.found.metadata.clone(),
+                metadata_location: self.found.metadata_location.clone(),
+                namespace: self.namespace.clone(),
+                name: self.name.clone(),
+                spec: self.spec.clone(),
+                committer: None,
+            };
+            let (provider, registration) =
+                open_iceberg(table, registration, &inputs, self.what).await?;
+            self.registrations
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(registration);
+            Ok(Arc::new(provider) as Arc<dyn TableProvider>)
+        })
+    }
+}

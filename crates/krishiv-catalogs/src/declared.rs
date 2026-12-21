@@ -327,6 +327,8 @@ pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
     }
 }
 
+mod hadoop;
+mod local_iceberg;
 #[cfg(feature = "sqlite")]
 mod sql;
 mod table;
@@ -340,6 +342,7 @@ mod unity_scan;
 mod unity_vended;
 mod vended;
 
+pub use hadoop::IcebergHadoopFactory;
 #[cfg(feature = "sqlite")]
 pub use sql::IcebergSqlFactory;
 pub(crate) use table::RestCatalog;
@@ -350,6 +353,9 @@ pub use unity::UnityFactory;
 mod act_as_tests;
 #[cfg(test)]
 mod call_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod hadoop_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]

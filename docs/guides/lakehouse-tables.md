@@ -87,9 +87,10 @@ krishiv.catalog.lake.tokenEndpoint = https://idp.example.com/oauth2/token
 krishiv.catalog.default            = lake
 ```
 
-The catalog types Krishiv serves are `iceberg-rest` and `sql` ([an Iceberg SQL catalog on a SQLite
-file](#share-a-sqlite-catalog-with-pyiceberg)), in every wheel, release binary and container image (a binary built
-with the `catalog-iceberg-rest` feature has both). The other values (`hive`, `unity`, `glue`, `memory`) are recognised
+The catalog types Krishiv serves are `iceberg-rest`, `sql` ([an Iceberg SQL catalog on a SQLite
+file](#share-a-sqlite-catalog-with-pyiceberg)) and `hadoop` ([a warehouse directory as Spark's Hadoop catalog lays it
+out](#read-a-spark-hadoop-catalog-warehouse)), in every wheel, release binary and container image (a binary built
+with the `catalog-iceberg-rest` feature has all three). The other values (`hive`, `unity`, `glue`, `memory`) are recognised
 in a declaration but a server refuses to start with one. Catalog storage must be `allowed-prefixes`: `vended` credentials
 are not supported yet, and a table of a catalog that is left on the default `vended` fails with
 `KRISHIV_UNSUPPORTED_FEATURE`.
@@ -149,6 +150,33 @@ spark.sql("SELECT * FROM lake.db.events").show()
 - **Keep the file on a local disk.** Commits are compare-and-swap on the table's row, which relies on SQLite's file
   locking. Do not put the `.db` file on a network file system (NFS, SMB) or an object store path, where that locking
   does not hold and two writers can both believe they committed.
+
+### Read a Spark Hadoop catalog warehouse
+
+A catalog of type `hadoop` reads the tables Spark's Hadoop catalog (`spark.sql.catalog.<name>.type = hadoop`) keeps
+in a warehouse directory, with no catalog server: one directory per namespace level, and per table a `metadata/`
+directory with `v<N>.metadata.json` files and `version-hint.text`.
+
+```text
+krishiv.catalog.lake.type      = hadoop
+krishiv.catalog.lake.warehouse = /data/lake/warehouse
+```
+
+Spark's own keys (`spark.sql.catalog.lake = org.apache.iceberg.spark.SparkCatalog`, `.type = hadoop`, `.warehouse`)
+declare the same catalog. The warehouse is an absolute path, `file:/path` or `file:///path`; a server opens it only
+under `krishiv.io.local.allowedRoots`, and every directory and file it opens there is checked as what it opened, so a
+link cannot lead a read out of those folders.
+
+- **Every query reads the warehouse afresh**, so a table Spark commits is seen by the next query. A table is at the
+  version its `version-hint.text` names, or at a later `v<N>.metadata.json` when one exists (a writer that stopped
+  before it moved the hint), or, with no readable hint, at the highest version in the directory, as Spark reads it.
+- **Reads** cover uncompressed metadata files, as for a `sql` catalog; `VERSION AS OF` reads an older snapshot.
+- **Writes through a `hadoop` catalog are not available yet**: write with Spark. When they are, they will work on a
+  local file system only. A version is committed by putting `v<N+1>.metadata.json` in place only if no other writer
+  made it first, which an object store cannot do safely; the Iceberg format deprecates this commit and drops it in
+  format v4.
+- **Object stores.** A `hadoop` catalog whose warehouse is on an object store (`s3://`, `gs://`, `abfss://`) is
+  refused at startup with `KRISHIV_UNSUPPORTED_FEATURE`: keep such tables in a `sql` or `iceberg-rest` catalog.
 
 ## Make a retried write safe
 

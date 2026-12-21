@@ -20,33 +20,25 @@
 //!   metadata document in a product build (question 2 of the PR). [`IcebergSqlCatalog::commit`] is the swap they
 //!   will use.
 
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use krishiv_common::error::{
-    KrishivCatalogFailure, KrishivCatalogLimitExceeded, KrishivError, KrishivInvalidConfigValue,
-};
-use krishiv_connectors_iceberg::plan::VersionSpec;
-use krishiv_connectors_iceberg::{IcebergMetadata, StorageRegistration};
-use krishiv_exec::planner::TableProvider;
+use krishiv_common::error::{KrishivCatalogFailure, KrishivError, KrishivInvalidConfigValue};
 use krishiv_plan::TableVersion;
-use krishiv_plan::analyzer::{
-    BoxFuture, FileMetadata, NameForm, TableColumn, TableIdent, TableKind, TableMeta,
-};
+use krishiv_plan::analyzer::{BoxFuture, NameForm, TableIdent, TableMeta};
 use krishiv_session::catalog_decl::{
     CatalogAuth, CatalogDecl, CatalogStorage, CatalogType, DeclMode,
 };
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory, DeclaredTable, LoadedDeclared,
-    ScanInputs,
+    CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory, LoadedDeclared,
 };
 
-use super::table::{EmbeddedLocations, OpenTable, open_iceberg};
+use super::local_iceberg::{Found, MetadataReader, loaded};
+use super::table::EmbeddedLocations;
 use super::{key_of, quoted, unsupported};
 use crate::iceberg_sql::{IcebergSqlCatalog, sqlite_path};
-use crate::location::{LocationPolicy, ServerLocations, check_location};
+use crate::location::{LocationPolicy, ServerLocations};
 
 /// Builds `sql` catalogs (also spelled `sqlite`) over [`IcebergSqlCatalog`].
 #[derive(Debug, Default, Clone, Copy)]
@@ -175,12 +167,6 @@ impl std::fmt::Debug for Inner {
     }
 }
 
-/// A table as the catalog found it: its metadata and where that is.
-struct Found {
-    metadata: IcebergMetadata,
-    metadata_location: String,
-}
-
 /// Whether `e` is the refusal `class`, which a lookup answers as "not there".
 fn is(e: &KrishivError, class: &str) -> bool {
     e.error_class().name() == class
@@ -189,59 +175,6 @@ fn is(e: &KrishivError, class: &str) -> bool {
 /// Whether `namespace` can be stored at all; one that cannot is not there.
 fn storable(namespace: &[String]) -> bool {
     !namespace.is_empty() && namespace.iter().all(|l| !l.is_empty() && !l.contains('.'))
-}
-
-/// Passes the file that `file` is, not the path it was opened by, through `policy`: on Linux its real path
-/// from `/proc/self/fd`; elsewhere the file the path names now must be the open one (same device and inode).
-pub(super) fn check_opened(
-    catalog: &str,
-    file: &std::fs::File,
-    path: &Path,
-    relation: &str,
-    policy: &dyn LocationPolicy,
-) -> Result<(), KrishivError> {
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::fd::AsRawFd;
-        let real = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()));
-        let uri = real.map(|p| format!("file://{}", p.display()));
-        let uri = uri.map_err(|e| KrishivCatalogFailure {
-            catalog: quoted(catalog),
-            relation_name: relation.to_owned(),
-            reason: format!("its metadata file cannot be identified ({})", e.kind()),
-        })?;
-        let _ = path;
-        check_location(catalog, relation, &uri, policy)
-    }
-    #[cfg(all(unix, not(target_os = "linux")))]
-    {
-        use std::os::unix::fs::MetadataExt;
-        check_location(
-            catalog,
-            relation,
-            &format!("file://{}", path.display()),
-            policy,
-        )?;
-        let same = match (file.metadata(), std::fs::metadata(path)) {
-            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-            _ => false,
-        };
-        if same {
-            Ok(())
-        } else {
-            Err(KrishivCatalogFailure {
-                catalog: quoted(catalog),
-                relation_name: relation.to_owned(),
-                reason: "its metadata file changed while it was opened".to_owned(),
-            }
-            .into())
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (file, path, relation, policy);
-        Ok(())
-    }
 }
 
 impl Inner {
@@ -300,64 +233,14 @@ impl Inner {
         &self,
         location: &str,
         relation: &str,
-    ) -> Result<IcebergMetadata, KrishivError> {
-        // PyIceberg writes a bare absolute path for a warehouse given as one; the policy reads `file:` URIs.
-        let as_uri = if location.starts_with('/') {
-            format!("file://{location}")
-        } else {
-            location.to_owned()
-        };
-        check_location(&self.name, relation, &as_uri, &*self.policy)?;
-        let Some(rest) = as_uri
-            .get(..5)
-            .filter(|p| p.eq_ignore_ascii_case("file:"))
-            .and_then(|_| as_uri.get(5..))
-        else {
-            return Err(unsupported(format!(
-                "reading the metadata of {relation} from an object store through a SQL catalog (only a local \
-                 metadata file is read)"
-            )));
-        };
-        let path = Path::new(rest.strip_prefix("//").unwrap_or(rest));
-        let failure = |reason: String| -> KrishivError {
-            KrishivCatalogFailure {
-                catalog: quoted(&self.name),
-                relation_name: relation.to_owned(),
-                reason,
-            }
-            .into()
-        };
-        let mut bytes = Vec::new();
-        let file = std::fs::File::open(path)
-            .map_err(|e| failure(format!("its metadata file cannot be read ({})", e.kind())))?;
-        // The check above looked at the path; a link swapped since could make the open land elsewhere. Check
-        // the file that is open, and read that one (#1324).
-        check_opened(&self.name, &file, path, relation, &*self.policy)?;
-        file.take(self.max_metadata_bytes.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(|e| failure(format!("its metadata file cannot be read ({})", e.kind())))?;
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > self.max_metadata_bytes {
-            return Err(KrishivCatalogLimitExceeded {
-                source: format!(
-                    "The metadata file of {relation} in the SQL catalog {}",
-                    quoted(&self.name)
-                ),
-                limit: "bytes".to_owned(),
-                value: self.max_metadata_bytes.to_string(),
-                config: "krishiv.catalog.maxMetadataBytes".to_owned(),
-            }
-            .into());
+    ) -> Result<krishiv_connectors_iceberg::IcebergMetadata, KrishivError> {
+        MetadataReader {
+            catalog: &self.name,
+            kind: "SQL catalog",
+            policy: &*self.policy,
+            max_bytes: self.max_metadata_bytes,
         }
-        // `write.metadata.compression-codec = gzip` (PyIceberg and Iceberg Java write `*.gz.metadata.json`).
-        if bytes.starts_with(&[0x1f, 0x8b]) {
-            return Err(unsupported(format!(
-                "reading the gzip-compressed metadata file of {relation} through a SQL catalog (only an \
-                 uncompressed metadata file is read; write the table with `write.metadata.compression-codec = none`)"
-            )));
-        }
-        let value = serde_json::from_slice(&bytes)
-            .map_err(|e| failure(format!("its metadata file is not JSON ({e})")))?;
-        IcebergMetadata::from_json(value)
+        .read(location, relation)
     }
 }
 
@@ -414,43 +297,16 @@ impl CallerCatalog for SqlCatalog {
             let Some(found) = self.blocking(move |c| c.find(&namespace, &name)).await? else {
                 return Ok(None);
             };
-            let spec = version.map_or(VersionSpec::Current, |v| VersionSpec::Id(v.0));
-            let snapshot = found.metadata.snapshot(&spec)?;
-            let mut columns = Vec::new();
-            let mut column_comments = std::collections::BTreeMap::new();
-            for f in snapshot.schema.fields() {
-                columns.push(TableColumn::new(
-                    f.name(),
-                    f.data_type().clone(),
-                    f.nullable(),
-                ));
-                if let Some(c) = f.metadata().comment() {
-                    column_comments.insert(f.name().to_owned(), c.to_owned());
-                }
-            }
-            let meta = TableMeta {
-                ident: TableIdent {
-                    catalog: self.inner.name.clone(),
-                    namespace: id.namespace.clone(),
-                    name: id.name.clone(),
-                },
-                columns,
-                version: snapshot.snapshot_id.map(TableVersion),
-                kind: TableKind::Table,
-                file_metadata: FileMetadata::None,
-                column_comments,
-            };
-            let table = SqlTable {
-                relation: self.inner.relation(&id.namespace, &id.name),
-                namespace: id.namespace.clone(),
-                name: id.name.clone(),
+            let relation = self.inner.relation(&id.namespace, &id.name);
+            loaded(
+                &self.inner.name,
+                id,
+                version,
                 found,
-                spec: snapshot
-                    .snapshot_id
-                    .map_or(VersionSpec::Current, VersionSpec::Id),
-                registrations: Mutex::new(Vec::new()),
-            };
-            Ok(Some(LoadedDeclared::new(meta, Some(Arc::new(table)))))
+                relation,
+                "the Iceberg SQL catalog table",
+            )
+            .map(Some)
         })
     }
 
@@ -510,57 +366,5 @@ impl CallerCatalog for SqlCatalog {
                 Err(e) => Err(e),
             }
         }))
-    }
-}
-
-/// One loaded table of a SQL catalog, read at the version it was loaded at.
-struct SqlTable {
-    relation: String,
-    namespace: Vec<String>,
-    name: String,
-    found: Found,
-    spec: VersionSpec,
-    /// The storage registrations of the providers opened, kept while the query holds the table.
-    registrations: Mutex<Vec<StorageRegistration>>,
-}
-
-impl std::fmt::Debug for SqlTable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqlTable")
-            .field("relation", &self.relation)
-            .field("spec", &self.spec)
-            .finish_non_exhaustive()
-    }
-}
-
-impl DeclaredTable for SqlTable {
-    fn open(
-        self: Arc<Self>,
-        inputs: ScanInputs,
-    ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
-        Box::pin(async move {
-            let registration =
-                StorageRegistration::new(inputs.io.clone(), Arc::clone(&inputs.paths));
-            let table = OpenTable {
-                metadata: self.found.metadata.clone(),
-                metadata_location: self.found.metadata_location.clone(),
-                namespace: self.namespace.clone(),
-                name: self.name.clone(),
-                spec: self.spec.clone(),
-                committer: None,
-            };
-            let (provider, registration) = open_iceberg(
-                table,
-                registration,
-                &inputs,
-                "the Iceberg SQL catalog table",
-            )
-            .await?;
-            self.registrations
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(registration);
-            Ok(Arc::new(provider) as Arc<dyn TableProvider>)
-        })
     }
 }

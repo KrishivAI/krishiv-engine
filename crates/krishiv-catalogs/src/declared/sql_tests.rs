@@ -524,7 +524,10 @@ struct Recording(std::sync::Mutex<Vec<String>>);
 
 impl crate::location::LocationPolicy for Recording {
     fn check(&self, location: &str) -> Result<(), crate::location::LocationRule> {
-        self.0.lock().unwrap().push(location.to_owned());
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(location.to_owned());
         Ok(())
     }
 }
@@ -546,7 +549,7 @@ fn the_metadata_check_follows_the_open_file_not_the_path() {
     std::fs::remove_file(&link).unwrap();
     std::os::unix::fs::symlink(&outside, &link).unwrap();
     let policy = Recording(std::sync::Mutex::new(Vec::new()));
-    super::sql::check_opened("lake", &file, &link, "t", &policy).unwrap();
+    crate::opened::check_opened("lake", &file, &link, "t", &policy, "metadata file").unwrap();
     let seen = policy.0.lock().unwrap().clone();
     assert_eq!(seen, vec![format!("file://{}", inside.display())]);
 }

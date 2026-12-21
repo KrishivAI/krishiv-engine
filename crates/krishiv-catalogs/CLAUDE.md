@@ -74,6 +74,16 @@ input, not a trusted party (design `P3-lakehouse.md` §5.6): everything it retur
   mode left as the file has it), `schema.rs` the two tables (made as Java's V0 when missing, checked otherwise, never altered; a V1 file's `iceberg_type`
   skips views and is written `TABLE`; both sources cited), `uri.rs` `sqlite_path` (SQLAlchemy's `sqlite:///path`; memory, drivers, query, fragment and
   `%` refused), `tests.rs` (a PyIceberg-made file, two writers and eight racing threads, odd names, missing and read-only files).
+- `src/iceberg_hadoop/` (feature `session`; IF-2a PR 2, design `0.4-hms-glue.md` §6, K6 default; no new dependency) `HadoopWarehouse`, Iceberg's
+  file-system ("Hadoop") catalog layout as Spark's `HadoopCatalog` leaves it: a namespace a directory per level, a table a directory whose `metadata` directory
+  holds a `*.metadata.json`; the current version from `version-hint.text`, else the highest `v<N>.metadata.json`, then any later `v<N+1>` followed
+  (`HadoopTableOperations`); `commit` writes `v<N+1>.metadata.json` as a synced temporary file hard-linked to its name (the link fails when the name
+  exists: atomic no-replace, `KRISHIV_ICEBERG_COMMIT_CONFLICT`), then renames the hint (a failed hint move is logged; readers follow later files);
+  local warehouses only: an object-store warehouse refuses commits (and reads) with `KRISHIV_UNSUPPORTED_FEATURE` naming the `sql` and
+  `iceberg-rest` catalogs. Every directory and file is opened once and checked as what was opened (`opened.rs`), entries below an open directory
+  reached through its descriptor on Linux. `tests.rs` (listings, hints, two writers and eight racing threads, a link out of the roots).
+- `src/opened.rs` (feature `session`; #1324) `check_opened` (the file or directory that is open goes through the location policy: on Linux its
+  real path from `/proc/self/fd`, elsewhere the path's device and inode must be the open one's) and `anchored` (`/proc/self/fd/<fd>` on Linux).
 - `src/sqlite/` (feature `sqlite`; PB-07, ADR 0014 item 6, ADR 0037 `per_query`; `rusqlite` with the bundled C amalgamation, default features off) the embedded catalog:
   `mod.rs` `SqliteCatalog` (`Catalog` + `CatalogWrite`, `open` / `open_in_memory`, `table_details`, `list_namespaces`, `list_tables`; one connection behind a
   mutex, WAL, `synchronous=FULL`, a 10 s busy timeout; one `BEGIN IMMEDIATE` transaction per change, which bumps the epoch only when it changes
@@ -132,6 +142,14 @@ input, not a trusted party (design `P3-lakehouse.md` §5.6): everything it retur
   query); the metadata file is read from local disk only (a bare absolute path or `file:`; an object store is
   `KRISHIV_UNSUPPORTED_FEATURE`), through the location policy (`EmbeddedLocations` / `ServerLocations`) and capped at
   `max_response_bytes`; scans open through `table.rs`'s shared `open_iceberg`; no committer yet (PR question 2). `sql_tests.rs`.
+- `src/declared/hadoop.rs` (feature `session`; IF-2a PR 2) `IcebergHadoopFactory`, the `hadoop` factory (`CatalogType::Hadoop`, Spark's
+  `type = hadoop`; `krishiv-cli`/`krishiv-python` register it with `catalog-iceberg-rest` or `catalog-sql`): `warehouse` an absolute path,
+  `file:/` or `file:///` (in server mode under `allowedRoots`), an object store refused at startup (`KRISHIV_UNSUPPORTED_FEATURE`, pointing to
+  `sql`/`iceberg-rest`); no `uri`, option, `auth` or vended storage. Each call walks the warehouse afresh through `iceberg_hadoop`; the metadata
+  file is read as the SQL catalog reads it; no committer yet (writes refused as `UNSUPPORTED_FEATURE.TABLE_OPERATION`). `hadoop_tests.rs`.
+- `src/declared/local_iceberg.rs` (feature `session`) what `sql.rs` and `hadoop.rs` share: `MetadataReader` (a local metadata file through the
+  policy, then `check_opened`, capped at `max_response_bytes`, gzip and object stores `KRISHIV_UNSUPPORTED_FEATURE`), `loaded` (the
+  `LoadedDeclared` of a found table) and its `DeclaredTable` (`open_iceberg` at the loaded version).
 - `src/declared/unity.rs` (features `session` + `unity`, together `unity-session`; design `0.4-unity.md` §2, §3, UC-1) `UnityFactory`, the
   registry's `unity` factory (`krishiv-cli` feature `catalog-unity`): the UC catalog is the declared name, `warehouse` is ignored (as Spark), `storage = vended` (UC-3) builds a
   `VendedRead` per loaded table (keyed as Iceberg REST's, with the catalog's `Instance`) whose first answer is fetched at the first open, auth as `iceberg-rest` (`rest_auth`), `load_table` and the schema/table listings per caller with
