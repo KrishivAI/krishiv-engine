@@ -156,8 +156,10 @@ impl SpillWriter {
     /// Appends one batch, weights included.
     ///
     /// The frame's memory (the copy of its view columns and its encoding
-    /// scratch) is asked for in one grant, so a writer holds all it needs or
-    /// nothing. A writer on a spill-scratch reservation
+    /// scratch) is asked for in one grant. A batch to copy has its scratch
+    /// bounded before the copy exists; if that bound is refused, the copy is
+    /// asked for alone and the measured scratch after it, without waiting in
+    /// between. A writer on a spill-scratch reservation
     /// ([`Reservation::for_spill_scratch`]) refused it while other frame
     /// writes of its manager hold memory waits for one of them to end and
     /// asks again, for at most `krishiv.memory.spillWaitTimeout`: the pools'
@@ -200,9 +202,18 @@ impl SpillWriter {
             .is_spill_scratch()
             .then(|| self.reservation.spill_wait_timeout());
         let reservation = &mut self.reservation;
-        self.scope
-            .manager()
-            .frame_grant(&self.scope, wait, || reservation.try_grow(held))??;
+        let manager = self.scope.manager();
+        if let Err(refused) =
+            manager.frame_grant(&self.scope, wait, || reservation.try_grow(held))?
+        {
+            if copy == 0 {
+                return Err(refused.into());
+            }
+            // The bound may exceed what the write needs: ask for the copy
+            // alone, and for the measured scratch once the copy is made.
+            held = copy;
+            manager.frame_grant(&self.scope, None, || reservation.try_grow(held))??;
+        }
         // Counted as a frame write since the grant; ends when dropped, also
         // on unwind, after the memory is back.
         let frame = FrameWrite(Arc::clone(&self.scope));
@@ -911,6 +922,19 @@ impl Drop for FrameWrite {
     fn drop(&mut self) {
         self.0.manager().frame_end();
     }
+}
+
+/// The memory a write of `batch` needs: by the measured scratch of its
+/// compacted copy, and by the bound asked for before the copy is made.
+#[cfg(test)]
+pub(super) fn frame_memory(batch: &Batch, compressed: bool) -> (usize, usize) {
+    let copy = copy_bytes(batch);
+    let written = u64::try_from(SpillWriter::frame_bytes(batch)).unwrap_or(u64::MAX);
+    let compacted = compact_batch(batch).unwrap_or_else(|e| unreachable!("{e}"));
+    (
+        copy + scratch_bytes(&compacted, written, compressed),
+        copy + compressed_scratch(batch, written, compressed, Largest::Frame),
+    )
 }
 
 #[cfg(test)]
