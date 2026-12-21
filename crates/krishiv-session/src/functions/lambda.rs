@@ -7,7 +7,10 @@
 //! lambda variables is a pair: `transform` (the element) and `transform_indexed` (the element and its
 //! position). Each variable is named by how deeply its lambda is nested in the closures being built
 //! (`__krishiv_lambda_<depth>_x`), so a lambda inside a lambda never captures its parent's variable, a user column
-//! called `x` stays the user's, and the same expression built twice has the same plan text.
+//! called `x` stays the user's, and the same expression built twice has the same plan text. The depth is the
+//! thread's, so the lambdas inside a closure must be built on the thread that called the builder: one built on
+//! another thread starts at depth 0 and its variable would take the name of its parent's (`y + x` reading as
+//! `y + y`, with no error).
 
 use std::cell::Cell;
 
@@ -28,7 +31,8 @@ impl Drop for Level {
     }
 }
 
-/// One lambda of `n` variables (`n` is 1 to 3): `f` is called with a column per variable.
+/// One lambda of `n` variables (`n` is 1 to 3): `f` is called with a column per variable. `f` must build any
+/// lambda it contains on this thread (see the module docs).
 fn make(names: &[&str], f: impl FnOnce(&[Column]) -> Column) -> Column {
     let depth = DEPTH.with(Cell::get);
     let params: Vec<String> = names

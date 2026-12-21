@@ -142,11 +142,11 @@ fn names_and_nesting_equal_sql() {
             .unwrap();
     assert_eq!(name(&built), name(&sql));
     let nested = base.select([transform(col("xss"), |row| {
-        transform(row, |e| e + aggregate(col("xs"), lit(0), |a, y| a + y))
+        transform(row.clone(), |e| e + aggregate(row, lit(0), |a, y| a + y))
     })
     .alias("v")]);
     let want = block_on(s.sql(
-        "SELECT transform(xss, row -> transform(row, e -> e + aggregate(xs, 0, (a, y) -> a + y))) AS v \
+        "SELECT transform(xss, row -> transform(row, e -> e + aggregate(row, 0, (a, y) -> a + y))) AS v \
          FROM (SELECT array(array(1, 2), array(3)) AS xss, array(3, 1, 2) AS xs)",
     ))
     .unwrap();
