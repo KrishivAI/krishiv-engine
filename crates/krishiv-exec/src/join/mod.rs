@@ -208,6 +208,17 @@ pub(crate) fn hash_build_estimate(
     (peak, min.min(peak))
 }
 
+/// The estimated memory of a nested-loop join's build (design 4.2): `rows`
+/// build rows of `row_bytes` each, broadcast so held once per process, and,
+/// for a join that returns build rows (`marks`), their match bitmap. The
+/// build stays whole in memory unless it spills, so the minimum is the peak.
+pub(crate) fn nested_loop_estimate(rows: u64, row_bytes: usize, marks: bool) -> (u64, u64) {
+    let held = rows.saturating_mul(row_bytes as u64);
+    let bitmap = if marks { rows.div_ceil(8) } else { 0 };
+    let peak = held.saturating_add(bitmap);
+    (peak, peak)
+}
+
 use std::fmt;
 use std::sync::Arc;
 
@@ -1461,5 +1472,25 @@ mod tests {
             e.as_deref().is_some_and(|m| m.contains("row stage")),
             "{e:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod nested_estimate_tests {
+    use super::nested_loop_estimate;
+
+    #[test]
+    fn holds_every_row_once_and_min_is_peak() {
+        assert_eq!(nested_loop_estimate(1_000, 40, false), (40_000, 40_000));
+    }
+
+    #[test]
+    fn a_build_preserving_join_adds_a_bit_a_row() {
+        assert_eq!(nested_loop_estimate(1_001, 40, true).0, 40_040 + 126);
+    }
+
+    #[test]
+    fn saturates_on_huge_inputs() {
+        assert_eq!(nested_loop_estimate(u64::MAX, 64, true).0, u64::MAX);
     }
 }

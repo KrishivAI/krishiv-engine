@@ -147,7 +147,7 @@ impl Planner<'_> {
         if choice.cartesian {
             // `SHUFFLE_REPLICATE_NL`: every pair of rows, the whole
             // condition as the filter.
-            return self.nested_loop(left, right, JoinType::Inner, kind, &conjuncts);
+            return self.nested_loop(&logical.1, left, right, JoinType::Inner, kind, &conjuncts);
         }
         // A join without an equality key is a nested loop. Without a hint
         // it builds the smaller input of an inner, cross or full join, as
@@ -184,7 +184,8 @@ impl Planner<'_> {
             (left, right)
         };
         if keys.is_empty() {
-            return self.nested_loop(probe, build, join_type, kind, &residual);
+            let b_plan = if build_left { &logical.0 } else { &logical.1 };
+            return self.nested_loop(b_plan, probe, build, join_type, kind, &residual);
         }
         let probe_exprs: Vec<Arc<Expr>> = keys.iter().map(|k| Arc::clone(&k.0)).collect();
         let build_exprs: Vec<Arc<Expr>> = keys.iter().map(|k| Arc::clone(&k.1)).collect();
@@ -592,9 +593,10 @@ impl Planner<'_> {
     }
 
     /// A join without an equality conjunct: a nested-loop join building
-    /// `build`.
+    /// `build`, planned from `b_plan`.
     fn nested_loop(
         &mut self,
+        b_plan: &LogicalPlan,
         probe: Planned,
         build: Planned,
         join_type: JoinType,
@@ -640,6 +642,7 @@ impl Planner<'_> {
             probe.placement.clone().restrict(&layout)
         };
         let (probe_schema, build_schema) = (Arc::clone(&probe.schema), Arc::clone(&build.schema));
+        let memory = self.nested_loop_memory(b_plan, &build, join_type);
         let plan = NestedLoopPlan {
             probe: Box::new(probe.node),
             build: Box::new(build.node),
@@ -653,7 +656,11 @@ impl Planner<'_> {
             schema,
             node: PhysNode::NestedLoopJoin(plan),
             layout,
-            explain: ExplainNode::new("NestedLoopJoin", detail, vec![probe.explain, build.explain]),
+            explain: ExplainNode::new("NestedLoopJoin", detail, vec![probe.explain, build.explain])
+                .with_facts(NodeFacts {
+                    memory: Some(memory),
+                    ..NodeFacts::default()
+                }),
             placement,
             sites,
         })

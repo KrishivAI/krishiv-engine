@@ -162,3 +162,27 @@ fn a_sort_estimate_grows_with_its_row_width() {
     assert_eq!(narrow.basis, MemoryBasis::Statistics);
     assert!(wide.peak_bytes > narrow.peak_bytes, "{narrow:?} {wide:?}");
 }
+
+const NESTED: &str = "SELECT fact.b, dim.s FROM fact JOIN dim ON fact.a < dim.a";
+
+#[test]
+fn a_nested_loop_build_holds_its_rows_once_at_their_width() {
+    let narrow = memory(&env(30.0), NESTED, "NestedLoopJoin", Config::new());
+    let wide = memory(&env(130.0), NESTED, "NestedLoopJoin", Config::new());
+    assert_eq!(narrow.basis, MemoryBasis::Statistics);
+    assert_eq!(narrow.peak_bytes, narrow.min_bytes);
+    // The broadcast build (`dim`, the smaller side) is held once per process.
+    assert_eq!(wide.peak_bytes - narrow.peak_bytes, 100 * DIM_ROWS);
+}
+
+#[test]
+fn a_nested_loop_returning_build_rows_adds_their_match_bitmap() {
+    let inner = memory(&env(30.0), NESTED, "NestedLoopJoin", Config::new());
+    let full = memory(
+        &env(30.0),
+        "SELECT fact.b, dim.s FROM fact FULL JOIN dim ON fact.a < dim.a",
+        "NestedLoopJoin",
+        Config::new(),
+    );
+    assert_eq!(full.peak_bytes - inner.peak_bytes, DIM_ROWS.div_ceil(8));
+}

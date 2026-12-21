@@ -202,6 +202,24 @@ impl Planner<'_> {
         MemoryEstimate::new(sizes, self.basis(plan), false)
     }
 
+    /// The estimated memory of a nested-loop join's build (design 4.2):
+    /// `build`, planned from `plan`, every column of every row once per
+    /// process, plus the match bitmap of a `join_type` returning build rows.
+    pub(super) fn nested_loop_memory(
+        &self,
+        plan: &LogicalPlan,
+        build: &Planned,
+        join_type: crate::join::JoinType,
+    ) -> MemoryEstimate {
+        let row = self.columns_bytes(plan, build, 0..build.layout.len());
+        let sizes = crate::join::nested_loop_estimate(
+            row_count(self.stats.rows(plan)),
+            width_bytes(row),
+            join_type.builds_preserved(),
+        );
+        MemoryEstimate::new(sizes, self.basis(plan), row.lower_bound)
+    }
+
     /// The estimated memory of a sort (design 4.2) of `input`, planned from
     /// `plan`, by its key columns `keys`, on the context's target.
     pub(super) fn sort_memory(
