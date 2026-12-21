@@ -232,6 +232,7 @@ impl Metastore for HiveStore {
             table.to_owned(),
             relation.to_owned(),
             settings,
+            Arc::clone(&self.policy),
             on_swapped,
         )))
     }

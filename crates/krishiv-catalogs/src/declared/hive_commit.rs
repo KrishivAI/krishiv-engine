@@ -56,6 +56,7 @@ use crate::hive::catalog::HiveCatalog;
 use crate::hive::client::HmsError;
 use crate::hive::value::TValue;
 use crate::hive::write::{LockState, TableLock};
+use crate::location::{LocationPolicy, check_location};
 
 /// `metadata_location`.
 pub(crate) const METADATA_LOCATION: &str = "metadata_location";
@@ -486,6 +487,8 @@ pub(crate) struct HmsPointerStore {
     table: String,
     relation: String,
     settings: Arc<HmsWriteSettings>,
+    /// The catalog's location rules: the metastore's answers are checked as the read path checks them.
+    policy: Arc<dyn LocationPolicy + Send + Sync>,
     /// Called once a swap landed: the declared catalog drops its cached answer for the table.
     on_swapped: Arc<dyn Fn() + Send + Sync>,
 }
@@ -515,6 +518,7 @@ impl HmsPointerStore {
         table: String,
         relation: String,
         settings: Arc<HmsWriteSettings>,
+        policy: Arc<dyn LocationPolicy + Send + Sync>,
         on_swapped: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
         Self {
@@ -523,8 +527,16 @@ impl HmsPointerStore {
             table,
             relation,
             settings,
+            policy,
             on_swapped,
         }
+    }
+
+    /// The store under another location policy (tests).
+    #[cfg(test)]
+    pub(crate) fn with_policy(mut self, policy: Arc<dyn LocationPolicy + Send + Sync>) -> Self {
+        self.policy = policy;
+        self
     }
 
     fn failure(&self, detail: &str) -> KrishivError {
@@ -700,6 +712,11 @@ impl PointerStore for HmsPointerStore {
         self.relation.clone()
     }
 
+    fn check_location(&self, location: &str) -> Result<(), KrishivError> {
+        let catalog = self.relation.split('.').next().unwrap_or_default();
+        check_location(catalog, &self.relation, location, self.policy.as_ref())
+    }
+
     async fn current(&self) -> Result<Pointer, KrishivError> {
         let this = self.clone();
         let read = tokio::task::spawn_blocking(move || {
@@ -730,6 +747,7 @@ impl PointerStore for HmsPointerStore {
             .get(METADATA_LOCATION)
             .filter(|l| !l.is_empty())
             .ok_or_else(|| self.failure("the Iceberg table has no metadata_location"))?;
+        self.check_location(location)?;
         Ok(Pointer::new(location.clone(), None))
     }
 

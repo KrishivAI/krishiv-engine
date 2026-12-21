@@ -88,6 +88,16 @@ pub trait PointerStore: Send + Sync {
     /// The read failed, or the table is not an Iceberg table.
     async fn current(&self) -> Result<Pointer, KrishivError>;
 
+    /// Refuses a location the catalog's location rules refuse (credentials in the URL, `..`, a
+    /// scheme or a local path the server may not use). The commit calls it on every location it
+    /// is about to write or delete, because the metastore (not Krishiv) chose the base.
+    ///
+    /// # Errors
+    /// `KRISHIV_CATALOG_LOCATION_REFUSED` when the location is refused. The default accepts all.
+    fn check_location(&self, _location: &str) -> Result<(), KrishivError> {
+        Ok(())
+    }
+
     /// Moves the pointer from `base` to `new.location` atomically, or reports why not; sent
     /// once, never retried blind.
     async fn swap(&self, base: &Pointer, new: Proposed<'_>) -> SwapOutcome;

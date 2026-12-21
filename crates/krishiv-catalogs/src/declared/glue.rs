@@ -157,7 +157,8 @@ impl GlueFactory {
             Arc::new(RemoteLocationPolicy::default())
         };
         let store = GlueStore {
-            catalog: GlueCatalog::new(decl.name.clone(), config, policy)?,
+            catalog: GlueCatalog::new(decl.name.clone(), config, Arc::clone(&policy))?,
+            policy,
             writes,
         };
         Ok(Arc::new(MetastoreDeclared::new(
@@ -188,11 +189,20 @@ impl CatalogFactory for GlueFactory {
 }
 
 /// The Glue client as a [`Metastore`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct GlueStore {
     catalog: GlueCatalog,
+    policy: Arc<dyn LocationPolicy + Send + Sync>,
     /// `Some` with `option.write = true`.
     writes: Option<Arc<GlueWriteSettings>>,
+}
+
+impl std::fmt::Debug for GlueStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GlueStore")
+            .field("catalog", &self.catalog)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Metastore for GlueStore {
@@ -234,6 +244,7 @@ impl Metastore for GlueStore {
             table.to_owned(),
             relation.to_owned(),
             settings,
+            Arc::clone(&self.policy),
             on_swapped,
         )))
     }

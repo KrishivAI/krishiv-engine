@@ -23,6 +23,7 @@ use super::hive_commit::{
     HmsPointerStore, HmsWriteSettings, altered_table, hive_type, lock_mode, storage_descriptor,
     table_parameters,
 };
+use crate::declared::table::EmbeddedLocations;
 use crate::hive::catalog::HiveCatalog;
 use crate::hive::client::HmsConfig;
 use crate::hive::fake_metastore::{AlterFault, FakeMetastore, State, iceberg_table};
@@ -249,6 +250,7 @@ fn rig_on(fake: FakeMetastore, settings: HmsWriteSettings) -> Rig {
         "t".to_owned(),
         "`hms`.`db1`.`t`".to_owned(),
         Arc::new(settings),
+        Arc::new(EmbeddedLocations::default()),
         Arc::new(move || {
             counter.fetch_add(1, Ordering::SeqCst);
         }),
@@ -513,6 +515,7 @@ fn an_unreachable_metastore_fails_and_sends_nothing() {
         "t".to_owned(),
         "`hms`.`db1`.`t`".to_owned(),
         Arc::new(settings(false)),
+        Arc::new(EmbeddedLocations::default()),
         Arc::new(|| {}),
     );
     assert!(matches!(swap(&r, BASE), SwapOutcome::Failed(_)));
@@ -601,4 +604,32 @@ fn a_table_without_parameters_gets_them() {
     }
     assert!(!p.contains_key("previous_metadata_location"));
     assert_eq!(p["snapshot-count"], "1");
+}
+
+/// The location rules of the read path hold on the commit path: a pointer the metastore moved to a
+/// location the catalog refuses is not returned.
+#[test]
+fn current_refuses_a_location_the_policy_refuses() {
+    let mut r = rig(State::default(), settings(false));
+    r.store = r
+        .store
+        .clone()
+        .with_policy(Arc::new(RemoteLocationPolicy::default()));
+    for bad in [
+        "file:///etc/krishiv/secret.metadata.json",
+        "s3://user:pw@bucket/t/metadata/00000-a.metadata.json",
+        "s3://bucket/t/../../other/metadata/00000-a.metadata.json",
+        "gopher://h/x.metadata.json",
+    ] {
+        r.fake.state().tables.insert(
+            ("db1".to_owned(), "t".to_owned()),
+            iceberg_table("db1", "t", bad, "file:/warehouse/db1.db/t"),
+        );
+        let e = runtime().block_on(r.store.current()).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivCatalogLocationRefused,
+            "{bad}: {e}"
+        );
+    }
 }

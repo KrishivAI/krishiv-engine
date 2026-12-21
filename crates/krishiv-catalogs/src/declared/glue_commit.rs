@@ -37,6 +37,7 @@ use serde_json::{Map, Value, json};
 
 use crate::glue::GlueCatalog;
 use crate::glue::write::GlueTableValue;
+use crate::location::{LocationPolicy, check_location};
 
 const METADATA_LOCATION: &str = "metadata_location";
 const PREVIOUS_METADATA_LOCATION: &str = "previous_metadata_location";
@@ -208,6 +209,8 @@ pub(crate) struct GluePointerStore {
     table: String,
     relation: String,
     settings: Arc<GlueWriteSettings>,
+    /// The catalog's location rules: the metastore's answers are checked as the read path checks them.
+    policy: Arc<dyn LocationPolicy + Send + Sync>,
     /// Called once a swap may have landed: the declared catalog drops its cached answer for the table.
     on_swapped: Arc<dyn Fn() + Send + Sync>,
 }
@@ -234,6 +237,7 @@ impl GluePointerStore {
         table: String,
         relation: String,
         settings: Arc<GlueWriteSettings>,
+        policy: Arc<dyn LocationPolicy + Send + Sync>,
         on_swapped: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
         Self {
@@ -242,8 +246,16 @@ impl GluePointerStore {
             table,
             relation,
             settings,
+            policy,
             on_swapped,
         }
+    }
+
+    /// The store under another location policy (tests).
+    #[cfg(test)]
+    pub(crate) fn with_policy(mut self, policy: Arc<dyn LocationPolicy + Send + Sync>) -> Self {
+        self.policy = policy;
+        self
     }
 
     /// The swap on the blocking pool.
@@ -297,6 +309,11 @@ impl PointerStore for GluePointerStore {
         self.relation.clone()
     }
 
+    fn check_location(&self, location: &str) -> Result<(), KrishivError> {
+        let catalog = self.relation.split('.').next().unwrap_or_default();
+        check_location(catalog, &self.relation, location, self.policy.as_ref())
+    }
+
     async fn current(&self) -> Result<Pointer, KrishivError> {
         let this = self.clone();
         let read = tokio::task::spawn_blocking(move || {
@@ -334,6 +351,7 @@ impl PointerStore for GluePointerStore {
                 self.catalog
                     .failure_of(&self.relation, "the Iceberg table has no metadata_location")
             })?;
+        self.check_location(location)?;
         Ok(Pointer::new(location.to_owned(), None))
     }
 

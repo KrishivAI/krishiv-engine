@@ -251,6 +251,22 @@ impl CommitTable for MetastoreCommit {
             Ok(l) => l,
             Err(e) => return self.failed(&updates, e.to_string()),
         };
+        // The metastore chose the base; the directory of the next file comes from it or from the
+        // file it names. Nothing is written where the catalog's rules refuse.
+        let checked = self
+            .store
+            .check_location(&location.to_string())
+            .and_then(|()| {
+                self.store.check_location(built.metadata.location())?;
+                built
+                    .metadata
+                    .properties()
+                    .get("write.metadata.path")
+                    .map_or(Ok(()), |p| self.store.check_location(p))
+            });
+        if let Err(e) = checked {
+            return self.failed(&updates, format!("the metadata file was not written ({e})"));
+        }
         if let Err(e) = self.write_new(&built.metadata, &location).await {
             return self.failed(&updates, format!("the metadata file was not written ({e})"));
         }
@@ -265,7 +281,9 @@ impl CommitTable for MetastoreCommit {
                     .is_some_and(|v| v.eq_ignore_ascii_case("true"));
                 if delete_old {
                     for log in &built.expired_metadata_logs {
-                        self.delete(&log.metadata_file).await;
+                        if self.store.check_location(&log.metadata_file).is_ok() {
+                            self.delete(&log.metadata_file).await;
+                        }
                     }
                 }
                 CommitOutcome::Committed(Box::new(built.metadata))

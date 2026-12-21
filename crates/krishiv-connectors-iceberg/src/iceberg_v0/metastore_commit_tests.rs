@@ -32,6 +32,8 @@ struct Store {
     script: Mutex<VecDeque<Answer>>,
     swaps: Mutex<Vec<String>>,
     fail_reads: Mutex<bool>,
+    /// A location containing this text is refused by `check_location`.
+    refused: Mutex<Option<String>>,
 }
 
 impl Store {
@@ -41,6 +43,7 @@ impl Store {
             script: Mutex::new(VecDeque::new()),
             swaps: Mutex::new(Vec::new()),
             fail_reads: Mutex::new(false),
+            refused: Mutex::new(None),
         })
     }
 
@@ -61,6 +64,19 @@ impl Store {
 impl PointerStore for Store {
     fn name(&self) -> String {
         "hms.db.t".to_owned()
+    }
+
+    fn check_location(&self, location: &str) -> Result<(), KrishivError> {
+        let refused = self.refused.lock().map_err(|_| InternalError {
+            message: "poisoned".to_owned(),
+        })?;
+        match refused.as_deref() {
+            Some(bad) if location.contains(bad) => Err(InternalError {
+                message: format!("location refused: {location}"),
+            }
+            .into()),
+            _ => Ok(()),
+        }
     }
 
     async fn current(&self) -> Result<Pointer, KrishivError> {
@@ -360,6 +376,20 @@ fn gzip_metadata_is_written_and_read_back() {
     let second = f.store.location();
     assert!(file_name(&second).starts_with("00001-"), "{second}");
     assert_eq!(f.current().0, m);
+}
+
+/// A directory the catalog's rules refuse (the metastore chose the base, `write.metadata.path`
+/// names another) gets no file and no swap.
+#[test]
+fn a_refused_location_writes_and_swaps_nothing() {
+    let f = fixture(&[]);
+    *f.store.refused.lock().unwrap() = Some("elsewhere".to_owned());
+    let dir = f.c.env.at("elsewhere");
+    let outcome = f.set("write.metadata.path", &dir);
+    let e = failed(outcome);
+    assert!(e.to_string().contains("location refused"), "{e}");
+    assert!(f.store.swaps().is_empty());
+    assert!(metadata_files_in(&dir).is_empty());
 }
 
 /// `write.metadata.path` places the new file in that directory.

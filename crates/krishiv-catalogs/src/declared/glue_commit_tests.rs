@@ -21,6 +21,7 @@ use serde_json::{Map, Value, json};
 use url::Url;
 
 use super::glue_commit::{GluePointerStore, GlueWriteSettings, glue_type, table_input};
+use crate::declared::table::EmbeddedLocations;
 use crate::glue::{GlueCatalog, GlueConfig, GlueTableValue};
 use crate::http_test_server::{Reply, Server, serve};
 use crate::location::RemoteLocationPolicy;
@@ -353,6 +354,7 @@ fn rig(skip_archive: bool) -> Rig {
         "t".to_owned(),
         "`glue`.`db`.`t`".to_owned(),
         Arc::new(GlueWriteSettings { skip_archive }),
+        Arc::new(EmbeddedLocations::default()),
         Arc::new(move || {
             counter.fetch_add(1, Ordering::SeqCst);
         }),
@@ -477,4 +479,30 @@ fn current_refuses_a_table_that_is_not_iceberg_or_has_no_pointer() {
     assert_eq!(e.error_class(), ErrorClass::KrishivCatalogFailure);
     assert!(matches!(swap(&r, BASE), SwapOutcome::Failed(_)));
     assert!(r.fake.state().updates.is_empty());
+}
+
+/// The location rules of the read path hold on the commit path: a pointer the metastore moved to a
+/// location the catalog refuses is not read, and nothing is written there.
+#[test]
+fn current_refuses_a_location_the_policy_refuses() {
+    let mut r = rig(true);
+    r.store = r
+        .store
+        .clone()
+        .with_policy(Arc::new(RemoteLocationPolicy::default()));
+    for bad in [
+        "file:///etc/krishiv/secret.metadata.json",
+        "s3://user:pw@bucket/t/metadata/00000-a.metadata.json",
+        "s3://bucket/t/../../other/metadata/00000-a.metadata.json",
+        "gopher://h/x.metadata.json",
+    ] {
+        r.fake.state().table["Parameters"] =
+            json!({"table_type": "ICEBERG", "metadata_location": bad});
+        let e = runtime().block_on(r.store.current()).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivCatalogLocationRefused,
+            "{bad}: {e}"
+        );
+    }
 }
