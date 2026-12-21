@@ -154,7 +154,7 @@ pub struct ColumnStats {
     pub max: Option<Literal>,
     /// The mean bytes of a non-null value once decoded (design `0.4-MEM-EST` 4.5), for
     /// variable-width columns: from Parquet footers (size statistics or plain chunks) or
-    /// `ANALYZE ... FOR COLUMNS` (`avgLen`). Read by memory estimates ([`row_bytes`]), never by
+    /// `ANALYZE ... FOR COLUMNS` (`avgLen`). Read by memory estimates ([`crate::row_bytes`]), never by
     /// Spark-observable sizes (those keep Spark's `defaultSize`).
     pub avg_width: Option<f64>,
 }
