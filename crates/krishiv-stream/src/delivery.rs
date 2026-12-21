@@ -273,8 +273,8 @@ mod tests {
 
     const EO: Guarantee = Guarantee::ExactlyOnce;
     const IDEM: Guarantee = Guarantee::Idempotent;
-    const ALO: Guarantee = Guarantee::AtLeastOnce;
-    const AMO: Guarantee = Guarantee::AtMostOnce;
+    const AT_LEAST: Guarantee = Guarantee::AtLeastOnce;
+    const AT_MOST: Guarantee = Guarantee::AtMostOnce;
     const NONE: Guarantee = Guarantee::None;
 
     const SINKS: [(Delivery, SinkDuplicates); 4] = [
@@ -293,8 +293,8 @@ mod tests {
         let expected = |lose: bool, d: Delivery| match (lose, d) {
             (false, Delivery::ExactlyOnce) => EO,
             (false, Delivery::Idempotent) => IDEM,
-            (false, _) => ALO,
-            (true, Delivery::ExactlyOnce) => AMO,
+            (false, _) => AT_LEAST,
+            (true, Delivery::ExactlyOnce) => AT_MOST,
             (true, _) => NONE,
         };
         for (sink, _) in SINKS {
@@ -329,8 +329,8 @@ mod tests {
         let rows = [
             (EO, [[true, false, false], [false, false, false]]),
             (IDEM, [[true, true, false], [false, false, false]]),
-            (ALO, [[true, true, true], [false, false, false]]),
-            (AMO, [[true, false, false], [true, false, false]]),
+            (AT_LEAST, [[true, true, true], [false, false, false]]),
+            (AT_MOST, [[true, false, false], [true, false, false]]),
             (NONE, [[true, true, true], [true, true, true]]),
         ];
         let sinks = [
@@ -354,16 +354,16 @@ mod tests {
     #[test]
     fn no_request_takes_the_effective_value() {
         let e = effective([false], Delivery::AtLeastOnceRow);
-        assert_eq!(resolve(None, &e), Ok(ALO));
+        assert_eq!(resolve(None, &e), Ok(AT_LEAST));
     }
 
     #[test]
     fn a_met_request_is_granted_as_the_effective_value() {
         let e = effective([false], Delivery::ExactlyOnce);
-        assert_eq!(resolve(Some(ALO), &e), Ok(EO));
+        assert_eq!(resolve(Some(AT_LEAST), &e), Ok(EO));
         assert_eq!(resolve(Some(IDEM), &e), Ok(EO));
         let lossy = effective([true], Delivery::ExactlyOnce);
-        assert_eq!(resolve(Some(AMO), &lossy), Ok(AMO));
+        assert_eq!(resolve(Some(AT_MOST), &lossy), Ok(AT_MOST));
         assert_eq!(
             resolve(Some(NONE), &effective([true], Delivery::AtLeastOnceRow)),
             Ok(NONE)
@@ -375,9 +375,9 @@ mod tests {
         let e = effective([true], Delivery::Idempotent);
         assert_eq!(e.guarantee(), NONE);
         assert_eq!(
-            resolve(Some(AMO), &e),
+            resolve(Some(AT_MOST), &e),
             Err(Unmet {
-                requested: AMO,
+                requested: AT_MOST,
                 effective: NONE,
                 causes: vec![Cause::Sink]
             })
@@ -391,7 +391,7 @@ mod tests {
             resolve(Some(EO), &e),
             Err(Unmet {
                 requested: EO,
-                effective: ALO,
+                effective: AT_LEAST,
                 causes: vec![Cause::Sink]
             })
         );
@@ -399,7 +399,7 @@ mod tests {
             resolve(Some(IDEM), &effective([false], Delivery::AtLeastOnceBatch)),
             Err(Unmet {
                 requested: IDEM,
-                effective: ALO,
+                effective: AT_LEAST,
                 causes: vec![Cause::Sink]
             })
         );
@@ -422,12 +422,12 @@ mod tests {
         );
         // At-least-once excludes loss only: the sink is not named.
         assert_eq!(
-            resolve(Some(ALO), &e).unwrap_err().causes,
+            resolve(Some(AT_LEAST), &e).unwrap_err().causes,
             vec![Cause::Source { index: 0 }, Cause::Source { index: 2 }]
         );
         // At-most-once excludes duplicates only: the sources are not named.
         assert_eq!(
-            resolve(Some(AMO), &e).unwrap_err().causes,
+            resolve(Some(AT_MOST), &e).unwrap_err().causes,
             vec![Cause::Sink]
         );
     }
@@ -455,14 +455,17 @@ mod tests {
             check_restart(first, now, None),
             Err(RestartRefused {
                 recorded: EO,
-                now: AMO
+                now: AT_MOST
             })
         );
         // An explicit value the new facts do not meet is no way out.
         assert!(check_restart(first, now, Some(EO)).is_err());
         assert_eq!(
-            check_restart(first, now, Some(AMO)),
-            Ok(Restart::Accepted { from: EO, to: AMO })
+            check_restart(first, now, Some(AT_MOST)),
+            Ok(Restart::Accepted {
+                from: EO,
+                to: AT_MOST
+            })
         );
     }
 
@@ -474,8 +477,11 @@ mod tests {
         // A standing at_least_once is met by the new facts: accepted with no new action, and the
         // outcome carries both values for the log line.
         assert_eq!(
-            check_restart(first, now, Some(ALO)),
-            Ok(Restart::Accepted { from: EO, to: ALO })
+            check_restart(first, now, Some(AT_LEAST)),
+            Ok(Restart::Accepted {
+                from: EO,
+                to: AT_LEAST
+            })
         );
     }
 
@@ -486,7 +492,7 @@ mod tests {
         assert_eq!(
             check_restart(first, now, None),
             Ok(Restart::Relaxed {
-                from: ALO,
+                from: AT_LEAST,
                 to: IDEM
             })
         );
@@ -509,13 +515,18 @@ mod tests {
         let now = facts(false, SinkDuplicates::None);
         assert_eq!(
             check_restart(first, now, None),
-            Ok(Restart::Relaxed { from: AMO, to: EO })
+            Ok(Restart::Relaxed {
+                from: AT_MOST,
+                to: EO
+            })
         );
     }
 
     #[test]
     fn names_are_the_reported_values() {
-        let names: Vec<_> = [EO, IDEM, ALO, AMO, NONE].map(Guarantee::name).to_vec();
+        let names: Vec<_> = [EO, IDEM, AT_LEAST, AT_MOST, NONE]
+            .map(Guarantee::name)
+            .to_vec();
         assert_eq!(
             names,
             [
