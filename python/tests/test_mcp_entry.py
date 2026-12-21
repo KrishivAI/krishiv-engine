@@ -72,12 +72,12 @@ def test_the_wheel_serves_the_handshake_and_the_tool_list_of_the_cli_build(tmp_p
 @pytest.mark.skipif(os.name != "posix", reason="SIGINT delivery to a child is POSIX")
 def test_sigint_stops_the_server(tmp_path: Path) -> None:
     # SIGINT back to its default in the child: a background job of a shell inherits it ignored.
-    child = subprocess.Popen(  # noqa: S603
+    child = subprocess.Popen(
         [sys.executable, "-m", "krishiv._mcp", "--data", str(tmp_path), "--allow-root"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),  # noqa: PLW1509
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
     )
     try:
         assert child.stdin is not None
