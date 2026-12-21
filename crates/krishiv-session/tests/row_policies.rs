@@ -696,3 +696,75 @@ fn errors_the_policy_handles_and_errors_of_the_reader_are_unchanged() {
         2
     );
 }
+
+/// P5-T045 bypass matrix: a planted predicate that fails on a hidden row (`raise_error`,
+/// `assert_true`, a failing ANSI cast) never runs below the barrier, in `WHERE`, a join condition, a
+/// `HAVING` or a projection, and a masked column reaches it masked.
+#[test]
+fn a_planted_failing_predicate_never_sees_a_hidden_row() {
+    let s = session(policy(Some("a > 1"), &[("b", "b * 0")]));
+    let cases: &[(&str, &[i64])] = &[
+        (
+            "SELECT a FROM t WHERE CASE WHEN a = 1 THEN raise_error('leak') ELSE true END",
+            &[2, 3],
+        ),
+        ("SELECT a FROM t WHERE assert_true(a > 1) IS NULL", &[2, 3]),
+        (
+            "SELECT a FROM t WHERE CASE WHEN b = 10 THEN raise_error('leak') ELSE true END",
+            &[2, 3],
+        ),
+        // A join condition must be deterministic, so the planted failure there is an ANSI cast.
+        (
+            "SELECT x.a FROM t x JOIN t y \
+             ON x.a = y.a AND CAST(CASE WHEN y.a = 1 THEN 'x' ELSE '1' END AS INT) = 1",
+            &[2, 3],
+        ),
+        (
+            "SELECT a FROM t WHERE CAST(CASE WHEN a = 1 THEN 'x' ELSE '1' END AS INT) = 1",
+            &[2, 3],
+        ),
+        (
+            "SELECT a FROM t GROUP BY a \
+             HAVING CASE WHEN a = 1 THEN raise_error('leak') ELSE true END",
+            &[2, 3],
+        ),
+        (
+            "SELECT CASE WHEN a = 1 THEN raise_error('leak') ELSE a END FROM t",
+            &[2, 3],
+        ),
+        (
+            "SELECT a FROM (SELECT * FROM t) \
+             WHERE CASE WHEN a = 1 THEN raise_error('leak') ELSE true END",
+            &[2, 3],
+        ),
+    ];
+    for (sql, want) in cases {
+        let got = run(&s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        assert_eq!(ints(&got), *want, "{sql}");
+    }
+}
+
+/// P5-T045 bypass matrix: the DataFrame API (`table`, `filter`, `select`, `cache`) reads through
+/// the same barrier as SQL.
+#[test]
+fn the_dataframe_api_reads_through_the_policy() {
+    use krishiv_session::functions::{col, expr, lit};
+    let s = session(policy(Some("a > 1"), &[("b", "b * 0")]));
+    let collect = |df: krishiv_session::DataFrame| block_on(df.collect()).unwrap();
+    assert_eq!(ints(&collect(s.table("t").select([col("a")]))), [2, 3]);
+    assert_eq!(ints(&collect(s.table("t").select([col("b")]))), [0, 0]);
+    assert_eq!(
+        ints(&collect(
+            s.table("t").filter(col("a").eq(lit(1))).select([col("a")])
+        )),
+        Vec::<i64>::new()
+    );
+    let planted = expr("CASE WHEN a = 1 THEN raise_error('leak') ELSE true END").unwrap();
+    assert_eq!(
+        ints(&collect(s.table("t").filter(planted).select([col("a")]))),
+        [2, 3]
+    );
+    let cached = s.table("t").cache();
+    assert_eq!(ints(&collect(cached.select([col("a")]))), [2, 3]);
+    assert_eq!(ints(&collect(cached.select([col("b")]))), [0, 0]);
+}
