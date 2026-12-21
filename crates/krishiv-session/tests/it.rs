@@ -70,6 +70,10 @@ mod analysis_cancel;
 mod analyze;
 #[path = "analyzer_fold_cases.rs"]
 mod analyzer_fold_cases;
+#[path = "approx_top_k_goldens.rs"]
+mod approx_top_k_goldens;
+#[path = "approx_top_k_limits.rs"]
+mod approx_top_k_limits;
 #[path = "approx_window_goldens.rs"]
 mod approx_window_goldens;
 #[path = "array_edit_functions.rs"]
@@ -612,6 +616,8 @@ mod sql_path;
 mod sql_query;
 #[path = "statement_info.rs"]
 mod statement_info;
+#[path = "stream_join_temporal_goldens.rs"]
+mod stream_join_temporal_goldens;
 #[path = "string_function_goldens.rs"]
 mod string_function_goldens;
 #[path = "struct_array_order_by.rs"]

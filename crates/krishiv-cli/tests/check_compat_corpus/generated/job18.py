@@ -2,8 +2,7 @@
 import pyspark.sql.functions as F
 
 # F.nope('x')
-df = spark.sql("SELECT array_union(a) FROM t18")
-df = df.select(F.acos("a"), F.col("b"))
-df = spark.sql("SELECT tuple_intersection_theta_double(a) FROM t18")
-df = df.select(F.min_by("a"), F.col("b"))
-df = spark.sql("SELECT approx_top_k(a) FROM t18")
+df = spark.sql("SELECT legacy_fn_32(a) FROM t18")
+df = df.select(F.schema_of_avro("a"), F.col("b"))
+df = df.select(F.legacy_fn_12("a"), F.col("b"))
+df = df.select(F.schema_of_avro("a"), F.col("b"))

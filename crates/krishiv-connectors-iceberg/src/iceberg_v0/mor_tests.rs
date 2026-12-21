@@ -1084,6 +1084,7 @@ fn foreign_overwrite(env: &Env, catalog: &Arc<Catalog>) {
             write_id: "foreign",
             query_id: None,
             idempotency_key: None,
+            extra: &[],
         };
         prepare_attempt(&io, &m, &mut new, ids, m.last_updated_ms() + 1, MAX)
             .await

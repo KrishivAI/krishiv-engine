@@ -21,6 +21,20 @@
 //!   pool with spilling but no abort
 //!   ([`MemoryPool::reserve_without_abort`]), and if that cannot make room
 //!   it goes on without the bytes, counted as over-committed.
+//! - **Turns.** A stream whose driver waits for an ordered result's turn is
+//!   *parked* ([`ScanStream::park`](crate::ScanStream::park)): that turn
+//!   may belong to a driver waiting here for this very share. Only a stream
+//!   whose [`ScanTurn`] is on (its driver holds the result's smallest key)
+//!   stops waiting for parked shares, and a turn that comes on wakes it, so
+//!   a wait never closes a cycle. Every other stream waits for parked
+//!   shares as for any other: parking does not raise the bound below. The
+//!   turn is on for one driver at a time, and only while its stream reads
+//!   that driver's smallest key: the driver moves its turn when it claims
+//!   its next morsel, before the stream asks for that morsel's unit, and a
+//!   driver that has claimed none has no turn (the result's
+//!   `Sink::claimed`). A turn left on past its morsel would let each
+//!   driver in turn pass the parked shares once and park holding one unit
+//!   more (MEM-HANG review of 1f31ca8de).
 //! - **Revocation.** The shares are a last-resort spill victim
 //!   ([`Spillable::last_resort`]): when spilling everything else cannot
 //!   fund a request, the arbitrator revokes them, at once and without I/O,
@@ -43,7 +57,8 @@
 //! Over-committed bytes are what the pool does not see. Admission keeps
 //! them to about the budget, or one unit when a single unit is larger (a
 //! stream that already holds a unit's bytes grows its share without
-//! waiting), and they are reported ([`ScanGate::overcommitted`]). The
+//! waiting), plus one unit for the stream whose turn is on while others
+//! are parked, and they are reported ([`ScanGate::overcommitted`]). The
 //! budget is a share of the query's limit rather than a per-driver
 //! constant, so it scales with the limit.
 
@@ -57,6 +72,36 @@ use krishiv_memory::{ConsumerId, MemoryError, MemoryPool, SpillTicket, Spillable
 /// asks the pool and fails (module docs, held shares).
 const HELD_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Whether a stream's driver holds an ordered result's turn (module docs,
+/// turns). The result's sink sets it; the gate reads it while the stream
+/// waits for a share, and is woken when it comes on.
+#[derive(Debug, Default)]
+pub struct ScanTurn {
+    on: std::sync::atomic::AtomicBool,
+    changed: tokio::sync::Notify,
+}
+
+impl ScanTurn {
+    /// A turn that is off.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the turn; one that comes on wakes the stream waiting with it.
+    pub fn set(&self, on: bool) {
+        if !self.on.swap(on, Ordering::AcqRel) && on {
+            self.changed.notify_waiters();
+        }
+    }
+
+    /// Whether the turn is on.
+    #[must_use]
+    pub fn is_on(&self) -> bool {
+        self.on.load(Ordering::Acquire)
+    }
+}
+
 /// One stream's share: reserved in the pool and over-committed bytes.
 #[derive(Debug, Default, Clone, Copy)]
 struct Share {
@@ -65,6 +110,8 @@ struct Share {
     /// The stream asks the pool for a share with other streams waiting
     /// meanwhile.
     claim: bool,
+    /// The stream's driver waits downstream of the scan (module docs).
+    parked: bool,
     /// The bytes are a batch's: never revoked (module docs, held shares).
     held: bool,
 }
@@ -116,6 +163,14 @@ impl State {
 
     fn get(&self, id: u64) -> Share {
         self.shares.get(&id).copied().unwrap_or_default()
+    }
+
+    /// Whether a stream other than `id` holds a share admission waits for:
+    /// any, or with `turn` on only one that is not parked (module docs).
+    fn busy_other(&self, id: u64, turn: bool) -> bool {
+        self.shares
+            .iter()
+            .any(|(&other, s)| other != id && s.active() && !(turn && s.parked))
     }
 
     /// Whether every other active share is a held one (or a claim by a held
@@ -185,7 +240,10 @@ impl Inner {
             .sum();
         self.revocable.store(revocable, Ordering::Release);
         self.peak_over.fetch_max(st.over, Ordering::Relaxed);
-        if share.bytes() < old.bytes() || (old.active() && !share.active()) {
+        if share.bytes() < old.bytes()
+            || (old.active() && !share.active())
+            || (share.parked && !old.parked)
+        {
             self.released.notify_waiters();
         }
     }
@@ -340,13 +398,18 @@ impl ScanGate {
         false
     }
 
-    /// Grows stream `id`'s share by `bytes` (module docs, admission), and
-    /// returns how many of them are over-committed.
+    /// Grows stream `id`'s share by `bytes` (module docs, admission and
+    /// turns), and returns how many of them are over-committed.
     ///
     /// # Errors
     /// [`MemoryError`] if the query was aborted.
-    pub(crate) async fn acquire(&self, id: u64, bytes: usize) -> Result<usize, MemoryError> {
-        self.acquire_as(id, bytes, false).await
+    pub(crate) async fn acquire(
+        &self,
+        id: u64,
+        bytes: usize,
+        turn: Option<&ScanTurn>,
+    ) -> Result<usize, MemoryError> {
+        self.acquire_as(id, bytes, false, turn).await
     }
 
     /// Grows stream `id`'s share by `bytes` that become a batch's (module
@@ -356,28 +419,45 @@ impl ScanGate {
     /// [`MemoryError::Exhausted`] if the pool has no room for them and no
     /// other stream's share can be waited for; [`MemoryError`] if the query
     /// was aborted.
-    pub(crate) async fn acquire_held(&self, id: u64, bytes: usize) -> Result<(), MemoryError> {
-        self.acquire_as(id, bytes, true).await.map(|_| ())
+    pub(crate) async fn acquire_held(
+        &self,
+        id: u64,
+        bytes: usize,
+        turn: Option<&ScanTurn>,
+    ) -> Result<(), MemoryError> {
+        self.acquire_as(id, bytes, true, turn).await.map(|_| ())
     }
 
-    async fn acquire_as(&self, id: u64, bytes: usize, held: bool) -> Result<usize, MemoryError> {
+    async fn acquire_as(
+        &self,
+        id: u64,
+        bytes: usize,
+        held: bool,
+        turn: Option<&ScanTurn>,
+    ) -> Result<usize, MemoryError> {
         let inner = &self.inner;
         let mut expired = false;
         loop {
             let mut waits_on_held = false;
-            // Listen before looking, so a release in between still wakes us.
+            // Listen before looking, so a release or a turn that comes on in
+            // between still wakes us.
             let released = inner.released.notified();
             tokio::pin!(released);
             released.as_mut().enable();
+            let came = turn.map(|t| t.changed.notified());
+            tokio::pin!(came);
+            if let Some(c) = came.as_mut().as_pin_mut() {
+                c.enable();
+            }
             let claimed = {
                 let mut st = inner.state();
                 if Self::grant_now(inner, &mut st, id, bytes, held) {
                     return Ok(0);
                 }
                 let mut share = st.get(id);
-                let others = st.active - usize::from(share.active());
+                let on = turn.is_some_and(ScanTurn::is_on);
                 let on_held = held && st.others_all_held(id);
-                if others > 0 && share.bytes() == 0 && !(on_held && expired) {
+                if st.busy_other(id, on) && share.bytes() == 0 && !(on_held && expired) {
                     waits_on_held = on_held;
                     false
                 } else {
@@ -388,13 +468,23 @@ impl ScanGate {
                 }
             };
             if !claimed {
+                // Whichever comes first: a share returned or the turn on.
+                let woken = std::future::poll_fn(|cx| {
+                    if released.as_mut().poll(cx).is_ready() {
+                        return std::task::Poll::Ready(());
+                    }
+                    match came.as_mut().as_pin_mut() {
+                        Some(c) => c.poll(cx),
+                        None => std::task::Poll::Pending,
+                    }
+                });
                 if waits_on_held {
                     // Only consumers can return what is waited for, and one
                     // may be blocked on this stream: wait a while, then ask
                     // the pool, which refuses.
-                    expired = tokio::time::timeout(HELD_WAIT, released).await.is_err();
+                    expired = tokio::time::timeout(HELD_WAIT, woken).await.is_err();
                 } else {
-                    released.await;
+                    woken.await;
                 }
                 continue;
             }
@@ -446,6 +536,19 @@ impl ScanGate {
         drop(st);
         inner.release(excess);
         over
+    }
+
+    /// Marks stream `id`'s share parked or not (module docs): while parked,
+    /// admission does not wait for it. A stream without a share has nothing
+    /// to mark.
+    pub(crate) fn park(&self, id: u64, parked: bool) {
+        let inner = &self.inner;
+        let mut st = inner.state();
+        let mut share = st.get(id);
+        if share.active() && share.parked != parked {
+            share.parked = parked;
+            inner.set(&mut st, id, share);
+        }
     }
 
     /// Stream `id`'s share in bytes (reserved and over-committed).

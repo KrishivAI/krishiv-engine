@@ -1,4 +1,5 @@
 -- query 24: nope(1)
-SELECT reduce(a, b) AS c1 FROM t24 WHERE x IN (1, 2) AND y = 'x(reduce)';
-SELECT theta_intersection_agg(a, b) AS c2 FROM t24 WHERE x IN (1, 2) AND y = 'x(theta_intersection_agg)';
-SELECT java_method(a, b) AS c3 FROM t24 WHERE x IN (1, 2) AND y = 'x(java_method)';
+SELECT python_worker_logs(a, b) AS c1 FROM t24 WHERE x IN (1, 2) AND y = 'x(python_worker_logs)';
+SELECT get(a, b) AS c2 FROM t24 WHERE x IN (1, 2) AND y = 'x(get)';
+SELECT xpath_double(a, b) AS c3 FROM t24 WHERE x IN (1, 2) AND y = 'x(xpath_double)';
+SELECT to_protobuf(a, b) AS c4 FROM t24 WHERE x IN (1, 2) AND y = 'x(to_protobuf)';
