@@ -30,6 +30,9 @@ pub(crate) fn key_of(name: &str, case_sensitive: bool) -> Cow<'_, str> {
     }
 }
 
+/// Entries taken out of a map, for the caller to drop once it holds no lock.
+type Garbage = Vec<(String, Arc<TempTable>)>;
+
 impl SessionCatalog {
     /// A session's catalog over the runtime's permanent `store` and
     /// `warehouse`, with its principal's `global` temporary views.
@@ -129,10 +132,26 @@ impl SessionCatalog {
         only_new: bool,
         case_sensitive: bool,
     ) -> bool {
+        let (put, dropped) = self.put_collecting(name, table, new_pins, only_new, case_sensitive);
+        drop(dropped);
+        put
+    }
+
+    /// [`put_with_pins`](Self::put_with_pins) that hands back what the inserts displaced and the collection
+    /// removed instead of dropping it: a caller holding another lock drops it after releasing that one.
+    #[must_use = "drop the entries after releasing every lock"]
+    fn put_collecting(
+        &self,
+        name: &str,
+        table: TempTable,
+        new_pins: Vec<(String, Arc<TempTable>)>,
+        only_new: bool,
+        case_sensitive: bool,
+    ) -> (bool, Garbage) {
         let (map, epoch) = self.map_of(name);
         let mut tables = map.write().unwrap_or_else(PoisonError::into_inner);
         if only_new && Self::holds(&tables, name, case_sensitive) {
-            return false;
+            return (false, Vec::new());
         }
         // What the inserts displace and the collection removes is dropped after the lock goes: a dropped
         // entry can run arbitrary drops (a Python source's closure owns the guards of the sources it reads,
@@ -146,8 +165,7 @@ impl SessionCatalog {
         dropped.extend(Self::collect_garbage(&mut tables));
         epoch.fetch_add(1, Ordering::AcqRel);
         drop(tables);
-        drop(dropped);
-        true
+        (true, dropped)
     }
 
     /// [`exists`](Self::exists) under a lock the caller holds.
@@ -198,7 +216,9 @@ impl SessionCatalog {
         if is_hidden_name(name) || is_python_source_name(name) {
             return false;
         }
-        self.remove_entry(name, case_sensitive).is_some()
+        let (removed, dropped) = self.remove_entry(name, case_sensitive);
+        drop(dropped);
+        removed.is_some()
     }
 
     /// Takes a hold on the derived name `name` of a Python data source, putting the entry `table`
@@ -207,15 +227,20 @@ impl SessionCatalog {
         let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
         let held = sources.entry(name.to_lowercase()).or_insert(0);
         *held += 1;
-        if *held == 1 {
-            self.put(name, table, false);
-        }
+        let dropped = if *held == 1 {
+            self.put_collecting(name, table, Vec::new(), false, false).1
+        } else {
+            Vec::new()
+        };
+        // Dropped after `sources` is released: a displaced entry's drop can be a `release_source`.
+        drop(sources);
+        drop(dropped);
     }
 
     /// Gives one hold of [`Self::hold_source`] back; the entry goes with the last.
     pub(crate) fn release_source(&self, name: &str) {
         let key = name.to_lowercase();
-        let removed = {
+        let (removed, dropped) = {
             let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(held) = sources.get_mut(&key) else {
                 return;
@@ -231,6 +256,7 @@ impl SessionCatalog {
         // Dropped with no lock held: the entry's source may own a guard of another derived name, whose drop
         // is a `release_source` that takes `sources` (and the table map) again.
         drop(removed);
+        drop(dropped);
     }
 
     /// The derived names held now: tests only.
@@ -245,7 +271,9 @@ impl SessionCatalog {
     /// Removes the entry `name`, whatever it is, and hands it back (`None` when there was none). The caller
     /// drops it: a dropped entry can run arbitrary drops (a Python source's closure owns the guards of the
     /// sources it reads), which must not run while this map's lock is held.
-    fn remove_entry(&self, name: &str, case_sensitive: bool) -> Option<Arc<TempTable>> {
+    /// The garbage the removal collected comes back too, for the caller to drop under no lock.
+    #[must_use = "drop the entries after releasing every lock"]
+    fn remove_entry(&self, name: &str, case_sensitive: bool) -> (Option<Arc<TempTable>>, Garbage) {
         let (map, epoch) = self.map_of(name);
         let mut tables = map.write().unwrap_or_else(PoisonError::into_inner);
         let removed = tables.remove(key_of(name, case_sensitive).as_ref());
@@ -255,8 +283,7 @@ impl SessionCatalog {
             epoch.fetch_add(1, Ordering::AcqRel);
         }
         drop(tables);
-        drop(dropped);
-        removed.map(|(_, table)| table)
+        (removed.map(|(_, table)| table), dropped)
     }
 
     /// Renames the temporary entry `from` to `to` (`SessionCatalog.renameTempView`): the entry keeps its

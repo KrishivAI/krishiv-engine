@@ -197,3 +197,7 @@ required-features = ["delta"]
 [[test]]
 name = "s3_tpch"
 required-features = ["cloud"]
+
+[[test]]
+name = "dbt_spark_sql"
+required-features = ["delta"]
