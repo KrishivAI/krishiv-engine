@@ -35,7 +35,8 @@ use crate::operators::{
     BoundScan, FilterPushdown, OfferedConjunct, PushedFilter, ScanDecision, ScanPushdown,
     ScanPushdowns, global_ref, local_mut,
 };
-use crate::planner::{TableCapabilities, TableProvider, WriteRequest};
+use crate::planner::{TableCapabilities, TableProvider, WriteMode, WriteRequest};
+use krishiv_common::error::UnsupportedFeatureTableOperation;
 use krishiv_optimizer::TableStats;
 
 /// A connector's opened table as a table provider.
@@ -65,6 +66,34 @@ impl ConnectorTable {
     }
 }
 
+impl ConnectorTable {
+    /// Passes when the table declared `mode`: the planner's rule over
+    /// [`capabilities`](TableProvider::capabilities), then the SDK's own flag for the mode (an
+    /// append needs `append`, a truncate `overwrite`). The planner's `batch_write` stands for either
+    /// flag, so it alone would let an overwrite-only table take an append.
+    ///
+    /// # Errors
+    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` naming `table`, before anything is written.
+    pub fn check(&self, mode: &WriteMode, table: &str) -> Result<()> {
+        self.capabilities().check(mode, table)?;
+        let caps = self.table.capabilities();
+        let declared = match mode {
+            WriteMode::Append => caps.append,
+            WriteMode::Truncate => caps.overwrite,
+            _ => false,
+        };
+        if declared {
+            Ok(())
+        } else {
+            Err(UnsupportedFeatureTableOperation {
+                table_name: table.to_owned(),
+                operation: mode.operation().to_owned(),
+            }
+            .into())
+        }
+    }
+}
+
 impl TableProvider for ConnectorTable {
     fn scan(&self) -> Result<Arc<dyn ScanPushdown>> {
         Ok(Arc::new(ConnectorScan {
@@ -87,8 +116,7 @@ impl TableProvider for ConnectorTable {
     }
 
     fn writer(&self, request: &WriteRequest) -> Result<Arc<dyn Sink>> {
-        self.capabilities()
-            .check(&request.mode, &request.table_name)?;
+        self.check(&request.mode, &request.table_name)?;
         Ok(Arc::new(ConnectorSink::new(
             Arc::new(Shared {
                 name: self.name.clone(),
@@ -274,8 +302,12 @@ impl ContextHost for ReadHost {
         job: Box<dyn FnOnce() + Send>,
     ) -> krishiv_connector_sdk::BoxFuture<'static, std::result::Result<(), ConnectorError>> {
         let executor = Arc::clone(&self.executor);
+        // Counted until the job returns, as `TaskContext::run_blocking` does: the query does not end
+        // (and release what the job holds) while connector code still runs.
+        let guard = self.query.blocking_started();
         Box::pin(async move {
             run_blocking(&*executor, move || {
+                let _guard = guard;
                 job();
                 Ok(())
             })
@@ -311,7 +343,11 @@ struct ConnectorLocal {
     stream: Option<BoxStream<'static, std::result::Result<RecordBatch, ConnectorError>>>,
     cx: ReadContext,
     plan_cx: Arc<ReadHost>,
-    partition: u32,
+    /// The scan's first split id (`TaskContext::partition_base`).
+    base: u32,
+    /// The split of the connector partition being read: `base` plus its index, so the tag does not
+    /// depend on which driver claimed it.
+    split: u32,
 }
 
 /// Reads a connector's partitions (see the module docs).
@@ -364,7 +400,8 @@ impl Source for ConnectorSource {
             stream: None,
             cx: ReadContext::new(Arc::clone(&host) as Arc<dyn ContextHost>),
             plan_cx: host,
-            partition: ctx.partition(),
+            base: ctx.partition_base(),
+            split: ctx.partition(),
         }))
     }
 
@@ -396,6 +433,15 @@ impl Source for ConnectorSource {
                     let Some(partition) = plan.partitions.get(i) else {
                         return Ok(None);
                     };
+                    l.split = u32::try_from(i)
+                        .ok()
+                        .and_then(|i| l.base.checked_add(i))
+                        .ok_or_else(|| {
+                            internal(format!(
+                                "connector partition {i} has no split id past base {}",
+                                l.base
+                            ))
+                        })?;
                     l.stream = Some(self.open(plan, partition, l.cx.clone()).await?);
                 }
                 let Some(stream) = l.stream.as_mut() else {
@@ -408,7 +454,7 @@ impl Source for ConnectorSource {
                         let batch = self.shape(batch)?;
                         g.returned
                             .fetch_add(batch.num_rows() as u64, Ordering::Relaxed);
-                        return Ok(Some(Batch::new(batch).with_split(Some(l.partition))));
+                        return Ok(Some(Batch::new(batch).with_split(Some(l.split))));
                     }
                 }
             }

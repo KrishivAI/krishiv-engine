@@ -79,6 +79,19 @@ impl ConnectorRegistry {
         })
     }
 
+    /// A new registry holding the same connectors (a cloned session's): registering into either
+    /// later does not change the other.
+    #[must_use]
+    pub fn copy(&self) -> Self {
+        let map = self
+            .connectors
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self {
+            connectors: RwLock::new(map.clone()),
+        }
+    }
+
     /// The registered names, sorted.
     #[must_use]
     pub fn names(&self) -> Vec<String> {
@@ -138,13 +151,15 @@ pub fn krishiv_error(connector: &str, options: &Options, error: &ConnectorError)
     }
 }
 
-/// `text` with each secret option value (three characters or longer) replaced by `***`.
-fn scrub(text: &str, options: &Options) -> String {
+/// `text` with each non-empty secret option value replaced by `***` (a short secret may also hide
+/// matching text that is not the secret: over-redaction is the safe side). An empty value is
+/// skipped: replacing it would put `***` between every character.
+pub(super) fn scrub(text: &str, options: &Options) -> String {
     let mut out = text.to_owned();
     for key in options.keys() {
         if let Some(secret) = options.secret(key) {
             let s = secret.expose();
-            if s.len() >= 3 {
+            if !s.is_empty() {
                 out = out.replace(s, "***");
             }
         }

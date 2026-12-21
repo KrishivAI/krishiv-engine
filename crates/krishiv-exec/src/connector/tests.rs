@@ -180,3 +180,135 @@ fn each_kind_maps_to_its_class() {
         assert_eq!(class(&krishiv_error("range", &o, &e)), want, "{e}");
     }
 }
+
+#[test]
+fn a_short_secret_is_scrubbed_too_and_an_empty_one_changes_nothing() {
+    let mut o = krishiv_connector_sdk::Options::new();
+    o.insert(
+        "pin",
+        krishiv_connector_sdk::OptionValue::Secret(krishiv_connector_sdk::Secret::new("q7")),
+    );
+    o.insert(
+        "empty",
+        krishiv_connector_sdk::OptionValue::Secret(krishiv_connector_sdk::Secret::new("")),
+    );
+    let e = krishiv_error("range", &o, &ConnectorError::io("login q7 refused"));
+    let text = format!("{e} {e:?}");
+    assert!(!text.contains("q7"), "{text}");
+    assert!(text.contains("login *** refused"), "{text}");
+}
+
+/// Three partitions of one row each, the row holding the partition's index.
+#[derive(Debug)]
+struct Three;
+
+impl Table for Three {
+    fn schema(&self) -> SchemaRef {
+        Arc::new(Schema::new(vec![Field::new("p", Arrow::Int64, false)]))
+    }
+    fn plan_scan<'a>(
+        &'a self,
+        _: &'a ScanRequest,
+        _: PlanContext,
+    ) -> BoxFuture<'a, Result<ScanPlan, ConnectorError>> {
+        let parts = (0..3_u8)
+            .map(|i| krishiv_connector_sdk::Partition::new(vec![i]))
+            .collect();
+        Box::pin(async move { Ok(ScanPlan::new(parts, true)) })
+    }
+    fn read<'a>(
+        &'a self,
+        task: ReadTask<'a>,
+        _: ReadContext,
+    ) -> BoxFuture<
+        'a,
+        Result<
+            BoxStream<'static, Result<arrow_array::RecordBatch, ConnectorError>>,
+            ConnectorError,
+        >,
+    > {
+        let p = i64::from(task.partition.bytes[0]);
+        let schema = self.schema();
+        Box::pin(async move {
+            let b = arrow_array::RecordBatch::try_new(
+                schema,
+                vec![Arc::new(arrow_array::Int64Array::from(vec![p]))],
+            )
+            .map_err(|e| ConnectorError::io(e.to_string()))?;
+            let s: BoxStream<'static, _> = Box::pin(futures::stream::iter(vec![Ok(b)]));
+            Ok(s)
+        })
+    }
+}
+
+/// A batch carries the split of the connector partition it was read from (the scan's base plus
+/// the partition's index), whichever driver claimed it.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test drives one source on its own thread"
+)]
+fn a_batch_is_tagged_with_the_partition_it_came_from() {
+    use crate::planner::TableProvider as _;
+    use crate::{
+        ExecConfig, OperatorId, QueryContext, QueryId, ScanPushdowns, TaskContext, TokioExecutor,
+        WorkloadClass,
+    };
+    use arrow_array::cast::AsArray as _;
+
+    let table = super::ConnectorTable::new(
+        "three",
+        krishiv_connector_sdk::Options::new(),
+        Arc::new(Three),
+    );
+    let source = table
+        .scan()
+        .unwrap()
+        .build(ScanPushdowns::default())
+        .unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let tagged = rt.block_on(async {
+        let query = QueryContext::new(
+            QueryId(5),
+            WorkloadClass::Interactive,
+            ExecConfig::default(),
+            krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default()),
+        );
+        // A second driver of the scan (partition 7) that happens to claim every partition.
+        let ctx = TaskContext::new(
+            query,
+            TokioExecutor::deterministic(1).unwrap(),
+            krishiv_memory::SpillOwner::new(),
+            OperatorId(1),
+            "scan",
+        )
+        .with_partition_base(100)
+        .with_partition(107);
+        let global = source.global_state(&ctx).unwrap();
+        let mut local = source.local_state(&ctx, &global).unwrap();
+        let mut tagged = Vec::new();
+        while let Some(b) = source.get_data(&mut local, &global).await.unwrap() {
+            let p = b
+                .data()
+                .column(0)
+                .as_primitive::<arrow_array::types::Int64Type>()
+                .value(0);
+            tagged.push((p, b.split()));
+        }
+        tagged
+    });
+    assert_eq!(tagged, [(0, Some(100)), (1, Some(101)), (2, Some(102))]);
+}
+
+#[test]
+fn a_copy_holds_the_same_connectors_and_then_goes_its_own_way() {
+    let r = registry();
+    let c = r.copy();
+    assert_eq!(c.names(), ["range"]);
+    c.register(Arc::new(Named("other"))).unwrap();
+    assert_eq!(r.names(), ["range"]);
+    assert_eq!(c.names(), ["other", "range"]);
+}

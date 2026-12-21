@@ -6,13 +6,21 @@
 //!   is the SDK's back-pressure). The task asks the connector for a [`TaskWriter`] of the driver's partition.
 //! - **`begin_write` runs once, lazily,** by the first task (or by `finalize` when no driver wrote a row), so a
 //!   planned write that never runs begins nothing.
+//! - **Memory.** A queued batch is charged to the driver's memory consumer until the connector has written
+//!   it; a sink that cannot reserve returns `NeedMemory` and queues nothing.
 //! - **`finalize` commits.** It waits for every task, then calls `Write::commit` once with one message per
 //!   partition (`None` for a partition no driver ran). A task error aborts the job with the messages that exist.
 //!   A commit whose outcome is unknown is neither aborted nor retried: the error reaches the caller.
-//! - A task whose driver ended without `combine` (cancelled, or another task failed) aborts its writer; one whose
-//!   `finalize` never came undoes its finished work with `abort_task`.
+//! - **The job is aborted at most once**, by whoever sees the failure first: a task whose connector call failed
+//!   (its driver may end before `combine`, and then `finalize` never runs), a task whose driver ended without
+//!   `combine` (cancelled, or another task failed), a task whose `finalize` was dropped before the commit, or
+//!   `finalize`. A task aborts its own writer first; a finished task that the job's abort does not cover undoes
+//!   its work with `abort_task`.
+//! - **Once the commit request has left, nothing is undone** by a cancellation: the tasks are told the job is
+//!   settled before `commit` is awaited, since the commit may happen even if its answer never arrives.
+//! - Cleanup failures are logged with the connector's secret option values scrubbed, as errors are.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::RecordBatch;
@@ -23,6 +31,7 @@ use krishiv_connector_sdk::{
     CommitError, CommitMessage, ConnectorError, Write, WriteContext, WriteHandle, WriteMode,
     WriteRequest as SdkWriteRequest,
 };
+use krishiv_memory::Reservation;
 use krishiv_types::batch::Batch;
 use tokio::sync::{OnceCell, mpsc, oneshot};
 
@@ -104,8 +113,43 @@ impl ConnectorSink {
 
 /// The job's state, shared by the writer tasks and `finalize`.
 struct WriteGlobal {
-    began: Arc<OnceCell<Began>>,
+    job: Arc<Job>,
     writers: Mutex<Vec<(u32, Writer)>>,
+}
+
+/// The begun job and whether it was aborted (by a task or by `finalize`).
+#[derive(Default)]
+struct Job {
+    began: OnceCell<Began>,
+    aborted: AtomicBool,
+}
+
+impl Job {
+    /// Aborts the job with `msgs` unless it never began or was aborted already; `true` when this
+    /// call made the abort.
+    async fn abort_once(
+        &self,
+        shared: &Shared,
+        write_id: &str,
+        msgs: Vec<Option<CommitMessage>>,
+    ) -> bool {
+        let Some(began) = self.began.get() else {
+            return false;
+        };
+        if self.aborted.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        if let Err(e) = began.write.abort(write_id, msgs).await {
+            warn(shared, &e, "could not abort a failed connector write");
+        }
+        true
+    }
+}
+
+/// Logs a cleanup failure, its text scrubbed of the connector's secret option values.
+fn warn(shared: &Shared, e: &ConnectorError, what: &str) {
+    let e = shared.error(e);
+    tracing::warn!(error = %e, "{what}");
 }
 
 /// One driver's writer task, as `finalize` sees it.
@@ -115,8 +159,13 @@ struct Writer {
     settled: oneshot::Sender<bool>,
 }
 
+/// A queued batch and the memory charged for it, released once the connector has written it.
+type Queued = (RecordBatch, Reservation);
+
 struct WriteLocal {
-    batches: mpsc::Sender<RecordBatch>,
+    batches: mpsc::Sender<Queued>,
+    /// Charged before a batch is queued; split off with the batch.
+    memory: Reservation,
     commit: Option<oneshot::Sender<()>>,
     writer: Option<Writer>,
     failed: Arc<Mutex<Option<KrishivError>>>,
@@ -126,10 +175,10 @@ struct WriteLocal {
 struct WriterTask {
     shared: Arc<Shared>,
     request: SdkWriteRequest,
-    began: Arc<OnceCell<Began>>,
+    job: Arc<Job>,
     partition: u32,
     cx: WriteContext,
-    batches: mpsc::Receiver<RecordBatch>,
+    batches: mpsc::Receiver<Queued>,
     commit: oneshot::Receiver<()>,
     done: oneshot::Sender<Outcome>,
     settled: oneshot::Receiver<bool>,
@@ -159,15 +208,16 @@ impl WriterTask {
             *this.failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(e.clone());
             e
         };
-        if let Err(e) = begin(&self.shared, &self.request, &self.cx, &self.began).await {
+        if let Err(e) = begin(&self.shared, &self.request, &self.cx, &self.job.began).await {
             let e = fail(&self, &e);
             self.batches.close();
             drop(self.done.send(Err(e)));
             return;
         }
-        let Some(began) = self.began.get() else {
+        let Some(began) = self.job.began.get() else {
             return;
         };
+        let id = &self.request.write_id;
         let mut writer = match self
             .shared
             .table
@@ -178,42 +228,75 @@ impl WriterTask {
             Err(e) => {
                 let e = fail(&self, &e);
                 self.batches.close();
+                // The driver may end before `combine`, and then `finalize` never runs.
+                self.job.abort_once(&self.shared, id, Vec::new()).await;
                 drop(self.done.send(Err(e)));
                 return;
             }
         };
-        while let Some(b) = self.batches.recv().await {
-            if let Err(e) = writer.write(b).await {
+        while let Some((b, charged)) = self.batches.recv().await {
+            let written = writer.write(b).await;
+            drop(charged);
+            if let Err(e) = written {
                 let e = fail(&self, &e);
                 self.batches.close();
                 if let Err(abort) = writer.abort().await {
-                    tracing::warn!(error = %abort, "could not abort a connector task writer");
+                    warn(
+                        &self.shared,
+                        &abort,
+                        "could not abort a connector task writer",
+                    );
                 }
+                self.job.abort_once(&self.shared, id, Vec::new()).await;
                 drop(self.done.send(Err(e)));
                 return;
             }
         }
         if (&mut self.commit).await.is_err() {
-            // The driver ended without `combine`: cancelled or failed.
+            // The driver ended without `combine` (cancelled or failed): `finalize` never runs.
             if let Err(abort) = writer.abort().await {
-                tracing::warn!(error = %abort, "could not abort a connector task writer");
+                warn(
+                    &self.shared,
+                    &abort,
+                    "could not abort a connector task writer",
+                );
             }
+            self.job.abort_once(&self.shared, id, Vec::new()).await;
             return;
         }
         let message = match writer.finish().await {
             Ok(m) => m,
             Err(e) => {
                 let e = fail(&self, &e);
+                self.job.abort_once(&self.shared, id, Vec::new()).await;
                 drop(self.done.send(Err(e)));
                 return;
             }
         };
         let sent = self.done.send(Ok(message.clone())).is_ok();
-        if !(sent && self.settled.await.unwrap_or(false))
-            && let Err(e) = began.write.abort_task(message).await
-        {
-            tracing::warn!(error = %e, "could not undo a connector task of a failed write");
+        let settled = if sent { self.settled.await.ok() } else { None };
+        match settled {
+            // Committed, or aborted as a whole with this task's message.
+            Some(true) => {}
+            // Aborted, but by a task that did not have this message.
+            Some(false) => undo(&self.shared, &*began.write, message).await,
+            // `finalize` was dropped before the commit request left (cancelled): nothing commits.
+            None => {
+                undo(&self.shared, &*began.write, message).await;
+                self.job.abort_once(&self.shared, id, Vec::new()).await;
+            }
         }
+    }
+}
+
+/// Undoes one finished task of a job that will not commit.
+async fn undo(shared: &Shared, write: &dyn Write, message: CommitMessage) {
+    if let Err(e) = write.abort_task(message).await {
+        warn(
+            shared,
+            &e,
+            "could not undo a connector task of a failed write",
+        );
     }
 }
 
@@ -224,7 +307,7 @@ impl Sink for ConnectorSink {
 
     fn global_state(&self, _ctx: &TaskContext) -> Result<GlobalState> {
         Ok(Arc::new(WriteGlobal {
-            began: Arc::new(OnceCell::new()),
+            job: Arc::new(Job::default()),
             writers: Mutex::new(Vec::new()),
         }))
     }
@@ -239,7 +322,7 @@ impl Sink for ConnectorSink {
         let task = WriterTask {
             shared: Arc::clone(&self.shared),
             request: self.request.clone(),
-            began: Arc::clone(&g.began),
+            job: Arc::clone(&g.job),
             partition: ctx.partition(),
             cx: Self::context(ctx),
             batches: batches_rx,
@@ -259,6 +342,7 @@ impl Sink for ConnectorSink {
         ));
         Ok(Box::new(WriteLocal {
             batches: batches_tx,
+            memory: ctx.consumer().reservation(),
             commit: Some(commit_tx),
             writer: Some(Writer {
                 done: done_rx,
@@ -281,8 +365,14 @@ impl Sink for ConnectorSink {
                 "a connector write takes insert-only rows (weight 1)".to_owned(),
             ));
         }
+        // Charged before it is queued: a slow connector holds up to `QUEUED_BATCHES` per driver.
+        let bytes = input.data().get_array_memory_size();
+        if local.memory.try_grow(bytes).is_err() {
+            return Ok(SinkStatus::NeedMemory { bytes });
+        }
+        let charged = local.memory.split(bytes);
         let (data, _) = input.into_parts();
-        match local.batches.try_send(data) {
+        match local.batches.try_send((data, charged)) {
             Ok(()) if local.batches.capacity() == 0 => {
                 let tx = local.batches.clone();
                 Ok(SinkStatus::Blocked(Box::pin(async move {
@@ -348,12 +438,17 @@ impl Sink for ConnectorSink {
             }
             // No driver wrote: the job still begins and commits (an empty overwrite truncates).
             if first_error.is_none()
-                && let Err(e) =
-                    begin(&self.shared, &self.request, &Self::context(ctx), &g.began).await
+                && let Err(e) = begin(
+                    &self.shared,
+                    &self.request,
+                    &Self::context(ctx),
+                    &g.job.began,
+                )
+                .await
             {
                 first_error = Some(self.shared.error(&e));
             }
-            let Some(began) = g.began.get() else {
+            let Some(began) = g.job.began.get() else {
                 for s in settled {
                     let _ = s.send(true);
                 }
@@ -370,29 +465,29 @@ impl Sink for ConnectorSink {
                 by_partition[p as usize] = Some(m);
             }
             let id = &self.request.write_id;
-            let result = if let Some(e) = first_error {
-                if let Err(abort) = began.write.abort(id, by_partition).await {
-                    tracing::warn!(error = %abort, "could not abort a failed connector write");
+            if let Some(e) = first_error {
+                // Aborted here with every message: no task undoes its own part. Aborted already by a
+                // task that had none of them: each finished task undoes its own.
+                let covered = g.job.abort_once(&self.shared, id, by_partition).await;
+                for s in settled {
+                    let _ = s.send(covered);
                 }
-                Err(e)
-            } else {
-                match began.write.commit(id, by_partition.clone()).await {
-                    Ok(()) => Ok(()),
-                    Err(CommitError::StateUnknown(e)) => Err(self.shared.error(&e)),
-                    Err(CommitError::Failed(e)) => {
-                        if let Err(abort) = began.write.abort(id, by_partition).await {
-                            tracing::warn!(error = %abort, "could not abort a failed connector write");
-                        }
-                        Err(self.shared.error(&e))
-                    }
-                    Err(_) => Err(internal("an unknown connector commit error".to_owned())),
-                }
-            };
-            // The job is settled either way: no task undoes its own part again.
+                return Err(e);
+            }
+            // Settled before the request leaves: if this future is dropped while `commit` is
+            // awaited (a cancel), the commit may still happen, so no task may undo its part.
             for s in settled {
                 let _ = s.send(true);
             }
-            result
+            match began.write.commit(id, by_partition.clone()).await {
+                Ok(()) => Ok(()),
+                Err(CommitError::StateUnknown(e)) => Err(self.shared.error(&e)),
+                Err(CommitError::Failed(e)) => {
+                    g.job.abort_once(&self.shared, id, by_partition).await;
+                    Err(self.shared.error(&e))
+                }
+                Err(_) => Err(internal("an unknown connector commit error".to_owned())),
+            }
         })
     }
 }

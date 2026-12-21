@@ -4,6 +4,9 @@
 //! Only a filter whose every part has an SDK form is offered (a conjunct is `Exact` or it is not
 //! pushed, so a partial `And` would be wrong). Left out: `StartsWith`, `Contains`, membership
 //! filters, any collation but `UTF8_BINARY`, and literals of the decimal, date and timestamp types.
+//! Also left out in 0.4, because a store's own null handling gets them wrong under `Exact` (the
+//! semantics are on `krishiv_connector_sdk::Filter`): `NOT`, `<>`, and a NULL literal anywhere (a
+//! comparison with NULL is never TRUE; many stores read `= NULL` as `IS NULL`).
 
 use krishiv_connector_sdk::{CompareOp, Filter, Literal};
 use krishiv_io::{CmpOp, Collation, PushdownExpr, ScalarValue};
@@ -41,7 +44,7 @@ pub(super) fn to_filter(expr: &PushdownExpr) -> Option<Filter> {
             Filter::And(parts.iter().map(to_filter).collect::<Option<_>>()?)
         }
         PushdownExpr::Or(parts) => Filter::Or(parts.iter().map(to_filter).collect::<Option<_>>()?),
-        PushdownExpr::Not(inner) => Filter::Not(Box::new(to_filter(inner)?)),
+        // `NOT` is not offered in 0.4 (module docs).
         _ => return None,
     })
 }
@@ -53,19 +56,17 @@ fn binary(collation: &Collation) -> Option<()> {
 fn op_of(op: CmpOp) -> Option<CompareOp> {
     Some(match op {
         CmpOp::Eq => CompareOp::Eq,
-        CmpOp::NotEq => CompareOp::NotEq,
         CmpOp::Lt => CompareOp::Lt,
         CmpOp::LtEq => CompareOp::LtEq,
         CmpOp::Gt => CompareOp::Gt,
         CmpOp::GtEq => CompareOp::GtEq,
-        #[expect(unreachable_patterns, reason = "CmpOp may grow")]
+        // `<>` is not offered in 0.4 (module docs).
         _ => return None,
     })
 }
 
 fn literal(value: &ScalarValue) -> Option<Literal> {
     Some(match value {
-        ScalarValue::Null => Literal::Null,
         ScalarValue::Boolean(b) => Literal::Bool(*b),
         ScalarValue::Int8(v) => Literal::Int(i64::from(*v)),
         ScalarValue::Int16(v) => Literal::Int(i64::from(*v)),
@@ -130,5 +131,51 @@ mod tests {
             collation: Collation::Utf8Binary,
         };
         assert!(to_filter(&date).is_none());
+    }
+
+    /// A comparison with NULL is never TRUE, and a store's own `= NULL` may mean `IS NULL`: never offered.
+    #[test]
+    fn a_null_literal_is_never_offered() {
+        let eq_null = PushdownExpr::Cmp {
+            column: col("a"),
+            op: CmpOp::Eq,
+            value: ScalarValue::Null,
+            collation: Collation::Utf8Binary,
+        };
+        assert!(to_filter(&eq_null).is_none());
+        let in_null = PushdownExpr::In {
+            column: col("a"),
+            values: vec![ScalarValue::Int32(1), ScalarValue::Null],
+            collation: Collation::Utf8Binary,
+        };
+        assert!(to_filter(&in_null).is_none());
+        let is_null = PushdownExpr::IsNull(col("a"));
+        assert_eq!(to_filter(&is_null), Some(Filter::IsNull(vec!["a".into()])));
+    }
+
+    /// `NOT` and `<>` are where a naive two-valued evaluation returns NULL rows: not offered in 0.4.
+    #[test]
+    fn not_and_not_equal_are_not_offered() {
+        let gt = PushdownExpr::Cmp {
+            column: col("a"),
+            op: CmpOp::Gt,
+            value: ScalarValue::Int32(3),
+            collation: Collation::Utf8Binary,
+        };
+        assert!(to_filter(&PushdownExpr::Not(Box::new(gt.clone()))).is_none());
+        assert!(
+            to_filter(&PushdownExpr::Or(vec![
+                gt.clone(),
+                PushdownExpr::Not(Box::new(gt))
+            ]))
+            .is_none()
+        );
+        let ne = PushdownExpr::Cmp {
+            column: col("a"),
+            op: CmpOp::NotEq,
+            value: ScalarValue::Int32(3),
+            collation: Collation::Utf8Binary,
+        };
+        assert!(to_filter(&ne).is_none());
     }
 }

@@ -13,7 +13,7 @@ use krishiv_connector_sdk::{
     ReadContext, ReadTask, ScanPlan, ScanRequest, Table, TaskWriter, Write, WriteCapabilities,
     WriteContext, WriteHandle, WriteRequest as SdkRequest,
 };
-use krishiv_memory::{MemoryConfig, TreePool};
+use krishiv_memory::{MemoryConfig, MemoryPool as _, TreePool};
 use krishiv_types::batch::Batch;
 
 use super::ConnectorTable;
@@ -82,7 +82,8 @@ impl Table for Sinkhole {
     }
     fn capabilities(&self) -> WriteCapabilities {
         let mut c = WriteCapabilities::NONE;
-        c.append = true;
+        c.append = self.fail_at != "overwrite-only";
+        c.overwrite = self.fail_at == "overwrite-only";
         c
     }
     fn begin_write<'a>(
@@ -112,6 +113,7 @@ impl Table for Sinkhole {
             partition,
             fail: self.fail_write,
             fail_finish: self.fail_at == "finish",
+            stall: self.fail_at == "stall",
         };
         let fail = self.fail_at == "task_writer";
         Box::pin(async move {
@@ -141,6 +143,8 @@ impl Write for Job {
         let outcome = match self.1 {
             "commit" => Err(CommitError::Failed(ConnectorError::io("rejected"))),
             "unknown" => Err(CommitError::StateUnknown(ConnectorError::io("timed out"))),
+            // The request left and no answer comes back (the query is cancelled meanwhile).
+            "hang" => return Box::pin(std::future::pending()),
             _ => Ok(()),
         };
         Box::pin(async move { outcome })
@@ -164,12 +168,17 @@ struct Task {
     partition: u32,
     fail: bool,
     fail_finish: bool,
+    /// `write` never completes (a connector far behind).
+    stall: bool,
 }
 
 impl TaskWriter for Task {
     fn write<'a>(&'a mut self, batch: RecordBatch) -> BoxFuture<'a, Result<(), ConnectorError>> {
         if self.fail {
             return Box::pin(async { Err(ConnectorError::io("disk full")) });
+        }
+        if self.stall {
+            return Box::pin(std::future::pending());
         }
         self.log.rows.fetch_add(batch.num_rows(), Ordering::Relaxed);
         Box::pin(async { Ok(()) })
@@ -273,6 +282,16 @@ fn run_at(
             ExecConfig::default(),
             pool,
         );
+        if fail_at == "hang" {
+            // Cancel the query once the commit request has left.
+            let (log, query) = (Arc::clone(&log), Arc::clone(&query));
+            drop(tokio::spawn(async move {
+                while log.count("commit") == 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+                query.cancel();
+            }));
+        }
         let mut stream = runner.execute(node, Arc::clone(&query)).await?;
         let mut first = None;
         while let Some(b) = stream.next().await {
@@ -315,6 +334,9 @@ fn a_failed_task_aborts_the_job_and_never_commits() {
         Some(format!("{:?}", ErrorClass::KrishivConnectorIo).as_str())
     );
     assert_eq!(log.count("commit"), 0);
+    // The driver of the failed task ends before `combine`, so `finalize` never runs: the job is
+    // still aborted, once.
+    assert_eq!(log.count("abort w-2"), 1);
 }
 
 #[test]
@@ -334,6 +356,26 @@ fn only_declared_modes_are_writable() {
         err.error_class(),
         ErrorClass::UnsupportedFeatureTableOperation
     );
+
+    // A table that declares only overwrite takes no append, and still truncates.
+    let overwrite_only = ConnectorTable::new(
+        "sinkhole",
+        Options::new(),
+        Arc::new(Sinkhole {
+            log: Arc::default(),
+            fail_write: false,
+            fail_at: "overwrite-only",
+        }),
+    );
+    let append = WriteRequest::new(WriteMode::Append, "`t`", schema());
+    let err = overwrite_only.writer(&append).err().unwrap();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::UnsupportedFeatureTableOperation
+    );
+    assert!(overwrite_only.check(&WriteMode::Append, "`t`").is_err());
+    overwrite_only.writer(&truncate).unwrap();
+    overwrite_only.check(&WriteMode::Truncate, "`t`").unwrap();
 }
 
 #[test]
@@ -379,12 +421,30 @@ fn the_read_host_serves_cancellation_blocking_jobs_metrics_and_memory() {
         assert_eq!(rows.load(Ordering::Relaxed), 5);
 
         // A blocking job runs on the executor's pool.
+        // The query counts it while it runs, so the query cannot end under it.
         let ran = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&ran);
-        host.run_blocking(Box::new(move || flag.store(true, Ordering::Relaxed)))
-            .await
-            .unwrap();
+        let idle_while_running = Arc::new(AtomicBool::new(true));
+        let (flag, idle, q) = (
+            Arc::clone(&ran),
+            Arc::clone(&idle_while_running),
+            Arc::clone(&query),
+        );
+        host.run_blocking(Box::new(move || {
+            use futures::FutureExt as _;
+            idle.store(
+                q.blocking_done().now_or_never().is_some(),
+                Ordering::Relaxed,
+            );
+            flag.store(true, Ordering::Relaxed);
+        }))
+        .await
+        .unwrap();
         assert!(ran.load(Ordering::Relaxed));
+        assert!(!idle_while_running.load(Ordering::Relaxed));
+        {
+            use futures::FutureExt as _;
+            assert!(query.blocking_done().now_or_never().is_some());
+        }
 
         // A lease holds query memory until it drops.
         let lease = host.reserve(1024).unwrap();
@@ -408,6 +468,9 @@ fn a_connector_failing_at_any_step_fails_the_write_and_never_commits_it() {
             "{step}"
         );
         assert_eq!(log.count("commit"), 0, "{step}");
+        // A job that began is aborted exactly once; one that never began has nothing to abort.
+        let aborts = usize::from(step != "begin");
+        assert_eq!(log.count("abort w-3"), aborts, "{step}");
     }
 }
 
@@ -421,4 +484,88 @@ fn a_rejected_commit_aborts_the_job_and_an_unknown_one_does_not() {
     let (log, out, _) = run_at(false, "unknown", Some("w-5"));
     assert!(out.is_err());
     assert_eq!(log.count("abort w-5"), 0);
+}
+
+/// Once the commit request has left, a cancelled query must not undo the tasks' work: the commit
+/// may have happened.
+#[test]
+fn a_cancel_during_the_commit_undoes_nothing() {
+    let (log, out, _) = run_at(false, "hang", Some("w-6"));
+    assert!(out.is_err());
+    assert_eq!(log.count("commit w-6"), 1);
+    assert_eq!(log.count("abort_task"), 0);
+    assert_eq!(log.count("abort w-6"), 0);
+}
+
+/// A queued batch is charged to the query's memory until the connector has taken it, and a sink
+/// that cannot reserve asks the driver for memory instead of queueing.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test drives one sink on its own thread"
+)]
+fn queued_batches_are_charged_to_the_query() {
+    use crate::operator::SinkStatus;
+    use crate::{OperatorId, TaskContext};
+
+    let batch = || {
+        Batch::new(
+            RecordBatch::try_new(
+                schema(),
+                vec![Arc::new(Int64Array::from_iter_values(0..1024))],
+            )
+            .unwrap(),
+        )
+    };
+    let bytes = batch().data().get_array_memory_size();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        for limit in [None, Some(bytes / 2)] {
+            let provider = ConnectorTable::new(
+                "sinkhole",
+                Options::new(),
+                Arc::new(Sinkhole {
+                    log: Arc::default(),
+                    fail_write: false,
+                    fail_at: "stall",
+                }),
+            );
+            let sink = provider
+                .writer(&WriteRequest::new(WriteMode::Append, "`t`", schema()))
+                .unwrap();
+            let root = TreePool::new(&MemoryConfig::default());
+            let query = QueryContext::new(
+                QueryId(7),
+                WorkloadClass::Interactive,
+                ExecConfig::default(),
+                root.child("q", limit),
+            );
+            let ctx = TaskContext::new(
+                Arc::clone(&query),
+                TokioExecutor::deterministic(1).unwrap(),
+                krishiv_memory::SpillOwner::new(),
+                OperatorId(1),
+                "write",
+            );
+            let global = sink.global_state(&ctx).unwrap();
+            let mut local = sink.local_state(&ctx, &global).unwrap();
+            let status = sink.sink(batch(), &mut local, &global).unwrap();
+            match limit {
+                None => {
+                    assert!(matches!(status, SinkStatus::NeedMoreInput), "{status:?}");
+                    assert!(query.pool().reserved() >= bytes);
+                }
+                Some(_) => {
+                    assert!(
+                        matches!(status, SinkStatus::NeedMemory { bytes: b } if b == bytes),
+                        "{status:?}"
+                    );
+                }
+            }
+            query.cancel();
+        }
+    });
 }
