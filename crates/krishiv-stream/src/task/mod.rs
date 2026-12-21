@@ -8,6 +8,7 @@ mod barrier;
 mod barrier_tests;
 mod config;
 mod continuous_source;
+mod lookup_cache;
 mod lookup_join;
 #[cfg(test)]
 mod lookup_join_tests;
@@ -22,6 +23,7 @@ pub use align::TaskAligner;
 pub use barrier::{BarrierStep, EpochContexts, Stage, WatermarkFrom};
 pub use config::channel_config;
 pub use continuous_source::ContinuousSourceInput;
+pub use lookup_cache::LookupCacheConfig;
 pub use lookup_join::{
     LookupJoinConfig, LookupJoinInput, LookupJoinStats, LookupJoinType, LookupOutputMode,
 };
