@@ -232,6 +232,8 @@ impl Session {
             (Some(target), None) => target,
             (None, None) => self.insert_target(&c.name, &name, &env).await?,
         };
+        // A Delta table's defaults are the log's now, not the entry's copy (and a table by path has none).
+        let table = self.with_logged_defaults(table, &env).await?;
         if replace {
             if c.replace_where.is_some() {
                 // Spark 4.3.0 runs REPLACE WHERE on DSv2 tables only; a Parquet or Hive table (every table

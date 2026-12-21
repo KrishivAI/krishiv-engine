@@ -66,7 +66,12 @@ def run(spark: SparkSession, out: str) -> None:
             before = len(log_actions(path)) if os.path.isdir(os.path.join(path, "_delta_log")) else 0
             entry: dict = {"sql": sql.replace(path, "<path>")}
             try:
-                spark.sql(sql).collect()
+                if sql.startswith("DF:"):
+                    # ``DF:<mode>:<select>``: a DataFrame write of the select to the table's path.
+                    _, mode, select = sql.split(":", 2)
+                    spark.sql(select).write.format("delta").mode(mode).save(path)
+                else:
+                    spark.sql(sql).collect()
                 entry["error"] = None
             except Exception as e:  # the oracle's error is the record
                 entry["error"] = oracle_error(e, path)
@@ -233,6 +238,50 @@ def run(spark: SparkSession, out: str) -> None:
         "dataframe_append_omitting_column",
         mk("id BIGINT, v INT DEFAULT 5"),
         ["INSERT INTO {T} SELECT 1 AS id", "INSERT INTO {T} SELECT 2 AS id, CAST(NULL AS INT) AS v"],
+    )
+    # Writes by path, DataFrame appends, defaults changed behind a reader, and rules beyond the first oracle.
+    case(
+        "path_writes",
+        mk("id BIGINT, v INT DEFAULT 5, w STRING DEFAULT 'dw'"),
+        [
+            "INSERT INTO delta.`{PATH}` (id) VALUES (1)",
+            "INSERT INTO delta.`{PATH}` VALUES (2, DEFAULT, DEFAULT)",
+            "INSERT INTO delta.`{PATH}` VALUES (3, 3, 'c')",
+            "UPDATE delta.`{PATH}` SET v = DEFAULT WHERE id = 3",
+            "MERGE INTO delta.`{PATH}` t USING (SELECT 4 AS id) s ON t.id = s.id WHEN NOT MATCHED THEN "
+            "INSERT (id) VALUES (s.id)",
+        ],
+    )
+    case(
+        "dataframe_append_defaults",
+        mk("id BIGINT, v INT DEFAULT 5"),
+        [
+            "DF:append:SELECT CAST(1 AS BIGINT) AS id",
+            "DF:append:SELECT CAST(2 AS BIGINT) AS id, CAST(NULL AS INT) AS v",
+            "DF:overwrite:SELECT CAST(3 AS BIGINT) AS id",
+        ],
+    )
+    case(
+        "default_changed_in_log",
+        mk("id BIGINT, v INT DEFAULT 5"),
+        [
+            "INSERT INTO {T} (id) VALUES (1)",
+            "ALTER TABLE {T} ALTER COLUMN v SET DEFAULT 9",
+            "INSERT INTO {T} (id) VALUES (2)",
+            "ALTER TABLE {T} ALTER COLUMN v DROP DEFAULT",
+            "INSERT INTO {T} (id) VALUES (3)",
+        ],
+    )
+    case(
+        "create_default_folded_cast",
+        mk("id BIGINT, t TINYINT DEFAULT CAST('1' AS TINYINT)"),
+        ["INSERT INTO {T} (id) VALUES (1)"],
+    )
+    case("create_default_folded_sum", mk("id BIGINT, t TINYINT DEFAULT 1 + 1"), ["INSERT INTO {T} (id) VALUES (1)"])
+    case(
+        "create_feature_enabled",
+        mk("id BIGINT, v INT DEFAULT 5", props="TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'enabled')"),
+        ["INSERT INTO {T} (id) VALUES (1)"],
     )
     # Defaults on tables that were not created with the feature, and a default dropped via CREATE OR REPLACE.
     case(

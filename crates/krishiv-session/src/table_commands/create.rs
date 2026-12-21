@@ -1231,6 +1231,9 @@ impl Session {
             _ => None,
         };
         if let Some(op) = op {
+            let target_columns = self
+                .target_columns(&name, &quoted, &self.query_env())
+                .await?;
             let alias = alias.map_or_else(|| name.name.clone(), |a| a.value.clone());
             let assignments: Vec<super::row_level::Assignment> = changes
                 .targets
@@ -1254,22 +1257,18 @@ impl Session {
                             // none); a nested field has no default of its own and stays refused.
                             (parts.len() == 1)
                                 .then(|| {
-                                    self.state
-                                        .catalog
-                                        .store
-                                        .table(&name.namespace, &name.name)
-                                        .and_then(|t| {
-                                            t.columns
-                                                .iter()
-                                                .find(|c| c.name.eq_ignore_ascii_case(parts[0]))
-                                                .map(|c| {
-                                                    let ty = c.data_type.sql();
-                                                    c.default.as_ref().map_or_else(
-                                                        || format!("CAST(NULL AS {ty})"),
-                                                        |d| format!("CAST(({d}) AS {ty})"),
-                                                    )
-                                                })
-                                        })
+                                    target_columns.as_ref().and_then(|columns| {
+                                        columns
+                                            .iter()
+                                            .find(|c| c.name.eq_ignore_ascii_case(parts[0]))
+                                            .map(|c| {
+                                                let ty = c.data_type.sql();
+                                                c.default.as_ref().map_or_else(
+                                                    || format!("CAST(NULL AS {ty})"),
+                                                    |d| format!("CAST(({d}) AS {ty})"),
+                                                )
+                                            })
+                                    })
                                 })
                                 .flatten()
                         } else {

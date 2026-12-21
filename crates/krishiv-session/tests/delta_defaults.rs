@@ -391,7 +391,17 @@ fn replay(only: &[&str]) {
             let sql = step["sql"].as_str().unwrap().replace("<path>", &path);
             let what = format!("{name}: {sql}");
             let before = log(&dir).len();
-            let got = run(&s, &sql);
+            // `DF:<mode>:<select>`: a DataFrame write of the select to the table's path.
+            let got = if let Some(rest) = sql.strip_prefix("DF:") {
+                let (mode, select) = rest.split_once(':').unwrap();
+                block_on(async {
+                    let df = s.sql(select).await?;
+                    df.write().format("delta").mode(mode).save(&path).await?;
+                    Ok(Vec::new())
+                })
+            } else {
+                run(&s, &sql)
+            };
             if let Some(expect) = krishiv_expectation(name, &sql) {
                 let (Krishiv::Fails(class) | Krishiv::FailsAndStops(class)) = expect;
                 let e = got.expect_err(&what);
@@ -472,6 +482,85 @@ fn inserts_use_the_defaults_as_delta_spark_does() {
         "insert_forms",
         "update_and_merge",
         "dataframe_append_omitting_column",
+        "path_writes",
+        "default_changed_in_log",
+    ]);
+}
+
+/// delta-spark fills an omitted column of a DataFrame append or overwrite with its default.
+/// Krishiv's DataFrame write does not take a narrower schema yet (schema evolution on write, D4):
+/// it refuses by name and writes nothing, so a column is never silently NULL. A write with every
+/// column is as the oracle's.
+#[test]
+fn dataframe_writes_omitting_a_defaulted_column_are_refused_by_name() {
+    let oracle = oracle();
+    let case = oracle["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["case"] == "dataframe_append_defaults")
+        .unwrap();
+    // The oracle fills the default (the rows the refusal stands in for).
+    assert_eq!(
+        case["steps"][0]["after"]["rows"],
+        serde_json::json!([[1, 5]])
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("c26");
+    let path = dir.to_string_lossy().into_owned();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    run(
+        &s,
+        &format!(
+            "CREATE TABLE c26 (id BIGINT, v INT DEFAULT 5) USING delta \
+             TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'supported') LOCATION '{path}'"
+        ),
+    )
+    .unwrap();
+    let write = |mode: &str, select: &str| {
+        block_on(async {
+            s.sql(select)
+                .await?
+                .write()
+                .format("delta")
+                .mode(mode)
+                .save(&path)
+                .await
+        })
+    };
+    let before = log(&dir).len();
+    for (mode, select) in [
+        ("append", "SELECT CAST(1 AS BIGINT) AS id"),
+        ("overwrite", "SELECT CAST(3 AS BIGINT) AS id"),
+    ] {
+        let e = write(mode, select).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_UNSUPPORTED_FEATURE",
+            "{mode}: {e}"
+        );
+    }
+    assert_eq!(log(&dir).len(), before, "a refused write commits nothing");
+    write(
+        "append",
+        "SELECT CAST(2 AS BIGINT) AS id, CAST(NULL AS INT) AS v",
+    )
+    .unwrap();
+    assert_eq!(
+        rows_of(&run(&s, "SELECT * FROM c26").unwrap()),
+        vec![serde_json::json!([2, null])]
+    );
+}
+
+#[test]
+fn folded_defaults_and_the_enabled_feature_value() {
+    replay(&[
+        "create_default_folded_cast",
+        "create_default_folded_sum",
+        "create_feature_enabled",
     ]);
 }
 
@@ -514,4 +603,73 @@ fn invalid_defaults_raise_their_error_classes() {
         let e = run(&s, &sql).expect_err(&sql);
         assert_eq!(e.error_class(), class, "{sql}: {e}");
     }
+}
+
+/// Appends a commit that carries the log's last `metaData` with `from` replaced by `to` (what
+/// another writer's `ALTER COLUMN .. SET DEFAULT` leaves), behind the session's catalog entry.
+fn rewrite_default(dir: &Path, from: &str, to: &str) {
+    let commits = log(dir);
+    let meta = commits
+        .iter()
+        .rev()
+        .find_map(|c| c.iter().find(|a| a.get("metaData").is_some()))
+        .expect("a metaData action")
+        .clone();
+    let text = serde_json::to_string(&meta).unwrap().replace(from, to);
+    let next = commits.len();
+    std::fs::write(
+        dir.join("_delta_log").join(format!("{next:020}.json")),
+        format!("{text}\n"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn writes_take_the_defaults_the_log_has_now() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let path = dir.to_string_lossy().into_owned();
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", tmp.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    run(
+        &s,
+        &format!(
+            "CREATE TABLE t (id BIGINT, v INT DEFAULT 5) USING delta \
+             TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'supported') LOCATION '{path}'"
+        ),
+    )
+    .unwrap();
+    let v = |id: i64| {
+        rows_of(&run(&s, &format!("SELECT v FROM t WHERE id = {id}")).unwrap())[0][0].clone()
+    };
+    run(&s, "INSERT INTO t (id) VALUES (1)").unwrap();
+    assert_eq!(v(1), serde_json::json!(5));
+    // Another writer sets the default to 9: the entry still says 5.
+    rewrite_default(
+        &dir,
+        "\\\"CURRENT_DEFAULT\\\":\\\"5\\\"",
+        "\\\"CURRENT_DEFAULT\\\":\\\"9\\\"",
+    );
+    run(&s, "INSERT INTO t (id) VALUES (2)").unwrap();
+    assert_eq!(v(2), serde_json::json!(9), "INSERT");
+    // By path, which has no entry at all.
+    run(&s, &format!("INSERT INTO delta.`{path}` (id) VALUES (3)")).unwrap();
+    assert_eq!(v(3), serde_json::json!(9), "INSERT by path");
+    run(
+        &s,
+        &format!("UPDATE delta.`{path}` SET v = DEFAULT WHERE id = 1"),
+    )
+    .unwrap();
+    assert_eq!(v(1), serde_json::json!(9), "UPDATE by path");
+    run(
+        &s,
+        &format!(
+            "MERGE INTO delta.`{path}` t USING (SELECT 4 AS id) s ON t.id = s.id \
+             WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id)"
+        ),
+    )
+    .unwrap();
+    assert_eq!(v(4), serde_json::json!(9), "MERGE by path");
 }

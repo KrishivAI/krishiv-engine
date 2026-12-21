@@ -117,23 +117,32 @@ impl Session {
         {
             return Ok(());
         }
-        // `defaultValueFromWiderTypeLiteral`: a literal whose `try_cast` to the column's type
-        // holds a value.
-        let literal = matches!(expr.kind, ExprKind::Literal(_));
-        if literal && !not_literal_castable(&actual) && !not_literal_castable(data_type) {
-            let cast = self
+        // `defaultValueFromWiderTypeLiteral`: Spark folds the constant expression first (the checks
+        // above left no column, subquery, aggregate or non-deterministic call, so `1 + 1` is the
+        // literal 2: `DEFAULTS.json` `create_default_folded_sum`); the folded value's `try_cast`
+        // to the column's type must hold a value.
+        if !not_literal_castable(&actual) && !not_literal_castable(data_type) {
+            // A constant that does not evaluate (`1 / 0`) holds no value: `DATA_TYPE` below.
+            let held = match self
                 .analyze_variable_query(&format!(
                     "SELECT try_cast(({text}) AS {}) IS NOT NULL",
                     data_type.sql()
                 ))
-                .await?;
-            let rows = self.run_analyzed_variable_query(&cast).await?;
-            let held = rows.iter().find(|b| b.num_rows() > 0).is_some_and(|b| {
-                b.column(0)
-                    .as_any()
-                    .downcast_ref::<arrow_array::BooleanArray>()
-                    .is_some_and(|a| arrow_array::Array::is_valid(a, 0) && a.value(0))
-            });
+                .await
+            {
+                Ok(cast) => self
+                    .run_analyzed_variable_query(&cast)
+                    .await
+                    .is_ok_and(|rows| {
+                        rows.iter().find(|b| b.num_rows() > 0).is_some_and(|b| {
+                            b.column(0)
+                                .as_any()
+                                .downcast_ref::<arrow_array::BooleanArray>()
+                                .is_some_and(|a| arrow_array::Array::is_valid(a, 0) && a.value(0))
+                        })
+                    }),
+                Err(_) => false,
+            };
             if held {
                 return Ok(());
             }

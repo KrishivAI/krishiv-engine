@@ -444,7 +444,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-cdd02cb5-51f5-4139-86f0-4ccf3518abbb-c000.snappy.parquet",
+          "path": "part-00000-0117bad6-1f5a-4856-bf82-74fe9fcc3fa0-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"i\":3,\"s\":\"ab\",\"d\":1.50,\"dt\":\"2020-01-02\",\"ts\":\"2020-01-02T03:04:05.000Z\",\"st\":{\"x\":1,\"y\":\"u\"},\"q\":\"it's\"},\"maxValues\":{\"id\":1,\"i\":3,\"s\":\"ab\",\"d\":1.50,\"dt\":\"2020-01-02\",\"ts\":\"2020-01-02T03:04:05.000Z\",\"st\":{\"x\":1,\"y\":\"u\"},\"q\":\"it's\"},\"nullCount\":{\"id\":0,\"i\":0,\"s\":0,\"d\":0,\"dt\":0,\"ts\":0,\"b\":0,\"a\":0,\"st\":{\"x\":0,\"y\":0},\"m\":0,\"n\":1,\"q\":0}}"
          }
         }
@@ -662,7 +662,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-ccc34de1-f066-4d66-8826-6a6addc66815-c000.snappy.parquet",
+          "path": "part-00000-34de298b-88b9-495b-9ba8-e020390c841a-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2,\"i\":3,\"s\":\"ab\",\"d\":1.50,\"dt\":\"2020-01-02\",\"ts\":\"2020-01-02T03:04:05.000Z\",\"st\":{\"x\":1,\"y\":\"u\"},\"q\":\"it's\"},\"maxValues\":{\"id\":2,\"i\":3,\"s\":\"ab\",\"d\":1.50,\"dt\":\"2020-01-02\",\"ts\":\"2020-01-02T03:04:05.000Z\",\"st\":{\"x\":1,\"y\":\"u\"},\"q\":\"it's\"},\"nullCount\":{\"id\":0,\"i\":0,\"s\":0,\"d\":0,\"dt\":0,\"ts\":0,\"b\":0,\"a\":0,\"st\":{\"x\":0,\"y\":0},\"m\":0,\"n\":1,\"q\":0}}"
          }
         }
@@ -915,7 +915,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-777c5422-090c-498a-ae26-ae61a60f9cb9-c000.snappy.parquet",
+          "path": "part-00000-b64d7c68-ca21-4469-8319-bbfa6861b2bf-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3,\"i\":7,\"s\":\"ab\",\"d\":1.50,\"dt\":\"2020-01-02\",\"ts\":\"2020-01-02T03:04:05.000Z\",\"st\":{\"x\":1,\"y\":\"u\"},\"q\":\"it's\"},\"maxValues\":{\"id\":3,\"i\":7,\"s\":\"ab\",\"d\":1.50,\"dt\":\"2020-01-02\",\"ts\":\"2020-01-02T03:04:05.000Z\",\"st\":{\"x\":1,\"y\":\"u\"},\"q\":\"it's\"},\"nullCount\":{\"id\":0,\"i\":0,\"s\":0,\"d\":0,\"dt\":0,\"ts\":0,\"b\":0,\"a\":0,\"st\":{\"x\":0,\"y\":0},\"m\":0,\"n\":1,\"q\":0}}"
          }
         }
@@ -1093,7 +1093,7 @@
           "partitionValues": {
            "p": "x"
           },
-          "path": "p=x/part-00000-3625baaf-694c-47a2-9d1b-09f37be40f02.c000.snappy.parquet",
+          "path": "p=x/part-00000-c5131769-37fc-449e-90af-ccb292d96d42.c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"nn\":9},\"maxValues\":{\"id\":1,\"nn\":9},\"nullCount\":{\"id\":0,\"nn\":0}}"
          }
         }
@@ -1228,7 +1228,7 @@
           "provider": "parquet"
          },
          "partitionColumns": [],
-         "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":1,\"delta.columnMapping.physicalName\":\"col-1d0f8dc5-b52d-42f6-a160-0affe663abee\"}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":2,\"delta.columnMapping.physicalName\":\"col-5ada96ee-5896-4462-b47c-bb5162afd87b\",\"CURRENT_DEFAULT\":\"5\"}}]}"
+         "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":1,\"delta.columnMapping.physicalName\":\"col-f2909aa1-8db5-457e-9bcf-d4fae76808b0\"}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":2,\"delta.columnMapping.physicalName\":\"col-a7233741-9ce7-451c-98aa-1cb403bc8259\",\"CURRENT_DEFAULT\":\"5\"}}]}"
         }
        },
        {
@@ -1312,8 +1312,8 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "bi/part-00000-d2d3e1f5-e22b-4848-8734-1b20f6ce0c9f-c000.snappy.parquet",
-          "stats": "{\"numRecords\":1,\"minValues\":{\"col-1d0f8dc5-b52d-42f6-a160-0affe663abee\":1,\"col-5ada96ee-5896-4462-b47c-bb5162afd87b\":5},\"maxValues\":{\"col-1d0f8dc5-b52d-42f6-a160-0affe663abee\":1,\"col-5ada96ee-5896-4462-b47c-bb5162afd87b\":5},\"nullCount\":{\"col-1d0f8dc5-b52d-42f6-a160-0affe663abee\":0,\"col-5ada96ee-5896-4462-b47c-bb5162afd87b\":0}}"
+          "path": "qk/part-00000-607f39d3-6604-47b2-988c-fe428818c626-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"col-f2909aa1-8db5-457e-9bcf-d4fae76808b0\":1,\"col-a7233741-9ce7-451c-98aa-1cb403bc8259\":5},\"maxValues\":{\"col-f2909aa1-8db5-457e-9bcf-d4fae76808b0\":1,\"col-a7233741-9ce7-451c-98aa-1cb403bc8259\":5},\"nullCount\":{\"col-f2909aa1-8db5-457e-9bcf-d4fae76808b0\":0,\"col-a7233741-9ce7-451c-98aa-1cb403bc8259\":0}}"
          }
         }
        ],
@@ -1387,7 +1387,7 @@
            "provider": "parquet"
           },
           "partitionColumns": [],
-          "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":1,\"delta.columnMapping.physicalName\":\"col-1d0f8dc5-b52d-42f6-a160-0affe663abee\"}},{\"name\":\"w\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":2,\"delta.columnMapping.physicalName\":\"col-5ada96ee-5896-4462-b47c-bb5162afd87b\",\"CURRENT_DEFAULT\":\"5\"}}]}"
+          "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":1,\"delta.columnMapping.physicalName\":\"col-f2909aa1-8db5-457e-9bcf-d4fae76808b0\"}},{\"name\":\"w\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.columnMapping.id\":2,\"delta.columnMapping.physicalName\":\"col-a7233741-9ce7-451c-98aa-1cb403bc8259\",\"CURRENT_DEFAULT\":\"5\"}}]}"
          }
         }
        ],
@@ -1813,7 +1813,7 @@
        [
         1,
         {
-         "timestamp": "2026-12-18T10:07:56.882252"
+         "timestamp": "2026-12-21T16:29:13.410180"
         }
        ]
       ]
@@ -1842,8 +1842,8 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-004ac375-15ac-496a-a807-b4cf2f38119e-c000.snappy.parquet",
-          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"v\":\"2026-12-18T10:07:56.882Z\"},\"maxValues\":{\"id\":1,\"v\":\"2026-12-18T10:07:56.882Z\"},\"nullCount\":{\"id\":0,\"v\":0}}"
+          "path": "part-00000-28b8e60d-366f-400b-bd20-abda31dc3702-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"v\":\"2026-12-21T16:29:13.410Z\"},\"maxValues\":{\"id\":1,\"v\":\"2026-12-21T16:29:13.410Z\"},\"nullCount\":{\"id\":0,\"v\":0}}"
          }
         }
        ],
@@ -1972,7 +1972,7 @@
        [
         1,
         {
-         "date": "2026-12-18"
+         "date": "2026-12-21"
         }
        ]
       ]
@@ -2001,8 +2001,8 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-397cfe08-3bbf-44e6-8de3-26fc929b22e3-c000.snappy.parquet",
-          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"v\":\"2026-12-18\"},\"maxValues\":{\"id\":1,\"v\":\"2026-12-18\"},\"nullCount\":{\"id\":0,\"v\":0}}"
+          "path": "part-00000-bda66a04-cce9-4959-b917-345d4d6bd2f1-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"v\":\"2026-12-21\"},\"maxValues\":{\"id\":1,\"v\":\"2026-12-21\"},\"nullCount\":{\"id\":0,\"v\":0}}"
          }
         }
        ],
@@ -2318,7 +2318,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-4443984c-3112-415d-92ab-a9880ccb887a-c000.snappy.parquet",
+          "path": "part-00000-d4635223-92bc-4014-8e5b-889543f1a8c7-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"v\":5},\"maxValues\":{\"id\":1,\"v\":5},\"nullCount\":{\"id\":0,\"v\":0,\"w\":1}}"
          }
         }
@@ -2483,7 +2483,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-04d34466-7cce-4c39-9fe3-0a07776284c5-c000.snappy.parquet",
+          "path": "part-00000-880d6781-01b0-46aa-a2f5-e080e8d22398-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2,\"v\":5,\"w\":\"dw\"},\"maxValues\":{\"id\":2,\"v\":5,\"w\":\"dw\"},\"nullCount\":{\"id\":0,\"v\":0,\"w\":0}}"
          }
         }
@@ -2658,7 +2658,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-397a918c-f926-479d-8a1a-d1e0661cfce0-c000.snappy.parquet",
+          "path": "part-00000-b68000c4-fe96-42dc-9788-af79d85575de-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3,\"v\":6,\"w\":\"dw\"},\"maxValues\":{\"id\":3,\"v\":6,\"w\":\"dw\"},\"nullCount\":{\"id\":0,\"v\":0,\"w\":0}}"
          }
         }
@@ -2839,7 +2839,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-44a5e60d-b0ac-452e-9478-5e0c067019b1-c000.snappy.parquet",
+          "path": "part-00000-63e13418-12fa-4310-8a8f-841de01d6644-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":4,\"w\":\"dw\"},\"maxValues\":{\"id\":4,\"w\":\"dw\"},\"nullCount\":{\"id\":0,\"v\":1,\"w\":0}}"
          }
         }
@@ -3682,7 +3682,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-9b169a08-43fa-47e2-87fe-772ae8992194-c000.snappy.parquet",
+          "path": "part-00000-4a642ea5-f4f7-4040-8950-cc5630676ef8-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"v\":6},\"maxValues\":{\"id\":1,\"v\":6},\"nullCount\":{\"id\":0,\"v\":0}}"
          }
         }
@@ -4229,7 +4229,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-e4b45637-e4c9-4cca-8317-ed0e9e3945b7-c000.snappy.parquet",
+          "path": "part-00000-6e1cf26f-5b01-4abc-9537-0f3f1b2fcc78-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"v\":1},\"maxValues\":{\"id\":1,\"v\":1},\"nullCount\":{\"id\":0,\"v\":0}}"
          }
         }
@@ -4386,7 +4386,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-5817831c-d323-4c7f-b9d8-ccb24a5738eb-c000.snappy.parquet",
+          "path": "part-00000-e799deb7-629b-458b-a240-9d29bed32f9c-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0,\"v\":1}}"
          }
         }
@@ -4512,7 +4512,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-12e8eb34-3735-4323-acdc-cccc55edff2e-c000.snappy.parquet",
+          "path": "part-00000-46ad0c4e-c794-4aa5-bfa1-1d9193d29bee-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0,\"v\":1}}"
          }
         }
@@ -4825,7 +4825,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-8fac3b43-5f55-4973-b175-28209411e416-c000.snappy.parquet",
+          "path": "part-00000-bdea0b3c-6210-4867-92a5-d55c25d2bbfd-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"v\":1},\"maxValues\":{\"id\":1,\"v\":1},\"nullCount\":{\"id\":0,\"v\":0}}"
          }
         }
@@ -5056,7 +5056,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-949d1b7c-b942-461b-8a5a-03663bc5ddcd-c000.snappy.parquet",
+          "path": "part-00000-b47bd29b-a9f4-424b-96e3-8c89691ee1e5-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"v\":5,\"w\":\"dw\"},\"maxValues\":{\"id\":1,\"v\":5,\"w\":\"dw\"},\"nullCount\":{\"id\":0,\"v\":0,\"w\":0,\"z\":1}}"
          }
         }
@@ -5150,7 +5150,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-23826b14-39d1-4708-8039-50ea60502fd8-c000.snappy.parquet",
+          "path": "part-00000-c10a860e-8b2f-4889-814e-2dc158fd3434-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2,\"v\":5,\"w\":\"dw\"},\"maxValues\":{\"id\":2,\"v\":5,\"w\":\"dw\"},\"nullCount\":{\"id\":0,\"v\":0,\"w\":0,\"z\":1}}"
          }
         }
@@ -5250,7 +5250,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-5e04eea2-f599-4ce9-8b3e-058238151d3c-c000.snappy.parquet",
+          "path": "part-00000-eed5e8a0-5719-4a23-856a-ee1bbe41f4d2-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3,\"v\":5,\"w\":\"dw\"},\"maxValues\":{\"id\":3,\"v\":5,\"w\":\"dw\"},\"nullCount\":{\"id\":0,\"v\":0,\"w\":0,\"z\":1}}"
          }
         }
@@ -5356,7 +5356,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-dd34f314-7c80-4e10-85e4-3d456d08e24a-c000.snappy.parquet",
+          "path": "part-00000-21643c10-5e01-4c5f-8590-d99da4b23767-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":4,\"v\":5,\"w\":\"dw\"},\"maxValues\":{\"id\":4,\"v\":5,\"w\":\"dw\"},\"nullCount\":{\"id\":0,\"v\":0,\"w\":0,\"z\":1}}"
          }
         }
@@ -5468,7 +5468,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-79d746da-883b-4c2e-ae54-af3717d5a83c-c000.snappy.parquet",
+          "path": "part-00000-a107183f-b60d-4203-b964-428edb57c288-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":5,\"v\":5,\"w\":\"dw\"},\"maxValues\":{\"id\":5,\"v\":5,\"w\":\"dw\"},\"nullCount\":{\"id\":0,\"v\":0,\"w\":0,\"z\":1}}"
          }
         }
@@ -5586,7 +5586,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-737e8dd4-8e7b-43d2-a514-404b7cb86b40-c000.snappy.parquet",
+          "path": "part-00000-8c278872-0912-45ac-8f14-92c411d23329-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":6,\"v\":5,\"w\":\"dw\"},\"maxValues\":{\"id\":6,\"v\":5,\"w\":\"dw\"},\"nullCount\":{\"id\":0,\"v\":0,\"w\":0,\"z\":1}}"
          }
         }
@@ -5997,7 +5997,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-987c5b9e-2991-4714-9ace-d08a9d2f5a79-c000.snappy.parquet",
+          "path": "part-00000-4c0a3083-e4f3-4f28-87cf-96ce5a76d7c3-c000.snappy.parquet",
           "stats": "{\"numRecords\":2,\"minValues\":{\"id\":10,\"v\":5,\"w\":\"dw\"},\"maxValues\":{\"id\":11,\"v\":5,\"w\":\"dw\"},\"nullCount\":{\"id\":0,\"v\":0,\"w\":0,\"z\":2}}"
          }
         }
@@ -6087,77 +6087,77 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-1a49291b-7b4c-43c8-a09b-35ca19cd2c5c-c000.snappy.parquet",
+          "path": "part-00000-80e759f6-7241-43aa-bf3b-8356024d1afd-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":12,\"v\":5,\"w\":\"dw\",\"z\":1},\"maxValues\":{\"id\":12,\"v\":5,\"w\":\"dw\",\"z\":1},\"nullCount\":{\"id\":0,\"v\":0,\"w\":0,\"z\":0}}"
          }
         },
         {
          "remove": {
           "dataChange": true,
-          "deletionTimestamp": 1797589159727,
+          "deletionTimestamp": 1797870890490,
           "extendedFileMetadata": true,
           "partitionValues": {},
-          "path": "part-00000-dd34f314-7c80-4e10-85e4-3d456d08e24a-c000.snappy.parquet",
-          "size": 1115
+          "path": "part-00000-8c278872-0912-45ac-8f14-92c411d23329-c000.snappy.parquet",
+          "size": 1094
          }
         },
         {
          "remove": {
           "dataChange": true,
-          "deletionTimestamp": 1797589159727,
+          "deletionTimestamp": 1797870890490,
           "extendedFileMetadata": true,
           "partitionValues": {},
-          "path": "part-00000-79d746da-883b-4c2e-ae54-af3717d5a83c-c000.snappy.parquet",
+          "path": "part-00000-b47bd29b-a9f4-424b-96e3-8c89691ee1e5-c000.snappy.parquet",
+          "size": 1094
+         }
+        },
+        {
+         "remove": {
+          "dataChange": true,
+          "deletionTimestamp": 1797870890490,
+          "extendedFileMetadata": true,
+          "partitionValues": {},
+          "path": "part-00000-c10a860e-8b2f-4889-814e-2dc158fd3434-c000.snappy.parquet",
           "size": 1139
          }
         },
         {
          "remove": {
           "dataChange": true,
-          "deletionTimestamp": 1797589159727,
+          "deletionTimestamp": 1797870890490,
           "extendedFileMetadata": true,
           "partitionValues": {},
-          "path": "part-00000-5e04eea2-f599-4ce9-8b3e-058238151d3c-c000.snappy.parquet",
+          "path": "part-00000-eed5e8a0-5719-4a23-856a-ee1bbe41f4d2-c000.snappy.parquet",
           "size": 1118
          }
         },
         {
          "remove": {
           "dataChange": true,
-          "deletionTimestamp": 1797589159727,
+          "deletionTimestamp": 1797870890490,
           "extendedFileMetadata": true,
           "partitionValues": {},
-          "path": "part-00000-737e8dd4-8e7b-43d2-a514-404b7cb86b40-c000.snappy.parquet",
-          "size": 1094
-         }
-        },
-        {
-         "remove": {
-          "dataChange": true,
-          "deletionTimestamp": 1797589159727,
-          "extendedFileMetadata": true,
-          "partitionValues": {},
-          "path": "part-00000-23826b14-39d1-4708-8039-50ea60502fd8-c000.snappy.parquet",
+          "path": "part-00000-a107183f-b60d-4203-b964-428edb57c288-c000.snappy.parquet",
           "size": 1139
          }
         },
         {
          "remove": {
           "dataChange": true,
-          "deletionTimestamp": 1797589159727,
+          "deletionTimestamp": 1797870890490,
           "extendedFileMetadata": true,
           "partitionValues": {},
-          "path": "part-00000-949d1b7c-b942-461b-8a5a-03663bc5ddcd-c000.snappy.parquet",
-          "size": 1094
+          "path": "part-00000-21643c10-5e01-4c5f-8590-d99da4b23767-c000.snappy.parquet",
+          "size": 1115
          }
         },
         {
          "remove": {
           "dataChange": true,
-          "deletionTimestamp": 1797589159727,
+          "deletionTimestamp": 1797870890490,
           "extendedFileMetadata": true,
           "partitionValues": {},
-          "path": "part-00000-987c5b9e-2991-4714-9ace-d08a9d2f5a79-c000.snappy.parquet",
+          "path": "part-00000-4c0a3083-e4f3-4f28-87cf-96ce5a76d7c3-c000.snappy.parquet",
           "size": 1169
          }
         }
@@ -6251,17 +6251,17 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-d7e25f9c-d206-48c9-876c-af80161f973c-c000.snappy.parquet",
+          "path": "part-00000-7704f37a-8cc9-4ea4-aad8-77c6ea545914-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":12,\"v\":1,\"w\":\"r\",\"z\":1},\"maxValues\":{\"id\":12,\"v\":1,\"w\":\"r\",\"z\":1},\"nullCount\":{\"id\":0,\"v\":0,\"w\":0,\"z\":0}}"
          }
         },
         {
          "remove": {
           "dataChange": true,
-          "deletionTimestamp": 1797589171703,
+          "deletionTimestamp": 1797870901690,
           "extendedFileMetadata": true,
           "partitionValues": {},
-          "path": "part-00000-1a49291b-7b4c-43c8-a09b-35ca19cd2c5c-c000.snappy.parquet",
+          "path": "part-00000-80e759f6-7241-43aa-bf3b-8356024d1afd-c000.snappy.parquet",
           "size": 1175
          }
         }
@@ -6440,7 +6440,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-55def678-fae2-4b05-83aa-4dd4c05e0c3b-c000.snappy.parquet",
+          "path": "part-00000-a1057e1c-74f6-4710-9de6-41a2aef0e455-c000.snappy.parquet",
           "stats": "{\"numRecords\":2,\"minValues\":{\"id\":1,\"v\":1,\"w\":\"a\"},\"maxValues\":{\"id\":2,\"v\":2,\"w\":\"b\"},\"nullCount\":{\"id\":0,\"v\":0,\"w\":0}}"
          }
         }
@@ -6511,7 +6511,7 @@
           "isolationLevel": "Serializable",
           "operation": "UPDATE",
           "operationMetrics": {
-           "executionTimeMs": "1955",
+           "executionTimeMs": "1904",
            "numAddedBytes": "963",
            "numAddedChangeFiles": "0",
            "numAddedFiles": "1",
@@ -6522,8 +6522,8 @@
            "numRemovedBytes": "963",
            "numRemovedFiles": "1",
            "numUpdatedRows": "1",
-           "rewriteTimeMs": "205",
-           "scanTimeMs": "1749"
+           "rewriteTimeMs": "215",
+           "scanTimeMs": "1687"
           },
           "operationParameters": {
            "predicate": "[\"(id#57369L = 1)\"]"
@@ -6535,17 +6535,17 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-147baf3f-5f6c-4dd3-bd48-837c7a6cfe9a-c000.snappy.parquet",
+          "path": "part-00000-2e12745f-112a-45c2-aa3b-b16110f001af-c000.snappy.parquet",
           "stats": "{\"numRecords\":2,\"minValues\":{\"id\":1,\"v\":2,\"w\":\"a\"},\"maxValues\":{\"id\":2,\"v\":5,\"w\":\"b\"},\"nullCount\":{\"id\":0,\"v\":0,\"w\":0}}"
          }
         },
         {
          "remove": {
           "dataChange": true,
-          "deletionTimestamp": 1797589200878,
+          "deletionTimestamp": 1797870930047,
           "extendedFileMetadata": true,
           "partitionValues": {},
-          "path": "part-00000-55def678-fae2-4b05-83aa-4dd4c05e0c3b-c000.snappy.parquet",
+          "path": "part-00000-a1057e1c-74f6-4710-9de6-41a2aef0e455-c000.snappy.parquet",
           "size": 963
          }
         }
@@ -6616,7 +6616,7 @@
           "isolationLevel": "Serializable",
           "operation": "UPDATE",
           "operationMetrics": {
-           "executionTimeMs": "1432",
+           "executionTimeMs": "1624",
            "numAddedBytes": "1034",
            "numAddedChangeFiles": "0",
            "numAddedFiles": "1",
@@ -6627,8 +6627,8 @@
            "numRemovedBytes": "963",
            "numRemovedFiles": "1",
            "numUpdatedRows": "2",
-           "rewriteTimeMs": "198",
-           "scanTimeMs": "1233"
+           "rewriteTimeMs": "205",
+           "scanTimeMs": "1418"
           },
           "operationParameters": {
            "predicate": "[]"
@@ -6640,17 +6640,17 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-64b0d6b5-80ae-430e-91ea-c55dd23e2cb0-c000.snappy.parquet",
+          "path": "part-00000-4b4c6b55-7ccd-4bc3-842e-758fc4eb614b-c000.snappy.parquet",
           "stats": "{\"numRecords\":2,\"minValues\":{\"id\":1,\"v\":5,\"w\":\"dw\"},\"maxValues\":{\"id\":2,\"v\":5,\"w\":\"dw\"},\"nullCount\":{\"id\":0,\"v\":0,\"w\":0}}"
          }
         },
         {
          "remove": {
           "dataChange": true,
-          "deletionTimestamp": 1797589211052,
+          "deletionTimestamp": 1797870940138,
           "extendedFileMetadata": true,
           "partitionValues": {},
-          "path": "part-00000-147baf3f-5f6c-4dd3-bd48-837c7a6cfe9a-c000.snappy.parquet",
+          "path": "part-00000-2e12745f-112a-45c2-aa3b-b16110f001af-c000.snappy.parquet",
           "size": 963
          }
         }
@@ -6726,7 +6726,7 @@
           "isolationLevel": "Serializable",
           "operation": "MERGE",
           "operationMetrics": {
-           "executionTimeMs": "1578",
+           "executionTimeMs": "1653",
            "materializeSourceTimeMs": "2",
            "numOutputRows": "1",
            "numSourceRows": "1",
@@ -6746,7 +6746,7 @@
            "numTargetRowsNotMatchedBySourceDeleted": "0",
            "numTargetRowsNotMatchedBySourceUpdated": "0",
            "numTargetRowsUpdated": "0",
-           "rewriteTimeMs": "1568",
+           "rewriteTimeMs": "1643",
            "scanTimeMs": "0"
           },
           "operationParameters": {
@@ -6762,7 +6762,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-17f12cf1-86df-4073-83ed-f3730f8ec8ab-c000.snappy.parquet",
+          "path": "part-00000-46a77650-0f47-4f12-9a1f-a234b099103e-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3,\"v\":5,\"w\":\"dw\"},\"maxValues\":{\"id\":3,\"v\":5,\"w\":\"dw\"},\"nullCount\":{\"id\":0,\"v\":0,\"w\":0}}"
          }
         }
@@ -7169,7 +7169,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-56cc53fc-7b8a-4654-b4ff-659958c4cf98-c000.snappy.parquet",
+          "path": "part-00000-310f636b-6bd5-4f6a-83ff-3b53ce6ed222-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0,\"v\":1}}"
          }
         }
@@ -7182,6 +7182,1835 @@
     }
    ],
    "table": "c24"
+  },
+  {
+   "case": "path_writes",
+   "create": {
+    "after": {
+     "columns": [
+      [
+       "id",
+       "bigint",
+       true,
+       {}
+      ],
+      [
+       "v",
+       "int",
+       true,
+       {
+        "CURRENT_DEFAULT": "5"
+       }
+      ],
+      [
+       "w",
+       "string",
+       true,
+       {
+        "CURRENT_DEFAULT": "'dw'"
+       }
+      ]
+     ],
+     "describe": [
+      [
+       "Provider",
+       "delta",
+       ""
+      ],
+      [
+       "Table Properties",
+       "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+       ""
+      ]
+     ],
+     "rows": []
+    },
+    "commits": [
+     {
+      "actions": [
+       {
+        "commitInfo": {
+         "isBlindAppend": true,
+         "isolationLevel": "Serializable",
+         "operation": "CREATE TABLE",
+         "operationMetrics": {},
+         "operationParameters": {
+          "clusterBy": "[]",
+          "description": null,
+          "isManaged": "false",
+          "partitionBy": "[]",
+          "properties": "{}"
+         }
+        }
+       },
+       {
+        "metaData": {
+         "configuration": {},
+         "format": {
+          "options": {},
+          "provider": "parquet"
+         },
+         "partitionColumns": [],
+         "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"CURRENT_DEFAULT\":\"5\"}},{\"name\":\"w\",\"type\":\"string\",\"nullable\":true,\"metadata\":{\"CURRENT_DEFAULT\":\"'dw'\"}}]}"
+        }
+       },
+       {
+        "protocol": {
+         "minReaderVersion": 1,
+         "minWriterVersion": 7,
+         "writerFeatures": [
+          "allowColumnDefaults",
+          "invariants",
+          "appendOnly"
+         ]
+        }
+       }
+      ],
+      "version": 0
+     }
+    ],
+    "error": null,
+    "sql": "CREATE TABLE c25 (id BIGINT, v INT DEFAULT 5, w STRING DEFAULT 'dw') USING delta  TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'supported') LOCATION '<path>'"
+   },
+   "steps": [
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {
+         "CURRENT_DEFAULT": "5"
+        }
+       ],
+       [
+        "w",
+        "string",
+        true,
+        {
+         "CURRENT_DEFAULT": "'dw'"
+        }
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        5,
+        "dw"
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": true,
+          "isolationLevel": "Serializable",
+          "operation": "WRITE",
+          "operationMetrics": {
+           "numFiles": "1",
+           "numOutputBytes": "914",
+           "numOutputRows": "1"
+          },
+          "operationParameters": {
+           "mode": "Append",
+           "partitionBy": "[]"
+          },
+          "readVersion": 0
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {},
+          "path": "part-00000-e60a43be-ac24-4103-9684-ea8207b50631-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"v\":5,\"w\":\"dw\"},\"maxValues\":{\"id\":1,\"v\":5,\"w\":\"dw\"},\"nullCount\":{\"id\":0,\"v\":0,\"w\":0}}"
+         }
+        }
+       ],
+       "version": 1
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO delta.`<path>` (id) VALUES (1)"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {
+         "CURRENT_DEFAULT": "5"
+        }
+       ],
+       [
+        "w",
+        "string",
+        true,
+        {
+         "CURRENT_DEFAULT": "'dw'"
+        }
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        5,
+        "dw"
+       ],
+       [
+        2,
+        5,
+        "dw"
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": true,
+          "isolationLevel": "Serializable",
+          "operation": "WRITE",
+          "operationMetrics": {
+           "numFiles": "1",
+           "numOutputBytes": "959",
+           "numOutputRows": "1"
+          },
+          "operationParameters": {
+           "mode": "Append",
+           "partitionBy": "[]"
+          },
+          "readVersion": 1
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {},
+          "path": "part-00000-1abda918-9211-4d98-a25f-ec370ef7407c-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2,\"v\":5,\"w\":\"dw\"},\"maxValues\":{\"id\":2,\"v\":5,\"w\":\"dw\"},\"nullCount\":{\"id\":0,\"v\":0,\"w\":0}}"
+         }
+        }
+       ],
+       "version": 2
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO delta.`<path>` VALUES (2, DEFAULT, DEFAULT)"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {
+         "CURRENT_DEFAULT": "5"
+        }
+       ],
+       [
+        "w",
+        "string",
+        true,
+        {
+         "CURRENT_DEFAULT": "'dw'"
+        }
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        5,
+        "dw"
+       ],
+       [
+        2,
+        5,
+        "dw"
+       ],
+       [
+        3,
+        3,
+        "c"
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": true,
+          "isolationLevel": "Serializable",
+          "operation": "WRITE",
+          "operationMetrics": {
+           "numFiles": "1",
+           "numOutputBytes": "952",
+           "numOutputRows": "1"
+          },
+          "operationParameters": {
+           "mode": "Append",
+           "partitionBy": "[]"
+          },
+          "readVersion": 2
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {},
+          "path": "part-00000-a0597cbf-a387-4450-b098-11896069c5f7-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3,\"v\":3,\"w\":\"c\"},\"maxValues\":{\"id\":3,\"v\":3,\"w\":\"c\"},\"nullCount\":{\"id\":0,\"v\":0,\"w\":0}}"
+         }
+        }
+       ],
+       "version": 3
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO delta.`<path>` VALUES (3, 3, 'c')"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {
+         "CURRENT_DEFAULT": "5"
+        }
+       ],
+       [
+        "w",
+        "string",
+        true,
+        {
+         "CURRENT_DEFAULT": "'dw'"
+        }
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        5,
+        "dw"
+       ],
+       [
+        2,
+        5,
+        "dw"
+       ],
+       [
+        3,
+        5,
+        "c"
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": false,
+          "isolationLevel": "Serializable",
+          "operation": "UPDATE",
+          "operationMetrics": {
+           "executionTimeMs": "2078",
+           "numAddedBytes": "952",
+           "numAddedChangeFiles": "0",
+           "numAddedFiles": "1",
+           "numCopiedRows": "0",
+           "numDeletionVectorsAdded": "0",
+           "numDeletionVectorsRemoved": "0",
+           "numDeletionVectorsUpdated": "0",
+           "numRemovedBytes": "952",
+           "numRemovedFiles": "1",
+           "numUpdatedRows": "1",
+           "rewriteTimeMs": "247",
+           "scanTimeMs": "1830"
+          },
+          "operationParameters": {
+           "predicate": "[\"(id#67698L = 3)\"]"
+          },
+          "readVersion": 3
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {},
+          "path": "part-00000-52195cc2-ea20-4fa4-9b51-54a93557be89-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3,\"v\":5,\"w\":\"c\"},\"maxValues\":{\"id\":3,\"v\":5,\"w\":\"c\"},\"nullCount\":{\"id\":0,\"v\":0,\"w\":0}}"
+         }
+        },
+        {
+         "remove": {
+          "dataChange": true,
+          "deletionTimestamp": 1797871017536,
+          "extendedFileMetadata": true,
+          "partitionValues": {},
+          "path": "part-00000-a0597cbf-a387-4450-b098-11896069c5f7-c000.snappy.parquet",
+          "size": 952
+         }
+        }
+       ],
+       "version": 4
+      }
+     ],
+     "error": null,
+     "sql": "UPDATE delta.`<path>` SET v = DEFAULT WHERE id = 3"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {
+         "CURRENT_DEFAULT": "5"
+        }
+       ],
+       [
+        "w",
+        "string",
+        true,
+        {
+         "CURRENT_DEFAULT": "'dw'"
+        }
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        5,
+        "dw"
+       ],
+       [
+        2,
+        5,
+        "dw"
+       ],
+       [
+        3,
+        5,
+        "c"
+       ],
+       [
+        4,
+        5,
+        "dw"
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": false,
+          "isolationLevel": "Serializable",
+          "operation": "MERGE",
+          "operationMetrics": {
+           "executionTimeMs": "1920",
+           "materializeSourceTimeMs": "1",
+           "numOutputRows": "1",
+           "numSourceRows": "1",
+           "numTargetBytesAdded": "914",
+           "numTargetBytesRemoved": "0",
+           "numTargetChangeFilesAdded": "0",
+           "numTargetDeletionVectorsAdded": "0",
+           "numTargetDeletionVectorsRemoved": "0",
+           "numTargetDeletionVectorsUpdated": "0",
+           "numTargetFilesAdded": "1",
+           "numTargetFilesRemoved": "0",
+           "numTargetRowsCopied": "0",
+           "numTargetRowsDeleted": "0",
+           "numTargetRowsInserted": "1",
+           "numTargetRowsMatchedDeleted": "0",
+           "numTargetRowsMatchedUpdated": "0",
+           "numTargetRowsNotMatchedBySourceDeleted": "0",
+           "numTargetRowsNotMatchedBySourceUpdated": "0",
+           "numTargetRowsUpdated": "0",
+           "rewriteTimeMs": "1914",
+           "scanTimeMs": "0"
+          },
+          "operationParameters": {
+           "matchedPredicates": "[]",
+           "notMatchedBySourcePredicates": "[]",
+           "notMatchedPredicates": "[{\"actionType\":\"insert\"}]",
+           "predicate": "[\"(id#68991L = cast(id#68990 as bigint))\"]"
+          },
+          "readVersion": 4
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {},
+          "path": "part-00000-61bab34c-dcda-4688-b897-12bb3608be59-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":4,\"v\":5,\"w\":\"dw\"},\"maxValues\":{\"id\":4,\"v\":5,\"w\":\"dw\"},\"nullCount\":{\"id\":0,\"v\":0,\"w\":0}}"
+         }
+        }
+       ],
+       "version": 5
+      }
+     ],
+     "error": null,
+     "sql": "MERGE INTO delta.`<path>` t USING (SELECT 4 AS id) s ON t.id = s.id WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id)"
+    }
+   ],
+   "table": "c25"
+  },
+  {
+   "case": "dataframe_append_defaults",
+   "create": {
+    "after": {
+     "columns": [
+      [
+       "id",
+       "bigint",
+       true,
+       {}
+      ],
+      [
+       "v",
+       "int",
+       true,
+       {
+        "CURRENT_DEFAULT": "5"
+       }
+      ]
+     ],
+     "describe": [
+      [
+       "Provider",
+       "delta",
+       ""
+      ],
+      [
+       "Table Properties",
+       "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+       ""
+      ]
+     ],
+     "rows": []
+    },
+    "commits": [
+     {
+      "actions": [
+       {
+        "commitInfo": {
+         "isBlindAppend": true,
+         "isolationLevel": "Serializable",
+         "operation": "CREATE TABLE",
+         "operationMetrics": {},
+         "operationParameters": {
+          "clusterBy": "[]",
+          "description": null,
+          "isManaged": "false",
+          "partitionBy": "[]",
+          "properties": "{}"
+         }
+        }
+       },
+       {
+        "metaData": {
+         "configuration": {},
+         "format": {
+          "options": {},
+          "provider": "parquet"
+         },
+         "partitionColumns": [],
+         "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"CURRENT_DEFAULT\":\"5\"}}]}"
+        }
+       },
+       {
+        "protocol": {
+         "minReaderVersion": 1,
+         "minWriterVersion": 7,
+         "writerFeatures": [
+          "allowColumnDefaults",
+          "invariants",
+          "appendOnly"
+         ]
+        }
+       }
+      ],
+      "version": 0
+     }
+    ],
+    "error": null,
+    "sql": "CREATE TABLE c26 (id BIGINT, v INT DEFAULT 5) USING delta  TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'supported') LOCATION '<path>'"
+   },
+   "steps": [
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {
+         "CURRENT_DEFAULT": "5"
+        }
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        5
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": true,
+          "isolationLevel": "Serializable",
+          "operation": "WRITE",
+          "operationMetrics": {
+           "numFiles": "1",
+           "numOutputBytes": "698",
+           "numOutputRows": "1"
+          },
+          "operationParameters": {
+           "mode": "Append",
+           "partitionBy": "[]"
+          },
+          "readVersion": 0
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {},
+          "path": "part-00000-eeec3faa-27c6-4bec-a762-070e5429f6b0-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"v\":5},\"maxValues\":{\"id\":1,\"v\":5},\"nullCount\":{\"id\":0,\"v\":0}}"
+         }
+        }
+       ],
+       "version": 1
+      }
+     ],
+     "error": null,
+     "sql": "DF:append:SELECT CAST(1 AS BIGINT) AS id"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {
+         "CURRENT_DEFAULT": "5"
+        }
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        5
+       ],
+       [
+        2,
+        null
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": true,
+          "isolationLevel": "Serializable",
+          "operation": "WRITE",
+          "operationMetrics": {
+           "numFiles": "1",
+           "numOutputBytes": "662",
+           "numOutputRows": "1"
+          },
+          "operationParameters": {
+           "mode": "Append",
+           "partitionBy": "[]"
+          },
+          "readVersion": 1
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {},
+          "path": "part-00000-964615f7-3c88-4bb7-82f3-9e254e6cea62-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0,\"v\":1}}"
+         }
+        }
+       ],
+       "version": 2
+      }
+     ],
+     "error": null,
+     "sql": "DF:append:SELECT CAST(2 AS BIGINT) AS id, CAST(NULL AS INT) AS v"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {
+         "CURRENT_DEFAULT": "5"
+        }
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        3,
+        5
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": false,
+          "isolationLevel": "Serializable",
+          "operation": "WRITE",
+          "operationMetrics": {
+           "numFiles": "1",
+           "numOutputBytes": "698",
+           "numOutputRows": "1",
+           "numRemovedBytes": "1360",
+           "numRemovedFiles": "2"
+          },
+          "operationParameters": {
+           "mode": "Overwrite",
+           "partitionBy": "[]"
+          },
+          "readVersion": 2
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {},
+          "path": "part-00000-262b485d-bcdd-4d08-8eee-a1d733bea988-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3,\"v\":5},\"maxValues\":{\"id\":3,\"v\":5},\"nullCount\":{\"id\":0,\"v\":0}}"
+         }
+        },
+        {
+         "remove": {
+          "dataChange": true,
+          "deletionTimestamp": 1797871064786,
+          "extendedFileMetadata": true,
+          "partitionValues": {},
+          "path": "part-00000-eeec3faa-27c6-4bec-a762-070e5429f6b0-c000.snappy.parquet",
+          "size": 698
+         }
+        },
+        {
+         "remove": {
+          "dataChange": true,
+          "deletionTimestamp": 1797871064786,
+          "extendedFileMetadata": true,
+          "partitionValues": {},
+          "path": "part-00000-964615f7-3c88-4bb7-82f3-9e254e6cea62-c000.snappy.parquet",
+          "size": 662
+         }
+        }
+       ],
+       "version": 3
+      }
+     ],
+     "error": null,
+     "sql": "DF:overwrite:SELECT CAST(3 AS BIGINT) AS id"
+    }
+   ],
+   "table": "c26"
+  },
+  {
+   "case": "default_changed_in_log",
+   "create": {
+    "after": {
+     "columns": [
+      [
+       "id",
+       "bigint",
+       true,
+       {}
+      ],
+      [
+       "v",
+       "int",
+       true,
+       {
+        "CURRENT_DEFAULT": "5"
+       }
+      ]
+     ],
+     "describe": [
+      [
+       "Provider",
+       "delta",
+       ""
+      ],
+      [
+       "Table Properties",
+       "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+       ""
+      ]
+     ],
+     "rows": []
+    },
+    "commits": [
+     {
+      "actions": [
+       {
+        "commitInfo": {
+         "isBlindAppend": true,
+         "isolationLevel": "Serializable",
+         "operation": "CREATE TABLE",
+         "operationMetrics": {},
+         "operationParameters": {
+          "clusterBy": "[]",
+          "description": null,
+          "isManaged": "false",
+          "partitionBy": "[]",
+          "properties": "{}"
+         }
+        }
+       },
+       {
+        "metaData": {
+         "configuration": {},
+         "format": {
+          "options": {},
+          "provider": "parquet"
+         },
+         "partitionColumns": [],
+         "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"CURRENT_DEFAULT\":\"5\"}}]}"
+        }
+       },
+       {
+        "protocol": {
+         "minReaderVersion": 1,
+         "minWriterVersion": 7,
+         "writerFeatures": [
+          "allowColumnDefaults",
+          "invariants",
+          "appendOnly"
+         ]
+        }
+       }
+      ],
+      "version": 0
+     }
+    ],
+    "error": null,
+    "sql": "CREATE TABLE c27 (id BIGINT, v INT DEFAULT 5) USING delta  TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'supported') LOCATION '<path>'"
+   },
+   "steps": [
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {
+         "CURRENT_DEFAULT": "5"
+        }
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        5
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": true,
+          "isolationLevel": "Serializable",
+          "operation": "WRITE",
+          "operationMetrics": {
+           "numFiles": "1",
+           "numOutputBytes": "698",
+           "numOutputRows": "1"
+          },
+          "operationParameters": {
+           "mode": "Append",
+           "partitionBy": "[]"
+          },
+          "readVersion": 0
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {},
+          "path": "part-00000-58deb4ad-aedb-4cfb-a8de-acde2e9ea830-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"v\":5},\"maxValues\":{\"id\":1,\"v\":5},\"nullCount\":{\"id\":0,\"v\":0}}"
+         }
+        }
+       ],
+       "version": 1
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO c27 (id) VALUES (1)"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {
+         "CURRENT_DEFAULT": "9"
+        }
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        5
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": true,
+          "isolationLevel": "Serializable",
+          "operation": "CHANGE COLUMN",
+          "operationMetrics": {},
+          "operationParameters": {
+           "column": "{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"CURRENT_DEFAULT\":\"9\"}}"
+          },
+          "readVersion": 1
+         }
+        },
+        {
+         "metaData": {
+          "configuration": {},
+          "format": {
+           "options": {},
+           "provider": "parquet"
+          },
+          "partitionColumns": [],
+          "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"CURRENT_DEFAULT\":\"9\"}}]}"
+         }
+        }
+       ],
+       "version": 2
+      }
+     ],
+     "error": null,
+     "sql": "ALTER TABLE c27 ALTER COLUMN v SET DEFAULT 9"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {
+         "CURRENT_DEFAULT": "9"
+        }
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        5
+       ],
+       [
+        2,
+        9
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": true,
+          "isolationLevel": "Serializable",
+          "operation": "WRITE",
+          "operationMetrics": {
+           "numFiles": "1",
+           "numOutputBytes": "698",
+           "numOutputRows": "1"
+          },
+          "operationParameters": {
+           "mode": "Append",
+           "partitionBy": "[]"
+          },
+          "readVersion": 2
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {},
+          "path": "part-00000-3087a102-44ab-4d6f-9214-178c95f5bbef-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2,\"v\":9},\"maxValues\":{\"id\":2,\"v\":9},\"nullCount\":{\"id\":0,\"v\":0}}"
+         }
+        }
+       ],
+       "version": 3
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO c27 (id) VALUES (2)"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {}
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        5
+       ],
+       [
+        2,
+        9
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": true,
+          "isolationLevel": "Serializable",
+          "operation": "CHANGE COLUMN",
+          "operationMetrics": {},
+          "operationParameters": {
+           "column": "{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}"
+          },
+          "readVersion": 3
+         }
+        },
+        {
+         "metaData": {
+          "configuration": {},
+          "format": {
+           "options": {},
+           "provider": "parquet"
+          },
+          "partitionColumns": [],
+          "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}"
+         }
+        }
+       ],
+       "version": 4
+      }
+     ],
+     "error": null,
+     "sql": "ALTER TABLE c27 ALTER COLUMN v DROP DEFAULT"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {}
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        5
+       ],
+       [
+        2,
+        9
+       ],
+       [
+        3,
+        null
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": true,
+          "isolationLevel": "Serializable",
+          "operation": "WRITE",
+          "operationMetrics": {
+           "numFiles": "1",
+           "numOutputBytes": "662",
+           "numOutputRows": "1"
+          },
+          "operationParameters": {
+           "mode": "Append",
+           "partitionBy": "[]"
+          },
+          "readVersion": 4
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {},
+          "path": "part-00000-44cdfedc-8a2d-47a6-99bf-6c4d657ff9f3-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":3},\"maxValues\":{\"id\":3},\"nullCount\":{\"id\":0,\"v\":1}}"
+         }
+        }
+       ],
+       "version": 5
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO c27 (id) VALUES (3)"
+    }
+   ],
+   "table": "c27"
+  },
+  {
+   "case": "create_default_folded_cast",
+   "create": {
+    "after": {
+     "columns": [
+      [
+       "id",
+       "bigint",
+       true,
+       {}
+      ],
+      [
+       "t",
+       "tinyint",
+       true,
+       {
+        "CURRENT_DEFAULT": "CAST('1' AS TINYINT)"
+       }
+      ]
+     ],
+     "describe": [
+      [
+       "Provider",
+       "delta",
+       ""
+      ],
+      [
+       "Table Properties",
+       "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+       ""
+      ]
+     ],
+     "rows": []
+    },
+    "commits": [
+     {
+      "actions": [
+       {
+        "commitInfo": {
+         "isBlindAppend": true,
+         "isolationLevel": "Serializable",
+         "operation": "CREATE TABLE",
+         "operationMetrics": {},
+         "operationParameters": {
+          "clusterBy": "[]",
+          "description": null,
+          "isManaged": "false",
+          "partitionBy": "[]",
+          "properties": "{}"
+         }
+        }
+       },
+       {
+        "metaData": {
+         "configuration": {},
+         "format": {
+          "options": {},
+          "provider": "parquet"
+         },
+         "partitionColumns": [],
+         "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"t\",\"type\":\"byte\",\"nullable\":true,\"metadata\":{\"CURRENT_DEFAULT\":\"CAST('1' AS TINYINT)\"}}]}"
+        }
+       },
+       {
+        "protocol": {
+         "minReaderVersion": 1,
+         "minWriterVersion": 7,
+         "writerFeatures": [
+          "allowColumnDefaults",
+          "invariants",
+          "appendOnly"
+         ]
+        }
+       }
+      ],
+      "version": 0
+     }
+    ],
+    "error": null,
+    "sql": "CREATE TABLE c28 (id BIGINT, t TINYINT DEFAULT CAST('1' AS TINYINT)) USING delta  TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'supported') LOCATION '<path>'"
+   },
+   "steps": [
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "t",
+        "tinyint",
+        true,
+        {
+         "CURRENT_DEFAULT": "CAST('1' AS TINYINT)"
+        }
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        1
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": true,
+          "isolationLevel": "Serializable",
+          "operation": "WRITE",
+          "operationMetrics": {
+           "numFiles": "1",
+           "numOutputBytes": "704",
+           "numOutputRows": "1"
+          },
+          "operationParameters": {
+           "mode": "Append",
+           "partitionBy": "[]"
+          },
+          "readVersion": 0
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {},
+          "path": "part-00000-39fe0b35-4beb-41e4-9e6d-7e9a061e3b4d-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"t\":1},\"maxValues\":{\"id\":1,\"t\":1},\"nullCount\":{\"id\":0,\"t\":0}}"
+         }
+        }
+       ],
+       "version": 1
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO c28 (id) VALUES (1)"
+    }
+   ],
+   "table": "c28"
+  },
+  {
+   "case": "create_default_folded_sum",
+   "create": {
+    "after": {
+     "columns": [
+      [
+       "id",
+       "bigint",
+       true,
+       {}
+      ],
+      [
+       "t",
+       "tinyint",
+       true,
+       {
+        "CURRENT_DEFAULT": "1 + 1"
+       }
+      ]
+     ],
+     "describe": [
+      [
+       "Provider",
+       "delta",
+       ""
+      ],
+      [
+       "Table Properties",
+       "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+       ""
+      ]
+     ],
+     "rows": []
+    },
+    "commits": [
+     {
+      "actions": [
+       {
+        "commitInfo": {
+         "isBlindAppend": true,
+         "isolationLevel": "Serializable",
+         "operation": "CREATE TABLE",
+         "operationMetrics": {},
+         "operationParameters": {
+          "clusterBy": "[]",
+          "description": null,
+          "isManaged": "false",
+          "partitionBy": "[]",
+          "properties": "{}"
+         }
+        }
+       },
+       {
+        "metaData": {
+         "configuration": {},
+         "format": {
+          "options": {},
+          "provider": "parquet"
+         },
+         "partitionColumns": [],
+         "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"t\",\"type\":\"byte\",\"nullable\":true,\"metadata\":{\"CURRENT_DEFAULT\":\"1 + 1\"}}]}"
+        }
+       },
+       {
+        "protocol": {
+         "minReaderVersion": 1,
+         "minWriterVersion": 7,
+         "writerFeatures": [
+          "allowColumnDefaults",
+          "invariants",
+          "appendOnly"
+         ]
+        }
+       }
+      ],
+      "version": 0
+     }
+    ],
+    "error": null,
+    "sql": "CREATE TABLE c29 (id BIGINT, t TINYINT DEFAULT 1 + 1) USING delta  TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'supported') LOCATION '<path>'"
+   },
+   "steps": [
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "t",
+        "tinyint",
+        true,
+        {
+         "CURRENT_DEFAULT": "1 + 1"
+        }
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        2
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": true,
+          "isolationLevel": "Serializable",
+          "operation": "WRITE",
+          "operationMetrics": {
+           "numFiles": "1",
+           "numOutputBytes": "704",
+           "numOutputRows": "1"
+          },
+          "operationParameters": {
+           "mode": "Append",
+           "partitionBy": "[]"
+          },
+          "readVersion": 0
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {},
+          "path": "part-00000-302f7fc8-9548-40a8-9d04-f3732f235427-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"t\":2},\"maxValues\":{\"id\":1,\"t\":2},\"nullCount\":{\"id\":0,\"t\":0}}"
+         }
+        }
+       ],
+       "version": 1
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO c29 (id) VALUES (1)"
+    }
+   ],
+   "table": "c29"
+  },
+  {
+   "case": "create_feature_enabled",
+   "create": {
+    "after": {
+     "columns": [
+      [
+       "id",
+       "bigint",
+       true,
+       {}
+      ],
+      [
+       "v",
+       "int",
+       true,
+       {
+        "CURRENT_DEFAULT": "5"
+       }
+      ]
+     ],
+     "describe": [
+      [
+       "Provider",
+       "delta",
+       ""
+      ],
+      [
+       "Table Properties",
+       "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+       ""
+      ]
+     ],
+     "rows": []
+    },
+    "commits": [
+     {
+      "actions": [
+       {
+        "commitInfo": {
+         "isBlindAppend": true,
+         "isolationLevel": "Serializable",
+         "operation": "CREATE TABLE",
+         "operationMetrics": {},
+         "operationParameters": {
+          "clusterBy": "[]",
+          "description": null,
+          "isManaged": "false",
+          "partitionBy": "[]",
+          "properties": "{}"
+         }
+        }
+       },
+       {
+        "metaData": {
+         "configuration": {},
+         "format": {
+          "options": {},
+          "provider": "parquet"
+         },
+         "partitionColumns": [],
+         "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"CURRENT_DEFAULT\":\"5\"}}]}"
+        }
+       },
+       {
+        "protocol": {
+         "minReaderVersion": 1,
+         "minWriterVersion": 7,
+         "writerFeatures": [
+          "allowColumnDefaults",
+          "invariants",
+          "appendOnly"
+         ]
+        }
+       }
+      ],
+      "version": 0
+     }
+    ],
+    "error": null,
+    "sql": "CREATE TABLE c30 (id BIGINT, v INT DEFAULT 5) USING delta  TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'enabled') LOCATION '<path>'"
+   },
+   "steps": [
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {
+         "CURRENT_DEFAULT": "5"
+        }
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.allowColumnDefaults=supported,delta.feature.appendOnly=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        5
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": true,
+          "isolationLevel": "Serializable",
+          "operation": "WRITE",
+          "operationMetrics": {
+           "numFiles": "1",
+           "numOutputBytes": "698",
+           "numOutputRows": "1"
+          },
+          "operationParameters": {
+           "mode": "Append",
+           "partitionBy": "[]"
+          },
+          "readVersion": 0
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {},
+          "path": "part-00000-65b14dd9-463a-460a-be2c-821bdbf1e1a4-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"v\":5},\"maxValues\":{\"id\":1,\"v\":5},\"nullCount\":{\"id\":0,\"v\":0}}"
+         }
+        }
+       ],
+       "version": 1
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO c30 (id) VALUES (1)"
+    }
+   ],
+   "table": "c30"
   },
   {
    "case": "replace_table_defaults",
@@ -7262,7 +9091,7 @@
      }
     ],
     "error": null,
-    "sql": "CREATE TABLE c25 (id BIGINT, v INT DEFAULT 5) USING delta  TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'supported') LOCATION '<path>'"
+    "sql": "CREATE TABLE c31 (id BIGINT, v INT DEFAULT 5) USING delta  TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'supported') LOCATION '<path>'"
    },
    "steps": [
     {
@@ -7326,7 +9155,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-886458ec-6988-4705-83da-4e4565e582ce-c000.snappy.parquet",
+          "path": "part-00000-ddb533b7-f735-4012-a974-0a70476f2aaa-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"v\":5},\"maxValues\":{\"id\":1,\"v\":5},\"nullCount\":{\"id\":0,\"v\":0}}"
          }
         }
@@ -7335,7 +9164,7 @@
       }
      ],
      "error": null,
-     "sql": "INSERT INTO c25 (id) VALUES (1)"
+     "sql": "INSERT INTO c31 (id) VALUES (1)"
     },
     {
      "after": {
@@ -7400,10 +9229,10 @@
         {
          "remove": {
           "dataChange": true,
-          "deletionTimestamp": 1797589270154,
+          "deletionTimestamp": 1797871194540,
           "extendedFileMetadata": true,
           "partitionValues": {},
-          "path": "part-00000-886458ec-6988-4705-83da-4e4565e582ce-c000.snappy.parquet",
+          "path": "part-00000-ddb533b7-f735-4012-a974-0a70476f2aaa-c000.snappy.parquet",
           "size": 698
          }
         }
@@ -7412,7 +9241,7 @@
       }
      ],
      "error": null,
-     "sql": "CREATE OR REPLACE TABLE c25 (id BIGINT, v INT) USING delta LOCATION '<path>'"
+     "sql": "CREATE OR REPLACE TABLE c31 (id BIGINT, v INT) USING delta LOCATION '<path>'"
     },
     {
      "after": {
@@ -7473,7 +9302,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-31ef8604-95a8-4782-ba7f-5920c1b41607-c000.snappy.parquet",
+          "path": "part-00000-c8a878d7-3f90-4381-985b-17e4167a80bb-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":2},\"maxValues\":{\"id\":2},\"nullCount\":{\"id\":0,\"v\":1}}"
          }
         }
@@ -7482,1482 +9311,13 @@
       }
      ],
      "error": null,
-     "sql": "INSERT INTO c25 (id) VALUES (2)"
-    }
-   ],
-   "table": "c25"
-  },
-  {
-   "case": "add_check_constraint",
-   "create": {
-    "after": {
-     "columns": [
-      [
-       "id",
-       "bigint",
-       true,
-       {}
-      ],
-      [
-       "v",
-       "int",
-       true,
-       {}
-      ]
-     ],
-     "describe": [
-      [
-       "Provider",
-       "delta",
-       ""
-      ],
-      [
-       "Table Properties",
-       "[delta.minReaderVersion=1,delta.minWriterVersion=2]",
-       ""
-      ]
-     ],
-     "rows": []
-    },
-    "commits": [
-     {
-      "actions": [
-       {
-        "commitInfo": {
-         "isBlindAppend": true,
-         "isolationLevel": "Serializable",
-         "operation": "CREATE TABLE",
-         "operationMetrics": {},
-         "operationParameters": {
-          "clusterBy": "[]",
-          "description": null,
-          "isManaged": "false",
-          "partitionBy": "[]",
-          "properties": "{}"
-         }
-        }
-       },
-       {
-        "metaData": {
-         "configuration": {},
-         "format": {
-          "options": {},
-          "provider": "parquet"
-         },
-         "partitionColumns": [],
-         "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}"
-        }
-       },
-       {
-        "protocol": {
-         "minReaderVersion": 1,
-         "minWriterVersion": 2
-        }
-       }
-      ],
-      "version": 0
-     }
-    ],
-    "error": null,
-    "sql": "CREATE TABLE c26 (id BIGINT, v INT) USING delta LOCATION '<path>'"
-   },
-   "steps": [
-    {
-     "after": {
-      "columns": [
-       [
-        "id",
-        "bigint",
-        true,
-        {}
-       ],
-       [
-        "v",
-        "int",
-        true,
-        {}
-       ]
-      ],
-      "describe": [
-       [
-        "Provider",
-        "delta",
-        ""
-       ],
-       [
-        "Table Properties",
-        "[delta.minReaderVersion=1,delta.minWriterVersion=2]",
-        ""
-       ]
-      ],
-      "rows": [
-       [
-        1,
-        1
-       ]
-      ]
-     },
-     "commits": [
-      {
-       "actions": [
-        {
-         "commitInfo": {
-          "isBlindAppend": true,
-          "isolationLevel": "Serializable",
-          "operation": "WRITE",
-          "operationMetrics": {
-           "numFiles": "1",
-           "numOutputBytes": "698",
-           "numOutputRows": "1"
-          },
-          "operationParameters": {
-           "mode": "Append",
-           "partitionBy": "[]"
-          },
-          "readVersion": 0
-         }
-        },
-        {
-         "add": {
-          "dataChange": true,
-          "partitionValues": {},
-          "path": "part-00000-ad9f7011-b35c-4d0d-b737-d41ed78d5d96-c000.snappy.parquet",
-          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"v\":1},\"maxValues\":{\"id\":1,\"v\":1},\"nullCount\":{\"id\":0,\"v\":0}}"
-         }
-        }
-       ],
-       "version": 1
-      }
-     ],
-     "error": null,
-     "sql": "INSERT INTO c26 VALUES (1, 1)"
-    },
-    {
-     "after": {
-      "columns": [
-       [
-        "id",
-        "bigint",
-        true,
-        {}
-       ],
-       [
-        "v",
-        "int",
-        true,
-        {}
-       ]
-      ],
-      "describe": [
-       [
-        "Provider",
-        "delta",
-        ""
-       ],
-       [
-        "Table Properties",
-        "[delta.constraints.pos=v > 0,delta.minReaderVersion=1,delta.minWriterVersion=3]",
-        ""
-       ]
-      ],
-      "rows": [
-       [
-        1,
-        1
-       ]
-      ]
-     },
-     "commits": [
-      {
-       "actions": [
-        {
-         "commitInfo": {
-          "isBlindAppend": false,
-          "isolationLevel": "Serializable",
-          "operation": "ADD CONSTRAINT",
-          "operationMetrics": {},
-          "operationParameters": {
-           "expr": "v > 0",
-           "name": "pos"
-          },
-          "readVersion": 1
-         }
-        },
-        {
-         "metaData": {
-          "configuration": {
-           "delta.constraints.pos": "v > 0"
-          },
-          "format": {
-           "options": {},
-           "provider": "parquet"
-          },
-          "partitionColumns": [],
-          "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}"
-         }
-        },
-        {
-         "protocol": {
-          "minReaderVersion": 1,
-          "minWriterVersion": 3
-         }
-        }
-       ],
-       "version": 2
-      }
-     ],
-     "error": null,
-     "sql": "ALTER TABLE c26 ADD CONSTRAINT pos CHECK (v > 0)"
-    },
-    {
-     "after": {
-      "columns": [
-       [
-        "id",
-        "bigint",
-        true,
-        {}
-       ],
-       [
-        "v",
-        "int",
-        true,
-        {}
-       ]
-      ],
-      "describe": [
-       [
-        "Provider",
-        "delta",
-        ""
-       ],
-       [
-        "Table Properties",
-        "[delta.constraints.pos=v > 0,delta.minReaderVersion=1,delta.minWriterVersion=3]",
-        ""
-       ]
-      ],
-      "rows": [
-       [
-        1,
-        1
-       ]
-      ]
-     },
-     "commits": [],
-     "error": {
-      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
-      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
-      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint pos (v > 0) violated by row with values:",
-      "parameters": {
-       "constraintName": "pos",
-       "expression": "(v > 0)",
-       "values": " - v : -1"
-      },
-      "sqlstate": "23001"
-     },
-     "sql": "INSERT INTO c26 VALUES (2, -1)"
-    },
-    {
-     "after": {
-      "columns": [
-       [
-        "id",
-        "bigint",
-        true,
-        {}
-       ],
-       [
-        "v",
-        "int",
-        true,
-        {}
-       ]
-      ],
-      "describe": [
-       [
-        "Provider",
-        "delta",
-        ""
-       ],
-       [
-        "Table Properties",
-        "[delta.constraints.pos=v > 0,delta.minReaderVersion=1,delta.minWriterVersion=3]",
-        ""
-       ]
-      ],
-      "rows": [
-       [
-        1,
-        1
-       ]
-      ]
-     },
-     "commits": [],
-     "error": {
-      "condition": "DELTA_NEW_CHECK_CONSTRAINT_VIOLATION",
-      "message": "[DELTA_NEW_CHECK_CONSTRAINT_VIOLATION] 1 rows in spark_catalog.default.c26 violate the new CHECK constraint (v < 0)",
-      "parameters": {
-       "checkConstraint": "v < 0",
-       "numRows": "1",
-       "tableName": "spark_catalog.default.c26"
-      },
-      "sqlstate": "23512"
-     },
-     "sql": "ALTER TABLE c26 ADD CONSTRAINT neg CHECK (v < 0)"
-    },
-    {
-     "after": {
-      "columns": [
-       [
-        "id",
-        "bigint",
-        true,
-        {}
-       ],
-       [
-        "v",
-        "int",
-        true,
-        {}
-       ]
-      ],
-      "describe": [
-       [
-        "Provider",
-        "delta",
-        ""
-       ],
-       [
-        "Table Properties",
-        "[delta.minReaderVersion=1,delta.minWriterVersion=3]",
-        ""
-       ]
-      ],
-      "rows": [
-       [
-        1,
-        1
-       ]
-      ]
-     },
-     "commits": [
-      {
-       "actions": [
-        {
-         "commitInfo": {
-          "isBlindAppend": true,
-          "isolationLevel": "Serializable",
-          "operation": "DROP CONSTRAINT",
-          "operationMetrics": {},
-          "operationParameters": {
-           "existed": "true",
-           "expr": "v > 0",
-           "name": "pos"
-          },
-          "readVersion": 2
-         }
-        },
-        {
-         "metaData": {
-          "configuration": {},
-          "format": {
-           "options": {},
-           "provider": "parquet"
-          },
-          "partitionColumns": [],
-          "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}"
-         }
-        }
-       ],
-       "version": 3
-      }
-     ],
-     "error": null,
-     "sql": "ALTER TABLE c26 DROP CONSTRAINT pos"
-    },
-    {
-     "after": {
-      "columns": [
-       [
-        "id",
-        "bigint",
-        true,
-        {}
-       ],
-       [
-        "v",
-        "int",
-        true,
-        {}
-       ]
-      ],
-      "describe": [
-       [
-        "Provider",
-        "delta",
-        ""
-       ],
-       [
-        "Table Properties",
-        "[delta.minReaderVersion=1,delta.minWriterVersion=3]",
-        ""
-       ]
-      ],
-      "rows": [
-       [
-        1,
-        1
-       ]
-      ]
-     },
-     "commits": [],
-     "error": {
-      "condition": "DELTA_CONSTRAINT_DOES_NOT_EXIST",
-      "message": "[DELTA_CONSTRAINT_DOES_NOT_EXIST] Cannot drop nonexistent constraint nosuch from table `default`.`c26`. To avoid throwing an error, provide the parameter IF EXISTS or set the SQL session configuration spark.databricks.delta.constraints.assumesDropIfExists.enabled to true.",
-      "parameters": {
-       "confValue": "true",
-       "config": "spark.databricks.delta.constraints.assumesDropIfExists.enabled",
-       "constraintName": "nosuch",
-       "tableName": "`default`.`c26`"
-      },
-      "sqlstate": "42704"
-     },
-     "sql": "ALTER TABLE c26 DROP CONSTRAINT nosuch"
-    },
-    {
-     "after": {
-      "columns": [
-       [
-        "id",
-        "bigint",
-        true,
-        {}
-       ],
-       [
-        "v",
-        "int",
-        true,
-        {}
-       ]
-      ],
-      "describe": [
-       [
-        "Provider",
-        "delta",
-        ""
-       ],
-       [
-        "Table Properties",
-        "[delta.minReaderVersion=1,delta.minWriterVersion=3]",
-        ""
-       ]
-      ],
-      "rows": [
-       [
-        1,
-        1
-       ]
-      ]
-     },
-     "commits": [
-      {
-       "actions": [
-        {
-         "commitInfo": {
-          "isBlindAppend": true,
-          "isolationLevel": "Serializable",
-          "operation": "DROP CONSTRAINT",
-          "operationMetrics": {},
-          "operationParameters": {
-           "existed": "false",
-           "name": "nosuch"
-          },
-          "readVersion": 3
-         }
-        },
-        {
-         "metaData": {
-          "configuration": {},
-          "format": {
-           "options": {},
-           "provider": "parquet"
-          },
-          "partitionColumns": [],
-          "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}"
-         }
-        }
-       ],
-       "version": 4
-      }
-     ],
-     "error": null,
-     "sql": "ALTER TABLE c26 DROP CONSTRAINT IF EXISTS nosuch"
-    },
-    {
-     "after": {
-      "columns": [
-       [
-        "id",
-        "bigint",
-        true,
-        {}
-       ],
-       [
-        "v",
-        "int",
-        true,
-        {}
-       ]
-      ],
-      "describe": [
-       [
-        "Provider",
-        "delta",
-        ""
-       ],
-       [
-        "Table Properties",
-        "[delta.minReaderVersion=1,delta.minWriterVersion=3]",
-        ""
-       ]
-      ],
-      "rows": [
-       [
-        1,
-        1
-       ]
-      ]
-     },
-     "commits": [],
-     "error": {
-      "condition": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
-      "message": "[UNSUPPORTED_FEATURE.TABLE_OPERATION] The feature is not supported: Table `spark_catalog`.`default`.`c26` does not support table constraint. Please check the current catalog and namespace to make sure the qualified table name is expected, and also check the catalog implementation which is configured by \"spark.sql.catalog\". SQLSTATE: 0A000",
-      "parameters": {
-       "operation": "table constraint",
-       "tableName": "`spark_catalog`.`default`.`c26`"
-      },
-      "sqlstate": "0A000"
-     },
-     "sql": "ALTER TABLE c26 ADD CONSTRAINT pk PRIMARY KEY (id)"
-    },
-    {
-     "after": {
-      "columns": [
-       [
-        "id",
-        "bigint",
-        true,
-        {}
-       ],
-       [
-        "v",
-        "int",
-        true,
-        {}
-       ]
-      ],
-      "describe": [
-       [
-        "Provider",
-        "delta",
-        ""
-       ],
-       [
-        "Table Properties",
-        "[delta.minReaderVersion=1,delta.minWriterVersion=3]",
-        ""
-       ]
-      ],
-      "rows": [
-       [
-        1,
-        1
-       ]
-      ]
-     },
-     "commits": [],
-     "error": {
-      "condition": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
-      "message": "[UNSUPPORTED_FEATURE.TABLE_OPERATION] The feature is not supported: Table `spark_catalog`.`default`.`c26` does not support table constraint. Please check the current catalog and namespace to make sure the qualified table name is expected, and also check the catalog implementation which is configured by \"spark.sql.catalog\". SQLSTATE: 0A000",
-      "parameters": {
-       "operation": "table constraint",
-       "tableName": "`spark_catalog`.`default`.`c26`"
-      },
-      "sqlstate": "0A000"
-     },
-     "sql": "ALTER TABLE c26 ADD CONSTRAINT u UNIQUE (id)"
-    }
-   ],
-   "table": "c26"
-  },
-  {
-   "case": "create_with_check",
-   "create": {
-    "error": {
-     "condition": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
-     "message": "[UNSUPPORTED_FEATURE.TABLE_OPERATION] The feature is not supported: Table `spark_catalog`.`default`.`c27` does not support table constraint. Please check the current catalog and namespace to make sure the qualified table name is expected, and also check the catalog implementation which is configured by \"spark.sql.catalog\". SQLSTATE: 0A000",
-     "parameters": {
-      "operation": "table constraint",
-      "tableName": "`spark_catalog`.`default`.`c27`"
-     },
-     "sqlstate": "0A000"
-    },
-    "read_error": {
-     "condition": "TABLE_OR_VIEW_NOT_FOUND",
-     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `c27` cannot be found. Verify the spelling and correctness of the schema and catalog.",
-     "parameters": {
-      "relationName": "`c27`",
-      "searchPath": "[`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]"
-     },
-     "sqlstate": "42P01"
-    },
-    "sql": "CREATE TABLE c27 (id BIGINT, v INT, CONSTRAINT pos CHECK (v > 0)) USING delta LOCATION '<path>'"
-   },
-   "steps": [
-    {
-     "error": {
-      "condition": "TABLE_OR_VIEW_NOT_FOUND",
-      "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `c27` cannot be found. Verify the spelling and correctness of the schema and catalog.",
-      "parameters": {
-       "relationName": "`c27`",
-       "searchPath": "[`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]"
-      },
-      "sqlstate": "42P01"
-     },
-     "read_error": {
-      "condition": "TABLE_OR_VIEW_NOT_FOUND",
-      "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `c27` cannot be found. Verify the spelling and correctness of the schema and catalog.",
-      "parameters": {
-       "relationName": "`c27`",
-       "searchPath": "[`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]"
-      },
-      "sqlstate": "42P01"
-     },
-     "sql": "INSERT INTO c27 VALUES (1, 1)"
-    },
-    {
-     "error": {
-      "condition": "TABLE_OR_VIEW_NOT_FOUND",
-      "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `c27` cannot be found. Verify the spelling and correctness of the schema and catalog.",
-      "parameters": {
-       "relationName": "`c27`",
-       "searchPath": "[`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]"
-      },
-      "sqlstate": "42P01"
-     },
-     "read_error": {
-      "condition": "TABLE_OR_VIEW_NOT_FOUND",
-      "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `c27` cannot be found. Verify the spelling and correctness of the schema and catalog.",
-      "parameters": {
-       "relationName": "`c27`",
-       "searchPath": "[`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]"
-      },
-      "sqlstate": "42P01"
-     },
-     "sql": "INSERT INTO c27 VALUES (2, -1)"
-    }
-   ],
-   "table": "c27"
-  },
-  {
-   "case": "create_generated_column",
-   "create": {
-    "after": {
-     "columns": [
-      [
-       "id",
-       "bigint",
-       true,
-       {}
-      ],
-      [
-       "v",
-       "int",
-       true,
-       {}
-      ],
-      [
-       "g",
-       "int",
-       true,
-       {}
-      ]
-     ],
-     "describe": [
-      [
-       "Provider",
-       "delta",
-       ""
-      ],
-      [
-       "Table Properties",
-       "[delta.feature.appendOnly=supported,delta.feature.generatedColumns=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
-       ""
-      ]
-     ],
-     "rows": []
-    },
-    "commits": [
-     {
-      "actions": [
-       {
-        "commitInfo": {
-         "isBlindAppend": true,
-         "isolationLevel": "Serializable",
-         "operation": "CREATE TABLE",
-         "operationMetrics": {},
-         "operationParameters": {
-          "clusterBy": "[]",
-          "description": null,
-          "isManaged": "false",
-          "partitionBy": "[]",
-          "properties": "{}"
-         }
-        }
-       },
-       {
-        "metaData": {
-         "configuration": {},
-         "format": {
-          "options": {},
-          "provider": "parquet"
-         },
-         "partitionColumns": [],
-         "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"g\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.generationExpression\":\"v + 1\"}}]}"
-        }
-       },
-       {
-        "protocol": {
-         "minReaderVersion": 1,
-         "minWriterVersion": 7,
-         "writerFeatures": [
-          "generatedColumns",
-          "invariants",
-          "appendOnly"
-         ]
-        }
-       }
-      ],
-      "version": 0
-     }
-    ],
-    "error": null,
-    "sql": "CREATE TABLE c28 (id BIGINT, v INT, g INT GENERATED ALWAYS AS (v + 1)) USING delta LOCATION '<path>'"
-   },
-   "steps": [
-    {
-     "after": {
-      "columns": [
-       [
-        "id",
-        "bigint",
-        true,
-        {}
-       ],
-       [
-        "v",
-        "int",
-        true,
-        {}
-       ],
-       [
-        "g",
-        "int",
-        true,
-        {}
-       ]
-      ],
-      "describe": [
-       [
-        "Provider",
-        "delta",
-        ""
-       ],
-       [
-        "Table Properties",
-        "[delta.feature.appendOnly=supported,delta.feature.generatedColumns=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
-        ""
-       ]
-      ],
-      "rows": [
-       [
-        1,
-        1,
-        2
-       ]
-      ]
-     },
-     "commits": [
-      {
-       "actions": [
-        {
-         "commitInfo": {
-          "isBlindAppend": true,
-          "isolationLevel": "Serializable",
-          "operation": "WRITE",
-          "operationMetrics": {
-           "numFiles": "1",
-           "numOutputBytes": "914",
-           "numOutputRows": "1"
-          },
-          "operationParameters": {
-           "mode": "Append",
-           "partitionBy": "[]"
-          },
-          "readVersion": 0
-         }
-        },
-        {
-         "add": {
-          "dataChange": true,
-          "partitionValues": {},
-          "path": "part-00000-f0c808ac-bb94-49eb-811f-89dd0e3c2674-c000.snappy.parquet",
-          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"v\":1,\"g\":2},\"maxValues\":{\"id\":1,\"v\":1,\"g\":2},\"nullCount\":{\"id\":0,\"v\":0,\"g\":0}}"
-         }
-        }
-       ],
-       "version": 1
-      }
-     ],
-     "error": null,
-     "sql": "INSERT INTO c28 (id, v) VALUES (1, 1)"
-    },
-    {
-     "after": {
-      "columns": [
-       [
-        "id",
-        "bigint",
-        true,
-        {}
-       ],
-       [
-        "v",
-        "int",
-        true,
-        {}
-       ],
-       [
-        "g",
-        "int",
-        true,
-        {}
-       ]
-      ],
-      "describe": [
-       [
-        "Provider",
-        "delta",
-        ""
-       ],
-       [
-        "Table Properties",
-        "[delta.feature.appendOnly=supported,delta.feature.generatedColumns=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
-        ""
-       ]
-      ],
-      "rows": [
-       [
-        1,
-        1,
-        2
-       ]
-      ]
-     },
-     "commits": [],
-     "error": {
-      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
-      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
-      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint Generated Column (g <=> (v + 1)) violated by row with values:",
-      "parameters": {
-       "constraintName": "Generated Column",
-       "expression": "(g <=> (v + 1))",
-       "values": " - g : 99\n - v : 2"
-      },
-      "sqlstate": "23001"
-     },
-     "sql": "INSERT INTO c28 VALUES (2, 2, 99)"
-    }
-   ],
-   "table": "c28"
-  },
-  {
-   "case": "add_generated_column",
-   "create": {
-    "after": {
-     "columns": [
-      [
-       "id",
-       "bigint",
-       true,
-       {}
-      ],
-      [
-       "v",
-       "int",
-       true,
-       {}
-      ]
-     ],
-     "describe": [
-      [
-       "Provider",
-       "delta",
-       ""
-      ],
-      [
-       "Table Properties",
-       "[delta.minReaderVersion=1,delta.minWriterVersion=2]",
-       ""
-      ]
-     ],
-     "rows": []
-    },
-    "commits": [
-     {
-      "actions": [
-       {
-        "commitInfo": {
-         "isBlindAppend": true,
-         "isolationLevel": "Serializable",
-         "operation": "CREATE TABLE",
-         "operationMetrics": {},
-         "operationParameters": {
-          "clusterBy": "[]",
-          "description": null,
-          "isManaged": "false",
-          "partitionBy": "[]",
-          "properties": "{}"
-         }
-        }
-       },
-       {
-        "metaData": {
-         "configuration": {},
-         "format": {
-          "options": {},
-          "provider": "parquet"
-         },
-         "partitionColumns": [],
-         "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}"
-        }
-       },
-       {
-        "protocol": {
-         "minReaderVersion": 1,
-         "minWriterVersion": 2
-        }
-       }
-      ],
-      "version": 0
-     }
-    ],
-    "error": null,
-    "sql": "CREATE TABLE c29 (id BIGINT, v INT) USING delta LOCATION '<path>'"
-   },
-   "steps": [
-    {
-     "after": {
-      "columns": [
-       [
-        "id",
-        "bigint",
-        true,
-        {}
-       ],
-       [
-        "v",
-        "int",
-        true,
-        {}
-       ]
-      ],
-      "describe": [
-       [
-        "Provider",
-        "delta",
-        ""
-       ],
-       [
-        "Table Properties",
-        "[delta.minReaderVersion=1,delta.minWriterVersion=2]",
-        ""
-       ]
-      ],
-      "rows": []
-     },
-     "commits": [],
-     "error": {
-      "condition": "PARSE_SYNTAX_ERROR",
-      "message": "",
-      "parameters": {
-       "error": "'GENERATED'",
-       "hint": ""
-      },
-      "sqlstate": "42601"
-     },
-     "sql": "ALTER TABLE c29 ADD COLUMN g INT GENERATED ALWAYS AS (v + 1)"
-    }
-   ],
-   "table": "c29"
-  },
-  {
-   "case": "create_identity_always",
-   "create": {
-    "after": {
-     "columns": [
-      [
-       "id",
-       "bigint",
-       true,
-       {}
-      ],
-      [
-       "v",
-       "int",
-       true,
-       {}
-      ]
-     ],
-     "describe": [
-      [
-       "Provider",
-       "delta",
-       ""
-      ],
-      [
-       "Table Properties",
-       "[delta.feature.appendOnly=supported,delta.feature.identityColumns=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
-       ""
-      ]
-     ],
-     "rows": []
-    },
-    "commits": [
-     {
-      "actions": [
-       {
-        "commitInfo": {
-         "isBlindAppend": true,
-         "isolationLevel": "Serializable",
-         "operation": "CREATE TABLE",
-         "operationMetrics": {},
-         "operationParameters": {
-          "clusterBy": "[]",
-          "description": null,
-          "isManaged": "false",
-          "partitionBy": "[]",
-          "properties": "{}"
-         }
-        }
-       },
-       {
-        "metaData": {
-         "configuration": {},
-         "format": {
-          "options": {},
-          "provider": "parquet"
-         },
-         "partitionColumns": [],
-         "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{\"delta.identity.step\":1,\"delta.identity.allowExplicitInsert\":false,\"delta.identity.start\":1}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}"
-        }
-       },
-       {
-        "protocol": {
-         "minReaderVersion": 1,
-         "minWriterVersion": 7,
-         "writerFeatures": [
-          "identityColumns",
-          "invariants",
-          "appendOnly"
-         ]
-        }
-       }
-      ],
-      "version": 0
-     }
-    ],
-    "error": null,
-    "sql": "CREATE TABLE c30 (id BIGINT GENERATED ALWAYS AS IDENTITY, v INT) USING delta LOCATION '<path>'"
-   },
-   "steps": [
-    {
-     "after": {
-      "columns": [
-       [
-        "id",
-        "bigint",
-        true,
-        {}
-       ],
-       [
-        "v",
-        "int",
-        true,
-        {}
-       ]
-      ],
-      "describe": [
-       [
-        "Provider",
-        "delta",
-        ""
-       ],
-       [
-        "Table Properties",
-        "[delta.feature.appendOnly=supported,delta.feature.identityColumns=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
-        ""
-       ]
-      ],
-      "rows": [
-       [
-        1,
-        1
-       ]
-      ]
-     },
-     "commits": [
-      {
-       "actions": [
-        {
-         "commitInfo": {
-          "isBlindAppend": true,
-          "isolationLevel": "Serializable",
-          "operation": "WRITE",
-          "operationMetrics": {
-           "numFiles": "1",
-           "numOutputBytes": "698",
-           "numOutputRows": "1"
-          },
-          "operationParameters": {
-           "mode": "Append",
-           "partitionBy": "[]"
-          },
-          "readVersion": 0,
-          "tags": {
-           "delta.identity.schemaUpdate": "true"
-          }
-         }
-        },
-        {
-         "metaData": {
-          "configuration": {},
-          "format": {
-           "options": {},
-           "provider": "parquet"
-          },
-          "partitionColumns": [],
-          "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{\"delta.identity.highWaterMark\":1,\"delta.identity.step\":1,\"delta.identity.allowExplicitInsert\":false,\"delta.identity.start\":1}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}"
-         }
-        },
-        {
-         "add": {
-          "dataChange": true,
-          "partitionValues": {},
-          "path": "part-00000-aafff65b-de91-41a7-9b1e-23f38ed08212-c000.snappy.parquet",
-          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"v\":1},\"maxValues\":{\"id\":1,\"v\":1},\"nullCount\":{\"id\":0,\"v\":0}}"
-         }
-        }
-       ],
-       "version": 1
-      }
-     ],
-     "error": null,
-     "sql": "INSERT INTO c30 (v) VALUES (1)"
-    },
-    {
-     "after": {
-      "columns": [
-       [
-        "id",
-        "bigint",
-        true,
-        {}
-       ],
-       [
-        "v",
-        "int",
-        true,
-        {}
-       ]
-      ],
-      "describe": [
-       [
-        "Provider",
-        "delta",
-        ""
-       ],
-       [
-        "Table Properties",
-        "[delta.feature.appendOnly=supported,delta.feature.identityColumns=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
-        ""
-       ]
-      ],
-      "rows": [
-       [
-        1,
-        1
-       ]
-      ]
-     },
-     "commits": [],
-     "error": {
-      "condition": "DELTA_IDENTITY_COLUMNS_EXPLICIT_INSERT_NOT_SUPPORTED",
-      "message": "[DELTA_IDENTITY_COLUMNS_EXPLICIT_INSERT_NOT_SUPPORTED] Providing values for GENERATED ALWAYS AS IDENTITY column id is not supported.",
-      "parameters": {
-       "colName": "id"
-      },
-      "sqlstate": "42808"
-     },
-     "sql": "INSERT INTO c30 (id, v) VALUES (5, 1)"
-    }
-   ],
-   "table": "c30"
-  },
-  {
-   "case": "create_identity_by_default",
-   "create": {
-    "after": {
-     "columns": [
-      [
-       "id",
-       "bigint",
-       true,
-       {}
-      ],
-      [
-       "v",
-       "int",
-       true,
-       {}
-      ]
-     ],
-     "describe": [
-      [
-       "Provider",
-       "delta",
-       ""
-      ],
-      [
-       "Table Properties",
-       "[delta.feature.appendOnly=supported,delta.feature.identityColumns=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
-       ""
-      ]
-     ],
-     "rows": []
-    },
-    "commits": [
-     {
-      "actions": [
-       {
-        "commitInfo": {
-         "isBlindAppend": true,
-         "isolationLevel": "Serializable",
-         "operation": "CREATE TABLE",
-         "operationMetrics": {},
-         "operationParameters": {
-          "clusterBy": "[]",
-          "description": null,
-          "isManaged": "false",
-          "partitionBy": "[]",
-          "properties": "{}"
-         }
-        }
-       },
-       {
-        "metaData": {
-         "configuration": {},
-         "format": {
-          "options": {},
-          "provider": "parquet"
-         },
-         "partitionColumns": [],
-         "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{\"delta.identity.step\":5,\"delta.identity.allowExplicitInsert\":true,\"delta.identity.start\":10}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}"
-        }
-       },
-       {
-        "protocol": {
-         "minReaderVersion": 1,
-         "minWriterVersion": 7,
-         "writerFeatures": [
-          "identityColumns",
-          "invariants",
-          "appendOnly"
-         ]
-        }
-       }
-      ],
-      "version": 0
-     }
-    ],
-    "error": null,
-    "sql": "CREATE TABLE c31 (id BIGINT GENERATED BY DEFAULT AS IDENTITY (START WITH 10 INCREMENT BY 5), v INT) USING delta LOCATION '<path>'"
-   },
-   "steps": [
-    {
-     "after": {
-      "columns": [
-       [
-        "id",
-        "bigint",
-        true,
-        {}
-       ],
-       [
-        "v",
-        "int",
-        true,
-        {}
-       ]
-      ],
-      "describe": [
-       [
-        "Provider",
-        "delta",
-        ""
-       ],
-       [
-        "Table Properties",
-        "[delta.feature.appendOnly=supported,delta.feature.identityColumns=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
-        ""
-       ]
-      ],
-      "rows": [
-       [
-        10,
-        1
-       ]
-      ]
-     },
-     "commits": [
-      {
-       "actions": [
-        {
-         "commitInfo": {
-          "isBlindAppend": true,
-          "isolationLevel": "Serializable",
-          "operation": "WRITE",
-          "operationMetrics": {
-           "numFiles": "1",
-           "numOutputBytes": "697",
-           "numOutputRows": "1"
-          },
-          "operationParameters": {
-           "mode": "Append",
-           "partitionBy": "[]"
-          },
-          "readVersion": 0,
-          "tags": {
-           "delta.identity.schemaUpdate": "true"
-          }
-         }
-        },
-        {
-         "metaData": {
-          "configuration": {},
-          "format": {
-           "options": {},
-           "provider": "parquet"
-          },
-          "partitionColumns": [],
-          "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{\"delta.identity.highWaterMark\":10,\"delta.identity.step\":5,\"delta.identity.allowExplicitInsert\":true,\"delta.identity.start\":10}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}"
-         }
-        },
-        {
-         "add": {
-          "dataChange": true,
-          "partitionValues": {},
-          "path": "part-00000-a507c476-a33d-415b-b374-3bbda5781563-c000.snappy.parquet",
-          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":10,\"v\":1},\"maxValues\":{\"id\":10,\"v\":1},\"nullCount\":{\"id\":0,\"v\":0}}"
-         }
-        }
-       ],
-       "version": 1
-      }
-     ],
-     "error": null,
-     "sql": "INSERT INTO c31 (v) VALUES (1)"
-    },
-    {
-     "after": {
-      "columns": [
-       [
-        "id",
-        "bigint",
-        true,
-        {}
-       ],
-       [
-        "v",
-        "int",
-        true,
-        {}
-       ]
-      ],
-      "describe": [
-       [
-        "Provider",
-        "delta",
-        ""
-       ],
-       [
-        "Table Properties",
-        "[delta.feature.appendOnly=supported,delta.feature.identityColumns=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
-        ""
-       ]
-      ],
-      "rows": [
-       [
-        5,
-        1
-       ],
-       [
-        10,
-        1
-       ]
-      ]
-     },
-     "commits": [
-      {
-       "actions": [
-        {
-         "commitInfo": {
-          "isBlindAppend": true,
-          "isolationLevel": "Serializable",
-          "operation": "WRITE",
-          "operationMetrics": {
-           "numFiles": "1",
-           "numOutputBytes": "698",
-           "numOutputRows": "1"
-          },
-          "operationParameters": {
-           "mode": "Append",
-           "partitionBy": "[]"
-          },
-          "readVersion": 1
-         }
-        },
-        {
-         "add": {
-          "dataChange": true,
-          "partitionValues": {},
-          "path": "part-00000-f70a9dd2-1b12-451e-b6ad-3238486357f8-c000.snappy.parquet",
-          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":5,\"v\":1},\"maxValues\":{\"id\":5,\"v\":1},\"nullCount\":{\"id\":0,\"v\":0}}"
-         }
-        }
-       ],
-       "version": 2
-      }
-     ],
-     "error": null,
-     "sql": "INSERT INTO c31 (id, v) VALUES (5, 1)"
+     "sql": "INSERT INTO c31 (id) VALUES (2)"
     }
    ],
    "table": "c31"
   },
   {
-   "case": "add_identity_column",
+   "case": "add_check_constraint",
    "create": {
     "after": {
      "columns": [
@@ -9059,6 +9419,901 @@
         ""
        ]
       ],
+      "rows": [
+       [
+        1,
+        1
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": true,
+          "isolationLevel": "Serializable",
+          "operation": "WRITE",
+          "operationMetrics": {
+           "numFiles": "1",
+           "numOutputBytes": "698",
+           "numOutputRows": "1"
+          },
+          "operationParameters": {
+           "mode": "Append",
+           "partitionBy": "[]"
+          },
+          "readVersion": 0
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {},
+          "path": "part-00000-168fea3d-dab8-423b-bc38-3cdca3996259-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"v\":1},\"maxValues\":{\"id\":1,\"v\":1},\"nullCount\":{\"id\":0,\"v\":0}}"
+         }
+        }
+       ],
+       "version": 1
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO c32 VALUES (1, 1)"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {}
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.constraints.pos=v > 0,delta.minReaderVersion=1,delta.minWriterVersion=3]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        1
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": false,
+          "isolationLevel": "Serializable",
+          "operation": "ADD CONSTRAINT",
+          "operationMetrics": {},
+          "operationParameters": {
+           "expr": "v > 0",
+           "name": "pos"
+          },
+          "readVersion": 1
+         }
+        },
+        {
+         "metaData": {
+          "configuration": {
+           "delta.constraints.pos": "v > 0"
+          },
+          "format": {
+           "options": {},
+           "provider": "parquet"
+          },
+          "partitionColumns": [],
+          "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}"
+         }
+        },
+        {
+         "protocol": {
+          "minReaderVersion": 1,
+          "minWriterVersion": 3
+         }
+        }
+       ],
+       "version": 2
+      }
+     ],
+     "error": null,
+     "sql": "ALTER TABLE c32 ADD CONSTRAINT pos CHECK (v > 0)"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {}
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.constraints.pos=v > 0,delta.minReaderVersion=1,delta.minWriterVersion=3]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        1
+       ]
+      ]
+     },
+     "commits": [],
+     "error": {
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint pos (v > 0) violated by row with values:",
+      "parameters": {
+       "constraintName": "pos",
+       "expression": "(v > 0)",
+       "values": " - v : -1"
+      },
+      "sqlstate": "23001"
+     },
+     "sql": "INSERT INTO c32 VALUES (2, -1)"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {}
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.constraints.pos=v > 0,delta.minReaderVersion=1,delta.minWriterVersion=3]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        1
+       ]
+      ]
+     },
+     "commits": [],
+     "error": {
+      "condition": "DELTA_NEW_CHECK_CONSTRAINT_VIOLATION",
+      "message": "[DELTA_NEW_CHECK_CONSTRAINT_VIOLATION] 1 rows in spark_catalog.default.c32 violate the new CHECK constraint (v < 0)",
+      "parameters": {
+       "checkConstraint": "v < 0",
+       "numRows": "1",
+       "tableName": "spark_catalog.default.c32"
+      },
+      "sqlstate": "23512"
+     },
+     "sql": "ALTER TABLE c32 ADD CONSTRAINT neg CHECK (v < 0)"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {}
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.minReaderVersion=1,delta.minWriterVersion=3]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        1
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": true,
+          "isolationLevel": "Serializable",
+          "operation": "DROP CONSTRAINT",
+          "operationMetrics": {},
+          "operationParameters": {
+           "existed": "true",
+           "expr": "v > 0",
+           "name": "pos"
+          },
+          "readVersion": 2
+         }
+        },
+        {
+         "metaData": {
+          "configuration": {},
+          "format": {
+           "options": {},
+           "provider": "parquet"
+          },
+          "partitionColumns": [],
+          "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}"
+         }
+        }
+       ],
+       "version": 3
+      }
+     ],
+     "error": null,
+     "sql": "ALTER TABLE c32 DROP CONSTRAINT pos"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {}
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.minReaderVersion=1,delta.minWriterVersion=3]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        1
+       ]
+      ]
+     },
+     "commits": [],
+     "error": {
+      "condition": "DELTA_CONSTRAINT_DOES_NOT_EXIST",
+      "message": "[DELTA_CONSTRAINT_DOES_NOT_EXIST] Cannot drop nonexistent constraint nosuch from table `default`.`c32`. To avoid throwing an error, provide the parameter IF EXISTS or set the SQL session configuration spark.databricks.delta.constraints.assumesDropIfExists.enabled to true.",
+      "parameters": {
+       "confValue": "true",
+       "config": "spark.databricks.delta.constraints.assumesDropIfExists.enabled",
+       "constraintName": "nosuch",
+       "tableName": "`default`.`c32`"
+      },
+      "sqlstate": "42704"
+     },
+     "sql": "ALTER TABLE c32 DROP CONSTRAINT nosuch"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {}
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.minReaderVersion=1,delta.minWriterVersion=3]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        1
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": true,
+          "isolationLevel": "Serializable",
+          "operation": "DROP CONSTRAINT",
+          "operationMetrics": {},
+          "operationParameters": {
+           "existed": "false",
+           "name": "nosuch"
+          },
+          "readVersion": 3
+         }
+        },
+        {
+         "metaData": {
+          "configuration": {},
+          "format": {
+           "options": {},
+           "provider": "parquet"
+          },
+          "partitionColumns": [],
+          "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}"
+         }
+        }
+       ],
+       "version": 4
+      }
+     ],
+     "error": null,
+     "sql": "ALTER TABLE c32 DROP CONSTRAINT IF EXISTS nosuch"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {}
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.minReaderVersion=1,delta.minWriterVersion=3]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        1
+       ]
+      ]
+     },
+     "commits": [],
+     "error": {
+      "condition": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+      "message": "[UNSUPPORTED_FEATURE.TABLE_OPERATION] The feature is not supported: Table `spark_catalog`.`default`.`c32` does not support table constraint. Please check the current catalog and namespace to make sure the qualified table name is expected, and also check the catalog implementation which is configured by \"spark.sql.catalog\". SQLSTATE: 0A000",
+      "parameters": {
+       "operation": "table constraint",
+       "tableName": "`spark_catalog`.`default`.`c32`"
+      },
+      "sqlstate": "0A000"
+     },
+     "sql": "ALTER TABLE c32 ADD CONSTRAINT pk PRIMARY KEY (id)"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {}
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.minReaderVersion=1,delta.minWriterVersion=3]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        1
+       ]
+      ]
+     },
+     "commits": [],
+     "error": {
+      "condition": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+      "message": "[UNSUPPORTED_FEATURE.TABLE_OPERATION] The feature is not supported: Table `spark_catalog`.`default`.`c32` does not support table constraint. Please check the current catalog and namespace to make sure the qualified table name is expected, and also check the catalog implementation which is configured by \"spark.sql.catalog\". SQLSTATE: 0A000",
+      "parameters": {
+       "operation": "table constraint",
+       "tableName": "`spark_catalog`.`default`.`c32`"
+      },
+      "sqlstate": "0A000"
+     },
+     "sql": "ALTER TABLE c32 ADD CONSTRAINT u UNIQUE (id)"
+    }
+   ],
+   "table": "c32"
+  },
+  {
+   "case": "create_with_check",
+   "create": {
+    "error": {
+     "condition": "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+     "message": "[UNSUPPORTED_FEATURE.TABLE_OPERATION] The feature is not supported: Table `spark_catalog`.`default`.`c33` does not support table constraint. Please check the current catalog and namespace to make sure the qualified table name is expected, and also check the catalog implementation which is configured by \"spark.sql.catalog\". SQLSTATE: 0A000",
+     "parameters": {
+      "operation": "table constraint",
+      "tableName": "`spark_catalog`.`default`.`c33`"
+     },
+     "sqlstate": "0A000"
+    },
+    "read_error": {
+     "condition": "TABLE_OR_VIEW_NOT_FOUND",
+     "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `c33` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+     "parameters": {
+      "relationName": "`c33`",
+      "searchPath": "[`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]"
+     },
+     "sqlstate": "42P01"
+    },
+    "sql": "CREATE TABLE c33 (id BIGINT, v INT, CONSTRAINT pos CHECK (v > 0)) USING delta LOCATION '<path>'"
+   },
+   "steps": [
+    {
+     "error": {
+      "condition": "TABLE_OR_VIEW_NOT_FOUND",
+      "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `c33` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+      "parameters": {
+       "relationName": "`c33`",
+       "searchPath": "[`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]"
+      },
+      "sqlstate": "42P01"
+     },
+     "read_error": {
+      "condition": "TABLE_OR_VIEW_NOT_FOUND",
+      "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `c33` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+      "parameters": {
+       "relationName": "`c33`",
+       "searchPath": "[`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]"
+      },
+      "sqlstate": "42P01"
+     },
+     "sql": "INSERT INTO c33 VALUES (1, 1)"
+    },
+    {
+     "error": {
+      "condition": "TABLE_OR_VIEW_NOT_FOUND",
+      "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `c33` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+      "parameters": {
+       "relationName": "`c33`",
+       "searchPath": "[`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]"
+      },
+      "sqlstate": "42P01"
+     },
+     "read_error": {
+      "condition": "TABLE_OR_VIEW_NOT_FOUND",
+      "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `c33` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+      "parameters": {
+       "relationName": "`c33`",
+       "searchPath": "[`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]"
+      },
+      "sqlstate": "42P01"
+     },
+     "sql": "INSERT INTO c33 VALUES (2, -1)"
+    }
+   ],
+   "table": "c33"
+  },
+  {
+   "case": "create_generated_column",
+   "create": {
+    "after": {
+     "columns": [
+      [
+       "id",
+       "bigint",
+       true,
+       {}
+      ],
+      [
+       "v",
+       "int",
+       true,
+       {}
+      ],
+      [
+       "g",
+       "int",
+       true,
+       {}
+      ]
+     ],
+     "describe": [
+      [
+       "Provider",
+       "delta",
+       ""
+      ],
+      [
+       "Table Properties",
+       "[delta.feature.appendOnly=supported,delta.feature.generatedColumns=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+       ""
+      ]
+     ],
+     "rows": []
+    },
+    "commits": [
+     {
+      "actions": [
+       {
+        "commitInfo": {
+         "isBlindAppend": true,
+         "isolationLevel": "Serializable",
+         "operation": "CREATE TABLE",
+         "operationMetrics": {},
+         "operationParameters": {
+          "clusterBy": "[]",
+          "description": null,
+          "isManaged": "false",
+          "partitionBy": "[]",
+          "properties": "{}"
+         }
+        }
+       },
+       {
+        "metaData": {
+         "configuration": {},
+         "format": {
+          "options": {},
+          "provider": "parquet"
+         },
+         "partitionColumns": [],
+         "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}},{\"name\":\"g\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{\"delta.generationExpression\":\"v + 1\"}}]}"
+        }
+       },
+       {
+        "protocol": {
+         "minReaderVersion": 1,
+         "minWriterVersion": 7,
+         "writerFeatures": [
+          "generatedColumns",
+          "invariants",
+          "appendOnly"
+         ]
+        }
+       }
+      ],
+      "version": 0
+     }
+    ],
+    "error": null,
+    "sql": "CREATE TABLE c34 (id BIGINT, v INT, g INT GENERATED ALWAYS AS (v + 1)) USING delta LOCATION '<path>'"
+   },
+   "steps": [
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {}
+       ],
+       [
+        "g",
+        "int",
+        true,
+        {}
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.appendOnly=supported,delta.feature.generatedColumns=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        1,
+        2
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": true,
+          "isolationLevel": "Serializable",
+          "operation": "WRITE",
+          "operationMetrics": {
+           "numFiles": "1",
+           "numOutputBytes": "914",
+           "numOutputRows": "1"
+          },
+          "operationParameters": {
+           "mode": "Append",
+           "partitionBy": "[]"
+          },
+          "readVersion": 0
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {},
+          "path": "part-00000-0040e25f-4354-4c38-8ece-2b6a5be44a0a-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"v\":1,\"g\":2},\"maxValues\":{\"id\":1,\"v\":1,\"g\":2},\"nullCount\":{\"id\":0,\"v\":0,\"g\":0}}"
+         }
+        }
+       ],
+       "version": 1
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO c34 (id, v) VALUES (1, 1)"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {}
+       ],
+       [
+        "g",
+        "int",
+        true,
+        {}
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.appendOnly=supported,delta.feature.generatedColumns=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        1,
+        2
+       ]
+      ]
+     },
+     "commits": [],
+     "error": {
+      "condition": "DELTA_VIOLATE_CONSTRAINT_WITH_VALUES",
+      "jvm_class": "org.apache.spark.sql.delta.schema.DeltaInvariantViolationException",
+      "message": "[DELTA_VIOLATE_CONSTRAINT_WITH_VALUES] CHECK constraint Generated Column (g <=> (v + 1)) violated by row with values:",
+      "parameters": {
+       "constraintName": "Generated Column",
+       "expression": "(g <=> (v + 1))",
+       "values": " - g : 99\n - v : 2"
+      },
+      "sqlstate": "23001"
+     },
+     "sql": "INSERT INTO c34 VALUES (2, 2, 99)"
+    }
+   ],
+   "table": "c34"
+  },
+  {
+   "case": "add_generated_column",
+   "create": {
+    "after": {
+     "columns": [
+      [
+       "id",
+       "bigint",
+       true,
+       {}
+      ],
+      [
+       "v",
+       "int",
+       true,
+       {}
+      ]
+     ],
+     "describe": [
+      [
+       "Provider",
+       "delta",
+       ""
+      ],
+      [
+       "Table Properties",
+       "[delta.minReaderVersion=1,delta.minWriterVersion=2]",
+       ""
+      ]
+     ],
+     "rows": []
+    },
+    "commits": [
+     {
+      "actions": [
+       {
+        "commitInfo": {
+         "isBlindAppend": true,
+         "isolationLevel": "Serializable",
+         "operation": "CREATE TABLE",
+         "operationMetrics": {},
+         "operationParameters": {
+          "clusterBy": "[]",
+          "description": null,
+          "isManaged": "false",
+          "partitionBy": "[]",
+          "properties": "{}"
+         }
+        }
+       },
+       {
+        "metaData": {
+         "configuration": {},
+         "format": {
+          "options": {},
+          "provider": "parquet"
+         },
+         "partitionColumns": [],
+         "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}"
+        }
+       },
+       {
+        "protocol": {
+         "minReaderVersion": 1,
+         "minWriterVersion": 2
+        }
+       }
+      ],
+      "version": 0
+     }
+    ],
+    "error": null,
+    "sql": "CREATE TABLE c35 (id BIGINT, v INT) USING delta LOCATION '<path>'"
+   },
+   "steps": [
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {}
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.minReaderVersion=1,delta.minWriterVersion=2]",
+        ""
+       ]
+      ],
       "rows": []
      },
      "commits": [],
@@ -9071,10 +10326,584 @@
       },
       "sqlstate": "42601"
      },
-     "sql": "ALTER TABLE c32 ADD COLUMN i BIGINT GENERATED ALWAYS AS IDENTITY"
+     "sql": "ALTER TABLE c35 ADD COLUMN g INT GENERATED ALWAYS AS (v + 1)"
     }
    ],
-   "table": "c32"
+   "table": "c35"
+  },
+  {
+   "case": "create_identity_always",
+   "create": {
+    "after": {
+     "columns": [
+      [
+       "id",
+       "bigint",
+       true,
+       {}
+      ],
+      [
+       "v",
+       "int",
+       true,
+       {}
+      ]
+     ],
+     "describe": [
+      [
+       "Provider",
+       "delta",
+       ""
+      ],
+      [
+       "Table Properties",
+       "[delta.feature.appendOnly=supported,delta.feature.identityColumns=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+       ""
+      ]
+     ],
+     "rows": []
+    },
+    "commits": [
+     {
+      "actions": [
+       {
+        "commitInfo": {
+         "isBlindAppend": true,
+         "isolationLevel": "Serializable",
+         "operation": "CREATE TABLE",
+         "operationMetrics": {},
+         "operationParameters": {
+          "clusterBy": "[]",
+          "description": null,
+          "isManaged": "false",
+          "partitionBy": "[]",
+          "properties": "{}"
+         }
+        }
+       },
+       {
+        "metaData": {
+         "configuration": {},
+         "format": {
+          "options": {},
+          "provider": "parquet"
+         },
+         "partitionColumns": [],
+         "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{\"delta.identity.step\":1,\"delta.identity.allowExplicitInsert\":false,\"delta.identity.start\":1}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}"
+        }
+       },
+       {
+        "protocol": {
+         "minReaderVersion": 1,
+         "minWriterVersion": 7,
+         "writerFeatures": [
+          "identityColumns",
+          "invariants",
+          "appendOnly"
+         ]
+        }
+       }
+      ],
+      "version": 0
+     }
+    ],
+    "error": null,
+    "sql": "CREATE TABLE c36 (id BIGINT GENERATED ALWAYS AS IDENTITY, v INT) USING delta LOCATION '<path>'"
+   },
+   "steps": [
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {}
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.appendOnly=supported,delta.feature.identityColumns=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        1
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": true,
+          "isolationLevel": "Serializable",
+          "operation": "WRITE",
+          "operationMetrics": {
+           "numFiles": "1",
+           "numOutputBytes": "698",
+           "numOutputRows": "1"
+          },
+          "operationParameters": {
+           "mode": "Append",
+           "partitionBy": "[]"
+          },
+          "readVersion": 0,
+          "tags": {
+           "delta.identity.schemaUpdate": "true"
+          }
+         }
+        },
+        {
+         "metaData": {
+          "configuration": {},
+          "format": {
+           "options": {},
+           "provider": "parquet"
+          },
+          "partitionColumns": [],
+          "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{\"delta.identity.highWaterMark\":1,\"delta.identity.step\":1,\"delta.identity.allowExplicitInsert\":false,\"delta.identity.start\":1}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}"
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {},
+          "path": "part-00000-3bae5a47-aaf5-4594-8a7b-0bb57e7c7506-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"v\":1},\"maxValues\":{\"id\":1,\"v\":1},\"nullCount\":{\"id\":0,\"v\":0}}"
+         }
+        }
+       ],
+       "version": 1
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO c36 (v) VALUES (1)"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {}
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.appendOnly=supported,delta.feature.identityColumns=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        1,
+        1
+       ]
+      ]
+     },
+     "commits": [],
+     "error": {
+      "condition": "DELTA_IDENTITY_COLUMNS_EXPLICIT_INSERT_NOT_SUPPORTED",
+      "message": "[DELTA_IDENTITY_COLUMNS_EXPLICIT_INSERT_NOT_SUPPORTED] Providing values for GENERATED ALWAYS AS IDENTITY column id is not supported.",
+      "parameters": {
+       "colName": "id"
+      },
+      "sqlstate": "42808"
+     },
+     "sql": "INSERT INTO c36 (id, v) VALUES (5, 1)"
+    }
+   ],
+   "table": "c36"
+  },
+  {
+   "case": "create_identity_by_default",
+   "create": {
+    "after": {
+     "columns": [
+      [
+       "id",
+       "bigint",
+       true,
+       {}
+      ],
+      [
+       "v",
+       "int",
+       true,
+       {}
+      ]
+     ],
+     "describe": [
+      [
+       "Provider",
+       "delta",
+       ""
+      ],
+      [
+       "Table Properties",
+       "[delta.feature.appendOnly=supported,delta.feature.identityColumns=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+       ""
+      ]
+     ],
+     "rows": []
+    },
+    "commits": [
+     {
+      "actions": [
+       {
+        "commitInfo": {
+         "isBlindAppend": true,
+         "isolationLevel": "Serializable",
+         "operation": "CREATE TABLE",
+         "operationMetrics": {},
+         "operationParameters": {
+          "clusterBy": "[]",
+          "description": null,
+          "isManaged": "false",
+          "partitionBy": "[]",
+          "properties": "{}"
+         }
+        }
+       },
+       {
+        "metaData": {
+         "configuration": {},
+         "format": {
+          "options": {},
+          "provider": "parquet"
+         },
+         "partitionColumns": [],
+         "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{\"delta.identity.step\":5,\"delta.identity.allowExplicitInsert\":true,\"delta.identity.start\":10}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}"
+        }
+       },
+       {
+        "protocol": {
+         "minReaderVersion": 1,
+         "minWriterVersion": 7,
+         "writerFeatures": [
+          "identityColumns",
+          "invariants",
+          "appendOnly"
+         ]
+        }
+       }
+      ],
+      "version": 0
+     }
+    ],
+    "error": null,
+    "sql": "CREATE TABLE c37 (id BIGINT GENERATED BY DEFAULT AS IDENTITY (START WITH 10 INCREMENT BY 5), v INT) USING delta LOCATION '<path>'"
+   },
+   "steps": [
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {}
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.appendOnly=supported,delta.feature.identityColumns=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        10,
+        1
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": true,
+          "isolationLevel": "Serializable",
+          "operation": "WRITE",
+          "operationMetrics": {
+           "numFiles": "1",
+           "numOutputBytes": "697",
+           "numOutputRows": "1"
+          },
+          "operationParameters": {
+           "mode": "Append",
+           "partitionBy": "[]"
+          },
+          "readVersion": 0,
+          "tags": {
+           "delta.identity.schemaUpdate": "true"
+          }
+         }
+        },
+        {
+         "metaData": {
+          "configuration": {},
+          "format": {
+           "options": {},
+           "provider": "parquet"
+          },
+          "partitionColumns": [],
+          "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{\"delta.identity.highWaterMark\":10,\"delta.identity.step\":5,\"delta.identity.allowExplicitInsert\":true,\"delta.identity.start\":10}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}"
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {},
+          "path": "part-00000-9106f902-16d4-4a45-b140-7c983ed0539b-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":10,\"v\":1},\"maxValues\":{\"id\":10,\"v\":1},\"nullCount\":{\"id\":0,\"v\":0}}"
+         }
+        }
+       ],
+       "version": 1
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO c37 (v) VALUES (1)"
+    },
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {}
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.feature.appendOnly=supported,delta.feature.identityColumns=supported,delta.feature.invariants=supported,delta.minReaderVersion=1,delta.minWriterVersion=7]",
+        ""
+       ]
+      ],
+      "rows": [
+       [
+        5,
+        1
+       ],
+       [
+        10,
+        1
+       ]
+      ]
+     },
+     "commits": [
+      {
+       "actions": [
+        {
+         "commitInfo": {
+          "isBlindAppend": true,
+          "isolationLevel": "Serializable",
+          "operation": "WRITE",
+          "operationMetrics": {
+           "numFiles": "1",
+           "numOutputBytes": "698",
+           "numOutputRows": "1"
+          },
+          "operationParameters": {
+           "mode": "Append",
+           "partitionBy": "[]"
+          },
+          "readVersion": 1
+         }
+        },
+        {
+         "add": {
+          "dataChange": true,
+          "partitionValues": {},
+          "path": "part-00000-621c9414-15f6-42fa-8f0b-b8f803e0aa38-c000.snappy.parquet",
+          "stats": "{\"numRecords\":1,\"minValues\":{\"id\":5,\"v\":1},\"maxValues\":{\"id\":5,\"v\":1},\"nullCount\":{\"id\":0,\"v\":0}}"
+         }
+        }
+       ],
+       "version": 2
+      }
+     ],
+     "error": null,
+     "sql": "INSERT INTO c37 (id, v) VALUES (5, 1)"
+    }
+   ],
+   "table": "c37"
+  },
+  {
+   "case": "add_identity_column",
+   "create": {
+    "after": {
+     "columns": [
+      [
+       "id",
+       "bigint",
+       true,
+       {}
+      ],
+      [
+       "v",
+       "int",
+       true,
+       {}
+      ]
+     ],
+     "describe": [
+      [
+       "Provider",
+       "delta",
+       ""
+      ],
+      [
+       "Table Properties",
+       "[delta.minReaderVersion=1,delta.minWriterVersion=2]",
+       ""
+      ]
+     ],
+     "rows": []
+    },
+    "commits": [
+     {
+      "actions": [
+       {
+        "commitInfo": {
+         "isBlindAppend": true,
+         "isolationLevel": "Serializable",
+         "operation": "CREATE TABLE",
+         "operationMetrics": {},
+         "operationParameters": {
+          "clusterBy": "[]",
+          "description": null,
+          "isManaged": "false",
+          "partitionBy": "[]",
+          "properties": "{}"
+         }
+        }
+       },
+       {
+        "metaData": {
+         "configuration": {},
+         "format": {
+          "options": {},
+          "provider": "parquet"
+         },
+         "partitionColumns": [],
+         "schemaString": "{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"v\",\"type\":\"integer\",\"nullable\":true,\"metadata\":{}}]}"
+        }
+       },
+       {
+        "protocol": {
+         "minReaderVersion": 1,
+         "minWriterVersion": 2
+        }
+       }
+      ],
+      "version": 0
+     }
+    ],
+    "error": null,
+    "sql": "CREATE TABLE c38 (id BIGINT, v INT) USING delta LOCATION '<path>'"
+   },
+   "steps": [
+    {
+     "after": {
+      "columns": [
+       [
+        "id",
+        "bigint",
+        true,
+        {}
+       ],
+       [
+        "v",
+        "int",
+        true,
+        {}
+       ]
+      ],
+      "describe": [
+       [
+        "Provider",
+        "delta",
+        ""
+       ],
+       [
+        "Table Properties",
+        "[delta.minReaderVersion=1,delta.minWriterVersion=2]",
+        ""
+       ]
+      ],
+      "rows": []
+     },
+     "commits": [],
+     "error": {
+      "condition": "PARSE_SYNTAX_ERROR",
+      "message": "",
+      "parameters": {
+       "error": "'GENERATED'",
+       "hint": ""
+      },
+      "sqlstate": "42601"
+     },
+     "sql": "ALTER TABLE c38 ADD COLUMN i BIGINT GENERATED ALWAYS AS IDENTITY"
+    }
+   ],
+   "table": "c38"
   },
   {
    "case": "default_and_check_together",
@@ -9155,7 +10984,7 @@
      }
     ],
     "error": null,
-    "sql": "CREATE TABLE c33 (id BIGINT, v INT DEFAULT 5) USING delta  TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'supported') LOCATION '<path>'"
+    "sql": "CREATE TABLE c39 (id BIGINT, v INT DEFAULT 5) USING delta  TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'supported') LOCATION '<path>'"
    },
    "steps": [
     {
@@ -9236,7 +11065,7 @@
       }
      ],
      "error": null,
-     "sql": "ALTER TABLE c33 ADD CONSTRAINT pos CHECK (v > 0)"
+     "sql": "ALTER TABLE c39 ADD CONSTRAINT pos CHECK (v > 0)"
     },
     {
      "after": {
@@ -9299,7 +11128,7 @@
          "add": {
           "dataChange": true,
           "partitionValues": {},
-          "path": "part-00000-1a0f4865-b36b-453f-83d6-8775f27027c6-c000.snappy.parquet",
+          "path": "part-00000-ed0bb781-72a2-4a01-96fa-05ab19ed1e1a-c000.snappy.parquet",
           "stats": "{\"numRecords\":1,\"minValues\":{\"id\":1,\"v\":5},\"maxValues\":{\"id\":1,\"v\":5},\"nullCount\":{\"id\":0,\"v\":0}}"
          }
         }
@@ -9308,10 +11137,10 @@
       }
      ],
      "error": null,
-     "sql": "INSERT INTO c33 (id) VALUES (1)"
+     "sql": "INSERT INTO c39 (id) VALUES (1)"
     }
    ],
-   "table": "c33"
+   "table": "c39"
   }
  ],
  "delta_spark": "4.4.1",

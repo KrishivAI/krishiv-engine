@@ -9,6 +9,89 @@ use krishiv_sql::ast::{Expr, ExprKind, Query, SetExprKind};
 use super::*;
 
 impl Session {
+    /// The columns of the Delta table `source` reads, each with its `CURRENT_DEFAULT` as the log
+    /// has it now: delta-spark fills an omitted column from the statement's own snapshot, so a
+    /// default another writer changed, or a table by path (no catalog entry), is read here and
+    /// not from a catalog entry's copy.
+    #[cfg(feature = "delta")]
+    async fn logged_columns(
+        &self,
+        source: &krishiv_plan::ReadSource,
+        label: Option<String>,
+        env: &crate::session::QueryEnv,
+    ) -> Result<Vec<StoreColumn>, KrishivError> {
+        let columns = env.catalog.delta.columns(source, label.clone()).await?;
+        let defaults = env.catalog.delta.column_defaults(source, label).await?;
+        Ok(columns
+            .iter()
+            .map(|c| {
+                let mut column =
+                    StoreColumn::plain(c.name.clone(), c.data_type.clone(), c.nullable);
+                column.default = defaults
+                    .iter()
+                    .find(|(n, _)| *n == c.name)
+                    .and_then(|(_, d)| d.clone());
+                column
+            })
+            .collect())
+    }
+
+    /// `table` with the defaults of a Delta table read from its log now (see
+    /// [`Self::logged_columns`]); any other table as it is.
+    ///
+    /// # Errors
+    /// The log's read errors.
+    pub(super) async fn with_logged_defaults(
+        &self,
+        table: Arc<crate::store::CatalogTable>,
+        env: &crate::session::QueryEnv,
+    ) -> Result<Arc<crate::store::CatalogTable>, KrishivError> {
+        #[cfg(feature = "delta")]
+        if super::is_delta_table(&table) {
+            let source = crate::catalog::table_source(&table);
+            let label = Some(format!("{}.{}", table.namespace, table.name));
+            let logged = self.logged_columns(&source, label, env).await?;
+            let mut fresh = (*table).clone();
+            for column in &mut fresh.columns {
+                if let Some(l) = logged.iter().find(|l| l.name == column.name) {
+                    column.default.clone_from(&l.default);
+                }
+            }
+            return Ok(Arc::new(fresh));
+        }
+        let _ = env;
+        Ok(table)
+    }
+
+    /// The columns of the row-level target `(name, quoted)` of an `UPDATE` or `MERGE`: a Delta
+    /// table's (by name or by path) as its log has them now, any other table's from its catalog
+    /// entry; `None` when there is no entry.
+    ///
+    /// # Errors
+    /// The log's read errors.
+    pub(super) async fn target_columns(
+        &self,
+        name: &super::TableName,
+        quoted: &str,
+        env: &crate::session::QueryEnv,
+    ) -> Result<Option<Vec<StoreColumn>>, KrishivError> {
+        use crate::store::CatalogStore as _;
+        #[cfg(feature = "delta")]
+        if let Some(path) = quoted
+            .strip_prefix("delta.`")
+            .and_then(|r| r.strip_suffix('`'))
+        {
+            let source = super::delta_source(&self.qualify_path(&path.replace("``", "`"))?);
+            return Ok(Some(self.logged_columns(&source, None, env).await?));
+        }
+        let _ = quoted;
+        let Some(entry) = self.state.catalog.store.table(&name.namespace, &name.name) else {
+            return Ok(None);
+        };
+        let entry = self.with_logged_defaults(entry, env).await?;
+        Ok(Some(entry.columns.clone()))
+    }
+
     /// `query` with each bare `DEFAULT` of its `VALUES` rows replaced by the default of the column
     /// it lands in: `listed` names the target columns, else they are `columns` (the table's, without
     /// the static partition columns) by position. A query that is not `VALUES` is returned as is.
@@ -38,16 +121,18 @@ impl Session {
         if !found {
             return Ok(None);
         }
-        let target: Vec<&StoreColumn> = if listed.is_empty() {
-            columns.iter().collect()
+        // By position: a listed name that is no column leaves its value as written (a later step
+        // raises the unknown column) and never shifts the defaults of the values after it.
+        let target: Vec<Option<&StoreColumn>> = if listed.is_empty() {
+            columns.iter().map(Some).collect()
         } else {
             listed
                 .iter()
-                .filter_map(|n| columns.iter().find(|c| c.name.eq_ignore_ascii_case(n)))
+                .map(|n| columns.iter().find(|c| c.name.eq_ignore_ascii_case(n)))
                 .collect()
         };
         let options = self.parser_options();
-        let fill = |item: &Expr, column: Option<&&StoreColumn>| -> Result<Expr, KrishivError> {
+        let fill = |item: &Expr, column: Option<&StoreColumn>| -> Result<Expr, KrishivError> {
             if !crate::command::is_bare_default(item) {
                 // `DEFAULT + 1`: it cannot read a default there (Spark's `DEFAULT_PLACEMENT_INVALID`).
                 if crate::command::contains_default(item) {
@@ -74,16 +159,16 @@ impl Session {
                 for row in &mut v.rows {
                     if let ExprKind::Row(items) = &mut row.kind {
                         for (i, item) in items.iter_mut().enumerate() {
-                            item.expr = fill(&item.expr, target.get(i))?;
+                            item.expr = fill(&item.expr, target.get(i).copied().flatten())?;
                         }
                     } else {
-                        *row = fill(row, target.first())?;
+                        *row = fill(row, target.first().copied().flatten())?;
                     }
                 }
             }
             SetExprKind::Select(select) => {
                 for (i, item) in select.projection.iter_mut().enumerate() {
-                    item.expr = fill(&item.expr, target.get(i))?;
+                    item.expr = fill(&item.expr, target.get(i).copied().flatten())?;
                 }
             }
             _ => {}

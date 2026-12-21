@@ -165,7 +165,11 @@ impl NewDeltaTable {
             Some(key)
                 if properties
                     .get(&key)
-                    .is_some_and(|v| v.eq_ignore_ascii_case("supported")) =>
+                    // `'enabled'` as well: delta-spark makes the same table (`DEFAULTS.json`
+                    // `create_feature_enabled`).
+                    .is_some_and(|v| {
+                        v.eq_ignore_ascii_case("supported") || v.eq_ignore_ascii_case("enabled")
+                    }) =>
             {
                 properties.remove(&key);
                 true

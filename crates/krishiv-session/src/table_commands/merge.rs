@@ -77,7 +77,6 @@ use crate::Column;
 use crate::dataframe::{DataFrame, JoinType};
 use crate::functions::{call_function, col, expr, lit};
 use crate::session::{Session, internal};
-use crate::store::CatalogStore as _;
 
 /// The rewrite's option holding the statement's counts, a JSON object: `source_rows`,
 /// `matched_updated`, `matched_deleted`, `not_matched_by_source_updated`,
@@ -955,7 +954,8 @@ impl Session {
         // `DEFAULT` in a clause: delta-spark 4.4.1 on Spark 4.2.0 fails there with an
         // `INTERNAL_ERROR` (its `DELTA_MERGE_UNRESOLVED_EXPRESSION` is missing from Spark's
         // registry, `DEFAULTS.json` `update_and_merge`), so Krishiv refuses it by name rather than
-        // guess what it would write. An `INSERT` column list that leaves a column out still takes
+        // guess what it would write. The refusal covers every MERGE target, not only Delta
+        // (a `DEFAULT` there wrote NULL before). An `INSERT` column list that leaves a column out still takes
         // the column's default.
         let defaulted = m.clauses.iter().any(|c| match &c.action {
             MergeAction::Update(assignments) => assignments
@@ -973,6 +973,8 @@ impl Session {
             }
             .into());
         }
+        // The target's columns and defaults as its log has them now (a path target has no entry).
+        let target_columns = self.target_columns(&name, &quoted, &env).await?;
         let slice = |span: krishiv_sql::ast::Span| {
             original
                 .get(span.start..span.end)
@@ -1087,9 +1089,8 @@ impl Session {
                     // A column the clause leaves out takes its default (Spark's
                     // `ResolveDefaultColumns` on the `INSERT` action; `DEFAULTS.json`
                     // `update_and_merge`), else `NULL`.
-                    if let Some(entry) = self.state.catalog.store.table(&name.namespace, &name.name)
-                    {
-                        for c in &entry.columns {
+                    if let Some(columns) = &target_columns {
+                        for c in columns {
                             let written = assignments
                                 .iter()
                                 .any(|a| !a.nested && a.column.eq_ignore_ascii_case(&c.name));
