@@ -1,0 +1,346 @@
+{
+ "format_version": 1,
+ "spark_version": "4.2.0",
+ "status": "oracle",
+ "generator": "tests/scripts/gen_streaming_rate_goldens.py",
+ "mode": "local[2], in-memory catalog, session time zone UTC, shuffle partitions 2",
+ "cases": [
+  {
+   "id": "micro-batch-defaults",
+   "what": "rowsPerBatch = 3, every other option at its default.",
+   "observed": {
+    "schema": "struct<timestamp:timestamp,value:bigint>",
+    "calls": [
+     {
+      "batchId": 0,
+      "rows": [
+       [
+        0,
+        0
+       ],
+       [
+        0,
+        1
+       ],
+       [
+        0,
+        2
+       ]
+      ]
+     },
+     {
+      "batchId": 1,
+      "rows": [
+       [
+        1000,
+        3
+       ],
+       [
+        1000,
+        4
+       ],
+       [
+        1000,
+        5
+       ]
+      ]
+     },
+     {
+      "batchId": 2,
+      "rows": [
+       [
+        2000,
+        6
+       ],
+       [
+        2000,
+        7
+       ],
+       [
+        2000,
+        8
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "micro-batch-start-and-advance",
+   "what": "A start timestamp and a 250 ms advance per batch.",
+   "observed": {
+    "schema": "struct<timestamp:timestamp,value:bigint>",
+    "calls": [
+     {
+      "batchId": 0,
+      "rows": [
+       [
+        5000,
+        0
+       ],
+       [
+        5000,
+        1
+       ],
+       [
+        5000,
+        2
+       ],
+       [
+        5000,
+        3
+       ]
+      ]
+     },
+     {
+      "batchId": 1,
+      "rows": [
+       [
+        5250,
+        4
+       ],
+       [
+        5250,
+        5
+       ],
+       [
+        5250,
+        6
+       ],
+       [
+        5250,
+        7
+       ]
+      ]
+     },
+     {
+      "batchId": 2,
+      "rows": [
+       [
+        5500,
+        8
+       ],
+       [
+        5500,
+        9
+       ],
+       [
+        5500,
+        10
+       ],
+       [
+        5500,
+        11
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "micro-batch-partitions",
+   "what": "Five rows per batch over two partitions.",
+   "observed": {
+    "schema": "struct<timestamp:timestamp,value:bigint>",
+    "calls": [
+     {
+      "batchId": 0,
+      "rows": [
+       [
+        0,
+        0
+       ],
+       [
+        0,
+        1
+       ],
+       [
+        0,
+        2
+       ],
+       [
+        0,
+        3
+       ],
+       [
+        0,
+        4
+       ]
+      ]
+     },
+     {
+      "batchId": 1,
+      "rows": [
+       [
+        1000,
+        5
+       ],
+       [
+        1000,
+        6
+       ],
+       [
+        1000,
+        7
+       ],
+       [
+        1000,
+        8
+       ],
+       [
+        1000,
+        9
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "micro-batch-missing-rows-per-batch",
+   "what": "rate-micro-batch with no rowsPerBatch.",
+   "observed": {
+    "error": {
+     "kind": "error",
+     "python_type": "IllegalArgumentException",
+     "condition": null,
+     "sqlstate": null,
+     "parameters": null,
+     "message": "Invalid value '0'. The option 'rowsPerBatch' must be positive"
+    }
+   }
+  },
+  {
+   "id": "micro-batch-rows-per-batch-zero",
+   "what": "rowsPerBatch = 0.",
+   "observed": {
+    "error": {
+     "kind": "error",
+     "python_type": "IllegalArgumentException",
+     "condition": null,
+     "sqlstate": null,
+     "parameters": null,
+     "message": "Invalid value '0'. The option 'rowsPerBatch' must be positive"
+    }
+   }
+  },
+  {
+   "id": "micro-batch-partitions-zero",
+   "what": "numPartitions = 0.",
+   "observed": {
+    "error": {
+     "kind": "error",
+     "python_type": "IllegalArgumentException",
+     "condition": null,
+     "sqlstate": null,
+     "parameters": null,
+     "message": "Invalid value '0'. The option 'numPartitions' must be positive"
+    }
+   }
+  },
+  {
+   "id": "micro-batch-advance-zero",
+   "what": "advanceMillisPerBatch = 0.",
+   "observed": {
+    "schema": "struct<timestamp:timestamp,value:bigint>",
+    "calls": [
+     {
+      "batchId": 0,
+      "rows": [
+       [
+        0,
+        0
+       ]
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "micro-batch-start-negative",
+   "what": "startTimestamp = -1.",
+   "observed": {
+    "error": {
+     "kind": "error",
+     "python_type": "IllegalArgumentException",
+     "condition": null,
+     "sqlstate": null,
+     "parameters": null,
+     "message": "Invalid value '-1'. The option 'startTimestamp' must be non-negative"
+    }
+   }
+  },
+  {
+   "id": "rate-rows-per-second-zero",
+   "what": "rate with rowsPerSecond = 0.",
+   "observed": {
+    "error": {
+     "kind": "error",
+     "python_type": "IllegalArgumentException",
+     "condition": null,
+     "sqlstate": null,
+     "parameters": null,
+     "message": "Invalid value '0'. The option 'rowsPerSecond' must be positive"
+    }
+   }
+  },
+  {
+   "id": "rate-rows-per-second-text",
+   "what": "rate with rowsPerSecond = abc.",
+   "observed": {
+    "error": {
+     "kind": "error",
+     "python_type": "NumberFormatException",
+     "condition": null,
+     "sqlstate": null,
+     "parameters": null,
+     "message": "For input string: \"abc\""
+    }
+   }
+  },
+  {
+   "id": "rate-partitions-zero",
+   "what": "rate with numPartitions = 0.",
+   "observed": {
+    "error": {
+     "kind": "error",
+     "python_type": "IllegalArgumentException",
+     "condition": null,
+     "sqlstate": null,
+     "parameters": null,
+     "message": "Invalid value '0'. The option 'numPartitions' must be positive"
+    }
+   }
+  },
+  {
+   "id": "rate-ramp-up-text",
+   "what": "rate with rampUpTime = abc.",
+   "observed": {
+    "error": {
+     "kind": "error",
+     "python_type": "NumberFormatException",
+     "condition": null,
+     "sqlstate": null,
+     "parameters": null,
+     "message": "Time must be specified as seconds (s), milliseconds (ms), microseconds (us), minutes (m or min), hour (h), or day (d). E.g. 50s, 100ms, or 250us."
+    }
+   }
+  },
+  {
+   "id": "rate-user-schema",
+   "what": "rate with a user-specified schema.",
+   "observed": {
+    "error": {
+     "kind": "error",
+     "python_type": "UnsupportedOperationException",
+     "condition": "_LEGACY_ERROR_TEMP_2242",
+     "sqlstate": null,
+     "parameters": {
+      "provider": "RateStreamProvider"
+     },
+     "message": "RateStreamProvider source does not support user-specified schema."
+    }
+   }
+  }
+ ]
+}
