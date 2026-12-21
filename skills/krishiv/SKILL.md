@@ -1,21 +1,21 @@
 ---
 name: krishiv
-description: Write or fix PySpark code, Spark SQL, Python UDFs and PySpark tests that run on Krishiv, a Spark-compatible engine without a JVM. Use when a project imports krishiv, calls krishiv.session(), or moves a PySpark job to Krishiv.
+description: Write or fix PySpark code, Spark SQL, Python UDFs and PySpark tests that run on Krishiv, an engine compatible with Apache Spark that has no JVM. Use when a project imports krishiv, calls krishiv.session(), or moves a PySpark job to Krishiv.
 ---
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
 # Krishiv for coding agents
 
-Krishiv keeps the PySpark API and the Spark SQL dialect and runs in the Python process, with no JVM.
+Krishiv keeps the PySpark API and the Apache Spark SQL dialect and runs in the Python process, with no JVM.
 Every snippet below was run against the `krishiv==0.3.2` wheel. The full list of differences is in
 `docs/concepts/known-differences.md`; check it before you claim that Krishiv matches Spark on a point.
 
 ## Install
 
 ```bash
-pip install "krishiv[pyarrow]"            # collect() and toArrow() need pyarrow
-pip install "krishiv[pandas]"             # pandas UDFs and toPandas() need pandas >= 2.2
+pip install krishiv                       # pyarrow is a base dependency: collect() and toArrow() work
+pip install "krishiv[pandas]" "pandas<3"  # pandas UDFs and toPandas() need pandas >= 2.2; pandas 3 is not yet tested
 ```
 
 Python 3.11 or newer.
@@ -81,7 +81,7 @@ assert [tuple(r) for r in spark.sql("SELECT plus_one(1)").collect()] == [(2,)]
 ```
 
 Without the `pandas` extra, a UDF runs on the Arrow path and Krishiv prints a warning. Its result coercion can
-differ from Spark's pickled path in some cases. Install `krishiv[pandas]` to silence it and match the pandas path.
+differ from Spark's pickled path in some cases. Install `"krishiv[pandas]" "pandas<3"` to remove the warning; the result of the example above does not change.
 
 ## Functions that are not there
 
