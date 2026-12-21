@@ -1270,6 +1270,9 @@ impl<'a> Planner<'a> {
                 })
         };
         let scan = narrowed.as_ref().unwrap_or(scan);
+        let whole = filter;
+        let (pushable, again) = variant::split_filter(scan, filter, self.env.ansi);
+        let filter = pushable.as_ref();
         let mut projection = Vec::with_capacity(scan.output.len());
         for c in &scan.output[..scan.output.len() - hidden] {
             let field = table
@@ -1324,8 +1327,12 @@ impl<'a> Planner<'a> {
             filters: pushed,
             row_id,
             metadata,
+            variant_requests: scan.variant_requests.clone(),
             ..ScanPushdowns::default()
         };
+        if let Some(v) = variant::shown(scan) {
+            detail.push_str(&format!(", {v}"));
+        }
         let bound = decision.as_ref().map(|d| Arc::clone(&d.bound));
         if let Some(d) = &decision
             && !d.shown.is_empty()
@@ -1354,6 +1361,8 @@ impl<'a> Planner<'a> {
                 .zip(&projection)
                 .map(|(c, column)| Site {
                     attr: c.id,
+                    partition: factory.is_partition_column(column),
+                    dpp_only: false,
                     column: column.clone(),
                     scan: id,
                     scan_rows,
@@ -1397,8 +1406,14 @@ impl<'a> Planner<'a> {
             sites,
             placement: Placement::Unknown,
         };
-        if let Some(predicate) = filter {
+        if let Some(predicate) = whole {
             self.no_runtime_filters_before(&mut planned, predicate);
+        }
+        if variant::may_raise(scan) {
+            no_runtime_filters_under(&mut planned);
+        }
+        if let (true, Some(predicate)) = (again, whole) {
+            return self.filter(planned, predicate);
         }
         match (decision, filter) {
             (Some(d), _) => match d.residual {
@@ -1923,7 +1938,7 @@ impl<'a> Planner<'a> {
         let site = input
             .sites
             .iter()
-            .find(|s| s.attr == attr && s.scan == scan.id)?;
+            .find(|s| s.attr == attr && s.scan == scan.id && !s.dpp_only)?;
         let id = FilterId(self.next_filter);
         self.next_filter += 1;
         self.scan_filters
@@ -1933,6 +1948,7 @@ impl<'a> Planner<'a> {
                 id,
                 column: site.column.clone(),
                 key_type,
+                spark_dpp: false,
             });
         Some(id)
     }
@@ -1980,6 +1996,7 @@ impl<'a> Planner<'a> {
 #[cfg(test)]
 mod attach_tests;
 mod passes;
+mod variant;
 pub use passes::DefaultPlanner;
 
 pub(super) mod util;

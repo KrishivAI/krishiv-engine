@@ -28,11 +28,14 @@
 #![forbid(unsafe_code)]
 
 pub mod avro;
+mod binary_file;
+pub mod calendar_switch;
 mod commit;
 pub mod commit_log;
 mod constants;
 pub mod csv;
 mod error;
+pub mod excel;
 mod format;
 pub mod io;
 pub mod json;
@@ -63,11 +66,14 @@ mod take;
 pub mod text;
 pub mod text_format;
 mod write;
+pub mod xml;
+pub mod xml_format;
 
 pub use avro::AvroFormat;
 pub use commit::{DirectoryWrite, SUCCESS_MARKER, SaveMode};
 pub use csv::CsvFormat;
 pub use error::{FormatError, FormatResult, Result, check_declared_schema};
+pub use excel::ExcelFormat;
 pub use format::{
     AsyncDecoder, Capabilities, Decoder, Encoder, FileFormat, FileMetadata, Granularity,
     MetadataNeeds, PushReadAt, ReadAt, ScanUnit, ScanUnitMetrics, Splittable, Step, UnitPlan,
@@ -125,14 +131,15 @@ pub use partition::{
 pub use request::{
     CmpOp, Collation, ColumnPath, FieldMapping, MembershipFilter, MetadataCols, PushdownExpr,
     ROW_INDEX_COLUMN, RowFilterPolicy, RowLevel, RowSelection, ScalarValue, ScanRequest,
-    WithoutFieldIds, project_batch, project_schema,
+    VARIANT_PLACEHOLDER_FIELD, VariantField, VariantFieldKind, VariantRequest, WithoutFieldIds,
+    project_batch, project_schema,
 };
 pub use runtime_filter::{
     DisabledReason, FilterCounts, FilterForm, FilterId, FilterSnapshot, KeyFilter,
     KeyFilterBuilder, KeyFilterOptions, Published, RangeSide, RowHash, RuntimeFilter, ScanFilter,
 };
 pub use scan::{ReadStats, ScanOptions, ScanStream};
-pub use scan_gate::ScanGate;
+pub use scan_gate::{ScanGate, ScanTurn};
 pub use schema_map::{FIELD_ID_KEY, SchemaMapper, has_field_ids};
 pub use shown_path::{scan_path, uri_path};
 pub use stats::{ColumnStatistics, FileStatistics, Precision, TriState, prune};
@@ -141,6 +148,7 @@ pub use write::{
     FileWriter, WriteOptions, WrittenFileInfo, bucket_id_of_file_name, effective_job_uuid,
     spark_bucketed_file_name, spark_file_name,
 };
+pub use xml_format::XmlFormat;
 
 #[cfg(test)]
 mod tests;

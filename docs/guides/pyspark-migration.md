@@ -34,17 +34,13 @@ assert [tuple(r) for r in out.collect()] == [("east", 15.5), ("west", 20.0)]
 
 Search your project for the function names in the tables below. The `krishiv check-compat` scanner that automates this is not part of 0.2.0 (see [check-compat](check-compat.md)).
 
-## Spark functions Krishiv does not run yet (21)
+## Spark functions Krishiv does not run yet (8)
 
 A name that is not in the data is reported as unknown and is not supported. A workaround is given only where one exists;
 an empty cell means there is none yet.
 
 | Function | Status | Workaround |
 | --- | --- | --- |
-| [`approx_top_k`](../reference/sql/functions/approx_top_k.md) | not yet | exact top k, one row per value: SELECT x, count(*) AS c FROM t GROUP BY x ORDER BY c DESC LIMIT k (a full count, not a sketch) |
-| [`approx_top_k_accumulate`](../reference/sql/functions/approx_top_k_accumulate.md) | not yet |  |
-| [`approx_top_k_combine`](../reference/sql/functions/approx_top_k_combine.md) | not yet |  |
-| [`approx_top_k_estimate`](../reference/sql/functions/approx_top_k_estimate.md) | not yet |  |
 | [`collations`](../reference/sql/functions/collations.md) | not yet |  |
 | [`java_method`](../reference/sql/functions/java_method.md) | not yet | Krishiv has no JVM to call into; register a UDF instead (see the Native Rust UDFs reference) |
 | [`python_worker_logs`](../reference/sql/functions/python_worker_logs.md) | not yet |  |
@@ -53,15 +49,6 @@ an empty cell means there is none yet.
 | [`schema_of_variant_agg`](../reference/sql/functions/schema_of_variant_agg.md) | not yet |  |
 | [`sentences`](../reference/sql/functions/sentences.md) | not yet | for the words of one sentence: regexp_extract_all(str, '[A-Za-z0-9_]+', 0); Spark's sentence and word break rules are not reproduced |
 | [`try_reflect`](../reference/sql/functions/try_reflect.md) | not yet | Krishiv has no JVM to call into; register a UDF instead (see the Native Rust UDFs reference) |
-| [`xpath`](../reference/sql/functions/xpath.md) | not yet |  |
-| [`xpath_boolean`](../reference/sql/functions/xpath_boolean.md) | not yet |  |
-| [`xpath_double`](../reference/sql/functions/xpath_double.md) | not yet |  |
-| [`xpath_float`](../reference/sql/functions/xpath_float.md) | not yet |  |
-| [`xpath_int`](../reference/sql/functions/xpath_int.md) | not yet |  |
-| [`xpath_long`](../reference/sql/functions/xpath_long.md) | not yet |  |
-| [`xpath_number`](../reference/sql/functions/xpath_number.md) | not yet |  |
-| [`xpath_short`](../reference/sql/functions/xpath_short.md) | not yet |  |
-| [`xpath_string`](../reference/sql/functions/xpath_string.md) | not yet |  |
 
 ## Behaviour that differs from Spark
 
@@ -95,6 +82,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`repartition(n)`, `coalesce(n)` and the files a write makes](../concepts/known-differences.md#repartitionn-coalescen-and-the-files-a-write-makes) |
 | [`TABLESAMPLE` rows follow the input's partitions](../concepts/known-differences.md#tablesample-rows-follow-the-inputs-partitions) |
 | [`histogram_numeric` bins depend on where partial histograms merge](../concepts/known-differences.md#histogram_numeric-bins-depend-on-where-partial-histograms-merge) |
+| [`approx_top_k` argument checks and window use](../concepts/known-differences.md#approx_top_k-argument-checks-and-window-use) |
 | [`SELECT *` next to `window(..)` or `session_window(..)`](../concepts/known-differences.md#select--next-to-window-or-session_window) |
 | [`session_window` next to a table column named `__sw_start`](../concepts/known-differences.md#session_window-next-to-a-table-column-named-__sw_start) |
 | [Grouping a `session_window` column](../concepts/known-differences.md#grouping-a-session_window-column) |
@@ -108,6 +96,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Python artifacts in server mode](../concepts/known-differences.md#python-artifacts-in-server-mode) |
 | [Python table functions (UDTFs)](../concepts/known-differences.md#python-table-functions-udtfs) |
 | [Parquet `VARIANT` annotation settings](../concepts/known-differences.md#parquet-variant-annotation-settings) |
+| [Variant fields read in the scan, and which partitions raise](../concepts/known-differences.md#variant-fields-read-in-the-scan-and-which-partitions-raise) |
 | [Temporary views whose names differ only in case](../concepts/known-differences.md#temporary-views-whose-names-differ-only-in-case) |
 | [`schema_of_variant` with `spark.sql.caseSensitive=true`](../concepts/known-differences.md#schema_of_variant-with-sparksqlcasesensitivetrue) |
 | [`PIVOT` cases Spark answers from undefined state are refused](../concepts/known-differences.md#pivot-cases-spark-answers-from-undefined-state-are-refused) |
@@ -133,7 +122,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Window pandas UDFs in an embedded session](../concepts/known-differences.md#window-pandas-udfs-in-an-embedded-session) |
 | [`krishiv server` (Spark Connect)](../concepts/known-differences.md#krishiv-server-spark-connect) |
 | [Declared catalogs (`krishiv.catalog.<name>.*`, `spark.sql.catalog.<name>`)](../concepts/known-differences.md#declared-catalogs-krishivcatalogname-sparksqlcatalogname) |
-| [`Dataset.observe`: where the counts differ from Spark's (follow-up P3-T084c)](../concepts/known-differences.md#datasetobserve-where-the-counts-differ-from-sparks-follow-up-p3-t084c) |
+| [`Dataset.observe`: where the counts differ from Spark's](../concepts/known-differences.md#datasetobserve-where-the-counts-differ-from-sparks) |
 | [Delta Lake writes](../concepts/known-differences.md#delta-lake-writes) |
 | [Spark 4.3's nanosecond timestamps and nanosecond clocks](../concepts/known-differences.md#spark-43s-nanosecond-timestamps-and-nanosecond-clocks) |
 | [HLL sketches: the compact form (`hll_sketch_agg`, `hll_union_agg`, `hll_union`)](../concepts/known-differences.md#hll-sketches-the-compact-form-hll_sketch_agg-hll_union_agg-hll_union) |
@@ -143,6 +132,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Comparing arrays and structs of collated strings](../concepts/known-differences.md#comparing-arrays-and-structs-of-collated-strings) |
 | [`NEAREST BY` joins run as a ranked cross join](../concepts/known-differences.md#nearest-by-joins-run-as-a-ranked-cross-join) |
 | [Malformed records in `from_json` and `from_xml`](../concepts/known-differences.md#malformed-records-in-from_json-and-from_xml) |
+| [`xpath` functions: refused documents, paths and evaluations](../concepts/known-differences.md#xpath-functions-refused-documents-paths-and-evaluations) |
 | [A killed write leaves finished files that a Spark reader counts](../concepts/known-differences.md#a-killed-write-leaves-finished-files-that-a-spark-reader-counts) |
 | [Found in the 0.3.0 acceptance tests](../concepts/known-differences.md#found-in-the-030-acceptance-tests) |
 | [Not in 0.3](../concepts/known-differences.md#not-in-03) |

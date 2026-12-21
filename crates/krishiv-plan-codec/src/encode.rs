@@ -31,7 +31,6 @@ use krishiv_types::DataType;
 
 use crate::arrow::{schema_bytes, type_bytes};
 use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
-use crate::encode_sketch::count_min_expr;
 use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
 use crate::features::{Feature, legacy_level, plan_features};
@@ -802,7 +801,13 @@ impl Encoder {
             source,
             output,
             version,
+            variant_requests,
         } = table;
+        if !variant_requests.is_empty() {
+            return Err(CodecError::Unsupported(
+                "variant extractions on a written table".to_owned(),
+            ));
+        }
         let options = |o: &std::collections::BTreeMap<String, String>| {
             o.iter()
                 .map(|(k, v)| map_entry(k, v))
@@ -878,6 +883,7 @@ impl Encoder {
             source,
             output,
             version,
+            variant_requests,
         } = &node.scan;
         let filter = node
             .filter
@@ -907,6 +913,10 @@ impl Encoder {
                 .collect(),
             row_stage: Some(row_stage(&node.row_stage)),
             row_id: node.row_id,
+            variant_requests: variant_requests
+                .iter()
+                .map(|r| crate::encode_variant::variant_request(r, &self.nested))
+                .collect::<Result<_>>()?,
         })
     }
 
@@ -1486,11 +1496,12 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
         | AggregateFunction::KllMergeAgg { .. }
         | AggregateFunction::TupleSketchAgg { .. }
         | AggregateFunction::TupleUnionAgg { .. }
-        | AggregateFunction::TupleIntersectionAgg { .. } => {
+        | AggregateFunction::TupleIntersectionAgg { .. }
+        | AggregateFunction::CountMinSketch { .. }
+        | AggregateFunction::ApproxTopK { .. }
+        | AggregateFunction::ApproxTopKAccumulate { .. }
+        | AggregateFunction::ApproxTopKCombine { .. } => {
             return Ok(crate::encode_sketch::sketch_expr(a, nested));
-        }
-        AggregateFunction::CountMinSketch { depth, width, seed } => {
-            return Ok(count_min_expr(*depth, *width, *seed, a, nested));
         }
         AggregateFunction::StddevSamp => (pb::AggregateFunction::StddevSamp, false),
         AggregateFunction::StddevPop => (pb::AggregateFunction::StddevPop, false),
@@ -1751,7 +1762,7 @@ pub(crate) fn arrow_bytes(t: &arrow_schema::DataType, nested: &Cell<bool>) -> Ve
 }
 
 /// `t`; `nested` is set when it is an array, map or struct.
-fn spark_type(t: &DataType, nested: &Cell<bool>) -> Result<pb::DataType> {
+pub(crate) fn spark_type(t: &DataType, nested: &Cell<bool>) -> Result<pb::DataType> {
     use pb::data_type::Kind;
     if t.is_nested() {
         nested.set(true);

@@ -158,6 +158,13 @@ pub struct ParserOptions {
     /// `spark.sql.timeTravel.atSyntax.enabled` (on by default): a table name may carry an `@v123` or
     /// `@yyyyMMddHHmmssSSS` time travel suffix.
     pub time_travel_at_syntax: bool,
+    /// `krishiv.experimental.streaming.temporalJoin.enabled` (off by default, 0.4 S18): a column in
+    /// the `FOR SYSTEM_TIME AS OF` clause of a join's right side asks for a temporal join. Off, a
+    /// column there is Spark's `_LEGACY_ERROR_TEMP_0056`.
+    pub temporal_join: bool,
+    /// `krishiv.experimental.streaming.lookupJoin.enabled` (off by default, 0.4 S18): a `LOOKUP(r)`
+    /// hint naming a join's right side asks for a lookup join. Off, the hint is ignored.
+    pub lookup_join: bool,
     /// `spark.sql.crossJoin.enabled` (on by default): off, a `NEAREST BY` join (a bounded cross product
     /// inside) is `NEAREST_BY_JOIN.CROSS_JOIN_NOT_ENABLED`.
     pub cross_join: bool,
@@ -230,6 +237,8 @@ impl ParserOptions {
             timestamp_nanos_types: on("spark.sql.timestampNanosTypes.enabled", false),
             asof_join: on("spark.sql.join.asofJoin.enabled", false),
             time_travel_at_syntax: on("spark.sql.timeTravel.atSyntax.enabled", true),
+            temporal_join: on("krishiv.experimental.streaming.temporalJoin.enabled", false),
+            lookup_join: on("krishiv.experimental.streaming.lookupJoin.enabled", false),
             cross_join: on("spark.sql.crossJoin.enabled", true),
             spark_4_3_grammar: false,
             qualified_temp_functions: true,

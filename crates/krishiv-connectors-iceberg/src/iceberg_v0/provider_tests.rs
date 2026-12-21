@@ -214,6 +214,8 @@ pub(super) struct Session {
     pub(super) ctx: krishiv_plan::analyzer::AnalysisContext,
     pub(super) tables: Arc<MemoryTables>,
     pub(super) config: Arc<Config>,
+    /// Whether queries may be answered from metadata ([`Self::answering`]).
+    answers: bool,
 }
 
 pub(super) fn session(tables: Vec<(&str, StructType, Arc<dyn TableProvider>)>) -> Session {
@@ -243,10 +245,29 @@ pub(super) fn session(tables: Vec<(&str, StructType, Arc<dyn TableProvider>)>) -
         ctx: context(catalog, conf),
         tables: Arc::new(providers),
         config: Arc::new(config),
+        answers: false,
     }
 }
 
 impl Session {
+    /// This session with `krishiv.optimizer.metadataAnswers` = `mode`, asked as a session's reads are.
+    pub(super) fn answering(mut self, mode: &str) -> Self {
+        Arc::make_mut(&mut self.config)
+            .set("krishiv.optimizer.metadataAnswers", mode)
+            .unwrap();
+        self.answers = true;
+        self
+    }
+
+    /// `plan` optimized: with the tables' statistics for [`Self::answering`], as a session does, else without.
+    fn optimize(&self, plan: &krishiv_plan::Plan) -> Result<krishiv_plan::Plan, KrishivError> {
+        if self.answers {
+            let stats = krishiv_exec::planner::ProviderStatistics(Arc::clone(&self.tables) as _);
+            return krishiv_optimizer::optimize_with(plan, &stats);
+        }
+        krishiv_optimizer::optimize(plan)
+    }
+
     /// Runs `sql` (joins in the optimizer's default order) to completion.
     pub(super) fn run(&self, sql: &str) -> Result<Vec<RecordBatch>, KrishivError> {
         Ok(self.run_metrics(sql)?.0)
@@ -261,8 +282,9 @@ impl Session {
             krishiv_sql::parse_and_lower(sql, &krishiv_sql::ParserOptions::default(), SourceId(0))
                 .map_err(KrishivError::from)?;
         let plan = block_on(DefaultAnalyzer.analyze(&plan, &self.ctx))?.plan;
-        let plan = krishiv_optimizer::optimize(&plan)?;
-        let cx = PlanningContext::new(Arc::clone(&self.tables) as _, Arc::clone(&self.config));
+        let plan = self.optimize(&plan)?;
+        let cx = PlanningContext::new(Arc::clone(&self.tables) as _, Arc::clone(&self.config))
+            .with_metadata_answers(self.answers);
         let physical = DefaultPlanner.plan(&plan, &cx)?;
         let worker = WorkerContext::new(Arc::clone(&self.tables) as _);
         let root = TreePool::new(&MemoryConfig::default());
@@ -299,8 +321,9 @@ impl Session {
         let plan = block_on(DefaultAnalyzer.analyze(&plan, &self.ctx))
             .unwrap()
             .plan;
-        let plan = krishiv_optimizer::optimize(&plan).unwrap();
-        let cx = PlanningContext::new(Arc::clone(&self.tables) as _, Arc::clone(&self.config));
+        let plan = self.optimize(&plan).unwrap();
+        let cx = PlanningContext::new(Arc::clone(&self.tables) as _, Arc::clone(&self.config))
+            .with_metadata_answers(self.answers);
         DefaultPlanner
             .plan(&plan, &cx)
             .unwrap()

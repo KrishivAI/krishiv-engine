@@ -24,6 +24,7 @@
 //! `rows` values, also when every argument is a literal.
 
 mod aes;
+mod approx_top_k;
 mod args;
 mod arith;
 mod array;
@@ -72,6 +73,7 @@ mod url;
 mod variant;
 mod vector;
 mod xml;
+mod xpath;
 
 pub use json::schema_of_json_ddl;
 pub use random::is_stateful;
@@ -555,6 +557,7 @@ const FAMILIES: &[(&[&str], Binder)] = &[
     (bitmap::NAMES, bitmap::bind),
     (hll::NAMES, hll::bind),
     (theta::NAMES, theta::bind),
+    (approx_top_k::NAMES, approx_top_k::bind),
     (tuple::NAMES, tuple::bind),
     (kll::NAMES, kll::bind),
     (interval::NAMES, interval::bind),
@@ -580,6 +583,7 @@ const FAMILIES: &[(&[&str], Binder)] = &[
     (csv::NAMES, csv::bind),
     (format::NAMES, format::bind),
     (xml::NAMES, xml::bind),
+    (xpath::NAMES, xpath::bind),
     (vector::NAMES, vector::bind),
     (element::NAMES, element::bind),
     (time_window::NAMES, time_window::bind),

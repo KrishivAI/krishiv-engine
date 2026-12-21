@@ -666,6 +666,24 @@ export declare function tryParseJson(col: ColumnOrName): Column;
 export declare function tryVariantGet(v: ColumnOrName, path: Column | string, targetType: string): Column;
 /** Spark's `variant_get`. */
 export declare function variantGet(v: ColumnOrName, path: Column | string, targetType: string): Column;
+/** Spark's `xpath`. */
+export declare function xpath(xml: ColumnOrName, path: ColumnOrName): Column;
+/** Spark's `xpath_boolean`. */
+export declare function xpathBoolean(xml: ColumnOrName, path: ColumnOrName): Column;
+/** Spark's `xpath_double`. */
+export declare function xpathDouble(xml: ColumnOrName, path: ColumnOrName): Column;
+/** Spark's `xpath_float`. */
+export declare function xpathFloat(xml: ColumnOrName, path: ColumnOrName): Column;
+/** Spark's `xpath_int`. */
+export declare function xpathInt(xml: ColumnOrName, path: ColumnOrName): Column;
+/** Spark's `xpath_long`. */
+export declare function xpathLong(xml: ColumnOrName, path: ColumnOrName): Column;
+/** Spark's `xpath_number`. */
+export declare function xpathNumber(xml: ColumnOrName, path: ColumnOrName): Column;
+/** Spark's `xpath_short`. */
+export declare function xpathShort(xml: ColumnOrName, path: ColumnOrName): Column;
+/** Spark's `xpath_string`. */
+export declare function xpathString(xml: ColumnOrName, path: ColumnOrName): Column;
 // ---- functions/generated/math.d.ts
 import type { Column } from "../../dataframe.js";
 import type { ColumnOrName } from "../support.js";

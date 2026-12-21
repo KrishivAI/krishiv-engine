@@ -741,6 +741,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "table_write_by_filter"
             | "table_write_row_level"
             | "table_write_base_iceberg"
+            | "table_delete_where"
             | "table_write_base_delta"
             | "rust_udaf"
             | "nested_types"
@@ -781,6 +782,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "aggregate_hll_sketches"
             | "aggregate_theta_sketches"
             | "aggregate_kll_sketches"
+            | "aggregate_approx_top_k"
             | "aggregate_tuple_sketches"
             | "aggregate_count_min_sketch"
             | "options_map_literal"
@@ -788,6 +790,8 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "file_source_schema"
             | "local_relation_source"
             | "timestamp_nanos" => 6,
+            // Before the `variant_` prefix: added after the migration.
+            "variant_scan_request" => POST_MIGRATION_READER_VERSION,
             // Features added after the version was frozen: above every
             // sequential format version.
             n if n.starts_with("time_")
@@ -807,6 +811,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "distinct_map_order"
             | "fused_probe"
             | "join_filter_bound"
+            | "spark_dpp_filter"
             | "hash_join_full_outer"
             | "hash_join_single_match"
             | "nested_loop_existence"

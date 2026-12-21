@@ -232,6 +232,7 @@ pub(crate) fn one_row() -> Result<Arc<dyn Source>> {
     let scan = crate::operators::MemoryScan::try_new(
         schema,
         vec![krishiv_types::batch::Batch::new(batch)],
-    )?;
+    )?
+    .named("OneRow");
     crate::operators::ScanPushdown::build(&scan, ScanPushdowns::default())
 }

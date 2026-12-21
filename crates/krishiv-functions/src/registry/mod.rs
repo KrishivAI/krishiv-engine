@@ -13,6 +13,7 @@
 //! [`Lookup::KnownUnsupported`] in profiles that have it, and
 //! [`Lookup::NotFound`] in older ones (as for an unknown name).
 
+pub mod approx_top_k;
 mod array_edit;
 mod array_scan;
 mod array_set;
@@ -240,6 +241,13 @@ pub enum Aggregate {
     ThetaUnionAgg,
     /// `theta_intersection_agg(sketch)` (Spark 4.1): the intersection of Theta sketches; never NULL.
     ThetaIntersectionAgg,
+    /// `approx_top_k(x, k, maxItemsTracked)`: the `k` most frequent items with their estimated counts (NULL counted
+    /// as an item); never NULL.
+    ApproxTopK,
+    /// `approx_top_k_accumulate(x, maxItemsTracked)`: the sketch state struct `approx_top_k_estimate` reads.
+    ApproxTopKAccumulate,
+    /// `approx_top_k_combine(state, maxItemsTracked)`: the merge of the states (`-1`: take the states' size).
+    ApproxTopKCombine,
     /// `kll_sketch_agg_bigint(x[, k])`: a KLL sketch of the non-NULL integral values; never NULL.
     KllSketchAggBigint,
     /// `kll_sketch_agg_float(x[, k])`.

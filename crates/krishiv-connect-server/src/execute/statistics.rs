@@ -9,14 +9,15 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use arrow_array::builder::{Float64Builder, ListBuilder};
 use arrow_array::cast::AsArray;
-use arrow_array::types::Int64Type;
+use arrow_array::types::{Float64Type, Int64Type};
 use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch, StringArray};
 use arrow_schema::{Field, Schema};
 use krishiv_common::error::{
-    AmbiguousReference, DuplicatedMapKey, InternalError, KrishivError,
-    KrishivStatisticsPercentileOutOfRange, KrishivUnsupportedFeature, LegacyErrorTemp1324,
-    UnrecognizedStatistic,
+    AmbiguousReference, DatatypeMismatchValueOutOfRange, DuplicatedMapKey, InternalError,
+    KrishivError, KrishivStatisticsPercentileOutOfRange, KrishivStatisticsRequirement,
+    KrishivUnsupportedFeature, LegacyErrorTemp1324, UnrecognizedStatistic,
 };
 use krishiv_connect::Deep;
 use krishiv_connect::proto::v4_3 as pb;
@@ -27,6 +28,8 @@ use krishiv_plan::LocalRelation;
 use krishiv_session::{DataFrame, QueryOptions};
 use krishiv_types::DataType as SparkType;
 use prost::Message as _;
+
+mod freq_items;
 
 use super::{Input, Memo, arrow, build_local_relation, pivot_values, request_translated};
 use crate::manager::SessionEntry;
@@ -178,6 +181,20 @@ async fn compute(
             let batch = crosstab(&mut run, input, col1, col2).await;
             run.memo.schema_only = schema_only;
             batch?
+        }
+        StatisticsCall::ApproxQuantile {
+            columns,
+            probabilities,
+            relative_error,
+        } => {
+            let probabilities: Vec<f64> =
+                probabilities.iter().map(|&p| f64::from_bits(p)).collect();
+            let error = f64::from_bits(*relative_error);
+            approx_quantile(&mut run, input, columns, &probabilities, error).await?
+        }
+        StatisticsCall::FreqItems { columns, support } => {
+            let support = support.map_or(0.01, f64::from_bits);
+            freq_items::freq_items(&mut run, input, columns, support).await?
         }
     };
     let relation = local(entry, &batch).await?;
@@ -702,6 +719,283 @@ async fn crosstab(
     batch_of(fields, arrays)
 }
 
+/// The most probabilities times columns of one `approxQuantile`, which is held in memory.
+const MAX_QUANTILES: usize = 1_000_000;
+
+/// The `percentile_approx` accuracy of a relative error, as Spark 4.1 and 4.2 round it.
+fn accuracy(relative_error: f64) -> i32 {
+    if relative_error == 0.0 {
+        return i32::MAX;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a float cast saturates, which is Spark's cap at Int.MaxValue"
+    )]
+    let accuracy = (1.0 / relative_error).ceil() as i32;
+    accuracy
+}
+
+/// `value` as Java prints a double (for Spark's messages).
+fn java_text(value: f64) -> String {
+    if value.is_infinite() {
+        let sign = if value < 0.0 { "-" } else { "" };
+        return format!("{sign}Infinity");
+    }
+    let magnitude = value.abs();
+    if magnitude != 0.0 && !(1e-3..1e7).contains(&magnitude) && value.is_finite() {
+        // Java's `Double.toString` writes `9.0E-5` and `1.0E10`.
+        let text = format!("{value:e}");
+        let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+        let point = if mantissa.contains('.') { "" } else { ".0" };
+        return format!("{mantissa}{point}E{exponent}");
+    }
+    format!("{value:?}")
+}
+
+fn requirement(message: String) -> KrishivError {
+    KrishivStatisticsRequirement { message }.into()
+}
+
+/// `t` as Scala prints a Spark type (Spark's message for a column that is not numeric).
+fn scala_type(t: &SparkType) -> String {
+    match t {
+        SparkType::YearMonthInterval { start, end } => {
+            format!("YearMonthIntervalType({},{})", *start as u8, *end as u8)
+        }
+        SparkType::DayTimeInterval { start, end } => {
+            format!("DayTimeIntervalType({},{})", *start as u8, *end as u8)
+        }
+        SparkType::Array(a) => {
+            format!(
+                "ArrayType({},{})",
+                scala_type(a.element_type()),
+                a.contains_null()
+            )
+        }
+        SparkType::Struct(s) => {
+            let fields: Vec<String> = s
+                .fields()
+                .iter()
+                .map(|f| {
+                    format!(
+                        "StructField({},{},{})",
+                        f.name(),
+                        scala_type(f.data_type()),
+                        f.nullable()
+                    )
+                })
+                .collect();
+            format!("StructType({})", fields.join(","))
+        }
+        SparkType::Null => "NullType".to_owned(),
+        SparkType::TimestampNtz => "TimestampNTZType".to_owned(),
+        SparkType::String | SparkType::CollatedString(_) => "StringType".to_owned(),
+        other => format!("{other:?}Type"),
+    }
+}
+
+/// Spark's `multipleApproxQuantiles` (4.1 and 4.2): one row holding, for each column, the
+/// `approx_percentile` of its values as doubles without NULL and NaN; a column with no such
+/// value answers an empty list.
+async fn approx_quantile(
+    run: &mut Run<'_>,
+    input: &pb::Relation,
+    columns: &[String],
+    probabilities: &[f64],
+    relative_error: f64,
+) -> Result<RecordBatch, KrishivError> {
+    // The columns resolve before anything else is checked.
+    let types = if columns.is_empty() {
+        Vec::new()
+    } else {
+        let selected = |names: &mut dyn Iterator<Item = &String>| {
+            project(input.clone(), names.map(|c| attribute(c)).collect())
+        };
+        let schema = run
+            .frame(|| selected(&mut columns.iter()))
+            .await?
+            .schema_boxed()
+            .await?;
+        // Spark reads each column again from the selected ones, by the name the client wrote:
+        // a nested field (`st.x`, selected as `x`) does not resolve there.
+        let mut seen = HashSet::new();
+        let unique: Vec<&String> = columns.iter().filter(|c| seen.insert(*c)).collect();
+        run.frame(|| {
+            project(
+                selected(&mut columns.iter()),
+                unique.iter().map(|c| attribute(c)).collect(),
+            )
+        })
+        .await?
+        .schema_boxed()
+        .await?;
+        schema
+            .fields()
+            .iter()
+            .map(|f| SparkType::from_arrow_field(f))
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    // NaN is refused too: Spark's `require(relativeError >= 0)` is false for it.
+    if relative_error.is_nan() || relative_error < 0.0 {
+        return Err(requirement(format!(
+            "Relative Error must be non-negative but got {}",
+            java_text(relative_error)
+        )));
+    }
+    if !probabilities.iter().all(|p| (0.0..=1.0).contains(p)) {
+        return Err(requirement(
+            "percentile should be in the range [0.0, 1.0]".to_owned(),
+        ));
+    }
+    for (name, t) in columns.iter().zip(&types) {
+        if !matches!(
+            t,
+            SparkType::Byte
+                | SparkType::Short
+                | SparkType::Integer
+                | SparkType::Long
+                | SparkType::Float
+                | SparkType::Double
+                | SparkType::Decimal(_)
+        ) {
+            return Err(requirement(format!(
+                "Quantile calculation for column {name} with data type {} is not supported.",
+                scala_type(t)
+            )));
+        }
+    }
+    let accuracy = accuracy(relative_error);
+    if accuracy <= 0 {
+        let array: Vec<String> = probabilities
+            .iter()
+            .map(|p| format!("{}D", java_text(*p)))
+            .collect();
+        return Err(DatatypeMismatchValueOutOfRange {
+            sql_expr: format!(
+                "\"approx_percentile(value, ARRAY({}), {accuracy})\"",
+                array.join(", ")
+            ),
+            expr_name: "accuracy".to_owned(),
+            value_range: "(0, 2147483647]".to_owned(),
+            current_value: format!("{accuracy}L"),
+        }
+        .into());
+    }
+    if probabilities
+        .len()
+        .checked_mul(columns.len())
+        .is_none_or(|n| n > MAX_QUANTILES)
+    {
+        return Err(unsupported(
+            "approxQuantile with too many probabilities and columns (the result is capped)",
+        ));
+    }
+    let mut quantiles = ListBuilder::new(ListBuilder::new(Float64Builder::new()));
+    if !run.memo.schema_only {
+        // One aggregate over the input, one `percentile_approx` for each column (Spark's
+        // `multipleApproxQuantiles`): the input is read once, so a non-deterministic source gives
+        // every column the same rows. A column's null and NaN are made NULL on its own.
+        let aggregates: Vec<pb::Expression> = columns
+            .iter()
+            .enumerate()
+            .map(|(i, column)| {
+                let value = cast(
+                    attribute(column),
+                    "double",
+                    expression::cast::EvalMode::Unspecified,
+                );
+                let unusable = function(
+                    "or",
+                    vec![
+                        function("isnull", vec![value.clone()], false),
+                        function("isnan", vec![value.clone()], false),
+                    ],
+                    false,
+                );
+                let usable = function(
+                    "when",
+                    vec![
+                        unusable,
+                        cast(
+                            literal(expression::literal::LiteralType::Null(pb::DataType {
+                                kind: Some(pb::data_type::Kind::Null(
+                                    pb::data_type::Null::default(),
+                                )),
+                            })),
+                            "double",
+                            expression::cast::EvalMode::Unspecified,
+                        ),
+                        value,
+                    ],
+                    false,
+                );
+                let aggregate = if probabilities.is_empty() {
+                    function("count", vec![usable], false)
+                } else {
+                    function(
+                        "percentile_approx",
+                        vec![
+                            usable,
+                            function(
+                                "array",
+                                probabilities
+                                    .iter()
+                                    .map(|p| literal(expression::literal::LiteralType::Double(*p)))
+                                    .collect(),
+                                false,
+                            ),
+                            literal(expression::literal::LiteralType::Integer(accuracy)),
+                        ],
+                        false,
+                    )
+                };
+                alias(aggregate, &format!("q{i}"))
+            })
+            .collect();
+        let batches = run
+            .frame(|| grouped(input.clone(), Vec::new(), aggregates))
+            .await?
+            .collect_boxed()
+            .await?;
+        let Some(result) = batches.iter().find(|b| b.num_rows() > 0) else {
+            return Err(InternalError {
+                message: "a global aggregate returned no row".to_owned(),
+            }
+            .into());
+        };
+        for result in result.columns() {
+            if probabilities.is_empty() {
+                let values = result.as_primitive_opt::<Int64Type>();
+                if values.is_none_or(|v| v.iter().flatten().any(|n| n > 0)) {
+                    return Err(requirement(
+                        "approxQuantile needs at least one probability".to_owned(),
+                    ));
+                }
+            } else if !result.is_null(0) {
+                let Some(list) = result.as_list_opt::<i32>() else {
+                    return Err(InternalError {
+                        message: "an approx_percentile of an array that is not a list".to_owned(),
+                    }
+                    .into());
+                };
+                let row = list.value(0);
+                let Some(row) = row.as_primitive_opt::<Float64Type>() else {
+                    return Err(InternalError {
+                        message: "an approx_percentile of doubles that is not a double".to_owned(),
+                    }
+                    .into());
+                };
+                quantiles.values().values().append_slice(row.values());
+            }
+            quantiles.values().append(true);
+        }
+    }
+    quantiles.append(true);
+    let array: ArrayRef = Arc::new(quantiles.finish());
+    let field = Field::new("approx_quantile", array.data_type().clone(), false);
+    batch_of(vec![field], vec![array])
+}
+
 /// Counts `value` into the text a `crosstab` holds, refusing it past [`MAX_CROSSTAB_TEXT`].
 fn hold(held: &mut usize, value: Option<&str>) -> Result<(), KrishivError> {
     *held = held.saturating_add(value.map_or(0, str::len));
@@ -862,7 +1156,7 @@ fn grouped(
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_CROSSTAB_TEXT, crosstab_rows, hex_double, hold, java_double};
+    use super::{MAX_CROSSTAB_TEXT, accuracy, crosstab_rows, hex_double, hold, java_double};
 
     #[test]
     fn a_hexadecimal_double_is_rounded_once_as_java_rounds_it() {
@@ -942,6 +1236,23 @@ mod tests {
             "0x1p1.0",
         ] {
             assert_eq!(java_double(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_relative_error_rounds_up_to_an_accuracy() {
+        for (error, expected) in [
+            (0.0, i32::MAX),
+            (-0.0, i32::MAX),
+            (1e-12, i32::MAX),
+            (0.01, 100),
+            (0.03, 34),
+            (0.3, 4),
+            (0.7, 2),
+            (1.5, 1),
+            (f64::INFINITY, 0),
+        ] {
+            assert_eq!(accuracy(error), expected, "{error}");
         }
     }
 

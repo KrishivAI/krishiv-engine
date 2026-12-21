@@ -182,6 +182,7 @@ impl Resolver<'_> {
             _ => None,
         };
         let node = PlanNode::Scan(Scan {
+            variant_requests: Vec::new(),
             source: ReadSource::Table {
                 time_travel,
                 name: parts,
@@ -254,6 +255,7 @@ impl Resolver<'_> {
             })
             .collect();
         let node = PlanNode::Scan(Scan {
+            variant_requests: Vec::new(),
             source: bound.read.clone(),
             output: out.iter().map(|a| a.col.clone()).collect(),
             version: None,
@@ -291,6 +293,7 @@ impl Resolver<'_> {
             });
         }
         let node = PlanNode::Scan(Scan {
+            variant_requests: Vec::new(),
             source: ReadSource::Local(l.clone()),
             output: out.iter().map(|a| a.col.clone()).collect(),
             version: None,

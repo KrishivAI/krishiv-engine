@@ -1297,6 +1297,13 @@ pub struct AggregateExpr {
     /// feature: count_min_sketch_aggregate (`count_min_sketch` only: the seed of the row hashes).
     #[prost(int32, tag = "22")]
     pub count_min_seed: i32,
+    /// feature: approx_top_k_aggregates (`approx_top_k` only: how many items the result keeps, at least 1).
+    #[prost(int32, tag = "23")]
+    pub top_k: i32,
+    /// feature: approx_top_k_aggregates (the approx_top_k family only: `maxItemsTracked`, 1 to 1000000; -1 for a
+    /// combine without one).
+    #[prost(int32, tag = "24")]
+    pub top_k_max_items: i32,
 }
 /// The call of a session aggregate UDF: its implementation by name and
 /// version, and the columns the planner fixed for it. A worker must hold
@@ -1719,6 +1726,37 @@ pub struct ScanNode {
     /// feature: late_fetch
     #[prost(bool, tag = "9")]
     pub row_id: bool,
+    /// The variant extractions pushed into the read (design 0.4-VS1 §3): each
+    /// named variant column is returned as the struct of its fields.
+    /// feature: variant_scan_request
+    #[prost(message, repeated, tag = "10")]
+    pub variant_requests: ::prost::alloc::vec::Vec<VariantScanRequest>,
+}
+/// The extractions of one variant column (`krishiv_io::VariantRequest`).
+/// feature: variant_scan_request
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct VariantScanRequest {
+    #[prost(message, optional, tag = "1")]
+    pub column: ::core::option::Option<ColumnPath>,
+    #[prost(message, repeated, tag = "2")]
+    pub fields: ::prost::alloc::vec::Vec<VariantScanField>,
+}
+/// One extraction (`krishiv_io::VariantField`): `variant_get(v, path, type)`.
+/// feature: variant_scan_request
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct VariantScanField {
+    /// Set for Spark 4.3's `deferCastError` companion: the sibling field whose
+    /// cast error this `STRING` field holds; unset for the extracted value.
+    #[prost(string, optional, tag = "1")]
+    pub cast_error_for: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, tag = "2")]
+    pub path: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "3")]
+    pub data_type: ::core::option::Option<DataType>,
+    #[prost(bool, tag = "4")]
+    pub fail_on_error: bool,
+    #[prost(string, tag = "5")]
+    pub time_zone: ::prost::alloc::string::String,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ColumnPath {
@@ -1743,6 +1781,10 @@ pub struct ScanRuntimeFilter {
     /// Arrow IPC `Schema` flatbuffer of one field.
     #[prost(bytes = "vec", tag = "3")]
     pub key_type: ::prost::alloc::vec::Vec<u8>,
+    /// Spark's dynamic partition pruning filter (VS-1 note §4 item 2).
+    /// feature: spark_dpp_filter
+    #[prost(bool, tag = "4")]
+    pub spark_dpp: bool,
 }
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct RowStageSettings {
@@ -2855,6 +2897,15 @@ pub enum AggregateFunction {
     /// `count_min_sketch(x, eps, confidence, seed)`: its folded shape and seed are `count_min_*`.
     /// feature: count_min_sketch_aggregate
     CountMinSketch = 70,
+    /// `approx_top_k(x, k, maxItemsTracked)`: its folded sizes are `top_k` and `top_k_max_items`.
+    /// feature: approx_top_k_aggregates
+    ApproxTopK = 71,
+    /// `approx_top_k_accumulate(x, maxItemsTracked)`: its folded size is `top_k_max_items`.
+    /// feature: approx_top_k_aggregates
+    ApproxTopKAccumulate = 72,
+    /// `approx_top_k_combine(state, maxItemsTracked)`: its folded size is `top_k_max_items`, -1 when not given.
+    /// feature: approx_top_k_aggregates
+    ApproxTopKCombine = 73,
 }
 impl AggregateFunction {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -2938,6 +2989,9 @@ impl AggregateFunction {
                 "AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_INTEGER"
             }
             Self::CountMinSketch => "AGGREGATE_FUNCTION_COUNT_MIN_SKETCH",
+            Self::ApproxTopK => "AGGREGATE_FUNCTION_APPROX_TOP_K",
+            Self::ApproxTopKAccumulate => "AGGREGATE_FUNCTION_APPROX_TOP_K_ACCUMULATE",
+            Self::ApproxTopKCombine => "AGGREGATE_FUNCTION_APPROX_TOP_K_COMBINE",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -3028,6 +3082,11 @@ impl AggregateFunction {
                 Some(Self::TupleIntersectionAggInteger)
             }
             "AGGREGATE_FUNCTION_COUNT_MIN_SKETCH" => Some(Self::CountMinSketch),
+            "AGGREGATE_FUNCTION_APPROX_TOP_K" => Some(Self::ApproxTopK),
+            "AGGREGATE_FUNCTION_APPROX_TOP_K_ACCUMULATE" => {
+                Some(Self::ApproxTopKAccumulate)
+            }
+            "AGGREGATE_FUNCTION_APPROX_TOP_K_COMBINE" => Some(Self::ApproxTopKCombine),
             _ => None,
         }
     }

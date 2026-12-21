@@ -334,7 +334,7 @@ impl DataFrame {
         self.session
             .authorize_shown_definer_reads(&a.analyzed)
             .await?;
-        let (physical, fill) = self.physical_cached(&a).await?;
+        let (physical, fill) = self.physical_cached(&a, true).await?;
         let _lease = fill.into_lease();
         self.run_profiled_plan(&a, &physical, keep).await
     }

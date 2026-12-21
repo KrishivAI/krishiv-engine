@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Tests of create-if-absent with read-back (S0 §5.1, design D6): a create whose PUT landed and was
+//! retried is its own; another writer's file, or a damaged one, is `CONCURRENT_STREAM_LOG_UPDATE`;
+//! an I/O error on the read-back is the store's error, never blamed on a second coordinator.
+
+use std::fmt;
+use std::sync::Mutex;
+
+use futures::stream::BoxStream;
+use krishiv_common::error::ErrorClass;
+use object_store::memory::InMemory;
+use object_store::{
+    CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta,
+    PutMultipartOptions, PutOptions, PutPayload, PutResult,
+};
+use serde::Serialize;
+
+use super::*;
+use crate::checkpoint_file::{self, WriterId};
+
+#[derive(Serialize)]
+struct Record {
+    epoch: u64,
+}
+
+fn file(writer: u8) -> Vec<u8> {
+    checkpoint_file::encode("epoch", 1, WriterId([writer; 16]), &Record { epoch: 3 })
+        .unwrap_or_default()
+}
+
+/// What the next PUT and GET do.
+#[derive(Default)]
+struct Faults {
+    /// The PUT lands, then the caller sees "already exists" (its retry after a 5xx).
+    land_then_exists: bool,
+    /// The GET fails with a transient error.
+    get_fails: bool,
+}
+
+#[derive(Default)]
+struct FaultStore {
+    inner: InMemory,
+    faults: Mutex<Faults>,
+}
+
+impl fmt::Display for FaultStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FaultStore")
+    }
+}
+
+impl fmt::Debug for FaultStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FaultStore")
+    }
+}
+
+fn generic(message: &str) -> object_store::Error {
+    object_store::Error::Generic {
+        store: "FaultStore",
+        source: message.to_owned().into(),
+    }
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for FaultStore {
+    async fn put_opts(
+        &self,
+        location: &Path,
+        payload: PutPayload,
+        opts: PutOptions,
+    ) -> object_store::Result<PutResult> {
+        let land_then_exists = self
+            .faults
+            .lock()
+            .is_ok_and(|mut f| std::mem::take(&mut f.land_then_exists));
+        let r = self.inner.put_opts(location, payload, opts).await;
+        if land_then_exists && r.is_ok() {
+            return Err(object_store::Error::AlreadyExists {
+                path: location.to_string(),
+                source: "retried PUT".into(),
+            });
+        }
+        r
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        location: &Path,
+        opts: PutMultipartOptions,
+    ) -> object_store::Result<Box<dyn MultipartUpload>> {
+        self.inner.put_multipart_opts(location, opts).await
+    }
+
+    async fn get_opts(
+        &self,
+        location: &Path,
+        options: GetOptions,
+    ) -> object_store::Result<GetResult> {
+        if self.faults.lock().is_ok_and(|f| f.get_fails) {
+            return Err(generic("503 after retries"));
+        }
+        self.inner.get_opts(location, options).await
+    }
+
+    fn delete_stream(
+        &self,
+        locations: BoxStream<'static, object_store::Result<Path>>,
+    ) -> BoxStream<'static, object_store::Result<Path>> {
+        self.inner.delete_stream(locations)
+    }
+
+    fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
+        self.inner.list(prefix)
+    }
+
+    async fn list_with_delimiter(&self, prefix: Option<&Path>) -> object_store::Result<ListResult> {
+        self.inner.list_with_delimiter(prefix).await
+    }
+
+    async fn copy_opts(
+        &self,
+        from: &Path,
+        to: &Path,
+        options: CopyOptions,
+    ) -> object_store::Result<()> {
+        self.inner.copy_opts(from, to, options).await
+    }
+}
+
+fn root() -> (Arc<FaultStore>, CheckpointRoot) {
+    let store = Arc::new(FaultStore::default());
+    let root = CheckpointRoot::new(
+        Arc::clone(&store) as Arc<dyn ObjectStore>,
+        Path::from("ckpt/q1"),
+    );
+    (store, root)
+}
+
+fn set(store: &FaultStore, f: Faults) {
+    if let Ok(mut g) = store.faults.lock() {
+        *g = f;
+    }
+}
+
+#[tokio::test]
+async fn a_create_writes_once_and_reads_back() {
+    let (_, root) = root();
+    assert_eq!(root.get("epochs/3.json").await.ok(), Some(None));
+    assert!(root.create("epochs/3.json", file(1)).await.is_ok());
+    let read = root.get("epochs/3.json").await.ok().flatten();
+    assert_eq!(read.as_deref(), Some(&file(1)[..]));
+    // The same bytes again (a coordinator re-running its own create) are its own.
+    assert!(root.create("epochs/3.json", file(1)).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_retried_create_that_landed_is_its_own() {
+    let (store, root) = root();
+    set(
+        &store,
+        Faults {
+            land_then_exists: true,
+            ..Faults::default()
+        },
+    );
+    assert!(root.create("epochs/3.json", file(1)).await.is_ok());
+}
+
+#[tokio::test]
+async fn another_writers_file_is_a_concurrent_update() {
+    let (_, root) = root();
+    assert!(root.create("epochs/3.json", file(2)).await.is_ok());
+    // Same body, another generation's writer: not ours.
+    let e = root.create("epochs/3.json", file(1)).await.err();
+    assert_eq!(
+        e.as_ref().map(KrishivError::error_class),
+        Some(ErrorClass::ConcurrentStreamLogUpdate)
+    );
+    assert!(e.is_some_and(|e| e.to_string().contains("epochs/3.json")));
+}
+
+#[tokio::test]
+async fn a_damaged_file_in_the_way_is_a_concurrent_update() {
+    let (store, root) = root();
+    let mut damaged = file(1);
+    if let Some(b) = damaged.last_mut() {
+        *b ^= 1;
+    }
+    let path = Path::from("ckpt/q1/epochs/3.json");
+    assert!(store.inner.put(&path, damaged.into()).await.is_ok());
+    assert_eq!(
+        root.create("epochs/3.json", file(1))
+            .await
+            .err()
+            .map(|e| e.error_class()),
+        Some(ErrorClass::ConcurrentStreamLogUpdate)
+    );
+}
+
+#[tokio::test]
+async fn a_failed_read_back_is_the_stores_error() {
+    let (store, root) = root();
+    set(
+        &store,
+        Faults {
+            land_then_exists: true,
+            get_fails: true,
+        },
+    );
+    let e = root.create("epochs/3.json", file(1)).await.err();
+    assert!(
+        e.as_ref()
+            .is_some_and(|e| e.error_class() != ErrorClass::ConcurrentStreamLogUpdate
+                && e.to_string().contains("503")),
+        "{e:?}"
+    );
+}

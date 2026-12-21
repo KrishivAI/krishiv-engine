@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 
 use krishiv_common::error::{
-    KrishivCatalogTableUnsupported, KrishivError, KrishivIcebergProcedureTableNotFound,
+    ErrorClass, KrishivCatalogTableUnsupported, KrishivError, KrishivIcebergProcedureTableNotFound,
     KrishivUnsupportedFeature,
 };
 use krishiv_connectors_iceberg::plan::VersionSpec;
@@ -307,8 +307,12 @@ impl RestCatalog {
         let store_endpoint = named_store_endpoint(&found);
         let vended = (self.storage == CatalogStorage::Vended)
             .then(|| Arc::new(VendedAnswer::of_table(&found, drops, self.vended.now())));
-        let metadata = IcebergMetadata::from_json(found.metadata)
-            .map_err(|_| self.fault(&what, "table metadata that does not parse"))?;
+        // A format version Krishiv does not read keeps its own error, which names the version.
+        let metadata =
+            IcebergMetadata::from_json(found.metadata).map_err(|e| match e.error_class() {
+                ErrorClass::KrishivUnsupportedFeature => e,
+                _ => self.fault(&what, "table metadata that does not parse"),
+            })?;
         Ok(Loaded {
             metadata,
             metadata_location,

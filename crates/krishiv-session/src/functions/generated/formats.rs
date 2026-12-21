@@ -168,3 +168,57 @@ pub fn try_variant_get(v: Column, path: Column, target_type: &str) -> Column {
 pub fn variant_get(v: Column, path: Column, target_type: &str) -> Column {
     support::call("variant_get", vec![v, path, support::lit(target_type)])
 }
+
+/// Spark's `xpath` (`docs/reference/sql/functions/xpath.md`).
+#[must_use]
+pub fn xpath(xml: Column, path: Column) -> Column {
+    support::call("xpath", vec![xml, path])
+}
+
+/// Spark's `xpath_boolean` (`docs/reference/sql/functions/xpath_boolean.md`).
+#[must_use]
+pub fn xpath_boolean(xml: Column, path: Column) -> Column {
+    support::call("xpath_boolean", vec![xml, path])
+}
+
+/// Spark's `xpath_double` (`docs/reference/sql/functions/xpath_double.md`).
+#[must_use]
+pub fn xpath_double(xml: Column, path: Column) -> Column {
+    support::call("xpath_double", vec![xml, path])
+}
+
+/// Spark's `xpath_float` (`docs/reference/sql/functions/xpath_float.md`).
+#[must_use]
+pub fn xpath_float(xml: Column, path: Column) -> Column {
+    support::call("xpath_float", vec![xml, path])
+}
+
+/// Spark's `xpath_int` (`docs/reference/sql/functions/xpath_int.md`).
+#[must_use]
+pub fn xpath_int(xml: Column, path: Column) -> Column {
+    support::call("xpath_int", vec![xml, path])
+}
+
+/// Spark's `xpath_long` (`docs/reference/sql/functions/xpath_long.md`).
+#[must_use]
+pub fn xpath_long(xml: Column, path: Column) -> Column {
+    support::call("xpath_long", vec![xml, path])
+}
+
+/// Spark's `xpath_number` (`docs/reference/sql/functions/xpath_number.md`).
+#[must_use]
+pub fn xpath_number(xml: Column, path: Column) -> Column {
+    support::call("xpath_number", vec![xml, path])
+}
+
+/// Spark's `xpath_short` (`docs/reference/sql/functions/xpath_short.md`).
+#[must_use]
+pub fn xpath_short(xml: Column, path: Column) -> Column {
+    support::call("xpath_short", vec![xml, path])
+}
+
+/// Spark's `xpath_string` (`docs/reference/sql/functions/xpath_string.md`).
+#[must_use]
+pub fn xpath_string(xml: Column, path: Column) -> Column {
+    support::call("xpath_string", vec![xml, path])
+}

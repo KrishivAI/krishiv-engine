@@ -319,6 +319,17 @@ can differ by a bin or its counts otherwise:
 
 Pinned by `crates/krishiv-session/tests/aggregate_histogram_numeric.rs` and the golden runner (`group-by.sql`).
 
+## `approx_top_k` argument checks and window use
+
+- A constant `k` or `maxItemsTracked` that Spark refuses (`APPROX_TOP_K_NON_POSITIVE_ARG`,
+  `APPROX_TOP_K_MAX_ITEMS_TRACKED_EXCEEDS_LIMIT`, `APPROX_TOP_K_MAX_ITEMS_TRACKED_LESS_THAN_K`) is refused when
+  `approx_top_k` or `approx_top_k_accumulate` is planned. Spark checks it when it builds the first buffer, so over a
+  grouped input with no rows (`SELECT approx_top_k(id, 0, 10) FROM range(3) WHERE id > 100 GROUP BY id`) Spark 4.2.0
+  answers no rows and Krishiv raises the error. `EXPLAIN` prints a plan on both.
+- `approx_top_k(..) OVER (..)` answers in Spark 4.2.0 and is `KRISHIV_UNSUPPORTED_FEATURE` here.
+
+The fixture README (`tests/spark-golden/functions/approx_top_k/README.md`) lists the same gaps.
+
 ## `SELECT *` next to `window(..)` or `session_window(..)`
 
 `SELECT *, window(ts, '5 minutes') FROM t` returns the window column once, as Spark does, also with a
@@ -528,6 +539,23 @@ annotated file), and a read that asks for anything but a `variant` over an annot
 - In the `_LEGACY_ERROR_TEMP_3071` message, a read-schema field missing from the file whose type is a variant is left out
   of the printed group; Spark prints it as its Parquet form.
 
+## Variant fields read in the scan, and which partitions raise
+
+With `spark.sql.variant.pushVariantIntoScan` on, a strict `variant_get` or cast of a Parquet variant runs in the scan,
+so it raises on every row of every file the scan reads, as in Spark 4.1 and later. Which files a scan reads under a
+join follows Spark's dynamic partition pruning, with these differences:
+
+- Krishiv prunes partitions dynamically for such a scan only when the other side of the join is broadcast by a
+  `BROADCAST` hint on that side alone. Spark also prunes when it broadcasts the side by its size estimate, so where
+  Spark's estimate chooses a broadcast, Krishiv reads, and raises on, partitions Spark skips.
+- A distributed (cut) plan does not prune such a scan dynamically at all.
+- The extraction moves into the scan only for queries planned through a session (SQL, DataFrames, Spark Connect);
+  a plan optimized without session settings keeps it above the scan.
+- With the setting off, `variant_get` runs in the projection. When several strict extractions of one `SELECT` fail on
+  different rows, Spark raises the first failing row's error; Krishiv evaluates one expression over a batch at a time
+  and raises the first failing expression's, so the error class is the same and the value it names can differ. With
+  the setting on, both raise the first failing variant column's error.
+
 ## Temporary views whose names differ only in case
 
 With `spark.sql.caseSensitive=true`, `Foo` and `foo` are two temporary views, as in Spark. One query that reads
@@ -673,7 +701,7 @@ Krishiv also infers at the semi and anti joins that `IN`/`EXISTS`/`NOT EXISTS` s
 q22: `isnotnull` on their keys); Spark rewrites those subqueries after its inference and adds none there. A null key
 never matches, so these filters drop only rows the join drops.
 
-The rows returned are the same. ADR 0023 (update 2026-11-06).
+The rows returned are the same.
 
 ## A multi-table `INSERT` that fails while it runs keeps the clauses written before
 
@@ -721,12 +749,11 @@ relation's column ids of the first, where Spark shows fresh ones.
 
 Spark's `CacheManager` lives in the `SharedState` of a `SparkContext` (believed shared by every session of it, not
 yet confirmed against a Spark run): a frame cached in one session reads as cached, and is reused, in another.
-Krishiv keeps `cache()` / `persist()` registrations and their data per session (owner decision 2026-11-12, design
-P3-T083 §3.7), because each session can have its own memory pool (`krishiv.session.memoryLimit`) and a shared
+Krishiv keeps `cache()` / `persist()` registrations and their data per session, because each session can have its own memory pool (`krishiv.session.memoryLimit`) and a shared
 entry would charge one tenant for another's cache. `isCached` and `storageLevel` in one session do not see a
 `cache()` made in another, and closing a session drops its entries (memory and spill files). Invalidation does
 cross sessions: a write or `REFRESH TABLE` in one session drops what every session cached over the table, as in
-Spark. To be revisited with multi-tenant resource groups (P3-T003).
+Spark. This may change with multi-tenant resource groups.
 
 Storage levels: `_2`/`_3` replication and `OFF_HEAP` are accepted and reported as asked, but one copy is kept, in
 the engine's memory or one local spill file. Spilled and `DISK_ONLY` entries are scratch data in the spill
@@ -983,7 +1010,7 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   catalog when it is first used. In server mode that would mean fetching from an endpoint the client chose. Embedded
   sessions are unchanged. Registered settings such as `krishiv.catalog.default` are not declaration keys.
 
-## `Dataset.observe`: where the counts differ from Spark's (follow-up P3-T084c)
+## `Dataset.observe`: where the counts differ from Spark's
 
 `DataFrame::observe` / PySpark `Observation` match Spark 4.2.0 on every case of
 `tests/fixtures/spark-4.2.0/observe-goldens.json` except the ones below
@@ -993,7 +1020,7 @@ or above projections only, counts exactly the rows it takes, as Spark's `Collect
 its consumer pulled; the cap is one budget per node instance, so over several partitions the rows
 counted are the first the racing drivers hand over (Spark's are partition 0's: a `sum` metric can differ).
 The budget is per instantiation, not global: in a staged or distributed run every task that instantiates the
-observed node has its own, so the count can exceed `n` (P3-T084c).
+observed node has its own, so the count can exceed `n`.
 
 - **Limit not last, or a filter in between:** Spark counts the rows its limit operator *pulled* through the node, and
   which limit operator runs depends on the action (`observe-goldens-followup.json`, `limit_counts`, run on Spark 4.2.0,
@@ -1366,6 +1393,22 @@ The corrupt-record column, partial results and `FAILFAST` follow Spark. These di
 - A `CHAR`, `VARCHAR` or collated type in a `from_json` schema is `PARSE_SYNTAX_ERROR`; Spark refuses `CHAR` and
   `VARCHAR` as `UNSUPPORTED_CHAR_OR_VARCHAR_AS_STRING` and reads a collated string.
 - A `VOID` field whose JSON value is an object: Spark then reads the fields after it as NULL, Krishiv reads them.
+
+## `xpath` functions: refused documents, paths and evaluations
+
+The `xpath` family raises `KRISHIV_XPATH_FAILED` in these cases, so that one row cannot use unbounded memory or time,
+or read a file. A limit is always an error, never a shortened result.
+
+- A document with an external DTD (`<!DOCTYPE a SYSTEM ...>`) is refused and nothing is opened.
+- An internal DTD subset that references a parameter entity, and an entity whose replacement text holds markup, are
+  refused.
+- A document nested deeper than 1,000 elements, with more than 4,000,000 nodes, with more than 64,000 entity
+  expansions or entities nested deeper than 16 levels, or whose entity expansions, default attributes or namespace
+  nodes exceed 16 MiB.
+- A path longer than 1 MiB, nested deeper than 100 levels, or with more than 256 operators or 4,096 location steps.
+- An evaluation that visits more than 50 million nodes, builds more than 1 GiB of string-values, or compares a
+  node-set with a right-hand node-set whose string-values exceed 64 MiB.
+- A batch whose results pass Arrow's 2 GiB offset limit.
 
 ## A killed write leaves finished files that a Spark reader counts
 Krishiv writes each data file under its final name and records the write in `_krishiv_log`; it never renames. A
