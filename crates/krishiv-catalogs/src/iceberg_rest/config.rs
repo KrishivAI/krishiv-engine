@@ -327,9 +327,9 @@ mod tests {
             .validate()
             .unwrap();
         for bad in [
-            "https://idp/token#frag",
-            "https://user:pw@idp/token",
-            "http://idp/token",
+            "https://idp/token?tenant=a#frag",
+            "https://user:pw@idp/token?tenant=a",
+            "http://idp/token?tenant=a",
         ] {
             assert!(with_endpoint(bad).validate().is_err(), "{bad}");
         }
