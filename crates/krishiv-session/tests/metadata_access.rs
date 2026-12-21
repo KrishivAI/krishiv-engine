@@ -691,6 +691,31 @@ fn a_withheld_explain_samples_nothing() {
     assert!(!cost.contains("sampled by an earlier query"), "{cost}");
 }
 
+/// A withheld explain answers no aggregate from table metadata (F5-MD): it shows the scan, never
+/// the value.
+#[test]
+fn a_withheld_explain_shows_no_metadata_answer() {
+    let (policy, s, fixture) = setup(VIEWER);
+    s.conf()
+        .set("krishiv.optimizer.metadataAnswers", "spark")
+        .unwrap();
+    run(
+        &fixture.admin,
+        "INSERT INTO p SELECT CAST(id AS INT) FROM range(4210)",
+    );
+    let sql = "EXPLAIN SELECT count(*) FROM p";
+    let text = text_of(&s, sql);
+    assert_withheld(&text, "withheld");
+    assert!(text.contains("Scan"), "{text}");
+    assert!(
+        !text.contains("MetadataAnswer") && !text.contains("4211"),
+        "{text}"
+    );
+    policy.become_(OPERATOR);
+    let text = text_of(&s, sql);
+    assert!(text.contains("MetadataAnswer"), "{text}");
+}
+
 /// A withheld explain counts no key (design P2b A5 (d)): with the key counts on, a later
 /// operator's `EXPLAIN VERBOSE` counts afresh, never "cached".
 #[test]

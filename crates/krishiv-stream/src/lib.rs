@@ -27,7 +27,9 @@ pub mod plan_check;
 pub mod propagate;
 pub mod recovery;
 pub mod sink;
+pub mod sinks;
 pub mod source;
+pub mod sources;
 pub mod task;
 pub mod watermark;
 
