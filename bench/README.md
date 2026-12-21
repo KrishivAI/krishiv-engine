@@ -434,7 +434,7 @@ Spark 4.3's `ASOF JOIN ... MATCH_CONDITION (...)` against DuckDB's `ASOF JOIN` (
 
 One hour of GH Archive events (`src/krishiv_bench/gharchive_data.py`), whose `payload` differs by event type, as the
 workload of variant shredding: Spark 4.3 (default shredding) and Krishiv each convert it to a VARIANT Parquet table, and
-`queries/gharchive/q01..q06.sql` read it (grouped path reads, filters on typed leaves, `schema_of_variant_agg`).
+`queries/gharchive/q01..q06.sql` read it (grouped path reads, filters on typed leaves, a whole-value `CAST(v AS STRING)`).
 
 - Source: `datasets/gharchive-pin.json` pins the hour file's URL and the SHA-256 of its compressed bytes. The first
   download records the digest (`uv run krishiv-datasets gharchive --fetch --record-pin`, then commit the pin); every

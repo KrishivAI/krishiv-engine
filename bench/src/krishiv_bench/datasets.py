@@ -256,7 +256,7 @@ def gen_h2o(task: str, a: argparse.Namespace) -> Path:
     print(f"[h2o-{task}] {params.label} -> {root / params.label}")
     try:
         d = h2o_data.generate(task, params, root, on_chunk=lambda t: print(f"[h2o-{task}] writing {t}", flush=True))
-    except (ValueError, FileExistsError) as e:
+    except (ValueError, FileExistsError, OSError) as e:
         sys.exit(str(e))
     man = h2o_data.read_manifest(d)
     assert man is not None
@@ -433,17 +433,26 @@ def main(argv=None) -> None:
     elif a.cmd == "gharchive":
         from . import gharchive_data
 
+        if a.record_pin and not a.fetch:
+            ap.error("--record-pin requires --fetch")
         try:
             if a.synthetic is not None:
                 d = gharchive_data.generate_synthetic(a.synthetic)
             else:
                 pin = gharchive_data.read_pin()
                 if a.fetch:
+                    if not pin.get("sha256") and not a.record_pin:
+                        ap.error(
+                            f"{gharchive_data.PIN_FILE} holds no sha256 yet; run with --record-pin and commit the pin"
+                        )
                     src_file = gharchive_data.fetch(
                         data_root() / "gharchive" / "download" / f"{pin['hour']}.json.gz", pin
                     )
                     if a.record_pin:
-                        pin["sha256"] = gharchive_data.sha256_path(src_file)
+                        new = gharchive_data.sha256_path(src_file)
+                        if pin.get("sha256") and pin["sha256"] != new:
+                            raise ValueError(f"pin already holds {pin['sha256']}; the downloaded file has {new}")
+                        pin["sha256"] = new
                         gharchive_data.PIN_FILE.write_text(json.dumps(pin, indent=2) + "\n")
                         print(f"pinned sha256 {pin['sha256']}: commit {gharchive_data.PIN_FILE}")
                 else:

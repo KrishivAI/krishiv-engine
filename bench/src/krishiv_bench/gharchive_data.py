@@ -206,8 +206,13 @@ def fetch(dest: Path, pin: dict[str, Any]) -> Path:
     """Downloads the pinned hour to ``dest``. The caller checks the digest (``check_pin``) or records it."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     req = urllib.request.Request(pin["url"], headers={"User-Agent": "krishiv-bench"})
-    with urllib.request.urlopen(req, timeout=300) as r, open(dest, "wb") as f:
-        shutil.copyfileobj(r, f)
+    part = dest.with_name(dest.name + ".part")
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r, open(part, "wb") as f:
+            shutil.copyfileobj(r, f)
+        part.replace(dest)
+    finally:
+        part.unlink(missing_ok=True)
     return dest
 
 
@@ -315,8 +320,8 @@ def verify(root: Path) -> list[str]:
 SPARK_CONVERT = """\
 // SPDX-License-Identifier: Apache-2.0
 // Spark 4.3 with its default VARIANT shredding writes events_spark/ from events.parquet. Run in this directory:
-//   docker run --rm -v "$PWD:/d" apache/spark:4.3.0 /opt/spark/bin/spark-shell --conf spark.ui.enabled=false \\
-//     -i /d/convert-spark.scala
+//   docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/d" apache/spark:4.3.0 /opt/spark/bin/spark-shell \\
+//     --conf spark.ui.enabled=false -i /d/convert-spark.scala
 // Defaults on purpose: spark.sql.variant.writeShredding.enabled and inferShreddingSchema are true from 4.1.
 spark.read.parquet("/d/events.parquet").selectExpr("id", "parse_json(raw) AS v")
   .coalesce(1).write.mode("errorifexists").parquet("/d/events_spark")

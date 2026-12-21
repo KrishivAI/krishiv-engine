@@ -94,13 +94,14 @@ def test_committed_pin_names_an_hour_file():
 def test_queries_load():
     qs = {q.id: q.sql for q in load_queries("gharchive", "krishiv")}
     assert sorted(qs) == [f"q0{i}" for i in range(1, 7)]
-    assert all("variant_get" in s or "schema_of_variant_agg" in s for s in qs.values())
+    assert all("variant_get" in s or "CAST(v AS STRING)" in s for s in qs.values())
 
 
 def test_queries_run_on_json_in_duckdb(tiny):
-    """The same questions asked of the raw JSON in DuckDB: they answer, and q01's counts add up to the rows."""
+    """q01's grouping asked of the raw JSON in DuckDB gives the per-type counts of the Parquet `type` column."""
     con = duckdb.connect()
     con.execute(f"CREATE VIEW ev AS SELECT raw::JSON AS v FROM read_parquet('{tiny}/events.parquet')")
-    row = con.execute("SELECT sum(n) FROM (SELECT count(*) n FROM ev GROUP BY v->>'$.type')").fetchone()
-    assert row is not None
-    assert row[0] == ROWS
+    got = dict(con.execute("SELECT v->>'$.type', count(*) FROM ev GROUP BY 1").fetchall())
+    want = dict(con.execute(f"SELECT type, count(*) FROM read_parquet('{tiny}/events.parquet') GROUP BY 1").fetchall())
+    assert got == want
+    assert sum(got.values()) == ROWS
